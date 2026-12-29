@@ -510,7 +510,7 @@ impl Walk<'_> {
         let mut fold = |expr| resolver.eval_const_expr(self.owner, self.b, expr, &locals, None);
         let mut scrolls = |axis, default| match props.get(axis).or_else(|| props.get("overflow")) {
             Some(&(_, expr)) => {
-                matches!(fold(expr), Some(V::Enum { name, .. }) if matches!(name.as_str(), "scroll" | "auto"))
+                matches!(fold(expr), Some(V::Enum { ref name, .. }) if matches!(name.as_str(), "scroll" | "auto"))
             }
             None => default,
         };

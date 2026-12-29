@@ -5,46 +5,30 @@ use crate::emit::dag::{Constant, Expr, ExprKind};
 use fret_loader::*;
 
 pub(crate) fn constant(ty: Ty, bits: u64) -> Expr {
-    Expr {
-        ty,
-        kind: ExprKind::Constant(Constant::Bits(bits)),
-    }
+    Expr::new(ty, ExprKind::Constant(Constant::Bits(bits)))
 }
 
 pub(crate) fn string_expr(value: String) -> Expr {
-    Expr {
-        ty: TY_STRING_ID,
-        kind: ExprKind::Constant(Constant::String(value)),
-    }
+    Expr::new(TY_STRING_ID, ExprKind::Constant(Constant::String(value)))
 }
 
 pub(crate) fn load(ty: Ty, opcode: u8, a: u16, b: u16) -> Expr {
-    Expr {
-        ty,
-        kind: ExprKind::Load { opcode, a, b },
-    }
+    Expr::new(ty, ExprKind::Load { opcode, a, b })
 }
 
 pub(crate) fn unary(ty: Ty, opcode: u8, mode: u16, value: Expr) -> Expr {
-    Expr {
+    Expr::new(
         ty,
-        kind: ExprKind::Unary {
+        ExprKind::Unary {
             opcode,
             mode,
-            value: Box::new(value),
+            value,
         },
-    }
+    )
 }
 
 pub(crate) fn branch(ty: Ty, condition: Expr, yes: Expr, no: Expr) -> Expr {
-    Expr {
-        ty,
-        kind: ExprKind::Branch {
-            condition: Box::new(condition),
-            yes: Box::new(yes),
-            no: Box::new(no),
-        },
-    }
+    Expr::new(ty, ExprKind::Branch { condition, yes, no })
 }
 
 pub(crate) const LENGTH_PERCENT: u32 = 6;

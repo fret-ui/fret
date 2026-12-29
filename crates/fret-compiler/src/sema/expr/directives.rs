@@ -491,13 +491,20 @@ impl ExprChecker<'_> {
     }
 }
 fn percent_expr(b: &BodyHir, e: ExprId) -> bool {
-    match b.exprs().get(unwrap_group(b, e)) {
-        Some(HirExpr::Call { callee, .. }) => {
-            body_path_string(b, *callee).as_deref() == Some("pct")
+    let mut work = vec![e];
+    while let Some(e) = work.pop() {
+        match b.exprs().get(unwrap_group(b, e)) {
+            Some(HirExpr::Call { callee, .. }) => {
+                if body_path_string(b, *callee).as_deref() == Some("pct") {
+                    return true;
+                }
+            }
+            Some(HirExpr::Binary { lhs, rhs, .. }) => work.extend([*rhs, *lhs]),
+            _ if matches!(number(b, e), Some((_, "%"))) => return true,
+            _ => {}
         }
-        Some(HirExpr::Binary { lhs, rhs, .. }) => percent_expr(b, *lhs) || percent_expr(b, *rhs),
-        _ => matches!(number(b, e), Some((_, "%"))),
     }
+    false
 }
 
 fn arg(b: &BodyHir, a: &[HirArg], key: &str) -> Option<ExprId> {
@@ -515,40 +522,45 @@ struct Effects {
 }
 impl Effects {
     fn collect(&mut self, b: &BodyHir, s: HirStmt) {
-        match s {
-            HirStmt::Attr(id) => {
-                if let Some(HirAttr::Property(Some(k), e)) = b.attrs().get(id) {
-                    match b.text(*k) {
-                        Some("mask") => self.mask |= dot_member_name(b, *e) != Some("none"),
-                        Some("blend_mode") => self.blend = true,
-                        _ => {}
-                    }
-                }
-            }
-            HirStmt::Attach(id) => {
-                if let Some(a) = b.attachments().get(id)
-                    && let AttachmentKind::Directive(d) = a.kind
-                {
-                    match d.name() {
-                        "flip" => self.flips += 1,
-                        "animation" => {
-                            let args = a.args.get(b.args()).unwrap_or_default();
-                            let kw = |k| arg(b, args, k).and_then(|e| dot_member_name(b, e));
-                            self.conflict |= matches!(kw("phase"), Some("enter" | "exit"))
-                                || kw("iterations") == Some("infinite")
-                                || kw("reduced_motion") == Some("keep");
+        let mut work = vec![s];
+        while let Some(s) = work.pop() {
+            match s {
+                HirStmt::Attr(id) => {
+                    if let Some(HirAttr::Property(Some(k), e)) = b.attrs().get(id) {
+                        match b.text(*k) {
+                            Some("mask") => self.mask |= dot_member_name(b, *e) != Some("none"),
+                            Some("blend_mode") => self.blend = true,
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
-            }
-            HirStmt::Rule(_) | HirStmt::SkinMatch(_) => {
-                for block in sema::rule_blocks(b, s) {
-                    self.block(b, block);
+                HirStmt::Attach(id) => {
+                    if let Some(a) = b.attachments().get(id)
+                        && let AttachmentKind::Directive(d) = a.kind
+                    {
+                        match d.name() {
+                            "flip" => self.flips += 1,
+                            "animation" => {
+                                let args = a.args.get(b.args()).unwrap_or_default();
+                                let kw = |k| arg(b, args, k).and_then(|e| dot_member_name(b, e));
+                                self.conflict |= matches!(kw("phase"), Some("enter" | "exit"))
+                                    || kw("iterations") == Some("infinite")
+                                    || kw("reduced_motion") == Some("keep");
+                            }
+                            _ => {}
+                        }
+                    }
                 }
+                HirStmt::Rule(_) | HirStmt::SkinMatch(_) => {
+                    for block in sema::rule_blocks(b, s) {
+                        work.extend_from_slice(b.block(block).unwrap_or_default());
+                    }
+                }
+                HirStmt::Control(Control::Scope, sc) => {
+                    work.extend_from_slice(b.block(sc).unwrap_or_default())
+                }
+                _ => {}
             }
-            HirStmt::Control(Control::Scope, sc) => self.block(b, sc),
-            _ => {}
         }
     }
     fn block(&mut self, b: &BodyHir, sc: Block) {
@@ -881,59 +893,52 @@ impl ExprChecker<'_> {
 
 /// Evaluate a HIR `when` guard under a pseudo-state bitset for Mod track peak computation.
 fn eval_mod_when(b: &BodyHir, e: ExprId, bucket: u32) -> Option<bool> {
-    let e = sema::unwrap_group(b, e);
-    match *b.exprs().get(e)? {
-        HirExpr::Literal(Literal::Bool(v)) => Some(v),
-        HirExpr::DotMember {
-            name,
-            has_argument_list: false,
-            ..
-        } => {
-            let bit = sema::lut::pseudo::<u32>(b.text(name)?)?;
-            Some(bucket & bit != 0)
-        }
-        HirExpr::Unary {
-            op: UnaryOp::Not,
-            expr,
-        } => Some(!eval_mod_when(b, expr, bucket)?),
-        HirExpr::Binary { op, lhs, rhs } => {
-            let left = eval_mod_when(b, lhs, bucket);
-            let right = eval_mod_when(b, rhs, bucket);
-            match op {
-                BinaryOp::And if left == Some(false) || right == Some(false) => Some(false),
-                BinaryOp::Or if left == Some(true) || right == Some(true) => Some(true),
-                BinaryOp::And => Some(left? && right?),
-                BinaryOp::Or => Some(left? || right?),
-                BinaryOp::Equal => Some(left? == right?),
-                BinaryOp::NotEqual => Some(left? != right?),
-                _ => None,
+    crate::hir::worklist::fold_ops(
+        b,
+        e,
+        |expr| match expr {
+            HirExpr::Literal(Literal::Bool(v)) => Some(v),
+            HirExpr::DotMember {
+                name,
+                has_argument_list: false,
+                ..
+            } => {
+                let bit = sema::lut::pseudo::<u32>(b.text(name)?)?;
+                Some(bucket & bit != 0)
             }
-        }
-        _ => None,
-    }
+            _ => None,
+        },
+        |op, value| (op == UnaryOp::Not).then_some(!value),
+        |_, _| false,
+        |op, left, right| match op {
+            BinaryOp::And if left == Some(false) || right == Some(false) => Some(false),
+            BinaryOp::Or if left == Some(true) || right == Some(true) => Some(true),
+            BinaryOp::And => Some(left? && right?),
+            BinaryOp::Or => Some(left? || right?),
+            BinaryOp::Equal => Some(left? == right?),
+            BinaryOp::NotEqual => Some(left? != right?),
+            _ => None,
+        },
+    )
 }
 
 fn collect_when_mask(b: &BodyHir, e: ExprId, mask: &mut u32) {
-    let e = sema::unwrap_group(b, e);
-    let Some(expr) = b.exprs().get(e) else {
-        return;
-    };
-    match *expr {
-        HirExpr::DotMember {
-            name,
-            has_argument_list: false,
-            ..
-        } => {
-            if let Some(bit) = b.text(name).and_then(sema::lut::pseudo::<u32>) {
-                *mask |= bit;
+    let mut work = vec![e];
+    while let Some(e) = work.pop() {
+        match b.exprs().get(e).copied() {
+            Some(HirExpr::DotMember {
+                name,
+                has_argument_list: false,
+                ..
+            }) => {
+                if let Some(bit) = b.text(name).and_then(sema::lut::pseudo::<u32>) {
+                    *mask |= bit;
+                }
             }
+            Some(HirExpr::Unary { expr, .. } | HirExpr::Group(expr)) => work.push(expr),
+            Some(HirExpr::Binary { lhs, rhs, .. }) => work.extend([rhs, lhs]),
+            _ => {}
         }
-        HirExpr::Unary { expr, .. } | HirExpr::Group(expr) => collect_when_mask(b, expr, mask),
-        HirExpr::Binary { lhs, rhs, .. } => {
-            collect_when_mask(b, lhs, mask);
-            collect_when_mask(b, rhs, mask);
-        }
-        _ => {}
     }
 }
 
@@ -948,14 +953,17 @@ pub(crate) fn hir_mod_track_peak(
     const LIMIT: u8 = 4;
     type Guard = (ExprId, bool);
     type TrackSites = BTreeMap<(bool, String), Vec<Vec<Guard>>>;
-    fn walk(
-        b: &BodyHir,
-        origin: OwnerId,
-        block: Block,
-        conds: &mut Vec<Guard>,
-        resolver: &mut HirResolver<'_>,
-        tracks: &mut TrackSites,
-    ) -> Result<(), ()> {
+    struct TrackWalk<'r, 'u> {
+        guards: Vec<Guard>,
+        resolver: &'r mut HirResolver<'u>,
+        tracks: TrackSites,
+    }
+    let mut state = TrackWalk {
+        guards: Vec::new(),
+        resolver,
+        tracks: TrackSites::new(),
+    };
+    crate::hir::worklist::run(&mut state, block, async |mut frame, block| {
         for &stmt in b.block(block).unwrap_or_default() {
             match stmt {
                 HirStmt::Attach(id) => {
@@ -981,13 +989,11 @@ pub(crate) fn hir_mod_track_peak(
                             .iter()
                             .find_map(|arg| match *arg {
                                 HirArg::Named(k, e) if b.text(k) == Some("track") => {
-                                    if let Some(V::String(name)) = resolver.eval_const_expr(
-                                        origin,
-                                        b,
-                                        e,
-                                        &BTreeMap::new(),
-                                        None,
-                                    ) && !name.is_empty()
+                                    if let Some(name) = frame
+                                        .resolver
+                                        .eval_const_expr(origin, b, e, &BTreeMap::new(), None)
+                                        .and_then(V::into_string)
+                                        && !name.is_empty()
                                     {
                                         Some((true, name))
                                     } else {
@@ -998,43 +1004,43 @@ pub(crate) fn hir_mod_track_peak(
                             }),
                         _ => continue,
                     };
-                    tracks
+                    let guards = frame.guards.clone();
+                    frame
+                        .tracks
                         .entry(track_key.ok_or(())?)
                         .or_default()
-                        .push(conds.clone());
+                        .push(guards);
                 }
                 HirStmt::Rule(id) => {
                     if let Some(rule) = b.rules().get(id) {
-                        let outer = conds.len();
+                        let outer = frame.guards.len();
                         for (condition, effects) in sema::rule_branches(b, rule) {
                             if let Some(c) = condition {
-                                conds.push((c, true));
+                                frame.guards.push((c, true));
                             }
-                            walk(b, origin, effects, conds, resolver, tracks)?;
+                            frame.child(effects).await?;
                             if let Some(c) = condition {
-                                conds.pop();
-                                conds.push((c, false));
+                                frame.guards.pop();
+                                frame.guards.push((c, false));
                             }
                         }
-                        conds.truncate(outer);
+                        frame.guards.truncate(outer);
                     }
                 }
                 HirStmt::SkinMatch(_) => {
                     for arm in sema::rule_blocks(b, stmt) {
-                        walk(b, origin, arm, conds, resolver, tracks)?;
+                        frame.child(arm).await?;
                     }
                 }
                 HirStmt::Control(_, inner) => {
-                    walk(b, origin, inner, conds, resolver, tracks)?;
+                    frame.child(inner).await?;
                 }
                 _ => {}
             }
         }
         Ok(())
-    }
-    let mut tracks = BTreeMap::new();
-    let mut conds = Vec::new();
-    walk(b, origin, block, &mut conds, resolver, &mut tracks)?;
+    })?;
+    let tracks = state.tracks;
     if tracks.is_empty() {
         return Ok(0);
     }

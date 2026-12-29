@@ -986,10 +986,7 @@ fn collect_package_usage(inputs: &Inputs) -> BTreeMap<PackageId, ManifestUsageRe
                             let first_str = arg_slice.first().and_then(|arg| match *arg {
                                 HirArg::Value(e) | HirArg::Named(_, e) => resolver
                                     .eval_const_expr(owner, body, e, &empty_env, None)
-                                    .and_then(|v| match v {
-                                        V::String(s) => Some(s),
-                                        _ => None,
-                                    }),
+                                    .and_then(V::into_string),
                                 _ => None,
                             });
                             let Some(raw) = first_str else {
@@ -1012,8 +1009,9 @@ fn collect_package_usage(inputs: &Inputs) -> BTreeMap<PackageId, ManifestUsageRe
                                 if let HirArg::Named(k, e) = arg {
                                     let field = body.text(k).unwrap_or_default();
                                     if field == "src"
-                                        && let Some(V::String(val)) = resolver
+                                        && let Some(val) = resolver
                                             .eval_const_expr(owner, body, e, &empty_env, None)
+                                            .and_then(V::into_string)
                                     {
                                         record_asset_glob_usage(spec, manifest, &val, &mut usage);
                                     }
@@ -1036,8 +1034,9 @@ fn collect_package_usage(inputs: &Inputs) -> BTreeMap<PackageId, ManifestUsageRe
                         for &stmt in body.block(actuals).unwrap_or_default() {
                             if let HirStmt::Attr(a) = stmt
                                 && let Some(&HirAttr::Property(None, e)) = body.attrs().get(a)
-                                && let Some(V::String(val)) =
-                                    resolver.eval_const_expr(owner, body, e, &empty_env, None)
+                                && let Some(val) = resolver
+                                    .eval_const_expr(owner, body, e, &empty_env, None)
+                                    .and_then(V::into_string)
                             {
                                 record_asset_glob_usage(spec, manifest, &val, &mut usage);
                             }
@@ -1053,13 +1052,15 @@ fn collect_package_usage(inputs: &Inputs) -> BTreeMap<PackageId, ManifestUsageRe
                                 body.exprs().get(sema::unwrap_group(body, e)),
                                 Some(HirExpr::TokenRef(..))
                             )
-                            && let Some(V::String(val)) =
-                                resolver.eval_const_expr(owner, body, e, &empty_env, None)
+                            && let Some(val) = resolver
+                                .eval_const_expr(owner, body, e, &empty_env, None)
+                                .and_then(V::into_string)
                         {
                             usage.used_font_families.insert(val);
                         } else if prop == "src"
-                            && let Some(V::String(val)) =
-                                resolver.eval_const_expr(owner, body, e, &empty_env, None)
+                            && let Some(val) = resolver
+                                .eval_const_expr(owner, body, e, &empty_env, None)
+                                .and_then(V::into_string)
                         {
                             record_asset_glob_usage(spec, manifest, &val, &mut usage);
                         }

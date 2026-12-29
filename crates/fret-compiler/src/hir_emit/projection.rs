@@ -86,28 +86,32 @@ fn eval_depth_expr(
     remaining: i64,
 ) -> Option<DepthVal> {
     use DepthVal::{Bool, Int};
-    let id = sema::unwrap_group(b, id);
-    match *b.exprs().get(id)? {
-        HirExpr::Ident(k) if binder.is_some_and(|n| b.text(k) == Some(n)) => Some(Int(remaining)),
-        HirExpr::Literal(Literal::Bool(v)) => Some(Bool(v)),
-        HirExpr::Literal(Literal::Int(k)) => {
-            Some(Int(b.text(k)?.replace('_', "").parse::<i64>().ok()?))
-        }
-        HirExpr::Unary { op, expr } => match (op, eval_depth_expr(b, expr, binder, remaining)?) {
+    crate::hir::worklist::fold_ops(
+        b,
+        id,
+        |expr| match expr {
+            HirExpr::Ident(k) if binder.is_some_and(|n| b.text(k) == Some(n)) => {
+                Some(Int(remaining))
+            }
+            HirExpr::Literal(Literal::Bool(v)) => Some(Bool(v)),
+            HirExpr::Literal(Literal::Int(k)) => {
+                Some(Int(b.text(k)?.replace('_', "").parse::<i64>().ok()?))
+            }
+            _ => None,
+        },
+        |op, value| match (op, value) {
             (UnaryOp::Not, Bool(v)) => Some(Bool(!v)),
             (UnaryOp::Negate, Int(v)) => Some(Int(v.checked_neg()?)),
             _ => None,
         },
-        HirExpr::Binary { op, lhs, rhs } => {
-            let left = eval_depth_expr(b, lhs, binder, remaining)?;
-            if matches!(
+        |op, left| {
+            matches!(
                 (op, left),
-                (BinaryOp::And, Bool(false)) | (BinaryOp::Or, Bool(true))
-            ) {
-                return Some(left);
-            }
-            let right = eval_depth_expr(b, rhs, binder, remaining)?;
-            Some(match (op, left, right) {
+                (_, None) | (BinaryOp::And, Some(Bool(false))) | (BinaryOp::Or, Some(Bool(true)))
+            )
+        },
+        |op, left, right| {
+            Some(match (op, left?, right?) {
                 (BinaryOp::Equal, a, c)
                     if std::mem::discriminant(&a) == std::mem::discriminant(&c) =>
                 {
@@ -130,9 +134,17 @@ fn eval_depth_expr(
                 (BinaryOp::Remainder, Int(a), Int(c)) => Int(a.checked_rem(c)?),
                 _ => return None,
             })
-        }
-        _ => None,
-    }
+        },
+    )
+}
+
+fn pattern_binds(b: &BodyHir, block: Block, binder: &str) -> bool {
+    b.block(block).unwrap_or_default().iter().any(|stmt| {
+        let HirStmt::Pattern(p) = *stmt else {
+            return false;
+        };
+        matches!(b.patterns().get(p), Some(HirPattern::Bind(k)) if b.text(*k) == Some(binder))
+    })
 }
 
 fn stmt_shadows_binder(b: &BodyHir, stmt: HirStmt, binder: &str) -> bool {
@@ -144,13 +156,7 @@ fn stmt_shadows_binder(b: &BodyHir, stmt: HirStmt, binder: &str) -> bool {
             if records::target(b, block).as_deref() == Some(binder) {
                 return true;
             }
-            b.block(block).unwrap_or_default().iter().any(|s| {
-                matches!(
-                    *s,
-                    HirStmt::Pattern(p)
-                        if matches!(b.patterns().get(p), Some(HirPattern::Bind(k)) if b.text(*k) == Some(binder))
-                )
-            })
+            pattern_binds(b, block, binder)
         }
         HirStmt::Control(Control::Consume(_), block) => projection::channel(b, block)
             .is_some_and(|(name, local, _)| local.as_deref().unwrap_or(&name) == binder),
@@ -158,140 +164,127 @@ fn stmt_shadows_binder(b: &BodyHir, stmt: HirStmt, binder: &str) -> bool {
     }
 }
 
-/// Walk the component body recursively to statically evaluate every `@max_depth`
+/// Walk the component body in lexical order to statically evaluate every `@max_depth`
 /// `if` condition at `remaining`, respecting lexical shadowing of `binder`.
 pub(super) fn eval_depth_ifs(
     b: &BodyHir,
     binder: Option<&str>,
     remaining: i64,
 ) -> HashMap<Block, bool> {
-    fn walk_block(
-        b: &BodyHir,
-        block: Block,
-        binder: Option<&str>,
-        remaining: i64,
-        out: &mut HashMap<Block, bool>,
-    ) {
-        let mut active = binder;
-        for &stmt in b.block(block).unwrap_or_default() {
-            if let Some(name) = active
-                && stmt_shadows_binder(b, stmt, name)
-            {
-                active = None;
-            }
-            match stmt {
-                HirStmt::Control(Control::If, if_block) => {
-                    let stmts = b.block(if_block).unwrap_or_default();
-                    let mut scopes = stmts.iter().filter_map(|s| match *s {
-                        HirStmt::Control(Control::Scope | Control::Handler, inner) => Some(inner),
-                        _ => None,
-                    });
-                    let cond_scope = scopes.next();
-                    let then_scope = scopes.next();
-                    let mut then_active = active;
-                    let mut evaluated = None;
-                    if let Some(cs) = cond_scope {
-                        match b.block(cs).unwrap_or_default() {
-                            [HirStmt::Expr(e)] => {
-                                if let Some(DepthVal::Bool(val)) =
-                                    eval_depth_expr(b, *e, active, remaining)
-                                {
-                                    evaluated = Some(val);
-                                    out.insert(if_block, val);
-                                }
-                            }
-                            [HirStmt::Control(Control::IfLet, let_block)] => {
-                                if let Some(name) = active
-                                    && b.block(*let_block).unwrap_or_default().iter().any(|s| {
-                                        matches!(
-                                            *s,
-                                            HirStmt::Pattern(p)
-                                                if matches!(b.patterns().get(p), Some(HirPattern::Bind(k)) if b.text(*k) == Some(name))
-                                        )
-                                    })
-                                {
-                                    then_active = None;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    if evaluated != Some(false)
-                        && let Some(ts) = then_scope
-                    {
-                        walk_block(b, ts, then_active, remaining, out);
-                    }
-                    if evaluated != Some(true) {
-                        for &s in stmts {
-                            if let HirStmt::Control(Control::Else, else_block) = s {
-                                walk_block(b, else_block, active, remaining, out);
-                            }
-                        }
-                    }
-                }
-                HirStmt::Control(Control::For, for_block) => {
-                    let mut body_active = active;
-                    if let Some(name) = active
-                        && b.block(for_block).unwrap_or_default().iter().any(|s| {
-                            matches!(
-                                *s,
-                                HirStmt::Pattern(p)
-                                    if matches!(b.patterns().get(p), Some(HirPattern::Bind(k)) if b.text(*k) == Some(name))
-                            )
-                        })
-                    {
-                        body_active = None;
-                    }
-                    for &s in b.block(for_block).unwrap_or_default() {
-                        if let HirStmt::Control(Control::Scope, inner) = s {
-                            walk_block(b, inner, body_active, remaining, out);
-                        }
-                    }
-                }
-                HirStmt::Control(Control::Fill(_), fill_block) => {
-                    let mut body_active = active;
-                    if let Some(name) = active {
-                        for &s in b.block(fill_block).unwrap_or_default() {
-                            if let HirStmt::Control(Control::Bind(_), args) = s
-                                && b.block(args).unwrap_or_default().iter().any(
-                                    |a| matches!(*a, HirStmt::Binder(k) if b.text(k) == Some(name)),
-                                )
-                            {
-                                body_active = None;
-                            }
-                        }
-                    }
-                    for &s in b.block(fill_block).unwrap_or_default() {
-                        if let HirStmt::Control(Control::Scope, inner) = s {
-                            walk_block(b, inner, body_active, remaining, out);
-                        }
-                    }
-                }
-                HirStmt::Control(_, inner) | HirStmt::ValueArm(inner) => {
-                    walk_block(b, inner, active, remaining, out);
-                }
-                HirStmt::Node(n) => {
-                    if let Some(node) = b.nodes().get(n) {
-                        walk_block(b, node.children, active, remaining, out);
-                    }
-                }
-                HirStmt::Slot(id) => {
-                    if let Some(slot) = b.slots().get(id) {
-                        walk_block(b, slot.contract, active, remaining, out);
-                    }
-                }
-                HirStmt::Forward(h) => {
-                    if let Some(f) = b.forwards().get(h) {
-                        walk_block(b, f.payload, active, remaining, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
     let mut out = HashMap::new();
-    if let Some(body_block) = sema::component::component_body_block(b) {
-        walk_block(b, body_block, binder, remaining, &mut out);
+    let Some(root) = sema::component::component_body_block(b) else {
+        return out;
+    };
+    let mut work = vec![(b.block(root).unwrap_or_default(), binder)];
+    while let Some((items, mut active)) = work.pop() {
+        let Some((&stmt, rest)) = items.split_first() else {
+            continue;
+        };
+        if let Some(name) = active
+            && stmt_shadows_binder(b, stmt, name)
+        {
+            active = None;
+        }
+        if !rest.is_empty() {
+            work.push((rest, active));
+        }
+        let mut descend = |block, scope| work.push((b.block(block).unwrap_or_default(), scope));
+        match stmt {
+            HirStmt::Control(Control::If, if_block) => {
+                let stmts = b.block(if_block).unwrap_or_default();
+                let mut scopes = stmts.iter().filter_map(|s| match *s {
+                    HirStmt::Control(Control::Scope | Control::Handler, inner) => Some(inner),
+                    _ => None,
+                });
+                let cond_scope = scopes.next();
+                let then_scope = scopes.next();
+                let mut then_active = active;
+                let mut evaluated = None;
+                if let Some(cs) = cond_scope {
+                    match b.block(cs).unwrap_or_default() {
+                        [HirStmt::Expr(e)] => {
+                            if let Some(DepthVal::Bool(val)) =
+                                eval_depth_expr(b, *e, active, remaining)
+                            {
+                                evaluated = Some(val);
+                                out.insert(if_block, val);
+                            }
+                        }
+                        [HirStmt::Control(Control::IfLet, let_block)] => {
+                            if let Some(name) = active
+                                && pattern_binds(b, *let_block, name)
+                            {
+                                then_active = None;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if evaluated != Some(true) {
+                    for &s in stmts.iter().rev() {
+                        if let HirStmt::Control(Control::Else, else_block) = s {
+                            descend(else_block, active);
+                        }
+                    }
+                }
+                if evaluated != Some(false)
+                    && let Some(ts) = then_scope
+                {
+                    descend(ts, then_active);
+                }
+            }
+            HirStmt::Control(Control::For, for_block) => {
+                let mut body_active = active;
+                if let Some(name) = active
+                    && pattern_binds(b, for_block, name)
+                {
+                    body_active = None;
+                }
+                for &s in b.block(for_block).unwrap_or_default().iter().rev() {
+                    if let HirStmt::Control(Control::Scope, inner) = s {
+                        descend(inner, body_active);
+                    }
+                }
+            }
+            HirStmt::Control(Control::Fill(_), fill_block) => {
+                let mut body_active = active;
+                if let Some(name) = active {
+                    for &s in b.block(fill_block).unwrap_or_default() {
+                        if let HirStmt::Control(Control::Bind(_), args) = s
+                            && b.block(args).unwrap_or_default().iter().any(
+                                |a| matches!(*a, HirStmt::Binder(k) if b.text(k) == Some(name)),
+                            )
+                        {
+                            body_active = None;
+                        }
+                    }
+                }
+                for &s in b.block(fill_block).unwrap_or_default().iter().rev() {
+                    if let HirStmt::Control(Control::Scope, inner) = s {
+                        descend(inner, body_active);
+                    }
+                }
+            }
+            HirStmt::Control(_, inner) | HirStmt::ValueArm(inner) => {
+                descend(inner, active);
+            }
+            HirStmt::Node(n) => {
+                if let Some(node) = b.nodes().get(n) {
+                    descend(node.children, active);
+                }
+            }
+            HirStmt::Slot(id) => {
+                if let Some(slot) = b.slots().get(id) {
+                    descend(slot.contract, active);
+                }
+            }
+            HirStmt::Forward(h) => {
+                if let Some(f) = b.forwards().get(h) {
+                    descend(f.payload, active);
+                }
+            }
+            _ => {}
+        }
     }
     out
 }
@@ -383,103 +376,115 @@ impl Image {
         if let Some(&ty) = self.projected.get(&id) {
             return Ok(ty);
         }
-        if depth >= 128 {
-            return Err(CAP);
-        }
-        let mut child = |id| self.project(i, arena, id, depth + 1);
-        let ty = match arena.get(id) {
-            TypeKind::Primitive(p) => expression::ty(p.label())?,
-            TypeKind::Option(t) => child(*t)? | NULLABLE_TYPE_BIT,
-            TypeKind::VirtualAdapter(t) => {
-                let t = child(*t)?;
-                self.types.virtual_adapter(t).map_err(|_| CAP)?
+        crate::hir::worklist::run(self, (id, depth), async |mut frame, (id, depth)| {
+            if let Some(&ty) = frame.projected.get(&id) {
+                return Ok(ty);
             }
-            TypeKind::Nominal(def) if def.origin.is_none() && def.name == "VirtualCell" => {
-                let t = child(def.members.last().and_then(|m| m.1).ok_or(INVALID)?)?;
-                self.types.virtual_cell(t).map_err(|_| CAP)?
+            if depth >= 128 {
+                return Err(CAP);
             }
-            TypeKind::List(t) => {
-                let t = child(*t)?;
-                self.types.list(t).map_err(|_| CAP)?
-            }
-            TypeKind::Secret(t) => {
-                let t = child(*t)?;
-                self.types.secret(t).map_err(|_| INVALID)?
-            }
-            TypeKind::Tuple(ts) => {
-                let members = ts.iter().copied().map(child).collect::<Result<Vec<_>>>()?;
-                self.types.tuple(members).map_err(|_| CAP)?
-            }
-            TypeKind::Record(fields) => {
-                let members = fields
-                    .iter()
-                    .map(|(n, t)| Ok((n.clone(), child(*t)?)))
-                    .collect::<Result<Vec<_>>>()?;
-                self.types
-                    .anonymous(NominalTypeKind::Struct, members)
-                    .map_err(|_| CAP)?
-            }
-            TypeKind::Nominal(def) if def.kind == NominalKind::PreludeEnum => {
-                self.prelude(&def.name)?
-            }
-            TypeKind::Nominal(def) if def.origin.is_none() && def.name == "TextStyle" => {
-                self.types.text_style().map_err(|_| CAP)?
-            }
-            TypeKind::Nominal(def) => {
-                let origin = def.origin.ok_or(INVALID)?;
-                let sym = origin.owner;
-                let args = def
-                    .type_args
-                    .iter()
-                    .copied()
-                    .map(child)
-                    .collect::<Result<Vec<_>>>()?;
-                let pkg_name = &i.specs.get(&origin.package).ok_or(INVALID)?.name;
-                let name = format!("{pkg_name}::{}", def.name);
-                let kind = if def.kind == NominalKind::Struct {
-                    NominalTypeKind::Struct
-                } else {
-                    NominalTypeKind::Enum
-                };
-                let decl = i
-                    .snapshots
-                    .get(&sym.file)
-                    .and_then(|s| s.item_id(sym.local))
-                    .ok_or(INVALID)?;
-                let ty = self
-                    .types
-                    .reserve_nominal(
-                        (
-                            *i.module_rank.get(&sym.file).ok_or(INVALID)?,
-                            count(decl.index())?,
-                        ),
-                        kind,
-                        name,
-                        args,
-                    )
-                    .map_err(|_| CAP)?;
-                self.projected.insert(id, ty);
-                self.origins.insert(ty, sym);
-                let mut members = Vec::new();
-                let mut units = BTreeSet::new();
-                for (n, t) in &def.members {
-                    let ty = if let Some(t) = t {
-                        self.project(i, arena, *t, depth + 1)?
-                    } else {
-                        units.insert(short(members.len())?);
-                        TY_BOOL_ID
-                    };
-                    members.push((n.clone(), ty));
+            let ty = match arena.get(id) {
+                TypeKind::Primitive(p) => expression::ty(p.label())?,
+                TypeKind::Option(t) => frame.child((*t, depth + 1)).await? | NULLABLE_TYPE_BIT,
+                TypeKind::VirtualAdapter(t) => {
+                    let t = frame.child((*t, depth + 1)).await?;
+                    frame.types.virtual_adapter(t).map_err(|_| CAP)?
                 }
-                self.types
-                    .define_nominal(ty, members, units)
-                    .map_err(|_| INVALID)?;
-                ty
-            }
-            _ => return Err(INVALID),
-        };
-        self.projected.insert(id, ty);
-        Ok(ty)
+                TypeKind::Nominal(def) if def.origin.is_none() && def.name == "VirtualCell" => {
+                    let t = frame
+                        .child((
+                            def.members.last().and_then(|m| m.1).ok_or(INVALID)?,
+                            depth + 1,
+                        ))
+                        .await?;
+                    frame.types.virtual_cell(t).map_err(|_| CAP)?
+                }
+                TypeKind::List(t) => {
+                    let t = frame.child((*t, depth + 1)).await?;
+                    frame.types.list(t).map_err(|_| CAP)?
+                }
+                TypeKind::Secret(t) => {
+                    let t = frame.child((*t, depth + 1)).await?;
+                    frame.types.secret(t).map_err(|_| INVALID)?
+                }
+                TypeKind::Tuple(ts) => {
+                    let mut members = Vec::with_capacity(ts.len());
+                    for &t in ts.iter() {
+                        members.push(frame.child((t, depth + 1)).await?);
+                    }
+                    frame.types.tuple(members).map_err(|_| CAP)?
+                }
+                TypeKind::Record(fields) => {
+                    let mut members = Vec::with_capacity(fields.len());
+                    for (n, t) in fields.iter() {
+                        members.push((n.clone(), frame.child((*t, depth + 1)).await?));
+                    }
+                    frame
+                        .types
+                        .anonymous(NominalTypeKind::Struct, members)
+                        .map_err(|_| CAP)?
+                }
+                TypeKind::Nominal(def) if def.kind == NominalKind::PreludeEnum => {
+                    frame.prelude(&def.name)?
+                }
+                TypeKind::Nominal(def) if def.origin.is_none() && def.name == "TextStyle" => {
+                    frame.types.text_style().map_err(|_| CAP)?
+                }
+                TypeKind::Nominal(def) => {
+                    let origin = def.origin.ok_or(INVALID)?;
+                    let sym = origin.owner;
+                    let mut args = Vec::with_capacity(def.type_args.len());
+                    for &t in &def.type_args {
+                        args.push(frame.child((t, depth + 1)).await?);
+                    }
+                    let pkg_name = &i.specs.get(&origin.package).ok_or(INVALID)?.name;
+                    let name = format!("{pkg_name}::{}", def.name);
+                    let kind = if def.kind == NominalKind::Struct {
+                        NominalTypeKind::Struct
+                    } else {
+                        NominalTypeKind::Enum
+                    };
+                    let decl = i
+                        .snapshots
+                        .get(&sym.file)
+                        .and_then(|s| s.item_id(sym.local))
+                        .ok_or(INVALID)?;
+                    let ty = frame
+                        .types
+                        .reserve_nominal(
+                            (
+                                *i.module_rank.get(&sym.file).ok_or(INVALID)?,
+                                count(decl.index())?,
+                            ),
+                            kind,
+                            name,
+                            args,
+                        )
+                        .map_err(|_| CAP)?;
+                    frame.projected.insert(id, ty);
+                    frame.origins.insert(ty, sym);
+                    let mut members = Vec::new();
+                    let mut units = BTreeSet::new();
+                    for (n, t) in &def.members {
+                        let ty = if let Some(t) = t {
+                            frame.child((*t, depth + 1)).await?
+                        } else {
+                            units.insert(short(members.len())?);
+                            TY_BOOL_ID
+                        };
+                        members.push((n.clone(), ty));
+                    }
+                    frame
+                        .types
+                        .define_nominal(ty, members, units)
+                        .map_err(|_| INVALID)?;
+                    ty
+                }
+                _ => return Err(INVALID),
+            };
+            frame.projected.insert(id, ty);
+            Ok(ty)
+        })
     }
     pub(super) fn annotation(
         &mut self,
@@ -627,14 +632,14 @@ impl Image {
                         let slot = *global_slots.get(&origin).ok_or(INVALID)?;
                         self.globals.insert(
                             (origin, None),
-                            Expr {
+                            Expr::new(
                                 ty,
-                                kind: E::Load {
+                                E::Load {
                                     opcode: OP_LOAD_STATE,
                                     a: slot,
                                     b: 0,
                                 },
-                            },
+                            ),
                         );
                         slot
                     };
@@ -662,7 +667,6 @@ impl Image {
                         i,
                         r,
                         &(origin, BTreeMap::new(), NativeInputs::new(), 0),
-                        0,
                     )?;
                 }
                 ItemKind::Fn | ItemKind::Const | ItemKind::PureAlias | ItemKind::TypeAlias => {
@@ -688,7 +692,7 @@ impl Image {
             }
         }
         for origin in deferred {
-            self.component_layout(i, r, &(origin, BTreeMap::new(), NativeInputs::new(), 0), 0)?;
+            self.component_layout(i, r, &(origin, BTreeMap::new(), NativeInputs::new(), 0))?;
         }
         Ok(())
     }
@@ -697,27 +701,40 @@ impl Image {
         i: &Inputs,
         r: &mut HirResolver<'_>,
         key: &InstanceKey,
-        call_depth: usize,
     ) -> Result<()> {
-        if call_depth > 64 {
-            return Err(CAP);
-        }
         if self.instances.contains_key(key) {
             return Ok(());
         }
         let mut plan = self.begin_layout(i, r, key)?;
-        while let Some(step) = plan.steps.next() {
-            let Some(ref call) = self.prepare_call(i, r, key, &mut plan, step)? else {
-                continue;
-            };
-            self.component_layout(i, r, &call.key, call_depth + 1)?;
-            self.finish_call(key.0, &plan, call)?;
+        let mut parents: Vec<(LayoutPlan<'_>, LayoutCall<'_>)> = Vec::new();
+        loop {
+            let current = parents.last().map_or(key, |(_, call)| &call.key);
+            if let Some(step) = plan.steps.next() {
+                let Some(call) = self.prepare_call(i, r, current, &mut plan, step)? else {
+                    continue;
+                };
+                if parents.len() >= 64 {
+                    return Err(CAP);
+                }
+                if self.instances.contains_key(&call.key) {
+                    self.finish_call(current.0, &plan, &call)?;
+                } else {
+                    let child = self.begin_layout(i, r, &call.key)?;
+                    parents.push((plan, call));
+                    plan = child;
+                }
+            } else {
+                self.next_slot = self.next_slot.checked_add(plan.forwarded).ok_or(CAP)?;
+                let Some((parent, call)) = parents.pop() else {
+                    return Ok(());
+                };
+                plan = parent;
+                let caller = parents.last().map_or(key.0, |(_, edge)| edge.key.0);
+                self.finish_call(caller, &plan, &call)?;
+            }
         }
-        self.next_slot = self.next_slot.checked_add(plan.forwarded).ok_or(CAP)?;
-        Ok(())
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn begin_layout<'a, 'u: 'a>(
         &mut self,
         i: &'a Inputs,
@@ -1014,7 +1031,6 @@ impl Image {
         })
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn prepare_call<'a>(
         &mut self,
         i: &Inputs,
@@ -1285,7 +1301,6 @@ impl Image {
         }))
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn finish_call(
         &mut self,
         origin: OwnerId,

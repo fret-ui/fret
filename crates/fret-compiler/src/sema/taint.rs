@@ -253,67 +253,74 @@ impl TaintFirewall {
                 _ => Axis::Intrinsic,
             };
         }
-        let Some(expr) = body.exprs().get(expr_id) else {
-            return Axis::Intrinsic;
-        };
-        match *expr {
-            HirExpr::Literal(crate::hir::Literal::Length(sym)) => {
-                let text = body.text(sym).unwrap_or_default();
-                if text.ends_with('%') || text.ends_with("fr") {
-                    parent
-                } else {
-                    Axis::Extrinsic
-                }
-            }
-            HirExpr::Literal(crate::hir::Literal::Int(sym)) => {
-                if body.text(sym) == Some("0") {
-                    Axis::Extrinsic
-                } else {
-                    Axis::Intrinsic
-                }
-            }
-            HirExpr::DotMember { name, .. } => match body.text(name) {
-                Some("fill" | "split_lead") => parent,
-                Some("fit" | "auto" | "unbounded") => Axis::Intrinsic,
-                _ => Axis::Intrinsic,
-            },
-            HirExpr::Call { callee, args } => {
-                let callee_name = crate::sema::body_path_string(body, callee).unwrap_or_default();
-                match callee_name.as_str() {
-                    "fr" | "pct" => parent,
-                    "flex_fit" => Axis::Intrinsic,
-                    "clamp" => {
-                        let arg_slice = args.get(body.args()).unwrap_or_default();
-                        let mut worst = Axis::Extrinsic;
-                        for arg in arg_slice {
-                            let sub = match *arg {
-                                crate::hir::HirArg::Value(e) | crate::hir::HirArg::Named(_, e) => e,
-                                _ => continue,
-                            };
-                            let axis = Self::classify_axis_expr(body, sub, ty, None, types, parent);
-                            worst = worst.worst(axis);
-                        }
-                        worst
+        let mut pending = vec![expr_id];
+        let mut worst = Axis::Extrinsic;
+        while let Some(id) = pending.pop() {
+            let expr_id = unwrap_group(body, id);
+            let Some(expr) = body.exprs().get(expr_id) else {
+                worst = worst.worst(Axis::Intrinsic);
+                continue;
+            };
+            let axis = match *expr {
+                HirExpr::Literal(crate::hir::Literal::Length(sym)) => {
+                    let text = body.text(sym).unwrap_or_default();
+                    if text.ends_with('%') || text.ends_with("fr") {
+                        parent
+                    } else {
+                        Axis::Extrinsic
                     }
-                    _ => Self::axis_from_type(types, ty, parent),
                 }
-            }
-            HirExpr::Ternary {
-                then_expr,
-                else_expr,
-                ..
-            } => {
-                let a = Self::classify_axis_expr(body, then_expr, ty, None, types, parent);
-                let b = Self::classify_axis_expr(body, else_expr, ty, None, types, parent);
-                a.worst(b)
-            }
-            HirExpr::Binary { lhs, rhs, .. } => {
-                let a = Self::classify_axis_expr(body, lhs, ty, None, types, parent);
-                let b = Self::classify_axis_expr(body, rhs, ty, None, types, parent);
-                a.worst(b)
-            }
-            _ => Self::axis_from_type(types, ty, parent),
+                HirExpr::Literal(crate::hir::Literal::Int(sym)) => {
+                    if body.text(sym) == Some("0") {
+                        Axis::Extrinsic
+                    } else {
+                        Axis::Intrinsic
+                    }
+                }
+                HirExpr::DotMember { name, .. } => match body.text(name) {
+                    Some("fill" | "split_lead") => parent,
+                    Some("fit" | "auto" | "unbounded") => Axis::Intrinsic,
+                    _ => Axis::Intrinsic,
+                },
+                HirExpr::Call { callee, args } => {
+                    let callee_name =
+                        crate::sema::body_path_string(body, callee).unwrap_or_default();
+                    match callee_name.as_str() {
+                        "fr" | "pct" => parent,
+                        "flex_fit" => Axis::Intrinsic,
+                        "clamp" => {
+                            let arg_slice = args.get(body.args()).unwrap_or_default();
+
+                            for arg in arg_slice.iter().rev() {
+                                let sub = match *arg {
+                                    crate::hir::HirArg::Value(e)
+                                    | crate::hir::HirArg::Named(_, e) => e,
+                                    _ => continue,
+                                };
+                                pending.push(sub);
+                            }
+                            continue;
+                        }
+                        _ => Self::axis_from_type(types, ty, parent),
+                    }
+                }
+                HirExpr::Ternary {
+                    then_expr,
+                    else_expr,
+                    ..
+                } => {
+                    pending.extend([else_expr, then_expr]);
+                    continue;
+                }
+                HirExpr::Binary { lhs, rhs, .. } => {
+                    pending.extend([rhs, lhs]);
+                    continue;
+                }
+                _ => Self::axis_from_type(types, ty, parent),
+            };
+            worst = worst.worst(axis);
         }
+        worst
     }
 
     fn axis_from_type(types: &TypeArena, ty: TypeId, parent: Axis) -> Axis {

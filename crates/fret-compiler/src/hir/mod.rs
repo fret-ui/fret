@@ -6,6 +6,7 @@ mod model;
 mod source_map;
 mod validate;
 pub mod wire_table;
+pub(crate) mod worklist;
 
 pub use arena::*;
 pub use item_tree::*;

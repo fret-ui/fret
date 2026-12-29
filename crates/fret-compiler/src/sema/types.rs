@@ -1034,7 +1034,7 @@ impl TypeArena {
 }
 
 /// Canonical folded compile-time value used for constants, tokens, themes, and `@max_depth`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ConstValue {
     /// Boolean value.
     Bool(bool),
@@ -1082,6 +1082,24 @@ pub const LENGTH_UNIT_PERCENT: u32 = 6;
 pub const SIZE_UNIT_FR: u32 = 2;
 
 impl ConstValue {
+    /// Extracts the owned string from a folded string literal.
+    pub fn into_string(mut self) -> Option<String> {
+        if let Self::String(s) = &mut self {
+            Some(std::mem::take(s))
+        } else {
+            None
+        }
+    }
+
+    fn drain_children(&mut self, pending: &mut Vec<Self>) {
+        match self {
+            Self::List(items) | Self::Tuple(items) => pending.append(items),
+            Self::Record(fields) => pending.extend(std::mem::take(fields).into_values()),
+            Self::Enum { payload, .. } => pending.extend(payload.take().map(|p| *p)),
+            _ => {}
+        }
+    }
+
     /// Constructs a canonical `FloatBits` value (normalizing `-0.0` to `+0.0`).
     pub fn float(v: f64) -> Self {
         let normalized = if v == 0.0 { 0.0 } else { v };
@@ -1118,17 +1136,29 @@ impl ConstValue {
 
     /// Returns true if this value is or contains a percent-unit length.
     pub fn contains_percent_length(&self) -> bool {
-        match self {
-            Self::Length { unit_tag, .. } => *unit_tag == LENGTH_UNIT_PERCENT,
-            Self::Tuple(items) | Self::List(items) => {
-                items.iter().any(Self::contains_percent_length)
+        self.preorder().any(|v| {
+            matches!(
+                v,
+                Self::Length {
+                    unit_tag: LENGTH_UNIT_PERCENT,
+                    ..
+                }
+            )
+        })
+    }
+
+    fn preorder(&self) -> impl Iterator<Item = &Self> {
+        let mut pending = vec![self];
+        std::iter::from_fn(move || {
+            let v = pending.pop()?;
+            match v {
+                Self::Tuple(items) | Self::List(items) => pending.extend(items.iter().rev()),
+                Self::Record(fields) => pending.extend(fields.values().rev()),
+                Self::Enum { payload, .. } => pending.extend(payload.as_deref()),
+                _ => {}
             }
-            Self::Record(fields) => fields.values().any(Self::contains_percent_length),
-            Self::Enum {
-                payload: Some(p), ..
-            } => p.contains_percent_length(),
-            _ => false,
-        }
+            Some(v)
+        })
     }
 
     /// Encodes a deterministic content digest for public default fingerprinting.
@@ -1142,89 +1172,228 @@ impl ConstValue {
     }
 
     fn hash_into(&self, hasher: &mut crate::Blake3Hasher) {
-        match self {
-            Self::Bool(b) => {
-                hasher.update(&[1, u8::from(*b)]);
+        let mut pending = vec![(None::<&str>, self)];
+        while let Some((key, value)) = pending.pop() {
+            if let Some(key) = key {
+                hasher.update(&(key.len() as u64).to_le_bytes());
+                hasher.update(key.as_bytes());
             }
-            Self::Int(v) => {
-                hasher.update(&[2]);
-                hasher.update(&v.to_le_bytes());
-            }
-            Self::U64(v) => {
-                hasher.update(&[3]);
-                hasher.update(&v.to_le_bytes());
-            }
-            Self::FloatBits(bits) => {
-                hasher.update(&[4]);
-                hasher.update(&bits.to_le_bytes());
-            }
-            Self::Length {
-                unit_tag,
-                value_bits,
-            } => {
-                hasher.update(&[5]);
-                hasher.update(&unit_tag.to_le_bytes());
-                hasher.update(&value_bits.to_le_bytes());
-            }
-            Self::Color(rgba) => {
-                hasher.update(&[6]);
-                for c in rgba {
-                    hasher.update(&c.to_le_bytes());
+            match value {
+                Self::Bool(b) => {
+                    hasher.update(&[1, u8::from(*b)]);
                 }
-            }
-            Self::LinearColor(rgba) => {
-                hasher.update(&[13]);
-                for c in rgba {
-                    hasher.update(&c.to_le_bytes());
+                Self::Int(v) => {
+                    hasher.update(&[2]);
+                    hasher.update(&v.to_le_bytes());
                 }
-            }
-            Self::String(s) => {
-                hasher.update(&[7]);
-                hasher.update(&(s.len() as u64).to_le_bytes());
-                hasher.update(s.as_bytes());
-            }
-            Self::Enum {
-                variant,
-                name,
-                payload,
-            } => {
-                hasher.update(&[8]);
-                hasher.update(&variant.to_le_bytes());
-                hasher.update(&(name.len() as u64).to_le_bytes());
-                hasher.update(name.as_bytes());
-                if let Some(p) = payload {
-                    hasher.update(&[1]);
-                    p.hash_into(hasher);
-                } else {
-                    hasher.update(&[0]);
+                Self::U64(v) => {
+                    hasher.update(&[3]);
+                    hasher.update(&v.to_le_bytes());
                 }
-            }
-            Self::Tuple(items) => {
-                hasher.update(&[9]);
-                hasher.update(&(items.len() as u64).to_le_bytes());
-                for item in items {
-                    item.hash_into(hasher);
+                Self::FloatBits(bits) => {
+                    hasher.update(&[4]);
+                    hasher.update(&bits.to_le_bytes());
                 }
-            }
-            Self::Record(fields) => {
-                hasher.update(&[10]);
-                hasher.update(&(fields.len() as u64).to_le_bytes());
-                for (k, v) in fields {
-                    hasher.update(&(k.len() as u64).to_le_bytes());
-                    hasher.update(k.as_bytes());
-                    v.hash_into(hasher);
+                Self::Length {
+                    unit_tag,
+                    value_bits,
+                } => {
+                    hasher.update(&[5]);
+                    hasher.update(&unit_tag.to_le_bytes());
+                    hasher.update(&value_bits.to_le_bytes());
                 }
-            }
-            Self::List(items) => {
-                hasher.update(&[11]);
-                hasher.update(&(items.len() as u64).to_le_bytes());
-                for item in items {
-                    item.hash_into(hasher);
+                Self::Color(rgba) => {
+                    hasher.update(&[6]);
+                    for c in rgba {
+                        hasher.update(&c.to_le_bytes());
+                    }
                 }
-            }
-            Self::Null => {
-                hasher.update(&[12]);
+                Self::LinearColor(rgba) => {
+                    hasher.update(&[13]);
+                    for c in rgba {
+                        hasher.update(&c.to_le_bytes());
+                    }
+                }
+                Self::String(s) => {
+                    hasher.update(&[7]);
+                    hasher.update(&(s.len() as u64).to_le_bytes());
+                    hasher.update(s.as_bytes());
+                }
+                Self::Enum {
+                    variant,
+                    name,
+                    payload,
+                } => {
+                    hasher.update(&[8]);
+                    hasher.update(&variant.to_le_bytes());
+                    hasher.update(&(name.len() as u64).to_le_bytes());
+                    hasher.update(name.as_bytes());
+                    if let Some(p) = payload {
+                        hasher.update(&[1]);
+                        pending.push((None, p));
+                    } else {
+                        hasher.update(&[0]);
+                    }
+                }
+                Self::Tuple(items) => {
+                    hasher.update(&[9]);
+                    hasher.update(&(items.len() as u64).to_le_bytes());
+                    pending.extend(items.iter().rev().map(|item| (None, item)));
+                }
+                Self::Record(fields) => {
+                    hasher.update(&[10]);
+                    hasher.update(&(fields.len() as u64).to_le_bytes());
+                    pending.extend(fields.iter().rev().map(|(k, v)| (Some(k.as_str()), v)));
+                }
+                Self::List(items) => {
+                    hasher.update(&[11]);
+                    hasher.update(&(items.len() as u64).to_le_bytes());
+                    pending.extend(items.iter().rev().map(|item| (None, item)));
+                }
+                Self::Null => {
+                    hasher.update(&[12]);
+                }
             }
         }
     }
+}
+
+impl Drop for ConstValue {
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        self.drain_children(&mut pending);
+        while let Some(mut child) = pending.pop() {
+            child.drain_children(&mut pending);
+        }
+    }
+}
+
+impl std::hash::Hash for ConstValue {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // Emit the field key immediately before its value, in BTreeMap order.
+        let mut pending = vec![(None::<&String>, self)];
+        while let Some((key, v)) = pending.pop() {
+            if let Some(key) = key {
+                key.hash(state);
+            }
+            std::mem::discriminant(v).hash(state);
+            match v {
+                Self::Bool(b) => b.hash(state),
+                Self::Int(i) => i.hash(state),
+                Self::U64(u) | Self::FloatBits(u) => u.hash(state),
+                Self::Length {
+                    unit_tag,
+                    value_bits,
+                } => {
+                    unit_tag.hash(state);
+                    value_bits.hash(state);
+                }
+                Self::Color(c) | Self::LinearColor(c) => c.hash(state),
+                Self::String(s) => s.hash(state),
+                Self::List(items) | Self::Tuple(items) => {
+                    items.len().hash(state);
+                    pending.extend(items.iter().rev().map(|item| (None, item)));
+                }
+                Self::Record(fields) => {
+                    fields.len().hash(state);
+                    pending.extend(fields.iter().rev().map(|(key, item)| (Some(key), item)));
+                }
+                Self::Enum {
+                    variant,
+                    name,
+                    payload,
+                } => {
+                    variant.hash(state);
+                    name.hash(state);
+                    std::mem::discriminant(payload).hash(state);
+                    pending.extend(payload.as_deref().map(|item| (None, item)));
+                }
+                Self::Null => {}
+            }
+        }
+    }
+}
+
+impl Clone for ConstValue {
+    fn clone(&self) -> Self {
+        use ConstValue::*;
+        let leaf = |v: &Self| match v {
+            Bool(x) => Bool(*x),
+            Int(x) => Int(*x),
+            U64(x) => U64(*x),
+            FloatBits(x) => FloatBits(*x),
+            Length {
+                unit_tag,
+                value_bits,
+            } => Length {
+                unit_tag: *unit_tag,
+                value_bits: *value_bits,
+            },
+            Color(x) => Color(*x),
+            LinearColor(x) => LinearColor(*x),
+            String(x) => String(x.clone()),
+            Null => Null,
+            _ => unreachable!(),
+        };
+        if !matches!(self, Enum { .. } | List(_) | Tuple(_) | Record(_)) {
+            return leaf(self);
+        }
+        let mut results = Vec::new();
+        for v in self.preorder().collect::<Vec<_>>().into_iter().rev() {
+            let mut next = || results.pop().expect("constant child");
+            let copy = match v {
+                Enum {
+                    variant,
+                    name,
+                    payload,
+                } => Enum {
+                    variant: *variant,
+                    name: name.clone(),
+                    payload: payload.as_ref().map(|_| Box::new(next())),
+                },
+                Tuple(items) => Tuple(items.iter().map(|_| next()).collect()),
+                List(items) => List(items.iter().map(|_| next()).collect()),
+                Record(fields) => Record(fields.keys().map(|k| (k.clone(), next())).collect()),
+                _ => leaf(v),
+            };
+            results.push(copy);
+        }
+        results.pop().expect("constant root")
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn deep_const_value_hash_clone_drop_on_one_mib() {
+    use ConstValue as V;
+    use std::hash::{Hash, Hasher};
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            let mut value = V::String("leaf".into());
+            for i in 0..8192 {
+                value = match i % 4 {
+                    0 => V::Tuple(vec![value]),
+                    1 => V::Record(BTreeMap::from([("field".into(), value)])),
+                    2 => V::Enum {
+                        variant: 1,
+                        name: "Item".into(),
+                        payload: Some(Box::new(value)),
+                    },
+                    _ => V::List(vec![value]),
+                };
+            }
+            let hash = |v: &V| {
+                let mut h = std::hash::DefaultHasher::new();
+                v.hash(&mut h);
+                h.finish()
+            };
+            let copy = value.clone();
+            assert_eq!(hash(&value), hash(&copy));
+            assert_eq!(value.digest(), copy.digest());
+            drop((value, copy));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

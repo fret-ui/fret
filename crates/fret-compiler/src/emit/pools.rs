@@ -708,11 +708,15 @@ fn calc_terms(expr: &Expr) -> Option<CalcTerms> {
         value.is_finite().then_some(value)
     }
 
-    fn accumulate(expr: &Expr, weight: f32, values: &mut BTreeMap<u32, f32>) -> Option<()> {
-        if expr.ty != TY_LENGTH_ID {
-            return None;
+    // A shared length may be used with different signs and scales. Keep
+    // coefficients local to the operand and apply each edge at its parent.
+    let mut done = std::collections::HashMap::<_, BTreeMap<u32, f32>>::new();
+    for node in expr.postorder() {
+        if node.ty != TY_LENGTH_ID {
+            continue;
         }
-        if let Some(bits) = scalar(expr) {
+        let terms = |v: &Expr| done.get(&v.id());
+        let mut values = if let Some(bits) = scalar(node) {
             let (tag, bits) = length_parts(bits);
             if !matches!(
                 tag,
@@ -720,125 +724,80 @@ fn calc_terms(expr: &Expr) -> Option<CalcTerms> {
             ) {
                 return None;
             }
-            *values.entry(tag).or_default() += f32::from_bits(bits) * weight;
-            return Some(());
-        }
-        match &expr.kind {
-            E::Binary {
-                opcode: OP_PURE_ARITH,
-                mode: mode @ (dag::ARITH_ADD | dag::ARITH_SUB),
-                left,
-                right,
-            } => {
-                accumulate(left, weight, values)?;
-                accumulate(
+            BTreeMap::from([(tag, f32::from_bits(bits))])
+        } else {
+            match &node.kind {
+                E::Binary {
+                    opcode: OP_PURE_ARITH,
+                    mode: mode @ (dag::ARITH_ADD | dag::ARITH_SUB),
+                    left,
                     right,
-                    if *mode == dag::ARITH_SUB {
-                        -weight
-                    } else {
-                        weight
-                    },
-                    values,
-                )
-            }
-            E::Binary {
-                opcode: OP_PURE_ARITH,
-                mode: dag::ARITH_MUL,
-                left,
-                right,
-            } => {
-                if left.ty == TY_LENGTH_ID {
-                    accumulate(left, weight * factor(right)?, values)
-                } else {
-                    accumulate(right, weight * factor(left)?, values)
+                } => {
+                    let mut sum = terms(left)?.clone();
+                    for (&unit, &v) in terms(right)? {
+                        *sum.entry(unit).or_default() +=
+                            if *mode == dag::ARITH_ADD { v } else { -v };
+                    }
+                    sum
                 }
+                E::Binary {
+                    opcode: OP_PURE_ARITH,
+                    mode: dag::ARITH_MUL,
+                    left,
+                    right,
+                } => {
+                    let (length, number) = if left.ty == TY_LENGTH_ID {
+                        (left, right)
+                    } else {
+                        (right, left)
+                    };
+                    let scale = factor(number)?;
+                    let mut result = terms(length)?.clone();
+                    for x in result.values_mut() {
+                        *x *= scale;
+                    }
+                    result
+                }
+                E::Binary {
+                    opcode: OP_PURE_ARITH,
+                    mode: dag::ARITH_DIV,
+                    left,
+                    right,
+                } => {
+                    let divisor = factor(right).filter(|&v| v != 0.0)?;
+                    let mut result = terms(left)?.clone();
+                    for x in result.values_mut() {
+                        *x /= divisor;
+                    }
+                    result
+                }
+                E::Unary {
+                    opcode: OP_PURE_ARITH,
+                    mode: dag::ARITH_NEG,
+                    value,
+                } => {
+                    let mut result = terms(value)?.clone();
+                    for x in result.values_mut() {
+                        *x = -*x;
+                    }
+                    result
+                }
+                _ => return None,
             }
-            E::Binary {
-                opcode: OP_PURE_ARITH,
-                mode: dag::ARITH_DIV,
-                left,
-                right,
-            } => accumulate(
-                left,
-                weight / factor(right).filter(|&factor| factor != 0.0)?,
-                values,
-            ),
-            E::Unary {
-                opcode: OP_PURE_ARITH,
-                mode: dag::ARITH_NEG,
-                value,
-            } => accumulate(value, -weight, values),
-            _ => None,
-        }
+        };
+        values.retain(|_, v| *v != 0.0);
+        done.insert(node.id(), values);
     }
-    let mut values = BTreeMap::new();
-    accumulate(expr, 1.0, &mut values)?;
+    let values = done.remove(&expr.id())?;
     if values.len() > 8 || values.values().any(|val| !val.is_finite()) {
         return None;
     }
     Some(
         values
             .into_iter()
-            .filter(|(_, val)| *val != 0.0)
             .map(|(tag, val)| (tag, val.to_bits()))
             .collect(),
     )
-}
-
-pub(crate) fn count_dynamic_slots(expr: &Expr, admission: &mut StaticAdmissionSummary) {
-    let mut work = vec![expr];
-    while let Some(expr) = work.pop() {
-        match &expr.kind {
-            E::Unary { value, .. }
-            | E::Field {
-                receiver: value, ..
-            }
-            | E::VariantPayload { value, .. }
-            | E::Wrap(value) => work.push(value),
-            E::Binary {
-                opcode,
-                left,
-                right,
-                ..
-            } => {
-                if *opcode == OP_PURE_ARITH && expr.ty == TY_LENGTH_ID {
-                    admission.dynamic_clamp_calc_slots =
-                        admission.dynamic_clamp_calc_slots.saturating_add(1);
-                }
-                work.extend([left.as_ref(), right.as_ref()]);
-            }
-            E::Coalesce { left, right }
-            | E::Index {
-                receiver: left,
-                index: right,
-                ..
-            } => work.extend([left.as_ref(), right.as_ref()]),
-            E::Branch { condition, yes, no } => {
-                work.extend([condition.as_ref(), yes.as_ref(), no.as_ref()])
-            }
-            E::Composite { slots } => work.extend(slots.iter().map(|(_, expr)| expr)),
-            E::Enum { payload, .. } => work.extend(payload.as_deref()),
-            E::Format(parts) => work.extend(parts.iter().map(|(expr, _)| expr)),
-            E::Apply { opcode, args, .. } => {
-                let slots = match *opcode {
-                    OP_BUILD_GRADIENT => Some(&mut admission.dynamic_gradient_slots),
-                    OP_CONSTRUCT_SIZE | OP_PURE_CLAMP
-                        if matches!(expr.ty, TY_LENGTH_ID | TY_SIZE_SPEC_ID) && args.len() == 3 =>
-                    {
-                        Some(&mut admission.dynamic_clamp_calc_slots)
-                    }
-                    OP_PURE_COLOR_OP => Some(&mut admission.dynamic_ink_slots),
-                    _ => None,
-                };
-                if let Some(slots) = slots {
-                    *slots = slots.saturating_add(1);
-                }
-                work.extend(args);
-            }
-            E::Rich(values) => work.extend(values),
-            _ => {}
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1099,4 +1058,55 @@ fn intern_preserves_first_seen_ids_across_collisions_and_rollback() -> Result<()
     assert_eq!(intern(&mut pool, Collision(7), 2)?, 1);
     assert_eq!(pool.values, [Collision(9), Collision(7)]);
     Ok(())
+}
+
+#[test]
+fn shared_dag_length_coefficients_on_one_mib() -> Result<(), LoadError> {
+    use crate::model::expr::{constant, length_bits};
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            let length = |n| constant(TY_LENGTH_ID, length_bits(LEN_TAG_DP, n));
+            let binary = |mode, left, right| {
+                Expr::new(
+                    TY_LENGTH_ID,
+                    E::Binary {
+                        opcode: OP_PURE_ARITH,
+                        mode,
+                        left,
+                        right,
+                    },
+                )
+            };
+            let mut term = length(1.0);
+            for _ in 0..30 {
+                term = binary(dag::ARITH_ADD, term.clone(), term);
+            }
+            assert_eq!(
+                calc_terms(&term),
+                Some(BTreeMap::from([(LEN_TAG_DP, 1073741824f32.to_bits())]))
+            );
+            let mut value = binary(dag::ARITH_SUB, term.clone(), term);
+            for _ in 0..8192 {
+                value = binary(dag::ARITH_ADD, value, length(1.0));
+            }
+            let scale = constant(TY_INT_ID, 2);
+            let product = binary(dag::ARITH_MUL, scale.clone(), value);
+            let quotient = binary(dag::ARITH_DIV, product, scale);
+            let neg = Expr::new(
+                TY_LENGTH_ID,
+                E::Unary {
+                    opcode: OP_PURE_ARITH,
+                    mode: dag::ARITH_NEG,
+                    value: quotient,
+                },
+            );
+            assert_eq!(
+                calc_terms(&neg),
+                Some(BTreeMap::from([(LEN_TAG_DP, (-8192f32).to_bits())]))
+            );
+        })
+        .map_err(|_| INVALID)?
+        .join()
+        .map_err(|_| INVALID)
 }

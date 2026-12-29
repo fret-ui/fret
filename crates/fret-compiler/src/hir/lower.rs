@@ -57,6 +57,7 @@ pub(crate) fn lower_incremental(
     let count = root.children_with_tokens().len().min(8192);
     let mut b = Builder::default();
     let mut scratch = LowerScratch::default();
+    let mut parents = Vec::new();
     let mut roots = Vec::with_capacity(count);
     b.cols.reserve(n, count);
     b.map.reserve(n, count);
@@ -104,7 +105,12 @@ pub(crate) fn lower_incremental(
         b.reset();
         b.alias = kind == ItemKind::PureAlias;
         scratch.reset();
-        let result = scratch.walk(&mut b, node, K::Module, Mode::Contract)?;
+        let result = scratch.walk(
+            &mut b,
+            node,
+            &mut parents,
+            GreenCursor::children_with_tokens,
+        )?;
         let Value::Group(fields) = result else {
             return Err(ArenaError);
         };
@@ -381,8 +387,8 @@ struct Ancestor<'a> {
     pending: usize,
 }
 
-// Only these checkpoints survive a recursive visit. Keep token processing and
-// reduction in separate frames even when the compiler builds without optimization.
+// Lexical checkpoints for one open green node. Reduced children stay in the
+// shared value stack until this node closes.
 struct WalkFrame<'a> {
     start: usize,
     scope: usize,
@@ -400,6 +406,14 @@ struct WalkFrame<'a> {
     binder: Option<&'a str>,
     source_tok_end: Option<usize>,
     source_ref_end: Option<usize>,
+}
+struct OpenNode<'a, I> {
+    node: GreenCursor<'a>,
+    parent: K,
+    mode: Mode,
+    remaining: I,
+    frame: WalkFrame<'a>,
+    checkpoint: ChildCheckpoint,
 }
 struct ChildCheckpoint {
     from: usize,
@@ -460,29 +474,39 @@ impl<'a> LowerScratch<'a> {
             }
         }
     }
-    fn walk(
+    // The green child iterator has an opaque type. Infer it once at the call
+    // site so all declarations reuse one contiguous stack without boxing cursors.
+    fn walk<I: Iterator<Item = GreenElementRef<'a>>>(
         &mut self,
         b: &mut Builder<'a>,
-        n: GreenCursor<'a>,
-        parent: K,
-        mode: Mode,
+        mut n: GreenCursor<'a>,
+        parents: &mut Vec<OpenNode<'a, I>>,
+        children_of: impl Fn(GreenCursor<'a>) -> I,
     ) -> Result<Value<'a>, ArenaError> {
+        let (mut parent, mut mode) = (K::Module, Mode::Contract);
         let mut frame = self.enter_node(n, parent, mode)?;
-        self.walk_children(b, n, parent, mode, &mut frame)?;
-        self.finish_node(b, n, parent, mode, frame)
-    }
-
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn walk_children(
-        &mut self,
-        b: &mut Builder<'a>,
-        n: GreenCursor<'a>,
-        parent: K,
-        mode: Mode,
-        frame: &mut WalkFrame<'a>,
-    ) -> Result<(), ArenaError> {
-        let k = n.kind();
-        for child in n.children_with_tokens() {
+        let mut children = children_of(n);
+        loop {
+            let k = n.kind();
+            let Some(child) = children.next() else {
+                let v = self.finish_node(b, n, parent, mode, frame)?;
+                let node = n;
+                let Some(saved) = parents.pop() else {
+                    return Ok(v);
+                };
+                n = saved.node;
+                parent = saved.parent;
+                mode = saved.mode;
+                children = saved.remaining;
+                frame = saved.frame;
+                self.after_child(&mut frame, n.kind(), parent, node, saved.checkpoint)?;
+                self.stack.push(Child {
+                    k,
+                    span: node.range(),
+                    v,
+                });
+                continue;
+            };
             let ck = child.kind();
             if ck.is_trivia() {
                 if ck == K::DocComment {
@@ -491,7 +515,7 @@ impl<'a> LowerScratch<'a> {
                 continue;
             }
             match child {
-                GreenElementRef::Token(t) => self.lower_token(b, n, parent, mode, frame, t)?,
+                GreenElementRef::Token(t) => self.lower_token(b, n, parent, mode, &mut frame, t)?,
                 GreenElementRef::Node(node) => {
                     // The parser reports duplicate patch arguments. Discard the
                     // repeated subtree before it can allocate unreachable arena rows.
@@ -506,21 +530,23 @@ impl<'a> LowerScratch<'a> {
                     {
                         continue;
                     }
-                    let checkpoint = self.before_child(frame, k, ck)?;
-                    let v = self.walk(b, node, k, mode.child(k, ck))?;
-                    self.after_child(frame, k, parent, node, checkpoint)?;
-                    self.stack.push(Child {
-                        k: ck,
-                        span: node.range(),
-                        v,
+                    let checkpoint = self.before_child(&frame, k, ck)?;
+                    parents.push(OpenNode {
+                        node: n,
+                        parent,
+                        mode,
+                        remaining: children,
+                        frame,
+                        checkpoint,
                     });
+                    (n, parent, mode) = (node, k, mode.child(k, ck));
+                    frame = self.enter_node(n, parent, mode)?;
+                    children = children_of(n);
                 }
             }
         }
-        Ok(())
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn enter_node(
         &mut self,
         n: GreenCursor<'a>,
@@ -650,7 +676,6 @@ impl<'a> LowerScratch<'a> {
         })
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn lower_token(
         &mut self,
         b: &mut Builder<'a>,
@@ -741,7 +766,6 @@ impl<'a> LowerScratch<'a> {
         Ok(())
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn before_child(
         &mut self,
         frame: &WalkFrame<'a>,
@@ -787,7 +811,6 @@ impl<'a> LowerScratch<'a> {
         })
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn after_child(
         &mut self,
         frame: &mut WalkFrame<'a>,
@@ -922,7 +945,6 @@ impl<'a> LowerScratch<'a> {
         Ok(())
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn finish_node(
         &mut self,
         b: &mut Builder<'a>,

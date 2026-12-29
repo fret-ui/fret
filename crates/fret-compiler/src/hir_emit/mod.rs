@@ -126,6 +126,8 @@ struct Image {
     outputs: BTreeMap<(OwnerId, String), BTreeMap<String, (u16, u16)>>,
     row_entries: BTreeMap<OwnerId, String>,
     active_functions: BTreeSet<OwnerId>,
+    builtin_folds: crate::model::tokens::FoldMemo,
+    declaration_results: BTreeMap<(OwnerId, Option<u16>), Expr>,
     // Only nested pure calls in the same root expansion share results.
     function_results: BTreeMap<(OwnerId, Option<u16>), FunctionResult>,
     strings: Strings,
@@ -742,8 +744,9 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                 else {
                     continue;
                 };
-                let Some(V::String(key)) =
-                    resolver.eval_const_expr(owner, body, *k, &BTreeMap::new(), None)
+                let Some(key) = resolver
+                    .eval_const_expr(owner, body, *k, &BTreeMap::new(), None)
+                    .and_then(V::into_string)
                 else {
                     continue;
                 };
@@ -790,8 +793,9 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                     for arg in fields.get(body.args()).unwrap_or_default() {
                         if let HirArg::Named(k, e) = *arg
                             && body.text(k) == Some("lang")
-                            && let Some(V::String(locale)) =
-                                resolver.eval_const_expr(owner, body, e, &BTreeMap::new(), None)
+                            && let Some(locale) = resolver
+                                .eval_const_expr(owner, body, e, &BTreeMap::new(), None)
+                                .and_then(V::into_string)
                         {
                             resources.locales.insert(locale);
                         }
@@ -799,8 +803,9 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                 }
                 if let HirAttr::Property(Some(key), value) = *attr
                     && body.text(key) == Some("lang")
-                    && let Some(V::String(locale)) =
-                        resolver.eval_const_expr(owner, body, value, &BTreeMap::new(), None)
+                    && let Some(locale) = resolver
+                        .eval_const_expr(owner, body, value, &BTreeMap::new(), None)
+                        .and_then(V::into_string)
                 {
                     resources.locales.insert(locale);
                 }
@@ -912,14 +917,14 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             secret_mask_table_offset: 0,
         };
         image.bus.externs.insert(key.clone(), desc);
-        let root = Expr {
+        let root = Expr::new(
             ty,
-            kind: E::Load {
+            E::Load {
                 opcode: OP_LOAD_EXTERN,
                 a: id,
                 b: 0,
             },
-        };
+        );
         image.globals.insert((origin, member), root.clone());
         let dag_idx = count(image.dags.len())?;
         image.dags.push(Dag {
@@ -1138,7 +1143,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
         if image.static_refs.contains_key(&meta.dag) {
             continue;
         }
-        let pooled = if meta.style_prop.as_deref() == Some("bg_image") {
+        if meta.style_prop.as_deref() == Some("bg_image") {
             let reference = image.pools.bg_image(
                 &root_expr,
                 &image.types,
@@ -1148,27 +1153,18 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             )?;
             if reference.0 != 0 {
                 image.static_refs.insert(meta.dag, reference);
-                true
-            } else {
-                false
             }
         } else if let Some(prop) = meta
             .style_prop
             .as_deref()
             .filter(|name| *name == "text_style" || emit::pools::Metric::named(name).is_some())
         {
-            image.metric_binding(meta.dag, prop, &root_expr, meta.pkg, role, font_count)?
+            image.metric_binding(meta.dag, prop, &root_expr, meta.pkg, role, font_count)?;
         } else {
             let reference = image.pools.binding(&root_expr, role, &profile)?;
             if reference.0 != 0 {
                 image.static_refs.insert(meta.dag, reference);
-                true
-            } else {
-                false
             }
-        };
-        if !pooled {
-            emit::pools::count_dynamic_slots(&root_expr, &mut admission);
         }
     }
 
@@ -1457,7 +1453,32 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
     } else {
         crate::HostTypes::default()
     };
-    let dags = dag::encode(&image.dags, &types, role, profile.allow_mod_hdr_headroom)?;
+    let dags = dag::encode(
+        &image.dags,
+        &types,
+        role,
+        profile.allow_mod_hdr_headroom,
+        &mut |dag, failure| {
+            if let Some((owner, id)) = dag.root.preorder().find_map(|node| node.site) {
+                image.diagnostic = Some(CompilerDiagnostic::error(
+                    "E611",
+                    u.path(owner.file),
+                    u.snapshot(owner.file)
+                        .and_then(|snap| sema::checked_span(snap, owner, id)),
+                    failure.to_string(),
+                ));
+            }
+        },
+    )?;
+    dags.count_dynamic_slots(
+        role,
+        image
+            .static_refs
+            .keys()
+            .chain(image.metric_refs.keys())
+            .copied(),
+        &mut admission,
+    )?;
     let uses_hdr = image.token_uses_hdr || image.dags.iter().any(|d| expr_uses_hdr(&d.root));
 
     sections.push(container::admission(&admission));

@@ -2,6 +2,55 @@ use super::*;
 use crate::model::nodes::{Controller, NativeProperty};
 use crate::model::resources::{mod_composite_property, mod_property_cost};
 
+// Only the active owner borrows the image and resolver. Calls suspend the
+// remaining owner-local state until their records or value have been emitted.
+pub(super) struct SuspendedOwner<'a> {
+    id: u16,
+    origin: OwnerId,
+    kind: DagOwnerKind,
+    body: &'a BodyHir,
+    locals: BTreeMap<String, Expr>,
+    bindings: Vec<Binding>,
+    guards: Vec<u32>,
+    params: Vec<(u16, u16)>,
+    records: Vec<records::Record>,
+    style: guards::StyleScope,
+    depth: u16,
+    pruned_ifs: HashMap<Block, bool>,
+}
+impl<'a> Owner<'a, '_> {
+    pub(super) fn enter_owner(&mut self, origin: OwnerId, body: &'a BodyHir) -> SuspendedOwner<'a> {
+        SuspendedOwner {
+            id: self.id,
+            origin: std::mem::replace(&mut self.origin, origin),
+            kind: self.kind,
+            body: std::mem::replace(&mut self.body, body),
+            locals: std::mem::take(&mut self.locals),
+            bindings: std::mem::take(&mut self.bindings),
+            guards: std::mem::take(&mut self.guards),
+            params: std::mem::take(&mut self.params),
+            records: std::mem::take(&mut self.records),
+            style: std::mem::take(&mut self.style),
+            depth: std::mem::take(&mut self.depth),
+            pruned_ifs: std::mem::take(&mut self.pruned_ifs),
+        }
+    }
+    pub(super) fn resume_owner(&mut self, saved: SuspendedOwner<'a>) {
+        self.id = saved.id;
+        self.origin = saved.origin;
+        self.kind = saved.kind;
+        self.body = saved.body;
+        self.locals = saved.locals;
+        self.bindings = saved.bindings;
+        self.guards = saved.guards;
+        self.params = saved.params;
+        self.records = saved.records;
+        self.style = saved.style;
+        self.depth = saved.depth;
+        self.pruned_ifs = saved.pruned_ifs;
+    }
+}
+
 pub(super) struct Record {
     pub(super) tag: Tag,
     pub(super) name: Option<String>,
@@ -43,6 +92,50 @@ fn portal(b: &BodyHir, st: HirStmt) -> Option<Handle<Attachment>> {
 type StyleArm = (Option<ExprId>, Option<Handle<HirPattern>>, Block);
 
 type NodeContext<'a> = (&'a str, &'a mut BTreeMap<String, u32>, Option<Block>, bool);
+struct NodeFields {
+    name: String,
+    values: BTreeMap<String, u32>,
+    children: Option<Block>,
+    root: bool,
+}
+enum RecordJob<'d> {
+    Build(&'d str, &'d [String], bool),
+    Block(Block, Tag, Option<Box<NodeFields>>),
+    Conditional(Block),
+}
+type RecordFrame<'s, 'c, 'a, 'u, 'd> = crate::hir::worklist::Frame<
+    's,
+    'c,
+    Owner<'a, 'u>,
+    RecordJob<'d>,
+    Result<BTreeMap<String, u32>>,
+>;
+impl Owner<'_, '_> {
+    pub(super) fn build(&mut self, name: &str, entries: &[String], public: bool) -> Result<()> {
+        self.emit_records(RecordJob::Build(name, entries, public))
+    }
+    fn emit_records(&mut self, root: RecordJob<'_>) -> Result<()> {
+        crate::hir::worklist::run(self, root, async |mut frame, job| {
+            match job {
+                RecordJob::Build(name, entries, public) => {
+                    frame.emit_owner(name, entries, public).await?
+                }
+                RecordJob::Conditional(block) => frame.conditional(block).await?,
+                RecordJob::Block(block, tag, mut fields) => {
+                    let context = fields
+                        .as_mut()
+                        .map(|f| (f.name.as_str(), &mut f.values, f.children, f.root));
+                    frame.emit_block(block, tag, context).await?;
+                    if let Some(f) = fields {
+                        return Ok(f.values);
+                    }
+                }
+            }
+            Ok(BTreeMap::new())
+        })
+        .map(drop)
+    }
+}
 type DelayedHandler = (usize, Block, BTreeMap<String, Expr>, usize);
 struct NodeRecord {
     idx: usize,
@@ -178,19 +271,38 @@ impl Owner<'_, '_> {
     ) -> Result<u32> {
         self.bind_ex(idx, name, value, slot, None)
     }
+}
 
-    pub(super) fn build(&mut self, name: &str, entries: &[String], public: bool) -> Result<()> {
-        let skin = self.origin.local.kind == ItemKind::Skin;
-        self.index_guards();
+impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    async fn block(&mut self, block: Block, tag: Tag, node: Option<NodeContext<'_>>) -> Result<()> {
+        if let Some((name, values, children, root)) = node {
+            let context = NodeFields {
+                name: name.to_owned(),
+                values: std::mem::take(values),
+                children,
+                root,
+            };
+            *values = self
+                .child(RecordJob::Block(block, tag, Some(Box::new(context))))
+                .await?;
+        } else {
+            self.child(RecordJob::Block(block, tag, None)).await?;
+        }
+        Ok(())
+    }
+    async fn emit_owner(&mut self, name: &str, entries: &[String], public: bool) -> Result<()> {
+        let owner = &mut **self;
+        let skin = owner.origin.local.kind == ItemKind::Skin;
+        owner.index_guards();
         let reflect_parameters = !entries.is_empty();
         let ports = if public { entries } else { &[] };
         let host_entry = !ports.is_empty();
-        let first_dag = self.image.dags.len();
+        let first_dag = owner.image.dags.len();
         let mut param_reflections: Vec<(u16, usize, String, u16)> = Vec::new();
-        let root = self.start(
+        let root = owner.start(
             if skin {
                 Tag::Skin
-            } else if self.origin.local.kind == ItemKind::Keyframes {
+            } else if owner.origin.local.kind == ItemKind::Keyframes {
                 Tag::Keyframes
             } else {
                 Tag::Component
@@ -198,29 +310,29 @@ impl Owner<'_, '_> {
             Some(name),
         );
         for name in ports {
-            for &stmt in self.body.stmts() {
+            for &stmt in owner.body.stmts() {
                 let HirStmt::Declare(Declaration::Output, block) = stmt else {
                     continue;
                 };
-                let Some(output) = target(self.body, block) else {
+                let Some(output) = target(owner.body, block) else {
                     continue;
                 };
-                let ty = self
+                let ty = owner
                     .body
                     .block(block)
                     .ok_or(INVALID)?
                     .iter()
                     .find_map(|s| match *s {
-                        HirStmt::Type(t) => self.image.annotations.get(&(self.origin, t)),
+                        HirStmt::Type(t) => owner.image.annotations.get(&(owner.origin, t)),
                         _ => None,
                     });
                 if let Some(&ty) = ty {
-                    self.image.bus.entry_ports.insert(
+                    owner.image.bus.entry_ports.insert(
                         (name.clone(), output),
                         EntryPortDesc {
                             comp_name_hash: 0,
                             port_name_hash: 0,
-                            type_layout_hash: self.image.types.abi_hash(ty),
+                            type_layout_hash: owner.image.types.abi_hash(ty),
                             port_kind: EntryPortKind::Out,
                             flags: 0,
                             port_id: 0,
@@ -228,11 +340,11 @@ impl Owner<'_, '_> {
                     );
                 }
             }
-            let matching_events: Vec<(String, Payload)> = self
+            let matching_events: Vec<(String, Payload)> = owner
                 .image
                 .events
                 .iter()
-                .filter(|((owner, _), _)| *owner == self.origin)
+                .filter(|((origin, _), _)| *origin == owner.origin)
                 .map(|((_, event), fields)| (event.clone(), fields.clone()))
                 .collect();
             for (event, fields) in matching_events {
@@ -240,7 +352,8 @@ impl Owner<'_, '_> {
                     [] => None,
                     [(None, t)] => Some(*t),
                     _ => Some(
-                        self.image
+                        owner
+                            .image
                             .types
                             .anonymous(
                                 NominalTypeKind::Struct,
@@ -252,12 +365,12 @@ impl Owner<'_, '_> {
                             .map_err(|_| CAP)?,
                     ),
                 };
-                self.image.bus.entry_ports.insert(
+                owner.image.bus.entry_ports.insert(
                     (name.clone(), event),
                     EntryPortDesc {
                         comp_name_hash: 0,
                         port_name_hash: 0,
-                        type_layout_hash: ty.map_or(0, |t| self.image.types.abi_hash(t)),
+                        type_layout_hash: ty.map_or(0, |t| owner.image.types.abi_hash(t)),
                         port_kind: EntryPortKind::Event,
                         flags: 0,
                         port_id: 0,
@@ -265,10 +378,11 @@ impl Owner<'_, '_> {
                 );
             }
         }
-        self.rec_mut(root)?.entries = if entries.is_empty() {
-            self.image
+        owner.rec_mut(root)?.entries = if entries.is_empty() {
+            owner
+                .image
                 .row_entries
-                .get(&self.origin)
+                .get(&owner.origin)
                 .cloned()
                 .into_iter()
                 .collect()
@@ -311,10 +425,8 @@ impl Owner<'_, '_> {
                 }
                 HirStmt::Wraps(_, Some(_)) => {}
                 HirStmt::Wraps(e, None) => {
-                    self.start(
-                        Tag::WrapsClause,
-                        sema::body_path_string(self.body, e).as_deref(),
-                    );
+                    let path = sema::body_path_string(self.body, e);
+                    self.start(Tag::WrapsClause, path.as_deref());
                 }
                 HirStmt::Motion(Motion::Frame, block) => {
                     let b = self.body;
@@ -347,7 +459,7 @@ impl Owner<'_, '_> {
                         return Err(INVALID);
                     }
                     let record = self.records.len();
-                    self.block(block, Tag::Frame, None)?;
+                    self.block(block, Tag::Frame, None).await?;
                     let emits = self
                         .records
                         .get(record + 1..)
@@ -357,12 +469,11 @@ impl Owner<'_, '_> {
                     if emits && self.kind == DagOwnerKind::ModSkin {
                         return Err(LoadError::ModPolicyOrBoundsViolation);
                     }
-                    self.image
-                        .frames
-                        .push((self.id, count(record)?, pos, emits));
+                    let id = self.id;
+                    self.image.frames.push((id, count(record)?, pos, emits));
                 }
                 HirStmt::Control(Control::Scope, block) => {
-                    self.block(block, Tag::ComponentBody, None)?
+                    self.block(block, Tag::ComponentBody, None).await?
                 }
                 HirStmt::Skin(s) => {
                     let effects = self.body.skins().get(s).ok_or(INVALID)?.effects;
@@ -377,7 +488,7 @@ impl Owner<'_, '_> {
                     {
                         return Err(LoadError::ModPolicyOrBoundsViolation);
                     }
-                    self.block(effects, Tag::SkinBody, None)?;
+                    self.block(effects, Tag::SkinBody, None).await?;
                 }
                 HirStmt::Declare(Declaration::MaxDepth, fields) => {
                     let remaining = self
@@ -391,10 +502,10 @@ impl Owner<'_, '_> {
                             let key = self.body.text(k).ok_or(INVALID)?;
                             self.locals.insert(
                                 key.into(),
-                                Expr {
-                                    ty: TY_INT_ID,
-                                    kind: E::Constant(Constant::Bits(u64::from(remaining))),
-                                },
+                                Expr::new(
+                                    TY_INT_ID,
+                                    E::Constant(Constant::Bits(u64::from(remaining))),
+                                ),
                             );
                         }
                     }
@@ -429,25 +540,26 @@ impl Owner<'_, '_> {
                     self.bind(
                         pidx,
                         &pname,
-                        Expr {
+                        Expr::new(
                             ty,
-                            kind: E::Load {
+                            E::Load {
                                 opcode: OP_LOAD_PARAM,
                                 a: slot,
                                 b: 0,
                             },
-                        },
+                        ),
                         None,
                     )?;
                 }
             }
         }
-        for r in &mut self.records {
+        let owner = &mut **self;
+        for r in &mut owner.records {
             for (at, handle, field) in std::mem::take(&mut r.output_patches) {
-                if let Some(&(slot, _)) = self
+                if let Some(&(slot, _)) = owner
                     .image
                     .outputs
-                    .get(&(self.origin, handle))
+                    .get(&(owner.origin, handle))
                     .and_then(|m| m.get(&field))
                 {
                     *r.payload.get_mut(at).ok_or(INVALID)? = u32::from(slot);
@@ -456,7 +568,9 @@ impl Owner<'_, '_> {
         }
         self.end(root)
     }
+}
 
+impl Owner<'_, '_> {
     pub(super) fn context(&mut self, name: &str) -> Result<()> {
         if self.origin.local.kind == ItemKind::Keymap {
             let root = self.start(Tag::Keymap, Some(name));
@@ -531,14 +645,14 @@ impl Owner<'_, '_> {
             }
             self.locals.insert(
                 local.unwrap_or(name),
-                Expr {
+                Expr::new(
                     ty,
-                    kind: E::Load {
+                    E::Load {
                         opcode: OP_LOAD_CONTEXT,
                         a: slot,
                         b: 0,
                     },
-                },
+                ),
             );
         }
         Ok(())
@@ -616,34 +730,34 @@ impl Owner<'_, '_> {
                 rec.payload.push(0);
             }
             if ty == TY_NUMBER_ID && matches!(value.ty, TY_INT_ID | TY_RATIO_ID) {
-                value = crate::model::tokens::fold(Expr {
+                value = crate::model::tokens::fold(Expr::new(
                     ty,
-                    kind: E::Unary {
+                    E::Unary {
                         opcode: OP_PURE_ARITH,
                         mode: dag::ARITH_NUMBER,
-                        value: Box::new(value),
+                        value,
                     },
-                });
+                ));
             }
             self.bind(idx, name, value, Some(slot))?;
         }
         self.locals.insert(
             name.into(),
-            Expr {
+            Expr::new(
                 ty,
-                kind: E::Load {
+                E::Load {
                     opcode: OP_LOAD_PARAM,
                     a: slot,
                     b: 0,
                 },
-            },
+            ),
         );
         Ok(Some((slot, idx, name.to_owned(), ty)))
     }
+}
 
-    // Unoptimized builds reserve space for every match arm. Keep setup, per-statement
-    // work and delayed handlers off the recursive block/node path.
-    pub(super) fn block(
+impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    async fn emit_block(
         &mut self,
         block: Block,
         tag: Tag,
@@ -678,18 +792,20 @@ impl Owner<'_, '_> {
             if tag == Tag::NodeBody && portal(b, st).is_some() {
                 continue;
             }
-            self.block_stmt(st, tag, &mut node, native, &mut delayed)?;
+            self.block_stmt(st, tag, &mut node, native, &mut delayed)
+                .await?;
         }
         if !delayed.is_empty() {
-            self.delayed_handlers(delayed, &node)?;
+            self.delayed_handlers(delayed, &node).await?;
         }
         if let Some(locals) = parent_locals {
             self.locals = locals;
         }
         self.end(idx)
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
+impl Owner<'_, '_> {
     fn export_events(&mut self) -> Result<()> {
         let b = self.body;
         // Native wrappers look up the exported event on the component body
@@ -715,9 +831,10 @@ impl Owner<'_, '_> {
         }
         Ok(())
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn block_stmt(
+impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    async fn block_stmt(
         &mut self,
         st: HirStmt,
         tag: Tag,
@@ -731,18 +848,20 @@ impl Owner<'_, '_> {
             HirStmt::Motion(Motion::Choreography, fields) => self.choreography(fields),
             HirStmt::Modifier(_) if tag == Tag::Frame => Ok(()),
             HirStmt::Control(Control::Scope, scope) if tag == Tag::Frame => {
-                self.block(scope, Tag::SkinLeafBody, None)
+                self.block(scope, Tag::SkinLeafBody, None).await
             }
-            HirStmt::Control(Control::If, block) => self.conditional(block),
+            HirStmt::Control(Control::If, block) => self.conditional(block).await,
             HirStmt::Control(Control::Override, fields) => {
-                self.skin_part(fields, Tag::OverridePart)
+                self.skin_part(fields, Tag::OverridePart).await
             }
-            HirStmt::Control(Control::Part, fields) => self.skin_part(fields, Tag::PartSkin),
+            HirStmt::Control(Control::Part, fields) => self.skin_part(fields, Tag::PartSkin).await,
             HirStmt::Control(Control::Mask, block) => self.context_mask(block),
             HirStmt::Control(Control::CommandContext, block) => {
-                self.block(block, Tag::CommandContext, None)
+                self.block(block, Tag::CommandContext, None).await
             }
-            HirStmt::Control(Control::Match, block) => self.match_node(block, tag == Tag::Handler),
+            HirStmt::Control(Control::Match, block) => {
+                self.match_node(block, tag == Tag::Handler).await
+            }
             HirStmt::Control(Control::On(_), block) if native => {
                 delayed.push((
                     self.records.len(),
@@ -756,7 +875,7 @@ impl Owner<'_, '_> {
                 let ctx = node
                     .as_ref()
                     .map(|(t, vals, children, _)| (*t, &**vals, *children));
-                self.on(block, ctx)
+                self.on(block, ctx).await
             }
             HirStmt::Control(Control::Set, block) => self.set(block),
             HirStmt::Control(Control::Spread(_), fields) => self.skin_spread(fields),
@@ -764,12 +883,12 @@ impl Owner<'_, '_> {
             HirStmt::Control(Control::Emit, fields) => self.emit(fields),
             HirStmt::Control(Control::WriteIntent, fields) => self.write_intent(fields),
             HirStmt::Control(Control::Fill(_), block) => {
-                self.fill(block, node.as_ref().map(|v| v.0))
+                self.fill(block, node.as_ref().map(|v| v.0)).await
             }
-            HirStmt::Slot(id) => self.slot(id),
-            HirStmt::Forward(h) => self.forward(h, node.as_ref().map(|v| v.0)),
+            HirStmt::Slot(id) => self.slot(id).await,
+            HirStmt::Forward(h) => self.forward(h, node.as_ref().map(|v| v.0)).await,
             HirStmt::Control(Control::ExportGroup(_), block) => {
-                self.export_group(block, node.as_ref().map(|v| v.0))
+                self.export_group(block, node.as_ref().map(|v| v.0)).await
             }
             HirStmt::Declare(
                 kind @ (Declaration::Let
@@ -778,28 +897,29 @@ impl Owner<'_, '_> {
                 | Declaration::Output),
                 block,
             ) => self.local(kind, block),
-            HirStmt::Control(Control::For, block) => self.for_loop(block),
+            HirStmt::Control(Control::For, block) => self.for_loop(block).await,
             HirStmt::Control(op @ (Control::Provide(_) | Control::Consume(_)), block) => {
                 self.channel(block, op)
             }
-            HirStmt::Node(id) => self.node(id, b.nodes().get(id).ok_or(INVALID)?),
+            HirStmt::Node(id) => self.node(id, b.nodes().get(id).ok_or(INVALID)?).await,
             HirStmt::Attr(a) => self.attribute(a, tag, node),
             HirStmt::StateScope(_) | HirStmt::Pattern(_) => Ok(()),
-            HirStmt::Rule(_) | HirStmt::SkinMatch(_) => self.style_rule(st, node),
+            HirStmt::Rule(_) | HirStmt::SkinMatch(_) => self.style_rule(st, node).await,
             _ => Err(INVALID),
         }
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn skin_part(&mut self, fields: Block, tag: Tag) -> Result<()> {
+    async fn skin_part(&mut self, fields: Block, tag: Tag) -> Result<()> {
         let b = self.body;
         let name = target(b, fields).ok_or(INVALID)?;
         let r = self.start(tag, Some(&name));
-        self.block(nested(b, fields, Control::Scope)?, Tag::SkinLeafBody, None)?;
+        self.block(nested(b, fields, Control::Scope)?, Tag::SkinLeafBody, None)
+            .await?;
         self.end(r)
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
+impl Owner<'_, '_> {
     fn context_mask(&mut self, block: Block) -> Result<()> {
         let b = self.body;
         let key = target(b, block)
@@ -809,16 +929,12 @@ impl Owner<'_, '_> {
         self.bind(
             r,
             &format!("@command_mask:{key}"),
-            Expr {
-                ty: TY_BOOL_ID,
-                kind: E::Constant(Constant::Bits(1)),
-            },
+            Expr::new(TY_BOOL_ID, E::Constant(Constant::Bits(1))),
             None,
         )?;
         Ok(())
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn skin_spread(&mut self, fields: Block) -> Result<()> {
         let b = self.body;
         let name = target(b, fields).ok_or(INVALID)?;
@@ -845,20 +961,22 @@ impl Owner<'_, '_> {
         }
         self.end(r)
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn export_group(&mut self, block: Block, tag: Option<&str>) -> Result<()> {
+impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    async fn export_group(&mut self, block: Block, tag: Option<&str>) -> Result<()> {
         let b = self.body;
         for s in b.block(block).ok_or(INVALID)? {
             let HirStmt::Forward(h) = *s else {
                 return Err(INVALID);
             };
-            self.forward(h, tag)?;
+            self.forward(h, tag).await?;
         }
         Ok(())
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
+impl Owner<'_, '_> {
     fn attribute(
         &mut self,
         a: Handle<HirAttr>,
@@ -986,10 +1104,7 @@ impl Owner<'_, '_> {
             None
         };
         let mut expr = if ink.is_some() {
-            Expr {
-                ty: TY_COLOR_ID,
-                kind: E::Constant(Constant::Color([0; 4])),
-            }
+            Expr::new(TY_COLOR_ID, E::Constant(Constant::Color([0; 4])))
         } else if let Some((op, block)) = channel {
             let bind = self.start(Tag::Binding, None);
             let mut value = None;
@@ -1065,12 +1180,12 @@ impl Owner<'_, '_> {
                 .ok_or(INVALID)?;
         }
         if param.is_none() && matches!(label, "cols" | "rows") && expr.ty == TY_TRACK_SIZE_ID {
-            expr = Expr {
-                ty: self.image.types.list(TY_TRACK_SIZE_ID).map_err(|_| CAP)?,
-                kind: E::Composite {
+            expr = Expr::new(
+                self.image.types.list(TY_TRACK_SIZE_ID).map_err(|_| CAP)?,
+                E::Composite {
                     slots: vec![(0, expr)],
                 },
-            };
+            );
         }
         if param.is_none()
             && matches!(label, "shadow" | "box_shadow")
@@ -1109,27 +1224,27 @@ impl Owner<'_, '_> {
                         fields.map(|(name, t)| (name.to_owned(), t)).to_vec(),
                     )
                     .map_err(|_| CAP)?;
-                expr = Expr {
-                    ty: ty | (expr.ty & NULLABLE_TYPE_BIT),
-                    kind: E::Reorder {
-                        receiver: Box::new(expr),
+                expr = Expr::new(
+                    ty | (expr.ty & NULLABLE_TYPE_BIT),
+                    E::Reorder {
+                        receiver: expr,
                         indices,
                     },
-                };
+                );
             }
         }
         if matches!(expr.ty, TY_INT_ID | TY_RATIO_ID)
             && (hint.map(|t| t & !NULLABLE_TYPE_BIT) == Some(TY_NUMBER_ID)
                 || matches!(native, Some(NativeProperty::Exact(TY_NUMBER_ID))))
         {
-            expr = crate::model::tokens::fold(Expr {
-                ty: TY_NUMBER_ID,
-                kind: E::Unary {
+            expr = crate::model::tokens::fold(Expr::new(
+                TY_NUMBER_ID,
+                E::Unary {
                     opcode: OP_PURE_ARITH,
                     mode: dag::ARITH_NUMBER,
-                    value: Box::new(expr),
+                    value: expr,
                 },
-            });
+            ));
         }
         if expr.ty == TY_LENGTH_ID && hint == Some(TY_SIZE_SPEC_ID) {
             expr = expression::as_size(expr);
@@ -1285,14 +1400,14 @@ impl Owner<'_, '_> {
                         .ok_or(INVALID)?
                         .1
                         .clone(),
-                    _ => Expr {
+                    _ => Expr::new(
                         ty,
-                        kind: E::Field {
-                            receiver: Box::new(expr.clone()),
+                        E::Field {
+                            receiver: expr.clone(),
                             index,
                             optional: false,
                         },
-                    },
+                    ),
                 };
                 self.bind(r, &field, value, None)?;
             }
@@ -1335,7 +1450,6 @@ impl Owner<'_, '_> {
         Ok(())
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn rule_arms(&self, st: HirStmt) -> Result<Vec<StyleArm>> {
         let b = self.body;
         Ok(match st {
@@ -1368,7 +1482,6 @@ impl Owner<'_, '_> {
         })
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn start_style_arm(
         &mut self,
         condition: Option<ExprId>,
@@ -1432,9 +1545,10 @@ impl Owner<'_, '_> {
         self.rec_mut(r)?.payload.push(dag);
         Ok(r)
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn style_rule(&mut self, st: HirStmt, node: &mut Option<NodeContext<'_>>) -> Result<()> {
+impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    async fn style_rule(&mut self, st: HirStmt, node: &mut Option<NodeContext<'_>>) -> Result<()> {
         let arms = self.rule_arms(st)?;
         let ladder = arms.len() > 1;
         let mut remaining = None;
@@ -1447,14 +1561,16 @@ impl Owner<'_, '_> {
             let child_ctx = node
                 .as_ref()
                 .map(|(n, _, children, root)| (*n, &mut conditional, *children, *root));
-            self.block(effects, Tag::WhenBlock, child_ctx)?;
+            self.block(effects, Tag::WhenBlock, child_ctx).await?;
             self.style.cascade = parent;
             self.inherit_secret_style(node, conditional);
             self.end(r)?;
         }
         Ok(())
     }
+}
 
+impl Owner<'_, '_> {
     fn inherit_secret_style(
         &self,
         node: &mut Option<NodeContext<'_>>,
@@ -1475,9 +1591,10 @@ impl Owner<'_, '_> {
 
     // Native event types depend on all body properties. Check handlers last,
     // then restore their lexical record positions without reordering the DAG.
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn delayed_handlers(
+impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    async fn delayed_handlers(
         &mut self,
         delayed: Vec<DelayedHandler>,
         node: &Option<NodeContext<'_>>,
@@ -1491,7 +1608,7 @@ impl Owner<'_, '_> {
             let ctx = node
                 .as_ref()
                 .map(|(t, vals, children, _)| (*t, &**vals, *children));
-            self.on(block, ctx)?;
+            self.on(block, ctx).await?;
             let len = self.records.len().checked_sub(begin).ok_or(INVALID)?;
             for (i, rec) in self
                 .records
@@ -1518,6 +1635,7 @@ impl Owner<'_, '_> {
                     }
                 }
             }
+            let owner_id = self.id;
             let (tracks, rem) = self
                 .image
                 .tracks
@@ -1528,7 +1646,7 @@ impl Owner<'_, '_> {
                 return Err(INVALID);
             }
             for track in tracks {
-                if u16::from_le_bytes([track[14], track[15]]) == self.id {
+                if u16::from_le_bytes([track[14], track[15]]) == owner_id {
                     let pos = u32::from_le_bytes([track[28], track[29], track[30], track[31]]);
                     let updated = pos.checked_add(count(len)?).ok_or(CAP)?;
                     track
@@ -1546,7 +1664,13 @@ impl Owner<'_, '_> {
 
     // A first call can allocate a specialized owner while the caller still has
     // bindings to emit. Keep its records until its turn in the template section.
-    fn instantiate(&mut self, origin: OwnerId, rank: usize, id: u16, node: NodeId) -> Result<()> {
+    async fn instantiate(
+        &mut self,
+        origin: OwnerId,
+        rank: usize,
+        id: u16,
+        node: NodeId,
+    ) -> Result<()> {
         let proj = self.image.projections.get(&rank).ok_or(INVALID)?;
         let caller = proj.caller;
         let reserved = proj.reserved;
@@ -1564,24 +1688,18 @@ impl Owner<'_, '_> {
         let base_name = snap.items().name(item).ok_or(INVALID)?;
         let slots = (self.image.next_slot, self.image.next_state);
         self.image.activate(origin, rank);
-        let mut owner = Owner {
-            id,
-            origin,
-            kind: DagOwnerKind::AppComponent,
-            body,
-            image: self.image,
-            resolver: self.resolver,
-            locals: BTreeMap::new(),
-            bindings: Vec::new(),
-            guards: Vec::new(),
-            params: Vec::new(),
-            records: Vec::new(),
-            depth: rec_depth,
-            style: Default::default(),
-            pruned_ifs,
-        };
-        owner.build(base_name, &[], false)?;
-        let staged = (owner.bindings, owner.records);
+        let caller = self.enter_owner(origin, body);
+        self.id = id;
+        self.kind = DagOwnerKind::AppComponent;
+        self.depth = rec_depth;
+        self.pruned_ifs = pruned_ifs;
+        let built = self.child(RecordJob::Build(base_name, &[], false)).await;
+        let staged = (
+            std::mem::take(&mut self.bindings),
+            std::mem::take(&mut self.records),
+        );
+        self.resume_owner(caller);
+        built?;
         self.image.staged.insert(id, staged);
         self.image.next_slot = slots.0.checked_add(reserved).ok_or(CAP)?;
         self.image.next_state = slots.1;
@@ -1589,17 +1707,18 @@ impl Owner<'_, '_> {
         Ok(())
     }
 
-    fn node(&mut self, node: Handle<HirNode>, n: &HirNode) -> Result<()> {
+    async fn node(&mut self, node: Handle<HirNode>, n: &HirNode) -> Result<()> {
         let parent_count = std::mem::take(&mut self.style.count);
         let mut record = self.start_node(node, n)?;
         for &s in self.body.block(n.children).ok_or(INVALID)? {
-            self.node_child(node, n, &mut record, s)?;
+            self.node_child(node, n, &mut record, s).await?;
         }
         self.style.count = parent_count;
-        self.finish_node(node, n, record)
+        self.finish_node(node, n, record).await
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
+impl Owner<'_, '_> {
     fn start_node(&mut self, node: NodeId, n: &HirNode) -> Result<NodeRecord> {
         let b = self.body;
         let tag = sema::nominal_name(b, n.tag).ok_or(INVALID)?;
@@ -1673,9 +1792,10 @@ impl Owner<'_, '_> {
             instantiated: false,
         })
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn node_child(
+impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    async fn node_child(
         &mut self,
         node: NodeId,
         n: &HirNode,
@@ -1708,10 +1828,11 @@ impl Owner<'_, '_> {
                         Some(n.children),
                         record.wrapper_root,
                     )),
-                )?;
+                )
+                .await?;
                 if let (Some(callee), Some((rank, id))) = (record.callee, record.variant) {
                     record.instantiated = true;
-                    self.instantiate(callee, rank, id, node)?;
+                    self.instantiate(callee, rank, id, node).await?;
                 }
             }
             HirStmt::Control(Control::Scope, block) => {
@@ -1727,15 +1848,17 @@ impl Owner<'_, '_> {
                         Some(n.children),
                         record.wrapper_root,
                     )),
-                )?;
+                )
+                .await?;
                 self.scroll_scope_refs(start)?;
             }
             _ => return Err(INVALID),
         }
         Ok(())
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
+impl Owner<'_, '_> {
     fn node_part(&mut self, part: Handle<VisualPart>) -> Result<()> {
         let b = self.body;
         let part = b.parts().get(part).ok_or(INVALID)?;
@@ -1759,7 +1882,6 @@ impl Owner<'_, '_> {
         Ok(())
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn scroll_scope_refs(&mut self, start: usize) -> Result<()> {
         if start >= 2
             && self
@@ -1776,9 +1898,10 @@ impl Owner<'_, '_> {
         }
         Ok(())
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn finish_node(&mut self, node: NodeId, n: &HirNode, record: NodeRecord) -> Result<()> {
+impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    async fn finish_node(&mut self, node: NodeId, n: &HirNode, record: NodeRecord) -> Result<()> {
         let NodeRecord {
             idx,
             tag,
@@ -1793,7 +1916,7 @@ impl Owner<'_, '_> {
             self.providers(idx, n)?;
         }
         if !instantiated && let (Some(callee), Some((rank, id))) = (callee, variant) {
-            self.instantiate(callee, rank, id, node)?;
+            self.instantiate(callee, rank, id, node).await?;
         }
         if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &tag)
             && sym.kind == ItemKind::Component
@@ -1889,7 +2012,9 @@ impl Owner<'_, '_> {
         }
         self.end(idx)
     }
+}
 
+impl Owner<'_, '_> {
     // Match the loader's sibling scopes. Branches are transparent and inactive
     // arms participate in correspondence just like the selected arm.
     fn loop_symbols(&mut self) -> Result<()> {
@@ -2047,23 +2172,38 @@ impl Owner<'_, '_> {
     }
 }
 
+#[test]
+fn shared_dag_strings_recheck_null_in_required_positions() {
+    let null = Expr::new(TY_NULL_LITERAL, E::Constant(Constant::Bits(0)));
+    let expr = Expr::new(
+        TY_STRING_ID,
+        E::Coalesce {
+            left: null.clone(),
+            right: null,
+        },
+    );
+    assert!(!collect_static_strings(&expr, &mut BTreeSet::new(), false));
+}
+
 fn collect_static_strings(expr: &Expr, out: &mut BTreeSet<String>, allow_null: bool) -> bool {
-    match &expr.kind {
-        _ if expr.ty == TY_NULL_LITERAL => allow_null,
-        E::Constant(Constant::String(s)) if !s.is_empty() => {
-            out.insert(s.clone());
-            true
+    let mut pending = vec![(expr, allow_null)];
+    let mut seen = std::collections::HashSet::new();
+    while let Some((expr, allow_null)) = pending.pop() {
+        if !seen.insert((expr.id(), allow_null)) {
+            continue;
         }
-        E::Branch { yes, no, .. } => {
-            collect_static_strings(yes, out, allow_null)
-                && collect_static_strings(no, out, allow_null)
+        match &expr.kind {
+            _ if expr.ty == TY_NULL_LITERAL && allow_null => {}
+            _ if expr.ty == TY_NULL_LITERAL => return false,
+            E::Constant(Constant::String(s)) if !s.is_empty() => {
+                out.insert(s.clone());
+            }
+            E::Branch { yes, no, .. } => pending.extend([(no, allow_null), (yes, allow_null)]),
+            E::Coalesce { left, right } => pending.extend([(right, allow_null), (left, true)]),
+            _ => return false,
         }
-        E::Coalesce { left, right } => {
-            collect_static_strings(left, out, true)
-                && collect_static_strings(right, out, allow_null)
-        }
-        _ => false,
     }
+    true
 }
 
 impl Owner<'_, '_> {
@@ -2114,21 +2254,18 @@ impl Owner<'_, '_> {
                     .find(|(s, _)| *s == old_slot)
                     .map(|(_, e)| e.clone())
                     .ok_or(INVALID)?,
-                _ => Expr {
-                    ty: field_ty,
-                    kind: E::Field {
-                        receiver: Box::new(value.clone()),
+                _ => Expr::new(
+                    field_ty,
+                    E::Field {
+                        receiver: value.clone(),
                         index: old_slot,
                         optional: false,
                     },
-                },
+                ),
             };
             slots.push((short(new_idx)?, field_expr));
         }
-        Ok(Expr {
-            ty,
-            kind: E::Composite { slots },
-        })
+        Ok(Expr::new(ty, E::Composite { slots }))
     }
 
     fn directive(&mut self, id: Handle<Attachment>) -> Result<()> {
@@ -2223,10 +2360,7 @@ impl Owner<'_, '_> {
                         }
                         (
                             "action",
-                            Expr {
-                                ty: TY_STRING_ID,
-                                kind: E::Constant(Constant::String(host.clone())),
-                            },
+                            Expr::new(TY_STRING_ID, E::Constant(Constant::String(host.clone()))),
                         )
                     }
                     _ => (
@@ -2252,10 +2386,7 @@ impl Owner<'_, '_> {
             self.bind(
                 payload,
                 "@scroll_scope:",
-                Expr {
-                    ty: TY_BOOL_ID,
-                    kind: E::Constant(Constant::Bits(1)),
-                },
+                Expr::new(TY_BOOL_ID, E::Constant(Constant::Bits(1))),
                 None,
             )?;
         }
@@ -2293,15 +2424,15 @@ impl Owner<'_, '_> {
                 let mut value = if key == "visual_from"
                     && let Some(n) = sema::dot_member_name(b, e)
                 {
-                    Expr {
-                        ty: TY_U64_ID,
-                        kind: E::Constant(Constant::Bits(blake3_64(n.as_bytes()))),
-                    }
+                    Expr::new(
+                        TY_U64_ID,
+                        E::Constant(Constant::Bits(blake3_64(n.as_bytes()))),
+                    )
                 } else if let Some(n) = alias {
-                    Expr {
-                        ty: TY_U64_ID,
-                        kind: E::Constant(Constant::Bits(blake3_64(n.as_bytes()))),
-                    }
+                    Expr::new(
+                        TY_U64_ID,
+                        E::Constant(Constant::Bits(blake3_64(n.as_bytes()))),
+                    )
                 } else if key == "anchor_to" && field == "size" {
                     use fret_loader::schema::AnchorSizeKeyword;
                     let keyword =
@@ -2323,10 +2454,7 @@ impl Owner<'_, '_> {
                     } else {
                         keyword(e).ok_or(INVALID)?.flags()
                     };
-                    Expr {
-                        ty: TY_U64_ID,
-                        kind: E::Constant(Constant::Bits(flags)),
-                    }
+                    Expr::new(TY_U64_ID, E::Constant(Constant::Bits(flags)))
                 } else if key == "material" && field.is_empty() {
                     let v = self.expr(e, Some(TY_STRING_ID))?;
                     let folded = crate::model::tokens::fold(v.clone());
@@ -2361,10 +2489,10 @@ impl Owner<'_, '_> {
                     && matches!(field, "" | "seat")
                     && let Some(role_name) = sema::dot_member_name(b, e)
                 {
-                    value = Expr {
-                        ty: TY_STRING_ID,
-                        kind: E::Constant(Constant::String(role_name.to_owned())),
-                    };
+                    value = Expr::new(
+                        TY_STRING_ID,
+                        E::Constant(Constant::String(role_name.to_owned())),
+                    );
                 }
                 self.bind(rec, &format!("@{key}:{field}"), value, None)?;
             }
@@ -2583,31 +2711,40 @@ impl Owner<'_, '_> {
 // The ABI accelerates conjunctions of positive and negative pseudo-state tests.
 // More general guards retain a DAG reference and no prefilter.
 pub(super) fn pseudo_masks(expr: &Expr) -> Option<[u32; 2]> {
-    match &expr.kind {
-        E::Load {
-            opcode: OP_LOAD_PSEUDO_STATE,
-            a,
-            b,
-        } => Some([u32::from(*a) | u32::from(*b) << 16, 0]),
-        E::Unary {
-            opcode: OP_PURE_ARITH,
-            mode: dag::ARITH_NOT,
-            value,
-        } => match value.kind {
+    let mut masks = [0; 2];
+    let mut pending = vec![expr];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(expr) = pending.pop() {
+        if !seen.insert(expr.id()) {
+            continue;
+        }
+        match &expr.kind {
             E::Load {
                 opcode: OP_LOAD_PSEUDO_STATE,
                 a,
                 b,
-            } => Some([0, u32::from(a) | u32::from(b) << 16]),
-            _ => None,
-        },
-        E::Branch { condition, yes, no } if matches!(no.kind, E::Constant(Constant::Bits(0))) => {
-            let [a, b] = pseudo_masks(condition)?;
-            let [c, d] = pseudo_masks(yes)?;
-            Some([a | c, b | d])
+            } => masks[0] |= u32::from(*a) | u32::from(*b) << 16,
+            E::Unary {
+                opcode: OP_PURE_ARITH,
+                mode: dag::ARITH_NOT,
+                value,
+            } => match value.kind {
+                E::Load {
+                    opcode: OP_LOAD_PSEUDO_STATE,
+                    a,
+                    b,
+                } => masks[1] |= u32::from(a) | u32::from(b) << 16,
+                _ => return None,
+            },
+            E::Branch { condition, yes, no }
+                if matches!(no.kind, E::Constant(Constant::Bits(0))) =>
+            {
+                pending.extend([yes, condition]);
+            }
+            _ => return None,
         }
-        _ => None,
     }
+    Some(masks)
 }
 
 fn nested(b: &BodyHir, block: Block, kind: Control) -> Result<Block> {
@@ -2762,7 +2899,7 @@ impl Image {
                 style: Default::default(),
                 pruned_ifs: HashMap::new(),
             };
-            owner.block(block, Tag::ModPartBody, None)?;
+            owner.emit_records(RecordJob::Block(block, Tag::ModPartBody, None))?;
             let part_tracks = std::mem::replace(&mut owner.image.tracks, saved_tracks);
             let track_count = part_tracks.len() / ROM_MOTION_TRACK_LEN;
             let peak = sema::expr::hir_mod_track_peak(body, origin, block, owner.resolver)
@@ -2911,14 +3048,14 @@ impl Owner<'_, '_> {
         self.end(root)?;
         self.locals.insert(
             name.into(),
-            Expr {
+            Expr::new(
                 ty,
-                kind: E::Load {
+                E::Load {
                     opcode: OP_LOAD_STATE,
                     a: slot,
                     b: 0,
                 },
-            },
+            ),
         );
         Ok(())
     }
@@ -2944,8 +3081,10 @@ impl Owner<'_, '_> {
         r.payload.push(0);
         Ok(())
     }
+}
 
-    fn conditional(&mut self, block: Block) -> Result<()> {
+impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    async fn conditional(&mut self, block: Block) -> Result<()> {
         let b = self.body;
         let old = self.locals.clone();
         let handler = b
@@ -2966,10 +3105,10 @@ impl Owner<'_, '_> {
         let test = b.block(scopes.next().ok_or(INVALID)?).ok_or(INVALID)?;
         let recursive = self.pruned_ifs.get(&block).copied();
         let value = match *test {
-            [HirStmt::Expr(_)] if recursive.is_some() => Expr {
-                ty: TY_BOOL_ID,
-                kind: E::Constant(Constant::Bits(u64::from(recursive == Some(true)))),
-            },
+            [HirStmt::Expr(_)] if recursive.is_some() => Expr::new(
+                TY_BOOL_ID,
+                E::Constant(Constant::Bits(u64::from(recursive == Some(true)))),
+            ),
             [HirStmt::Expr(e)] => self.expr(e, Some(TY_BOOL_ID))?,
             [HirStmt::Control(Control::IfLet, s)] => {
                 self.rec_mut(root)?.flags = 1;
@@ -2988,13 +3127,15 @@ impl Owner<'_, '_> {
                 self.end(pat)?;
                 self.end(let_id)?;
                 let v = self.expr(e, None)?;
-                let unary = |ty, opcode, mode, value| Expr {
-                    ty,
-                    kind: E::Unary {
-                        opcode,
-                        mode,
-                        value: Box::new(value),
-                    },
+                let unary = |ty, opcode, mode, value| {
+                    Expr::new(
+                        ty,
+                        E::Unary {
+                            opcode,
+                            mode,
+                            value,
+                        },
+                    )
                 };
                 self.locals.insert(
                     b.text(sym).ok_or(INVALID)?.into(),
@@ -3023,7 +3164,8 @@ impl Owner<'_, '_> {
                 scopes.next().ok_or(INVALID)?,
                 if handler { Tag::Handler } else { Tag::Body },
                 None,
-            )?;
+            )
+            .await?;
         }
         self.locals = old;
         let mut no = u32::MAX;
@@ -3043,9 +3185,12 @@ impl Owner<'_, '_> {
                 for &s in b.block(other).ok_or(INVALID)? {
                     match s {
                         HirStmt::Control(Control::Scope | Control::Handler, body) => {
-                            self.block(body, if handler { Tag::Handler } else { Tag::Body }, None)?
+                            self.block(body, if handler { Tag::Handler } else { Tag::Body }, None)
+                                .await?
                         }
-                        HirStmt::Control(Control::If, nested) => self.conditional(nested)?,
+                        HirStmt::Control(Control::If, nested) => {
+                            self.child(RecordJob::Conditional(nested)).await?;
+                        }
                         _ => return Err(INVALID),
                     }
                 }
@@ -3055,44 +3200,49 @@ impl Owner<'_, '_> {
         self.rec_mut(root)?.payload.extend([test, yes, no]);
         self.end(root)
     }
+}
 
+impl Owner<'_, '_> {
     fn forward_value(&mut self, e: ExprId, hint: Option<u16>) -> Result<Expr> {
         let b = self.body;
-        Ok(
-            if let Some(&HirExpr::Binary {
-                op: BinaryOp::Coalesce,
-                lhs,
-                rhs,
-            }) = b.exprs().get(sema::unwrap_group(b, e))
-            {
-                let yes = self.expr(lhs, hint)?;
-                let mut base = &yes;
-                while let E::Field { receiver, .. } = &base.kind {
-                    base = receiver;
-                }
-                let E::Load { a, .. } = base.kind else {
-                    return Err(INVALID);
-                };
-                let no = self.forward_value(rhs, Some(yes.ty))?;
-                expression::branch(
-                    Expr {
-                        ty: TY_BOOL_ID,
-                        kind: E::Load {
-                            opcode: OP_IS_PROVIDED,
-                            a,
-                            b: 0,
-                        },
-                    },
-                    yes,
-                    no,
-                )
-            } else {
-                self.expr(e, hint)?
-            },
-        )
+        let (mut e, mut hint) = (e, hint);
+        let mut pending = Vec::new();
+        while let Some(&HirExpr::Binary {
+            op: BinaryOp::Coalesce,
+            lhs,
+            rhs,
+        }) = b.exprs().get(sema::unwrap_group(b, e))
+        {
+            let yes = self.expr(lhs, hint)?;
+            let mut base = &yes;
+            while let E::Field { receiver, .. } = &base.kind {
+                base = receiver;
+            }
+            let E::Load { a, .. } = base.kind else {
+                return Err(INVALID);
+            };
+            hint = Some(yes.ty);
+            pending.push((a, yes));
+            e = rhs;
+        }
+        let mut value = self.expr(e, hint)?;
+        while let Some((a, yes)) = pending.pop() {
+            let provided = Expr::new(
+                TY_BOOL_ID,
+                E::Load {
+                    opcode: OP_IS_PROVIDED,
+                    a,
+                    b: 0,
+                },
+            );
+            value = expression::branch(provided, yes, value);
+        }
+        Ok(value)
     }
+}
 
-    fn forward(&mut self, h: Handle<Forward>, tag: Option<&str>) -> Result<()> {
+impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    async fn forward(&mut self, h: Handle<Forward>, tag: Option<&str>) -> Result<()> {
         let b = self.body;
         let f = b.forwards().get(h).ok_or(INVALID)?;
         let inner = f.inner.and_then(|n| b.text(n));
@@ -3140,14 +3290,14 @@ impl Owner<'_, '_> {
                     self.rec_mut(arg)?
                         .payload
                         .extend([count(i)?, u32::from(slot)]);
-                    args.push(Expr {
+                    args.push(Expr::new(
                         ty,
-                        kind: E::Load {
+                        E::Load {
                             opcode: OP_LOAD_PARAM,
                             a: slot,
                             b: 0,
                         },
-                    });
+                    ));
                 }
                 let slot = self.start(Tag::Slot, outer);
                 let payload = nested(b, f.payload, Control::Scope).unwrap_or(f.payload);
@@ -3162,7 +3312,7 @@ impl Owner<'_, '_> {
                     self.end(head)?;
                 }
                 if let Ok(body) = nested(b, payload, Control::Scope) {
-                    self.block(body, Tag::Body, None)?;
+                    self.block(body, Tag::Body, None).await?;
                 } else if !f.has_binder_list {
                     self.rec_mut(r)?.flags = ROM_FILL_RELAY;
                 }
@@ -3188,14 +3338,14 @@ impl Owner<'_, '_> {
                         .extend([count(i)?, u32::from(slot)]);
                     args.push((
                         key,
-                        Expr {
+                        Expr::new(
                             ty,
-                            kind: E::Load {
+                            E::Load {
                                 opcode: OP_LOAD_PARAM,
                                 a: slot,
                                 b: 0,
                             },
-                        },
+                        ),
                     ));
                 }
                 let body = self.start(Tag::Handler, None);
@@ -3217,7 +3367,7 @@ impl Owner<'_, '_> {
         }
     }
 
-    fn fill(&mut self, block: Block, tag: Option<&str>) -> Result<()> {
+    async fn fill(&mut self, block: Block, tag: Option<&str>) -> Result<()> {
         let b = self.body;
         let name = b
             .block(block)
@@ -3230,11 +3380,14 @@ impl Owner<'_, '_> {
         let r = self.start(Tag::FillSlot, name);
         let outer = self.locals.clone();
         self.fill_args(block, r, name, tag)?;
-        self.block(nested(b, block, Control::Scope)?, Tag::Body, None)?;
+        self.block(nested(b, block, Control::Scope)?, Tag::Body, None)
+            .await?;
         self.locals = outer;
         self.end(r)
     }
+}
 
+impl Owner<'_, '_> {
     fn fill_args(
         &mut self,
         block: Block,
@@ -3292,14 +3445,14 @@ impl Owner<'_, '_> {
                         .extend([count(index)?, u32::from(slot)]);
                     self.locals.insert(
                         n.to_owned(),
-                        Expr {
+                        Expr::new(
                             ty,
-                            kind: E::Load {
+                            E::Load {
                                 opcode: OP_LOAD_PARAM,
                                 a: slot,
                                 b: 0,
                             },
-                        },
+                        ),
                     );
                 }
             }
@@ -3344,7 +3497,10 @@ impl Owner<'_, '_> {
             .insert((self.origin, name.unwrap_or_default().to_owned()), fields);
         Ok(())
     }
-    fn slot(&mut self, id: SlotId) -> Result<()> {
+}
+
+impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    async fn slot(&mut self, id: SlotId) -> Result<()> {
         let b = self.body;
         let slot = b.slots().get(id).ok_or(INVALID)?;
         let r = self.start(Tag::Slot, slot.name.and_then(|s| b.text(s)));
@@ -3352,7 +3508,8 @@ impl Owner<'_, '_> {
             self.slot_args(slot.contract, slot.name.and_then(|k| b.text(k)))?;
         }
         if slot.has_fallback {
-            self.block(nested(b, slot.contract, Control::Scope)?, Tag::Body, None)?;
+            self.block(nested(b, slot.contract, Control::Scope)?, Tag::Body, None)
+                .await?;
         }
         self.end(r)
     }
@@ -3364,8 +3521,10 @@ impl Owner<'_, '_> {
         self.start(Tag::LocalBind, Some(name));
         self.end(p)
     }
+}
 
-    fn for_loop(&mut self, block: Block) -> Result<()> {
+impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    async fn for_loop(&mut self, block: Block) -> Result<()> {
         let b = self.body;
         let old = self.locals.clone();
         let root = self.start(Tag::ForNode, None);
@@ -3447,14 +3606,14 @@ impl Owner<'_, '_> {
         {
             let slot = self.image.next_slot;
             self.image.next_slot = slot.checked_add(1).ok_or(CAP)?;
-            let value = Expr {
-                ty: if idx == 0 { elem } else { index_ty },
-                kind: E::Load {
+            let value = Expr::new(
+                if idx == 0 { elem } else { index_ty },
+                E::Load {
                     opcode: OP_LOAD_PARAM,
                     a: slot,
                     b: 0,
                 },
-            };
+            );
             match *b.patterns().get(p).ok_or(INVALID)? {
                 HirPattern::Bind(k) => {
                     let name = b.text(k).ok_or(INVALID)?;
@@ -3511,7 +3670,8 @@ impl Owner<'_, '_> {
             digest as u32,
             (digest >> 32) as u32,
         ]);
-        self.block(nested(b, block, Control::Scope)?, Tag::Body, None)?;
+        self.block(nested(b, block, Control::Scope)?, Tag::Body, None)
+            .await?;
         self.locals = old;
         self.end(root)
     }
@@ -3520,45 +3680,49 @@ impl Owner<'_, '_> {
 impl Owner<'_, '_> {
     // Only the outer pattern resolves to the arm binding. Payloads have their own subtrees.
     fn pattern_records(&mut self, p: Handle<HirPattern>, binding: Option<u32>) -> Result<()> {
-        let b = self.body;
-        let pat = self.start(Tag::Pattern, None);
-        let case = self.start(Tag::Case, None);
-        self.rec_mut(pat)?.refs.extend(binding);
-        self.rec_mut(case)?.refs.extend(binding);
-        match *b.patterns().get(p).ok_or(INVALID)? {
-            HirPattern::Variant(e, args, _) => {
-                let tag = if sema::dot_member_name(b, e).is_some() {
-                    Tag::DotCase
-                } else {
-                    Tag::VariantName
-                };
-                let variant = self.start(tag, None);
-                self.rec_mut(variant)?.refs.extend(binding);
-                for &stmt in b.block(args).ok_or(INVALID)? {
-                    let HirStmt::Pattern(arg) = stmt else {
-                        continue;
+        crate::hir::worklist::run(self, (p, binding), async |mut frame, (p, binding)| {
+            let b = frame.body;
+            let pat = frame.start(Tag::Pattern, None);
+            let case = frame.start(Tag::Case, None);
+            frame.rec_mut(pat)?.refs.extend(binding);
+            frame.rec_mut(case)?.refs.extend(binding);
+            match *b.patterns().get(p).ok_or(INVALID)? {
+                HirPattern::Variant(e, args, _) => {
+                    let tag = if sema::dot_member_name(b, e).is_some() {
+                        Tag::DotCase
+                    } else {
+                        Tag::VariantName
                     };
-                    let (name, child) = match *b.patterns().get(arg).ok_or(INVALID)? {
-                        HirPattern::Named(k, child) => (b.text(k), child),
-                        _ => (None, arg),
-                    };
-                    let item = self.start(Tag::PatArg, name);
-                    self.pattern_records(child, None)?;
-                    self.end(item)?;
+                    let variant = frame.start(tag, None);
+                    frame.rec_mut(variant)?.refs.extend(binding);
+                    for &stmt in b.block(args).ok_or(INVALID)? {
+                        let HirStmt::Pattern(arg) = stmt else {
+                            continue;
+                        };
+                        let (name, child) = match *b.patterns().get(arg).ok_or(INVALID)? {
+                            HirPattern::Named(k, child) => (b.text(k), child),
+                            _ => (None, arg),
+                        };
+                        let item = frame.start(Tag::PatArg, name);
+                        frame.child((child, None)).await?;
+                        frame.end(item)?;
+                    }
+                    frame.end(variant)?;
                 }
-                self.end(variant)?;
+                HirPattern::Bind(k) => {
+                    let local = frame.start(Tag::LocalBind, b.text(k));
+                    frame.rec_mut(local)?.refs.extend(binding);
+                }
+                _ => {}
             }
-            HirPattern::Bind(k) => {
-                let local = self.start(Tag::LocalBind, b.text(k));
-                self.rec_mut(local)?.refs.extend(binding);
-            }
-            _ => {}
-        }
-        self.end(case)?;
-        self.end(pat)
+            frame.end(case)?;
+            frame.end(pat)
+        })
     }
+}
 
-    fn match_node(&mut self, block: Block, handler: bool) -> Result<()> {
+impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    async fn match_node(&mut self, block: Block, handler: bool) -> Result<()> {
         let b = self.body;
         let root = self.start(
             if handler {
@@ -3585,14 +3749,14 @@ impl Owner<'_, '_> {
             let dag = self.bind(root, "match", value, Some(slot))?;
             (
                 dag,
-                Expr {
+                Expr::new(
                     ty,
-                    kind: E::Load {
+                    E::Load {
                         opcode: OP_LOAD_STATE,
                         a: slot,
                         b: 0,
                     },
-                },
+                ),
             )
         } else {
             (self.bind(root, "match", value.clone(), None)?, value)
@@ -3625,8 +3789,8 @@ impl Owner<'_, '_> {
             let idx = count(self.records.len())?;
             self.rec_mut(r)?.payload.extend([dag, idx]);
             match kind {
-                Control::Scope => self.block(body, Tag::Body, None)?,
-                Control::Handler => self.block(body, Tag::Handler, None)?,
+                Control::Scope => self.block(body, Tag::Body, None).await?,
+                Control::Handler => self.block(body, Tag::Handler, None).await?,
                 Control::Emit => self.emit(body)?,
                 Control::Set => self.set(body)?,
                 Control::WriteIntent => self.write_intent(body)?,
@@ -3637,7 +3801,9 @@ impl Owner<'_, '_> {
         }
         self.end(root)
     }
+}
 
+impl Owner<'_, '_> {
     fn wrapped_controller(&self) -> Option<Controller> {
         self.image
             .controllers
@@ -3934,8 +4100,10 @@ impl Owner<'_, '_> {
                 .collect(),
         ))
     }
+}
 
-    fn on(
+impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    async fn on(
         &mut self,
         block: Block,
         node: Option<(&str, &BTreeMap<String, u32>, Option<Block>)>,
@@ -4056,21 +4224,23 @@ impl Owner<'_, '_> {
                                 .extend([count(index)?, u32::from(slot)]);
                             self.locals.insert(
                                 n.to_owned(),
-                                Expr {
+                                Expr::new(
                                     ty,
-                                    kind: E::Load {
+                                    E::Load {
                                         opcode: OP_LOAD_PARAM,
                                         a: slot,
                                         b: 0,
                                     },
-                                },
+                                ),
                             );
                         }
                     }
                     position += 1;
                 }
-                HirStmt::Control(Control::Handler, body) => self.block(body, Tag::Handler, None)?,
-                HirStmt::Control(Control::Match, block) => self.match_node(block, true)?,
+                HirStmt::Control(Control::Handler, body) => {
+                    self.block(body, Tag::Handler, None).await?
+                }
+                HirStmt::Control(Control::Match, block) => self.match_node(block, true).await?,
                 HirStmt::Control(Control::Set, s) => self.set(s)?,
                 HirStmt::Control(Control::Emit, fields) => self.emit(fields)?,
                 HirStmt::Control(Control::WriteIntent, fields) => self.write_intent(fields)?,
@@ -4080,7 +4250,9 @@ impl Owner<'_, '_> {
         self.locals = outer;
         self.end(r)
     }
+}
 
+impl Owner<'_, '_> {
     fn resolve_place(&self, name: &str) -> Result<Expr> {
         self.locals
             .get(name)
@@ -4104,28 +4276,28 @@ impl Owner<'_, '_> {
                     self.start(Tag::PlaceIndex, None);
                     let index = self.expr(block_expr(b, block)?, None)?;
                     let ty = self.image.types.list_elem(value.ty).ok_or(INVALID)?;
-                    value = Expr {
+                    value = Expr::new(
                         ty,
-                        kind: E::Index {
-                            receiver: Box::new(value),
-                            index: Box::new(index),
+                        E::Index {
+                            receiver: value,
+                            index,
                             optional: false,
                         },
-                    };
+                    );
                 }
                 HirStmt::Control(Control::Field, block) => {
                     let name = block_modifier(b, block).ok_or(INVALID)?;
                     self.start(Tag::PlaceField, Some(name));
                     for field in name.split('.') {
                         let (index, ty) = self.image.types.field(value.ty, field).ok_or(INVALID)?;
-                        value = Expr {
+                        value = Expr::new(
                             ty,
-                            kind: E::Field {
-                                receiver: Box::new(value),
+                            E::Field {
+                                receiver: value,
                                 index,
                                 optional: false,
                             },
-                        };
+                        );
                     }
                 }
                 HirStmt::Expr(_) | HirStmt::Label(_) | HirStmt::Binder(_) => (),

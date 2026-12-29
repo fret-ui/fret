@@ -34,14 +34,14 @@ pub(super) fn as_size(value: Expr) -> Expr {
         if let E::Constant(Constant::Bits(raw)) = value.kind {
             bits(TY_SIZE_SPEC_ID, raw)
         } else {
-            Expr {
-                ty: TY_SIZE_SPEC_ID,
-                kind: E::Unary {
+            Expr::new(
+                TY_SIZE_SPEC_ID,
+                E::Unary {
                     opcode: OP_PURE_ARITH,
                     mode: dag::ARITH_LENGTH_TO_SIZE,
-                    value: Box::new(value),
+                    value,
                 },
-            }
+            )
         }
     } else {
         value
@@ -52,28 +52,25 @@ fn as_track_size(value: Expr) -> Expr {
         if let E::Constant(Constant::Bits(raw)) = value.kind {
             bits(TY_TRACK_SIZE_ID, raw)
         } else {
-            Expr {
-                ty: TY_TRACK_SIZE_ID,
-                kind: E::Unary {
+            Expr::new(
+                TY_TRACK_SIZE_ID,
+                E::Unary {
                     opcode: OP_PURE_ARITH,
                     mode: dag::ARITH_LENGTH_TO_TRACK,
-                    value: Box::new(value),
+                    value,
                 },
-            }
+            )
         }
     } else {
         value
     }
 }
 fn bits(ty: u16, value: u64) -> Expr {
-    Expr {
-        ty,
-        kind: E::Constant(Constant::Bits(value)),
-    }
+    Expr::new(ty, E::Constant(Constant::Bits(value)))
 }
 pub(super) fn branch(condition: Expr, yes: Expr, no: Expr) -> Expr {
-    Expr {
-        ty: if no.ty == TY_NULL_LITERAL {
+    Expr::new(
+        if no.ty == TY_NULL_LITERAL {
             yes.ty | NULLABLE_TYPE_BIT
         } else if yes.ty == TY_NULL_LITERAL {
             no.ty | NULLABLE_TYPE_BIT
@@ -82,12 +79,8 @@ pub(super) fn branch(condition: Expr, yes: Expr, no: Expr) -> Expr {
         } else {
             yes.ty
         },
-        kind: E::Branch {
-            condition: Box::new(condition),
-            yes: Box::new(yes),
-            no: Box::new(no),
-        },
-    }
+        E::Branch { condition, yes, no },
+    )
 }
 fn dimensional(ty: u16) -> bool {
     matches!(ty, TY_LENGTH_ID | TY_ANGLE_ID | TY_DURATION_ID)
@@ -124,20 +117,27 @@ pub(super) fn constant(v: V, want: Option<u16>) -> Result<Expr> {
             }
             bits(ty, length_bits(unit_tag, f32::from_bits(value_bits)))
         }
-        V::String(s) => Expr {
-            ty: TY_STRING_ID,
-            kind: E::Constant(Constant::String(s)),
-        },
-        V::Color(_) | V::LinearColor(_) => Expr {
-            ty: TY_COLOR_ID,
-            kind: E::Constant(Constant::Color(
+        V::String(_) => Expr::new(
+            TY_STRING_ID,
+            E::Constant(Constant::String(v.into_string().ok_or(INVALID)?)),
+        ),
+        V::Color(_) | V::LinearColor(_) => Expr::new(
+            TY_COLOR_ID,
+            E::Constant(Constant::Color(
                 v.as_linear_rgba().ok_or(INVALID)?.map(f32::to_bits),
             )),
-        },
+        ),
         V::Null => bits(want.ok_or(INVALID)?, 0),
         _ => return Err(INVALID),
     })
 }
+enum ExprRequest {
+    Skin(ExprId),
+    Value(ExprId, Option<u16>, Option<usize>),
+    Material(ExprId),
+}
+type EmitFrame<'s, 'c, 'a, 'u> =
+    crate::hir::worklist::Frame<'s, 'c, Owner<'a, 'u>, ExprRequest, Result<Expr>>;
 impl Owner<'_, '_> {
     pub(super) fn expr(&mut self, id: ExprId, want: Option<u16>) -> Result<Expr> {
         self.expr_with_split(id, want, None)
@@ -149,11 +149,27 @@ impl Owner<'_, '_> {
         want: Option<u16>,
         split_owner: Option<usize>,
     ) -> Result<Expr> {
-        let value = self.expr_inner(id, want, split_owner)?;
-        self.coerce_expr(value, want)
+        self.emit_expr(ExprRequest::Value(id, want, split_owner))
+    }
+    pub(super) fn material_value(&mut self, id: ExprId) -> Result<Expr> {
+        self.emit_expr(ExprRequest::Material(id))
+    }
+    fn emit_expr(&mut self, root: ExprRequest) -> Result<Expr> {
+        let result =
+            crate::hir::worklist::run(self, root, async |mut frame, request| match request {
+                ExprRequest::Value(id, want, split) => {
+                    let value = frame.expr_inner(id, want, split).await?;
+                    Ok(frame.coerce_expr(value, want)?.at(frame.origin, id))
+                }
+                ExprRequest::Skin(id) => Ok(frame.emit_skin(id).await?.at(frame.origin, id)),
+                ExprRequest::Material(id) => {
+                    Ok(frame.emit_material(id).await?.at(frame.origin, id))
+                }
+            });
+        self.image.builtin_folds = Default::default();
+        result
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn coerce_expr(&self, value: Expr, want: Option<u16>) -> Result<Expr> {
         if want.map(crate::model::types::base) == Some(TY_NUMBER_ID)
             && matches!(value.ty, TY_INT_ID | TY_RATIO_ID)
@@ -161,14 +177,14 @@ impl Owner<'_, '_> {
             if let Some(number) = crate::model::tokens::fold_unary(dag::ARITH_NUMBER, &value) {
                 return Ok(bits(TY_NUMBER_ID, number));
             }
-            return Ok(Expr {
-                ty: TY_NUMBER_ID,
-                kind: E::Unary {
+            return Ok(Expr::new(
+                TY_NUMBER_ID,
+                E::Unary {
                     opcode: OP_PURE_ARITH,
                     mode: dag::ARITH_NUMBER,
-                    value: Box::new(value),
+                    value,
                 },
-            });
+            ));
         }
         if want == Some(TY_SIZE_SPEC_ID) && value.ty == TY_LENGTH_ID {
             return Ok(as_size(value));
@@ -176,16 +192,17 @@ impl Owner<'_, '_> {
         if let Some(ty) = want.map(crate::model::types::base)
             && self.image.types.secret_inner(ty) == Some(value.ty)
         {
-            return Ok(Expr {
-                ty,
-                kind: E::Wrap(Box::new(value)),
-            });
+            return Ok(Expr::new(ty, E::Wrap(value)));
         }
         Ok(value)
     }
+}
 
-    // Return each arm directly so unrelated temporaries never span a recursive call.
-    fn expr_inner(
+impl EmitFrame<'_, '_, '_, '_> {
+    async fn expr(&mut self, id: ExprId, want: Option<u16>) -> Result<Expr> {
+        self.child(ExprRequest::Value(id, want, None)).await
+    }
+    async fn expr_inner(
         &mut self,
         id: ExprId,
         want: Option<u16>,
@@ -219,7 +236,7 @@ impl Owner<'_, '_> {
             .or_else(|| self.image.layouts.get(&(self.origin, id)).copied())
             .map(|t| t & !NULLABLE_TYPE_BIT);
         match *b.exprs().get(id).ok_or(INVALID)? {
-            HirExpr::Block(block) => self.expr_block(block, want, split_owner),
+            HirExpr::Block(block) => self.expr_block(block, want, split_owner).await,
             HirExpr::Literal(Literal::Int(n)) if want == Some(TY_NUMBER_ID) => self.expr_number(n),
             HirExpr::HandleRef(k) => self.expr_handle(k),
             HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k))
@@ -236,37 +253,37 @@ impl Owner<'_, '_> {
             {
                 self.expr_asset(k, want)
             }
-            HirExpr::FmtString(args) => self.expr_format(args),
-            HirExpr::Match { input, arms } => self.expr_match(input, arms, want),
-            HirExpr::Record(args) => self.expr_record(id, args, want),
-            HirExpr::Tuple(args) if want.is_none() => self.expr_tuple(args),
-            HirExpr::List(args) if want.is_none() => self.expr_infer_list(id, args),
-            HirExpr::List(args) | HirExpr::Tuple(args) => self.expr_sequence(args, want),
+            HirExpr::FmtString(args) => self.expr_format(args).await,
+            HirExpr::Match { input, arms } => self.expr_match(input, arms, want).await,
+            HirExpr::Record(args) => self.expr_record(id, args, want).await,
+            HirExpr::Tuple(args) if want.is_none() => self.expr_tuple(args).await,
+            HirExpr::List(args) if want.is_none() => self.expr_infer_list(args).await,
+            HirExpr::List(args) | HirExpr::Tuple(args) => self.expr_sequence(args, want).await,
             HirExpr::Field {
                 base,
                 field,
                 optional,
                 ..
-            } => self.expr_field(id, base, field, optional),
+            } => self.expr_field(id, base, field, optional).await,
             HirExpr::Index {
                 base,
                 index,
                 optional,
-            } => self.expr_index(base, index, optional),
+            } => self.expr_index(base, index, optional).await,
             HirExpr::DotMember {
                 name,
                 args,
                 has_argument_list: true,
-            } if want.is_some() => self.expr_variant(id, name, args, want),
+            } if want.is_some() => self.expr_variant(id, name, args, want).await,
             HirExpr::Literal(Literal::Null) => Ok(bits(TY_NULL_LITERAL, 0)),
             HirExpr::Call { callee, args }
                 if sema::body_path_string(b, callee).as_deref() == Some("t") =>
             {
-                self.expr_translation(args)
+                self.expr_translation(args).await
             }
-            HirExpr::Call { callee, args } => self.expr_call(id, callee, args, want),
+            HirExpr::Call { callee, args } => self.expr_call(id, callee, args, want).await,
             HirExpr::TokenRef(segs, ns) => self.expr_token(segs, ns, want),
-            HirExpr::Ident(_) | HirExpr::Path(_) => self.expr_path(id, want),
+            HirExpr::Ident(_) | HirExpr::Path(_) => self.expr_path(id, want).await,
             HirExpr::DotMember {
                 name,
                 has_argument_list: false,
@@ -286,15 +303,14 @@ impl Owner<'_, '_> {
                 cond,
                 then_expr,
                 else_expr,
-            } => self.expr_ternary(cond, then_expr, else_expr, want),
-            HirExpr::Unary { op, expr } => self.expr_unary(op, expr, want),
-            HirExpr::Binary { op, lhs, rhs } => self.expr_binary(op, lhs, rhs, want),
+            } => self.expr_ternary(cond, then_expr, else_expr, want).await,
+            HirExpr::Unary { op, expr } => self.expr_unary(op, expr, want).await,
+            HirExpr::Binary { op, lhs, rhs } => self.expr_binary(op, lhs, rhs, want).await,
             _ => self.expr_constant(id, want),
         }
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_block(
+    async fn expr_block(
         &mut self,
         block: Block,
         want: Option<u16>,
@@ -324,14 +340,14 @@ impl Owner<'_, '_> {
                             _ => {}
                         }
                     }
-                    let mut v = self.expr(value.ok_or(INVALID)?, hint)?;
+                    let value = value.ok_or(INVALID)?;
+                    let mut v = self.expr(value, hint).await?;
                     let name = name.ok_or(INVALID)?;
                     // An inlined function has no template records of its own.
                     // Its let bindings must remain in the caller's expression.
                     if self.origin.local.kind != ItemKind::Fn
                         && self.kind == DagOwnerKind::AppComponent
-                        && (v.preorder_with_branch_depth().any(|(_, depth)| depth >= 16)
-                            || v.preorder().nth(127).is_some())
+                        && v.needs_split()
                     {
                         let slot = self.image.next_state;
                         self.image.next_state = slot.checked_add(1).ok_or(CAP)?;
@@ -346,26 +362,27 @@ impl Owner<'_, '_> {
                             self.bind(record, "let", v, Some(slot))?;
                             self.end(record)?;
                         }
-                        v = Expr {
+                        v = Expr::new(
                             ty,
-                            kind: E::Load {
+                            E::Load {
                                 opcode: OP_LOAD_STATE,
                                 a: slot,
                                 b: 0,
                             },
-                        };
+                        );
                     }
                     self.locals.insert(name.to_owned(), v);
                 }
                 _ => return Err(INVALID),
             }
         }
-        let value = self.expr(tail.ok_or(INVALID)?, want);
+        let value = self.expr(tail.ok_or(INVALID)?, want).await;
         self.locals = parent;
         value
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
+impl Owner<'_, '_> {
     fn expr_number(&mut self, n: Symbol) -> Result<Expr> {
         let b = self.body;
         let value = b
@@ -377,7 +394,6 @@ impl Owner<'_, '_> {
         Ok(bits(TY_NUMBER_ID, value.to_bits()))
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_handle(&mut self, k: Symbol) -> Result<Expr> {
         let b = self.body;
         Ok(bits(
@@ -386,7 +402,6 @@ impl Owner<'_, '_> {
         ))
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_asset(&mut self, k: Symbol, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let asset_ty = want.ok_or(INVALID)?;
@@ -400,15 +415,16 @@ impl Owner<'_, '_> {
         let &index = self.image.resolve_asset_id(pkg, &raw).ok_or(INVALID)?;
         Ok(bits(asset_ty, u64::from(index)))
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_format(&mut self, args: Slice<HirArg>) -> Result<Expr> {
+impl EmitFrame<'_, '_, '_, '_> {
+    async fn expr_format(&mut self, args: Slice<HirArg>) -> Result<Expr> {
         let b = self.body;
         let mut parts = Vec::new();
         for &arg in args.get(b.args()).ok_or(INVALID)? {
             parts.push(match arg {
                 HirArg::Interpolate(e, p) => (
-                    self.expr(e, None)?,
+                    self.expr(e, None).await?,
                     p.and_then(|k| b.text(k))
                         .map(|s| {
                             s.trim_start_matches([':', '.'])
@@ -432,16 +448,15 @@ impl Owner<'_, '_> {
                 _ => return Err(INVALID),
             });
         }
-        Ok(Expr {
-            ty: self.lift_if_secret(TY_STRING_ID, parts.iter().map(|(v, _)| v))?,
-            kind: E::Format(parts),
-        })
+        Ok(Expr::new(
+            self.lift_if_secret(TY_STRING_ID, parts.iter().map(|(v, _)| v))?,
+            E::Format(parts),
+        ))
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_match(&mut self, input: ExprId, arms: Block, want: Option<u16>) -> Result<Expr> {
+    async fn expr_match(&mut self, input: ExprId, arms: Block, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
-        let value = self.expr(input, None)?;
+        let value = self.expr(input, None).await?;
         let mut choices = Vec::new();
         for &s in b.block(arms).ok_or(INVALID)? {
             let HirStmt::ValueArm(arm) = s else {
@@ -452,7 +467,7 @@ impl Owner<'_, '_> {
             };
             let outer = self.locals.clone();
             let condition = self.pattern(p, &value)?;
-            let arm = self.expr(e, want)?;
+            let arm = self.expr(e, want).await?;
             let arm = if want == Some(TY_TRACK_SIZE_ID) {
                 as_track_size(arm)
             } else if want == Some(TY_SIZE_SPEC_ID) {
@@ -471,8 +486,12 @@ impl Owner<'_, '_> {
         Ok(result)
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_record(&mut self, id: ExprId, args: Slice<HirArg>, want: Option<u16>) -> Result<Expr> {
+    async fn expr_record(
+        &mut self,
+        id: ExprId,
+        args: Slice<HirArg>,
+        want: Option<u16>,
+    ) -> Result<Expr> {
         let b = self.body;
         let want = self
             .image
@@ -483,46 +502,43 @@ impl Owner<'_, '_> {
             .or(want);
         let args = args.get(b.args()).ok_or(INVALID)?;
         if let Some(ty) = want {
-            return self.record(args, ty);
+            return self.record(args, ty).await;
         }
-        self.inline_record(args, false)
+        self.inline_record(args, false).await
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_tuple(&mut self, args: Slice<HirArg>) -> Result<Expr> {
+    async fn expr_tuple(&mut self, args: Slice<HirArg>) -> Result<Expr> {
         let b = self.body;
-        let values = args
-            .get(b.args())
-            .ok_or(INVALID)?
-            .iter()
-            .map(|arg| match *arg {
-                HirArg::Value(e) => self.expr(e, None),
-                _ => Err(INVALID),
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let items = args.get(b.args()).ok_or(INVALID)?;
+        let mut values = Vec::with_capacity(items.len());
+        for &arg in items {
+            let HirArg::Value(e) = arg else {
+                return Err(INVALID);
+            };
+            values.push(self.expr(e, None).await?);
+        }
         self.pack_tuple(values)
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_infer_list(&mut self, id: ExprId, args: Slice<HirArg>) -> Result<Expr> {
+    async fn expr_infer_list(&mut self, slice: Slice<HirArg>) -> Result<Expr> {
         let b = self.body;
-        let args = args.get(b.args()).ok_or(INVALID)?;
+        let args = slice.get(b.args()).ok_or(INVALID)?;
         let Some(HirArg::Value(e)) = args.first() else {
             return Err(INVALID);
         };
-        let first = self.expr(*e, None)?;
+        let first = self.expr(*e, None).await?;
         let ty = self.image.types.list(first.ty).map_err(|_| CAP)?;
-        self.expr_inner(id, Some(ty), None)
+        self.expr_sequence(slice, Some(ty)).await
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_sequence(&mut self, args: Slice<HirArg>, want: Option<u16>) -> Result<Expr> {
+    async fn expr_sequence(&mut self, args: Slice<HirArg>, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let ty = want.ok_or(INVALID)?;
         let mut slots = Vec::new();
         for (index, arg) in args.get(b.args()).ok_or(INVALID)?.iter().enumerate() {
             if let HirArg::Spread(e) = *arg {
-                let E::Composite { slots: values } = self.expr(e, Some(ty))?.kind else {
+                let E::Composite { slots: values } = self.expr(e, Some(ty)).await?.into_kind()
+                else {
                     return Err(INVALID);
                 };
                 for (_, v) in values {
@@ -539,49 +555,46 @@ impl Owner<'_, '_> {
                 .list_elem(ty)
                 .or_else(|| self.image.types.get(ty)?.members.get(index).map(|m| m.1))
                 .ok_or(INVALID)?;
-            let mut val = self.expr(e, Some(hint))?;
+            let mut val = self.expr(e, Some(hint)).await?;
             if hint == TY_TRACK_SIZE_ID {
                 val = as_track_size(val);
             }
             slots.push((short(slots.len())?, val));
         }
-        Ok(Expr {
-            ty,
-            kind: E::Composite { slots },
-        })
+        Ok(Expr::new(ty, E::Composite { slots }))
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_field(
+    async fn expr_field(
         &mut self,
         id: ExprId,
         base: ExprId,
         field: Symbol,
         optional: bool,
     ) -> Result<Expr> {
-        let b = self.body;
-        if let Some((name, mask)) = self.guard_read(id) {
-            return self.style.watch(name.to_owned(), mask);
+        let owner = &mut **self;
+        let b = owner.body;
+        if let Some((name, mask)) = owner.guard_read(id) {
+            return owner.style.watch(name.to_owned(), mask);
         }
         if let Some(&HirExpr::HandleRef(h)) = b.exprs().get(base)
-            && let Some((slot, ty)) = self
+            && let Some((slot, ty)) = owner
                 .image
                 .outputs
-                .get_mut(&(self.origin, b.text(h).ok_or(INVALID)?.to_owned()))
+                .get_mut(&(owner.origin, b.text(h).ok_or(INVALID)?.to_owned()))
                 .and_then(|m| m.get_mut(b.text(field)?))
         {
             if *slot == u16::MAX {
-                *slot = self.image.next_slot;
-                self.image.next_slot = slot.checked_add(1).ok_or(CAP)?;
+                *slot = owner.image.next_slot;
+                owner.image.next_slot = slot.checked_add(1).ok_or(CAP)?;
             }
-            return Ok(Expr {
-                ty: *ty,
-                kind: E::Load {
+            return Ok(Expr::new(
+                *ty,
+                E::Load {
                     opcode: OP_LOAD_PARAM,
                     a: *slot,
                     b: 0,
                 },
-            });
+            ));
         }
         if let Some(HirExpr::Ident(sym)) = b.exprs().get(base) {
             use fret_loader::schema::{AuthoringSchema, QueryRoot};
@@ -600,17 +613,17 @@ impl Owner<'_, '_> {
                 } else {
                     OP_LOAD_SCROLL_PROGRESS
                 };
-                return Ok(Expr {
-                    ty: input.type_id,
-                    kind: E::Load {
+                return Ok(Expr::new(
+                    input.type_id,
+                    E::Load {
                         opcode,
                         a: input.slot,
                         b: 0,
                     },
-                });
+                ));
             }
         }
-        let receiver = Box::new(self.expr(base, None)?);
+        let receiver = self.expr(base, None).await?;
         let inner = self.image.types.secret_inner(receiver.ty);
         let (index, mut ty) = self
             .image
@@ -624,33 +637,31 @@ impl Owner<'_, '_> {
                 .lift(ty | (inner & NULLABLE_TYPE_BIT))
                 .map_err(|_| INVALID)?;
         }
-        Ok(Expr {
-            ty: ty | (receiver.ty & NULLABLE_TYPE_BIT),
-            kind: E::Field {
+        Ok(Expr::new(
+            ty | (receiver.ty & NULLABLE_TYPE_BIT),
+            E::Field {
                 receiver,
                 index,
                 optional,
             },
-        })
+        ))
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_index(&mut self, base: ExprId, index: ExprId, optional: bool) -> Result<Expr> {
-        let receiver = Box::new(self.expr(base, None)?);
+    async fn expr_index(&mut self, base: ExprId, index: ExprId, optional: bool) -> Result<Expr> {
+        let receiver = self.expr(base, None).await?;
         let ty = self.image.types.list_elem(receiver.ty).ok_or(INVALID)?
             | (receiver.ty & NULLABLE_TYPE_BIT);
-        Ok(Expr {
+        Ok(Expr::new(
             ty,
-            kind: E::Index {
+            E::Index {
                 receiver,
-                index: Box::new(self.expr(index, Some(TY_INT_ID))?),
+                index: self.expr(index, Some(TY_INT_ID)).await?,
                 optional,
             },
-        })
+        ))
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_variant(
+    async fn expr_variant(
         &mut self,
         id: ExprId,
         name: Symbol,
@@ -683,12 +694,9 @@ impl Owner<'_, '_> {
                     .get(layout)
                     .and_then(|t| t.members.get(slots.len()))
                     .map(|m| m.1);
-                slots.push((short(slots.len())?, self.expr(e, expected)?));
+                slots.push((short(slots.len())?, self.expr(e, expected).await?));
             }
-            return Ok(Expr {
-                ty: layout,
-                kind: E::Composite { slots },
-            });
+            return Ok(Expr::new(layout, E::Composite { slots }));
         }
         let (variant, payload) = self
             .image
@@ -697,25 +705,23 @@ impl Owner<'_, '_> {
             .ok_or(INVALID)?;
         let payload = match (payload, args.get(b.args()).ok_or(INVALID)?) {
             (None, []) => None,
-            (Some(t), [HirArg::Value(e)]) => Some(Box::new(self.expr(*e, Some(t))?)),
-            (Some(t), args) => Some(Box::new(self.record(args, t)?)),
+            (Some(t), [HirArg::Value(e)]) => Some(self.expr(*e, Some(t)).await?),
+            (Some(t), args) => Some(self.record(args, t).await?),
             _ => return Err(INVALID),
         };
-        Ok(Expr {
-            ty,
-            kind: E::Enum { variant, payload },
-        })
+        Ok(Expr::new(ty, E::Enum { variant, payload }))
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_translation(&mut self, args: Slice<HirArg>) -> Result<Expr> {
+    async fn expr_translation(&mut self, args: Slice<HirArg>) -> Result<Expr> {
         let b = self.body;
         let [HirArg::Value(e), rest @ ..] = args.get(b.args()).ok_or(INVALID)? else {
             return Err(INVALID);
         };
-        let Some(V::String(key)) =
-            self.resolver
-                .eval_const_expr(self.origin, b, *e, &BTreeMap::new(), None)
+        let origin = self.origin;
+        let Some(key) = self
+            .resolver
+            .eval_const_expr(origin, b, *e, &BTreeMap::new(), None)
+            .and_then(V::into_string)
         else {
             return Err(INVALID);
         };
@@ -732,30 +738,29 @@ impl Owner<'_, '_> {
                 return Err(INVALID);
             };
             match b.text(k) {
-                Some("args") => values = Some(self.expr(id, None)?),
-                Some("inline") => inline = Some(self.expr(id, None)?),
+                Some("args") => values = Some(self.expr(id, None).await?),
+                Some("inline") => inline = Some(self.expr(id, None).await?),
                 _ => return Err(INVALID),
             }
         }
         if values.is_none() && inline.is_some() {
             values = Some(self.pack_tuple(Vec::new())?);
         }
-        Ok(Expr {
-            ty: if inline.is_some() {
+        Ok(Expr::new(
+            if inline.is_some() {
                 TY_RICH_TEXT_ID
             } else {
                 TY_STRING_ID
             },
-            kind: E::Apply {
+            E::Apply {
                 opcode: OP_LOAD_I18N,
                 mode,
                 args: values.into_iter().chain(inline).collect(),
             },
-        })
+        ))
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_call(
+    async fn expr_call(
         &mut self,
         id: ExprId,
         callee: ExprId,
@@ -767,7 +772,9 @@ impl Owner<'_, '_> {
         if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
             && sym.kind == ItemKind::Fn
         {
-            return self.function(sym.owner, args.get(b.args()).ok_or(INVALID)?, want);
+            return self
+                .function(sym.owner, args.get(b.args()).ok_or(INVALID)?, want)
+                .await;
         }
         if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
             && sym.kind == ItemKind::Skin
@@ -778,14 +785,20 @@ impl Owner<'_, '_> {
             if args.is_empty() {
                 return Ok(bits(TY_U64_ID, index.into()));
             }
-            for (slot, _, value) in self.skin_args(sym.owner, args)? {
+            let mut values = Vec::new();
+            for (idx, &arg) in args.iter().enumerate() {
+                let (slot, _, e, ty) = self.skin_operand(sym.owner, idx, arg)?;
+                values.push((slot, self.expr(e, Some(ty)).await?));
+            }
+            values.sort_by_key(|v| v.0);
+            for (slot, value) in values {
                 fields.push((short(fields.len())?, bits(TY_U64_ID, slot.into())));
                 fields.push((short(fields.len())?, value));
             }
-            return Ok(Expr {
-                ty: *self.image.layouts.get(&(self.origin, id)).ok_or(INVALID)?,
-                kind: E::Composite { slots: fields },
-            });
+            return Ok(Expr::new(
+                *self.image.layouts.get(&(self.origin, id)).ok_or(INVALID)?,
+                E::Composite { slots: fields },
+            ));
         }
         if let Some((owner_name, variant_name)) = name.rsplit_once("::")
             && let Some(ty) = want.or_else(|| {
@@ -800,22 +813,23 @@ impl Owner<'_, '_> {
         {
             let payload = match (payload, args.get(b.args()).ok_or(INVALID)?) {
                 (None, []) => None,
-                (Some(t), [HirArg::Value(e)]) => Some(Box::new(self.expr(*e, Some(t))?)),
-                (Some(t), args) => Some(Box::new(self.record(args, t)?)),
+                (Some(t), [HirArg::Value(e)]) => Some(self.expr(*e, Some(t)).await?),
+                (Some(t), args) => Some(self.record(args, t).await?),
                 _ => return Err(INVALID),
             };
-            return Ok(Expr {
-                ty,
-                kind: E::Enum { variant, payload },
-            });
+            return Ok(Expr::new(ty, E::Enum { variant, payload }));
         }
-        if let Some(value) = self.builtin(&name, args.get(b.args()).ok_or(INVALID)?, want)? {
+        if let Some(value) = self
+            .builtin(&name, args.get(b.args()).ok_or(INVALID)?, want)
+            .await?
+        {
             return Ok(value);
         }
         self.expr_constant(id, want)
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
+impl Owner<'_, '_> {
     fn expr_token(&mut self, segs: Slice<Symbol>, ns: u16, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let names = segs.get(b.names()).ok_or(INVALID)?;
@@ -848,24 +862,24 @@ impl Owner<'_, '_> {
                 let mut result = bits(TY_NULL_LITERAL, 0);
                 for &name in fret_loader::schema::COLOR_SCHEME_CASES.iter().rev() {
                     let (variant, _) = self.image.types.variant(ty, name).ok_or(INVALID)?;
-                    let test = Expr {
-                        ty: TY_BOOL_ID,
-                        kind: E::Binary {
+                    let test = Expr::new(
+                        TY_BOOL_ID,
+                        E::Binary {
                             opcode: OP_EQ_NE_CMP,
                             mode: 0,
-                            left: Box::new(value.clone()),
-                            right: Box::new(constant(V::String(name.into()), None)?),
+                            left: value.clone(),
+                            right: constant(V::String(name.into()), None)?,
                         },
-                    };
+                    );
                     result = branch(
                         test,
-                        Expr {
+                        Expr::new(
                             ty,
-                            kind: E::Enum {
+                            E::Enum {
                                 variant,
                                 payload: None,
                             },
-                        },
+                        ),
                         result,
                     );
                 }
@@ -887,18 +901,31 @@ impl Owner<'_, '_> {
             } else {
                 return Err(LoadError::TokenAbiMismatch);
             };
-        Ok(Expr {
+        Ok(Expr::new(
             ty,
-            kind: E::Load {
+            E::Load {
                 opcode: OP_LOAD_TOKEN,
                 a,
                 b: slot,
             },
-        })
+        ))
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_path(&mut self, id: ExprId, want: Option<u16>) -> Result<Expr> {
+impl EmitFrame<'_, '_, '_, '_> {
+    async fn declaration_value(
+        &mut self,
+        origin: OwnerId,
+        id: ExprId,
+        want: Option<u16>,
+    ) -> Result<Expr> {
+        let (_, _, body) = self.resolver.universe.body(origin).ok_or(INVALID)?;
+        let caller = self.enter_owner(origin, body);
+        let result = self.expr(id, want).await;
+        self.resume_owner(caller);
+        result
+    }
+    async fn expr_path(&mut self, id: ExprId, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let name = sema::body_path_string(b, id).ok_or(INVALID)?;
         if let Some(local) = self.locals.get(&name) {
@@ -937,9 +964,10 @@ impl Owner<'_, '_> {
                 ),
                 Some(e),
             ) = (ty, expr)
-                && let Some(V::String(path)) =
-                    self.resolver
-                        .eval_const_expr(sym.owner, body, e, &BTreeMap::new(), None)
+                && let Some(path) = self
+                    .resolver
+                    .eval_const_expr(sym.owner, body, e, &BTreeMap::new(), None)
+                    .and_then(V::into_string)
             {
                 let index = self
                     .image
@@ -949,19 +977,26 @@ impl Owner<'_, '_> {
             }
             if let Some(e) = expr {
                 let target_ty = ty.or(want);
-                if !self.image.active_functions.insert(sym.owner) {
-                    return Err(INVALID);
-                }
-                let value = self.declared_expr_opt(sym.owner, e, target_ty);
-                self.image.active_functions.remove(&sym.owner);
-                return value.map(|v| {
-                    let v = crate::model::tokens::fold(v);
-                    if want == Some(TY_SIZE_SPEC_ID) && v.ty == TY_LENGTH_ID {
-                        crate::model::tokens::fold(as_size(v))
-                    } else {
-                        v
+                let key = (sym.owner, target_ty);
+                let value = if let Some(v) = self.image.declaration_results.get(&key) {
+                    v.clone()
+                } else {
+                    if !self.image.active_functions.insert(sym.owner) {
+                        return Err(INVALID);
                     }
-                });
+                    let value = self.declaration_value(sym.owner, e, target_ty).await;
+                    self.image.active_functions.remove(&sym.owner);
+                    let value = crate::model::tokens::fold(value?);
+                    self.image.declaration_results.insert(key, value.clone());
+                    value
+                };
+                return Ok(
+                    if want == Some(TY_SIZE_SPEC_ID) && value.ty == TY_LENGTH_ID {
+                        as_size(value)
+                    } else {
+                        value
+                    },
+                );
             }
         }
 
@@ -981,31 +1016,32 @@ impl Owner<'_, '_> {
             })
             && let Some((variant, None)) = self.image.types.variant(ty, variant_name)
         {
-            return Ok(Expr {
+            return Ok(Expr::new(
                 ty,
-                kind: E::Enum {
+                E::Enum {
                     variant,
                     payload: None,
                 },
-            });
+            ));
         }
         self.expr_constant(id, want)
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
+impl Owner<'_, '_> {
     fn expr_member(&mut self, name: Symbol, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let name = b.text(name).ok_or(INVALID)?;
         if let Some(ty) = want
             && let Some((variant, None)) = self.image.types.variant(ty, name)
         {
-            return Ok(Expr {
+            return Ok(Expr::new(
                 ty,
-                kind: E::Enum {
+                E::Enum {
                     variant,
                     payload: None,
                 },
-            });
+            ));
         }
         if let Some(value) = crate::model::tokens::preference_predicate(name) {
             return Ok(value);
@@ -1037,7 +1073,6 @@ impl Owner<'_, '_> {
         Ok(bits(TY_U64_ID, blake3_64(name.as_bytes())))
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_length(&mut self, id: ExprId, n: Symbol, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let raw = b.text(n).ok_or(INVALID)?;
@@ -1059,19 +1094,20 @@ impl Owner<'_, '_> {
             .ok_or(INVALID)?;
         constant(v, want)
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_ternary(
+impl EmitFrame<'_, '_, '_, '_> {
+    async fn expr_ternary(
         &mut self,
         cond: ExprId,
         then_expr: ExprId,
         else_expr: ExprId,
         want: Option<u16>,
     ) -> Result<Expr> {
-        let test = self.expr(cond, Some(TY_BOOL_ID))?;
+        let test = self.expr(cond, Some(TY_BOOL_ID)).await?;
         let hint = want;
-        let mut yes = self.expr(then_expr, hint)?;
-        let mut no = self.expr(else_expr, hint)?;
+        let mut yes = self.expr(then_expr, hint).await?;
+        let mut no = self.expr(else_expr, hint).await?;
         if want == Some(TY_TRACK_SIZE_ID) {
             yes = as_track_size(yes);
             no = as_track_size(no);
@@ -1093,8 +1129,7 @@ impl Owner<'_, '_> {
         Ok(result)
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_unary(&mut self, op: UnaryOp, expr: ExprId, want: Option<u16>) -> Result<Expr> {
+    async fn expr_unary(&mut self, op: UnaryOp, expr: ExprId, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         // The positive magnitude of i64::MIN cannot be lowered as an Int.
         if op == UnaryOp::Negate
@@ -1105,7 +1140,7 @@ impl Owner<'_, '_> {
         {
             return constant(V::Int(i64::MIN), want);
         }
-        let value = self.expr(expr, want)?;
+        let value = self.expr(expr, want).await?;
         let mode = if op == UnaryOp::Not {
             dag::ARITH_NOT
         } else {
@@ -1114,18 +1149,23 @@ impl Owner<'_, '_> {
         if let Some(n) = crate::model::tokens::fold_unary(mode, &value) {
             return Ok(bits(value.ty, n));
         }
-        Ok(crate::model::tokens::fold(Expr {
-            ty: value.ty,
-            kind: E::Unary {
+        Ok(Expr::new(
+            value.ty,
+            E::Unary {
                 opcode: OP_PURE_ARITH,
                 mode,
-                value: Box::new(value),
+                value,
             },
-        }))
+        ))
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_binary(&mut self, op: Op, lhs: ExprId, rhs: ExprId, want: Option<u16>) -> Result<Expr> {
+    async fn expr_binary(
+        &mut self,
+        op: Op,
+        lhs: ExprId,
+        rhs: ExprId,
+        want: Option<u16>,
+    ) -> Result<Expr> {
         let b = self.body;
         let text_comparison = matches!(op, Op::Equal | Op::NotEqual)
             && matches!(
@@ -1139,7 +1179,7 @@ impl Owner<'_, '_> {
         } else {
             text_comparison.then_some(TY_STRING_ID)
         };
-        let mut l = self.expr(lhs, hint)?;
+        let mut l = self.expr(lhs, hint).await?;
         let hint = match op {
             Op::Divide | Op::Multiply => None,
             Op::Coalesce | Op::Equal | Op::NotEqual => Some(l.ty & !NULLABLE_TYPE_BIT),
@@ -1162,7 +1202,7 @@ impl Owner<'_, '_> {
         } else {
             hint
         };
-        let mut r = self.expr(rhs, hint)?;
+        let mut r = self.expr(rhs, hint).await?;
         if op == Op::Coalesce && l.ty == TY_NULL_LITERAL {
             return Ok(r);
         }
@@ -1177,14 +1217,14 @@ impl Owner<'_, '_> {
         {
             for v in [&mut l, &mut r] {
                 if v.ty == TY_RATIO_ID {
-                    *v = crate::model::tokens::fold(Expr {
-                        ty: TY_NUMBER_ID,
-                        kind: E::Unary {
+                    *v = crate::model::tokens::fold(Expr::new(
+                        TY_NUMBER_ID,
+                        E::Unary {
                             opcode: OP_PURE_ARITH,
                             mode: dag::ARITH_NUMBER,
-                            value: Box::new(v.clone()),
+                            value: v.clone(),
                         },
-                    });
+                    ));
                 }
             }
         }
@@ -1203,13 +1243,10 @@ impl Owner<'_, '_> {
             Op::LessEqual => dag::ARITH_LE,
             Op::GreaterEqual => dag::ARITH_GE,
             Op::Coalesce => {
-                return Ok(Expr {
-                    ty: if r.ty == TY_NULL_LITERAL { l.ty } else { r.ty },
-                    kind: E::Coalesce {
-                        left: Box::new(l),
-                        right: Box::new(r),
-                    },
-                });
+                return Ok(Expr::new(
+                    if r.ty == TY_NULL_LITERAL { l.ty } else { r.ty },
+                    E::Coalesce { left: l, right: r },
+                ));
             }
         };
         let opcode = if matches!(op, Op::Equal | Op::NotEqual) {
@@ -1241,32 +1278,59 @@ impl Owner<'_, '_> {
         } else {
             l.ty
         };
-        // Do not expand a shared pure call into two owned subtrees at every
-        // level of an inlined diamond. Both operands read the same register.
-        if self.origin.local.kind == ItemKind::Fn && opcode == OP_PURE_ARITH && l == r {
-            if let Some(value) = crate::model::tokens::fold_binary(ty, opcode, mode, &l, &r) {
-                return Ok(bits(ty, value));
-            }
-            return Ok(Expr {
+        // Fold direct non-secret scalar arithmetic before ABI budgets apply.
+        // Null comparisons and secret-lifted results stay on the encoder path.
+        if opcode == OP_PURE_ARITH
+            && matches!(
                 ty,
-                kind: E::RepeatedBinary {
-                    mode,
-                    value: Box::new(l),
-                },
-            });
+                TY_INT_ID
+                    | TY_U64_ID
+                    | TY_BOOL_ID
+                    | TY_NUMBER_ID
+                    | TY_RATIO_ID
+                    | TY_ANGLE_ID
+                    | TY_DURATION_ID
+                    | TY_LENGTH_ID
+            )
+            && matches!(
+                l.ty,
+                TY_INT_ID
+                    | TY_U64_ID
+                    | TY_BOOL_ID
+                    | TY_NUMBER_ID
+                    | TY_RATIO_ID
+                    | TY_ANGLE_ID
+                    | TY_DURATION_ID
+                    | TY_LENGTH_ID
+            )
+            && matches!(
+                r.ty,
+                TY_INT_ID
+                    | TY_U64_ID
+                    | TY_BOOL_ID
+                    | TY_NUMBER_ID
+                    | TY_RATIO_ID
+                    | TY_ANGLE_ID
+                    | TY_DURATION_ID
+                    | TY_LENGTH_ID
+            )
+            && let Some(n) = crate::model::tokens::fold_binary(ty, opcode, mode, &l, &r)
+        {
+            return Ok(bits(ty, n));
         }
-        Ok(Expr {
+        Ok(Expr::new(
             ty,
-            kind: E::Binary {
+            E::Binary {
                 opcode,
                 mode,
-                left: Box::new(l),
-                right: Box::new(r),
+                left: l,
+                right: r,
             },
-        })
+        ))
     }
+}
 
-    #[cfg_attr(debug_assertions, inline(never))]
+impl Owner<'_, '_> {
     fn expr_constant(&mut self, id: ExprId, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         constant(
@@ -1303,23 +1367,10 @@ impl Owner<'_, '_> {
         ty: Option<u16>,
     ) -> Result<Expr> {
         let (_, _, body) = self.resolver.universe.body(origin).ok_or(INVALID)?;
-        Owner {
-            id: self.id,
-            origin,
-            kind: self.kind,
-            body,
-            image: self.image,
-            resolver: self.resolver,
-            locals: BTreeMap::new(),
-            bindings: Vec::new(),
-            guards: Vec::new(),
-            params: Vec::new(),
-            records: Vec::new(),
-            depth: 0,
-            style: Default::default(),
-            pruned_ifs: HashMap::new(),
-        }
-        .expr(e, ty)
+        let caller = self.enter_owner(origin, body);
+        let result = self.expr(e, ty);
+        self.resume_owner(caller);
+        result
     }
 
     // A single layer and a list can share a conditional. Project named records
@@ -1331,25 +1382,22 @@ impl Owner<'_, '_> {
         layer_ty: u16,
     ) -> Result<Expr> {
         let Some(elem) = self.image.types.list_elem(value.ty) else {
-            return Ok(Expr {
-                ty: list_ty,
-                kind: E::Composite {
+            return Ok(Expr::new(
+                list_ty,
+                E::Composite {
                     slots: vec![(0, value)],
                 },
-            });
+            ));
         };
         let value = if crate::model::types::optional(value.ty) {
             let ty = value.ty & !NULLABLE_TYPE_BIT;
-            Expr {
+            Expr::new(
                 ty,
-                kind: E::Coalesce {
-                    left: Box::new(value),
-                    right: Box::new(Expr {
-                        ty,
-                        kind: E::Composite { slots: Vec::new() },
-                    }),
+                E::Coalesce {
+                    left: value,
+                    right: Expr::new(ty, E::Composite { slots: Vec::new() }),
                 },
-            }
+            )
         } else {
             value
         };
@@ -1361,44 +1409,44 @@ impl Owner<'_, '_> {
             .ok_or(INVALID)?
             .members
             .clone();
-        let len = Expr {
-            ty: TY_INT_ID,
-            kind: E::Unary {
+        let len = Expr::new(
+            TY_INT_ID,
+            E::Unary {
                 opcode: OP_LIST_LEN,
                 mode: 0,
-                value: Box::new(value.clone()),
+                value: value.clone(),
             },
-        };
+        );
         for i in 0..4u16 {
             let index = bits(TY_INT_ID, u64::from(i));
-            let exists = Expr {
-                ty: TY_BOOL_ID,
-                kind: E::Binary {
+            let exists = Expr::new(
+                TY_BOOL_ID,
+                E::Binary {
                     opcode: OP_PURE_ARITH,
                     mode: dag::ARITH_GT,
-                    left: Box::new(len.clone()),
-                    right: Box::new(index.clone()),
+                    left: len.clone(),
+                    right: index.clone(),
                 },
-            };
-            let receiver = Expr {
-                ty: elem,
-                kind: E::Index {
-                    receiver: Box::new(value.clone()),
-                    index: Box::new(index),
+            );
+            let receiver = Expr::new(
+                elem,
+                E::Index {
+                    receiver: value.clone(),
+                    index,
                     optional: false,
                 },
-            };
+            );
             let mut fields = Vec::new();
             for (idx, (name, t)) in members.iter().enumerate() {
                 let field = if let Some((n, ty)) = self.image.types.field(elem, name) {
-                    Expr {
+                    Expr::new(
                         ty,
-                        kind: E::Field {
-                            receiver: Box::new(receiver.clone()),
+                        E::Field {
+                            receiver: receiver.clone(),
                             index: n,
                             optional: false,
                         },
-                    }
+                    )
                 } else if *t == TY_BOOL_ID {
                     bits(*t, 0)
                 } else if *t == TY_LENGTH_ID {
@@ -1408,16 +1456,10 @@ impl Owner<'_, '_> {
                 };
                 fields.push((short(idx)?, field));
             }
-            let layer = Expr {
-                ty: layer_ty,
-                kind: E::Composite { slots: fields },
-            };
+            let layer = Expr::new(layer_ty, E::Composite { slots: fields });
             slots.push((i, branch(exists, layer, bits(TY_NULL_LITERAL, 0))));
         }
-        Ok(Expr {
-            ty: list_ty,
-            kind: E::Composite { slots },
-        })
+        Ok(Expr::new(list_ty, E::Composite { slots }))
     }
 
     fn compatible_layers(&mut self, yes: &mut Expr, no: &mut Expr) -> Result<()> {
@@ -1443,27 +1485,29 @@ impl Owner<'_, '_> {
         }
         Ok(())
     }
+}
 
-    fn inline_record(&mut self, args: &[HirArg], material: bool) -> Result<Expr> {
+impl EmitFrame<'_, '_, '_, '_> {
+    async fn inline_record(&mut self, args: &[HirArg], material: bool) -> Result<Expr> {
         let mut evaluated = Vec::with_capacity(args.len());
         for &arg in args {
             if let HirArg::Spread(e) = arg
                 && !material
             {
-                let source = self.expr(e, None)?;
+                let source = self.expr(e, None).await?;
                 let fields = &self.image.types.get(source.ty).ok_or(INVALID)?.members;
                 for (index, (name, ty)) in fields.iter().enumerate() {
                     evaluated.retain(|(k, _)| k != name);
                     evaluated.push((
                         name.clone(),
-                        Expr {
-                            ty: *ty,
-                            kind: E::Field {
-                                receiver: Box::new(source.clone()),
+                        Expr::new(
+                            *ty,
+                            E::Field {
+                                receiver: source.clone(),
                                 index: short(index)?,
                                 optional: false,
                             },
-                        },
+                        ),
                     ));
                 }
                 continue;
@@ -1474,7 +1518,7 @@ impl Owner<'_, '_> {
             let name = self.body.text(k).ok_or(INVALID)?.to_owned();
             // Shader field names do not carry native property type hints.
             let val = if material {
-                self.material_value(e)?
+                self.child(ExprRequest::Material(e)).await?
             } else {
                 let hint = match name.as_str() {
                     "cols" | "rows" => None,
@@ -1482,7 +1526,7 @@ impl Owner<'_, '_> {
                     "tint" | "color" => Some(TY_COLOR_ID),
                     _ => property_type(&name),
                 };
-                self.expr(e, hint)?
+                self.expr(e, hint).await?
             };
             evaluated.retain(|(k, _)| k != &name);
             evaluated.push((name, val));
@@ -1500,12 +1544,11 @@ impl Owner<'_, '_> {
             .enumerate()
             .map(|(idx, (_, v))| Ok((short(idx)?, v)))
             .collect::<Result<Vec<_>>>()?;
-        Ok(Expr {
-            ty,
-            kind: E::Composite { slots },
-        })
+        Ok(Expr::new(ty, E::Composite { slots }))
     }
+}
 
+impl Owner<'_, '_> {
     fn pack_insets(ty: u16, slots: [Option<Expr>; 4]) -> Result<Expr> {
         let slots = slots
             .into_iter()
@@ -1517,10 +1560,7 @@ impl Owner<'_, '_> {
                 )
             })
             .collect();
-        Ok(Expr {
-            ty,
-            kind: E::Composite { slots },
-        })
+        Ok(Expr::new(ty, E::Composite { slots }))
     }
     pub(super) fn normalize_insets(
         &mut self,
@@ -1538,16 +1578,21 @@ impl Owner<'_, '_> {
         if let Some(source) = self.inset_source(site) {
             return self.expr(source, Some(ty));
         }
-        if let E::Branch { condition, yes, no } = value.kind {
-            return Ok(branch(
-                *condition,
-                self.normalize_insets(key, None, *yes)?,
-                self.normalize_insets(key, None, *no)?,
-            ));
-        }
-        let mut slots = Default::default();
-        self.spread_insets(site, value, &mut slots)?;
-        Self::pack_insets(ty, slots)
+        value.map_branches(
+            |node| {
+                if matches!(node.ty, TY_LENGTH_ID | TY_NULL_LITERAL) || node.ty == ty {
+                    return Ok(Some(node.clone()));
+                }
+                if matches!(node.kind, E::Branch { .. }) {
+                    return Ok(None);
+                }
+                let mut slots = Default::default();
+                let source = if node.id() == value.id() { site } else { None };
+                self.project_insets(source, node.clone(), &mut slots)?;
+                Self::pack_insets(ty, slots).map(Some)
+            },
+            |condition, yes, no| Ok(branch(condition, yes, no)),
+        )
     }
 
     fn inset_source(&self, site: Option<ExprId>) -> Option<ExprId> {
@@ -1558,8 +1603,10 @@ impl Owner<'_, '_> {
             .get(&site?)
             .copied()
     }
+}
 
-    fn spread_insets(
+impl EmitFrame<'_, '_, '_, '_> {
+    async fn spread_insets(
         &mut self,
         site: Option<ExprId>,
         value: Expr,
@@ -1576,33 +1623,47 @@ impl Owner<'_, '_> {
                 }
             }
             let ty = self.image.record_layout("pad", Vec::new())?;
-            let canonical = self.expr(source, Some(ty))?;
+            let canonical = self.expr(source, Some(ty)).await?;
             for (index, (slot, present)) in slots.iter_mut().zip(present).enumerate() {
                 if present {
-                    *slot = Some(Expr {
-                        ty: TY_LENGTH_ID,
-                        kind: E::Field {
-                            receiver: Box::new(canonical.clone()),
+                    *slot = Some(Expr::new(
+                        TY_LENGTH_ID,
+                        E::Field {
+                            receiver: canonical.clone(),
                             index: short(index)?,
                             optional: false,
                         },
-                    });
+                    ));
                 }
             }
             return Ok(());
         }
+        self.project_insets(site, value, slots)
+    }
+}
+
+impl Owner<'_, '_> {
+    fn project_insets(
+        &self,
+        site: Option<ExprId>,
+        value: Expr,
+        slots: &mut [Option<Expr>; 4],
+    ) -> Result<()> {
+        let shape = self.image.types.get(value.ty).ok_or(INVALID)?;
         let selected =
             site.and_then(|id| self.image.typed.get(&self.origin)?.inset_fields.get(&id));
         let mut segment = sema::InsetSegment::default();
         for (i, (name, t)) in shape.members.iter().enumerate() {
             let index = short(i)?;
-            let project = || Expr {
-                ty: *t,
-                kind: E::Field {
-                    receiver: Box::new(value.clone()),
-                    index,
-                    optional: false,
-                },
+            let project = || {
+                Expr::new(
+                    *t,
+                    E::Field {
+                        receiver: value.clone(),
+                        index,
+                        optional: false,
+                    },
+                )
             };
             if let Some(fields) = selected {
                 for (slot, &key) in slots.iter_mut().zip(fields) {
@@ -1621,8 +1682,10 @@ impl Owner<'_, '_> {
         }
         Ok(())
     }
+}
 
-    fn record(&mut self, args: &[HirArg], ty: u16) -> Result<Expr> {
+impl EmitFrame<'_, '_, '_, '_> {
+    async fn record(&mut self, args: &[HirArg], ty: u16) -> Result<Expr> {
         if !self.image.origins.contains_key(&ty)
             && self
                 .image
@@ -1639,7 +1702,7 @@ impl Owner<'_, '_> {
             for &arg in args {
                 match arg {
                     HirArg::Named(k, e) => {
-                        let value = self.expr(e, Some(TY_LENGTH_ID))?;
+                        let value = self.expr(e, Some(TY_LENGTH_ID)).await?;
                         segment
                             .write(self.body.text(k).ok_or(INVALID)?, |slot| {
                                 *slots.get_mut(slot)? = Some(value.clone());
@@ -1648,14 +1711,14 @@ impl Owner<'_, '_> {
                             .ok_or(INVALID)?;
                     }
                     HirArg::Spread(e) => {
-                        let value = self.expr(e, None)?;
-                        self.spread_insets(Some(e), value, &mut slots)?;
+                        let value = self.expr(e, None).await?;
+                        self.spread_insets(Some(e), value, &mut slots).await?;
                         segment = Default::default();
                     }
                     _ => return Err(INVALID),
                 }
             }
-            return Self::pack_insets(ty, slots);
+            return Owner::pack_insets(ty, slots);
         }
         let mut fields = BTreeMap::new();
         let mut spread = BTreeMap::new();
@@ -1665,7 +1728,7 @@ impl Owner<'_, '_> {
                     fields.insert(self.body.text(k).ok_or(INVALID)?, e);
                 }
                 HirArg::Spread(e) => {
-                    let value = self.expr(e, None)?;
+                    let value = self.expr(e, None).await?;
                     let shape = self
                         .image
                         .types
@@ -1679,14 +1742,14 @@ impl Owner<'_, '_> {
                         fields.remove(name.as_str());
                         spread.insert(
                             name.clone(),
-                            Expr {
-                                ty: *ty,
-                                kind: E::Field {
-                                    receiver: Box::new(value.clone()),
+                            Expr::new(
+                                *ty,
+                                E::Field {
+                                    receiver: value.clone(),
                                     index: short(idx)?,
                                     optional: false,
                                 },
-                            },
+                            ),
                         );
                     }
                 }
@@ -1711,7 +1774,7 @@ impl Owner<'_, '_> {
                         "y" if shadow => fields.remove("offset_y"),
                         _ => None,
                     }) {
-                self.expr(e, Some(t))?
+                self.expr(e, Some(t)).await?
             } else if let Some(value) = spread.remove(&name) {
                 value
             } else if split && t == TY_RATIO_ID {
@@ -1722,10 +1785,10 @@ impl Owner<'_, '_> {
                     length_bits(LEN_TAG_PX, if name == "max_split" { f32::MAX } else { 0. }),
                 )
             } else if shadow && t == TY_COLOR_ID && !self.image.origins.contains_key(&ty) {
-                Expr {
-                    ty: t,
-                    kind: E::Constant(Constant::Color([0, 0, 0, 1.0_f32.to_bits()])),
-                }
+                Expr::new(
+                    t,
+                    E::Constant(Constant::Color([0, 0, 0, 1.0_f32.to_bits()])),
+                )
             } else if shadow && t == TY_LENGTH_ID && !self.image.origins.contains_key(&ty) {
                 bits(TY_LENGTH_ID, length_bits(LEN_TAG_PX, 0.))
             } else if shadow
@@ -1766,267 +1829,291 @@ impl Owner<'_, '_> {
                         }
                     })
                     .ok_or(INVALID)?;
-                self.declared_expr(origin, e, t)?
+                self.declaration_value(origin, e, Some(t)).await?
             };
             slots.push((short(idx)?, value));
         }
         if !fields.is_empty() {
             return Err(INVALID);
         }
-        Ok(Expr {
-            ty,
-            kind: E::Composite { slots },
-        })
-    }
-}
-impl Owner<'_, '_> {
-    pub(super) fn pattern(&mut self, p: Handle<HirPattern>, value: &Expr) -> Result<Expr> {
-        if value.ty & NULLABLE_TYPE_BIT != 0
-            && matches!(
-                self.body.patterns().get(p),
-                Some(HirPattern::Literal(Literal::Int(_) | Literal::Str(_), _))
-            )
-        {
-            let present = Expr {
-                ty: value.ty & !NULLABLE_TYPE_BIT,
-                kind: E::Unary {
-                    opcode: OP_UNWRAP_OPT,
-                    mode: 0,
-                    value: Box::new(value.clone()),
-                },
-            };
-            let test = self.pattern(p, &present)?;
-            return Ok(branch(
-                Expr {
-                    ty: TY_BOOL_ID,
-                    kind: E::Unary {
-                        opcode: OP_IS_NULL,
-                        mode: 0,
-                        value: Box::new(value.clone()),
-                    },
-                },
-                bits(TY_BOOL_ID, 0),
-                test,
-            ));
-        }
-        let b = self.body;
-        let rhs = match *b.patterns().get(p).ok_or(INVALID)? {
-            HirPattern::Tuple(block) => {
-                let mut condition = bits(TY_BOOL_ID, 1);
-                for (idx, &s) in b.block(block).ok_or(INVALID)?.iter().enumerate() {
-                    let HirStmt::Pattern(p) = s else {
-                        return Err(INVALID);
-                    };
-                    if matches!(b.patterns().get(p), Some(HirPattern::Rest)) {
-                        break;
-                    }
-                    let ty = self
-                        .image
-                        .types
-                        .get(value.ty)
-                        .and_then(|t| t.members.get(idx))
-                        .ok_or(INVALID)?
-                        .1;
-                    let part = Expr {
-                        ty,
-                        kind: E::Field {
-                            receiver: Box::new(value.clone()),
-                            index: short(idx)?,
-                            optional: false,
-                        },
-                    };
-                    condition = branch(condition, self.pattern(p, &part)?, bits(TY_BOOL_ID, 0));
-                }
-                return Ok(condition);
-            }
-            HirPattern::Rest => return Ok(bits(TY_BOOL_ID, 1)),
-            HirPattern::Alternative(block) => {
-                let mut condition = None;
-                for s in b.block(block).ok_or(INVALID)? {
-                    let HirStmt::Pattern(case) = *s else {
-                        return Err(INVALID);
-                    };
-                    let test = self.pattern(case, value)?;
-                    condition = Some(if let Some(prior) = condition {
-                        branch(prior, bits(TY_BOOL_ID, 1), test)
-                    } else {
-                        test
-                    });
-                }
-                return condition.ok_or(INVALID);
-            }
-            HirPattern::Bind(k) => {
-                let name = b.text(k).ok_or(INVALID)?;
-                if name != "_" {
-                    self.locals.insert(name.to_owned(), value.clone());
-                }
-                return Ok(bits(TY_BOOL_ID, 1));
-            }
-            HirPattern::Literal(Literal::Bool(v), _) => bits(TY_BOOL_ID, v.into()),
-            HirPattern::Literal(Literal::Null, _) => {
-                return Ok(Expr {
-                    ty: TY_BOOL_ID,
-                    kind: E::Unary {
-                        opcode: OP_IS_NULL,
-                        mode: 0,
-                        value: Box::new(value.clone()),
-                    },
-                });
-            }
-            HirPattern::Literal(Literal::Int(k), negative) => {
-                let n = b
-                    .text(k)
-                    .ok_or(INVALID)?
-                    .replace('_', "")
-                    .parse::<i64>()
-                    .map_err(|_| INVALID)?;
-                constant(V::Int(if negative { -n } else { n }), Some(value.ty))?
-            }
-            HirPattern::Literal(Literal::U64(k), false) => {
-                let (digits, _) = sema::split_numeric(b.text(k).ok_or(INVALID)?).ok_or(INVALID)?;
-                bits(
-                    TY_U64_ID,
-                    digits.replace('_', "").parse().map_err(|_| INVALID)?,
-                )
-            }
-            HirPattern::Literal(Literal::Str(k) | Literal::RawStr(k), _) => constant(
-                V::String(sema::decode_literal_string(b.text(k).ok_or(INVALID)?).ok_or(INVALID)?),
-                None,
-            )?,
-            HirPattern::Variant(e, args, _) => {
-                let name = sema::dot_member_name(b, e)
-                    .map(str::to_owned)
-                    .or_else(|| sema::body_path_string(b, e))
-                    .ok_or(INVALID)?;
-                let name = name.rsplit("::").next().ok_or(INVALID)?;
-                let (mode, payload) = self.image.types.variant(value.ty, name).ok_or(INVALID)?;
-                let mut receiver = value.clone();
-                if value.ty & NULLABLE_TYPE_BIT != 0 {
-                    receiver = Expr {
-                        ty: value.ty & !NULLABLE_TYPE_BIT,
-                        kind: E::Unary {
-                            opcode: OP_UNWRAP_OPT,
-                            mode: 0,
-                            value: Box::new(receiver),
-                        },
-                    };
-                }
-                let mut test = Expr {
-                    ty: TY_BOOL_ID,
-                    kind: E::Unary {
-                        opcode: OP_IS_VARIANT,
-                        mode,
-                        value: Box::new(receiver.clone()),
-                    },
-                };
-                if let Some(ty) = payload {
-                    let extracted = Expr {
-                        ty,
-                        kind: E::VariantPayload {
-                            value: Box::new(receiver),
-                            variant: mode,
-                            index: 0,
-                        },
-                    };
-                    for stmt in b.block(args).ok_or(INVALID)? {
-                        let HirStmt::Pattern(arg) = *stmt else {
-                            continue;
-                        };
-                        let (pattern, subject) = match *b.patterns().get(arg).ok_or(INVALID)? {
-                            HirPattern::Rest => continue,
-                            HirPattern::Named(k, p) => {
-                                let (index, ty) = self
-                                    .image
-                                    .types
-                                    .field(ty, b.text(k).ok_or(INVALID)?)
-                                    .ok_or(INVALID)?;
-                                (
-                                    p,
-                                    Expr {
-                                        ty,
-                                        kind: E::Field {
-                                            receiver: Box::new(extracted.clone()),
-                                            index,
-                                            optional: false,
-                                        },
-                                    },
-                                )
-                            }
-                            _ => (arg, extracted.clone()),
-                        };
-                        test = branch(test, self.pattern(pattern, &subject)?, bits(TY_BOOL_ID, 0));
-                    }
-                }
-                if value.ty & NULLABLE_TYPE_BIT != 0 {
-                    test = branch(
-                        Expr {
-                            ty: TY_BOOL_ID,
-                            kind: E::Unary {
-                                opcode: OP_IS_NULL,
-                                mode: 0,
-                                value: Box::new(value.clone()),
-                            },
-                        },
-                        bits(TY_BOOL_ID, 0),
-                        test,
-                    );
-                }
-                return Ok(test);
-            }
-            _ => return Err(INVALID),
-        };
-        Ok(Expr {
-            ty: TY_BOOL_ID,
-            kind: E::Binary {
-                opcode: OP_EQ_NE_CMP,
-                mode: 0,
-                left: Box::new(value.clone()),
-                right: Box::new(rhs),
-            },
-        })
+        Ok(Expr::new(ty, E::Composite { slots }))
     }
 }
 
 impl Owner<'_, '_> {
+    pub(super) fn pattern(&mut self, p: Handle<HirPattern>, value: &Expr) -> Result<Expr> {
+        crate::hir::worklist::run(self, (p, None::<Expr>), async |mut frame, (p, subject)| {
+            let value = subject.as_ref().unwrap_or(value);
+            if value.ty & NULLABLE_TYPE_BIT != 0
+                && matches!(
+                    frame.body.patterns().get(p),
+                    Some(HirPattern::Literal(Literal::Int(_) | Literal::Str(_), _))
+                )
+            {
+                let present = Expr::new(
+                    value.ty & !NULLABLE_TYPE_BIT,
+                    E::Unary {
+                        opcode: OP_UNWRAP_OPT,
+                        mode: 0,
+                        value: value.clone(),
+                    },
+                );
+                let test = frame.child((p, Some(present))).await?;
+                return Ok(branch(
+                    Expr::new(
+                        TY_BOOL_ID,
+                        E::Unary {
+                            opcode: OP_IS_NULL,
+                            mode: 0,
+                            value: value.clone(),
+                        },
+                    ),
+                    bits(TY_BOOL_ID, 0),
+                    test,
+                ));
+            }
+            let b = frame.body;
+            let rhs = match *b.patterns().get(p).ok_or(INVALID)? {
+                HirPattern::Tuple(block) => {
+                    let mut condition = bits(TY_BOOL_ID, 1);
+                    for (idx, &s) in b.block(block).ok_or(INVALID)?.iter().enumerate() {
+                        let HirStmt::Pattern(p) = s else {
+                            return Err(INVALID);
+                        };
+                        if matches!(b.patterns().get(p), Some(HirPattern::Rest)) {
+                            break;
+                        }
+                        let ty = frame
+                            .image
+                            .types
+                            .get(value.ty)
+                            .and_then(|t| t.members.get(idx))
+                            .ok_or(INVALID)?
+                            .1;
+                        let part = Expr::new(
+                            ty,
+                            E::Field {
+                                receiver: value.clone(),
+                                index: short(idx)?,
+                                optional: false,
+                            },
+                        );
+                        condition = branch(
+                            condition,
+                            frame.child((p, Some(part))).await?,
+                            bits(TY_BOOL_ID, 0),
+                        );
+                    }
+                    return Ok(condition);
+                }
+                HirPattern::Rest => return Ok(bits(TY_BOOL_ID, 1)),
+                HirPattern::Alternative(block) => {
+                    let mut condition = None;
+                    for s in b.block(block).ok_or(INVALID)? {
+                        let HirStmt::Pattern(case) = *s else {
+                            return Err(INVALID);
+                        };
+                        let test = frame.child((case, subject.clone())).await?;
+                        condition = Some(if let Some(prior) = condition {
+                            branch(prior, bits(TY_BOOL_ID, 1), test)
+                        } else {
+                            test
+                        });
+                    }
+                    return condition.ok_or(INVALID);
+                }
+                HirPattern::Bind(k) => {
+                    let name = b.text(k).ok_or(INVALID)?;
+                    if name != "_" {
+                        frame.locals.insert(name.to_owned(), value.clone());
+                    }
+                    return Ok(bits(TY_BOOL_ID, 1));
+                }
+                HirPattern::Literal(Literal::Bool(v), _) => bits(TY_BOOL_ID, v.into()),
+                HirPattern::Literal(Literal::Null, _) => {
+                    return Ok(Expr::new(
+                        TY_BOOL_ID,
+                        E::Unary {
+                            opcode: OP_IS_NULL,
+                            mode: 0,
+                            value: value.clone(),
+                        },
+                    ));
+                }
+                HirPattern::Literal(Literal::Int(k), negative) => {
+                    let n = b
+                        .text(k)
+                        .ok_or(INVALID)?
+                        .replace('_', "")
+                        .parse::<i64>()
+                        .map_err(|_| INVALID)?;
+                    constant(V::Int(if negative { -n } else { n }), Some(value.ty))?
+                }
+                HirPattern::Literal(Literal::U64(k), false) => {
+                    let (digits, _) =
+                        sema::split_numeric(b.text(k).ok_or(INVALID)?).ok_or(INVALID)?;
+                    bits(
+                        TY_U64_ID,
+                        digits.replace('_', "").parse().map_err(|_| INVALID)?,
+                    )
+                }
+                HirPattern::Literal(Literal::Str(k) | Literal::RawStr(k), _) => constant(
+                    V::String(
+                        sema::decode_literal_string(b.text(k).ok_or(INVALID)?).ok_or(INVALID)?,
+                    ),
+                    None,
+                )?,
+                HirPattern::Variant(e, args, _) => {
+                    let name = sema::dot_member_name(b, e)
+                        .map(str::to_owned)
+                        .or_else(|| sema::body_path_string(b, e))
+                        .ok_or(INVALID)?;
+                    let name = name.rsplit("::").next().ok_or(INVALID)?;
+                    let (mode, payload) =
+                        frame.image.types.variant(value.ty, name).ok_or(INVALID)?;
+                    let mut receiver = value.clone();
+                    if value.ty & NULLABLE_TYPE_BIT != 0 {
+                        receiver = Expr::new(
+                            value.ty & !NULLABLE_TYPE_BIT,
+                            E::Unary {
+                                opcode: OP_UNWRAP_OPT,
+                                mode: 0,
+                                value: receiver,
+                            },
+                        );
+                    }
+                    let mut test = Expr::new(
+                        TY_BOOL_ID,
+                        E::Unary {
+                            opcode: OP_IS_VARIANT,
+                            mode,
+                            value: receiver.clone(),
+                        },
+                    );
+                    if let Some(ty) = payload {
+                        let extracted = Expr::new(
+                            ty,
+                            E::VariantPayload {
+                                value: receiver,
+                                variant: mode,
+                                index: 0,
+                            },
+                        );
+                        for stmt in b.block(args).ok_or(INVALID)? {
+                            let HirStmt::Pattern(arg) = *stmt else {
+                                continue;
+                            };
+                            let (pattern, subject) = match *b.patterns().get(arg).ok_or(INVALID)? {
+                                HirPattern::Rest => continue,
+                                HirPattern::Named(k, p) => {
+                                    let (index, ty) = frame
+                                        .image
+                                        .types
+                                        .field(ty, b.text(k).ok_or(INVALID)?)
+                                        .ok_or(INVALID)?;
+                                    (
+                                        p,
+                                        Expr::new(
+                                            ty,
+                                            E::Field {
+                                                receiver: extracted.clone(),
+                                                index,
+                                                optional: false,
+                                            },
+                                        ),
+                                    )
+                                }
+                                _ => (arg, extracted.clone()),
+                            };
+                            test = branch(
+                                test,
+                                frame.child((pattern, Some(subject))).await?,
+                                bits(TY_BOOL_ID, 0),
+                            );
+                        }
+                    }
+                    if value.ty & NULLABLE_TYPE_BIT != 0 {
+                        test = branch(
+                            Expr::new(
+                                TY_BOOL_ID,
+                                E::Unary {
+                                    opcode: OP_IS_NULL,
+                                    mode: 0,
+                                    value: value.clone(),
+                                },
+                            ),
+                            bits(TY_BOOL_ID, 0),
+                            test,
+                        );
+                    }
+                    return Ok(test);
+                }
+                _ => return Err(INVALID),
+            };
+            Ok(Expr::new(
+                TY_BOOL_ID,
+                E::Binary {
+                    opcode: OP_EQ_NE_CMP,
+                    mode: 0,
+                    left: value.clone(),
+                    right: rhs,
+                },
+            ))
+        })
+    }
+
+    fn skin_operand(
+        &self,
+        origin: OwnerId,
+        idx: usize,
+        arg: HirArg,
+    ) -> Result<(u16, Option<String>, ExprId, u16)> {
+        let (_, _, body) = self.resolver.universe.body(origin).ok_or(INVALID)?;
+        let (key, e) = match arg {
+            HirArg::Value(e) => (None, e),
+            HirArg::Named(k, e) => (Some(self.body.text(k).ok_or(INVALID)?), e),
+            _ => return Err(INVALID),
+        };
+        let params = body.params().values();
+        let index = if let Some(n) = key {
+            params
+                .iter()
+                .position(|p| body.text(p.name) == Some(n))
+                .ok_or(INVALID)?
+        } else {
+            idx
+        };
+        let t = params.get(index).and_then(|p| p.ty).ok_or(INVALID)?;
+        let ty = self
+            .image
+            .annotations
+            .get(&(origin, t))
+            .copied()
+            .ok_or(INVALID)?;
+        Ok((short(index)?, key.map(str::to_owned), e, ty))
+    }
     pub(super) fn skin_args(
         &mut self,
         origin: OwnerId,
         args: &[HirArg],
     ) -> Result<Vec<(u16, Option<String>, Expr)>> {
-        let (_, _, body) = self.resolver.universe.body(origin).ok_or(INVALID)?;
         let mut values = Vec::new();
         for (idx, &arg) in args.iter().enumerate() {
-            let (key, e) = match arg {
-                HirArg::Value(e) => (None, e),
-                HirArg::Named(k, e) => (Some(self.body.text(k).ok_or(INVALID)?), e),
-                _ => return Err(INVALID),
-            };
-            let params = body.params().values();
-            let index = if let Some(n) = key {
-                params
-                    .iter()
-                    .position(|p| body.text(p.name) == Some(n))
-                    .ok_or(INVALID)?
-            } else {
-                idx
-            };
-            let t = params.get(index).and_then(|p| p.ty).ok_or(INVALID)?;
-            let ty = self
-                .image
-                .annotations
-                .get(&(origin, t))
-                .copied()
-                .ok_or(INVALID)?;
-            values.push((
-                short(index)?,
-                key.map(str::to_owned),
-                self.expr(e, Some(ty))?,
-            ));
+            let (slot, key, e, ty) = self.skin_operand(origin, idx, arg)?;
+            values.push((slot, key, self.expr(e, Some(ty))?));
         }
         values.sort_by_key(|v| v.0);
         Ok(values)
     }
-    fn function(&mut self, origin: OwnerId, args: &[HirArg], want: Option<u16>) -> Result<Expr> {
+}
+
+impl EmitFrame<'_, '_, '_, '_> {
+    async fn function(
+        &mut self,
+        origin: OwnerId,
+        args: &[HirArg],
+        want: Option<u16>,
+    ) -> Result<Expr> {
         let (_, _, body) = self.resolver.universe.body(origin).ok_or(INVALID)?;
         let params = sema::resolve::extract_fn_params(body);
         let mut locals = BTreeMap::new();
@@ -2046,7 +2133,7 @@ impl Owner<'_, '_> {
                 p.ty.and_then(|t| self.image.annotations.get(&(origin, t)).copied());
             locals.insert(
                 body.text(p.name).ok_or(INVALID)?.to_owned(),
-                self.expr(e, hint)?,
+                self.expr(e, hint).await?,
             );
         }
         let root = self.image.active_functions.is_empty();
@@ -2061,50 +2148,40 @@ impl Owner<'_, '_> {
         if self.image.active_functions.len() >= 32 || !self.image.active_functions.insert(origin) {
             return Err(CAP);
         }
-        let mut f = Owner {
-            id: self.id,
-            origin,
-            kind: self.kind,
-            body,
-            image: self.image,
-            resolver: self.resolver,
-            locals,
-            bindings: Vec::new(),
-            guards: Vec::new(),
-            params: Vec::new(),
-            records: Vec::new(),
-            depth: 0,
-            style: Default::default(),
-            pruned_ifs: HashMap::new(),
-        };
-        for p in params {
-            let n = body.text(p.name).ok_or(INVALID)?;
-            if !f.locals.contains_key(n) {
-                let hint =
-                    p.ty.and_then(|t| f.image.annotations.get(&(origin, t)).copied());
-                let value = f.expr(p.default.ok_or(INVALID)?, hint)?;
-                f.locals.insert(n.to_owned(), value);
+        let caller = self.enter_owner(origin, body);
+        self.locals = locals;
+        let value = async {
+            for p in params {
+                let n = body.text(p.name).ok_or(INVALID)?;
+                if !self.locals.contains_key(n) {
+                    let hint =
+                        p.ty.and_then(|t| self.image.annotations.get(&(origin, t)).copied());
+                    let value = self.expr(p.default.ok_or(INVALID)?, hint).await?;
+                    self.locals.insert(n.to_owned(), value);
+                }
             }
-        }
-        let stmts = body.block(body.root().fields).ok_or(INVALID)?;
-        let result = stmts
-            .iter()
-            .find_map(|s| {
-                if let HirStmt::Expr(e) = *s {
-                    Some(e)
+            let stmts = body.block(body.root().fields).ok_or(INVALID)?;
+            let result = stmts
+                .iter()
+                .find_map(|s| {
+                    if let HirStmt::Expr(e) = *s {
+                        Some(e)
+                    } else {
+                        None
+                    }
+                })
+                .ok_or(INVALID)?;
+            let ty = stmts.iter().find_map(|s| {
+                if let HirStmt::Type(t) = *s {
+                    self.image.annotations.get(&(origin, t)).copied()
                 } else {
                     None
                 }
-            })
-            .ok_or(INVALID)?;
-        let ty = stmts.iter().find_map(|s| {
-            if let HirStmt::Type(t) = *s {
-                f.image.annotations.get(&(origin, t)).copied()
-            } else {
-                None
-            }
-        });
-        let value = f.expr(result, ty.or(want));
+            });
+            self.expr(result, ty.or(want)).await
+        }
+        .await;
+        self.resume_owner(caller);
         self.image.active_functions.remove(&origin);
         if root {
             self.image.function_results.clear();
@@ -2115,20 +2192,26 @@ impl Owner<'_, '_> {
         }
         value
     }
+}
+
+impl Owner<'_, '_> {
     // Preserve each alternative in a nullable slot when skin argument layouts differ.
     pub(super) fn skin_choice(&mut self, id: ExprId) -> Result<Expr> {
+        self.emit_expr(ExprRequest::Skin(id))
+    }
+}
+impl EmitFrame<'_, '_, '_, '_> {
+    async fn emit_skin(&mut self, id: ExprId) -> Result<Expr> {
         let b = self.body;
         let id = sema::unwrap_group(b, id);
         if let Some(HirExpr::List(args)) = b.exprs().get(id) {
-            let values = args
-                .get(b.args())
-                .ok_or(INVALID)?
-                .iter()
-                .map(|arg| match *arg {
-                    HirArg::Value(e) => self.skin_choice(e),
-                    _ => Err(INVALID),
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let mut values = Vec::new();
+            for &arg in args.get(b.args()).ok_or(INVALID)? {
+                let HirArg::Value(e) = arg else {
+                    return Err(INVALID);
+                };
+                values.push(self.child(ExprRequest::Skin(e)).await?);
+            }
             return self.pack_tuple(values);
         }
         let Some(&HirExpr::Ternary {
@@ -2137,11 +2220,11 @@ impl Owner<'_, '_> {
             else_expr,
         }) = b.exprs().get(id)
         else {
-            return self.expr(id, None);
+            return self.expr(id, None).await;
         };
-        let test = self.expr(cond, Some(TY_BOOL_ID))?;
-        let yes = self.skin_choice(then_expr)?;
-        let no = self.skin_choice(else_expr)?;
+        let test = self.expr(cond, Some(TY_BOOL_ID)).await?;
+        let yes = self.child(ExprRequest::Skin(then_expr)).await?;
+        let no = self.child(ExprRequest::Skin(else_expr)).await?;
         if yes.ty == TY_NULL_LITERAL
             || no.ty == TY_NULL_LITERAL
             || yes.ty & !NULLABLE_TYPE_BIT == no.ty & !NULLABLE_TYPE_BIT
@@ -2153,11 +2236,13 @@ impl Owner<'_, '_> {
             .types
             .tuple([yes.ty | NULLABLE_TYPE_BIT, no.ty | NULLABLE_TYPE_BIT])
             .map_err(|_| CAP)?;
-        let pair = |a, b| Expr {
-            ty,
-            kind: E::Composite {
-                slots: vec![(0, a), (1, b)],
-            },
+        let pair = |a, b| {
+            Expr::new(
+                ty,
+                E::Composite {
+                    slots: vec![(0, a), (1, b)],
+                },
+            )
         };
         Ok(branch(
             test,
@@ -2165,6 +2250,8 @@ impl Owner<'_, '_> {
             pair(bits(TY_NULL_LITERAL, 0), no),
         ))
     }
+}
+impl Owner<'_, '_> {
     fn pack_tuple(&mut self, values: Vec<Expr>) -> Result<Expr> {
         let ty = self
             .image
@@ -2182,12 +2269,17 @@ impl Owner<'_, '_> {
             .enumerate()
             .map(|(idx, v)| Ok((short(idx)?, v)))
             .collect::<Result<Vec<_>>>()?;
-        Ok(Expr {
-            ty,
-            kind: E::Composite { slots },
-        })
+        Ok(Expr::new(ty, E::Composite { slots }))
     }
-    fn builtin(&mut self, name: &str, args: &[HirArg], want: Option<u16>) -> Result<Option<Expr>> {
+}
+
+impl EmitFrame<'_, '_, '_, '_> {
+    async fn builtin(
+        &mut self,
+        name: &str,
+        args: &[HirArg],
+        want: Option<u16>,
+    ) -> Result<Option<Expr>> {
         if matches!(name, "contains" | "find_key") {
             let (list, field, target) = match args {
                 [HirArg::Value(list), HirArg::Value(target)] if name == "contains" => {
@@ -2205,13 +2297,13 @@ impl Owner<'_, '_> {
                 let elem = if field.is_some() {
                     want.ok_or(INVALID)?
                 } else {
-                    self.expr(target, None)?.ty
+                    self.expr(target, None).await?.ty
                 };
                 Some(self.image.types.list(elem).map_err(|_| CAP)?)
             } else {
                 None
             };
-            let list = self.expr(list, list_hint)?;
+            let list = self.expr(list, list_hint).await?;
             let element = self.image.types.list_elem(list.ty).ok_or(INVALID)?;
             let (ty, mode, key) = if let Some(field) = field {
                 let (slot, t) = self
@@ -2226,7 +2318,7 @@ impl Owner<'_, '_> {
             } else {
                 (TY_BOOL_ID, LOOKUP_CONTAINS, element)
             };
-            let value = self.expr(target, Some(key))?;
+            let value = self.expr(target, Some(key)).await?;
             if [key, value.ty]
                 .into_iter()
                 .any(|t| self.image.types.taint(t) != crate::model::Taint::Public)
@@ -2242,29 +2334,29 @@ impl Owner<'_, '_> {
                 ));
                 return Err(INVALID);
             }
-            return Ok(Some(Expr {
+            return Ok(Some(Expr::new(
                 ty,
-                kind: E::Apply {
+                E::Apply {
                     opcode: OP_BOUNDED_LOOKUP,
                     mode,
                     args: vec![list, value],
                 },
-            }));
+            )));
         }
         if name == "is_provided"
             && let [HirArg::Value(e)] = args
         {
-            let E::Load { a, .. } = self.expr(*e, None)?.kind else {
+            let E::Load { a, .. } = self.expr(*e, None).await?.kind else {
                 return Err(INVALID);
             };
-            return Ok(Some(Expr {
-                ty: TY_BOOL_ID,
-                kind: E::Load {
+            return Ok(Some(Expr::new(
+                TY_BOOL_ID,
+                E::Load {
                     opcode: OP_IS_PROVIDED,
                     a,
                     b: 0,
                 },
-            }));
+            )));
         }
         if name == "input_prompt"
             && let [HirArg::Value(action), rest @ ..] = args
@@ -2288,47 +2380,46 @@ impl Owner<'_, '_> {
                 )?);
             }
             let request = self.pack_tuple(fields)?;
-            return Ok(Some(Expr {
-                ty: TY_RICH_TEXT_ID,
-                kind: E::Apply {
+            return Ok(Some(Expr::new(
+                TY_RICH_TEXT_ID,
+                E::Apply {
                     opcode: OP_LOAD_I18N,
                     mode: u16::MAX,
                     args: vec![request],
                 },
-            }));
+            )));
         }
         if name == "span" {
-            return self.rich_span(args).map(Some);
+            return self.rich_span(args).await.map(Some);
         }
         if name == "rich"
             && let [HirArg::Value(e)] = args
             && let Some(HirExpr::List(args)) = self.body.exprs().get(*e)
         {
-            let spans = args
-                .get(self.body.args())
-                .ok_or(INVALID)?
-                .iter()
-                .map(|arg| match *arg {
-                    HirArg::Value(e) => self.expr(e, None),
-                    _ => Err(INVALID),
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let items = args.get(self.body.args()).ok_or(INVALID)?;
+            let mut spans = Vec::with_capacity(items.len());
+            for &arg in items {
+                let HirArg::Value(e) = arg else {
+                    return Err(INVALID);
+                };
+                spans.push(self.expr(e, None).await?);
+            }
             let ty = self.lift_if_secret(TY_RICH_TEXT_ID, &spans)?;
-            return Ok(Some(Expr {
+            return Ok(Some(Expr::new(
                 ty,
-                kind: if spans.is_empty() {
+                if spans.is_empty() {
                     E::Apply {
                         opcode: OP_BUILD_RICH_TEXT,
                         mode: 0,
-                        args: vec![Expr {
-                            ty: self.image.types.list(TY_RICH_SPAN_ID).map_err(|_| CAP)?,
-                            kind: E::Composite { slots: Vec::new() },
-                        }],
+                        args: vec![Expr::new(
+                            self.image.types.list(TY_RICH_SPAN_ID).map_err(|_| CAP)?,
+                            E::Composite { slots: Vec::new() },
+                        )],
                     }
                 } else {
                     E::Rich(spans)
                 },
-            }));
+            )));
         }
         if name == "asset"
             && let [HirArg::Value(e)] = args
@@ -2340,21 +2431,18 @@ impl Owner<'_, '_> {
                 Some(5) => TY_ASSET_CURSOR_ID,
                 _ => TY_ASSET_IMAGE_ID,
             };
-            return self.expr(*e, Some(want.unwrap_or(ty))).map(Some);
+            return self.expr(*e, Some(want.unwrap_or(ty))).await.map(Some);
         }
         if name == "secret" {
             let [HirArg::Value(e)] = args else {
                 return Err(INVALID);
             };
-            let value = self.expr(*e, None)?;
+            let value = self.expr(*e, None).await?;
             if self.image.types.taint(value.ty) == crate::model::Taint::OuterSecret {
                 return Ok(Some(value));
             }
             let ty = self.image.types.lift(value.ty).map_err(|_| INVALID)?;
-            return Ok(Some(Expr {
-                ty,
-                kind: E::Wrap(Box::new(value)),
-            }));
+            return Ok(Some(Expr::new(ty, E::Wrap(value))));
         }
         if name == "repeat"
             && let [HirArg::Value(count_e), HirArg::Value(track_e)] = args
@@ -2364,15 +2452,15 @@ impl Owner<'_, '_> {
                 _ => None,
             }
         {
-            let track = as_track_size(self.expr(*track_e, Some(TY_TRACK_SIZE_ID))?);
-            return Ok(Some(Expr {
-                ty: TY_TRACK_SIZE_ID,
-                kind: E::Apply {
+            let track = as_track_size(self.expr(*track_e, Some(TY_TRACK_SIZE_ID)).await?);
+            return Ok(Some(Expr::new(
+                TY_TRACK_SIZE_ID,
+                E::Apply {
                     opcode: OP_CONSTRUCT_SIZE,
                     mode,
                     args: vec![track],
                 },
-            }));
+            )));
         }
         if name == "key_chord_spoken" {
             let [
@@ -2392,26 +2480,26 @@ impl Owner<'_, '_> {
                 .tuple([TY_STRING_ID, list])
                 .map_err(|_| CAP)?;
             let values = vec![
-                self.expr(*hint, Some(TY_STRING_ID))?,
-                self.expr(*mac, Some(TY_BOOL_ID))?,
-                Expr {
+                self.expr(*hint, Some(TY_STRING_ID)).await?,
+                self.expr(*mac, Some(TY_BOOL_ID)).await?,
+                Expr::new(
                     ty,
-                    kind: E::Composite {
+                    E::Composite {
                         slots: vec![
-                            (0, self.expr(*locale, Some(TY_STRING_ID))?),
-                            (1, self.expr(*labels, Some(list))?),
+                            (0, self.expr(*locale, Some(TY_STRING_ID)).await?),
+                            (1, self.expr(*labels, Some(list)).await?),
                         ],
                     },
-                },
+                ),
             ];
-            return Ok(Some(Expr {
-                ty: TY_STRING_ID | NULLABLE_TYPE_BIT,
-                kind: E::Apply {
+            return Ok(Some(Expr::new(
+                TY_STRING_ID | NULLABLE_TYPE_BIT,
+                E::Apply {
                     opcode: OP_KEY_CHORD,
                     mode: KEY_CHORD_CAPTION,
                     args: values,
                 },
-            }));
+            )));
         }
         if let Some((mode, keys)) = match name {
             "linear_gradient" => Some((dag::GRADIENT_LINEAR, &["angle", "stops"][..])),
@@ -2452,16 +2540,16 @@ impl Owner<'_, '_> {
                     "center" => self.image.types.tuple([TY_RATIO_ID; 2]).map_err(|_| CAP)?,
                     _ => TY_ANGLE_ID,
                 };
-                values.push(self.expr(e, Some(ty))?);
+                values.push(self.expr(e, Some(ty)).await?);
             }
-            return Ok(Some(Expr {
-                ty: TY_GRADIENT_ID,
-                kind: E::Apply {
+            return Ok(Some(Expr::new(
+                TY_GRADIENT_ID,
+                E::Apply {
                     opcode: OP_BUILD_GRADIENT,
                     mode,
                     args: values,
                 },
-            }));
+            )));
         }
         // Scalar unbounded clamp is exactly max(lo, value). Never encode a
         // policy sentinel as a length. Size clamps retain their axis policy.
@@ -2552,16 +2640,16 @@ impl Owner<'_, '_> {
                 }),
                 _ => None,
             };
-            let mut value = self.expr(e, hint)?;
+            let mut value = self.expr(e, hint).await?;
             if hint == Some(TY_NUMBER_ID) && matches!(value.ty, TY_INT_ID | TY_RATIO_ID) {
-                value = crate::model::tokens::fold(Expr {
-                    ty: TY_NUMBER_ID,
-                    kind: E::Unary {
+                value = crate::model::tokens::fold(Expr::new(
+                    TY_NUMBER_ID,
+                    E::Unary {
                         opcode: OP_PURE_ARITH,
                         mode: dag::ARITH_NUMBER,
-                        value: Box::new(value),
+                        value,
                     },
-                });
+                ));
             }
             if hint == Some(TY_TRACK_SIZE_ID) {
                 value = as_track_size(value);
@@ -2585,35 +2673,35 @@ impl Owner<'_, '_> {
                 // clamp(lo, v, none) = clamp(lo, v, v) = max(lo, v).
                 let bound = upper.clone();
                 *upper = if want == Some(TY_SIZE_SPEC_ID) {
-                    let absent = Expr {
-                        ty: TY_BOOL_ID,
-                        kind: E::Unary {
+                    let absent = Expr::new(
+                        TY_BOOL_ID,
+                        E::Unary {
                             opcode: OP_IS_NULL,
                             mode: 0,
-                            value: Box::new(bound.clone()),
+                            value: bound.clone(),
                         },
-                    };
-                    let length = Expr {
-                        ty: TY_LENGTH_ID,
-                        kind: E::Unary {
+                    );
+                    let length = Expr::new(
+                        TY_LENGTH_ID,
+                        E::Unary {
                             opcode: OP_UNWRAP_OPT,
                             mode: 0,
-                            value: Box::new(bound),
+                            value: bound,
                         },
-                    };
+                    );
                     branch(
                         absent,
                         bits(TY_SIZE_SPEC_ID, length_bits(8, 0.)),
                         as_size(length),
                     )
                 } else {
-                    Expr {
-                        ty: TY_LENGTH_ID,
-                        kind: E::Coalesce {
-                            left: Box::new(bound),
-                            right: Box::new(preferred.clone()),
+                    Expr::new(
+                        TY_LENGTH_ID,
+                        E::Coalesce {
+                            left: bound,
+                            right: preferred.clone(),
                         },
-                    }
+                    )
                 };
             }
         }
@@ -2687,18 +2775,11 @@ impl Owner<'_, '_> {
             }
             _ => {}
         }
-        Ok(Some(crate::model::tokens::fold(Expr {
-            ty,
-            kind: E::Apply {
-                opcode,
-                mode,
-                args: values,
-            },
-        })))
+        Ok(Some(
+            self.image.builtin_folds.apply(ty, opcode, mode, values),
+        ))
     }
-}
 
-impl Owner<'_, '_> {
     fn lift_if_secret<'a>(
         &mut self,
         ty: u16,
@@ -2713,17 +2794,17 @@ impl Owner<'_, '_> {
             Ok(ty)
         }
     }
-    fn rich_span(&mut self, args: &[HirArg]) -> Result<Expr> {
+    async fn rich_span(&mut self, args: &[HirArg]) -> Result<Expr> {
         use fret_loader::schema::rich_span_fields::STYLE_KEYS;
         let mut text = None;
         let mut fields = BTreeMap::new();
         for &arg in args {
             match arg {
-                HirArg::Value(e) => text = Some(self.expr(e, None)?),
+                HirArg::Value(e) => text = Some(self.expr(e, None).await?),
                 HirArg::Named(k, e) => {
                     let name = self.body.text(k).ok_or(INVALID)?;
                     if name == "text" {
-                        text = Some(self.expr(e, None)?);
+                        text = Some(self.expr(e, None).await?);
                     } else {
                         fields.insert(name, e);
                     }
@@ -2740,31 +2821,32 @@ impl Owner<'_, '_> {
             let ty = property_type(name).ok_or(INVALID)? & !NULLABLE_TYPE_BIT;
             types.push(ty | NULLABLE_TYPE_BIT);
             let v = if let Some(e) = fields.remove(name) {
-                self.expr(e, Some(ty))?
+                self.expr(e, Some(ty)).await?
             } else {
                 bits(TY_NULL_LITERAL, 0)
             };
             slots.push((short(idx)?, v));
         }
-        let style = Expr {
-            ty: self.image.types.tuple(types).map_err(|_| CAP)?,
-            kind: E::Composite { slots },
-        };
+        let style = Expr::new(
+            self.image.types.tuple(types).map_err(|_| CAP)?,
+            E::Composite { slots },
+        );
         let ty = self.lift_if_secret(TY_RICH_SPAN_ID, [&text])?;
-        Ok(Expr {
+        Ok(Expr::new(
             ty,
-            kind: E::Apply {
+            E::Apply {
                 opcode: OP_RICH_SPAN,
                 mode: 0,
                 args: vec![text, style],
             },
-        })
+        ))
     }
-    pub(super) fn material_value(&mut self, id: ExprId) -> Result<Expr> {
+    async fn emit_material(&mut self, id: ExprId) -> Result<Expr> {
         let b = self.body;
         let Some(HirExpr::Record(args)) = b.exprs().get(sema::unwrap_group(b, id)) else {
-            return self.expr(id, None);
+            return self.expr(id, None).await;
         };
         self.inline_record(args.get(b.args()).ok_or(INVALID)?, true)
+            .await
     }
 }

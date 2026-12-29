@@ -427,66 +427,76 @@ impl StyleUse {
         s: HirStmt,
         params: Option<&ComponentContract>,
     ) {
-        match s {
-            HirStmt::Attr(id) => {
-                if let Some(HirAttr::Property(Some(k), e)) = b.attrs().get(id)
-                    && let Some(k) = b.text(*k)
-                    && params.is_none_or(|c| !c.parameters.contains_key(k))
-                {
-                    if params.is_some_and(|c| {
-                        c.root_exclusions.contains(k)
-                            || crate::sema::root_keys(k)
-                                .iter()
-                                .any(|key| c.root_exclusions.contains(*key))
-                    }) {
-                        self.excluded.insert(k.into());
-                    }
-                    self.push(
-                        format!("property `{k}`"),
-                        if params.is_some() && crate::sema::root_caps(k).count_ones() == 1 {
-                            crate::sema::root_caps(k)
-                        } else {
-                            crate::sema::property_caps_hir(b, k, Some(*e))
-                        },
-                    );
-                }
-            }
-            HirStmt::Attach(id) => {
-                if let Some(a) = b.attachments().get(id)
-                    && let AttachmentKind::Directive(d) = a.kind
-                {
-                    let mask = match d.name() {
-                        "flip" if params.is_some_and(|c| c.root_capability_mask.is_none()) => 0,
-                        "flip" => CAP_MOTION,
-                        _ => crate::sema::resolve::attachment_caps(u, owner.file, b, id),
-                    };
-                    self.push(format!("directive `@{}`", d.name()), mask);
-                }
-            }
-            HirStmt::Rule(id) => {
-                if let Some(rule) = b.rules().get(id) {
-                    if matches!(b.exprs().get(rule.condition),Some(HirExpr::Binary{lhs,..}) if matches!(b.exprs().get(*lhs),Some(HirExpr::Field{base,..}) if body_path_string(b,*base).as_deref()==Some("container")))
+        let mut pending = vec![(s, params)];
+        while let Some((s, params)) = pending.pop() {
+            let mut descend = |block| {
+                pending.extend(
+                    b.block(block)
+                        .unwrap_or_default()
+                        .iter()
+                        .rev()
+                        .map(|s| (*s, None)),
+                )
+            };
+            match s {
+                HirStmt::Attr(id) => {
+                    if let Some(HirAttr::Property(Some(k), e)) = b.attrs().get(id)
+                        && let Some(k) = b.text(*k)
+                        && params.is_none_or(|c| !c.parameters.contains_key(k))
                     {
-                        self.push("container condition".into(), CAP_LAYOUT);
-                    }
-                    for (_, block) in crate::sema::rule_branches(b, rule) {
-                        self.block(u, owner, b, block);
+                        if params.is_some_and(|c| {
+                            c.root_exclusions.contains(k)
+                                || crate::sema::root_keys(k)
+                                    .iter()
+                                    .any(|key| c.root_exclusions.contains(*key))
+                        }) {
+                            self.excluded.insert(k.into());
+                        }
+                        self.push(
+                            format!("property `{k}`"),
+                            if params.is_some() && crate::sema::root_caps(k).count_ones() == 1 {
+                                crate::sema::root_caps(k)
+                            } else {
+                                crate::sema::property_caps_hir(b, k, Some(*e))
+                            },
+                        );
                     }
                 }
-            }
-            HirStmt::SkinMatch(_) => {
-                for block in crate::sema::rule_blocks(b, s) {
-                    self.block(u, owner, b, block);
+                HirStmt::Attach(id) => {
+                    if let Some(a) = b.attachments().get(id)
+                        && let AttachmentKind::Directive(d) = a.kind
+                    {
+                        let mask = match d.name() {
+                            "flip" if params.is_some_and(|c| c.root_capability_mask.is_none()) => 0,
+                            "flip" => CAP_MOTION,
+                            _ => crate::sema::resolve::attachment_caps(u, owner.file, b, id),
+                        };
+                        self.push(format!("directive `@{}`", d.name()), mask);
+                    }
                 }
+                HirStmt::Rule(id) => {
+                    if let Some(rule) = b.rules().get(id) {
+                        if matches!(b.exprs().get(rule.condition),Some(HirExpr::Binary{lhs,..}) if matches!(b.exprs().get(*lhs),Some(HirExpr::Field{base,..}) if body_path_string(b,*base).as_deref()==Some("container")))
+                        {
+                            self.push("container condition".into(), CAP_LAYOUT);
+                        }
+                        for block in crate::sema::rule_blocks(b, s).into_iter().rev() {
+                            descend(block);
+                        }
+                    }
+                }
+                HirStmt::SkinMatch(_) => {
+                    for block in crate::sema::rule_blocks(b, s).into_iter().rev() {
+                        descend(block);
+                    }
+                }
+                HirStmt::Control(Control::Scope, sc) => descend(sc),
+                _ => {}
             }
-            HirStmt::Control(Control::Scope, sc) => self.block(u, owner, b, sc),
-            _ => {}
         }
     }
     fn block(&mut self, u: &SemaUniverse<'_>, owner: OwnerId, b: &BodyHir, sc: Block) {
-        for s in b.block(sc).unwrap_or_default() {
-            self.collect(u, owner, b, *s, None);
-        }
+        self.collect(u, owner, b, HirStmt::Control(Control::Scope, sc), None);
     }
     fn diagnostic(
         &self,

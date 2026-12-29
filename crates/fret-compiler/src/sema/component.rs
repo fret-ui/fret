@@ -24,7 +24,7 @@ use crate::{
             extract_type_params, is_root_props_param, public_default_fingerprint, schema_subst,
         },
         resolve_caps, resolve_controller_tag,
-        types::{ConstValue, NominalOrigin, TypeId, TypeSubst},
+        types::{NominalOrigin, TypeId, TypeSubst},
         unwrap_group,
     },
 };
@@ -846,8 +846,9 @@ pub fn compute_component_summary(
             enclosing_host: None,
             in_repeated: false,
             local_types: param_types.clone(),
+            local_changes: Vec::new(),
         };
-        ctx.walk_block(comp_body, false);
+        ctx.walk_block(comp_body);
 
         // 4c. Compute fallback cardinalities and flow-root cardinality.
         let slot_exact_map: BTreeMap<String, bool> = slots_acc
@@ -1493,34 +1494,79 @@ struct SlotWalkCtx<'a, 'b> {
     enclosing_host: Option<RenderedHost>,
     in_repeated: bool,
     local_types: BTreeMap<String, TypeId>,
+    local_changes: Vec<(&'a str, Option<TypeId>)>,
 }
 
-impl SlotWalkCtx<'_, '_> {
-    fn walk_block(&mut self, block: Block, exclusive: bool) {
-        let saved_locals = self.local_types.clone();
-        for stmt in self.body.block(block).unwrap_or_default() {
-            self.walk_stmt(*stmt, exclusive);
-        }
-        self.local_types = saved_locals;
-    }
-
-    fn walk_stmt(&mut self, stmt: HirStmt, _exclusive: bool) {
-        match stmt {
-            HirStmt::Node(nid) => self.walk_node(nid),
-            HirStmt::Slot(sid) => self.record_slot_decl(sid, None),
-            HirStmt::Control(Control::If, b) => self.walk_if(b),
-            HirStmt::Control(Control::Match, b) => self.walk_match(b),
-            HirStmt::Control(Control::For, b) => {
-                let prev = self.in_repeated;
-                self.in_repeated = true;
-                for item in self.body.block(b).unwrap_or_default() {
-                    if let HirStmt::Control(Control::Scope, body_b) = *item {
-                        self.walk_block(body_b, false);
+enum SlotTask<'a> {
+    Block(Block),
+    RestoreLocals(usize),
+    Stmt(HirStmt),
+    Child(HirStmt, Option<OwnerId>),
+    ExitNode(Option<RenderedHost>),
+    EnterBranch(BranchCondition),
+    ExitBranch,
+    RestoreRepeat(bool),
+    Relay(SlotId, &'a SlotContractSummary),
+}
+impl<'a> SlotWalkCtx<'a, '_> {
+    fn walk_block(&mut self, block: Block) {
+        use SlotTask::*;
+        let mut work = vec![Block(block)];
+        while let Some(task) = work.pop() {
+            match task {
+                Block(b) => {
+                    work.push(RestoreLocals(self.local_changes.len()));
+                    work.extend(
+                        self.body
+                            .block(b)
+                            .unwrap_or_default()
+                            .iter()
+                            .rev()
+                            .copied()
+                            .map(Stmt),
+                    );
+                }
+                RestoreLocals(saved) => {
+                    for (name, previous) in self.local_changes.drain(saved..).rev() {
+                        if let Some(ty) = previous {
+                            self.local_types.insert(name.to_owned(), ty);
+                        } else {
+                            self.local_types.remove(name);
+                        }
                     }
                 }
-                self.in_repeated = prev;
+                Stmt(stmt) => self.walk_stmt(stmt, &mut work),
+                Child(stmt, owner) => self.walk_child(stmt, owner, &mut work),
+                ExitNode(host) => {
+                    self.enclosing_host = host;
+                    self.ancestor_skins.pop();
+                }
+                EnterBranch(cond) => self.branch_stack.push(cond),
+                ExitBranch => {
+                    self.branch_stack.pop();
+                }
+                RestoreRepeat(repeated) => self.in_repeated = repeated,
+                Relay(sid, dest) => self.record_slot_decl(sid, Some(dest), &mut work),
             }
-            HirStmt::Control(Control::Scope, b) => self.walk_block(b, false),
+        }
+    }
+
+    fn walk_stmt(&mut self, stmt: HirStmt, work: &mut Vec<SlotTask<'a>>) {
+        match stmt {
+            HirStmt::Node(nid) => self.walk_node(nid, work),
+            HirStmt::Slot(sid) => self.record_slot_decl(sid, None, work),
+            HirStmt::Control(Control::If, b) => self.walk_if(b, work),
+            HirStmt::Control(Control::Match, b) => self.walk_match(b, work),
+            HirStmt::Control(Control::For, b) => {
+                work.push(SlotTask::RestoreRepeat(self.in_repeated));
+                self.in_repeated = true;
+                for item in self.body.block(b).unwrap_or_default().iter().rev() {
+                    if let HirStmt::Control(Control::Scope, body_b) = *item {
+                        work.push(SlotTask::Block(body_b));
+                    }
+                }
+            }
+            HirStmt::Control(Control::Scope, b) => work.push(SlotTask::Block(b)),
             HirStmt::Declare(Declaration::Let | Declaration::State | Declaration::Computed, b) => {
                 let stmts = self.body.block(b).unwrap_or_default();
                 let ty = stmts.iter().find_map(|s| match *s {
@@ -1535,7 +1581,8 @@ impl SlotWalkCtx<'_, '_> {
                         if let HirStmt::Binder(sym) = *s
                             && let Some(n) = self.body.text(sym)
                         {
-                            self.local_types.insert(n.to_owned(), ty);
+                            let old = self.local_types.insert(n.to_owned(), ty);
+                            self.local_changes.push((n, old));
                         }
                     }
                 }
@@ -1544,7 +1591,7 @@ impl SlotWalkCtx<'_, '_> {
         }
     }
 
-    fn walk_if(&mut self, block: Block) {
+    fn walk_if(&mut self, block: Block, work: &mut Vec<SlotTask<'a>>) {
         let stmts = self.body.block(block).unwrap_or_default();
         let mut cond_expr: Option<ExprId> = None;
         let mut scopes = Vec::new();
@@ -1574,64 +1621,60 @@ impl SlotWalkCtx<'_, '_> {
             }
         }
         let qualified_cond = cond_expr.and_then(|e| self.owner.qualify(self.snapshot, e));
-        // Then branch
-        if let Some(&then_body) = scopes.get(1) {
-            if let Some(qc) = qualified_cond {
-                self.branch_stack.push(BranchCondition::WhenTrue(qc));
-            }
-            self.walk_block(then_body, true);
-            if qualified_cond.is_some() {
-                self.branch_stack.pop();
-            }
-        }
-        // Else branch
         if let Some(eb) = else_block {
-            if let Some(qc) = qualified_cond {
-                self.branch_stack.push(BranchCondition::WhenFalse(qc));
+            if qualified_cond.is_some() {
+                work.push(SlotTask::ExitBranch);
             }
-            for es in self.body.block(eb).unwrap_or_default() {
-                match *es {
-                    HirStmt::Control(Control::Scope, body_b) => self.walk_block(body_b, true),
-                    HirStmt::Control(Control::If, nested) => self.walk_if(nested),
-                    _ => {}
+            for &s in self.body.block(eb).unwrap_or_default().iter().rev() {
+                if matches!(s, HirStmt::Control(Control::Scope | Control::If, _)) {
+                    work.push(SlotTask::Stmt(s));
                 }
             }
-            if qualified_cond.is_some() {
-                self.branch_stack.pop();
+            if let Some(q) = qualified_cond {
+                work.push(SlotTask::EnterBranch(BranchCondition::WhenFalse(q)));
             }
+        }
+        if let Some(&b) = scopes.get(1) {
+            if let Some(q) = qualified_cond {
+                self.branch_stack.push(BranchCondition::WhenTrue(q));
+                work.push(SlotTask::ExitBranch);
+            }
+            work.push(SlotTask::Block(b));
         }
     }
 
-    fn walk_match(&mut self, block: Block) {
+    fn walk_match(&mut self, block: Block, work: &mut Vec<SlotTask<'a>>) {
         let stmts = self.body.block(block).unwrap_or_default();
         let scrutinee = stmts.iter().find_map(|s| match *s {
             HirStmt::Expr(e) => Some(e),
             _ => None,
         });
         let qualified_input = scrutinee.and_then(|e| self.owner.qualify(self.snapshot, e));
-        let mut arm_index = 0u32;
-        for s in stmts {
-            if let HirStmt::Control(Control::Arm, ab) = *s {
-                if let Some(qi) = qualified_input {
-                    self.branch_stack.push(BranchCondition::MatchArm {
-                        input: qi,
+        let start = work.len();
+        let mut arm_index = 0;
+        for &s in stmts {
+            if let HirStmt::Control(Control::Arm, ab) = s {
+                if let Some(input) = qualified_input {
+                    work.push(SlotTask::EnterBranch(BranchCondition::MatchArm {
+                        input,
                         arm_index,
-                    });
+                    }));
                 }
-                for item in self.body.block(ab).unwrap_or_default() {
-                    if let HirStmt::Control(Control::Scope, body_b) = *item {
-                        self.walk_block(body_b, true);
+                for &item in self.body.block(ab).unwrap_or_default() {
+                    if let HirStmt::Control(Control::Scope, b) = item {
+                        work.push(SlotTask::Block(b));
                     }
                 }
                 if qualified_input.is_some() {
-                    self.branch_stack.pop();
+                    work.push(SlotTask::ExitBranch);
                 }
                 arm_index += 1;
             }
         }
+        work[start..].reverse();
     }
 
-    fn walk_node(&mut self, nid: NodeId) {
+    fn walk_node(&mut self, nid: NodeId, work: &mut Vec<SlotTask<'a>>) {
         let Some(node) = self.body.nodes().get(nid) else {
             return;
         };
@@ -1699,44 +1742,41 @@ impl SlotWalkCtx<'_, '_> {
             ));
         }
 
-        // 4. Walk node body: exported parts, exported events, fills, slot delegations, children.
-        if let Some(body_block) = node_body_block(self.body, node) {
-            for stmt in self.body.block(body_block).unwrap_or_default() {
-                match *stmt {
-                    HirStmt::Forward(fid) => {
-                        self.handle_forward(fid, callee_owner, callee_contract.map(Arc::as_ref));
-                    }
-                    HirStmt::Control(Control::ExportGroup(kind), gb) => {
-                        for gs in self.body.block(gb).unwrap_or_default() {
-                            if let HirStmt::Forward(fid) = *gs {
-                                let _ = kind;
-                                self.handle_forward(
-                                    fid,
-                                    callee_owner,
-                                    callee_contract.map(Arc::as_ref),
-                                );
-                            }
-                        }
-                    }
-                    HirStmt::Control(Control::Fill(_), fb) => {
-                        self.handle_fill(fb, callee_contract.map(Arc::as_ref));
-                    }
-                    other => {
-                        // Free flow children fill the callee's default slot `""` if calling a component.
-                        let callee_default_repeated = callee_contract
-                            .and_then(|c| c.slots.get(""))
-                            .is_some_and(|s| s.repeatable);
-                        let prev_rep = self.in_repeated;
-                        self.in_repeated |= callee_default_repeated;
-                        self.walk_stmt(other, false);
-                        self.in_repeated = prev_rep;
+        work.push(SlotTask::ExitNode(prev_host));
+        if let Some(b) = node_body_block(self.body, node) {
+            work.extend(
+                self.body
+                    .block(b)
+                    .unwrap_or_default()
+                    .iter()
+                    .rev()
+                    .map(|&s| SlotTask::Child(s, callee_owner)),
+            );
+        }
+    }
+
+    fn walk_child(&mut self, stmt: HirStmt, owner: Option<OwnerId>, work: &mut Vec<SlotTask<'a>>) {
+        let callee = owner
+            .and_then(|c| self.universe.component_contracts.get(&c))
+            .map(Arc::as_ref);
+        match stmt {
+            HirStmt::Forward(fid) => self.handle_forward(fid, owner, callee, work),
+            HirStmt::Control(Control::ExportGroup(_), group) => {
+                for &s in self.body.block(group).unwrap_or_default().iter().rev() {
+                    if matches!(s, HirStmt::Forward(_)) {
+                        work.push(SlotTask::Child(s, owner));
                     }
                 }
             }
+            HirStmt::Control(Control::Fill(_), fb) => self.handle_fill(fb, callee, work),
+            other => {
+                work.push(SlotTask::RestoreRepeat(self.in_repeated));
+                self.in_repeated |= callee
+                    .and_then(|c| c.slots.get(""))
+                    .is_some_and(|s| s.repeatable);
+                work.push(SlotTask::Stmt(other));
+            }
         }
-
-        self.enclosing_host = prev_host;
-        self.ancestor_skins.pop();
     }
 
     fn handle_forward(
@@ -1744,6 +1784,7 @@ impl SlotWalkCtx<'_, '_> {
         fid: crate::hir::Handle<crate::hir::Forward>,
         callee_owner: Option<OwnerId>,
         callee: Option<&ComponentContract>,
+        work: &mut Vec<SlotTask<'a>>,
     ) {
         let Some(fwd) = self.body.forwards().get(fid) else {
             return;
@@ -1914,13 +1955,18 @@ impl SlotWalkCtx<'_, '_> {
                 }
 
                 if let Some(fb_b) = explicit_fallback_block {
-                    self.walk_block(fb_b, false);
+                    work.push(SlotTask::Block(fb_b));
                 }
             }
         }
     }
 
-    fn handle_fill(&mut self, fb: Block, callee: Option<&ComponentContract>) {
+    fn handle_fill(
+        &mut self,
+        fb: Block,
+        callee: Option<&'a ComponentContract>,
+        work: &mut Vec<SlotTask<'a>>,
+    ) {
         let stmts = self.body.block(fb).unwrap_or_default();
         let fill_name = stmts
             .iter()
@@ -1933,30 +1979,34 @@ impl SlotWalkCtx<'_, '_> {
             .iter()
             .any(|s| matches!(*s, HirStmt::Control(Control::Bind(true), _)));
         let dest = callee.and_then(|c| c.slots.get(fill_name));
-        let prev_rep = self.in_repeated;
+        work.push(SlotTask::RestoreRepeat(self.in_repeated));
         if dest.is_some_and(|d| d.repeatable) {
             self.in_repeated = true;
         }
-        for s in stmts {
+        for s in stmts.iter().rev() {
             if let HirStmt::Control(Control::Scope, body_b) = *s {
                 if is_legacy_relay && let Some(dest) = dest {
                     // Legacy relay forwards inner slot constraints onto nested `slot` declarations.
-                    for inner in self.body.block(body_b).unwrap_or_default() {
+                    for inner in self.body.block(body_b).unwrap_or_default().iter().rev() {
                         if let HirStmt::Slot(sid) = *inner {
-                            self.record_slot_decl(sid, Some(dest));
+                            work.push(SlotTask::Relay(sid, dest));
                             continue;
                         }
-                        self.walk_stmt(*inner, false);
+                        work.push(SlotTask::Stmt(*inner));
                     }
                 } else {
-                    self.walk_block(body_b, false);
+                    work.push(SlotTask::Block(body_b));
                 }
             }
         }
-        self.in_repeated = prev_rep;
     }
 
-    fn record_slot_decl(&mut self, sid: SlotId, relay: Option<&SlotContractSummary>) {
+    fn record_slot_decl(
+        &mut self,
+        sid: SlotId,
+        relay: Option<&SlotContractSummary>,
+        work: &mut Vec<SlotTask<'a>>,
+    ) {
         let Some(slot) = self.body.slots().get(sid) else {
             return;
         };
@@ -2040,7 +2090,7 @@ impl SlotWalkCtx<'_, '_> {
             self.slots.insert(slot_name, acc);
         }
         if let Some(fb_b) = fallback_block {
-            self.walk_block(fb_b, false);
+            work.push(SlotTask::Block(fb_b));
         }
     }
 
@@ -2313,22 +2363,103 @@ struct HirFlow<'a> {
     slot_exact: &'a BTreeMap<String, bool>,
 }
 
+enum FlowTask {
+    Block(Block),
+    Stmt(HirStmt),
+    Free(Vec<HirStmt>),
+    Value(FlowCardinality),
+    Sum(usize),
+    Either(usize),
+}
 impl HirFlow<'_> {
     fn block(&self, b: Block) -> FlowCardinality {
-        self.body
-            .block(b)
-            .unwrap_or_default()
-            .iter()
-            .fold(FlowCardinality::ZERO, |acc, s| acc.add(self.stmt(*s)))
+        self.flow(FlowTask::Block(b))
     }
-
-    fn stmt(&self, stmt: HirStmt) -> FlowCardinality {
+    fn find_fill_cardinality(&self, node: &HirNode, target_slot: &str) -> Option<FlowCardinality> {
+        self.fill_task(node, target_slot)
+            .map(|task| self.flow(task))
+    }
+    fn flow(&self, root: FlowTask) -> FlowCardinality {
+        use FlowTask::*;
+        let mut work = vec![root];
+        let mut values = Vec::new();
+        let items = |b| self.body.block(b).unwrap_or_default();
+        let scope = |s: &HirStmt| {
+            if let HirStmt::Control(Control::Scope, b) = *s {
+                Some(b)
+            } else {
+                None
+            }
+        };
+        while let Some(task) = work.pop() {
+            match task {
+                Sum(start) | Either(start) => {
+                    let group = values.drain(start..);
+                    let value = if matches!(task, Sum(_)) {
+                        group.fold(FlowCardinality::ZERO, FlowCardinality::add)
+                    } else {
+                        group
+                            .reduce(FlowCardinality::either)
+                            .unwrap_or(FlowCardinality::ZERO)
+                    };
+                    values.push(value);
+                }
+                Value(v) => values.push(v),
+                Block(b) => {
+                    work.push(Sum(values.len()));
+                    work.extend(items(b).iter().rev().copied().map(Stmt));
+                }
+                Free(stmts) => {
+                    work.push(Sum(values.len()));
+                    work.extend(stmts.into_iter().rev().map(Stmt));
+                }
+                Stmt(HirStmt::Node(id)) => work.push(self.node_task(id)),
+                Stmt(HirStmt::Control(Control::Scope, b)) => work.push(Block(b)),
+                Stmt(HirStmt::Control(Control::If, b)) => {
+                    let then = items(b).iter().filter_map(scope).nth(1).map(Block);
+                    let other = items(b)
+                        .iter()
+                        .find_map(|s| {
+                            if let HirStmt::Control(Control::Else, b) = *s {
+                                Some(b)
+                            } else {
+                                None
+                            }
+                        })
+                        .and_then(|b| {
+                            items(b)
+                                .iter()
+                                .find(|s| {
+                                    matches!(s, HirStmt::Control(Control::Scope | Control::If, _))
+                                })
+                                .copied()
+                        })
+                        .map(Stmt);
+                    work.push(Either(values.len()));
+                    work.push(other.unwrap_or(Value(FlowCardinality::ZERO)));
+                    work.push(then.unwrap_or(Value(FlowCardinality::ZERO)));
+                }
+                Stmt(HirStmt::Control(Control::Match, b)) => {
+                    work.push(Either(values.len()));
+                    for &s in items(b).iter().rev() {
+                        if let HirStmt::Control(Control::Arm, arm) = s {
+                            work.push(
+                                items(arm)
+                                    .iter()
+                                    .find_map(scope)
+                                    .map_or(Value(FlowCardinality::ZERO), Block),
+                            );
+                        }
+                    }
+                }
+                Stmt(s) => values.push(self.leaf(s)),
+            }
+        }
+        values.pop().unwrap_or(FlowCardinality::ZERO)
+    }
+    fn leaf(&self, stmt: HirStmt) -> FlowCardinality {
         match stmt {
-            HirStmt::Node(nid) => self.node(nid),
-            HirStmt::Control(Control::If, b) => self.if_node(b),
-            HirStmt::Control(Control::Match, b) => self.match_node(b),
             HirStmt::Control(Control::For, _) => FlowCardinality::ANY,
-            HirStmt::Control(Control::Scope, b) => self.block(b),
             HirStmt::Slot(sid) => {
                 let name = self
                     .body
@@ -2364,99 +2495,45 @@ impl HirFlow<'_> {
         }
     }
 
-    fn if_node(&self, b: Block) -> FlowCardinality {
-        let stmts = self.body.block(b).unwrap_or_default();
-        let scopes: Vec<Block> = stmts
-            .iter()
-            .filter_map(|s| match *s {
-                HirStmt::Control(Control::Scope, sc) => Some(sc),
-                _ => None,
-            })
-            .collect();
-        let then_card = scopes
-            .get(1)
-            .map_or(FlowCardinality::ZERO, |&sc| self.block(sc));
-        let else_card = stmts
-            .iter()
-            .find_map(|s| match *s {
-                HirStmt::Control(Control::Else, eb) => Some(eb),
-                _ => None,
-            })
-            .map_or(FlowCardinality::ZERO, |eb| {
-                self.body
-                    .block(eb)
-                    .unwrap_or_default()
-                    .iter()
-                    .find_map(|s| match *s {
-                        HirStmt::Control(Control::Scope, sc) => Some(self.block(sc)),
-                        HirStmt::Control(Control::If, nested) => Some(self.if_node(nested)),
-                        _ => None,
-                    })
-                    .unwrap_or(FlowCardinality::ZERO)
-            });
-        then_card.either(else_card)
-    }
-
-    fn match_node(&self, b: Block) -> FlowCardinality {
-        self.body
-            .block(b)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|s| match *s {
-                HirStmt::Control(Control::Arm, ab) => Some(
-                    self.body
-                        .block(ab)
-                        .unwrap_or_default()
-                        .iter()
-                        .find_map(|x| match *x {
-                            HirStmt::Control(Control::Scope, sc) => Some(self.block(sc)),
-                            _ => None,
-                        })
-                        .unwrap_or(FlowCardinality::ZERO),
-                ),
-                _ => None,
-            })
-            .reduce(FlowCardinality::either)
-            .unwrap_or(FlowCardinality::ZERO)
-    }
-
-    fn node(&self, nid: NodeId) -> FlowCardinality {
+    fn node_task(&self, nid: NodeId) -> FlowTask {
         let Some(node) = self.body.nodes().get(nid) else {
-            return FlowCardinality::ANY;
+            return FlowTask::Value(FlowCardinality::ANY);
         };
         if node_has_directive(self.body, node, BuiltinDirective::Portal) {
-            return FlowCardinality::ZERO;
+            return FlowTask::Value(FlowCardinality::ZERO);
         }
         if node_is_display_contents(self.body, node) {
             return node_body_block(self.body, node)
-                .map_or(FlowCardinality::ZERO, |b| self.block(b));
+                .map_or(FlowTask::Value(FlowCardinality::ZERO), FlowTask::Block);
         }
         let Some(tag) = nominal_name(self.body, node.tag) else {
-            return FlowCardinality::ONE;
+            return FlowTask::Value(FlowCardinality::ONE);
         };
         let Some(callee_sym) = self
             .scope
             .resolve(&tag)
             .filter(|s| s.kind == ItemKind::Component)
         else {
-            return FlowCardinality::ONE;
+            return FlowTask::Value(FlowCardinality::ONE);
         };
         let Some(callee) = self.universe.component_contracts.get(&callee_sym.owner) else {
-            return FlowCardinality::ONE;
+            return FlowTask::Value(FlowCardinality::ONE);
         };
         if let Some(root_slot) = &callee.root_slot {
-            if let Some(card) = self.find_fill_cardinality(node, root_slot) {
+            if let Some(card) = self.fill_task(node, root_slot) {
                 return card;
             }
-            return callee
-                .slots
-                .get(root_slot)
-                .map_or(FlowCardinality::ANY, |s| s.fallback_cardinality);
+            return FlowTask::Value(
+                callee
+                    .slots
+                    .get(root_slot)
+                    .map_or(FlowCardinality::ANY, |s| s.fallback_cardinality),
+            );
         }
-        callee.flow_roots
+        FlowTask::Value(callee.flow_roots)
     }
 
-    fn find_fill_cardinality(&self, node: &HirNode, target_slot: &str) -> Option<FlowCardinality> {
+    fn fill_task(&self, node: &HirNode, target_slot: &str) -> Option<FlowTask> {
         let body_b = node_body_block(self.body, node)?;
         let stmts = structure::flattened(self.body, body_b);
         let mut free_items = Vec::new();
@@ -2477,10 +2554,10 @@ impl HirFlow<'_> {
                         let card = fstmts
                             .iter()
                             .find_map(|s| match *s {
-                                HirStmt::Control(Control::Scope, sc) => Some(self.block(sc)),
+                                HirStmt::Control(Control::Scope, sc) => Some(FlowTask::Block(sc)),
                                 _ => None,
                             })
-                            .unwrap_or(FlowCardinality::ZERO);
+                            .unwrap_or(FlowTask::Value(FlowCardinality::ZERO));
                         return Some(card);
                     }
                 }
@@ -2490,7 +2567,7 @@ impl HirFlow<'_> {
                     {
                         let inner = f.inner.and_then(|s| self.body.text(s)).unwrap_or_default();
                         if inner == target_slot {
-                            return Some(self.stmt(stmt));
+                            return Some(FlowTask::Stmt(stmt));
                         }
                     }
                 }
@@ -2499,11 +2576,7 @@ impl HirFlow<'_> {
             }
         }
         if target_slot.is_empty() && (!free_items.is_empty() || !has_any) {
-            return Some(
-                free_items
-                    .into_iter()
-                    .fold(FlowCardinality::ZERO, |acc, s| acc.add(self.stmt(s))),
-            );
+            return Some(FlowTask::Free(free_items));
         }
         None
     }
@@ -2572,7 +2645,15 @@ fn collect_fallback_cardinalities(
     block: Block,
     slots: &mut BTreeMap<String, SlotAcc>,
 ) {
-    for &stmt in body.block(block).unwrap_or_default() {
+    let mut work = vec![body.block(block).unwrap_or_default()];
+    while let Some(items) = work.pop() {
+        let Some((&stmt, rest)) = items.split_first() else {
+            continue;
+        };
+        if !rest.is_empty() {
+            work.push(rest);
+        }
+        let start = work.len();
         match stmt {
             HirStmt::Slot(sid) => {
                 if let Some(slot) = body.slots().get(sid) {
@@ -2599,7 +2680,7 @@ fn collect_fallback_cardinalities(
                         }
                     }
                     if let Some(sc) = fb {
-                        collect_fallback_cardinalities(flow, body, sc, slots);
+                        work.push(body.block(sc).unwrap_or_default());
                     }
                 }
             }
@@ -2626,7 +2707,7 @@ fn collect_fallback_cardinalities(
                                             acc.fallback_seen = true;
                                         }
                                     }
-                                    collect_fallback_cardinalities(flow, body, fb_b, slots);
+                                    work.push(body.block(fb_b).unwrap_or_default());
                                 }
                             }
                         }
@@ -2637,14 +2718,15 @@ fn collect_fallback_cardinalities(
                 if let Some(node) = body.nodes().get(nid)
                     && let Some(nb) = node_body_block(body, node)
                 {
-                    collect_fallback_cardinalities(flow, body, nb, slots);
+                    work.push(body.block(nb).unwrap_or_default());
                 }
             }
             HirStmt::Control(_, b) => {
-                collect_fallback_cardinalities(flow, body, b, slots);
+                work.push(body.block(b).unwrap_or_default());
             }
             _ => {}
         }
+        work[start..].reverse();
     }
 }
 
@@ -2802,15 +2884,19 @@ fn collect_surviving_nodes(
     remaining: i64,
     out: &mut Vec<NodeId>,
 ) {
-    let mut binder = binder;
-    for &stmt in body.block(block).unwrap_or_default() {
+    let mut work = vec![(body.block(block).unwrap_or_default(), binder)];
+    while let Some((items, mut binder)) = work.pop() {
+        let Some((&stmt, rest)) = items.split_first() else {
+            continue;
+        };
+        let start = work.len();
         match stmt {
             HirStmt::Node(nid) => {
                 out.push(nid);
                 if let Some(node) = body.nodes().get(nid)
                     && let Some(nb) = node_body_block(body, node)
                 {
-                    collect_surviving_nodes(body, nb, binder, remaining, out);
+                    work.push((body.block(nb).unwrap_or_default(),binder));
                 }
             }
             HirStmt::Control(Control::If, ib) => {
@@ -2834,14 +2920,14 @@ fn collect_surviving_nodes(
                 if cond_val != Some(false)
                     && let Some(&then_b) = scopes.get(1)
                 {
-                    collect_surviving_nodes(body, then_b, binder, remaining, out);
+                    work.push((body.block(then_b).unwrap_or_default(),binder));
                 }
                 if cond_val != Some(true)
                     && let Some(HirStmt::Control(Control::Else, eb)) = stmts
                         .iter()
                         .find(|s| matches!(s, HirStmt::Control(Control::Else, _)))
                 {
-                    collect_surviving_nodes(body, *eb, binder, remaining, out);
+                    work.push((body.block(*eb).unwrap_or_default(),binder));
                 }
             }
             HirStmt::Declare(_, b) if binder.is_some() && body.block(b).unwrap_or_default().iter().any(|s|match *s {
@@ -2850,10 +2936,14 @@ fn collect_surviving_nodes(
                 _=>false,
             }) => binder=None,
             HirStmt::Control(_, b) => {
-                collect_surviving_nodes(body, b, binder, remaining, out);
+                work.push((body.block(b).unwrap_or_default(),binder));
             }
             _ => {}
         }
+        if !rest.is_empty() {
+            work.push((rest, binder));
+        }
+        work[start..].reverse();
     }
 }
 
@@ -2863,67 +2953,47 @@ fn eval_depth_cond(
     binder: Option<&str>,
     remaining: i64,
 ) -> Option<bool> {
-    match eval_depth_val(body, expr_id, binder, remaining)? {
-        ConstValue::Bool(b) => Some(b),
-        _ => None,
+    use crate::hir::{BinaryOp as Op, Literal, UnaryOp};
+    #[derive(Clone, Copy, PartialEq)]
+    enum Scalar {
+        Bool(bool),
+        Int(i64),
     }
-}
-
-fn eval_depth_val(
-    body: &BodyHir,
-    expr_id: ExprId,
-    binder: Option<&str>,
-    remaining: i64,
-) -> Option<ConstValue> {
-    let expr_id = unwrap_group(body, expr_id);
-    match *body.exprs().get(expr_id)? {
-        HirExpr::Ident(sym) if binder == body.text(sym) => Some(ConstValue::Int(remaining)),
-        HirExpr::Literal(crate::hir::Literal::Bool(b)) => Some(ConstValue::Bool(b)),
-        HirExpr::Literal(crate::hir::Literal::Int(sym)) => Some(ConstValue::Int(
-            body.text(sym)?.replace('_', "").parse().ok()?,
-        )),
-        HirExpr::Unary {
-            op: crate::hir::UnaryOp::Not,
-            expr,
-        } => match eval_depth_val(body, expr, binder, remaining)? {
-            ConstValue::Bool(b) => Some(ConstValue::Bool(!b)),
+    use Scalar::*;
+    let result = crate::hir::worklist::fold_ops(
+        body,
+        expr_id,
+        |expr| match expr {
+            HirExpr::Ident(k) if binder == body.text(k) => Some(Int(remaining)),
+            HirExpr::Literal(Literal::Bool(b)) => Some(Bool(b)),
+            HirExpr::Literal(Literal::Int(k)) => {
+                Some(Int(body.text(k)?.replace('_', "").parse().ok()?))
+            }
             _ => None,
         },
-        HirExpr::Binary { op, lhs, rhs } => {
-            let l = eval_depth_val(body, lhs, binder, remaining)?;
-            if matches!(
-                (op, &l),
-                (crate::hir::BinaryOp::And, ConstValue::Bool(false))
-                    | (crate::hir::BinaryOp::Or, ConstValue::Bool(true))
-            ) {
-                return Some(l);
-            }
-            let r = eval_depth_val(body, rhs, binder, remaining)?;
-            use crate::hir::BinaryOp as Op;
-            match (op, l, r) {
-                (Op::And, ConstValue::Bool(a), ConstValue::Bool(b)) => {
-                    Some(ConstValue::Bool(a && b))
-                }
-                (Op::Or, ConstValue::Bool(a), ConstValue::Bool(b)) => {
-                    Some(ConstValue::Bool(a || b))
-                }
-                (Op::Equal, a, b) => Some(ConstValue::Bool(a == b)),
-                (Op::NotEqual, a, b) => Some(ConstValue::Bool(a != b)),
-                (Op::Less, ConstValue::Int(a), ConstValue::Int(b)) => Some(ConstValue::Bool(a < b)),
-                (Op::LessEqual, ConstValue::Int(a), ConstValue::Int(b)) => {
-                    Some(ConstValue::Bool(a <= b))
-                }
-                (Op::Greater, ConstValue::Int(a), ConstValue::Int(b)) => {
-                    Some(ConstValue::Bool(a > b))
-                }
-                (Op::GreaterEqual, ConstValue::Int(a), ConstValue::Int(b)) => {
-                    Some(ConstValue::Bool(a >= b))
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    }
+        |op, v| match (op, v) {
+            (UnaryOp::Not, Bool(v)) => Some(Bool(!v)),
+            _ => None,
+        },
+        |op, l| {
+            matches!(
+                (op, l),
+                (_, None) | (Op::And, Some(Bool(false))) | (Op::Or, Some(Bool(true)))
+            )
+        },
+        |op, l, r| match (op, l?, r?) {
+            (Op::And, Bool(a), Bool(b)) => Some(Bool(a && b)),
+            (Op::Or, Bool(a), Bool(b)) => Some(Bool(a || b)),
+            (Op::Equal, a, b) => Some(Bool(a == b)),
+            (Op::NotEqual, a, b) => Some(Bool(a != b)),
+            (Op::Less, Int(a), Int(b)) => Some(Bool(a < b)),
+            (Op::LessEqual, Int(a), Int(b)) => Some(Bool(a <= b)),
+            (Op::Greater, Int(a), Int(b)) => Some(Bool(a > b)),
+            (Op::GreaterEqual, Int(a), Int(b)) => Some(Bool(a >= b)),
+            _ => None,
+        },
+    )?;
+    if let Bool(v) = result { Some(v) } else { None }
 }
 
 fn kosaraju_sccs(graph: &BTreeMap<OwnerId, BTreeSet<OwnerId>>) -> Vec<Vec<OwnerId>> {

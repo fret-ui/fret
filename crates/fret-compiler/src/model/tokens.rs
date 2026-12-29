@@ -5,11 +5,12 @@ use super::{
     expr::{constant, length_bits, length_parts, load, scalar, text},
     types::Ty,
 };
-use crate::emit::dag::{Constant, Expr, ExprKind};
+use crate::emit::dag::{Constant, Expr, ExprKind, ExprNode};
 use fret_loader::{
     schema::{AuthoringSchema, QueryRoot},
     *,
 };
+use std::collections::HashMap;
 
 pub(crate) const TEXT_STYLE_TAG: u8 = 12;
 pub(crate) const IMPORTED_SCHEMA_ID: u16 = 2;
@@ -26,65 +27,117 @@ pub(crate) fn builtin_token(root: QueryRoot, key: &str) -> Option<Expr> {
 
 pub(crate) fn preference_predicate(name: &str) -> Option<Expr> {
     match name {
-        "high_contrast" => Some(Expr {
-            ty: TY_BOOL_ID,
-            // The zero mask denotes lexical contrast and adds no skin LUT axis.
+        "high_contrast" => Some(Expr::new(
+            TY_BOOL_ID, // The zero mask denotes lexical contrast and adds no skin LUT axis.
             // Keep the host read explicit for preference invalidation and Mod policy.
-            kind: ExprKind::Branch {
-                condition: Box::new(builtin_token(QueryRoot::Env, ".prefers_high_contrast")?),
-                yes: Box::new(constant(TY_BOOL_ID, 1)),
-                no: Box::new(load(TY_BOOL_ID, OP_LOAD_PSEUDO_STATE, 0, 0)),
+            ExprKind::Branch {
+                condition: builtin_token(QueryRoot::Env, ".prefers_high_contrast")?,
+                yes: constant(TY_BOOL_ID, 1),
+                no: load(TY_BOOL_ID, OP_LOAD_PSEUDO_STATE, 0, 0),
             },
-        }),
+        )),
         "reduced_motion" => builtin_token(QueryRoot::Env, ".prefers_reduced_motion"),
         _ => None,
     }
 }
 
-pub(crate) fn fold(mut value: Expr) -> Expr {
-    match &mut value.kind {
-        ExprKind::Composite { slots } => slots
-            .iter_mut()
-            .for_each(|(_, expr)| *expr = fold(expr.clone())),
-        ExprKind::Branch { condition, yes, no } => {
-            if let Some(condition) = scalar(&fold(*condition.clone())) {
-                return fold(*if condition != 0 {
-                    yes.clone()
-                } else {
-                    no.clone()
-                });
+/// Multiple builtin calls in the same expression can fold overlapping argument
+/// DAGs. Keep rewritten inputs alive so no pointer key can be recycled.
+#[derive(Default)]
+pub(crate) struct FoldMemo {
+    done: HashMap<*const ExprNode, Expr>,
+    inputs: Vec<Expr>,
+}
+
+impl FoldMemo {
+    pub(crate) fn apply(&mut self, ty: Ty, opcode: u8, mode: u16, mut args: Vec<Expr>) -> Expr {
+        for arg in &mut args {
+            let result = fold_with(arg, &mut self.done);
+            if result.id() != arg.id() {
+                self.inputs.push(std::mem::replace(arg, result));
             }
         }
-        ExprKind::Coalesce { left, right } => {
-            let left = fold(*left.clone());
-            if left.ty == TY_NULL_LITERAL {
-                return fold(*right.clone());
-            }
-            if scalar(&left).is_some() || text(&left).is_some() {
-                return left;
-            }
-        }
-        ExprKind::Binary {
-            opcode,
-            mode,
-            left,
-            right,
-        } => {
-            **left = fold(*left.clone());
-            **right = fold(*right.clone());
-            if let Some(bits) = fold_binary(value.ty, *opcode, *mode, left, right) {
-                return constant(value.ty, bits);
-            }
-        }
-        ExprKind::Apply { opcode, mode, args } => {
-            args.iter_mut().for_each(|expr| *expr = fold(expr.clone()));
-            if let Some(evaluated) = fold_apply(value.ty, *opcode, *mode, args) {
-                return evaluated;
-            }
-        }
-        _ => {}
+        fold_apply(ty, opcode, mode, &args)
+            .unwrap_or_else(|| Expr::new(ty, ExprKind::Apply { opcode, mode, args }))
     }
-    value
+}
+
+pub(crate) fn fold(value: Expr) -> Expr {
+    fold_with(&value, &mut HashMap::new())
+}
+
+fn fold_with(value: &Expr, done: &mut HashMap<*const ExprNode, Expr>) -> Expr {
+    use ExprKind::*;
+    enum Task<'a> {
+        Visit(&'a Expr),
+        Reduce(&'a Expr),
+        Select(&'a Expr, &'a Expr),
+        Alias(&'a Expr, &'a Expr),
+    }
+    use Task::*;
+    if let Some(result) = done.get(&value.id()) {
+        return result.clone();
+    }
+    let mut pending = vec![Visit(value)];
+    while let Some(task) = pending.pop() {
+        let (expr, result) = match task {
+            Visit(expr) => {
+                if done.contains_key(&expr.id()) {
+                    continue;
+                }
+                match &expr.kind {
+                    Branch { condition, .. }
+                    | Coalesce {
+                        left: condition, ..
+                    } => {
+                        pending.extend([Select(expr, condition), Visit(condition)]);
+                    }
+                    Composite { .. } | Binary { .. } | Apply { .. } => {
+                        pending.push(Reduce(expr));
+                        expr.children_rev(|child, _| pending.push(Visit(child)));
+                    }
+                    _ => {
+                        done.insert(expr.id(), expr.clone());
+                    }
+                }
+                continue;
+            }
+            Select(expr, test) => {
+                // A dynamic test leaves the original expression intact. Do not
+                // evaluate a conditional operand until its edge is selected.
+                let left = done.get(&test.id()).unwrap_or(test);
+                let selected = match &expr.kind {
+                    Branch { yes, no, .. } => scalar(left).map(|v| if v != 0 { yes } else { no }),
+                    Coalesce { right, .. } if left.ty == TY_NULL_LITERAL => Some(right),
+                    Coalesce { .. } if scalar(left).is_some() || text(left).is_some() => Some(test),
+                    _ => None,
+                };
+                if let Some(child) = selected {
+                    pending.extend([Alias(expr, child), Visit(child)]);
+                    continue;
+                }
+                (expr, expr.clone())
+            }
+            Alias(expr, child) => (expr, done.get(&child.id()).unwrap_or(child).clone()),
+            Reduce(expr) => {
+                let node = expr.with_children(done);
+                let folded = match &node.kind {
+                    Binary {
+                        opcode,
+                        mode,
+                        left,
+                        right,
+                    } => fold_binary(node.ty, *opcode, *mode, left, right)
+                        .map(|bits| constant(node.ty, bits)),
+                    Apply { opcode, mode, args } => fold_apply(node.ty, *opcode, *mode, args),
+                    _ => None,
+                };
+                (expr, folded.unwrap_or(node))
+            }
+        };
+        done.insert(expr.id(), result);
+    }
+    done.get(&value.id()).unwrap_or(value).clone()
 }
 
 pub(crate) fn fold_unary(mode: u16, value: &Expr) -> Option<u64> {
@@ -242,9 +295,11 @@ fn fold_color(mode: u16, args: &[Expr], number: impl Fn(&Expr) -> Option<f64>) -
         }
         _ => return None,
     };
-    lanes.into_iter().all(f32::is_finite).then(|| Expr {
-        ty: TY_COLOR_ID,
-        kind: ExprKind::Constant(Constant::Color(lanes.map(f32::to_bits))),
+    lanes.into_iter().all(f32::is_finite).then(|| {
+        Expr::new(
+            TY_COLOR_ID,
+            ExprKind::Constant(Constant::Color(lanes.map(f32::to_bits))),
+        )
     })
 }
 

@@ -7,7 +7,9 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use fret_loader::{
     BundleRole, LoadError, SafeBytes, expr_dag::*, type_table::*, verify_static_rgba_slot,
@@ -31,13 +33,101 @@ pub(crate) use fret_loader::expr_dag::{
     SIZE_FLEX_FIT, SIZE_FR, SIZE_MINMAX, SIZE_REPEAT, SIZE_TRACK_FR,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Expr {
+/// Both the type and operands participate in identity. Retyping an alias
+/// therefore gets a fresh identity through copy-on-write.
+#[derive(Clone)]
+pub(crate) struct Expr(Arc<ExprNode>);
+
+#[derive(Clone, Debug)]
+pub(crate) struct ExprNode {
     pub(crate) ty: u16,
     pub(crate) kind: ExprKind,
+    // Diagnostic provenance only. Never part of structural identity or the ABI.
+    pub(crate) site: Option<(crate::hir::OwnerId, crate::hir::ExprId)>,
 }
 
+impl std::ops::Deref for Expr {
+    type Target = ExprNode;
+    fn deref(&self) -> &ExprNode {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for Expr {
+    fn deref_mut(&mut self) -> &mut ExprNode {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl ExprNode {
+    fn take_kind(&mut self) -> ExprKind {
+        std::mem::replace(&mut self.kind, ExprKind::Constant(Constant::Bits(0)))
+    }
+}
+
+impl Drop for ExprNode {
+    fn drop(&mut self) {
+        fn drain(value: &mut ExprNode, pending: &mut Vec<Expr>) {
+            // Leave only a leaf for the compiler-generated field drop glue.
+            use ExprKind::*;
+            match value.take_kind() {
+                Unary { value, .. }
+                | Field {
+                    receiver: value, ..
+                }
+                | VariantPayload { value, .. }
+                | Reorder {
+                    receiver: value, ..
+                }
+                | Wrap(value) => pending.push(value),
+                Binary { left, right, .. }
+                | Coalesce { left, right }
+                | Index {
+                    receiver: left,
+                    index: right,
+                    ..
+                } => pending.extend([left, right]),
+                Branch { condition, yes, no } => pending.extend([condition, yes, no]),
+                Composite { slots } => pending.extend(slots.into_iter().map(|(_, e)| e)),
+                Enum { payload, .. } => pending.extend(payload),
+                Format(parts) => pending.extend(parts.into_iter().map(|(e, _)| e)),
+                Apply { args, .. } | Rich(args) => pending.extend(args),
+                Constant(_) | Load { .. } | ScopedPseudo { .. } => {}
+            }
+        }
+        let mut pending = Vec::new();
+        drain(self, &mut pending);
+        while let Some(child) = pending.pop() {
+            // Exactly one concurrent owner receives the last node. Its children
+            // are detached before Rust runs its (now leaf-only) drop glue.
+            if let Some(mut node) = Arc::into_inner(child.0) {
+                drain(&mut node, &mut pending);
+            }
+        }
+    }
+}
 impl Expr {
+    pub(crate) fn new(ty: u16, kind: ExprKind) -> Self {
+        Self(Arc::new(ExprNode {
+            ty,
+            kind,
+            site: None,
+        }))
+    }
+    pub(crate) fn at(mut self, owner: crate::hir::OwnerId, id: crate::hir::ExprId) -> Self {
+        // References retain the definition site of the original expression.
+        if let Some(node) = Arc::get_mut(&mut self.0) {
+            node.site.get_or_insert((owner, id));
+        }
+        self
+    }
+    pub(crate) fn into_kind(self) -> ExprKind {
+        Arc::unwrap_or_clone(self.0).take_kind()
+    }
+    // Pointer keys are valid only while their source DAG remains alive.
+    pub(crate) fn id(&self) -> *const ExprNode {
+        Arc::as_ptr(&self.0)
+    }
+
     pub(crate) fn size_clamp(&self) -> Option<&[Expr; 3]> {
         if self.ty == TY_SIZE_SPEC_ID
             && let ExprKind::Apply {
@@ -52,70 +142,99 @@ impl Expr {
     }
 
     pub(crate) fn preorder(&self) -> impl Iterator<Item = &Self> {
-        self.preorder_with_branch_depth().map(|(expr, _)| expr)
+        self.preorder_with_refs()
+            .filter_map(|(expr, backref)| backref.is_none().then_some(expr))
     }
 
-    // Conditions and receivers are lowered before opening their branch frame.
-    pub(crate) fn preorder_with_branch_depth(&self) -> impl Iterator<Item = (&Self, usize)> {
-        use ExprKind::*;
-
-        let mut pending = vec![(self, 0)];
+    // Stable first-visit ordinals describe sharing in diagnostic output.
+    fn preorder_with_refs(&self) -> impl Iterator<Item = (&Self, Option<usize>)> {
+        let mut seen = HashMap::new();
+        let mut pending = vec![self];
         std::iter::from_fn(move || {
-            let (expr, depth) = pending.pop()?;
-            let child = |expr| (expr, depth);
-            match &expr.kind {
-                Unary { value, .. }
-                | RepeatedBinary { value, .. }
-                | Field {
-                    receiver: value, ..
-                }
-                | VariantPayload { value, .. }
-                | Reorder {
-                    receiver: value, ..
-                }
-                | Wrap(value) => pending.push(child(value.as_ref())),
-                Binary { left, right, .. } => {
-                    pending.extend([child(right.as_ref()), child(left.as_ref())]);
-                }
-                Coalesce { left, right } => {
-                    pending.extend([(right.as_ref(), depth + 1), child(left.as_ref())]);
-                }
-                Index {
-                    receiver, index, ..
-                } => {
-                    let nested = usize::from(is_nullable(receiver.ty));
-                    pending.extend([(index.as_ref(), depth + nested), child(receiver.as_ref())]);
-                }
-                Branch { condition, yes, no } => {
-                    pending.extend([
-                        (no.as_ref(), depth + 1),
-                        (yes.as_ref(), depth + 1),
-                        child(condition.as_ref()),
-                    ]);
-                }
-                Composite { slots } => {
-                    pending.extend(slots.iter().rev().map(|(_, expr)| child(expr)))
-                }
-                Enum { payload, .. } => pending.extend(payload.as_deref().map(child)),
-                Format(parts) => pending.extend(parts.iter().rev().map(|(expr, _)| child(expr))),
-                Apply { args, .. } | Rich(args) => pending.extend(args.iter().rev().map(child)),
-                Constant(_) | Load { .. } | ScopedPseudo { .. } => {}
+            let expr = pending.pop()?;
+            let next = seen.len();
+            if let Some(&index) = seen.get(&expr.id()) {
+                return Some((expr, Some(index)));
             }
-            Some((expr, depth))
+            seen.insert(expr.id(), next);
+            expr.children_rev(|child, _| pending.push(child));
+            Some((expr, None))
         })
     }
 
-    pub(crate) fn visit_mut(&mut self, visit: &mut impl FnMut(&mut Self)) {
-        visit(self);
-        self.for_each_child_mut(|child| child.visit_mut(visit));
+    /// Charge before descending so both a deep spine and branch fanout stop
+    /// at the split threshold. Each arm inherits only its dominating prefix.
+    pub(crate) fn needs_split(&self) -> bool {
+        use ExprKind::*;
+        enum Task<'a> {
+            Visit(&'a Expr),
+            Arm(&'a Expr),
+            Restore(usize, usize),
+        }
+        use Task::*;
+        const LIMIT: usize = MAX_DAG_LEN / 2;
+        let mut live = HashSet::new();
+        let mut order = Vec::new();
+        let mut pending = vec![Visit(self)];
+        let mut depth = 0;
+        let mut cost = 0usize;
+        while let Some(task) = pending.pop() {
+            match task {
+                Restore(start, before) => {
+                    for id in order.drain(start..) {
+                        live.remove(&id);
+                    }
+                    // The encoder pads an otherwise empty arm with OP_SELECT.
+                    if cost == before {
+                        cost = cost.saturating_add(1);
+                    }
+                    depth -= 1;
+                }
+                Arm(node) => {
+                    depth += 1;
+                    if depth >= MAX_BRANCH_DEPTH {
+                        return true;
+                    }
+                    pending.extend([Restore(order.len(), cost), Visit(node)]);
+                }
+                Visit(node) => {
+                    if !live.insert(node.id()) {
+                        continue;
+                    }
+                    order.push(node.id());
+                    let charge = match &node.kind {
+                        Branch { .. } => 2,
+                        Coalesce { left, .. } if is_nullable(left.ty) => 4,
+                        Index { receiver, .. } if is_nullable(receiver.ty) => 6,
+                        Field { receiver, .. } if is_nullable(receiver.ty) => 6,
+                        Reorder { indices, .. } => indices.len().saturating_mul(2),
+                        Composite { slots } => slots.len(),
+                        Format(parts) => parts.len(),
+                        Rich(parts) => parts.len().div_ceil(2),
+                        Apply { args, .. } if args.len() > 4 => return true,
+                        _ => 1,
+                    };
+                    cost = cost.saturating_add(charge.max(1));
+                    if cost >= LIMIT {
+                        return true;
+                    }
+                    node.children_rev(|child, nested| {
+                        pending.push(if nested { Arm(child) } else { Visit(child) })
+                    });
+                }
+            }
+            if cost >= LIMIT {
+                return true;
+            }
+        }
+        false
     }
 
-    pub(crate) fn for_each_child_mut(&mut self, mut visit: impl FnMut(&mut Self)) {
+    // Conditions and receivers are evaluated before opening the branch frame.
+    pub(crate) fn children_rev<'a>(&'a self, mut visit: impl FnMut(&'a Expr, bool)) {
         use ExprKind::*;
-
-        match &mut self.kind {
+        match &self.kind {
             Unary { value, .. }
-            | RepeatedBinary { value, .. }
             | Field {
                 receiver: value, ..
             }
@@ -123,33 +242,199 @@ impl Expr {
             | Reorder {
                 receiver: value, ..
             }
-            | Wrap(value) => visit(value),
-            Binary { left, right, .. }
-            | Coalesce { left, right }
-            | Index {
-                receiver: left,
-                index: right,
-                ..
+            | Wrap(value) => visit(value, false),
+            Binary { left, right, .. } | Coalesce { left, right } => {
+                visit(right, matches!(self.kind, Coalesce { .. }));
+                visit(left, false);
+            }
+            Index {
+                receiver, index, ..
             } => {
-                visit(left);
-                visit(right);
+                visit(index, is_nullable(receiver.ty));
+                visit(receiver, false);
             }
             Branch { condition, yes, no } => {
-                for value in [condition, yes, no] {
-                    visit(value);
-                }
+                visit(no, true);
+                visit(yes, true);
+                visit(condition, false);
             }
-            Composite { slots } => slots.iter_mut().for_each(|(_, value)| visit(value)),
-            Enum { payload, .. } => payload.iter_mut().for_each(|value| visit(value)),
-            Format(parts) => parts.iter_mut().for_each(|(value, _)| visit(value)),
-            Apply { args, .. } | Rich(args) => args.iter_mut().for_each(visit),
+            Composite { slots } => slots.iter().rev().for_each(|(_, v)| visit(v, false)),
+            Enum { payload, .. } => payload.iter().for_each(|v| visit(v, false)),
+            Format(parts) => parts.iter().rev().for_each(|(v, _)| visit(v, false)),
+            Apply { args, .. } | Rich(args) => args.iter().rev().for_each(|v| visit(v, false)),
             Constant(_) | Load { .. } | ScopedPseudo { .. } => {}
         }
     }
+
+    pub(crate) fn postorder(&self) -> impl Iterator<Item = &Self> {
+        let mut pending = vec![(self, false)];
+        let mut seen = HashSet::new();
+        std::iter::from_fn(move || {
+            loop {
+                let (expr, ready) = pending.pop()?;
+                if ready {
+                    return Some(expr);
+                }
+                if seen.insert(expr.id()) {
+                    pending.push((expr, true));
+                    expr.children_rev(|child, _| pending.push((child, false)));
+                }
+            }
+        })
+    }
+
+    /// Rewrite once per original node in operand order. Keeping the source
+    /// alive until the end prevents key recycling and protects other roots.
+    pub(crate) fn visit_mut(&mut self, visit: &mut dyn FnMut(&mut Self)) {
+        let mut done = HashMap::<_, Expr>::new();
+        for expr in self.postorder() {
+            let mut result = expr.with_children(&done);
+            visit(&mut result);
+            done.insert(expr.id(), result);
+        }
+        if let Some(root) = done.remove(&self.id()) {
+            *self = root;
+        }
+    }
+
+    pub(crate) fn with_children(&self, done: &HashMap<*const ExprNode, Expr>) -> Expr {
+        let mut changed = false;
+        self.children_rev(|child, _| {
+            changed |= done
+                .get(&child.id())
+                .is_some_and(|v| !Arc::ptr_eq(&v.0, &child.0));
+        });
+        if !changed {
+            return self.clone();
+        }
+        Self(Arc::new(ExprNode {
+            ty: self.ty,
+            kind: self
+                .kind
+                .map(|child| done.get(&child.id()).unwrap_or(child).clone()),
+            site: self.site,
+        }))
+    }
+
+    /// Transform alternatives, leaving conditions and the interiors of leaves intact.
+    pub(crate) fn map_branches<E>(
+        &self,
+        mut leaf: impl FnMut(&Expr) -> Result<Option<Expr>, E>,
+        join: impl Fn(Expr, Expr, Expr) -> Result<Expr, E>,
+    ) -> Result<Expr, E> {
+        let mut pending = vec![(self, false)];
+        let mut done = HashMap::<_, Expr>::new();
+        while let Some((node, ready)) = pending.pop() {
+            if done.contains_key(&node.id()) {
+                continue;
+            }
+            let result = if !ready && let Some(value) = leaf(node)? {
+                value
+            } else if let ExprKind::Branch { condition, yes, no } = &node.kind {
+                if !ready {
+                    pending.extend([(node, true), (no, false), (yes, false)]);
+                    continue;
+                }
+                let get = |child: &Expr| done.get(&child.id()).unwrap_or(child).clone();
+                join(condition.clone(), get(yes), get(no))?
+            } else {
+                unreachable!("only branch nodes may defer their result")
+            };
+            let result = match node.site {
+                Some((owner, id)) => result.at(owner, id),
+                None => result,
+            };
+            done.insert(node.id(), result);
+        }
+        Ok(done.remove(&self.id()).unwrap_or_else(|| self.clone()))
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ExprKind {
+impl std::fmt::Debug for Expr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use ExprKind::*;
+        let mut next = 0;
+        let mut list = f.debug_list();
+        for (i, (node, reference)) in self.preorder_with_refs().enumerate() {
+            if i == 64 {
+                list.entry(&format_args!("..."));
+                break;
+            }
+            if let Some(id) = reference {
+                list.entry(&format_args!("#{id}"));
+                continue;
+            }
+            let label = match &node.kind {
+                Constant(_) => "Constant",
+                ScopedPseudo { .. } => "ScopedPseudo",
+                Load { .. } => "Load",
+                Unary { .. } => "Unary",
+                Binary { .. } => "Binary",
+                Apply { .. } => "Apply",
+                Reorder { .. } => "Reorder",
+                Field { .. } => "Field",
+                Index { .. } => "Index",
+                Coalesce { .. } => "Coalesce",
+                Branch { .. } => "Branch",
+                Composite { .. } => "Composite",
+                Enum { .. } => "Enum",
+                VariantPayload { .. } => "VariantPayload",
+                Format(_) => "Format",
+                Rich(_) => "Rich",
+                Wrap(_) => "Wrap",
+            };
+            list.entry(&format_args!("#{next}:{} {label}", node.ty));
+            next += 1;
+        }
+        list.finish()
+    }
+}
+
+impl PartialEq for Expr {
+    fn eq(&self, other: &Self) -> bool {
+        if Arc::ptr_eq(&self.0, &other.0) {
+            return true;
+        }
+        if self.ty != other.ty {
+            return false;
+        }
+        // Intern exact shapes in one namespace. Each input contributes only
+        // its own nodes, even when the two sharing patterns are unrelated.
+        let mut shapes = HashMap::new();
+        let mut ids = HashMap::new();
+        for node in self.postorder().chain(other.postorder()) {
+            let kind = node.kind.map(|child| match ids.get(&child.id()) {
+                Some(&id) => id,
+                None => unreachable!("postorder operand missing"),
+            });
+            let next = shapes.len();
+            let id = *shapes.entry((node.ty, kind)).or_insert(next);
+            ids.insert(node.id(), id);
+        }
+        ids.get(&self.id()) == ids.get(&other.id())
+    }
+}
+impl Eq for Expr {}
+
+impl Hash for Expr {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Equal expressions may have different sharing. Hash child content,
+        // never arc addresses or the number of distinct allocations.
+        let mut hashes = HashMap::new();
+        for expr in self.postorder() {
+            let mut h = std::hash::DefaultHasher::new();
+            expr.ty.hash(&mut h);
+            expr.kind
+                .map(|child| hashes.get(&child.id()).copied())
+                .hash(&mut h);
+            hashes.insert(expr.id(), h.finish());
+        }
+        hashes.get(&self.id()).hash(state);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ExprKind<T = Expr> {
     Constant(Constant),
     ScopedPseudo {
         mask: u32,
@@ -163,77 +448,175 @@ pub(crate) enum ExprKind {
     Unary {
         opcode: u8,
         mode: u16,
-        value: Box<Expr>,
-    },
-    // A pure arithmetic instruction whose inputs share one register.
-    RepeatedBinary {
-        mode: u16,
-        value: Box<Expr>,
+        value: T,
     },
     Binary {
         opcode: u8,
         mode: u16,
-        left: Box<Expr>,
-        right: Box<Expr>,
+        left: T,
+        right: T,
     },
     Apply {
         opcode: u8,
         // Scalar modes occupy arg_c unless that operand is a register. I18n
         // uses arg_a for the key, supplied here or as a leading integer literal.
         mode: u16,
-        args: Vec<Expr>,
+        args: Vec<T>,
     },
     /// Project a record in ABI order from one evaluated receiver.
     Reorder {
-        receiver: Box<Expr>,
+        receiver: T,
         indices: Vec<u16>,
     },
     Field {
-        receiver: Box<Expr>,
+        receiver: T,
         index: u16,
         optional: bool,
     },
     Index {
-        receiver: Box<Expr>,
-        index: Box<Expr>,
+        receiver: T,
+        index: T,
         optional: bool,
     },
     Coalesce {
-        left: Box<Expr>,
-        right: Box<Expr>,
+        left: T,
+        right: T,
     },
     Branch {
-        condition: Box<Expr>,
-        yes: Box<Expr>,
-        no: Box<Expr>,
+        condition: T,
+        yes: T,
+        no: T,
     },
     Composite {
-        slots: Vec<(u16, Expr)>,
+        slots: Vec<(u16, T)>,
     },
     Enum {
         variant: u16,
-        payload: Option<Box<Expr>>,
+        payload: Option<T>,
     },
     VariantPayload {
-        value: Box<Expr>,
+        value: T,
         variant: u16,
         /// Zero reads the whole payload. Positive indices select packed fields, starting at one.
         index: u16,
     },
-    Format(Vec<(Expr, Option<u8>)>),
-    Rich(Vec<Expr>),
-    Wrap(Box<Expr>),
+    Format(Vec<(T, Option<u8>)>),
+    Rich(Vec<T>),
+    Wrap(T),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+impl ExprKind {
+    fn map<'a, T>(&'a self, mut f: impl FnMut(&'a Expr) -> T) -> ExprKind<T> {
+        use ExprKind::*;
+        match *self {
+            Constant(ref value) => Constant(value.clone()),
+            ScopedPseudo { mask, watch } => ScopedPseudo { mask, watch },
+            Load { opcode, a, b } => Load { opcode, a, b },
+            Unary {
+                opcode,
+                mode,
+                ref value,
+            } => Unary {
+                opcode,
+                mode,
+                value: f(value),
+            },
+            Binary {
+                opcode,
+                mode,
+                ref left,
+                ref right,
+            } => Binary {
+                opcode,
+                mode,
+                left: f(left),
+                right: f(right),
+            },
+            Apply {
+                opcode,
+                mode,
+                ref args,
+            } => Apply {
+                opcode,
+                mode,
+                args: args.iter().map(f).collect(),
+            },
+            Reorder {
+                ref receiver,
+                ref indices,
+            } => Reorder {
+                receiver: f(receiver),
+                indices: indices.clone(),
+            },
+            Field {
+                ref receiver,
+                index,
+                optional,
+            } => Field {
+                receiver: f(receiver),
+                index,
+                optional,
+            },
+            Index {
+                ref receiver,
+                ref index,
+                optional,
+            } => Index {
+                receiver: f(receiver),
+                index: f(index),
+                optional,
+            },
+            Coalesce {
+                ref left,
+                ref right,
+            } => Coalesce {
+                left: f(left),
+                right: f(right),
+            },
+            Branch {
+                ref condition,
+                ref yes,
+                ref no,
+            } => Branch {
+                condition: f(condition),
+                yes: f(yes),
+                no: f(no),
+            },
+            Composite { ref slots } => Composite {
+                slots: slots.iter().map(|(k, v)| (*k, f(v))).collect(),
+            },
+            Enum {
+                variant,
+                ref payload,
+            } => Enum {
+                variant,
+                payload: payload.as_ref().map(f),
+            },
+            VariantPayload {
+                ref value,
+                variant,
+                index,
+            } => VariantPayload {
+                value: f(value),
+                variant,
+                index,
+            },
+            Format(ref parts) => Format(parts.iter().map(|(v, p)| (f(v), *p)).collect()),
+            Rich(ref spans) => Rich(spans.iter().map(f).collect()),
+            Wrap(ref v) => Wrap(f(v)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Constant {
     Bits(u64),
     String(String),
     Color([u32; 4]),
-    Asset { id: u32, origin: Rc<AssetOrigin> },
+    Asset { id: u32, origin: Arc<AssetOrigin> },
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct AssetOrigin {
     pub(crate) package: usize,
     pub(crate) kind: u8,
@@ -280,11 +663,39 @@ pub(crate) struct EncodedDags {
     pub(crate) sources: Vec<Vec<EncodedSource>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum DagFailure {
+    Instructions,
+    ExpressionDepth,
+    BranchDepth,
+    Invalid,
+}
+impl std::fmt::Display for DagFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Instructions => write!(
+                f,
+                "expression DAG exceeds the {MAX_DAG_LEN}-operation instruction limit"
+            ),
+            Self::ExpressionDepth => write!(
+                f,
+                "expression DAG exceeds the expression depth limit of {MAX_DAG_LEN}"
+            ),
+            Self::BranchDepth => write!(
+                f,
+                "expression DAG exceeds the branch depth limit of {MAX_BRANCH_DEPTH}"
+            ),
+            Self::Invalid => f.write_str("invalid expression DAG topology, typing, or taint flow"),
+        }
+    }
+}
+
 pub(crate) fn encode(
     dags: &[Dag],
     types: &EncodedTypes,
     role: BundleRole,
     allow_mod_hdr_headroom: bool,
+    on_failure: &mut dyn FnMut(&Dag, DagFailure),
 ) -> Result<EncodedDags, LoadError> {
     let mut output = EncodedDags::default();
     if dags.is_empty() {
@@ -299,7 +710,11 @@ pub(crate) fn encode(
     let mut total_ops = 0u32;
     for dag in dags {
         let mut builder = Builder::new(types, dag.owner);
-        let result = builder.lower(&dag.root, 0)?;
+        let result = builder.lower(&dag.root, 0).inspect_err(|err| {
+            if *err == INVALID {
+                on_failure(dag, builder.failure);
+            }
+        })?;
         let op_len = u16::try_from(builder.ops.len()).map_err(|_| CAPACITY)?;
         let op_offset = total_ops;
         total_ops = total_ops.checked_add(u32::from(op_len)).ok_or(CAPACITY)?;
@@ -348,7 +763,11 @@ pub(crate) fn encode(
             }
         }
     }
-    verify(&output, types, role, allow_mod_hdr_headroom)?;
+    verify(&output, types, role, allow_mod_hdr_headroom, &mut |index| {
+        if let Some(dag) = dags.get(index) {
+            on_failure(dag, DagFailure::Invalid);
+        }
+    })?;
     Ok(output)
 }
 
@@ -393,11 +812,53 @@ struct Builder<'a> {
     types: &'a EncodedTypes,
     owner: DagOwnerKind,
     ops: Vec<Op>,
+    failure: DagFailure,
+    branch_depth: usize,
     constants: Vec<EncodedConstant>,
     sources: BTreeMap<(u8, u16, u16), u16>,
     const_regs: BTreeMap<EncodedConstant, Register>,
+    registers: HashMap<*const ExprNode, Register>,
+    registered: Vec<*const ExprNode>,
     list_regs: Vec<(&'a Expr, Register)>,
     composite_regs: BTreeMap<(u16, u8, [u16; 3]), Register>,
+}
+
+// The control stack contains only small continuations. Branch-local register
+// maps live separately and are restored at the two dominance boundaries.
+struct BranchScope {
+    condition: Register,
+    marker: Register,
+    ty: u16,
+    arm_ty: u16,
+    then_start: usize,
+    register_scope: usize,
+    list_scope: usize,
+    constants: BTreeMap<EncodedConstant, Register>,
+    composites: BTreeMap<(u16, u8, [u16; 3]), Register>,
+}
+
+enum Lower<'a> {
+    Visit(&'a Expr, usize),
+    Cache(&'a Expr, bool),
+    Apply(u8, u16, usize, u16),
+    TestNull(u16),
+    Field(u16, bool, u16),
+    Index(&'a Expr, bool, u16, usize),
+    ReadIndex(Register, u16),
+    Convert(u16),
+    Coalesce(&'a Expr, u16, usize),
+    Branch(&'a Expr, &'a Expr, u16, usize),
+    Else,
+    Merge(Register, usize),
+    Unwrap(Register),
+    Reorder(&'a [u16], u16),
+    Payload(u16, u16, u16),
+    Wrap(u16),
+    Slot(u16),
+    Composite(u16, u16, bool, bool, bool),
+    Variant(u16, u16, u16),
+    Format(Option<u8>, bool),
+    Rich(bool, bool),
 }
 
 impl<'a> Builder<'a> {
@@ -406,9 +867,13 @@ impl<'a> Builder<'a> {
             types,
             owner,
             ops: Vec::new(),
+            failure: DagFailure::Invalid,
+            branch_depth: 0,
             constants: Vec::new(),
             sources: BTreeMap::new(),
             const_regs: BTreeMap::new(),
+            registers: HashMap::new(),
+            registered: Vec::new(),
             list_regs: Vec::new(),
             composite_regs: BTreeMap::new(),
         }
@@ -425,6 +890,7 @@ impl<'a> Builder<'a> {
         [a, b, c]: [Operand; 3],
     ) -> Result<Register, LoadError> {
         if self.ops.len() >= MAX_DAG_LEN {
+            self.failure = DagFailure::Instructions;
             return Err(INVALID);
         }
         let coarse = self.types.coarse(ty).filter(|&v| v <= 15).ok_or(INVALID)?;
@@ -442,61 +908,343 @@ impl<'a> Builder<'a> {
         Ok(Register { index, ty })
     }
 
-    fn lower(&mut self, expr: &'a Expr, depth: usize) -> Result<Register, LoadError> {
-        if depth >= MAX_DAG_LEN {
-            return Err(INVALID);
-        }
-        let ty = self.ty(expr)?;
-        // A bounded list projection reads the same receiver for each length
-        // check and the same element for each field. Only reuse dominating reads.
-        let cache = matches!(
-            expr.kind,
-            ExprKind::Index { .. }
-                | ExprKind::Unary {
-                    opcode: OP_LIST_LEN,
-                    ..
+    fn lower(&mut self, root: &'a Expr, depth: usize) -> Result<Register, LoadError> {
+        use Lower::*;
+        let mut tasks = vec![Visit(root, depth)];
+        let mut values = Vec::<Register>::new();
+        let mut branches = Vec::<BranchScope>::new();
+        while let Some(task) = tasks.pop() {
+            let value = match task {
+                Visit(expr, depth) => {
+                    if let Some(&reg) = self.registers.get(&expr.id()) {
+                        values.push(reg);
+                        continue;
+                    }
+                    if depth >= MAX_DAG_LEN {
+                        self.failure = DagFailure::ExpressionDepth;
+                        return Err(INVALID);
+                    }
+                    let ty = self.ty(expr)?;
+                    let cache = matches!(
+                        expr.kind,
+                        ExprKind::Index { .. }
+                            | ExprKind::Unary {
+                                opcode: OP_LIST_LEN,
+                                ..
+                            }
+                    ) || self.types.kind(base(ty)) == Some(NominalTypeKind::List);
+                    if cache
+                        && let Some((_, reg)) =
+                            self.list_regs.iter().rev().find(|(key, _)| *key == expr)
+                    {
+                        tasks.push(Cache(expr, false));
+                        values.push(*reg);
+                        continue;
+                    }
+                    tasks.push(Cache(expr, cache));
+                    if let Some(reg) = self.schedule(expr, ty, depth + 1, &mut tasks)? {
+                        values.push(reg);
+                    }
+                    continue;
                 }
-        ) || self.types.kind(base(ty)) == Some(NominalTypeKind::List);
-        if cache && let Some((_, reg)) = self.list_regs.iter().rev().find(|(key, _)| *key == expr) {
-            return Ok(*reg);
+                Cache(expr, list) => {
+                    let reg = *values.last().ok_or(INVALID)?;
+                    self.registers.insert(expr.id(), reg);
+                    self.registered.push(expr.id());
+                    if list {
+                        self.list_regs.push((expr, reg));
+                    }
+                    continue;
+                }
+                Apply(op, mode, n, ty) => {
+                    let start = values.len().checked_sub(n).ok_or(INVALID)?;
+                    let result = self.apply(op, mode, values.get(start..).ok_or(INVALID)?, ty)?;
+                    values.truncate(start);
+                    result
+                }
+                TestNull(mode) => {
+                    let v = values.pop().ok_or(INVALID)?;
+                    let test = self.emit(OP_IS_NULL, TY_BOOL_ID, [Reg(v), ZERO, ZERO])?;
+                    if mode == 0 {
+                        test
+                    } else {
+                        self.apply(OP_PURE_ARITH, ARITH_NOT, &[test], TY_BOOL_ID)?
+                    }
+                }
+                Field(index, optional, ty) => {
+                    self.field(values.pop().ok_or(INVALID)?, index, optional, ty)?
+                }
+                Index(index, optional, ty, depth) => {
+                    let receiver = values.pop().ok_or(INVALID)?;
+                    let list = base(receiver.ty);
+                    if self.types.kind(list) != Some(NominalTypeKind::List)
+                        || (is_nullable(receiver.ty) && !optional)
+                    {
+                        return Err(INVALID);
+                    }
+                    let elem = self.types.child(list, 0).ok_or(INVALID)?;
+                    let source = if is_nullable(receiver.ty) {
+                        let cond =
+                            self.emit(OP_IS_NULL, TY_BOOL_ID, [Reg(receiver), ZERO, ZERO])?;
+                        let scope = self.open_branch(cond, [TY_NULL_LITERAL, elem], ty)?;
+                        let null = self.null()?;
+                        let yes = self.finish_then(&scope, null)?;
+                        branches.push(scope);
+                        tasks.push(Merge(yes, self.ops.len()));
+                        self.unwrap_optional(receiver)?
+                    } else {
+                        tasks.push(Convert(ty));
+                        receiver
+                    };
+                    tasks.extend([ReadIndex(source, elem), Visit(index, depth)]);
+                    continue;
+                }
+                ReadIndex(receiver, elem) => self.emit(
+                    OP_INDEX_LIST,
+                    elem,
+                    [Reg(receiver), Reg(values.pop().ok_or(INVALID)?), ZERO],
+                )?,
+                Convert(ty) => self.convert(values.pop().ok_or(INVALID)?, ty)?,
+                Coalesce(right, ty, depth) => {
+                    let left = values.pop().ok_or(INVALID)?;
+                    if left.ty == TY_NULL_LITERAL {
+                        tasks.extend([Convert(ty), Visit(right, depth)]);
+                        continue;
+                    }
+                    if !is_nullable(left.ty) {
+                        if self.types.secret_inner(left.ty).is_some_and(is_nullable) {
+                            return Err(INVALID);
+                        }
+                        self.convert(left, ty)?
+                    } else {
+                        let cond = self.emit(OP_IS_NULL, TY_BOOL_ID, [Reg(left), ZERO, ZERO])?;
+                        branches.push(self.open_branch(
+                            cond,
+                            [self.ty(right)?, base(left.ty)],
+                            ty,
+                        )?);
+                        tasks.extend([Unwrap(left), Else, Visit(right, depth)]);
+                        continue;
+                    }
+                }
+                Branch(yes, no, ty, depth) => {
+                    let cond = values.pop().ok_or(INVALID)?;
+                    branches.push(self.open_branch(cond, [self.ty(yes)?, self.ty(no)?], ty)?);
+                    tasks.extend([Visit(no, depth), Else, Visit(yes, depth)]);
+                    continue;
+                }
+                Else => {
+                    let yes = self.finish_then(
+                        branches.last().ok_or(INVALID)?,
+                        values.pop().ok_or(INVALID)?,
+                    )?;
+                    let next = tasks.pop().ok_or(INVALID)?;
+                    tasks.extend([Merge(yes, self.ops.len()), next]);
+                    continue;
+                }
+                Merge(yes, start) => self.finish_branch(
+                    branches.pop().ok_or(INVALID)?,
+                    yes,
+                    start,
+                    values.pop().ok_or(INVALID)?,
+                )?,
+                Unwrap(left) => self.unwrap_optional(left)?,
+                Reorder(indices, ty) => {
+                    let source = values.pop().ok_or(INVALID)?;
+                    let target = base(ty);
+                    let project = |builder: &mut Self, record| {
+                        let mut result = Imm(target);
+                        for (slot, &index) in indices.iter().enumerate() {
+                            let slot = u16::try_from(slot).map_err(|_| INVALID)?;
+                            let field_ty = builder.types.child(target, slot).ok_or(INVALID)?;
+                            let field = builder.field(record, index, false, field_ty)?;
+                            result = Reg(builder.emit_composite(
+                                target,
+                                [result, Reg(field), Imm(slot)],
+                                false,
+                            )?);
+                        }
+                        match result {
+                            Reg(record) => Ok(record),
+                            _ => Err(INVALID),
+                        }
+                    };
+                    if is_nullable(source.ty) {
+                        self.optional_projection(source, target, ty, project)
+                    } else {
+                        project(self, source)
+                    }?
+                }
+                Payload(variant, index, ty) => {
+                    let v = values.pop().ok_or(INVALID)?;
+                    if infer_child_type(self.types, OP_VARIANT_PAYLOAD_GET, v.ty, variant, index)
+                        != Some(ty)
+                    {
+                        return Err(INVALID);
+                    }
+                    self.emit(
+                        OP_VARIANT_PAYLOAD_GET,
+                        ty,
+                        [Reg(v), Imm(variant), Imm(index)],
+                    )?
+                }
+                Wrap(ty) => self.emit(
+                    OP_WRAP_SECRET,
+                    ty,
+                    [Reg(values.pop().ok_or(INVALID)?), Imm(ty), ZERO],
+                )?,
+                Slot(ty) => self.for_slot(values.pop().ok_or(INVALID)?, ty)?,
+                Composite(comp, slot, first, pair, cse) => {
+                    let value = Reg(values.pop().ok_or(INVALID)?);
+                    let args = if pair {
+                        [Imm(comp), Reg(values.pop().ok_or(INVALID)?), value]
+                    } else {
+                        let src = if first {
+                            Imm(comp)
+                        } else {
+                            Reg(values.pop().ok_or(INVALID)?)
+                        };
+                        [src, value, Imm(slot)]
+                    };
+                    self.emit_composite(comp, args, cse)?
+                }
+                Variant(ty, variant, slot_ty) => {
+                    let reg = self.for_slot(values.pop().ok_or(INVALID)?, slot_ty)?;
+                    let result = self.emit(
+                        OP_MAKE_COMPOSITE,
+                        base(ty),
+                        [Imm(base(ty)), Reg(reg), Imm(variant)],
+                    )?;
+                    self.convert(result, ty)?
+                }
+                Format(precision, has_prefix) => {
+                    let v = values.pop().ok_or(INVALID)?;
+                    let prefix = if has_prefix {
+                        Some(values.pop().ok_or(INVALID)?)
+                    } else {
+                        None
+                    };
+                    let spec = precision.map_or(0, |digits| FMT_PRECISION_FLAG | u16::from(digits));
+                    let out = lifted_result(
+                        self.types,
+                        [prefix.map(|r| r.ty), Some(v.ty), None],
+                        TY_STRING_ID,
+                    )
+                    .ok_or(INVALID)?;
+                    self.emit(
+                        OP_FORMAT,
+                        out,
+                        [prefix.map_or(ZERO, Reg), Reg(v), Imm(spec)],
+                    )?
+                }
+                Rich(pair, has_prefix) => {
+                    let second = if pair {
+                        Some(values.pop().ok_or(INVALID)?)
+                    } else {
+                        None
+                    };
+                    let first = values.pop().ok_or(INVALID)?;
+                    let prefix = if has_prefix {
+                        Some(values.pop().ok_or(INVALID)?)
+                    } else {
+                        None
+                    };
+                    let out = lifted_result(
+                        self.types,
+                        [prefix.map(|r| r.ty), Some(first.ty), second.map(|r| r.ty)],
+                        TY_RICH_TEXT_ID,
+                    )
+                    .ok_or(INVALID)?;
+                    self.emit(
+                        OP_BUILD_RICH_TEXT,
+                        out,
+                        [
+                            prefix.map_or(ZERO, Reg),
+                            Reg(first),
+                            second.map_or(ZERO, Reg),
+                        ],
+                    )?
+                }
+            };
+            values.push(value);
         }
-        let depth = depth + 1;
-        let result = match &expr.kind {
-            ExprKind::Constant(value) => self.constant(ty, value),
-            ExprKind::ScopedPseudo { mask, watch } => self.emit(
-                OP_LOAD_PSEUDO_STATE,
-                ty,
-                [Imm(*mask as u16), Imm((*mask >> 16) as u16), Imm(*watch)],
-            ),
-            ExprKind::Load { opcode, a, b } => self.load(*opcode, *a, *b, ty),
+        values.pop().ok_or(INVALID)
+    }
+
+    fn schedule(
+        &mut self,
+        expr: &'a Expr,
+        ty: u16,
+        depth: usize,
+        tasks: &mut Vec<Lower<'a>>,
+    ) -> Result<Option<Register>, LoadError> {
+        use Lower::*;
+        match &expr.kind {
+            ExprKind::Constant(value) => return self.constant(ty, value).map(Some),
+            ExprKind::ScopedPseudo { mask, watch } => {
+                return self
+                    .emit(
+                        OP_LOAD_PSEUDO_STATE,
+                        ty,
+                        [Imm(*mask as u16), Imm((*mask >> 16) as u16), Imm(*watch)],
+                    )
+                    .map(Some);
+            }
+            ExprKind::Load { opcode, a, b } => return self.load(*opcode, *a, *b, ty).map(Some),
             ExprKind::Unary {
                 opcode,
                 mode,
                 value,
-            } => {
-                let value = self.lower(value, depth)?;
-                self.apply(*opcode, *mode, &[value], ty)
-            }
-            ExprKind::RepeatedBinary { mode, value } => {
-                let reg = self.lower(value, depth)?;
-                self.apply(OP_PURE_ARITH, *mode, &[reg, reg], ty)
-            }
+            } => tasks.extend([Apply(*opcode, *mode, 1, ty), Visit(value, depth)]),
             ExprKind::Binary {
                 opcode,
                 mode,
                 left,
                 right,
-            } => self.binary(*opcode, *mode, left, right, ty, depth),
+            } => {
+                if *opcode == OP_EQ_NE_CMP
+                    && (left.ty == TY_NULL_LITERAL || right.ty == TY_NULL_LITERAL)
+                {
+                    if *mode > 1 || ty != TY_BOOL_ID {
+                        return Err(INVALID);
+                    }
+                    let value = if left.ty == TY_NULL_LITERAL {
+                        right
+                    } else {
+                        left
+                    };
+                    let value_ty = self.ty(value)?;
+                    if self.types.taint(value_ty) == Some(TAINT_OUTER_SECRET) {
+                        return Err(INVALID);
+                    }
+                    if value_ty == TY_NULL_LITERAL || !is_nullable(value_ty) {
+                        return self
+                            .constant(
+                                TY_BOOL_ID,
+                                &Constant::Bits(u64::from(
+                                    (*mode == 0) == (value_ty == TY_NULL_LITERAL),
+                                )),
+                            )
+                            .map(Some);
+                    }
+                    tasks.extend([TestNull(*mode), Visit(value, depth)]);
+                } else {
+                    tasks.extend([
+                        Apply(*opcode, *mode, 2, ty),
+                        Visit(right, depth),
+                        Visit(left, depth),
+                    ]);
+                }
+            }
             ExprKind::Apply { opcode, mode, args } => {
                 let (mode, args) = if *opcode == OP_LOAD_I18N {
                     match args.as_slice() {
-                        [
-                            Expr {
-                                ty: TY_INT_ID | TY_U64_ID,
-                                kind: ExprKind::Constant(Constant::Bits(key)),
-                            },
-                            tail @ ..,
-                        ] => (u16::try_from(*key).map_err(|_| INVALID)?, tail),
+                        [first, tail @ ..]
+                            if matches!(first.ty, TY_INT_ID | TY_U64_ID)
+                                && let ExprKind::Constant(Constant::Bits(key)) = first.kind =>
+                        {
+                            (u16::try_from(key).map_err(|_| INVALID)?, tail)
+                        }
                         args => (*mode, args),
                     }
                 } else {
@@ -505,104 +1253,123 @@ impl<'a> Builder<'a> {
                 if args.len() > 3 {
                     return Err(INVALID);
                 }
-                let args = args
-                    .iter()
-                    .map(|arg| self.lower(arg, depth))
-                    .collect::<Result<Vec<_>, _>>()?;
-                self.apply(*opcode, mode, &args, ty)
+                tasks.push(Apply(*opcode, mode, args.len(), ty));
+                tasks.extend(args.iter().rev().map(|a| Visit(a, depth)));
             }
             ExprKind::Field {
                 receiver,
                 index,
                 optional,
-            } => {
-                let optional = *optional || continues_optional_chain(receiver);
-                let receiver = self.lower(receiver, depth)?;
-                self.field(receiver, *index, optional, ty)
-            }
+            } => tasks.extend([
+                Field(*index, *optional || continues_optional_chain(receiver), ty),
+                Visit(receiver, depth),
+            ]),
             ExprKind::Index {
                 receiver,
                 index,
                 optional,
-            } => {
-                let optional = *optional || continues_optional_chain(receiver);
-                let receiver = self.lower(receiver, depth)?;
-                self.index(receiver, index, optional, ty, depth)
-            }
-            ExprKind::Coalesce { left, right } => self.coalesce(left, right, ty, depth),
-            ExprKind::Branch { condition, yes, no } => {
-                let condition = self.lower(condition, depth)?;
-                self.branch(
-                    condition,
-                    [self.ty(yes)?, self.ty(no)?],
+            } => tasks.extend([
+                Index(
+                    index,
+                    *optional || continues_optional_chain(receiver),
                     ty,
-                    |builder| builder.lower(yes, depth),
-                    |builder| builder.lower(no, depth),
-                )
+                    depth,
+                ),
+                Visit(receiver, depth),
+            ]),
+            ExprKind::Coalesce { left, right } => {
+                tasks.extend([Coalesce(right, ty, depth), Visit(left, depth)])
+            }
+            ExprKind::Branch { condition, yes, no } => {
+                tasks.extend([Branch(yes, no, ty, depth), Visit(condition, depth)])
             }
             ExprKind::Reorder { receiver, indices } => {
-                let source = self.lower(receiver, depth)?;
-                let target = base(ty);
-                let project = |builder: &mut Self, record| {
-                    let mut result = Imm(target);
-                    for (slot, &index) in indices.iter().enumerate() {
-                        let slot = u16::try_from(slot).map_err(|_| INVALID)?;
-                        let field_ty = builder.types.child(target, slot).ok_or(INVALID)?;
-                        let field = builder.field(record, index, false, field_ty)?;
-                        result = Reg(builder.emit_composite(
-                            target,
-                            [result, Reg(field), Imm(slot)],
-                            false,
-                        )?);
-                    }
-                    match result {
-                        Reg(record) => Ok(record),
-                        _ => Err(INVALID),
-                    }
-                };
-                if is_nullable(source.ty) {
-                    self.optional_projection(source, target, ty, project)
-                } else {
-                    project(self, source)
-                }
-            }
-            ExprKind::Composite { slots } => self.composite(ty, slots, depth),
-            ExprKind::Enum { variant, payload } => {
-                self.enum_value(ty, *variant, payload.as_deref(), depth)
+                tasks.extend([Reorder(indices, ty), Visit(receiver, depth)])
             }
             ExprKind::VariantPayload {
                 value,
                 variant,
                 index,
-            } => {
-                let value = self.lower(value, depth)?;
-                if infer_child_type(
-                    self.types,
-                    OP_VARIANT_PAYLOAD_GET,
-                    value.ty,
-                    *variant,
-                    *index,
-                ) != Some(ty)
+            } => tasks.extend([Payload(*variant, *index, ty), Visit(value, depth)]),
+            ExprKind::Wrap(value) => tasks.extend([Wrap(ty), Visit(value, depth)]),
+            ExprKind::Composite { slots } => {
+                let comp = base(ty);
+                if !matches!(
+                    self.types.kind(comp),
+                    Some(NominalTypeKind::Struct | NominalTypeKind::Tuple | NominalTypeKind::List)
+                ) {
+                    return Err(INVALID);
+                }
+                tasks.push(Convert(ty));
+                if slots.is_empty() {
+                    return self
+                        .emit_composite(comp, [Imm(comp), ZERO, ZERO], depth > 1)
+                        .map(Some);
+                }
+                let pair = matches!(slots.as_slice(), [(0, _), (1, _), ..]);
+                let mut seen = BTreeSet::new();
+                for (i, (slot, v)) in slots.iter().enumerate().rev() {
+                    if !seen.insert(*slot) {
+                        return Err(INVALID);
+                    }
+                    if i > 0 || !pair {
+                        tasks.push(Composite(
+                            comp,
+                            *slot,
+                            i == 0,
+                            pair && i == 1,
+                            depth > 1 || i + 1 < slots.len(),
+                        ));
+                    }
+                    tasks.extend([
+                        Slot(self.types.child(comp, *slot).ok_or(INVALID)?),
+                        Visit(v, depth),
+                    ]);
+                }
+            }
+            ExprKind::Enum { variant, payload } => {
+                let id = base(ty);
+                if self.types.kind(id) != Some(NominalTypeKind::Enum)
+                    || *variant >= self.types.slot_count(id).ok_or(INVALID)?
                 {
                     return Err(INVALID);
                 }
-                self.emit(
-                    OP_VARIANT_PAYLOAD_GET,
-                    ty,
-                    [Reg(value), Imm(*variant), Imm(*index)],
-                )
+                match (payload, self.types.child(id, *variant)) {
+                    (None, None) => {
+                        tasks.push(Convert(ty));
+                        return self
+                            .emit(OP_MAKE_COMPOSITE, id, [Imm(id), Imm(*variant), ZERO])
+                            .map(Some);
+                    }
+                    (Some(value), Some(slot)) => {
+                        tasks.extend([Variant(ty, *variant, slot), Visit(value, depth)])
+                    }
+                    _ => return Err(INVALID),
+                }
             }
-            ExprKind::Format(parts) => self.format(parts, ty, depth),
-            ExprKind::Rich(spans) => self.rich(spans, ty, depth),
-            ExprKind::Wrap(value) => {
-                let value = self.lower(value, depth)?;
-                self.emit(OP_WRAP_SECRET, ty, [Reg(value), Imm(ty), ZERO])
+            ExprKind::Format(parts) => {
+                tasks.push(Convert(ty));
+                if parts.is_empty() {
+                    return self
+                        .constant(TY_STRING_ID, &Constant::String(String::new()))
+                        .map(Some);
+                }
+                for (i, (v, precision)) in parts.iter().enumerate().rev() {
+                    tasks.extend([Format(*precision, i != 0), Visit(v, depth)]);
+                }
             }
-        }?;
-        if cache {
-            self.list_regs.push((expr, result));
+            ExprKind::Rich(spans) => {
+                if spans.is_empty() {
+                    return Err(INVALID);
+                }
+                tasks.push(Convert(ty));
+                for (i, chunk) in spans.chunks(2).enumerate().rev() {
+                    tasks.push(Rich(chunk.len() == 2, i != 0));
+                    tasks.extend(chunk.iter().rev().map(|e| Visit(e, depth)));
+                }
+            }
         }
-        Ok(result)
+        Ok(None)
     }
 
     fn emit_composite(
@@ -784,90 +1551,86 @@ impl<'a> Builder<'a> {
         self.emit(opcode, ty, operands)
     }
 
-    fn binary(
-        &mut self,
-        opcode: u8,
-        mode: u16,
-        left: &'a Expr,
-        right: &'a Expr,
-        ty: u16,
-        depth: usize,
-    ) -> Result<Register, LoadError> {
-        if opcode == OP_EQ_NE_CMP && (left.ty == TY_NULL_LITERAL || right.ty == TY_NULL_LITERAL) {
-            if mode > 1 || ty != TY_BOOL_ID {
-                return Err(INVALID);
-            }
-            let value = if left.ty == TY_NULL_LITERAL {
-                right
-            } else {
-                left
-            };
-            let value_ty = self.ty(value)?;
-            if self.types.taint(value_ty) == Some(TAINT_OUTER_SECRET) {
-                return Err(INVALID);
-            }
-            if value_ty == TY_NULL_LITERAL || !is_nullable(value_ty) {
-                return self.constant(
-                    TY_BOOL_ID,
-                    &Constant::Bits(u64::from((mode == 0) == (value_ty == TY_NULL_LITERAL))),
-                );
-            }
-            let value = self.lower(value, depth)?;
-            let is_null = self.emit(OP_IS_NULL, TY_BOOL_ID, [Reg(value), ZERO, ZERO])?;
-            return if mode == 0 {
-                Ok(is_null)
-            } else {
-                self.apply(OP_PURE_ARITH, ARITH_NOT, &[is_null], ty)
-            };
-        }
-        let left = self.lower(left, depth)?;
-        let right = self.lower(right, depth)?;
-        self.apply(opcode, mode, &[left, right], ty)
-    }
-
-    fn branch(
+    fn open_branch(
         &mut self,
         condition: Register,
-        [yes_ty, no_ty]: [u16; 2],
+        [yes, no]: [u16; 2],
         ty: u16,
-        yes: impl FnOnce(&mut Self) -> Result<Register, LoadError>,
-        no: impl FnOnce(&mut Self) -> Result<Register, LoadError>,
-    ) -> Result<Register, LoadError> {
+    ) -> Result<BranchScope, LoadError> {
         if condition.ty != TY_BOOL_ID {
             return Err(INVALID);
         }
-        // Prefer joining the original types. In particular, a literal Null can
-        // join a present value before the nullable register is lifted to Secret.
-        let arm_ty = merge_branch_types(yes_ty, no_ty).unwrap_or(ty);
-        let branch = self.emit(OP_BRANCH_FALSE, TY_BOOL_ID, [Reg(condition), ZERO, ZERO])?;
-        let saved_consts = self.const_regs.clone();
-        let saved_composites = self.composite_regs.clone();
-        let list_scope = self.list_regs.len();
-        let then_start = self.ops.len();
-        let yes = yes(self)?;
-        let mut yes = self.for_slot(yes, arm_ty)?;
-        if self.ops.len() == then_start {
-            yes = self.emit(OP_SELECT, yes.ty, [Reg(yes), Reg(yes), Reg(condition)])?;
+        if self.branch_depth >= MAX_BRANCH_DEPTH {
+            self.failure = DagFailure::BranchDepth;
+            return Err(INVALID);
         }
-        self.list_regs.truncate(list_scope);
-        self.const_regs = saved_consts.clone();
-        self.composite_regs = saved_composites.clone();
-        let else_start = self.ops.len();
-        let no = no(self)?;
-        let mut no = self.for_slot(no, arm_ty)?;
-        if self.ops.len() == else_start {
-            no = self.emit(OP_SELECT, no.ty, [Reg(no), Reg(no), Reg(condition)])?;
+        self.branch_depth += 1;
+        let marker = self.emit(OP_BRANCH_FALSE, TY_BOOL_ID, [Reg(condition), ZERO, ZERO])?;
+        Ok(BranchScope {
+            condition,
+            marker,
+            ty,
+            arm_ty: merge_branch_types(yes, no).unwrap_or(ty),
+            then_start: self.ops.len(),
+            register_scope: self.registered.len(),
+            list_scope: self.list_regs.len(),
+            constants: self.const_regs.clone(),
+            composites: self.composite_regs.clone(),
+        })
+    }
+    fn finish_arm(
+        &mut self,
+        scope: &BranchScope,
+        value: Register,
+        start: usize,
+    ) -> Result<Register, LoadError> {
+        let value = self.for_slot(value, scope.arm_ty)?;
+        // Only entries present before the branch dominate both arms and the
+        // merge. Roll back the arm-local suffix, including fallback/index work.
+        for key in self.registered.drain(scope.register_scope..) {
+            self.registers.remove(&key);
         }
-        self.list_regs.truncate(list_scope);
-        self.const_regs = saved_consts;
-        self.composite_regs = saved_composites;
+        self.list_regs.truncate(scope.list_scope);
+        if self.ops.len() == start {
+            self.emit(
+                OP_SELECT,
+                value.ty,
+                [Reg(value), Reg(value), Reg(scope.condition)],
+            )
+        } else {
+            Ok(value)
+        }
+    }
+    fn finish_then(&mut self, scope: &BranchScope, value: Register) -> Result<Register, LoadError> {
+        let yes = self.finish_arm(scope, value, scope.then_start)?;
+        self.const_regs.clone_from(&scope.constants);
+        self.composite_regs.clone_from(&scope.composites);
+        Ok(yes)
+    }
+    fn finish_branch(
+        &mut self,
+        scope: BranchScope,
+        yes: Register,
+        else_start: usize,
+        no: Register,
+    ) -> Result<Register, LoadError> {
+        let no = self.finish_arm(&scope, no, else_start)?;
+        self.branch_depth -= 1;
+        self.const_regs = scope.constants;
+        self.composite_regs = scope.composites;
         let merged = merge_branch_types(yes.ty, no.ty).ok_or(INVALID)?;
-        let then_len = u16::try_from(else_start - then_start).map_err(|_| INVALID)?;
+        let then_len = u16::try_from(else_start - scope.then_start).map_err(|_| INVALID)?;
         let else_len = u16::try_from(self.ops.len() - else_start).map_err(|_| INVALID)?;
-        let marker = self.ops.get_mut(usize::from(branch.index)).ok_or(INVALID)?;
-        marker.args = [condition.index, then_len, else_len];
-        let result = self.emit(OP_PHI_MERGE, merged, [Reg(yes), Reg(no), Imm(branch.index)])?;
-        self.convert(result, ty)
+        self.ops
+            .get_mut(usize::from(scope.marker.index))
+            .ok_or(INVALID)?
+            .args = [scope.condition.index, then_len, else_len];
+        let result = self.emit(
+            OP_PHI_MERGE,
+            merged,
+            [Reg(yes), Reg(no), Imm(scope.marker.index)],
+        )?;
+        self.convert(result, scope.ty)
     }
 
     fn for_slot(&mut self, value: Register, ty: u16) -> Result<Register, LoadError> {
@@ -920,36 +1683,6 @@ impl<'a> Builder<'a> {
         self.emit(OP_UNWRAP_OPT, base(value.ty), [Reg(value), ZERO, ZERO])
     }
 
-    fn coalesce(
-        &mut self,
-        left: &'a Expr,
-        right: &'a Expr,
-        ty: u16,
-        depth: usize,
-    ) -> Result<Register, LoadError> {
-        let left = self.lower(left, depth)?;
-        if left.ty == TY_NULL_LITERAL {
-            let right = self.lower(right, depth)?;
-            return self.convert(right, ty);
-        }
-        if !is_nullable(left.ty) {
-            // Secret<T?> still has a non-null outer value. Its inner null state
-            // cannot be observed here, even when the result remains secret.
-            if self.types.secret_inner(left.ty).is_some_and(is_nullable) {
-                return Err(INVALID);
-            }
-            return self.convert(left, ty);
-        }
-        let is_null = self.emit(OP_IS_NULL, TY_BOOL_ID, [Reg(left), ZERO, ZERO])?;
-        self.branch(
-            is_null,
-            [self.ty(right)?, base(left.ty)],
-            ty,
-            |builder| builder.lower(right, depth),
-            |builder| builder.unwrap_optional(left),
-        )
-    }
-
     fn field(
         &mut self,
         receiver: Register,
@@ -994,33 +1727,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn index(
-        &mut self,
-        receiver: Register,
-        index: &'a Expr,
-        optional: bool,
-        ty: u16,
-        depth: usize,
-    ) -> Result<Register, LoadError> {
-        let list = base(receiver.ty);
-        if self.types.kind(list) != Some(NominalTypeKind::List)
-            || (is_nullable(receiver.ty) && !optional)
-        {
-            return Err(INVALID);
-        }
-        let elem = self.types.child(list, 0).ok_or(INVALID)?;
-        let project = |builder: &mut Self, value| {
-            let index = builder.lower(index, depth)?;
-            builder.emit(OP_INDEX_LIST, elem, [Reg(value), Reg(index), ZERO])
-        };
-        if is_nullable(receiver.ty) {
-            self.optional_projection(receiver, elem, ty, project)
-        } else {
-            let value = project(self, receiver)?;
-            self.convert(value, ty)
-        }
-    }
-
     fn optional_projection(
         &mut self,
         receiver: Register,
@@ -1029,155 +1735,13 @@ impl<'a> Builder<'a> {
         project: impl FnOnce(&mut Self, Register) -> Result<Register, LoadError>,
     ) -> Result<Register, LoadError> {
         let is_null = self.emit(OP_IS_NULL, TY_BOOL_ID, [Reg(receiver), ZERO, ZERO])?;
-        self.branch(
-            is_null,
-            [TY_NULL_LITERAL, projected],
-            ty,
-            Self::null,
-            |builder| {
-                let value = builder.unwrap_optional(receiver)?;
-                project(builder, value)
-            },
-        )
-    }
-
-    fn composite(
-        &mut self,
-        ty: u16,
-        slots: &'a [(u16, Expr)],
-        depth: usize,
-    ) -> Result<Register, LoadError> {
-        let comp = base(ty);
-        let Some(NominalTypeKind::Struct | NominalTypeKind::Tuple | NominalTypeKind::List) =
-            self.types.kind(comp)
-        else {
-            return Err(INVALID);
-        };
-        let mut seen = BTreeSet::new();
-        let mut operand = |builder: &mut Self, slot, expr| {
-            if !seen.insert(slot) {
-                return Err(INVALID);
-            }
-            let slot_ty = builder.types.child(comp, slot).ok_or(INVALID)?;
-            let value = builder.lower(expr, depth)?;
-            builder.for_slot(value, slot_ty).map(Reg)
-        };
-        // Root expressions (`depth == 1` after `lower` increments from 0) must
-        // end on the final instruction register expected by the ABI verifier.
-        let allow_root_cse = depth > 1;
-        let (mut result, rest) = match slots {
-            [] => (
-                self.emit_composite(comp, [Imm(comp), ZERO, ZERO], allow_root_cse)?,
-                slots,
-            ),
-            [(0, a), (1, b), tail @ ..] => {
-                let a = operand(self, 0, a)?;
-                let b = operand(self, 1, b)?;
-                let cse = allow_root_cse || !tail.is_empty();
-                (self.emit_composite(comp, [Imm(comp), a, b], cse)?, tail)
-            }
-            [(slot, first), tail @ ..] => {
-                let first = operand(self, *slot, first)?;
-                let cse = allow_root_cse || !tail.is_empty();
-                (
-                    self.emit_composite(comp, [Imm(comp), first, Imm(*slot)], cse)?,
-                    tail,
-                )
-            }
-        };
-        for (i, (slot, expr)) in rest.iter().enumerate() {
-            let value = operand(self, *slot, expr)?;
-            let cse = allow_root_cse || i + 1 < rest.len();
-            result = self.emit_composite(comp, [Reg(result), value, Imm(*slot)], cse)?;
-        }
-        self.convert(result, ty)
-    }
-
-    fn enum_value(
-        &mut self,
-        ty: u16,
-        variant: u16,
-        payload: Option<&'a Expr>,
-        depth: usize,
-    ) -> Result<Register, LoadError> {
-        let enum_ty = base(ty);
-        if self.types.kind(enum_ty) != Some(NominalTypeKind::Enum)
-            || variant >= self.types.slot_count(enum_ty).ok_or(INVALID)?
-        {
-            return Err(INVALID);
-        }
-        let args = match (payload, self.types.child(enum_ty, variant)) {
-            (None, None) => [Imm(enum_ty), Imm(variant), ZERO],
-            (Some(payload), Some(slot_ty)) => {
-                let value = self.lower(payload, depth)?;
-                let payload = self.for_slot(value, slot_ty)?;
-                [Imm(enum_ty), Reg(payload), Imm(variant)]
-            }
-            _ => return Err(INVALID),
-        };
-        let result = self.emit(OP_MAKE_COMPOSITE, enum_ty, args)?;
-        self.convert(result, ty)
-    }
-
-    fn format(
-        &mut self,
-        parts: &'a [(Expr, Option<u8>)],
-        ty: u16,
-        depth: usize,
-    ) -> Result<Register, LoadError> {
-        let mut prefix = None;
-        for (part, precision) in parts {
-            let value = self.lower(part, depth)?;
-            let spec = precision.map_or(0, |digits| FMT_PRECISION_FLAG | u16::from(digits));
-            let out = lifted_result(
-                self.types,
-                [prefix.map(|reg: Register| reg.ty), Some(value.ty), None],
-                TY_STRING_ID,
-            )
-            .ok_or(INVALID)?;
-            prefix = Some(self.emit(
-                OP_FORMAT,
-                out,
-                [prefix.map_or(ZERO, Reg), Reg(value), Imm(spec)],
-            )?);
-        }
-        let value = match prefix {
-            Some(value) => value,
-            None => self.constant(TY_STRING_ID, &Constant::String(String::new()))?,
-        };
-        self.convert(value, ty)
-    }
-
-    fn rich(&mut self, spans: &'a [Expr], ty: u16, depth: usize) -> Result<Register, LoadError> {
-        let mut prefix = None;
-        for spans in spans.chunks(2) {
-            let first = self.lower(spans.first().ok_or(INVALID)?, depth)?;
-            let second = spans
-                .get(1)
-                .map(|span| self.lower(span, depth))
-                .transpose()?;
-            let out = lifted_result(
-                self.types,
-                [
-                    prefix.map(|reg: Register| reg.ty),
-                    Some(first.ty),
-                    second.map(|reg| reg.ty),
-                ],
-                TY_RICH_TEXT_ID,
-            )
-            .ok_or(INVALID)?;
-            prefix = Some(self.emit(
-                OP_BUILD_RICH_TEXT,
-                out,
-                [
-                    prefix.map_or(ZERO, Reg),
-                    Reg(first),
-                    second.map_or(ZERO, Reg),
-                ],
-            )?);
-        }
-        // A typed empty list uses the single-register form, since chained mode needs a span.
-        self.convert(prefix.ok_or(INVALID)?, ty)
+        let scope = self.open_branch(is_null, [TY_NULL_LITERAL, projected], ty)?;
+        let null = self.null()?;
+        let yes = self.finish_then(&scope, null)?;
+        let start = self.ops.len();
+        let value = self.unwrap_optional(receiver)?;
+        let no = project(self, value)?;
+        self.finish_branch(scope, yes, start, no)
     }
 }
 
@@ -1235,6 +1799,7 @@ fn verify(
     types: &EncodedTypes,
     role: BundleRole,
     allow_mod_hdr_headroom: bool,
+    on_invalid: &mut dyn FnMut(usize),
 ) -> Result<(), LoadError> {
     if encoded.bytes.is_empty() && encoded.constants.is_empty() && encoded.sources.is_empty() {
         return Ok(());
@@ -1293,7 +1858,12 @@ fn verify(
             types,
             |opcode, a, b| context.source(opcode, a, b),
             |id, operands, b, c| context.i18n_type(id, operands, b, c),
-        )?;
+        )
+        .inspect_err(|err| {
+            if *err == INVALID {
+                on_invalid(index);
+            }
+        })?;
     }
     Ok(())
 }
@@ -1417,55 +1987,52 @@ mod tests {
     use super::*;
     use crate::model::types::{TypeError, Types};
 
+    fn encode(
+        dags: &[Dag],
+        types: &EncodedTypes,
+        role: BundleRole,
+        allow_hdr: bool,
+    ) -> Result<EncodedDags, LoadError> {
+        super::encode(dags, types, role, allow_hdr, &mut |_, _| {})
+    }
+
     fn register(result: Result<u16, TypeError>) -> Result<u16, LoadError> {
         result.map_err(|_| INVALID)
     }
 
     fn bits(ty: u16, value: u64) -> Expr {
-        Expr {
-            ty,
-            kind: ExprKind::Constant(Constant::Bits(value)),
-        }
+        Expr::new(ty, ExprKind::Constant(Constant::Bits(value)))
     }
 
     fn string(text: &str) -> Expr {
-        Expr {
-            ty: TY_STRING_ID,
-            kind: ExprKind::Constant(Constant::String(text.to_owned())),
-        }
+        Expr::new(
+            TY_STRING_ID,
+            ExprKind::Constant(Constant::String(text.to_owned())),
+        )
     }
 
     fn load(ty: u16, opcode: u8, a: u16, b: u16) -> Expr {
-        Expr {
-            ty,
-            kind: ExprKind::Load { opcode, a, b },
-        }
+        Expr::new(ty, ExprKind::Load { opcode, a, b })
     }
 
     fn project(ty: u16, receiver: Expr, index: u16, optional: bool) -> Expr {
-        Expr {
+        Expr::new(
             ty,
-            kind: ExprKind::Field {
-                receiver: Box::new(receiver),
+            ExprKind::Field {
+                receiver,
                 index,
                 optional,
             },
-        }
+        )
     }
 
     fn apply(ty: u16, opcode: u8, mode: u16, args: Vec<Expr>) -> Expr {
-        Expr {
-            ty,
-            kind: ExprKind::Apply { opcode, mode, args },
-        }
+        Expr::new(ty, ExprKind::Apply { opcode, mode, args })
     }
 
     fn tuple(ty: u16, items: Vec<Expr>) -> Expr {
         let slots = (0u16..).zip(items).collect();
-        Expr {
-            ty,
-            kind: ExprKind::Composite { slots },
-        }
+        Expr::new(ty, ExprKind::Composite { slots })
     }
 
     fn dag(root: Expr) -> Dag {
@@ -1498,6 +2065,254 @@ mod tests {
         let (ops, rest) = raw.as_chunks::<OP_LEN>();
         assert!(rest.is_empty());
         ops.iter().map(|&[opcode, ..]| opcode).collect()
+    }
+
+    #[test]
+    fn deep_expression_lifecycle_on_one_mib() -> Result<(), LoadError> {
+        let thread = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                fn assert_send_sync<T: Send + Sync>() {}
+                assert_send_sync::<Expr>();
+                let hash = |v: &Expr| {
+                    let mut h = std::hash::DefaultHasher::new();
+                    v.hash(&mut h);
+                    h.finish()
+                };
+                let mut value = bits(TY_INT_ID, 1);
+                for _ in 0..8192 {
+                    value = Expr::new(
+                        TY_INT_ID,
+                        ExprKind::Unary {
+                            opcode: OP_PURE_ARITH,
+                            mode: ARITH_NEG,
+                            value,
+                        },
+                    );
+                }
+                let debug = format!("{value:?}");
+                assert!(debug.contains("...") && debug.len() < 2048);
+                let mut copy = value.clone();
+                assert!(Arc::ptr_eq(&copy.0, &value.0));
+                let mut count = 0;
+                copy.visit_mut(&mut |_| count += 1);
+                assert_eq!(count, 8193);
+                assert!(Arc::ptr_eq(&copy.0, &value.0));
+                assert!(value == copy);
+                assert_eq!(hash(&value), hash(&copy));
+                drop((value, copy));
+
+                let mut shared = load(TY_INT_ID, OP_LOAD_PARAM, 0, 0);
+                for depth in 0..8192 {
+                    if depth == 30 {
+                        let debug = format!("{shared:?}");
+                        assert!(debug.contains("#30:"));
+                        assert!(debug.ends_with("#1]") && debug.len() < 2048);
+                    }
+                    shared = add(shared.clone(), shared);
+                }
+                let mut copy = shared.clone();
+                let mut count = 0;
+                copy.visit_mut(&mut |_| count += 1);
+                assert_eq!(count, 8193);
+                assert!(shared == copy);
+                assert_eq!(hash(&shared), hash(&copy));
+                let folded = crate::model::tokens::fold(copy);
+                assert!(Arc::ptr_eq(&shared.0, &folded.0));
+                assert_eq!(folded.preorder().count(), 8193);
+                drop((shared, folded));
+            })
+            .map_err(|_| INVALID)?;
+        thread.join().map_err(|_| INVALID)
+    }
+
+    fn add(left: Expr, right: Expr) -> Expr {
+        Expr::new(
+            TY_INT_ID,
+            ExprKind::Binary {
+                opcode: OP_PURE_ARITH,
+                mode: ARITH_ADD,
+                left,
+                right,
+            },
+        )
+    }
+
+    #[test]
+    fn alternating_sharing_equality_uses_structural_classes() {
+        let build = |parity, leaf| {
+            let mut x = bits(TY_INT_ID, leaf);
+            for i in 0..8192 {
+                let y = if i % 2 == parity {
+                    x.clone()
+                } else {
+                    Expr::new(x.ty, x.kind.clone())
+                };
+                x = add(x, y);
+            }
+            x
+        };
+        let a = build(0, 1);
+        let b = build(1, 1);
+        assert_eq!(a, b);
+        assert_ne!(a, build(1, 2));
+    }
+
+    #[test]
+    fn repeated_folds_preserve_unmodified_nodes() {
+        let mut v = load(TY_INT_ID, OP_LOAD_PARAM, 0, 0);
+        for _ in 0..30 {
+            let abs = apply(TY_INT_ID, OP_PURE_ARITH, ARITH_ABS, vec![v.clone()]);
+            let folded = crate::model::tokens::fold(abs.clone());
+            assert!(Arc::ptr_eq(&abs.0, &folded.0));
+            v = add(v, folded);
+        }
+        assert_eq!(v.preorder().count(), 61);
+        assert!(!v.needs_split());
+    }
+
+    #[test]
+    fn split_estimate_respects_arm_and_fallback_dominance() {
+        let flag = load(TY_BOOL_ID, OP_LOAD_PARAM, 0, 0);
+        let seed = load(TY_INT_ID, OP_LOAD_PARAM, 1, 0);
+        let mut term = seed.clone();
+        for _ in 0..70 {
+            term = add(term, seed.clone());
+        }
+        let choice = Expr::new(
+            TY_INT_ID,
+            ExprKind::Branch {
+                condition: flag,
+                yes: term.clone(),
+                no: term.clone(),
+            },
+        );
+        assert!(choice.needs_split());
+        assert!(!add(term.clone(), choice).needs_split());
+        let optional = load(nullable(TY_INT_ID), OP_LOAD_PARAM, 2, 0);
+        let fallback = Expr::new(
+            TY_INT_ID,
+            ExprKind::Coalesce {
+                left: optional,
+                right: term.clone(),
+            },
+        );
+        assert!(add(fallback.clone(), term.clone()).needs_split());
+        assert!(!add(term, fallback).needs_split());
+    }
+
+    #[test]
+    fn shared_registers_must_dominate_each_use() -> Result<(), LoadError> {
+        let types = Types::default().encode(BundleRole::App)?;
+        let input = load(TY_INT_ID, OP_LOAD_PARAM, 0, 0);
+        let choice = || {
+            Expr::new(
+                TY_INT_ID,
+                ExprKind::Branch {
+                    condition: load(TY_BOOL_ID, OP_LOAD_PARAM, 1, 0),
+                    yes: input.clone(),
+                    no: input.clone(),
+                },
+            )
+        };
+        let fallback = || {
+            Expr::new(
+                TY_INT_ID,
+                ExprKind::Coalesce {
+                    left: load(nullable(TY_INT_ID), OP_LOAD_PARAM, 2, 0),
+                    right: input.clone(),
+                },
+            )
+        };
+        let codes = |root| -> Result<Vec<u8>, LoadError> {
+            Ok(opcodes(ops(&app(&types, root)?, 0, BundleRole::App)?))
+        };
+        assert_eq!(
+            codes(add(choice(), input.clone()))?,
+            [
+                OP_LOAD_PARAM,
+                OP_BRANCH_FALSE,
+                OP_LOAD_PARAM,
+                OP_LOAD_PARAM,
+                OP_PHI_MERGE,
+                OP_LOAD_PARAM,
+                OP_PURE_ARITH
+            ]
+        );
+        assert_eq!(
+            codes(add(input.clone(), choice()))?,
+            [
+                OP_LOAD_PARAM,
+                OP_LOAD_PARAM,
+                OP_BRANCH_FALSE,
+                OP_SELECT,
+                OP_SELECT,
+                OP_PHI_MERGE,
+                OP_PURE_ARITH
+            ]
+        );
+        assert_eq!(
+            codes(add(fallback(), input.clone()))?,
+            [
+                OP_LOAD_PARAM,
+                OP_IS_NULL,
+                OP_BRANCH_FALSE,
+                OP_LOAD_PARAM,
+                OP_UNWRAP_OPT,
+                OP_PHI_MERGE,
+                OP_LOAD_PARAM,
+                OP_PURE_ARITH
+            ]
+        );
+        assert_eq!(
+            codes(add(input.clone(), fallback()))?,
+            [
+                OP_LOAD_PARAM,
+                OP_LOAD_PARAM,
+                OP_IS_NULL,
+                OP_BRANCH_FALSE,
+                OP_SELECT,
+                OP_UNWRAP_OPT,
+                OP_PHI_MERGE,
+                OP_PURE_ARITH
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn dynamic_slots_follow_register_dominance() -> Result<(), LoadError> {
+        let types = Types::default().encode(BundleRole::App)?;
+        let ink = apply(
+            TY_COLOR_ID,
+            OP_PURE_COLOR_OP,
+            COLOR_WITH_ALPHA,
+            vec![
+                load(TY_COLOR_ID, OP_LOAD_PARAM, 0, 0),
+                bits(TY_NUMBER_ID, 0.5f64.to_bits()),
+            ],
+        );
+        let choice = Expr::new(
+            TY_COLOR_ID,
+            ExprKind::Branch {
+                condition: load(TY_BOOL_ID, OP_LOAD_PARAM, 1, 0),
+                yes: ink.clone(),
+                no: ink.clone(),
+            },
+        );
+        let mix = apply(
+            TY_COLOR_ID,
+            OP_PURE_COLOR_OP,
+            COLOR_MIX,
+            vec![ink.clone(), ink, bits(TY_NUMBER_ID, 0.5f64.to_bits())],
+        );
+        for root in [choice, mix] {
+            let encoded = app(&types, root)?;
+            let mut admission = fret_loader::StaticAdmissionSummary::default();
+            encoded.count_dynamic_slots(BundleRole::App, std::iter::empty(), &mut admission)?;
+            assert_eq!(admission.dynamic_ink_slots, 2);
+        }
+        Ok(())
     }
 
     #[test]
@@ -1557,13 +2372,13 @@ mod tests {
         let mut types = Types::default();
         let secret = register(types.secret(TY_STRING_ID))?;
         let encoded = types.encode(BundleRole::App)?;
-        let expr = Expr {
-            ty: secret,
-            kind: ExprKind::Coalesce {
-                left: Box::new(load(nullable(secret), OP_LOAD_EXTERN, 19, 0)),
-                right: Box::new(string("fallback")),
+        let expr = Expr::new(
+            secret,
+            ExprKind::Coalesce {
+                left: load(nullable(secret), OP_LOAD_EXTERN, 19, 0),
+                right: string("fallback"),
             },
-        };
+        );
         let output = app(&encoded, expr)?;
         let raw = ops(&output, 0, BundleRole::App)?;
         assert_eq!(
@@ -1595,14 +2410,14 @@ mod tests {
         let secret = register(types.secret(TY_STRING_ID))?;
         let inner_optional = register(types.secret(nullable(TY_STRING_ID)))?;
         let types = types.encode(BundleRole::App)?;
-        let expr = Expr {
-            ty: inner_optional,
-            kind: ExprKind::Branch {
-                condition: Box::new(load(TY_BOOL_ID, OP_LOAD_PARAM, 42, 0)),
-                yes: Box::new(load(inner_optional, OP_LOAD_EXTERN, 2, 0)),
-                no: Box::new(load(nullable(secret), OP_LOAD_EXTERN, 3, 0)),
+        let expr = Expr::new(
+            inner_optional,
+            ExprKind::Branch {
+                condition: load(TY_BOOL_ID, OP_LOAD_PARAM, 42, 0),
+                yes: load(inner_optional, OP_LOAD_EXTERN, 2, 0),
+                no: load(nullable(secret), OP_LOAD_EXTERN, 3, 0),
             },
-        };
+        );
         let output = app(&types, expr)?;
         assert_eq!(
             opcodes(ops(&output, 0, BundleRole::App)?),
@@ -1618,13 +2433,9 @@ mod tests {
 
         let mut builder = Builder::new(&types, DagOwnerKind::AppComponent);
         let cond = builder.constant(TY_BOOL_ID, &Constant::Bits(1))?;
-        builder.branch(
-            cond,
-            [TY_BOOL_ID; 2],
-            TY_BOOL_ID,
-            |_| Ok(cond),
-            |_| Ok(cond),
-        )?;
+        let scope = builder.open_branch(cond, [TY_BOOL_ID; 2], TY_BOOL_ID)?;
+        let yes = builder.finish_then(&scope, cond)?;
+        builder.finish_branch(scope, yes, builder.ops.len(), cond)?;
         assert_eq!(builder.ops.get(1).map(|op| op.args), Some([0, 1, 1]));
         assert_eq!(builder.ops.get(4).map(|op| op.args), Some([2, 3, 1]));
         Ok(())
@@ -1708,14 +2519,14 @@ mod tests {
 
         let output = app(
             &types,
-            Expr {
-                ty: nullable(material),
-                kind: ExprKind::Index {
-                    receiver: Box::new(load(nullable(list), OP_LOAD_PARAM, 12, 0)),
-                    index: Box::new(load(TY_INT_ID, OP_LOAD_STATE, 3, 0)),
+            Expr::new(
+                nullable(material),
+                ExprKind::Index {
+                    receiver: load(nullable(list), OP_LOAD_PARAM, 12, 0),
+                    index: load(TY_INT_ID, OP_LOAD_STATE, 3, 0),
                     optional: true,
                 },
-            },
+            ),
         )?;
         assert_eq!(
             opcodes(ops(&output, 0, BundleRole::App)?),
@@ -1742,14 +2553,14 @@ mod tests {
         let sec_rich = register(types.secret(TY_RICH_TEXT_ID))?;
         let span_list = register(types.list(TY_RICH_SPAN_ID))?;
         let types = types.encode(BundleRole::App)?;
-        let formatted = Expr {
-            ty: sec_string,
-            kind: ExprKind::Format(vec![
+        let formatted = Expr::new(
+            sec_string,
+            ExprKind::Format(vec![
                 (string("HP "), None),
                 (load(sec_number, OP_LOAD_EXTERN, 8, 0), Some(0)),
                 (string("!"), None),
             ]),
-        };
+        );
         let output = app(&types, formatted.clone())?;
         let raw = ops(&output, 0, BundleRole::App)?;
         assert_eq!(
@@ -1772,10 +2583,7 @@ mod tests {
         let secret = apply(sec_span, OP_RICH_SPAN, 0, vec![formatted]);
         let output = app(
             &types,
-            Expr {
-                ty: sec_rich,
-                kind: ExprKind::Rich(vec![plain(), plain(), secret]),
-            },
+            Expr::new(sec_rich, ExprKind::Rich(vec![plain(), plain(), secret])),
         )?;
         let raw = ops(&output, 0, BundleRole::App)?;
         let codes = opcodes(raw);
@@ -1814,10 +2622,10 @@ mod tests {
         assert_eq!(
             app(
                 &types,
-                Expr {
-                    ty: TY_STRING_ID,
-                    kind: ExprKind::Format(vec![(bits(TY_INT_ID, 1), Some(2))])
-                }
+                Expr::new(
+                    TY_STRING_ID,
+                    ExprKind::Format(vec![(bits(TY_INT_ID, 1), Some(2))])
+                )
             ),
             Err(INVALID)
         );
@@ -1843,13 +2651,13 @@ mod tests {
             .get_mut(usize::from(encoded_enum - FIRST_NOMINAL_TYPE_ID))
             .ok_or(INVALID)?
             .insert(300);
-        let unit = Expr {
-            ty: enum_ty,
-            kind: ExprKind::Enum {
+        let unit = Expr::new(
+            enum_ty,
+            ExprKind::Enum {
                 variant: 300,
                 payload: None,
             },
-        };
+        );
         let output = app(&types, unit.clone())?;
         assert_eq!(
             SafeBytes(ops(&output, 0, BundleRole::App)?).u16_le(4),
@@ -1868,26 +2676,23 @@ mod tests {
             Err(INVALID)
         );
 
-        let value = Expr {
-            ty: enum_ty,
-            kind: ExprKind::Enum {
+        let value = Expr::new(
+            enum_ty,
+            ExprKind::Enum {
                 variant: 301,
-                payload: Some(Box::new(tuple(
-                    payload,
-                    vec![string("p"), bits(TY_U64_ID, u64::MAX)],
-                ))),
+                payload: Some(tuple(payload, vec![string("p"), bits(TY_U64_ID, u64::MAX)])),
             },
-        };
+        );
         let output = app(
             &types,
-            Expr {
-                ty: TY_U64_ID,
-                kind: ExprKind::VariantPayload {
-                    value: Box::new(value),
+            Expr::new(
+                TY_U64_ID,
+                ExprKind::VariantPayload {
+                    value,
                     variant: 301,
                     index: 2,
                 },
-            },
+            ),
         )?;
         let raw = ops(&output, 0, BundleRole::App)?;
         assert_eq!(
@@ -1921,14 +2726,14 @@ mod tests {
         );
         let ratio = apply(TY_RATIO_ID, OP_PURE_ARITH, ARITH_RATIO, vec![divide]);
         let test = apply(TY_BOOL_ID, OP_PURE_ARITH, ARITH_GT, vec![max, number(0.0)]);
-        let ternary = Expr {
-            ty: TY_RATIO_ID,
-            kind: ExprKind::Branch {
-                condition: Box::new(test),
-                yes: Box::new(ratio),
-                no: Box::new(bits(TY_RATIO_ID, 0)),
+        let ternary = Expr::new(
+            TY_RATIO_ID,
+            ExprKind::Branch {
+                condition: test,
+                yes: ratio,
+                no: bits(TY_RATIO_ID, 0),
             },
-        };
+        );
         let dim = apply(
             TY_LENGTH_ID,
             OP_PURE_ARITH,
@@ -1979,7 +2784,7 @@ mod tests {
             .get_mut(start + 2 * OP_LEN + 6)
             .ok_or(INVALID)? = u8::MAX;
         assert_eq!(
-            verify(&output, &types, BundleRole::App, false),
+            verify(&output, &types, BundleRole::App, false, &mut |_| {}),
             Err(INVALID)
         );
         Ok(())
@@ -1991,25 +2796,25 @@ mod tests {
         let sec = register(app_types.secret(TY_BOOL_ID))?;
         let inner_null = register(app_types.secret(nullable(TY_BOOL_ID)))?;
         let app_types = app_types.encode(BundleRole::App)?;
-        let expr = Expr {
-            ty: TY_BOOL_ID,
-            kind: ExprKind::Branch {
-                condition: Box::new(load(sec, OP_LOAD_PARAM, 3, 0)),
-                yes: Box::new(bits(TY_BOOL_ID, 1)),
-                no: Box::new(bits(TY_BOOL_ID, 0)),
+        let expr = Expr::new(
+            TY_BOOL_ID,
+            ExprKind::Branch {
+                condition: load(sec, OP_LOAD_PARAM, 3, 0),
+                yes: bits(TY_BOOL_ID, 1),
+                no: bits(TY_BOOL_ID, 0),
             },
-        };
+        );
         assert_eq!(app(&app_types, expr), Err(INVALID));
         let inner_null = load(inner_null, OP_LOAD_PARAM, 3, 0);
         let is_null = apply(TY_BOOL_ID, OP_IS_NULL, 0, vec![inner_null.clone()]);
         assert_eq!(app(&app_types, is_null), Err(INVALID));
-        let coalesced = Expr {
-            ty: inner_null.ty,
-            kind: ExprKind::Coalesce {
-                left: Box::new(inner_null),
-                right: Box::new(bits(TY_BOOL_ID, 0)),
+        let coalesced = Expr::new(
+            inner_null.ty,
+            ExprKind::Coalesce {
+                left: inner_null,
+                right: bits(TY_BOOL_ID, 0),
             },
-        };
+        );
         assert_eq!(app(&app_types, coalesced), Err(INVALID));
 
         let types = Types::default().encode(BundleRole::Mod)?;
@@ -2072,35 +2877,39 @@ mod tests {
     #[test]
     fn enforces_exact_operation_count_and_branch_depth_limits() -> Result<(), LoadError> {
         let types = Types::default().encode(BundleRole::App)?;
-        let format = |count| Expr {
-            ty: TY_STRING_ID,
-            kind: ExprKind::Format(
-                (0..count)
-                    .map(|index| (string(&format!("s{index}")), None))
-                    .collect(),
-            ),
+        let format = |count| {
+            Expr::new(
+                TY_STRING_ID,
+                ExprKind::Format(
+                    (0..count)
+                        .map(|index| (string(&format!("s{index}")), None))
+                        .collect(),
+                ),
+            )
         };
         assert_eq!(
             ops(&app(&types, format(MAX_DAG_LEN / 2))?, 0, BundleRole::App)?.len(),
             MAX_DAG_LEN * OP_LEN
         );
         assert_eq!(app(&types, format(MAX_DAG_LEN / 2 + 1)), Err(INVALID));
-        let repeated = Expr {
-            ty: TY_STRING_ID,
-            kind: ExprKind::Format(vec![(string("s"), None); MAX_DAG_LEN / 2]),
-        };
+        let repeated = Expr::new(
+            TY_STRING_ID,
+            ExprKind::Format(vec![(string("s"), None); MAX_DAG_LEN / 2]),
+        );
         assert_eq!(
             ops(&app(&types, repeated)?, 0, BundleRole::App)?.len(),
             (1 + MAX_DAG_LEN / 2) * OP_LEN
         );
         let nested = |count| {
-            (0..count).fold(bits(TY_BOOL_ID, 0), |yes, _| Expr {
-                ty: TY_BOOL_ID,
-                kind: ExprKind::Branch {
-                    condition: Box::new(bits(TY_BOOL_ID, 1)),
-                    yes: Box::new(yes),
-                    no: Box::new(bits(TY_BOOL_ID, 0)),
-                },
+            (0..count).fold(bits(TY_BOOL_ID, 0), |yes, _| {
+                Expr::new(
+                    TY_BOOL_ID,
+                    ExprKind::Branch {
+                        condition: bits(TY_BOOL_ID, 1),
+                        yes,
+                        no: bits(TY_BOOL_ID, 0),
+                    },
+                )
             })
         };
         app(&types, nested(MAX_BRANCH_DEPTH))?;

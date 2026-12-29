@@ -621,6 +621,21 @@ pub(crate) enum NativeProperty {
 }
 
 pub(crate) fn native_keyword(value: Expr, cases: &[&str], editor: bool) -> Option<Expr> {
+    value
+        .map_branches(
+            |node| {
+                if !optional(node.ty) && matches!(node.kind, ExprKind::Branch { .. }) {
+                    return Ok(None);
+                }
+                keyword_leaf(node.clone(), cases, editor)
+                    .map(Some)
+                    .ok_or(())
+            },
+            |condition, yes, no| Ok(branch(yes.ty, condition, yes, no)),
+        )
+        .ok()
+}
+fn keyword_leaf(value: Expr, cases: &[&str], editor: bool) -> Option<Expr> {
     let case_value = |name: &str| {
         if editor {
             constant(TY_U64_ID, blake3_64(name.as_bytes()))
@@ -632,15 +647,6 @@ pub(crate) fn native_keyword(value: Expr, cases: &[&str], editor: bool) -> Optio
     // dynamic parameters as a closed selection in the verified DAG.
     if let ExprKind::Enum { variant, .. } = value.kind {
         return Some(case_value(cases.get(usize::from(variant))?));
-    }
-    // Lower each arm once. Repeating a whole match for every variant can
-    // exhaust the v1 expression DAG budget even for small controller enums.
-    if !optional(value.ty)
-        && let ExprKind::Branch { condition, yes, no } = value.kind
-    {
-        let yes = native_keyword(*yes, cases, editor)?;
-        let no = native_keyword(*no, cases, editor)?;
-        return Some(branch(yes.ty, *condition, yes, no));
     }
     let mut result = case_value(cases.first()?);
     let output = result.ty;
@@ -659,14 +665,14 @@ pub(crate) fn native_keyword(value: Expr, cases: &[&str], editor: bool) -> Optio
         );
         // The 18 Placement variants exceed v1's branch nesting limit.
         // All arms are constants, so a select is safe and needs no branch frame.
-        result = Expr {
-            ty: output,
-            kind: ExprKind::Apply {
+        result = Expr::new(
+            output,
+            ExprKind::Apply {
                 opcode: OP_SELECT,
                 mode: 0,
                 args: vec![case_value(case), result, test],
             },
-        };
+        );
     }
     if optional(value.ty) {
         result = branch(

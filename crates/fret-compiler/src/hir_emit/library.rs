@@ -94,14 +94,14 @@ pub(crate) fn library_interface(inputs: &Inputs, root: PackageId) -> PublicInter
                 }
                 let mut hash = Blake3Hasher::new();
                 match resolver.eval_const_expr(owner, body, expr, &BTreeMap::new(), None) {
-                    Some(V::String(raw)) if resources::asset_label(&p.ty).is_some() => {
+                    Some(V::String(ref raw)) if resources::asset_label(&p.ty).is_some() => {
                         let Some(kind) = resources::asset_label(&p.ty) else {
                             continue;
                         };
                         let path = inputs
                             .asset_paths
                             .get(&(pkg, raw.clone(), kind))
-                            .unwrap_or(&raw);
+                            .unwrap_or(raw);
                         hash.update(b"asset");
                         hash.update(&[kind]);
                         hash_text(&mut hash, instance);
@@ -218,58 +218,63 @@ fn hash_variant(
     expr: ExprId,
     depth: u8,
 ) -> Option<()> {
-    if depth >= 128 {
-        return None;
-    }
-    let expr = sema::unwrap_group(body, expr);
-    let (name, args) = match *body.exprs().get(expr)? {
-        HirExpr::DotMember { name, args, .. } => {
-            (body.text(name)?.to_owned(), args.get(body.args())?)
+    let mut pending = vec![(owner, body, expr, depth)];
+    while let Some((owner, body, expr, depth)) = pending.pop() {
+        if depth >= 128 {
+            return None;
         }
-        HirExpr::Ident(_) | HirExpr::Path(_) => {
-            let path = sema::body_path_string(body, expr)?;
-            if let Some(sym) = resolver.universe.resolve(owner.file, &path)
-                && matches!(sym.kind, ItemKind::Const | ItemKind::PureAlias)
-            {
-                let (_, _, b) = resolver.universe.body(sym.owner)?;
-                let init = b.block(b.root().fields)?.iter().find_map(|s| match *s {
-                    HirStmt::Expr(e) => Some(e),
-                    _ => None,
-                })?;
-                return hash_variant(hash, resolver, sym.owner, b, init, depth + 1);
+        let expr = sema::unwrap_group(body, expr);
+        let (name, args) = match *body.exprs().get(expr)? {
+            HirExpr::DotMember { name, args, .. } => {
+                (body.text(name)?.to_owned(), args.get(body.args())?)
             }
-            (path.rsplit_once("::")?.1.to_owned(), &[] as &[HirArg])
+            HirExpr::Ident(_) | HirExpr::Path(_) => {
+                let path = sema::body_path_string(body, expr)?;
+                if let Some(sym) = resolver.universe.resolve(owner.file, &path)
+                    && matches!(sym.kind, ItemKind::Const | ItemKind::PureAlias)
+                {
+                    let (_, _, b) = resolver.universe.body(sym.owner)?;
+                    let init = b.block(b.root().fields)?.iter().find_map(|s| match *s {
+                        HirStmt::Expr(e) => Some(e),
+                        _ => None,
+                    })?;
+                    pending.push((sym.owner, b, init, depth + 1));
+                    continue;
+                }
+                (path.rsplit_once("::")?.1.to_owned(), &[] as &[HirArg])
+            }
+            HirExpr::Call { callee, args } => (
+                sema::body_path_string(body, callee)?
+                    .rsplit_once("::")?
+                    .1
+                    .to_owned(),
+                args.get(body.args())?,
+            ),
+            _ => return None,
+        };
+        hash.update(b"enum");
+        hash_text(hash, &name);
+        hash.update(&[u8::from(!args.is_empty())]);
+        if let [HirArg::Value(e)] = args {
+            pending.push((owner, body, *e, depth + 1));
+            continue;
         }
-        HirExpr::Call { callee, args } => (
-            sema::body_path_string(body, callee)?
-                .rsplit_once("::")?
-                .1
-                .to_owned(),
-            args.get(body.args())?,
-        ),
-        _ => return None,
-    };
-    hash.update(b"enum");
-    hash_text(hash, &name);
-    hash.update(&[u8::from(!args.is_empty())]);
-    if let [HirArg::Value(e)] = args {
-        return hash_variant(hash, resolver, owner, body, *e, depth + 1);
-    }
-    if !args.is_empty() {
-        hash.update(b"composite");
-        hash.update(&(args.len() as u64).to_le_bytes());
-        hash.update(b"named");
-        for &arg in args {
-            let HirArg::Named(k, _) = arg else {
-                return None;
-            };
-            hash_text(hash, body.text(k)?);
-        }
-        for &arg in args {
-            let HirArg::Named(_, e) = arg else {
-                return None;
-            };
-            hash_variant(hash, resolver, owner, body, e, depth + 1)?;
+        if !args.is_empty() {
+            hash.update(b"composite");
+            hash.update(&(args.len() as u64).to_le_bytes());
+            hash.update(b"named");
+            for &arg in args {
+                let HirArg::Named(k, _) = arg else {
+                    return None;
+                };
+                hash_text(hash, body.text(k)?);
+            }
+            for &arg in args.iter().rev() {
+                let HirArg::Named(_, e) = arg else {
+                    return None;
+                };
+                pending.push((owner, body, e, depth + 1));
+            }
         }
     }
     Some(())

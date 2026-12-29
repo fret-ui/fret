@@ -2327,3 +2327,667 @@ fn property_domain_matrix_rejects_incompatible_sources() {
         );
     }
 }
+
+#[test]
+fn compiler_does_not_depend_on_stack_outlining() {
+    let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut files = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                files += 1;
+                let source = std::fs::read_to_string(&path).unwrap();
+                let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+                assert!(
+                    !compact.contains("inline(never)"),
+                    "use a heap worklist in {}",
+                    path.display()
+                );
+            }
+        }
+    }
+    assert!(files > 0);
+}
+
+#[test]
+fn adversarial_nesting_fits_one_mib_stack() {
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            check_adversarial_packages();
+            check_shared_expressions();
+            check_shared_consumers();
+            check_default_sharing();
+            check_dag_locations();
+            // Exercise compound drop glue beyond the parser's syntax ceiling.
+            use fret_compiler::sema::ConstValue as V;
+            let mut value = V::Length {
+                unit_tag: fret_compiler::sema::types::LENGTH_UNIT_PERCENT,
+                value_bits: 1,
+            };
+            for _ in 0..8192 {
+                value = V::List(vec![value]);
+            }
+            assert!(value.contains_percent_length());
+            let copy = value.clone();
+            assert_eq!(value.digest(), copy.digest());
+            use std::hash::{Hash, Hasher};
+            let hash = |v: &V| {
+                let mut h = std::hash::DefaultHasher::new();
+                v.hash(&mut h);
+                h.finish()
+            };
+            assert_eq!(hash(&value), hash(&copy));
+            drop((value, copy));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn check_shared_expressions() {
+    let chain = |param: &str, seed: &str, step: &str, depth: usize, tail: &str, entry: &str| {
+        let mut source = format!("fn chain({param}) -> Int {{\nlet v0 = {seed}\n");
+        for i in 1..=depth {
+            let rhs = step.replace('$', &format!("v{}", i - 1));
+            source.push_str(&format!("let v{i} = {rhs}\n"));
+        }
+        format!("{source}{tail}\n}}\nexport component Main{entry}")
+    };
+    for n in [8, 30] {
+        let source = chain(
+            "x: Int",
+            "x",
+            "$ + abs($)",
+            n,
+            &format!("v{n}"),
+            "(x: Int) { let total = chain(x); row }",
+        );
+        let output = package("app", &source);
+        assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+        let bundle = Bundle::verify(output.fretb.as_deref().unwrap(), BundleRole::App, None);
+        let dags = SafeBytes(bundle.require_section(SectionKind::FlatExprDag));
+        assert_eq!(dags.u32_le(4), Some((2 * n + 1) as u32));
+    }
+    let zero = chain(
+        "",
+        "0",
+        "$ + $",
+        256,
+        "v256",
+        "() { let total = chain(); row }",
+    );
+    assert_single_int(&package("app", &zero), 0);
+    let dynamic = "(x: Int?) { let total = chain(x); row }";
+    let diamond = "$ + ($ + 1)";
+    let asymmetric = package(
+        "app",
+        &chain("x: Int?", "x ?? 0", diamond, 32, "v32", dynamic),
+    );
+    assert!(asymmetric.fretb.is_some(), "{:?}", asymmetric.diagnostics);
+
+    let folded = package(
+        "app",
+        &chain(
+            "",
+            "2",
+            diamond,
+            8,
+            "abs(v8)",
+            "() { let total = chain(); row }",
+        ),
+    );
+    assert_single_int(&folded, 767);
+
+    rejects(
+        &package(
+            "app",
+            &chain("x: Int?", "1", "(x ?? 0) + $", 260, "abs(v260)", dynamic),
+        ),
+        "E611",
+        "256-operation",
+    );
+
+    let source = chain(
+        "x: Int",
+        "x",
+        "$ + $",
+        30,
+        "v30",
+        "(x: Int, y: Int = chain(x)) { row }",
+    );
+    let output = package("app", &source);
+    assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+    let api = output.public_interface.unwrap();
+    let entry = api.entry(".", "Main").unwrap();
+    let fingerprint = entry.parameters["y"]
+        .default_fingerprint
+        .as_deref()
+        .unwrap();
+    assert!(!fingerprint.ends_with(":expression-only"), "{fingerprint}");
+}
+
+fn assert_single_int(folded: &CompileOutput, expected: u64) {
+    assert!(folded.fretb.is_some(), "{:?}", folded.diagnostics);
+    let bundle = Bundle::verify(folded.fretb.as_deref().unwrap(), BundleRole::App, None);
+    let pool = SafeBytes(bundle.require_section(SectionKind::StringAndSymPool));
+    let constants = 32
+        + 8 * pool.u32_le(0).unwrap() as usize
+        + pool.u32_le(4).unwrap() as usize
+        + 4 * pool.u32_le(8).unwrap() as usize;
+    assert_eq!(pool.u32_le(12), Some(1));
+    assert_eq!(pool.u16_le(constants), Some(fret_loader::TY_INT_ID));
+    assert_eq!(pool.u64_le(constants + 8), Some(expected));
+}
+
+fn check_shared_consumers() {
+    let bindings = |seed: &str, step: &str, n: usize| {
+        let mut source = format!("let v0 = {seed}\n");
+        for i in 1..=n {
+            source.push_str(&format!(
+                "let v{i} = {}\n",
+                step.replace('$', &format!("v{}", i - 1))
+            ));
+        }
+        format!("{source}v{n}\n")
+    };
+    let lengths = bindings("1dp", "$ + $", 30);
+    let computed = bindings("seed", "flag ? $ : $", 7);
+    for source in [
+        format!(
+            "fn chain() -> Length {{\n{lengths}}}\nexport component Main() {{ let total = chain(); row }}"
+        ),
+        format!(
+            "export component Main(flag:Bool,seed:Int) {{ computed total: Int {{\n{computed}}}\ntext(f\"{{total}}\") }}"
+        ),
+    ] {
+        let output = package("app", &source);
+        assert!(output.fretb.is_some(), "{source}: {:?}", output.diagnostics);
+        Bundle::verify(output.fretb.as_deref().unwrap(), BundleRole::App, None);
+    }
+    for (ty, params, seed, entry) in [
+        (
+            "TextStyle",
+            ", style: TextStyle",
+            "style",
+            "(flag:Bool, style:TextStyle) { text(\"a\", text_style: chain(flag, style)) }",
+        ),
+        (
+            "String",
+            "",
+            "\"glow\"",
+            "(flag:Bool) { frame @material(chain(flag)) }",
+        ),
+    ] {
+        for n in [4, 30] {
+            let body = bindings(seed, "flag ? $ : $", n);
+            let source = format!(
+                "fn chain(flag: Bool{params}) -> {ty} {{\n{body}}}\nexport component Main{entry}"
+            );
+            let output = package("app", &source);
+            if n == 4 {
+                assert!(output.fretb.is_some(), "{source}: {:?}", output.diagnostics);
+                Bundle::verify(output.fretb.as_deref().unwrap(), BundleRole::App, None);
+            } else {
+                rejects(&output, "E611", "branch depth limit");
+            }
+        }
+    }
+    let mut constants = String::from("const c0: Int = 1\n");
+    for i in 1..=30 {
+        constants.push_str(&format!("const c{i}: Int = c{0} + c{0}\n", i - 1));
+    }
+    constants.push_str("export component Main() { let total = c30; row }");
+    assert_single_int(&package("app", &constants), 1 << 30);
+}
+
+fn check_default_sharing() {
+    let fingerprint = |helper: &str| {
+        let source =
+            format!("{helper}\nexport component Main(x: Int, y: Int = helper(x)) {{ row }}");
+        let output = package("app", &source);
+        assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+        let api = output.public_interface.unwrap();
+        let value = api.entry(".", "Main").unwrap().parameters["y"]
+            .default_fingerprint
+            .clone()
+            .unwrap();
+        assert!(!value.ends_with(":expression-only"));
+        value
+    };
+    let shared = fingerprint("fn helper(x:Int) -> Int { let t = x + 1; t + t }");
+    assert_eq!(
+        shared,
+        fingerprint("fn helper(x:Int) -> Int = (x + 1) + (x + 1)")
+    );
+    assert_ne!(
+        shared,
+        fingerprint("fn helper(x:Int) -> Int = (x + 1) + (x + 2)")
+    );
+    let mut fanout = String::from("fn f0(x:Int) -> Int = x\n");
+    for i in 1..=12 {
+        fanout.push_str(&format!(
+            "fn f{i}(x:Int) -> Int = f{0}(x) + f{0}(x) + f{0}(x) + f{0}(x)\n",
+            i - 1
+        ));
+    }
+    fanout.push_str("fn helper(x:Int) -> Int = f12(x)");
+    fingerprint(&fanout);
+
+    let mut omitted = String::from("fn d0() -> Int = 1\n");
+    for i in 1..=12 {
+        omitted.push_str(&format!(
+            "fn d{i}(x:Int = d{0}() + d{0}()) -> Int = x\n",
+            i - 1
+        ));
+    }
+    omitted.push_str("fn helper(x:Int) -> Int = x + d12()");
+    fingerprint(&omitted);
+
+    let comp_chain = format!(
+        "export component Main() {{\nlet total: Int = 0{}\ntext(f\"{{total}}\")\n}}",
+        " + 0".repeat(100)
+    );
+    let comp_out = package("app", &comp_chain);
+    assert!(comp_out.fretb.is_some(), "{:?}", comp_out.diagnostics);
+
+    let mut comp_diamond = String::from("export component Main() {\nlet v0: Int = 0\n");
+    for i in 1..=30 {
+        comp_diamond.push_str(&format!("let v{i}: Int = v{} + v{}\n", i - 1, i - 1));
+    }
+    comp_diamond.push_str("text(f\"{v30}\")\n}");
+    let diamond_out = package("app", &comp_diamond);
+    assert!(diamond_out.fretb.is_some(), "{:?}", diamond_out.diagnostics);
+}
+
+fn check_dag_locations() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "ui/fret.toml",
+        "[package]\nname='ui'\nversion='1.0.0'\nrole='app'\nentry='src/main.fret'\n",
+    );
+    fs.insert_text(
+        "ui/src/main.fret",
+        "@fret(1)\nimport { choose } from \"./helper.fret\"\n\
+         export component Main(flag:Bool,x:Int) { let result=choose(flag,x); row }",
+    );
+    for (n, reason) in [
+        (255, "instruction limit"),
+        (260, "expression depth limit"),
+        (17, "branch depth limit"),
+    ] {
+        let mut helper =
+            String::from("@fret(1)\nexport fn choose(flag:Bool,x:Int) -> Int {\nlet v0 = x\n");
+        let mut rhs = String::new();
+        for i in 1..=n {
+            rhs = if n == 17 {
+                format!("flag ? v{} : 0", i - 1)
+            } else {
+                format!("v{} + 1", i - 1)
+            };
+            helper.push_str(&format!("let v{i} = {rhs}\n"));
+        }
+        helper.push_str(&format!("v{n}\n}}"));
+        let start = helper.rfind(&rhs).unwrap() as u32;
+        fs.insert_text("ui/src/helper.fret", helper);
+        let out = compile_package(&fs, "ui", None, &CompileOptions::default());
+        rejects(&out, "E611", reason);
+        let diag = out.diagnostics.iter().find(|d| d.code == "E611").unwrap();
+        assert!(diag.path.ends_with("src/helper.fret"), "{diag:?}");
+        assert_eq!(
+            diag.span,
+            Some((start, start + rhs.len() as u32)),
+            "{diag:?}"
+        );
+    }
+}
+
+fn check_adversarial_packages() {
+    let app = |source: &str| {
+        let output = package("app", source);
+        assert!(
+            output.fretb.is_some(),
+            "{source}: {:#?}",
+            output.diagnostics
+        );
+        assert!(
+            output
+                .public_interface
+                .as_ref()
+                .is_some_and(|m| m.mounts().next().is_some())
+        );
+        output
+    };
+    let parser_limit = |source: &str| {
+        let output = package("app", source);
+        assert!(output.fretb.is_none());
+        assert!(
+            output.diagnostics.iter().any(|d| d.code == "E101"
+                && d.severity == Severity::Error
+                && d.span.is_some()
+                && (d.message.contains("depth limit") || d.message.contains("chain limit"))),
+            "{source}: {:#?}",
+            output.diagnostics
+        );
+    };
+    // Use a typed conversion between nested spans for the valid path.
+    let span = |n, end: &str| {
+        format!(
+            "export component Main() {{ rich_text(rich([{}{end}{}])) }}",
+            "span(\"x\", font_weight: ".repeat(n),
+            ")".repeat(n)
+        )
+    };
+    let nested = |n| {
+        format!(
+            "fn weight(s:RichSpan)->Int = 600\n{}",
+            span(
+                1,
+                &format!(
+                    "{}600{}",
+                    "weight(span(\"y\", font_weight: ".repeat(n),
+                    "))".repeat(n)
+                )
+            )
+        )
+    };
+    app(&nested(28));
+    parser_limit(&nested(29));
+    let bad_span = span(57, "span(0)");
+    let bad = package("app", &bad_span);
+    rejects(&bad, "E205", "span requires non-null String text");
+    let start = ("@fret(1)\n".len() + bad_span.find("span(0)").unwrap()) as u32;
+    assert_eq!(bad.diagnostics[0].span, Some((start, start + 7)));
+    parser_limit(&span(58, "span(0)"));
+    let aliases = |n| {
+        let mut alias = String::from("type T0 = Int\n");
+        for i in 1..=n {
+            alias.push_str(&format!("type T{i} = (((T{})?)?)?\n", i - 1));
+        }
+        alias.push_str(&format!("export component Main(value:T{n}) {{row}}"));
+        alias
+    };
+    let alias = app(&aliases(127));
+    assert_eq!(alias.public_interface.unwrap().types().iter().count(), 2);
+    rejects(&package("app", &aliases(128)), "E216", "recursive");
+    let lists = |n| {
+        format!(
+            "export component Main(value:{}Int{}) {{row}}",
+            "List<".repeat(n),
+            ">".repeat(n)
+        )
+    };
+    let lists_ok = app(&lists(61));
+    assert_eq!(
+        lists_ok.public_interface.unwrap().types().iter().count(),
+        62
+    );
+    parser_limit(&lists(62));
+    let cycle = package(
+        "app",
+        "type A = B\ntype B = A\nstruct Bad { field: A }\nenum Broken { Payload(Bad) }\nexport component Main(b: Bad, c:Broken) {row}",
+    );
+    rejects(&cycle, "E216", "recursive");
+    assert!(
+        cycle
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E216")
+            .count()
+            >= 3
+    );
+    app(
+        "type A = Int\ntype B = A\nstruct Good { field: B }\nenum Fixed { Payload(Good) }\nexport component Main(b: Good, c:Fixed) {row}",
+    );
+    // One parameter load, one shared constant, and one op per addition.
+    let chain = |n: usize| {
+        let mut s = String::from("fn chain(x:Int) -> Int {\nlet v0 = x\n");
+        for i in 1..=n {
+            s.push_str(&format!("let v{i} = v{} + 1\n", i - 1));
+        }
+        format!("{s}v{n}\n}}\nexport component Main(x:Int) {{let total = chain(x); row}}")
+    };
+    app(&chain(254));
+    rejects(&package("app", &chain(255)), "E611", "256-operation");
+    rejects(
+        &package("app", &chain(1024)),
+        "E611",
+        "expression depth limit",
+    );
+    let choose = |n| {
+        format!(
+            "export fn choose(flag:Bool,x:Int) -> Int = {}x{}",
+            "flag ? (".repeat(n),
+            ") : 0".repeat(n)
+        )
+    };
+    let dynamic_if = |n| {
+        format!(
+            "export component Main(flag:Bool) {{ {}row{} }}",
+            "if flag { ".repeat(n),
+            " }".repeat(n)
+        )
+    };
+    let ternary = |n| {
+        format!(
+            "{}\nexport component Main(flag:Bool,x:Int) {{let result=choose(flag,x);row}}",
+            choose(n)
+        )
+    };
+    app(&ternary(16));
+    let rejected = package("app", &ternary(17));
+    assert!(
+        rejected.fretb.is_none()
+            && rejected
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E611" && d.message.contains("expression DAG"))
+    );
+    clean(&package("library", &choose(16)));
+    rejects(
+        &package("library", &choose(17)),
+        "E611",
+        "branch depth limit of 16",
+    );
+    // Template if records are independent of the expression branch limit.
+    app(&dynamic_if(16));
+    app(&dynamic_if(17));
+    let tree = |n| {
+        format!(
+            "export component Main() {{ {} row {} }}",
+            "col {".repeat(n),
+            "}".repeat(n)
+        )
+    };
+    app(&tree(62));
+    parser_limit(&tree(63));
+    let boundary = |source: &dyn Fn(usize) -> String, max| {
+        app(&source(max));
+        parser_limit(&source(max + 1));
+    };
+    boundary(&dynamic_if, 62);
+    boundary(
+        &|n| {
+            format!(
+                "export component Main(flag:Bool) {{ {} {{ row }} }}",
+                "if flag { row } else ".repeat(n)
+            )
+        },
+        61,
+    );
+    boundary(
+        &|n| {
+            format!(
+                "export component Main(flag:Bool) {{ slot content {{ {} for x in [1,2] key x {{match flag {{true => {{row}} false => {{col}} }} }} {} }} }}",
+                "col { ".repeat(n),
+                " }".repeat(n)
+            )
+        },
+        58,
+    );
+    boundary(
+        &|n| {
+            format!(
+                "export component Main(flag:Bool) {{slot content {{ {} match flag {{true => {{row}} false => {{col}} }} {} }} }}",
+                (0..n)
+                    .map(|i| format!("for x{i} in [1,2] key x{i} {{ "))
+                    .collect::<String>(),
+                " }".repeat(n)
+            )
+        },
+        59,
+    );
+    boundary(
+        &|n| {
+            format!(
+                "skin Panel(flag:Bool=true) {{ {} match flag {{true => {{when .pressed {{opacity:0.5}}}} _ => {{opacity:1}} }} {} }}\nexport component Main() {{row(skin:Panel())}}",
+                "when .hover { ".repeat(n),
+                " }".repeat(n)
+            )
+        },
+        119,
+    );
+    boundary(
+        &|n| {
+            format!(
+                "export component Main(w: Length) {{row(w:clamp(0dp,w{},100dp))}}",
+                " + 1dp".repeat(n)
+            )
+        },
+        118,
+    );
+    boundary(
+        &|n| {
+            format!(
+                "export component Main() {{ let v={}1dp{};row(w:v{}) }}",
+                "{part: ".repeat(n),
+                "}".repeat(n),
+                ".part".repeat(n)
+            )
+        },
+        41,
+    );
+    check_deep_library_and_mod();
+    check_syntax_limits(app, parser_limit);
+}
+
+fn check_deep_library_and_mod() {
+    let compound = |n| {
+        format!(
+            "export const nested: {}Int{} = {}1{}\nexport component Main(x:Int=1) {{row}}",
+            "List<".repeat(n),
+            ">".repeat(n),
+            "[".repeat(n),
+            "]".repeat(n)
+        )
+    };
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "lib/fret.toml",
+        "[package]\nname='lib'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='main.fret'\n",
+    );
+    fs.insert_text("lib/main.fret", format!("@fret(1)\n{}", compound(62)));
+    let lib = compile_package(&fs, "lib", None, &CompileOptions::default());
+    clean(&lib);
+    let model = lib.public_interface.unwrap();
+    assert!(model.entry(".", "Main").is_some());
+    assert!(model.declaration(".", "nested").is_some());
+    assert_eq!(model.types().iter().count(), 63);
+    fs.insert_text("lib/main.fret", format!("@fret(1)\n{}", compound(63)));
+    let rejected = compile_package(&fs, "lib", None, &CompileOptions::default());
+    assert!(rejected.public_interface.is_none());
+    assert!(
+        rejected
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E101" && d.message.contains("depth limit"))
+    );
+    fs.insert_text(
+        "host/fret.toml",
+        "[package]\nname='host'\nversion='1.0.0'\nrole='app'\nentry='main.fret'\n",
+    );
+    fs.insert_text(
+        "host/main.fret",
+        "@fret(1)\nexport component Host() {row as export part surface: Skin<Paint>}",
+    );
+    fs.insert_text(
+        "patch/fret.toml",
+        "[package]\nname='patch'\nversion='1.0.0'\nrole='mod'\nentry='main.fret'\n\
+         [mod]\ntarget='host'\ntarget_version='>=1.0, <2.0'\n",
+    );
+    let mut patch =
+        |n| {
+            fs.insert_text("patch/main.fret",format!(
+            "@fret(1)\n@mod override Host {{part surface {{when .hover {{bg: {}#fff}} }} }}",
+            "true ? #000 : ".repeat(n)
+        ));
+            compile_package(&fs, "patch", None, &CompileOptions::default())
+        };
+    let valid = patch(16);
+    assert!(valid.fretb.is_some(), "{:?}", valid.diagnostics);
+    let rejected = patch(17);
+    assert!(rejected.fretb.is_none());
+    assert!(
+        rejected
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E611" && d.message.contains("expression DAG"))
+    );
+}
+
+fn check_syntax_limits(app: impl Fn(&str) -> CompileOutput, parser_limit: impl Fn(&str)) {
+    let tree = |n| {
+        format!(
+            "export component Main() {{ {} text(\"leaf\") {} }}",
+            "col { row { ".repeat(n),
+            " } }".repeat(n)
+        )
+    };
+    let expr = |value: String| format!("export component Main(n: Int = {value}) {{ row }}");
+    let binary = |n| expr(format!("{}1", "1 + ".repeat(n)));
+    let unary = |n| expr(format!("{}1", "- ".repeat(n)));
+    let call = |n| expr(format!("{}1{}", "abs(".repeat(n), ")".repeat(n)));
+    let group = |n| expr(format!("{}1{}", "(".repeat(n), ")".repeat(n)));
+    let branch = |n| expr(format!("{}1", "true ? 1 : ".repeat(n)));
+    // Each container contributes both a node and a scope to the 128-level CST.
+    let dynamic = format!(
+        "extern readonly x: Int\nexport component Main() {{ let sum = x {}; row }}",
+        " + 1".repeat(110)
+    );
+    let mixed = format!(
+        "export component Main(flag:Bool) {{ {}text(\"leaf\") {} }}",
+        "col { if flag { row { ".repeat(12),
+        " } } }".repeat(12)
+    );
+    let constant = format!(
+        "const total: Int = {}1\nexport component Main(n: Int = total) {{ row }}",
+        "1 + ".repeat(115)
+    );
+    for source in [
+        tree(30),
+        mixed,
+        binary(115),
+        unary(115),
+        call(38),
+        group(100),
+        branch(14),
+        dynamic,
+        constant,
+    ] {
+        app(&source);
+    }
+    for source in [
+        tree(110),
+        binary(220),
+        unary(220),
+        call(220),
+        group(220),
+        branch(220),
+    ] {
+        parser_limit(&source);
+    }
+}

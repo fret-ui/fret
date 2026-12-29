@@ -7,17 +7,24 @@ use crate::model::nodes::{
 use fret_loader::schema::{BuiltinProp, PropertyDomain as D};
 
 pub(in crate::sema) fn number(b: &BodyHir, e: ExprId) -> Option<(f64, &str)> {
-    match *b.exprs().get(unwrap_group(b, e))? {
-        HirExpr::Literal(Literal::Length(n) | Literal::Int(n) | Literal::Float(n)) => {
-            let (v, u) = split_numeric(b.text(n)?)?;
-            Some((v.replace('_', "").parse().ok()?, u))
-        }
-        HirExpr::Unary {
-            op: UnaryOp::Negate,
-            expr,
-        } => number(b, expr).map(|(v, u)| (-v, u)),
-        _ => None,
+    let mut id = unwrap_group(b, e);
+    let mut negative = false;
+    while let HirExpr::Unary {
+        op: UnaryOp::Negate,
+        expr,
+    } = *b.exprs().get(id)?
+    {
+        negative = !negative;
+        id = unwrap_group(b, expr);
     }
+    let HirExpr::Literal(Literal::Length(n) | Literal::Int(n) | Literal::Float(n)) =
+        *b.exprs().get(id)?
+    else {
+        return None;
+    };
+    let (v, u) = split_numeric(b.text(n)?)?;
+    let v = v.replace('_', "").parse::<f64>().ok()?;
+    Some((if negative { -v } else { v }, u))
 }
 impl ExprChecker<'_> {
     // Evaluate only immutable dependencies of the bound, in declaration order.
@@ -68,26 +75,27 @@ impl ExprChecker<'_> {
     }
 }
 pub(super) fn integer(b: &BodyHir, e: ExprId, env: &LocalEnv) -> Option<i64> {
-    match *b.exprs().get(unwrap_group(b, e))? {
-        HirExpr::Literal(Literal::Int(n)) => b.text(n)?.replace('_', "").parse().ok(),
-        HirExpr::Ident(n) => env.int_constants.get(b.text(n)?).copied(),
-        HirExpr::Unary {
-            op: UnaryOp::Negate,
-            expr,
-        } => integer(b, expr, env)?.checked_neg(),
-        HirExpr::Binary { op, lhs, rhs } => {
-            let x = integer(b, lhs, env)?;
-            let y = integer(b, rhs, env)?;
-            match op {
-                BinaryOp::Add => x.checked_add(y),
-                BinaryOp::Subtract => x.checked_sub(y),
-                BinaryOp::Multiply => x.checked_mul(y),
-                BinaryOp::Divide => x.checked_div(y),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
+    crate::hir::worklist::fold_ops(
+        b,
+        e,
+        |expr| match expr {
+            HirExpr::Literal(Literal::Int(n)) => b.text(n)?.replace('_', "").parse().ok(),
+            HirExpr::Ident(n) => env.int_constants.get(b.text(n)?).copied(),
+            _ => None,
+        },
+        |op, value| match op {
+            UnaryOp::Negate => value.checked_neg(),
+            _ => None,
+        },
+        |_, left| left.is_none(),
+        |op, x, y| match op {
+            BinaryOp::Add => x?.checked_add(y?),
+            BinaryOp::Subtract => x?.checked_sub(y?),
+            BinaryOp::Multiply => x?.checked_mul(y?),
+            BinaryOp::Divide => x?.checked_div(y?),
+            _ => None,
+        },
+    )
 }
 
 pub(crate) fn branches(b: &BodyHir, e: ExprId) -> Vec<ExprId> {
@@ -995,87 +1003,78 @@ impl ExprChecker<'_> {
     }
 
     fn check_shadows(&mut self, e: ExprId, env: &LocalEnv) -> TypeId {
-        let b = self.body;
-        let list = self.property_hint("box_shadow").expect("shadow domain");
-        let elem = self.resolver.types.list_elem(list).expect("shadow list");
-        match b.exprs().get(unwrap_group(b, e)).copied() {
-            Some(HirExpr::Ternary {
-                cond,
-                then_expr,
-                else_expr,
-            }) => {
-                let boolean = self.prim(PrimitiveType::Bool);
-                let ty = self.check_expr_assigned(cond, env, boolean);
-                TaintFirewall::check_sink(
-                    &self.resolver.types,
-                    ty,
-                    TaintSink::ControlFlowCondition,
-                    self.universe.path(self.owner.file),
-                    self.expr_span(cond),
-                    &mut self.resolver.diagnostics,
-                );
-                self.check_shadows(then_expr, env);
-                self.check_shadows(else_expr, env);
-            }
-            Some(HirExpr::Match { input, arms }) => {
-                let ty = self.check_expr(input, env, None);
-                TaintFirewall::check_sink(
-                    &self.resolver.types,
-                    ty,
-                    TaintSink::DiscriminantOrNullCheck("a match scrutinee"),
-                    self.universe.path(self.owner.file),
-                    self.expr_span(input),
-                    &mut self.resolver.diagnostics,
-                );
-                let mut pats = Vec::new();
-                for a in b.block(arms).unwrap_or_default() {
-                    if let HirStmt::ValueArm(sc) = *a
-                        && let Some([HirStmt::Pattern(p), HirStmt::Expr(v)]) = b.block(sc)
-                    {
-                        let mut local = env.clone();
-                        self.bind_match_pattern(*p, ty, &mut local);
-                        self.check_shadows(*v, &local);
-                        pats.push(*p);
+        crate::hir::worklist::run(
+            self,
+            (e, ExprScope::Root(env)),
+            async |mut frame, (e, scope)| {
+                let env = &scope;
+                let b = frame.body;
+                let list = frame.property_hint("box_shadow").expect("shadow domain");
+                let elem = frame.resolver.types.list_elem(list).expect("shadow list");
+                match b.exprs().get(unwrap_group(b, e)).copied() {
+                    Some(HirExpr::Ternary {
+                        cond,
+                        then_expr,
+                        else_expr,
+                    }) => {
+                        let boolean = frame.prim(PrimitiveType::Bool);
+                        let ty = frame.check_expr_assigned(cond, env, boolean);
+                        frame.check_sink(cond, ty, TaintSink::ControlFlowCondition);
+                        frame.child((then_expr, env.clone())).await;
+                        frame.child((else_expr, env.clone())).await;
+                    }
+                    Some(HirExpr::Match { input, arms }) => {
+                        let ty = frame.check_expr(input, env, None);
+                        frame.check_sink(
+                            input,
+                            ty,
+                            TaintSink::DiscriminantOrNullCheck("a match scrutinee"),
+                        );
+                        let mut pats = Vec::new();
+                        for a in b.block(arms).unwrap_or_default() {
+                            if let HirStmt::ValueArm(sc) = *a
+                                && let Some([HirStmt::Pattern(p), HirStmt::Expr(v)]) = b.block(sc)
+                            {
+                                let mut local = (**env).clone();
+                                frame.bind_match_pattern(*p, ty, &mut local);
+                                frame
+                                    .child((*v, ExprScope::Nested(std::rc::Rc::new(local))))
+                                    .await;
+                                pats.push(*p);
+                            }
+                        }
+                        frame.check_match_exhaustiveness(input, ty, &pats);
+                    }
+                    Some(HirExpr::List(args)) => {
+                        let a = args.get(b.args()).unwrap_or_default();
+                        if a.len() > 4 {
+                            frame.expr_error(e, "E205", "box_shadow supports at most 4 layers");
+                        }
+                        for arg in a {
+                            if let HirArg::Value(v) = *arg {
+                                frame.shadow_layer(v, elem, env);
+                            }
+                        }
+                    }
+                    Some(HirExpr::Record(_)) => frame.shadow_layer(e, elem, env),
+                    Some(HirExpr::Literal(Literal::Null)) => {
+                        frame.check_expr(e, env, None);
+                    }
+                    _ => {
+                        let ty = frame.check_expr(e, env, None);
+                        let inner = frame.resolver.types.list_elem(ty).unwrap_or(ty);
+                        if inner != TypeId::ERROR && !frame.shadow_record(inner) {
+                            frame.expr_error(e, "E205", "box_shadow requires shadow records");
+                        }
+                        return if ty == TypeId::ERROR { ty } else { list };
                     }
                 }
-                self.check_match_exhaustiveness(input, ty, &pats);
-            }
-            Some(HirExpr::List(args)) => {
-                let a = args.get(b.args()).unwrap_or_default();
-                if a.len() > 4 {
-                    self.push_error(
-                        self.expr_span(e),
-                        "E205",
-                        "box_shadow supports at most 4 layers",
-                    );
+                if let Some(slot) = frame.expr_types.get_mut(e.index()) {
+                    *slot = Some(list);
                 }
-                for arg in a {
-                    if let HirArg::Value(v) = *arg {
-                        self.shadow_layer(v, elem, env);
-                    }
-                }
-            }
-            Some(HirExpr::Record(_)) => self.shadow_layer(e, elem, env),
-            Some(HirExpr::Literal(Literal::Null)) => {
-                self.check_expr(e, env, None);
-            }
-            _ => {
-                let ty = self.check_expr(e, env, None);
-                let inner = self.resolver.types.list_elem(ty).unwrap_or(ty);
-                if inner != TypeId::ERROR && !self.shadow_record(inner) {
-                    self.push_error(
-                        self.expr_span(e),
-                        "E205",
-                        "box_shadow requires shadow records",
-                    );
-                }
-                return if ty == TypeId::ERROR { ty } else { list };
-            }
-        }
-        if let Some(slot) = self.expr_types.get_mut(e.index()) {
-            *slot = Some(list);
-        }
-        list
+                list
+            },
+        )
     }
     fn shadow_layer(&mut self, e: ExprId, elem: TypeId, env: &LocalEnv) {
         let b = self.body;
@@ -1158,114 +1157,131 @@ impl ExprChecker<'_> {
         }
     }
     fn grid_track(&mut self, e: ExprId, env: &LocalEnv, lanes: bool, repeat: bool) -> i64 {
-        let b = self.body;
-        let mut max = 0;
-        for id in branches(b, e) {
-            let mut n = 1;
-            let valid = match b.exprs().get(id).copied() {
-                Some(HirExpr::Call { callee, args }) => match (
-                    body_path_string(b, callee).as_deref(),
-                    args.get(b.args()).unwrap_or_default(),
-                ) {
-                    (Some("repeat"), [HirArg::Value(count), HirArg::Value(track)]) if repeat => {
-                        self.grid_track(*track, env, lanes, false);
-                        if matches!(dot_member_name(b, *count), Some("auto_fill" | "auto_fit")) {
-                            if !fixed_bound(b, *track, lanes) {
-                                self.push_error(
-                                    self.expr_span(*track),
-                                    "E205",
-                                    "auto-repeat requires a positive fixed bound",
-                                );
-                            }
-                            true
-                        } else if let Some(count) = integer(b, *count, env) {
-                            n = count;
-                            if !(1..=64).contains(&count) {
-                                self.push_error(
-                                    self.expr_span(id),
-                                    "E309",
-                                    "repeat must expand to 1..=64 tracks",
-                                );
-                            }
-                            true
-                        } else {
-                            !matches!(
-                                b.exprs().get(*count),
-                                Some(HirExpr::Literal(_) | HirExpr::DotMember { .. })
-                            )
-                        }
-                    }
-                    (Some("fr"), [HirArg::Value(_)]) => true,
-                    (Some("fit_content"), [HirArg::Value(x)]) => {
-                        let source = body_path_string(b, *x)
-                            .and_then(|name| env.immutable.get(&name))
-                            .copied()
-                            .unwrap_or(*x);
-                        if has_relative_unit(b, *x, env)
-                            || self
-                                .projected_values(source, env)
-                                .iter()
-                                .any(|v| has_relative_unit(b, *v, env))
+        crate::hir::worklist::run(self, (e, repeat), async |mut frame, (e, repeat)| {
+            let b = frame.body;
+            let mut max = 0;
+            for id in branches(b, e) {
+                let mut n = 1;
+                let valid = match b.exprs().get(id).copied() {
+                    Some(HirExpr::Call { callee, args }) => match (
+                        body_path_string(b, callee).as_deref(),
+                        args.get(b.args()).unwrap_or_default(),
+                    ) {
+                        (Some("repeat"), [HirArg::Value(count), HirArg::Value(track)])
+                            if repeat =>
                         {
-                            self.push_error(
-                                self.expr_span(*x),
-                                "E205",
-                                "fit_content expects a non-percent Length",
-                            );
+                            frame.child((*track, false)).await;
+                            if matches!(dot_member_name(b, *count), Some("auto_fill" | "auto_fit"))
+                            {
+                                if !fixed_bound(b, *track, lanes) {
+                                    frame.expr_error(
+                                        *track,
+                                        "E205",
+                                        "auto-repeat requires a positive fixed bound",
+                                    );
+                                }
+                                true
+                            } else if let Some(count) = integer(b, *count, env) {
+                                n = count;
+                                if !(1..=64).contains(&count) {
+                                    frame.expr_error(
+                                        id,
+                                        "E309",
+                                        "repeat must expand to 1..=64 tracks",
+                                    );
+                                }
+                                true
+                            } else {
+                                !matches!(
+                                    b.exprs().get(*count),
+                                    Some(HirExpr::Literal(_) | HirExpr::DotMember { .. })
+                                )
+                            }
                         }
-                        true
+                        (Some("fr"), [HirArg::Value(_)]) => true,
+                        (Some("fit_content"), [HirArg::Value(x)]) => {
+                            let source = body_path_string(b, *x)
+                                .and_then(|name| env.immutable.get(&name))
+                                .copied()
+                                .unwrap_or(*x);
+                            if has_relative_unit(b, *x, env)
+                                || frame
+                                    .projected_values(source, env)
+                                    .iter()
+                                    .any(|v| has_relative_unit(b, *v, env))
+                            {
+                                frame.expr_error(
+                                    *x,
+                                    "E205",
+                                    "fit_content expects a non-percent Length",
+                                );
+                            }
+                            true
+                        }
+                        (Some("minmax"), [HirArg::Value(lo), HirArg::Value(hi)]) => {
+                            frame.child((*lo, false)).await;
+                            frame.child((*hi, false)).await;
+                            !matches!(number(b, *lo), Some((_, "fr")))
+                                && !matches!(b.exprs().get(*lo),Some(HirExpr::Call{callee,..}) if matches!(body_path_string(b,*callee).as_deref(),Some("fr"|"fit_content")))
+                        }
+                        _ => false,
+                    },
+                    Some(HirExpr::Literal(Literal::Length(_))) => true,
+                    Some(HirExpr::Literal(_)) => integer(b, id, env) == Some(0),
+                    Some(HirExpr::DotMember {
+                        name,
+                        has_argument_list,
+                        ..
+                    }) => !has_argument_list && b.text(name) == Some("fit"),
+                    Some(HirExpr::Ident(s)) => {
+                        b.text(s).and_then(|n| env.locals.get(n)).is_none_or(|l| {
+                            frame.resolver.types.as_primitive(l.ty) != Some(PrimitiveType::Size)
+                        })
                     }
-                    (Some("minmax"), [HirArg::Value(lo), HirArg::Value(hi)]) => {
-                        self.grid_track(*lo, env, lanes, false);
-                        self.grid_track(*hi, env, lanes, false);
-                        !matches!(number(b, *lo), Some((_, "fr")))
-                            && !matches!(b.exprs().get(*lo),Some(HirExpr::Call{callee,..}) if matches!(body_path_string(b,*callee).as_deref(),Some("fr"|"fit_content")))
-                    }
-                    _ => false,
-                },
-                Some(HirExpr::Literal(Literal::Length(_))) => true,
-                Some(HirExpr::Literal(_)) => integer(b, id, env) == Some(0),
-                Some(HirExpr::DotMember {
-                    name,
-                    has_argument_list,
-                    ..
-                }) => !has_argument_list && b.text(name) == Some("fit"),
-                Some(HirExpr::Ident(s)) => {
-                    b.text(s).and_then(|n| env.locals.get(n)).is_none_or(|l| {
-                        self.resolver.types.as_primitive(l.ty) != Some(PrimitiveType::Size)
-                    })
+                    Some(HirExpr::List(_) | HirExpr::Record(_)) => false,
+                    _ => true,
+                };
+                if !valid {
+                    frame.expr_error(id, "E205", "invalid grid track");
                 }
-                Some(HirExpr::List(_) | HirExpr::Record(_)) => false,
-                _ => true,
-            };
-            if !valid {
-                self.push_error(self.expr_span(id), "E205", "invalid grid track");
+                max = max.max(n);
             }
-            max = max.max(n);
-        }
-        max
+            max
+        })
     }
 }
 fn fixed_bound(b: &BodyHir, id: ExprId, lanes: bool) -> bool {
-    if let Some((v, unit)) = number(b, id) {
-        return v > 0.0 && unit != "fr";
-    }
-    if let Some(HirExpr::Call { callee, args }) = b.exprs().get(id) {
-        return match body_path_string(b, *callee).as_deref() {
-            Some("minmax") => {
-                let args = args.get(b.args()).unwrap_or_default();
-                args.iter()
-                    .any(|a| matches!(*a,HirArg::Value(x) if fixed_bound(b,x,false)))
-                    || (lanes
+    let mut pending = vec![(id, lanes)];
+    while let Some((id, lanes)) = pending.pop() {
+        if let Some((v, unit)) = number(b, id) {
+            if v > 0.0 && unit != "fr" {
+                return true;
+            }
+        } else if let Some(HirExpr::Call { callee, args }) = b.exprs().get(id) {
+            match body_path_string(b, *callee).as_deref() {
+                Some("minmax") => {
+                    let args = args.get(b.args()).unwrap_or_default();
+                    if lanes
                         && args.iter().all(
                             |a| matches!(*a,HirArg::Value(x) if dot_member_name(b,x)==Some("fit")),
-                        ))
+                        )
+                    {
+                        return true;
+                    }
+                    for &arg in args.iter().rev() {
+                        if let HirArg::Value(x) = arg {
+                            pending.push((x, false));
+                        }
+                    }
+                }
+                Some("fit_content") if lanes => return true,
+                _ => {}
             }
-            Some("fit_content") => lanes,
-            _ => false,
-        };
+        } else if lanes && dot_member_name(b, id) == Some("fit") {
+            return true;
+        }
     }
-    lanes && dot_member_name(b, id) == Some("fit")
+    false
 }
 fn has_relative_unit(b: &BodyHir, id: ExprId, env: &LocalEnv) -> bool {
     let mut pending = vec![id];

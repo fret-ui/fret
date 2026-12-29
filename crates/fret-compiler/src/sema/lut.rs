@@ -86,7 +86,8 @@ pub struct ThemeSkinLut<M = u32> {
     pub tokens: BTreeMap<(Option<OwnerId>, OwnerId), BTreeMap<String, V>>,
 }
 
-type LetEnv = Vec<(String, Option<Handle<HirType>>, ExprId)>;
+type LetEntry = (String, Option<Handle<HirType>>, ExprId);
+type LetEnv = Vec<LetEntry>;
 
 fn target_name(b: &BodyHir, block: Block) -> Option<String> {
     b.block(block)?.iter().find_map(|st| match *st {
@@ -125,8 +126,63 @@ struct Collector<'a> {
 
 impl Collector<'_> {
     fn collect(&mut self, b: &BodyHir, block: Block, part: Option<&str>, parent: Option<usize>) {
-        let saved = self.lets.len();
-        for &stmt in b.block(block).unwrap_or_default() {
+        type Part = Option<std::rc::Rc<str>>;
+        enum Task {
+            Block(Block, Part, Option<usize>),
+            Stmt(HirStmt, Part, Option<usize>),
+            Exit(usize),
+            Guard(
+                ExprId,
+                bool,
+                Block,
+                Option<Handle<HirPattern>>,
+                bool,
+                Part,
+                Option<usize>,
+            ),
+            Previous(usize),
+        }
+        let mut work = vec![Task::Block(block, part.map(Into::into), parent)];
+        let mut previous = None;
+        while let Some(task) = work.pop() {
+            let (stmt, part_name, parent) = match task {
+                Task::Block(block, part, parent) => {
+                    work.push(Task::Exit(self.lets.len()));
+                    work.extend(
+                        b.block(block)
+                            .unwrap_or_default()
+                            .iter()
+                            .rev()
+                            .map(|&s| Task::Stmt(s, part.clone(), parent)),
+                    );
+                    continue;
+                }
+                Task::Exit(saved) => {
+                    self.lets.truncate(saved);
+                    continue;
+                }
+                Task::Previous(index) => {
+                    previous = Some(index);
+                    continue;
+                }
+                Task::Guard(condition, otherwise, effects, pattern, first, part, parent) => {
+                    let index = self.states.guards.len();
+                    if otherwise {
+                        self.states.otherwise.insert(index);
+                    }
+                    self.states.guards.push((condition, parent));
+                    self.states
+                        .previous
+                        .push(if first { None } else { previous });
+                    self.states.patterns.push(pattern);
+                    self.guard_lets.push(self.lets.clone());
+                    work.push(Task::Previous(index));
+                    work.push(Task::Block(effects, part, Some(index)));
+                    continue;
+                }
+                Task::Stmt(stmt, part, parent) => (stmt, part, parent),
+            };
+            let part = part_name.as_deref();
             match stmt {
                 HirStmt::Attr(a) => match b.attrs().get(a) {
                     Some(HirAttr::Property(Some(name), expr)) => {
@@ -174,48 +230,48 @@ impl Collector<'_> {
                 }
                 HirStmt::Rule(r) => {
                     if let Some(rule) = b.rules().get(r) {
-                        let mut previous = None;
+                        let start = work.len();
                         for (condition, effects) in super::rule_branches(b, rule) {
-                            let index = self.states.guards.len();
-                            if condition.is_none() {
-                                self.states.otherwise.insert(index);
-                            }
-                            self.states
-                                .guards
-                                .push((condition.unwrap_or(rule.condition), parent));
-                            self.states.previous.push(previous);
-                            self.states.patterns.push(None);
-                            self.guard_lets.push(self.lets.clone());
-                            self.collect(b, effects, part, Some(index));
-                            previous = Some(index);
+                            work.push(Task::Guard(
+                                condition.unwrap_or(rule.condition),
+                                condition.is_none(),
+                                effects,
+                                None,
+                                work.len() == start,
+                                part_name.clone(),
+                                parent,
+                            ));
                         }
+                        work[start..].reverse();
                     }
                 }
                 HirStmt::SkinMatch(id) => {
                     if let Some(m) = b.skin_matches().get(id) {
-                        let mut previous = None;
+                        let start = work.len();
                         for arm in super::rule_blocks(b, stmt) {
-                            let pat =
-                                b.block(arm)
-                                    .unwrap_or_default()
-                                    .iter()
-                                    .find_map(|s| match *s {
-                                        HirStmt::Pattern(p) => Some(p),
-                                        _ => None,
-                                    });
-                            let index = self.states.guards.len();
-                            self.states.guards.push((m.input, parent));
-                            self.states.previous.push(previous);
-                            self.states.patterns.push(pat);
-                            self.guard_lets.push(self.lets.clone());
-                            self.collect(b, arm, part, Some(index));
-                            previous = Some(index);
+                            let pat = b.block(arm).unwrap_or_default().iter().find_map(|s| {
+                                if let HirStmt::Pattern(p) = *s {
+                                    Some(p)
+                                } else {
+                                    None
+                                }
+                            });
+                            work.push(Task::Guard(
+                                m.input,
+                                false,
+                                arm,
+                                pat,
+                                work.len() == start,
+                                part_name.clone(),
+                                parent,
+                            ));
                         }
+                        work[start..].reverse();
                     }
                 }
                 HirStmt::Control(Control::Part, p) => {
                     let name = target_name(b, p);
-                    self.collect(b, p, name.as_deref(), parent);
+                    work.push(Task::Block(p, name.map(Into::into), parent));
                 }
                 HirStmt::Control(Control::Override, fields) => {
                     let name = target_name(b, fields);
@@ -233,14 +289,14 @@ impl Collector<'_> {
                             value: None,
                         });
                     }
-                    for &inner in b.block(fields).unwrap_or_default() {
+                    for &inner in b.block(fields).unwrap_or_default().iter().rev() {
                         if let HirStmt::Control(Control::Scope, scope) = inner {
-                            self.collect(b, scope, name.as_deref(), parent);
+                            work.push(Task::Block(scope, name.as_deref().map(Into::into), parent));
                         }
                     }
                 }
                 HirStmt::Control(Control::Scope, inner) => {
-                    self.collect(b, inner, part, parent);
+                    work.push(Task::Block(inner, part_name, parent));
                 }
                 HirStmt::Control(Control::Spread(_), spread) => {
                     if let Some(expression) = b.block(spread).and_then(|items| {
@@ -260,13 +316,12 @@ impl Collector<'_> {
                 }
                 HirStmt::Skin(id) => {
                     if let Some(skin) = b.skins().get(id) {
-                        self.collect(b, skin.effects, part, parent);
+                        work.push(Task::Block(skin.effects, part_name, parent));
                     }
                 }
                 _ => {}
             }
         }
-        self.lets.truncate(saved);
     }
 }
 
@@ -357,21 +412,25 @@ fn is_preference_leaf(b: &BodyHir, id: ExprId) -> bool {
 // `$env.prefers_*`) enter Tier 3. Negated opt-outs such as `!.high_contrast`
 // keep their normal semantic tier so they cannot override later Tier 1/2 rules.
 pub(crate) fn preference_override(b: &BodyHir, e: ExprId) -> bool {
-    fn walk(b: &BodyHir, e: ExprId, negated: bool) -> bool {
+    let mut pending = vec![(e, false)];
+    while let Some((e, negated)) = pending.pop() {
         let id = super::unwrap_group(b, e);
         if is_preference_leaf(b, id) {
-            return !negated;
+            if !negated {
+                return true;
+            }
+            continue;
         }
         match b.exprs().get(id) {
             Some(&HirExpr::Unary {
                 op: UnaryOp::Not,
                 expr,
-            }) => walk(b, expr, !negated),
+            }) => pending.push((expr, !negated)),
             Some(&HirExpr::Binary {
                 op: BinaryOp::And | BinaryOp::Or,
                 lhs,
                 rhs,
-            }) => walk(b, lhs, negated) || walk(b, rhs, negated),
+            }) => pending.extend([(rhs, negated), (lhs, negated)]),
             Some(&HirExpr::Binary {
                 op: op @ (BinaryOp::Equal | BinaryOp::NotEqual),
                 lhs,
@@ -382,24 +441,22 @@ pub(crate) fn preference_override(b: &BodyHir, e: ExprId) -> bool {
                     _ => None,
                 };
                 if let Some(v) = bool_lit(rhs) {
-                    walk(b, lhs, negated ^ (v == (op == BinaryOp::NotEqual)))
+                    pending.push((lhs, negated ^ (v == (op == BinaryOp::NotEqual))))
                 } else if let Some(v) = bool_lit(lhs) {
-                    walk(b, rhs, negated ^ (v == (op == BinaryOp::NotEqual)))
+                    pending.push((rhs, negated ^ (v == (op == BinaryOp::NotEqual))))
                 } else {
-                    walk(b, lhs, false) || walk(b, rhs, false)
+                    pending.extend([(rhs, false), (lhs, false)])
                 }
             }
             Some(&HirExpr::Ternary {
                 cond,
                 then_expr,
                 else_expr,
-            }) => {
-                walk(b, cond, false) || walk(b, then_expr, negated) || walk(b, else_expr, negated)
-            }
-            _ => false,
+            }) => pending.extend([(else_expr, negated), (then_expr, negated), (cond, false)]),
+            _ => {}
         }
     }
-    walk(b, e, false)
+    false
 }
 
 const DISABLED: u32 = fret_loader::PseudoStateMask::DISABLED;
@@ -444,8 +501,8 @@ struct PredEval<'a, 'u> {
     resolver: &'a mut HirResolver<'u>,
     owner: OwnerId,
     body: &'a BodyHir,
-    param_types: &'a BTreeMap<String, TypeId>,
-    args: &'a BTreeMap<String, V>,
+    param_types: std::borrow::Cow<'a, BTreeMap<String, TypeId>>,
+    args: std::borrow::Cow<'a, BTreeMap<String, V>>,
     bits: u32,
     // During specialization the disabled bucket is fixed, but other state
     // inputs are unknown. Boolean short circuits can still eliminate axes.
@@ -477,24 +534,106 @@ impl<'a, 'u> PredEval<'a, 'u> {
     }
 
     fn infer_type(&mut self, e: ExprId, lets: &LetEnv, depth: u8) -> Option<TypeId> {
-        if depth == 0 {
-            return None;
-        }
+        // Candidates are tried left to right. A coalesce strips one option
+        // only when its left candidate succeeds.
         let b = self.body;
-        match *b.exprs().get(e)? {
-            HirExpr::Group(x) => self.infer_type(x, lets, depth - 1),
-            HirExpr::Ident(n) => {
-                let name = b.text(n)?;
-                if let Some(pos) = lets.iter().rposition(|(k, _, _)| k == name) {
-                    if let Some(h) = lets[pos].1
-                        && let Ok(ty) =
+        let mut scopes = Vec::<LetEnv>::new();
+        let mut work = vec![(e, depth, 0usize, lets.len(), 0u8)];
+        while let Some((e, depth, scope, len, unwrap)) = work.pop() {
+            if depth == 0 {
+                continue;
+            }
+            let env = if scope == 0 { lets } else { &scopes[scope - 1] };
+            let env = &env[..len];
+            let Some(&expr) = b.exprs().get(e) else {
+                continue;
+            };
+            let mut ty = match expr {
+                HirExpr::Group(id) => {
+                    work.push((id, depth - 1, scope, len, unwrap));
+                    continue;
+                }
+                HirExpr::Ident(n) if env.iter().any(|(k, _, _)| Some(k.as_str()) == b.text(n)) => {
+                    let pos = env
+                        .iter()
+                        .rposition(|(k, _, _)| Some(k.as_str()) == b.text(n))?;
+                    if let Some(h) = env[pos].1
+                        && let Ok(t) =
                             self.resolver
                                 .resolve_hir_type(self.owner, b, h, &TypeSubst::new())
                     {
-                        return Some(ty);
+                        t
+                    } else {
+                        work.push((env[pos].2, depth - 1, scope, pos, unwrap));
+                        continue;
                     }
-                    return self.infer_type(lets[pos].2, &lets[..pos].to_vec(), depth - 1);
                 }
+                HirExpr::Binary {
+                    op: BinaryOp::Coalesce,
+                    lhs,
+                    rhs,
+                } => {
+                    work.push((rhs, depth - 1, scope, len, unwrap));
+                    work.push((lhs, depth - 1, scope, len, unwrap + 1));
+                    continue;
+                }
+                HirExpr::Ternary {
+                    then_expr,
+                    else_expr,
+                    ..
+                } => {
+                    work.push((else_expr, depth - 1, scope, len, unwrap));
+                    work.push((then_expr, depth - 1, scope, len, unwrap));
+                    continue;
+                }
+                HirExpr::Match { arms, .. } => {
+                    for &s in b.block(arms).unwrap_or_default().iter().rev() {
+                        if let HirStmt::ValueArm(arm) = s
+                            && let Some(&HirStmt::Expr(id)) =
+                                b.block(arm).unwrap_or_default().last()
+                        {
+                            work.push((id, depth - 1, scope, len, unwrap));
+                        }
+                    }
+                    continue;
+                }
+                HirExpr::Block(block) => {
+                    let mut inner = env.to_vec();
+                    let mut tail = None;
+                    for &s in b.block(block).unwrap_or_default() {
+                        match s {
+                            HirStmt::Declare(Declaration::Let, binding) => {
+                                inner.extend(let_binding(b, binding))
+                            }
+                            HirStmt::Expr(id) => tail = Some(id),
+                            _ => {}
+                        }
+                    }
+                    if let Some(id) = tail {
+                        work.push((id, depth - 1, scopes.len() + 1, inner.len(), unwrap));
+                        scopes.push(inner);
+                    }
+                    continue;
+                }
+                _ => {
+                    let Some(t) = self.infer_leaf(e) else {
+                        continue;
+                    };
+                    t
+                }
+            };
+            for _ in 0..unwrap {
+                ty = self.unwrap_option(ty);
+            }
+            return Some(ty);
+        }
+        None
+    }
+    fn infer_leaf(&mut self, e: ExprId) -> Option<TypeId> {
+        let b = self.body;
+        match *b.exprs().get(e)? {
+            HirExpr::Ident(n) => {
+                let name = b.text(n)?;
                 if let Some(&ty) = self.param_types.get(name) {
                     return Some(ty);
                 }
@@ -567,48 +706,6 @@ impl<'a, 'u> PredEval<'a, 'u> {
                 self.resolver
                     .resolve_hir_type(sym.owner, fb, ty_h, &TypeSubst::new())
                     .ok()
-            }
-            HirExpr::Binary {
-                op: BinaryOp::Coalesce,
-                lhs,
-                rhs,
-            } => self
-                .infer_type(lhs, lets, depth - 1)
-                .map(|t| self.unwrap_option(t))
-                .or_else(|| self.infer_type(rhs, lets, depth - 1)),
-            HirExpr::Ternary {
-                then_expr,
-                else_expr,
-                ..
-            } => self
-                .infer_type(then_expr, lets, depth - 1)
-                .or_else(|| self.infer_type(else_expr, lets, depth - 1)),
-            HirExpr::Match { arms, .. } => {
-                for &st in b.block(arms).unwrap_or_default() {
-                    if let HirStmt::ValueArm(arm) = st
-                        && let Some(&HirStmt::Expr(expr)) = b.block(arm).unwrap_or_default().last()
-                        && let Some(ty) = self.infer_type(expr, lets, depth - 1)
-                    {
-                        return Some(ty);
-                    }
-                }
-                None
-            }
-            HirExpr::Block(block) => {
-                let mut inner = lets.clone();
-                let mut tail = None;
-                for &st in b.block(block).unwrap_or_default() {
-                    match st {
-                        HirStmt::Declare(Declaration::Let, binding) => {
-                            if let Some(entry) = let_binding(b, binding) {
-                                inner.push(entry);
-                            }
-                        }
-                        HirStmt::Expr(expr) => tail = Some(expr),
-                        _ => {}
-                    }
-                }
-                self.infer_type(tail?, &inner, depth - 1)
             }
             HirExpr::Literal(Literal::Bool(_)) => {
                 Some(self.resolver.types.primitive(PrimitiveType::Bool))
@@ -710,26 +807,10 @@ impl<'a, 'u> PredEval<'a, 'u> {
         }
     }
 
-    fn eval(&mut self, e: ExprId, expected: Option<TypeId>, lets: &LetEnv, depth: u8) -> Option<V> {
-        if depth == 0 {
-            return None;
-        }
+    fn eval_leaf(&mut self, e: ExprId, expected: Option<TypeId>) -> Option<V> {
         let b = self.body;
-        let collecting = self.mask.is_some();
+        let owner = self.owner;
         match *b.exprs().get(e)? {
-            HirExpr::Tuple(args) => args
-                .get(b.args())?
-                .iter()
-                .map(|arg| {
-                    if let HirArg::Value(x) = *arg {
-                        self.eval(x, None, lets, depth - 1)
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Option<Vec<_>>>()
-                .map(V::Tuple),
-            HirExpr::Group(x) => self.eval(x, expected, lets, depth - 1),
             HirExpr::DotMember {
                 name,
                 has_argument_list: false,
@@ -769,19 +850,10 @@ impl<'a, 'u> PredEval<'a, 'u> {
             }
             HirExpr::Ident(n) => {
                 let name = b.text(n)?;
-                if let Some(pos) = lets.iter().rposition(|(k, _, _)| k == name) {
-                    let let_ty = lets[pos].1.and_then(|h| {
-                        self.resolver
-                            .resolve_hir_type(self.owner, b, h, &TypeSubst::new())
-                            .ok()
-                    });
-                    let prefix = lets[..pos].to_vec();
-                    return self.eval(lets[pos].2, let_ty.or(expected), &prefix, depth - 1);
-                }
                 if let Some(v) = self.args.get(name) {
                     return Some(v.clone());
                 }
-                if let Some(sym) = self.resolver.universe.resolve(self.owner.file, name)
+                if let Some(sym) = self.resolver.universe.resolve(owner.file, name)
                     && matches!(sym.kind, ItemKind::Const | ItemKind::PureAlias)
                 {
                     return self.resolver.eval_const_item(sym.owner);
@@ -790,14 +862,14 @@ impl<'a, 'u> PredEval<'a, 'u> {
             }
             HirExpr::Path(_) => {
                 let path = super::body_path_string(b, e)?;
-                if let Some(sym) = self.resolver.universe.resolve(self.owner.file, &path)
+                if let Some(sym) = self.resolver.universe.resolve(owner.file, &path)
                     && matches!(sym.kind, ItemKind::Const | ItemKind::PureAlias)
                 {
                     return self.resolver.eval_const_item(sym.owner);
                 }
                 if let Some((owner_name, variant_name)) = path.rsplit_once("::")
                     && let Ok(ty) = self.resolver.resolve_named_type(
-                        self.owner.file,
+                        owner.file,
                         owner_name,
                         &[],
                         &TypeSubst::new(),
@@ -833,303 +905,476 @@ impl<'a, 'u> PredEval<'a, 'u> {
             HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k)) => {
                 Some(V::String(super::decode_literal_string(b.text(k)?)?))
             }
-            HirExpr::Unary { op, expr } => match op {
-                UnaryOp::Not => match self.eval(expr, None, lets, depth - 1)? {
-                    V::Bool(v) => Some(V::Bool(!v)),
-                    _ => None,
-                },
-                UnaryOp::Negate => match self.eval(expr, None, lets, depth - 1)? {
-                    V::Int(v) => v.checked_neg().map(V::Int),
-                    V::FloatBits(bits) => Some(V::float(-f64::from_bits(bits))),
-                    _ => None,
-                },
-            },
-            HirExpr::Binary { op, lhs, rhs } => match op {
-                BinaryOp::Coalesce => {
-                    let lhs_ty = self.infer_type(lhs, lets, depth - 1);
-                    let rhs_exp = lhs_ty
-                        .and_then(|t| self.unwrap_enum(t))
-                        .or_else(|| expected.and_then(|t| self.unwrap_enum(t)));
-                    let left = self.eval(lhs, expected, lets, depth - 1);
-                    if collecting {
-                        let _ = self.eval(rhs, rhs_exp, lets, depth - 1);
-                        return match left? {
-                            V::Null => self.eval(rhs, rhs_exp, lets, depth - 1),
-                            value => Some(value),
-                        };
+            _ => None,
+        }
+    }
+    fn builtin(name: &str, evaluated: &[V]) -> Option<V> {
+        match (name, evaluated) {
+            ("abs", [V::Int(v)]) => v.checked_abs().map(V::Int),
+            ("abs", [V::FloatBits(bits)]) => Some(V::float(f64::from_bits(*bits).abs())),
+            ("min", [V::Int(a), V::Int(b)]) => Some(V::Int((*a).min(*b))),
+            ("max", [V::Int(a), V::Int(b)]) => Some(V::Int((*a).max(*b))),
+            ("clamp", [V::Int(lo), V::Int(v), V::Int(hi)]) if lo <= hi => {
+                Some(V::Int((*v).clamp(*lo, *hi)))
+            }
+            _ => None,
+        }
+    }
+    fn eval(&mut self, e: ExprId, expected: Option<TypeId>, lets: &LetEnv, depth: u8) -> Option<V> {
+        use std::{borrow::Cow, mem::replace};
+        // The value stack distinguishes an unknown predicate from an absent
+        // operand. Mask collection visits even the arms skipped by evaluation.
+        enum Task<'b> {
+            Unknown,
+            Let(LetEntry, u8),
+            Bind(LetEntry),
+            Visit(ExprId, Option<TypeId>, u8),
+            Unary(UnaryOp),
+            Left(BinaryOp, ExprId, Option<TypeId>, u8),
+            Right(BinaryOp),
+            Choose(ExprId, ExprId, Option<TypeId>, u8),
+            Join(Option<bool>),
+            CompareArm(ExprId, Option<TypeId>, u8),
+            Match(Block, Option<TypeId>, Option<TypeId>, u8),
+            RestoreArgs,
+            RestoreLets,
+            Discard,
+            Tuple(&'b [HirArg], usize, u8),
+            Call(Box<CallState<'b>>, Option<TypeId>, u8),
+            Default(&'b str),
+            Return,
+            Builtin(String, usize),
+        }
+        struct CallState<'b> {
+            owner: OwnerId,
+            body: &'b BodyHir,
+            params: Vec<HirParam>,
+            types: BTreeMap<String, TypeId>,
+            names: Vec<Option<&'b str>>,
+        }
+        use Task::*;
+        let collecting = self.mask.is_some();
+        let mut work = vec![Visit(e, expected, depth)];
+        let mut values = Vec::<Option<V>>::new();
+        let mut env = Cow::Borrowed(lets);
+        let mut scopes = Vec::new();
+        let mut bindings = Vec::new();
+        let mut calls = Vec::new();
+        while let Some(task) = work.pop() {
+            let b = self.body;
+            let owner = self.owner;
+            let result = match task {
+                Visit(id, expected, depth) => {
+                    let Some(depth) = depth.checked_sub(1) else {
+                        values.push(None);
+                        continue;
+                    };
+                    let Some(&expr) = b.exprs().get(id) else {
+                        values.push(None);
+                        continue;
+                    };
+                    match expr {
+                        HirExpr::Group(x) => work.push(Visit(x, expected, depth)),
+                        HirExpr::Tuple(args) => work.push(Tuple(
+                            args.get(b.args()).unwrap_or_default(),
+                            values.len(),
+                            depth,
+                        )),
+                        HirExpr::Ident(k)
+                            if let Some(pos) = env
+                                .iter()
+                                .rposition(|(n, _, _)| Some(n.as_str()) == b.text(k)) =>
+                        {
+                            let (_, hint, value) = env[pos];
+                            let ty = hint.and_then(|h| {
+                                self.resolver
+                                    .resolve_hir_type(owner, b, h, &TypeSubst::new())
+                                    .ok()
+                            });
+                            let prefix = env[..pos].to_vec();
+                            scopes.push(replace(&mut env, Cow::Owned(prefix)));
+                            work.extend([RestoreLets, Visit(value, ty.or(expected), depth)]);
+                        }
+                        HirExpr::Unary { op, expr } => {
+                            work.extend([Unary(op), Visit(expr, None, depth)])
+                        }
+                        HirExpr::Binary { op, lhs, rhs } => {
+                            let (left, right) = match op {
+                                BinaryOp::Coalesce => {
+                                    let ty = self
+                                        .infer_type(lhs, &env, depth)
+                                        .and_then(|t| self.unwrap_enum(t))
+                                        .or_else(|| expected.and_then(|t| self.unwrap_enum(t)));
+                                    (expected, ty)
+                                }
+                                BinaryOp::Equal | BinaryOp::NotEqual => {
+                                    let l = self
+                                        .infer_type(lhs, &env, depth)
+                                        .and_then(|t| self.unwrap_enum(t));
+                                    let r = self
+                                        .infer_type(rhs, &env, depth)
+                                        .and_then(|t| self.unwrap_enum(t));
+                                    (l.or(r), r.or(l))
+                                }
+                                _ => (None, None),
+                            };
+                            work.extend([Left(op, rhs, right, depth), Visit(lhs, left, depth)]);
+                        }
+                        HirExpr::Ternary {
+                            cond,
+                            then_expr,
+                            else_expr,
+                        } => {
+                            let ty = expected
+                                .or_else(|| self.infer_type(then_expr, &env, depth))
+                                .or_else(|| self.infer_type(else_expr, &env, depth));
+                            work.extend([
+                                Choose(then_expr, else_expr, ty, depth),
+                                Visit(cond, None, depth),
+                            ]);
+                        }
+                        HirExpr::Match { input, arms } => {
+                            let ty = self.infer_type(input, &env, depth);
+                            work.push(Match(arms, ty, expected, depth));
+                            if collecting {
+                                for &stmt in b.block(arms).unwrap_or_default().iter().rev() {
+                                    if let HirStmt::ValueArm(arm) = stmt
+                                        && let Some(&HirStmt::Expr(e)) =
+                                            b.block(arm).unwrap_or_default().last()
+                                    {
+                                        work.extend([Discard, Visit(e, expected, depth)]);
+                                    }
+                                }
+                            }
+                            work.push(Visit(input, None, depth));
+                        }
+                        HirExpr::Block(block) => {
+                            let mut tail = None;
+                            scopes.push(env.clone());
+                            work.push(RestoreLets);
+                            let start = work.len();
+                            for &s in b.block(block).unwrap_or_default() {
+                                match s {
+                                    HirStmt::Declare(Declaration::Let, binding) => {
+                                        if let Some(entry) = let_binding(b, binding) {
+                                            if collecting {
+                                                work.push(Task::Let(entry, depth));
+                                            } else {
+                                                env.to_mut().push(entry);
+                                            }
+                                        }
+                                    }
+                                    HirStmt::Expr(e) => tail = Some(e),
+                                    _ => {}
+                                }
+                            }
+                            if let Some(e) = tail {
+                                work.push(Visit(e, expected, depth));
+                            } else {
+                                work.push(Task::Unknown);
+                            }
+                            work[start..].reverse();
+                        }
+                        HirExpr::Call { callee, args } => {
+                            let Some(name) = super::body_path_string(b, callee) else {
+                                values.push(None);
+                                continue;
+                            };
+                            let args = args.get(b.args()).unwrap_or_default();
+                            if let Some(sym) = self.resolver.universe.resolve(owner.file, &name)
+                                && sym.kind == ItemKind::Fn
+                                && let Some((_, _, body)) = self.resolver.universe.body(sym.owner)
+                            {
+                                let params = extract_fn_params(body);
+                                let mut types = BTreeMap::new();
+                                for p in &params {
+                                    if let (Some(name), Some(h)) = (body.text(p.name), p.ty)
+                                        && let Ok(ty) = self.resolver.resolve_hir_type(
+                                            sym.owner,
+                                            body,
+                                            h,
+                                            &TypeSubst::new(),
+                                        )
+                                    {
+                                        types.insert(name.to_owned(), ty);
+                                    }
+                                }
+                                let mut names = Vec::new();
+                                let start = work.len();
+                                for (i, arg) in args.iter().enumerate() {
+                                    let (param, e) = match *arg {
+                                        HirArg::Value(e) => (params.get(i), e),
+                                        HirArg::Named(k, e) => (
+                                            params.iter().find(|p| body.text(p.name) == b.text(k)),
+                                            e,
+                                        ),
+                                        _ => {
+                                            names.push(None);
+                                            work.push(Task::Unknown);
+                                            continue;
+                                        }
+                                    };
+                                    let key = param.and_then(|p| body.text(p.name));
+                                    names.push(key);
+                                    work.push(Visit(
+                                        e,
+                                        key.and_then(|n| types.get(n).copied()),
+                                        depth,
+                                    ));
+                                }
+                                work.push(Task::Call(
+                                    Box::new(CallState {
+                                        owner: sym.owner,
+                                        body,
+                                        params,
+                                        types,
+                                        names,
+                                    }),
+                                    expected,
+                                    depth,
+                                ));
+                                work[start..].reverse();
+                            } else {
+                                work.push(Builtin(name, values.len()));
+                                for arg in args.iter().rev() {
+                                    work.push(match *arg {
+                                        HirArg::Value(e) | HirArg::Named(_, e) => {
+                                            Visit(e, None, depth)
+                                        }
+                                        _ => Task::Unknown,
+                                    });
+                                }
+                            }
+                        }
+                        _ => values.push(self.eval_leaf(id, expected)),
                     }
-                    match left? {
-                        V::Null => self.eval(rhs, rhs_exp, lets, depth - 1),
-                        value => Some(value),
+                    continue;
+                }
+                Unknown => None,
+                Let(entry, depth) => {
+                    let ty = entry.1.and_then(|h| {
+                        self.resolver
+                            .resolve_hir_type(owner, b, h, &TypeSubst::new())
+                            .ok()
+                    });
+                    let id = entry.2;
+                    work.extend([Bind(entry), Discard, Visit(id, ty, depth)]);
+                    continue;
+                }
+                Bind(entry) => {
+                    env.to_mut().push(entry);
+                    continue;
+                }
+                Discard => {
+                    values.pop();
+                    continue;
+                }
+                RestoreLets => {
+                    env = scopes.pop()?;
+                    continue;
+                }
+                RestoreArgs => {
+                    self.args = bindings.pop()?;
+                    continue;
+                }
+                Tuple(rest, start, depth) => {
+                    if values.len() > start && matches!(values.last(), Some(None)) {
+                        values.truncate(start);
+                        None
+                    } else if let Some((arg, rest)) = rest.split_first() {
+                        let HirArg::Value(e) = *arg else {
+                            values.truncate(start);
+                            values.push(None);
+                            continue;
+                        };
+                        work.extend([Tuple(rest, start, depth), Visit(e, None, depth)]);
+                        continue;
+                    } else {
+                        Some(V::Tuple(values.drain(start..).flatten().collect()))
                     }
                 }
-                BinaryOp::And | BinaryOp::Or => {
-                    let a = self.eval(lhs, None, lets, depth - 1);
-                    if !collecting {
-                        if op == BinaryOp::And && a == Some(V::Bool(false)) {
-                            return Some(V::Bool(false));
+                Unary(op) => match (op, values.pop()?) {
+                    (UnaryOp::Not, Some(V::Bool(v))) => Some(V::Bool(!v)),
+                    (UnaryOp::Negate, Some(V::Int(v))) => v.checked_neg().map(V::Int),
+                    (UnaryOp::Negate, Some(V::FloatBits(v))) => Some(V::float(-f64::from_bits(v))),
+                    _ => None,
+                },
+                Left(op, rhs, hint, depth) => {
+                    let left = values.last()?;
+                    if op == BinaryOp::Coalesce {
+                        if matches!(left, Some(V::Null)) {
+                            values.pop();
+                            work.push(Visit(rhs, hint, depth));
+                        } else if collecting {
+                            work.extend([Discard, Visit(rhs, hint, depth)]);
                         }
-                        if op == BinaryOp::Or && a == Some(V::Bool(true)) {
-                            return Some(V::Bool(true));
-                        }
+                    } else if collecting
+                        || !matches!(
+                            (op, left),
+                            (BinaryOp::And, Some(V::Bool(false)))
+                                | (BinaryOp::Or, Some(V::Bool(true)))
+                        )
+                    {
+                        work.extend([Right(op), Visit(rhs, hint, depth)]);
                     }
-                    let c = self.eval(rhs, None, lets, depth - 1);
+                    continue;
+                }
+                Right(op) => {
+                    let c = values.pop()?;
+                    let a = values.pop()?;
                     match (op, &a, &c) {
                         (BinaryOp::And, Some(V::Bool(false)), _)
                         | (BinaryOp::And, _, Some(V::Bool(false))) => Some(V::Bool(false)),
                         (BinaryOp::Or, Some(V::Bool(true)), _)
                         | (BinaryOp::Or, _, Some(V::Bool(true))) => Some(V::Bool(true)),
-                        _ => eval_binary_const(op, a?, c?),
-                    }
-                }
-                BinaryOp::Equal | BinaryOp::NotEqual => {
-                    let lhs_ty = self.infer_type(lhs, lets, depth - 1);
-                    let rhs_ty = self.infer_type(rhs, lets, depth - 1);
-                    let lhs_exp = lhs_ty
-                        .and_then(|t| self.unwrap_enum(t))
-                        .or_else(|| rhs_ty.and_then(|t| self.unwrap_enum(t)));
-                    let rhs_exp = rhs_ty
-                        .and_then(|t| self.unwrap_enum(t))
-                        .or_else(|| lhs_ty.and_then(|t| self.unwrap_enum(t)));
-                    let a = self.eval(lhs, lhs_exp, lets, depth - 1);
-                    let c = self.eval(rhs, rhs_exp, lets, depth - 1);
-                    let (a, c) = (a?, c?);
-                    let eq = match (&a, &c) {
-                        (V::Enum { name: x, .. }, V::Enum { name: y, .. }) => x == y,
-                        _ => a == c,
-                    };
-                    Some(V::Bool(if op == BinaryOp::Equal { eq } else { !eq }))
-                }
-                _ => {
-                    let a = self.eval(lhs, None, lets, depth - 1);
-                    let c = self.eval(rhs, None, lets, depth - 1);
-                    eval_binary_const(op, a?, c?)
-                }
-            },
-            HirExpr::Ternary {
-                cond,
-                then_expr,
-                else_expr,
-            } => {
-                let branch_exp = expected
-                    .or_else(|| self.infer_type(then_expr, lets, depth - 1))
-                    .or_else(|| self.infer_type(else_expr, lets, depth - 1));
-                let condition = self.eval(cond, None, lets, depth - 1);
-                if collecting {
-                    let a = self.eval(then_expr, branch_exp, lets, depth - 1);
-                    let c = self.eval(else_expr, branch_exp, lets, depth - 1);
-                    return match condition {
-                        Some(V::Bool(true)) => a,
-                        Some(V::Bool(false)) => c,
-                        _ => a.filter(|v| Some(v) == c.as_ref()),
-                    };
-                }
-                match condition {
-                    Some(V::Bool(true)) => self.eval(then_expr, branch_exp, lets, depth - 1),
-                    Some(V::Bool(false)) => self.eval(else_expr, branch_exp, lets, depth - 1),
-                    _ => {
-                        let a = self.eval(then_expr, branch_exp, lets, depth - 1)?;
-                        let c = self.eval(else_expr, branch_exp, lets, depth - 1)?;
-                        (a == c).then_some(a)
-                    }
-                }
-            }
-            HirExpr::Match { input, arms } => {
-                let input_ty = self.infer_type(input, lets, depth - 1);
-                let scrutinee = self.eval(input, None, lets, depth - 1);
-                let arm_list = b.block(arms).unwrap_or_default();
-                if collecting {
-                    for &st in arm_list {
-                        let HirStmt::ValueArm(arm) = st else {
-                            continue;
-                        };
-                        if let Some(&HirStmt::Expr(expr)) = b.block(arm).unwrap_or_default().last()
-                        {
-                            let _ = self.eval(expr, expected, lets, depth - 1);
-                        }
-                    }
-                }
-                let val = scrutinee?;
-                for &st in arm_list {
-                    let HirStmt::ValueArm(arm) = st else {
-                        continue;
-                    };
-                    let [HirStmt::Pattern(pat), HirStmt::Expr(expr)] =
-                        *b.block(arm).unwrap_or_default()
-                    else {
-                        continue;
-                    };
-                    let mut bound = BTreeMap::new();
-                    if self.match_pattern(pat, &val, input_ty, &mut bound, depth - 1) == Some(true)
-                    {
-                        if bound.is_empty() {
-                            return self.eval(expr, expected, lets, depth - 1);
-                        }
-                        let mut merged = self.args.clone();
-                        merged.extend(bound);
-                        let mut nested = PredEval {
-                            resolver: self.resolver,
-                            owner: self.owner,
-                            body: self.body,
-                            param_types: self.param_types,
-                            args: &merged,
-                            bits: self.bits,
-                            probing: self.probing,
-                            mask: self.mask.as_deref_mut(),
-                        };
-                        return nested.eval(expr, expected, lets, depth - 1);
-                    }
-                }
-                None
-            }
-            HirExpr::Block(block) => {
-                let mut inner = lets.clone();
-                let mut tail = None;
-                for &st in b.block(block).unwrap_or_default() {
-                    match st {
-                        HirStmt::Declare(Declaration::Let, binding) => {
-                            if let Some(entry) = let_binding(b, binding) {
-                                if collecting {
-                                    let let_ty = entry.1.and_then(|h| {
-                                        self.resolver
-                                            .resolve_hir_type(self.owner, b, h, &TypeSubst::new())
-                                            .ok()
-                                    });
-                                    let _ = self.eval(entry.2, let_ty, &inner, depth - 1);
-                                }
-                                inner.push(entry);
-                            }
-                        }
-                        HirStmt::Expr(expr) => tail = Some(expr),
-                        _ => {}
-                    }
-                }
-                self.eval(tail?, expected, &inner, depth - 1)
-            }
-            HirExpr::Call { callee, args } => {
-                let name = super::body_path_string(b, callee)?;
-                let arg_slice = args.get(b.args()).unwrap_or_default();
-                if let Some(sym) = self.resolver.universe.resolve(self.owner.file, &name)
-                    && sym.kind == ItemKind::Fn
-                    && let Some((_, _, fn_body)) = self.resolver.universe.body(sym.owner)
-                {
-                    let fn_params = extract_fn_params(fn_body);
-                    let mut fn_param_types = BTreeMap::new();
-                    for p in &fn_params {
-                        if let (Some(pname), Some(ty_h)) = (fn_body.text(p.name), p.ty)
-                            && let Ok(ty) = self.resolver.resolve_hir_type(
-                                sym.owner,
-                                fn_body,
-                                ty_h,
-                                &TypeSubst::new(),
-                            )
-                        {
-                            fn_param_types.insert(pname.to_owned(), ty);
-                        }
-                    }
-                    let mut fn_args = BTreeMap::new();
-                    let mut all_known = true;
-                    for (idx, arg) in arg_slice.iter().enumerate() {
-                        let (param, arg_e) = match *arg {
-                            HirArg::Value(expr) => (fn_params.get(idx), expr),
-                            HirArg::Named(k, expr) => (
-                                fn_params.iter().find(|p| fn_body.text(p.name) == b.text(k)),
-                                expr,
-                            ),
-                            _ => {
-                                all_known = false;
-                                continue;
-                            }
-                        };
-                        let pname = param.and_then(|p| fn_body.text(p.name));
-                        let pty = pname.and_then(|n| fn_param_types.get(n).copied());
-                        let val = self.eval(arg_e, pty, lets, depth - 1);
-                        match (pname, val) {
-                            (Some(n), Some(v)) => {
-                                fn_args.insert(n.to_owned(), v);
-                            }
-                            _ => all_known = false,
-                        }
-                    }
-                    if !all_known && !collecting {
-                        return None;
-                    }
-                    for p in &fn_params {
-                        let Some(pname) = fn_body.text(p.name) else {
-                            continue;
-                        };
-                        if !fn_args.contains_key(pname)
-                            && let Some(def) = p.default
-                        {
-                            let pty = fn_param_types.get(pname).copied();
-                            let empty = Vec::new();
-                            let mut nested = PredEval {
-                                resolver: self.resolver,
-                                owner: sym.owner,
-                                body: fn_body,
-                                param_types: &fn_param_types,
-                                args: &fn_args,
-                                bits: self.bits,
-                                probing: self.probing,
-                                mask: self.mask.as_deref_mut(),
+                        (BinaryOp::Equal | BinaryOp::NotEqual, Some(x), Some(y)) => {
+                            let eq = match (x, y) {
+                                (V::Enum { name: x, .. }, V::Enum { name: y, .. }) => x == y,
+                                _ => x == y,
                             };
-                            if let Some(v) = nested.eval(def, pty, &empty, depth - 1) {
-                                fn_args.insert(pname.to_owned(), v);
-                            } else {
-                                all_known = false;
+                            Some(V::Bool(eq == (op == BinaryOp::Equal)))
+                        }
+                        _ => a.zip(c).and_then(|(l, r)| eval_binary_const(op, l, r)),
+                    }
+                }
+                Choose(yes, no, ty, depth) => {
+                    let cond = match values.pop()? {
+                        Some(V::Bool(v)) => Some(v),
+                        _ => None,
+                    };
+                    if collecting {
+                        work.extend([Join(cond), Visit(no, ty, depth), Visit(yes, ty, depth)]);
+                    } else if let Some(v) = cond {
+                        work.push(Visit(if v { yes } else { no }, ty, depth));
+                    } else {
+                        work.extend([CompareArm(no, ty, depth), Visit(yes, ty, depth)]);
+                    }
+                    continue;
+                }
+                CompareArm(no, ty, depth) => {
+                    if values.last()?.is_some() {
+                        work.extend([Join(None), Visit(no, ty, depth)]);
+                    }
+                    continue;
+                }
+                Join(cond) => {
+                    let no = values.pop()?;
+                    let yes = values.pop()?;
+                    match cond {
+                        Some(true) => yes,
+                        Some(false) => no,
+                        None => yes.filter(|v| Some(v) == no.as_ref()),
+                    }
+                }
+                Match(arms, ty, expected, depth) => {
+                    let mut chosen = None;
+                    if let Some(val) = values.pop()? {
+                        for &s in b.block(arms).unwrap_or_default() {
+                            let HirStmt::ValueArm(arm) = s else { continue };
+                            let [HirStmt::Pattern(pat), HirStmt::Expr(e)] =
+                                *b.block(arm).unwrap_or_default()
+                            else {
+                                continue;
+                            };
+                            let mut bound = BTreeMap::new();
+                            if self.match_pattern(pat, &val, ty, &mut bound, depth) == Some(true) {
+                                if !bound.is_empty() {
+                                    bindings.push(self.args.clone());
+                                    self.args.to_mut().extend(bound);
+                                    work.push(RestoreArgs);
+                                }
+                                chosen = Some(e);
+                                break;
                             }
                         }
                     }
-                    let tail = fn_body
-                        .block(fn_body.root().fields)
+                    if let Some(e) = chosen {
+                        work.push(Visit(e, expected, depth));
+                        continue;
+                    }
+                    None
+                }
+                Builtin(name, start) => values
+                    .drain(start..)
+                    .collect::<Option<Vec<_>>>()
+                    .and_then(|args| Self::builtin(&name, &args)),
+                Task::Call(call, expected, depth) => {
+                    let mut args = BTreeMap::new();
+                    let mut known = true;
+                    let start = values.len() - call.names.len();
+                    for (name, value) in call.names.into_iter().zip(values.drain(start..)) {
+                        if let (Some(n), Some(v)) = (name, value) {
+                            args.insert(n.to_owned(), v);
+                        } else {
+                            known = false;
+                        }
+                    }
+                    if !known && !collecting {
+                        values.push(None);
+                        continue;
+                    }
+                    let Some(tail) = call
+                        .body
+                        .block(call.body.root().fields)
                         .unwrap_or_default()
                         .iter()
-                        .find_map(|s| match *s {
-                            HirStmt::Expr(expr) => Some(expr),
-                            _ => None,
-                        })?;
-                    let empty = Vec::new();
-                    let mut nested = PredEval {
-                        resolver: self.resolver,
-                        owner: sym.owner,
-                        body: fn_body,
-                        param_types: &fn_param_types,
-                        args: &fn_args,
-                        bits: self.bits,
-                        probing: self.probing,
-                        mask: self.mask.as_deref_mut(),
-                    };
-                    let out = nested.eval(tail, expected, &empty, depth - 1);
-                    return all_known.then_some(out).flatten();
-                }
-                let mut evaluated = Vec::with_capacity(arg_slice.len());
-                let mut all_known = true;
-                for arg in arg_slice {
-                    let (HirArg::Value(expr) | HirArg::Named(_, expr)) = *arg else {
-                        all_known = false;
+                        .find_map(|s| {
+                            if let HirStmt::Expr(e) = *s {
+                                Some(e)
+                            } else {
+                                None
+                            }
+                        })
+                    else {
+                        values.push(None);
                         continue;
                     };
-                    match self.eval(expr, None, lets, depth - 1) {
-                        Some(v) => evaluated.push(v),
-                        None => all_known = false,
+                    calls.push((
+                        self.owner,
+                        self.body,
+                        replace(&mut self.param_types, Cow::Owned(call.types)),
+                        replace(&mut self.args, Cow::Owned(args)),
+                        known,
+                    ));
+                    self.owner = call.owner;
+                    self.body = call.body;
+                    scopes.push(replace(&mut env, Cow::Owned(Vec::new())));
+                    work.extend([Return, Visit(tail, expected, depth)]);
+                    for p in call.params.iter().rev() {
+                        if let Some(n) = call.body.text(p.name)
+                            && !self.args.contains_key(n)
+                            && let Some(def) = p.default
+                        {
+                            work.extend([
+                                Default(n),
+                                Visit(def, self.param_types.get(n).copied(), depth),
+                            ]);
+                        }
                     }
+                    continue;
                 }
-                if !all_known {
-                    return None;
-                }
-                match (name.as_str(), evaluated.as_slice()) {
-                    ("abs", [V::Int(v)]) => v.checked_abs().map(V::Int),
-                    ("abs", [V::FloatBits(bits)]) => Some(V::float(f64::from_bits(*bits).abs())),
-                    ("min", [V::Int(a), V::Int(b)]) => Some(V::Int((*a).min(*b))),
-                    ("max", [V::Int(a), V::Int(b)]) => Some(V::Int((*a).max(*b))),
-                    ("clamp", [V::Int(lo), V::Int(v), V::Int(hi)]) if lo <= hi => {
-                        Some(V::Int((*v).clamp(*lo, *hi)))
+                Default(name) => {
+                    if let Some(v) = values.pop()? {
+                        self.args.to_mut().insert(name.to_owned(), v);
+                    } else {
+                        calls.last_mut()?.4 = false;
                     }
-                    _ => None,
+                    continue;
                 }
-            }
-            _ => None,
+                Return => {
+                    let known;
+                    (self.owner, self.body, self.param_types, self.args, known) = calls.pop()?;
+                    env = scopes.pop()?;
+                    if known {
+                        continue;
+                    }
+                    values.pop();
+                    None
+                }
+            };
+            values.push(result);
         }
+        values.pop()?
     }
 }
 
@@ -1210,8 +1455,8 @@ fn states(
                 resolver,
                 owner,
                 body: b,
-                param_types: &param_types,
-                args: &args,
+                param_types: std::borrow::Cow::Borrowed(&param_types),
+                args: std::borrow::Cow::Borrowed(&args),
                 bits: 0,
                 probing: false,
                 mask: Some(&mut mask),
@@ -1288,8 +1533,8 @@ fn states(
                         resolver,
                         owner,
                         body: b,
-                        param_types: &param_types,
-                        args: &args,
+                        param_types: std::borrow::Cow::Borrowed(&param_types),
+                        args: std::borrow::Cow::Borrowed(&args),
                         bits: base | bits,
                         probing,
                         mask: None,

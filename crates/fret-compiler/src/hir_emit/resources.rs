@@ -484,13 +484,15 @@ pub(crate) fn source_assets(
                                 }
                                 Some("t") => {
                                     if let Some(HirArg::Value(e)) = args.first()
-                                        && let Some(V::String(key)) = resolver.eval_const_expr(
-                                            owner,
-                                            body,
-                                            *e,
-                                            &BTreeMap::new(),
-                                            None,
-                                        )
+                                        && let Some(key) = resolver
+                                            .eval_const_expr(
+                                                owner,
+                                                body,
+                                                *e,
+                                                &BTreeMap::new(),
+                                                None,
+                                            )
+                                            .and_then(V::into_string)
                                     {
                                         let Some(message) = catalogs.get(&key) else {
                                             error("E607", "unknown canonical message key");

@@ -8,14 +8,14 @@ pub(super) fn mask(name: &str) -> Option<u32> {
     bit::<u32>(name).or((name == "rtl").then_some(RTL))
 }
 pub(super) fn pseudo(mask: u32) -> Expr {
-    Expr {
-        ty: TY_BOOL_ID,
-        kind: E::Load {
+    Expr::new(
+        TY_BOOL_ID,
+        E::Load {
             opcode: OP_LOAD_PSEUDO_STATE,
             a: mask as u16,
             b: (mask >> 16) as u16,
         },
-    }
+    )
 }
 fn compact(mask: u32) -> Option<u16> {
     if mask == 0 {
@@ -58,12 +58,17 @@ impl Image {
                     opcode: OP_LOAD_PSEUDO_STATE,
                     a,
                     b,
-                } = &mut expr.kind
+                } = expr.kind
                 {
-                    let mask = u32::from(*a) | (u32::from(*b) << 16);
+                    let mask = u32::from(a) | (u32::from(b) << 16);
                     if !canonical && let Some(packed) = compact(mask) {
-                        *a = packed;
-                        *b = 0;
+                        if (a, b) != (packed, 0) {
+                            expr.kind = E::Load {
+                                opcode: OP_LOAD_PSEUDO_STATE,
+                                a: packed,
+                                b: 0,
+                            };
+                        }
                     } else if mask == RTL {
                         *expr = rtl.clone();
                     }
@@ -129,20 +134,17 @@ pub(super) fn dense(t: &StateTable, wide: bool) -> Result<Dense> {
 }
 
 pub(super) fn literal(on: bool) -> Expr {
-    Expr {
-        ty: TY_BOOL_ID,
-        kind: E::Constant(Constant::Bits(on.into())),
-    }
+    Expr::new(TY_BOOL_ID, E::Constant(Constant::Bits(on.into())))
 }
 pub(super) fn not(value: Expr) -> Expr {
-    Expr {
-        ty: TY_BOOL_ID,
-        kind: E::Unary {
+    Expr::new(
+        TY_BOOL_ID,
+        E::Unary {
             opcode: OP_PURE_ARITH,
             mode: dag::ARITH_NOT,
-            value: Box::new(value),
+            value,
         },
-    }
+    )
 }
 pub(super) fn and(a: Expr, b: Expr) -> Expr {
     expression::branch(a, b, literal(false))
@@ -164,10 +166,7 @@ impl StyleScope {
             self.watches.len() - 1
         };
         let watch = self.count.checked_add(short(index + 1)?).ok_or(CAP)?;
-        Ok(Expr {
-            ty: TY_BOOL_ID,
-            kind: E::ScopedPseudo { mask, watch },
-        })
+        Ok(Expr::new(TY_BOOL_ID, E::ScopedPseudo { mask, watch }))
     }
 }
 pub(super) fn axes(value: &Expr) -> u32 {

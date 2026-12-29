@@ -60,13 +60,16 @@ struct State<'a> {
     expr: ExprId,
     mode: Mode,
     args: Arguments<'a>,
-    path: Vec<Projection<'a>>,
+    path: usize,
 }
 
 // One mode per proof. Both operands and every call frame share the budget.
 #[derive(Default)]
 struct Work<'a> {
     steps: usize,
+    // Zero is empty. Interned tails give equal selector paths equal memo keys.
+    paths: Vec<(usize, Projection<'a>)>,
+    path_ids: FxHashMap<(usize, Projection<'a>), usize>,
     memo: FxHashMap<State<'a>, Shape<'a>>,
 }
 
@@ -76,6 +79,8 @@ struct Proof<'a, 'b> {
     owner: OwnerId,
     body: &'a BodyHir,
     env: &'b LocalEnv,
+    empty: LocalEnv,
+    in_call: bool,
     params: Arguments<'a>,
     work: &'b mut Work<'a>,
 }
@@ -93,16 +98,50 @@ impl<'a, 'b> Proof<'a, 'b> {
             owner: checker.owner,
             body: checker.body,
             env,
+            empty: LocalEnv::default(),
+            in_call: false,
             params: Default::default(),
             work,
         }
     }
 
     fn shape(&mut self, id: ExprId, depth: usize) -> Shape<'a> {
-        self.visit(id, &[], depth)
+        crate::hir::worklist::run(
+            self,
+            (id, 0, depth),
+            async |mut frame, (id, path, depth)| frame.reduce(id, path, depth).await,
+        )
+    }
+    fn scope(&self) -> &LocalEnv {
+        if self.in_call { &self.empty } else { self.env }
+    }
+}
+
+type ProofFrame<'s, 'c, 'a, 'b> =
+    crate::hir::worklist::Frame<'s, 'c, Proof<'a, 'b>, (ExprId, usize, usize), Shape<'a>>;
+impl<'a> ProofFrame<'_, '_, 'a, '_> {
+    async fn shape(&mut self, id: ExprId, depth: usize) -> Shape<'a> {
+        self.child((id, 0, depth)).await
+    }
+    async fn select(
+        &mut self,
+        id: ExprId,
+        parent: usize,
+        key: Projection<'a>,
+        depth: usize,
+    ) -> Shape<'a> {
+        let work = &mut *self.work;
+        let path = *work.path_ids.entry((parent, key)).or_insert_with(|| {
+            work.paths.push((parent, key));
+            work.paths.len()
+        });
+        self.visit(id, path, depth).await
+    }
+    async fn visit(&mut self, id: ExprId, path: usize, depth: usize) -> Shape<'a> {
+        self.child((id, path, depth)).await
     }
 
-    fn visit(&mut self, id: ExprId, path: &[Projection<'a>], depth: usize) -> Shape<'a> {
+    async fn reduce(&mut self, id: ExprId, path: usize, depth: usize) -> Shape<'a> {
         // Charge every edge, including hits, so wide or recursive input cannot
         // bypass the budget by repeatedly requesting the same substitution.
         const MAX_STEPS: usize = 16_384;
@@ -116,7 +155,7 @@ impl<'a, 'b> Proof<'a, 'b> {
             expr: id,
             mode: self.mode,
             args: self.params.clone(),
-            path: path.to_vec(),
+            path,
         };
         if let Some(&shape) = self.work.memo.get(&state) {
             return shape;
@@ -128,17 +167,17 @@ impl<'a, 'b> Proof<'a, 'b> {
         #[cfg(test)]
         crate::MAX_PROOF_VISITS.set(crate::MAX_PROOF_VISITS.get().max(self.work.memo.len() + 1));
         self.work.memo.insert(state.clone(), Invalid);
-        let shape = if path.is_empty() {
-            self.compute(id, depth - 1)
+        let shape = if path == 0 {
+            self.compute(id, depth - 1).await
         } else {
-            self.project(id, path, depth - 1)
+            self.project(id, path, depth - 1).await
         }
         .unwrap_or(Invalid);
         self.work.memo.insert(state, shape);
         shape
     }
 
-    fn compute(&mut self, id: ExprId, depth: usize) -> Option<Shape<'a>> {
+    async fn compute(&mut self, id: ExprId, depth: usize) -> Option<Shape<'a>> {
         let b = self.body;
         let local = self.owner == self.checker.owner;
         let ty = local
@@ -182,10 +221,10 @@ impl<'a, 'b> Proof<'a, 'b> {
             HirExpr::DotMember { .. } if matches!(dot_member_name(b, id), Some("fit" | "fill")) => {
                 Atom
             }
-            HirExpr::Unary { expr, .. } => self.shape(expr, depth),
+            HirExpr::Unary { expr, .. } => self.shape(expr, depth).await,
             HirExpr::Binary { op, lhs, rhs } => {
-                let a = self.shape(lhs, depth);
-                let b = self.shape(rhs, depth);
+                let a = self.shape(lhs, depth).await;
+                let b = self.shape(rhs, depth).await;
                 match (op, a, b) {
                     (Op::Multiply, Scale, Unit(u))
                     | (Op::Multiply | Op::Divide, Unit(u), Scale) => Scaled(u),
@@ -196,15 +235,19 @@ impl<'a, 'b> Proof<'a, 'b> {
                     _ => Invalid,
                 }
             }
-            HirExpr::Ternary { .. } | HirExpr::Match { .. } => domains::branches(b, id)
-                .into_iter()
-                .map(|v| self.shape(v, depth))
-                .reduce(Shape::join)?,
+            HirExpr::Ternary { .. } | HirExpr::Match { .. } => {
+                let mut values = domains::branches(b, id).into_iter();
+                let mut shape = self.shape(values.next()?, depth).await;
+                for v in values {
+                    shape = shape.join(self.shape(v, depth).await);
+                }
+                shape
+            }
             HirExpr::Block(block) => {
                 let HirStmt::Expr(value) = *b.block(block)?.last()? else {
                     return None;
                 };
-                self.shape(value, depth)
+                self.shape(value, depth).await
             }
             // The VM checks live theme overrides against the same unit rules.
             HirExpr::TokenRef(..) => {
@@ -221,13 +264,17 @@ impl<'a, 'b> Proof<'a, 'b> {
                 if body_path_string(b, base).as_deref() == Some("container") {
                     return Some(Unit("px"));
                 }
-                self.visit(base, &[Projection::Field(name)], depth)
+                self.select(base, 0, Projection::Field(name), depth).await
             }
-            HirExpr::Index { base, index, .. } => self.visit(
-                base,
-                &[Projection::Index(domains::integer(b, index, self.env))],
-                depth,
-            ),
+            HirExpr::Index { base, index, .. } => {
+                self.select(
+                    base,
+                    0,
+                    Projection::Index(domains::integer(b, index, self.scope())),
+                    depth,
+                )
+                .await
+            }
             HirExpr::Ident(_) | HirExpr::Path(_) | HirExpr::Call { .. } => {
                 let (callee, args) = match *b.exprs().get(id)? {
                     HirExpr::Call { callee, args } => (callee, args.get(b.args())?),
@@ -238,10 +285,10 @@ impl<'a, 'b> Proof<'a, 'b> {
                     if let Some(&shape) = self.params.get(name.as_str()) {
                         return Some(shape);
                     }
-                    if let Some(&init) = self.env.immutable.get(&name) {
-                        return Some(self.shape(init, depth));
+                    if let Some(&init) = self.scope().immutable.get(&name) {
+                        return Some(self.shape(init, depth).await);
                     }
-                    if self.env.locals.contains_key(&name) {
+                    if self.scope().locals.contains_key(&name) {
                         return Some(if self.mode == Mode::Size {
                             Invalid
                         } else {
@@ -273,19 +320,17 @@ impl<'a, 'b> Proof<'a, 'b> {
                             _ => None,
                         });
                         if let Some(v) = value {
-                            params.insert(key, self.shape(v, depth));
+                            params.insert(key, self.shape(v, depth).await);
                         }
                     }
-                    let mut sub = Proof {
-                        checker: self.checker,
-                        mode: self.mode,
-                        owner: symbol.owner,
-                        body,
-                        env: &LocalEnv::default(),
-                        params: Rc::new(params),
-                        work: self.work,
-                    };
-                    return Some(sub.shape(result, depth));
+                    let caller = (self.owner, self.body, self.params.clone(), self.in_call);
+                    self.owner = symbol.owner;
+                    self.body = body;
+                    self.params = Rc::new(params);
+                    self.in_call = true;
+                    let value = self.shape(result, depth).await;
+                    (self.owner, self.body, self.params, self.in_call) = caller;
+                    return Some(value);
                 }
                 match name.as_str() {
                     "fr" => Atom,
@@ -298,25 +343,28 @@ impl<'a, 'b> Proof<'a, 'b> {
                             _ => args,
                         };
                         let quotient = self.mode == Mode::Quotient;
-                        let shape = outputs
-                            .iter()
-                            .map(|a| match *a {
-                                HirArg::Value(v) => self.shape(v, depth),
+                        let mut joined = None;
+                        for &arg in outputs {
+                            let value = match arg {
+                                HirArg::Value(v) => self.shape(v, depth).await,
                                 _ => Invalid,
-                            })
-                            .reduce(|a, b| match (a, b) {
-                                (Dynamic | Scaled(_), x) | (x, Dynamic | Scaled(_))
+                            };
+                            joined = Some(match (joined, value) {
+                                (None, x) => x,
+                                (Some(Dynamic | Scaled(_)), x) | (Some(x), Dynamic | Scaled(_))
                                     if !quotient && x.length() =>
                                 {
                                     Dynamic
                                 }
-                                _ => a.join(b),
-                            })?;
+                                (Some(a), b) => a.join(b),
+                            });
+                        }
+                        let shape = joined?;
                         // Container conditions are evaluated with layout metrics. Mixed-unit
                         // selections there resolve immediately and can be compared as pixels.
                         if matches!(shape, Unit(_) | Scaled(_) | Scalar | Dynamic)
                             || (self.mode == Mode::NonPercent
-                                || self.env.container_query && self.mode != Mode::Quotient
+                                || self.scope().container_query && self.mode != Mode::Quotient
                                 || matches!(name.as_str(), "abs" | "lerp" | "remap"))
                                 && shape == Linear
                         {
@@ -333,21 +381,24 @@ impl<'a, 'b> Proof<'a, 'b> {
     }
 
     // Collect selectors outside in, consuming them in reverse at constructors.
-    fn project(&mut self, id: ExprId, path: &[Projection<'a>], depth: usize) -> Option<Shape<'a>> {
+    async fn project(&mut self, id: ExprId, path: usize, depth: usize) -> Option<Shape<'a>> {
         let b = self.body;
-        let (&key, rest) = path.split_last()?;
+        let &(rest, key) = self.work.paths.get(path.checked_sub(1)?)?;
         let mut result = Null;
-        for source in domains::leaves(b, id, self.env) {
+        for source in domains::leaves(b, id, self.scope()) {
             let selected = match *b.exprs().get(source)? {
                 HirExpr::Field { base, field, .. } => {
-                    let mut nested = path.to_vec();
-                    nested.push(Projection::Field(b.text(field)?));
-                    self.visit(base, &nested, depth)
+                    self.select(base, path, Projection::Field(b.text(field)?), depth)
+                        .await
                 }
                 HirExpr::Index { base, index, .. } => {
-                    let mut nested = path.to_vec();
-                    nested.push(Projection::Index(domains::integer(b, index, self.env)));
-                    self.visit(base, &nested, depth)
+                    self.select(
+                        base,
+                        path,
+                        Projection::Index(domains::integer(b, index, self.scope())),
+                        depth,
+                    )
+                    .await
                 }
                 HirExpr::Record(args) => {
                     let Projection::Field(name) = key else {
@@ -357,7 +408,7 @@ impl<'a, 'b> Proof<'a, 'b> {
                     for arg in args.get(b.args())?.iter().rev() {
                         found = match *arg {
                             HirArg::Named(k, v) if b.text(k) == Some(name) => {
-                                Some(self.visit(v, rest, depth))
+                                Some(self.visit(v, rest, depth).await)
                             }
                             HirArg::Spread(v)
                                 if self.owner == self.checker.owner
@@ -365,7 +416,7 @@ impl<'a, 'b> Proof<'a, 'b> {
                                         self.checker.resolver.types.field(ty, name).is_some()
                                     }) =>
                             {
-                                Some(self.visit(v, path, depth))
+                                Some(self.visit(v, path, depth).await)
                             }
                             _ => continue,
                         };
@@ -381,7 +432,8 @@ impl<'a, 'b> Proof<'a, 'b> {
                     for (i, arg) in args.get(b.args())?.iter().enumerate() {
                         let HirArg::Value(v) = *arg else { return None };
                         if index.is_none_or(|n| usize::try_from(n) == Ok(i)) {
-                            found = Some(found.unwrap_or(Null).join(self.visit(v, rest, depth)));
+                            found =
+                                Some(found.unwrap_or(Null).join(self.visit(v, rest, depth).await));
                         }
                     }
                     found?

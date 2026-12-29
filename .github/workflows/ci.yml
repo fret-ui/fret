@@ -287,6 +287,8 @@ jobs:
           args=(--locked --config "$config" --target-dir "$RUNNER_TEMP/stack-target")
           cargo test "${args[@]}" --manifest-path kits/Cargo.toml -p fret-editor-core --lib traversal_stack_and_allocations
           cargo test "${args[@]}" --manifest-path kits/Cargo.toml -p fret-editor --test live_editor_surface editor_fits_one_mib_stack
+          cargo test "${args[@]}" -p fret-compiler --test integration compiler_ratchets::adversarial_nesting_fits_one_mib_stack
+          cargo test "${args[@]}" -p fret-compiler --test integration compiler_ratchets::compiler_does_not_depend_on_stack_outlining
           cargo test "${args[@]}" -p fret-host --example editor workbench_and_deep_blueprint_fit_a_one_mib_stack
           cargo test "${args[@]}" -p fret-data --features hot-reload --test suite deep_blueprint::
 

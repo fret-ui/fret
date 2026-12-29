@@ -330,10 +330,15 @@ impl Image {
                     opcode: OP_LOAD_TOKEN,
                     a: IMPORTED_SCHEMA_ID,
                     b,
-                } = &mut expr.kind
-                    && let Some(&new) = relocated.get(b)
+                } = expr.kind
+                    && let Some(&new) = relocated.get(&b)
+                    && new != b
                 {
-                    *b = new;
+                    expr.kind = E::Load {
+                        opcode: OP_LOAD_TOKEN,
+                        a: IMPORTED_SCHEMA_ID,
+                        b: new,
+                    };
                 }
             });
         }
@@ -749,7 +754,7 @@ impl Image {
             return Ok(1);
         }
         halves(bytes, [index, u16::from(kind)]);
-        let raw = match expression::constant(value.clone(), Some(ty))?.kind {
+        let raw = match expression::constant(value.clone(), Some(ty))?.into_kind() {
             E::Constant(Constant::Color(color)) => {
                 verify_static_rgba_slot(
                     color.map(f32::from_bits),
@@ -838,7 +843,7 @@ impl Image {
             .ok_or(INVALID)?;
             count(pos)
         };
-        for (key, val) in fields {
+        for (key, val) in fields.iter() {
             match (key.as_str(), val) {
                 ("font_family", V::String(family)) => {
                     slots[0][0] |= 1 << 0;

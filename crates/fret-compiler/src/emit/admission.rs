@@ -30,7 +30,7 @@ pub(super) fn derive_min<'a>(
     }
 
     let symbols = Symbols::read(section(SectionKind::StringAndSymPool).ok_or(INVALID)?)?;
-    let mut dags = Dags::read(section(SectionKind::FlatExprDag))?;
+    let mut dags = Dags::read(section(SectionKind::FlatExprDag), BundleRole::Mod)?;
     let pools = Pools::read(&section)?;
     if let Some(styles) = section(SectionKind::SkinAndKeyframe) {
         let mut records = Records(styles);
@@ -227,6 +227,26 @@ impl Pools {
     }
 }
 
+impl super::dag::EncodedDags {
+    /// Count the actual instructions after dominance-scoped reuse. A shared
+    /// expression can occupy one register or one per conditional arm.
+    pub(crate) fn count_dynamic_slots(
+        &self,
+        role: BundleRole,
+        pooled: impl Iterator<Item = u32>,
+        admission: &mut StaticAdmissionSummary,
+    ) -> Result<(), LoadError> {
+        if self.bytes.is_empty() {
+            return Ok(());
+        }
+        let mut dags = Dags::read(Some(&self.bytes), role)?;
+        for id in pooled {
+            *dags.static_bindings.get_mut(id as usize).ok_or(INVALID)? = true;
+        }
+        dags.count_dynamic_slots(admission)
+    }
+}
+
 struct Dags<'a> {
     directory: &'a [[u8; 16]],
     ops: &'a [[u8; 8]],
@@ -234,7 +254,7 @@ struct Dags<'a> {
 }
 
 impl<'a> Dags<'a> {
-    fn read(section: Option<&'a [u8]>) -> Result<Self, LoadError> {
+    fn read(section: Option<&'a [u8]>, role: BundleRole) -> Result<Self, LoadError> {
         let Some(section) = section else {
             return Ok(Self {
                 directory: &[],
@@ -242,7 +262,7 @@ impl<'a> Dags<'a> {
                 static_bindings: Vec::new(),
             });
         };
-        let (count, base) = verify_flat_expr_dag_directory(section, BundleRole::Mod)?;
+        let (count, base) = verify_flat_expr_dag_directory(section, role)?;
         let directory = section.get(16..base).ok_or(INVALID)?.as_chunks::<16>().0;
         let ops = section.get(base..).ok_or(INVALID)?.as_chunks::<8>().0;
         Ok(Self {

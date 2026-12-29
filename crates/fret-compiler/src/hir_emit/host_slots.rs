@@ -522,10 +522,7 @@ fn host_slot_key(
     }
     let expr = key_expr?;
     let val = resolver.eval_const_expr(origin, body, expr, &BTreeMap::new(), None)?;
-    match val {
-        V::String(s) if !s.is_empty() => Some(s),
-        _ => None,
-    }
+    val.into_string().filter(|s| !s.is_empty())
 }
 
 fn merge_sequence(combined: &mut Attachments, next: Attachments) {

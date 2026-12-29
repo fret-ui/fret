@@ -78,25 +78,29 @@ impl Types {
     /// Shadow lowering produces canonical records, lists, nulls and conditional
     /// alternatives. Sum simultaneous layers and take the peak across alternatives.
     fn mod_shadow_cost(&self, profile: &MountProfile, value: &Expr) -> Option<(u16, f32)> {
-        if let ExprKind::Branch { yes, no, .. } = &value.kind {
-            let (a, x) = self.mod_shadow_cost(profile, yes)?;
-            let (b, y) = self.mod_shadow_cost(profile, no)?;
-            return Some((a.max(b), x.max(y)));
+        let mut costs = std::collections::HashMap::<_, Option<(u16, f32)>>::new();
+        for node in value.postorder() {
+            let cost = |v: &Expr| costs.get(&v.id()).copied().flatten();
+            let result = match &node.kind {
+                ExprKind::Branch { yes, no, .. } => cost(yes)
+                    .zip(cost(no))
+                    .map(|((a, x), (b, y))| (a.max(b), x.max(y))),
+                _ if self.list_elem(node.ty).is_none() => {
+                    mod_property_cost(self, profile, "box_shadow", node)
+                }
+                ExprKind::Composite { slots } => {
+                    slots
+                        .iter()
+                        .try_fold((0u16, 0f32), |(count, peak), (_, layer)| {
+                            let (n, r) = cost(layer)?;
+                            Some((count.checked_add(n)?, peak.max(r)))
+                        })
+                }
+                _ => None,
+            };
+            costs.insert(node.id(), result);
         }
-        if self.list_elem(value.ty).is_none() {
-            return mod_property_cost(self, profile, "box_shadow", value);
-        }
-        let ExprKind::Composite { slots } = &value.kind else {
-            return None;
-        };
-        let mut count = 0;
-        let mut peak = 0.0_f32;
-        for (_, layer) in slots {
-            let (cost, radius) = self.mod_shadow_cost(profile, layer)?;
-            count += cost;
-            peak = peak.max(radius);
-        }
-        Some((count, peak))
+        costs.remove(&value.id()).flatten()
     }
 
     pub(crate) fn mod_shadow_list(
@@ -114,12 +118,12 @@ impl Types {
                 vec![("blur".into(), blur.ty), ("layers".into(), layers.ty)],
             )
             .ok()?;
-        let record = Expr {
+        let record = Expr::new(
             ty,
-            kind: ExprKind::Composite {
+            ExprKind::Composite {
                 slots: vec![(0, blur), (1, layers)],
             },
-        };
+        );
         Some((record, count.saturating_sub(1)))
     }
 }

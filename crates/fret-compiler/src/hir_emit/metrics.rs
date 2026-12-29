@@ -224,25 +224,35 @@ fn text_style_ordinals_match_the_interned_metric_pool() {
 /// A dynamic choice between interned styles selects their schema/slot address.
 /// Resolve the address against the active theme only after the choice is made.
 pub(super) fn style_selection(value: &Expr) -> Option<Expr> {
-    match &value.kind {
-        E::Load {
-            opcode: OP_LOAD_TOKEN,
-            a,
-            b,
-        } if *a >= 2 => Some(crate::model::expr::load(TY_U64_ID, OP_LOAD_TOKEN, *a, *b)),
-        // A parameter can also be supplied by a structural style literal. Keep
-        // its declared type until the VM sees the caller's representation.
-        E::Load {
-            opcode: OP_LOAD_PARAM,
-            ..
-        } => Some(value.clone()),
-        E::Branch { condition, yes, no } => {
-            let yes = style_selection(yes)?;
-            let no = style_selection(no)?;
-            (yes.ty == no.ty).then(|| expression::branch((**condition).clone(), yes, no))
-        }
-        _ => None,
-    }
+    value
+        .map_branches(
+            |node| match node.kind {
+                E::Load {
+                    opcode: OP_LOAD_TOKEN,
+                    a,
+                    b,
+                } if a >= 2 => Ok(Some(crate::model::expr::load(
+                    TY_U64_ID,
+                    OP_LOAD_TOKEN,
+                    a,
+                    b,
+                ))),
+                // Preserve opaque handles passed as structural style parameters.
+                E::Load {
+                    opcode: OP_LOAD_PARAM,
+                    ..
+                } => Ok(Some(node.clone())),
+                E::Branch { .. } => Ok(None),
+                _ => Err(()),
+            },
+            |condition, yes, no| {
+                if yes.ty != no.ty {
+                    return Err(());
+                }
+                Ok(expression::branch(condition, yes, no))
+            },
+        )
+        .ok()
 }
 
 #[test]
