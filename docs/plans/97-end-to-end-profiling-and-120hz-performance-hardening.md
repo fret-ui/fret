@@ -1,6 +1,6 @@
 # Plan 97 — End-to-End Frame-Time Profiling, Cross-Framework Benchmark Parity, and 120 Hz Performance Hardening
 
-**Status:** Planned (Scheduled immediately after [Plan 96](./96-compiler-schema-worklist-and-pso-abi-hardening.md) lands on `main` and prior to `v0.1.0` freeze)  
+**Status:** In Progress (`97-W1` Unified Stage-Breakdown Perf Harness, Chrome Trace exporter, and RTX 4090 `--release` baselines merged to `main` in [docs/benchmarks.md](../benchmarks.md); `97-W2` Top-3 Structural Bottleneck Optimization ready next)  
 **Specs:** [Core Contracts](../contracts.md), [Architecture](../architecture.md), [ADR-0021](../adr/0021-shared-drawlist.md), [ADR-0023](../adr/0023-measured-cache-admission.md), [ADR-0028](../adr/0028-arena-ir-compiler-and-query-engine.md), [ADR-0032](../adr/0032-intrinsic-schema-emit-firewall-and-pso-cache-abi.md)
 
 ## Goal
