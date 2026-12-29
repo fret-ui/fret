@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, Metadata},
     io::{self, Read},
     path::{Component, Path, PathBuf},
@@ -18,8 +18,9 @@ use fret_tooling::{
     Source,
     catalog::{ProjectCatalog, discover_project_manifest},
     project::{
-        PackageManifest, ProjectCompilation, ProjectCompileSession, ProjectFiles,
-        enclosing_workspace, package_import, read_manifest_with_workspace,
+        CompileOptions, LintLevel, MemoryPackageFs, PackageManifest, ProjectCompilation,
+        ProjectCompileSession, ProjectFiles, enclosing_workspace, normalize_contained_path,
+        package_import, read_manifest_with_workspace,
     },
     registry_lock::FRET_LOCK_FILE,
 };
@@ -66,7 +67,7 @@ impl Sources {
         self.resolve_with_recovery(input, true)
     }
 
-    fn input_path(&self, input: &Path) -> io::Result<PathBuf> {
+    pub(super) fn input_path(&self, input: &Path) -> io::Result<PathBuf> {
         if !package_path(input)
             && !input.is_absolute()
             && let Some(root) = self
@@ -104,16 +105,23 @@ impl Sources {
                     .unwrap_or(Path::new(".")),
             )?
         };
+        let ceiling = configured_root.map(std::path::absolute).transpose()?;
         let manifest = discover_project_manifest(&starting_dir, |dir| {
-            if let Some(root) = &self.pinned_root
-                && !dir.starts_with(root.path())
-            {
+            if ceiling.as_ref().is_some_and(|root| !dir.starts_with(root)) {
                 return Ok(Vec::new());
             }
             fs::read_dir(dir)?
                 .map(|entry| entry.map(|entry| entry.file_name()))
                 .collect()
         })?;
+        let manifest = if path.extension().is_some_and(|ext| ext == "fret")
+            && let Some(candidate) = &manifest
+            && workspace_only(candidate)?
+        {
+            None
+        } else {
+            manifest
+        };
         let package = manifest.as_deref().and_then(Path::parent);
         let root = configured_root.or(package).unwrap_or_else(|| {
             starting_dir
@@ -236,6 +244,7 @@ impl Sources {
             ProjectCatalog::load(manifest.as_deref(), self.catalog.as_deref(), read_catalog)?;
         let files = Files {
             session: ProjectCompileSession::default(),
+            build_inputs: None,
             root,
             packages,
             roots,
@@ -250,7 +259,19 @@ impl Sources {
     }
 }
 
+// A workspace coordinates packages but cannot own a loose entry. Leave malformed
+// manifests to the regular catalog and compiler diagnostics.
+fn workspace_only(path: &Path) -> io::Result<bool> {
+    let parent = dunce::canonicalize(path.parent().ok_or(io::ErrorKind::NotFound)?)?;
+    let bytes = read_source(&parent, path)?;
+    Ok(std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|source| toml::from_str::<toml::Table>(source).ok())
+        .is_some_and(|table| table.contains_key("workspace") && !table.contains_key("package")))
+}
+
 pub(super) struct Files {
+    build_inputs: Option<RefCell<BTreeSet<PathBuf>>>,
     session: ProjectCompileSession,
     root: DiskRoot,
     packages: BTreeMap<String, DiskRoot>,
@@ -366,6 +387,177 @@ fn directory_identity(metadata: &Metadata) -> (u64, u64) {
 }
 
 impl Files {
+    pub(super) fn set_lint_overrides(&mut self, flags: &[(String, LintLevel)]) {
+        self.session = ProjectCompileSession::default().with_lint_overrides(flags.to_vec());
+    }
+
+    pub(super) fn lint_overrides(&self) -> &[(String, LintLevel)] {
+        self.session.lint_overrides()
+    }
+
+    pub(super) fn record_build_inputs(&mut self) {
+        let mut paths = BTreeSet::new();
+        paths.extend(self.catalog.path().map(Path::to_owned));
+        if self.lock.is_some() {
+            paths.insert(self.root().join(FRET_LOCK_FILE));
+        }
+        self.build_inputs = Some(RefCell::new(paths));
+    }
+
+    pub(super) fn into_build_inputs(self) -> BTreeSet<PathBuf> {
+        self.build_inputs
+            .map(RefCell::into_inner)
+            .unwrap_or_default()
+    }
+
+    /// Standalone documents need a dependency table when other packages are mounted.
+    pub(super) fn has_standalone_dependencies(&self, entry: &AssetUri) -> bool {
+        self.builtin
+            || self
+                .packages
+                .keys()
+                .any(|id| Some(id.as_str()) != entry.package_id())
+    }
+
+    /// Mount the provider scope as the source root and resolve resources next to the entry.
+    /// Only the source namespace gains a synthetic src/ prefix. Logical URIs and
+    /// dependency paths always refer to the provider's original files.
+    pub(super) fn compile_standalone(
+        &self,
+        entry: &AssetUri,
+        provider: &mut dyn AssetProvider,
+        options: CompileOptions,
+    ) -> CliResult<ProjectCompilation> {
+        let directory = AssetDirectory::of(entry).ok_or("expected a file entry")?;
+        let filename = entry.rel_path();
+        let root = Path::new("standalone");
+        let source_root = root.join("src");
+        let scope = Path::new(entry.package_id().unwrap_or_default());
+        let logical = |path: &Path, listing: bool| -> Option<String> {
+            if (listing || path.extension().is_some_and(|ext| ext == "fret"))
+                && let Ok(relative) = path.strip_prefix(&source_root)
+            {
+                logical_name(&scope.join(relative)).ok()
+            } else if let Ok(relative) = path.strip_prefix(root) {
+                logical_name(&Path::new(directory.as_str()).join(relative)).ok()
+            } else if path.to_str()?.starts_with('@') {
+                logical_name(path).ok()
+            } else {
+                None
+            }
+        };
+        let embedded = self
+            .builtin
+            .then(|| builtin::packages(Path::new("")))
+            .transpose()?;
+        let provider = RefCell::new(provider);
+        let read = |name: &str| -> Option<Vec<u8>> {
+            let uri = AssetUri::new(name).ok()?;
+            if let Some(package) = uri.package_id()
+                && !self.packages.contains_key(package)
+            {
+                return embedded.as_ref()?.read(Path::new(name));
+            }
+            let AssetStatus::Ready { bytes, .. } = provider.borrow_mut().fetch(name) else {
+                return None;
+            };
+            if let Some(inputs) = &self.build_inputs
+                && let Some(path) = self.disk_path(&uri)
+            {
+                inputs.borrow_mut().insert(path);
+            }
+            Some(bytes.as_ref().to_vec())
+        };
+        // A loose document has no authored dependency table. Discover package imports
+        // across its local modules, keeping those exact bytes for the compiler.
+        let mut modules = BTreeMap::new();
+        let mut dependencies = toml::Table::new();
+        if self.has_standalone_dependencies(entry) {
+            let mut pending = vec![filename.to_owned()];
+            while let Some(relative) = pending.pop() {
+                let path = source_root.join(&relative);
+                if modules.contains_key(&path) {
+                    continue;
+                }
+                let Some(name) = logical(&path, false) else {
+                    continue;
+                };
+                let Some(bytes) = read(&name) else {
+                    continue;
+                };
+                if let Ok(text) = std::str::from_utf8(&bytes) {
+                    let index = fret_tooling::semantic::DocumentIndex::new(name, text);
+                    for import in index.imports() {
+                        if import.path.starts_with("./") || import.path.starts_with("../") {
+                            let dir = relative.rsplit_once('/').map_or("", |(dir, _)| dir);
+                            if let Ok(next) = normalize_contained_path(
+                                &MemoryPackageFs::new(),
+                                "",
+                                dir,
+                                &import.path,
+                            ) {
+                                pending.push(next);
+                            }
+                        } else if let Some((package, _)) = package_import(&import.path)
+                            && (self.packages.contains_key(package)
+                                || embedded.as_ref().is_some_and(|assets| {
+                                    assets.uri(&Path::new(package).join("fret.toml")).is_some()
+                                }))
+                        {
+                            dependencies.insert(package.to_owned(), "*".into());
+                        }
+                    }
+                }
+                modules.insert(path, bytes);
+            }
+        }
+        let manifest = format!(
+            "[package]\nname='standalone'\nversion='0.1.0'\nrole='app'\nentry={}\n[dependencies]\n{}",
+            toml::Value::String(format!("src/{filename}")),
+            toml::to_string(&dependencies)?
+        );
+        let fs = ProjectFiles::new(
+            |path| {
+                if path == root.join("fret.toml") {
+                    return Some(manifest.as_bytes().to_vec());
+                }
+                modules
+                    .get(path)
+                    .cloned()
+                    .or_else(|| read(&logical(path, false)?))
+            },
+            |path| {
+                if path == root {
+                    return Some(vec!["src".into(), "fret.toml".into()]);
+                }
+                let name = logical(path, true)?;
+                let mut provider = provider.borrow_mut();
+                let dir = AssetDirectory::new(provider.package_roots(), &name).ok()?;
+                match provider.discover(&dir) {
+                    AssetDiscovery::Entries(entries) => Some(entries),
+                    _ => None,
+                }
+            },
+            |path| {
+                logical(path, false)
+                    .and_then(|name| AssetUri::new(&name).ok())
+                    .and_then(|uri| self.disk_path(&uri))
+                    .is_some_and(|path| {
+                        dunce::canonicalize(&path).is_ok_and(|target| target != path)
+                    })
+            },
+        );
+        self.session
+            .compile_with_options(
+                &self.catalog.package_files(&fs, root),
+                root,
+                |path| logical(path, false).unwrap_or_else(|| path.display().to_string()),
+                None,
+                options,
+            )
+            .ok_or_else(|| "could not compile standalone entry".into())
+    }
+
     pub(super) fn package_manifest(
         &self,
         package: &str,
@@ -469,7 +661,7 @@ impl Files {
             if let Some((id, _)) = self.packages.iter().find(|(id, directory)| {
                 projections.contains_key(*id) && directory.directory.path() == package
             }) {
-                return installed::compile_with_overlay(
+                let compiled = installed::compile_with_overlay(
                     &self.session,
                     id,
                     self.packages
@@ -478,7 +670,14 @@ impl Files {
                     None,
                     |name| self.roots.resolve(name).ok().as_ref().and_then(&overlay),
                     budget,
-                );
+                )?;
+                if let Some(inputs) = &self.build_inputs {
+                    for (path, _) in compiled.input_files() {
+                        let uri = AssetUri::new(&format!("@{}", logical_name(&path).ok()?)).ok()?;
+                        inputs.borrow_mut().insert(self.disk_path(&uri)?);
+                    }
+                }
+                return Some(compiled);
             }
         }
         let parent = package.parent()?;
@@ -526,6 +725,9 @@ impl Files {
                     })
                     .flatten();
                 if let Some(bytes) = disk {
+                    if let Some(inputs) = &self.build_inputs {
+                        inputs.borrow_mut().insert(physical.clone());
+                    }
                     origins
                         .borrow_mut()
                         .insert(path.to_owned(), disk_origin(&physical));

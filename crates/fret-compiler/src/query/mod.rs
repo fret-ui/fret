@@ -18,7 +18,9 @@ use crate::{
 };
 pub use frontend::FrontendStatus;
 use frontend::Snapshot;
-pub use library::{CompiledLibrary, LoadedProject, PublicExportSymbol, PublicNominalDef};
+pub use library::{
+    CompiledLibrary, LoadedProject, PublicExportSymbol, PublicNominalDef, SharedCompiledLibraries,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -195,16 +197,23 @@ use QueryKind as Q;
 /// Interned root-catalog context identifier for root-sensitive semantic queries
 /// (Salsa `interned` / `rustc` `ParamEnv` pattern).
 ///
-/// `CatalogCtxId::EMPTY` (`0`) is shared across all roots that declare no custom
+/// `CatalogCtxId::EMPTY` is shared across all roots that declare no custom
 /// manifest `[controls]` catalog so shared libraries achieve 100% cache reuse.
 /// Distinct root manifest catalogs intern to distinct IDs so heterogeneous roots
 /// sharing a library coexist in [`QueryDb`] without read-side revision mutations or
 /// cache thrashing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub(super) struct CatalogCtxId(u32);
+pub(super) enum CatalogCtxId {
+    #[default]
+    Empty,
+    Manifest(u32),
+    // The host replaces only the root catalog. A library retains its local
+    // controls when checked as a dependency of a different root.
+    Host(PackageId),
+}
 
 impl CatalogCtxId {
-    pub(super) const EMPTY: Self = Self(0);
+    pub(super) const EMPTY: Self = Self::Empty;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -333,7 +342,7 @@ enum Value {
     Binary(Arc<[u8]>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Memo {
     anchors: Box<[Option<anchors::DiagnosticAnchor>]>,
     changed_at: Revision,
@@ -344,8 +353,9 @@ struct Memo {
 }
 
 /// A session owns all inputs, clock stamps, and memoized query results.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct QueryDb {
+    shared: Arc<BTreeMap<String, library::FrozenPackage>>,
     revision: Revision,
     sources: BTreeMap<FileId, (Arc<str>, Revision)>,
     manifests: BTreeMap<FileId, Manifest>,
@@ -368,7 +378,7 @@ pub struct QueryDb {
     capacity: usize,
     request_depth: u32,
     catalog_ctx_ids: BTreeMap<[u8; 32], CatalogCtxId>,
-    catalog_ctx_digests: Vec<Option<[u8; 32]>>,
+    catalog_ctx_digests: Vec<[u8; 32]>,
     stats: BTreeMap<Q, QueryStats>,
 }
 
@@ -392,10 +402,11 @@ impl QueryDb {
     /// Bound the number of resident records between requests.
     pub fn new(capacity: usize) -> Self {
         Self {
+            shared: Arc::default(),
             capacity,
             request_depth: 0,
             catalog_ctx_ids: BTreeMap::new(),
-            catalog_ctx_digests: vec![None],
+            catalog_ctx_digests: Vec::new(),
             revision: 0,
             sources: BTreeMap::new(),
             manifests: BTreeMap::new(),
@@ -554,14 +565,9 @@ impl QueryDb {
         &self.host_tags.0
     }
 
-    /// Purely interns the effective root manifest catalog digest for `root` without
-    /// mutating `self.revision`, collapsing empty or globally overridden roots to
-    /// [`CatalogCtxId::EMPTY`].
+    /// Interns the effective root catalog without advancing the input revision.
     pub(super) fn catalog_ctx_for_root(&mut self, root: PackageId) -> CatalogCtxId {
         self.ensure_catalog_view(root);
-        if self.control_catalog.0.is_some() {
-            return CatalogCtxId::EMPTY;
-        }
         let Some(digest) = self
             .catalogs
             .get(&root)
@@ -569,15 +575,18 @@ impl QueryDb {
         else {
             return CatalogCtxId::EMPTY;
         };
+        if self.control_catalog.0.is_some() {
+            return CatalogCtxId::Host(root);
+        }
         if let Some(&id) = self.catalog_ctx_ids.get(&digest) {
             return id;
         }
         let Ok(raw) = u32::try_from(self.catalog_ctx_digests.len()) else {
             return CatalogCtxId::EMPTY;
         };
-        let id = CatalogCtxId(raw);
+        let id = CatalogCtxId::Manifest(raw);
         self.catalog_ctx_ids.insert(digest, id);
-        self.catalog_ctx_digests.push(Some(digest));
+        self.catalog_ctx_digests.push(digest);
         id
     }
 

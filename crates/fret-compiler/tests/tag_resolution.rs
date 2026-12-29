@@ -298,3 +298,61 @@ fn incomplete_discovery_suppresses_import_edits() {
         assert_eq!(unknown(&output, "Widget").suggestion, None);
     }
 }
+
+#[test]
+fn frozen_controls_keep_their_local_catalog_across_root_views() {
+    use fret_compiler::{SharedCompiledLibraries, compile_package_with_libraries};
+    for transitive in [false, true] {
+        let (path, library) = if transitive {
+            ("base", "ui")
+        } else {
+            ("lib_controls", "lib_controls")
+        };
+        let mut fs = app(
+            &format!(
+                "import {{ Widget }} from \"{library}\"\nexport component Main() {{ Widget() }}"
+            ),
+            &format!("[dependencies]\n{library}={{path='../{library}'}}"),
+        );
+        fs.insert_text(format!("{path}/fret.toml"), format!("[package]\nname='{path}'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/knob.fret'\n[controls]\ncatalog='controls.json'"));
+        fs.insert_text(format!("{path}/controls.json"), KNOB);
+        let component = if transitive { "Dial" } else { "Widget" };
+        source(
+            &mut fs,
+            &format!("{path}/src/knob.fret"),
+            &format!("export component {component}() {{ studio::knob(gain: 0.5) }}"),
+        );
+        if transitive {
+            fs.insert_text("ui/fret.toml", "[package]\nname='ui'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/ui.fret'\n[dependencies]\nbase={path='../base'}");
+            source(
+                &mut fs,
+                "ui/src/ui.fret",
+                "import { Dial } from \"base\"\nexport component Widget() { Dial() }",
+            );
+        }
+        let shared = SharedCompiledLibraries::compile(&fs, &[library], None).unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            shared.get(&format!("./{library}")).unwrap(),
+            shared.get(library).unwrap()
+        ));
+        assert!(!shared.get(path).unwrap().has_errors());
+        let options = CompileOptions::default();
+        let cold = compile(&fs);
+        emitted(&cold);
+        let linked = compile_package_with_libraries(&fs, "app", None, &options, &shared);
+        assert_eq!(linked.diagnostics, cold.diagnostics);
+        assert_eq!(linked.fretb, cold.fretb);
+        let host = ControlCatalog::from_json(&KNOB.replace("knob", "slider")).unwrap();
+        let cold = compile_package_with_catalog(&fs, "app", None, &options, &host);
+        emitted(&cold);
+        let mut worker = shared.worker();
+        worker.set_control_catalog(Some(host.clone()));
+        worker
+            .compiled_library(shared.get(path).unwrap().package_id)
+            .unwrap();
+        let linked =
+            worker.compile_package_output(&fs, "app", None, &options, Some(&host), &[], false);
+        assert_eq!(linked.diagnostics, cold.diagnostics);
+        assert_eq!(linked.fretb, cold.fretb);
+    }
+}

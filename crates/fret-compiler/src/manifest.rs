@@ -16,72 +16,10 @@ pub const MANIFEST_FILENAME: &str = "fret.toml";
 /// Exact required lockfile filename (`E601_MANIFEST_CASE_MISMATCH` on case variants).
 pub const LOCKFILE_FILENAME: &str = "fret.lock";
 
-// Both the package linker and standalone document loader parse manifests synchronously.
-// Keep the command scope local to this thread and restore it on nested checks and unwinding.
-#[derive(Clone, Default)]
-struct CheckLintState {
-    flags: Vec<(String, LintLevel)>,
-    standalone_policy: Option<ResolvedLintConfig>,
-}
-
-thread_local! {
-    static CHECK_LINTS: std::cell::RefCell<CheckLintState> = const {
-        std::cell::RefCell::new(CheckLintState {
-            flags: Vec::new(),
-            standalone_policy: None,
-        })
-    };
-}
-
-struct RestoreCheckLints(CheckLintState);
-
-impl Drop for RestoreCheckLints {
-    fn drop(&mut self) {
-        CHECK_LINTS.set(std::mem::take(&mut self.0));
-    }
-}
-
-/// Run a synchronous source check with ordered lint overrides for the selected package.
-pub fn with_check_lints<T>(flags: &[(String, LintLevel)], check: impl FnOnce() -> T) -> T {
-    let previous = CHECK_LINTS.replace(CheckLintState {
-        flags: flags.to_vec(),
-        standalone_policy: None,
-    });
-    let _restore = RestoreCheckLints(previous);
-    check()
-}
-
-/// Run a synchronous standalone check reusing a pre-validated CLI lint policy on synthetic
-/// manifests without re-emitting command-level diagnostics per file.
-pub fn with_standalone_lint_policy<T>(policy: ResolvedLintConfig, check: impl FnOnce() -> T) -> T {
-    let previous = CHECK_LINTS.with_borrow_mut(|state| {
-        let prev = state.clone();
-        state.standalone_policy = Some(policy);
-        prev
-    });
-    let _restore = RestoreCheckLints(previous);
-    check()
-}
-
-/// Read flags for diagnostics produced outside the package compiler.
-pub fn check_lints<T>(read: impl FnOnce(&[(String, LintLevel)]) -> T) -> T {
-    CHECK_LINTS.with_borrow(|state| read(&state.flags))
-}
-
-fn check_lint_state<T>(read: impl FnOnce(&CheckLintState) -> T) -> T {
-    CHECK_LINTS.with_borrow(read)
-}
-
 /// Hostless virtual filesystem seam for manifest discovery, source loading, and asset probing.
 ///
 /// Paths use forward-slash relative or root-anchored strings (e.g. `""`, `"src/app.fret"`, `"pkg_a"`).
 pub trait PackageFs {
-    /// Selected package for check overrides, relative to this filesystem.
-    /// Standalone source loaders mount their synthetic package at the root.
-    fn lint_root(&self) -> &str {
-        ""
-    }
-
     /// Lists exact on-disk entry names (basenames) directly inside `dir`, preserving exact case.
     fn list_dir(&self, dir: &str) -> Option<Vec<String>>;
 
@@ -129,6 +67,92 @@ pub trait PackageFs {
     /// Returns `true` if `path` traverses a symlink escaping the package root.
     fn is_symlink_escape(&self, _path: &str) -> bool {
         false
+    }
+}
+
+/// Records normalized paths, including failed probes and directory listings.
+/// Each compilation can own its recorder while borrowing the same provider.
+#[derive(Debug)]
+pub struct RecordingPackageFs<'a, Fs: PackageFs + ?Sized> {
+    inner: &'a Fs,
+    paths: std::cell::RefCell<BTreeSet<String>>,
+}
+
+impl<'a, Fs: PackageFs + ?Sized> RecordingPackageFs<'a, Fs> {
+    /// Starts an empty read set.
+    pub fn new(inner: &'a Fs) -> Self {
+        Self {
+            inner,
+            paths: Default::default(),
+        }
+    }
+
+    /// Takes the sorted read set. Relative and anchored roots are distinct.
+    pub fn into_paths(self) -> BTreeSet<String> {
+        self.paths.into_inner()
+    }
+
+    fn record(&self, path: &str) {
+        let path = path.replace('\\', "/");
+        let relative = path.trim_start_matches('/');
+        let normalized =
+            normalize_lexical_relative_path("", if relative.is_empty() { "." } else { relative })
+                .map(|name| {
+                    if path.starts_with('/') {
+                        format!("/{name}")
+                    } else {
+                        name
+                    }
+                })
+                .unwrap_or(path);
+        self.paths.borrow_mut().insert(normalized);
+    }
+}
+
+impl<Fs: PackageFs + ?Sized> PackageFs for RecordingPackageFs<'_, Fs> {
+    fn list_dir(&self, path: &str) -> Option<Vec<String>> {
+        self.record(path);
+        self.inner.list_dir(path)
+    }
+
+    fn list_import_dir(&self, path: &str) -> Option<Vec<String>> {
+        self.record(path);
+        self.inner.list_import_dir(path)
+    }
+
+    fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        self.record(path);
+        self.inner.read_bytes(path)
+    }
+
+    fn source_bytes(&self, path: &str) -> Option<std::borrow::Cow<'_, [u8]>> {
+        self.record(path);
+        self.inner.source_bytes(path)
+    }
+
+    fn shared_source(&self, path: &str) -> Option<std::sync::Arc<str>> {
+        self.record(path);
+        self.inner.shared_source(path)
+    }
+
+    fn source_text(&self, path: &str) -> Option<std::borrow::Cow<'_, str>> {
+        self.record(path);
+        self.inner.source_text(path)
+    }
+
+    fn read_utf8(&self, path: &str) -> Option<String> {
+        self.record(path);
+        self.inner.read_utf8(path)
+    }
+
+    fn asset_image_extent(&self, path: &str) -> Option<(u32, u32)> {
+        self.record(path);
+        self.inner.asset_image_extent(path)
+    }
+
+    fn is_symlink_escape(&self, path: &str) -> bool {
+        self.record(path);
+        self.inner.is_symlink_escape(path)
     }
 }
 
@@ -231,6 +255,10 @@ fn join_path(base: &str, name: &str) -> String {
     } else {
         format!("{base}/{name}")
     }
+}
+
+pub(crate) fn valid_path(path: &str) -> bool {
+    !path.contains(['\\', ':']) && !path.chars().any(char::is_control)
 }
 
 /// Lexically normalizes a forward-slash relative path within a root, returning `None` if empty,
@@ -679,17 +707,12 @@ fn convert_dep(dep: RawDependency) -> DependencySpec {
     }
 }
 
-fn parse_lint_entries(
-    entries: &BTreeMap<String, RawLintEntry>,
-    manifest_path: &str,
-    flags: &[(String, LintLevel)],
-    workspace: bool,
-    diagnostics: &mut Vec<CompilerDiagnostic>,
-) -> ResolvedLintConfig {
-    let mut cfg = ResolvedLintConfig::default();
+type LintEntries = Vec<(String, LintSetting)>;
+
+fn lint_entries(entries: BTreeMap<String, RawLintEntry>) -> LintEntries {
     let mut settings: Vec<_> = entries
-        .iter()
-        .map(|(key, raw)| (key.as_str(), raw.to_setting()))
+        .into_iter()
+        .map(|(key, raw)| (key, raw.to_setting()))
         .collect();
     settings.sort_by_key(|(key, setting)| {
         let group = LintGroup::from_name(key).is_some();
@@ -700,8 +723,132 @@ fn parse_lint_entries(
             !group,
         )
     });
-    diagnostics.extend(cfg.configure(settings, flags, manifest_path, workspace));
-    cfg
+    settings
+}
+
+// Keep authored settings, including meta-lints, so a later request can replay
+// their diagnostics at its own levels without reading the filesystem again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ManifestLints {
+    workspace: Option<(String, LintEntries)>,
+    inherited: ResolvedLintConfig,
+    package: Option<LintEntries>,
+}
+
+impl ManifestLints {
+    fn workspace_config(
+        &self,
+        options: &crate::CompileOptions,
+        diagnostics: &mut Vec<CompilerDiagnostic>,
+    ) -> ResolvedLintConfig {
+        let mut config = ResolvedLintConfig::default();
+        if let Some((path, entries)) = &self.workspace {
+            diagnostics.extend(
+                config.configure(
+                    entries
+                        .iter()
+                        .map(|(key, setting)| (key.as_str(), *setting)),
+                    options.lint_overrides(),
+                    path,
+                    true,
+                ),
+            );
+        }
+        config
+    }
+
+    fn package_config(
+        &self,
+        path: &str,
+        options: &crate::CompileOptions,
+        diagnostics: &mut Vec<CompilerDiagnostic>,
+    ) -> ResolvedLintConfig {
+        if self.package.is_none()
+            && let crate::LintOptions::StandalonePolicy(policy) = &options.lints
+        {
+            return policy.clone();
+        }
+        let mut config = self.inherited.clone();
+        let entries = self.package.as_deref().unwrap_or_default();
+        diagnostics.extend(
+            config.configure(
+                entries
+                    .iter()
+                    .map(|(key, setting)| (key.as_str(), *setting)),
+                options.lint_overrides(),
+                path,
+                false,
+            ),
+        );
+        config
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        path: &str,
+        options: &crate::CompileOptions,
+        diagnostics: &mut Vec<CompilerDiagnostic>,
+    ) -> ResolvedLintConfig {
+        self.workspace_config(options, diagnostics);
+        // Discovery stops at an invalid ancestor before the member is read.
+        if self
+            .workspace
+            .as_ref()
+            .is_some_and(|(ancestor, _)| ancestor != path)
+            && diagnostics
+                .iter()
+                .any(|d| d.severity == crate::Severity::Error)
+        {
+            return ResolvedLintConfig::default();
+        }
+        self.package_config(path, options, diagnostics)
+    }
+
+    fn workspace(
+        &mut self,
+        ws: RawWorkspace,
+        path: &str,
+        options: &crate::CompileOptions,
+        diagnostics: &mut Vec<CompilerDiagnostic>,
+    ) -> WorkspaceManifest {
+        self.workspace = Some((path.to_owned(), lint_entries(ws.lints)));
+        WorkspaceManifest {
+            members: ws.members,
+            dependencies: ws
+                .dependencies
+                .into_iter()
+                .map(|(k, v)| (k, convert_dep(v)))
+                .collect(),
+            lints: self.workspace_config(options, diagnostics),
+        }
+    }
+
+    pub(crate) fn discover_workspace(
+        &mut self,
+        source: &str,
+        path: &str,
+        options: &crate::CompileOptions,
+        diagnostics: &mut Vec<CompilerDiagnostic>,
+    ) -> Option<WorkspaceManifest> {
+        #[derive(Deserialize)]
+        struct WorkspaceOnly {
+            workspace: Option<RawWorkspace>,
+        }
+        match toml::from_str::<WorkspaceOnly>(source) {
+            Ok(raw) => raw
+                .workspace
+                .map(|ws| self.workspace(ws, path, options, diagnostics)),
+            Err(err) => {
+                diagnostics.push(CompilerDiagnostic::error(
+                    "E608",
+                    path,
+                    None,
+                    format!("invalid fret.toml syntax: {err}"),
+                ));
+                None
+            }
+        }
+    }
 }
 
 /// Parses and validates a `fret.toml` string inside `package_root`, optionally inheriting `workspace_lints`.
@@ -710,6 +857,49 @@ pub fn parse_manifest(
     package_root: &str,
     toml_source: &str,
     workspace: Option<&WorkspaceManifest>,
+) -> (
+    Option<PackageManifest>,
+    Option<WorkspaceManifest>,
+    Vec<CompilerDiagnostic>,
+) {
+    parse_manifest_with_options(
+        fs,
+        package_root,
+        toml_source,
+        workspace,
+        &crate::CompileOptions::default(),
+    )
+}
+
+/// Parses a selected manifest with explicit lint policy. Dependency manifests use defaults.
+pub fn parse_manifest_with_options(
+    fs: &dyn PackageFs,
+    package_root: &str,
+    toml_source: &str,
+    workspace: Option<&WorkspaceManifest>,
+    options: &crate::CompileOptions,
+) -> (
+    Option<PackageManifest>,
+    Option<WorkspaceManifest>,
+    Vec<CompilerDiagnostic>,
+) {
+    parse_manifest_tracked(
+        fs,
+        package_root,
+        toml_source,
+        workspace,
+        options,
+        &mut ManifestLints::default(),
+    )
+}
+
+pub(crate) fn parse_manifest_tracked(
+    fs: &dyn PackageFs,
+    package_root: &str,
+    toml_source: &str,
+    workspace: Option<&WorkspaceManifest>,
+    options: &crate::CompileOptions,
+    inputs: &mut ManifestLints,
 ) -> (
     Option<PackageManifest>,
     Option<WorkspaceManifest>,
@@ -730,20 +920,9 @@ pub fn parse_manifest(
         }
     };
 
-    let parsed_ws = raw.workspace.map(|ws| {
-        let lints = check_lints(|flags| {
-            parse_lint_entries(&ws.lints, &manifest_path, flags, true, &mut diagnostics)
-        });
-        WorkspaceManifest {
-            members: ws.members,
-            dependencies: ws
-                .dependencies
-                .into_iter()
-                .map(|(k, v)| (k, convert_dep(v)))
-                .collect(),
-            lints,
-        }
-    });
+    let parsed_ws = raw
+        .workspace
+        .map(|ws| inputs.workspace(ws, &manifest_path, options, &mut diagnostics));
 
     let Some(pkg) = raw.package else {
         return (None, parsed_ws, diagnostics);
@@ -915,23 +1094,13 @@ pub fn parse_manifest(
     });
 
     let active_ws = workspace.or(parsed_ws.as_ref());
-    let lints = check_lint_state(|state| {
-        if package_root == fs.lint_root()
-            && raw.lints.is_none()
-            && let Some(policy) = &state.standalone_policy
-        {
-            return policy.clone();
-        }
-        let flags = if package_root == fs.lint_root() {
-            state.flags.as_slice()
-        } else {
-            &[]
-        };
-        let mut lints = match raw.lints {
-            None => ResolvedLintConfig::default(),
-            Some(RawLints::Workspace(RawWorkspaceLints { workspace: true })) => {
+    inputs.package = match raw.lints {
+        None => None,
+        Some(RawLints::Entries(entries)) => Some(lint_entries(entries)),
+        Some(RawLints::Workspace(setting)) => {
+            if setting.workspace {
                 if let Some(ws) = active_ws {
-                    ws.lints.clone()
+                    inputs.inherited = ws.lints.clone();
                 } else {
                     diagnostics.push(CompilerDiagnostic::error(
                         "E608",
@@ -939,25 +1108,12 @@ pub fn parse_manifest(
                         None,
                         "`[lints] workspace = true` requires an enclosing `[workspace.lints]`",
                     ));
-                    ResolvedLintConfig::default()
                 }
             }
-            Some(RawLints::Workspace(RawWorkspaceLints { workspace: false })) => {
-                ResolvedLintConfig::default()
-            }
-            Some(RawLints::Entries(entries)) => {
-                return parse_lint_entries(
-                    &entries,
-                    &manifest_path,
-                    flags,
-                    false,
-                    &mut diagnostics,
-                );
-            }
-        };
-        diagnostics.extend(lints.apply_overrides(flags, &manifest_path));
-        lints
-    });
+            Some(Vec::new())
+        }
+    };
+    let lints = inputs.package_config(&manifest_path, options, &mut diagnostics);
 
     let dependencies = raw
         .dependencies

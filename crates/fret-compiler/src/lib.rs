@@ -38,9 +38,10 @@ pub use library_api::{
 pub use manifest::{
     ControlsSpec, CursorAssetSpec, DependencySpec, FontFamilySpec, I18nSpec, LOCKFILE_FILENAME,
     MANIFEST_FILENAME, ManifestUsageReport, MemoryPackageFs, ModTargetSpec, PackageFs,
-    PackageManifest, PackageRole, SemVer, SemVerRange, WorkspaceManifest, discover_package_root,
-    lint_manifest, lint_workspace_unused_dependencies, normalize_contained_path, parse_manifest,
-    parse_semver, parse_target_version_range,
+    PackageManifest, PackageRole, RecordingPackageFs, SemVer, SemVerRange, WorkspaceManifest,
+    discover_package_root, lint_manifest, lint_workspace_unused_dependencies,
+    normalize_contained_path, parse_manifest, parse_manifest_with_options, parse_semver,
+    parse_target_version_range,
 };
 pub use material::{
     MaterialAbi, MaterialShaderParam, MaterialShaderParamType, MaterialShaderRef,
@@ -50,6 +51,7 @@ pub use public_interface::{
     ForwardedRoot, HostBusMember, HostBusNamespaces, PublicEntryInterface, PublicInterfaceModel,
     PublicType, PublicTypeGraph,
 };
+pub use query::{CompiledLibrary, SharedCompiledLibraries};
 
 /// Parses a `.fret` source module via `fret-syntax` and converts syntax diagnostics into
 /// structured `CompilerDiagnostic` records.
@@ -270,9 +272,45 @@ pub struct CompileOptions {
     /// Treats a projected library entry preview as a library export surface for
     /// open `@wire` / `state_scope` compound sub-parts.
     pub projected_library_entry: bool,
+    lints: LintOptions,
+}
+
+#[derive(Debug, Clone, Default)]
+enum LintOptions {
+    #[default]
+    Default,
+    Overrides(Vec<(String, LintLevel)>),
+    StandalonePolicy(ResolvedLintConfig),
 }
 
 impl CompileOptions {
+    /// Whether session defaults may supply a lint policy for this request.
+    pub fn uses_default_lints(&self) -> bool {
+        matches!(self.lints, LintOptions::Default)
+    }
+
+    fn lint_overrides(&self) -> &[(String, LintLevel)] {
+        match &self.lints {
+            LintOptions::Overrides(flags) => flags,
+            _ => &[],
+        }
+    }
+
+    /// Applies ordered command-line lint settings to the selected package only.
+    #[must_use]
+    pub fn with_lint_overrides(mut self, overrides: Vec<(String, LintLevel)>) -> Self {
+        self.lints = LintOptions::Overrides(overrides);
+        self
+    }
+
+    /// Reuses a prevalidated policy on a synthetic manifest with no authored lints.
+    /// The policy already includes the command-line settings.
+    #[must_use]
+    pub fn with_standalone_lint_policy(mut self, policy: ResolvedLintConfig) -> Self {
+        self.lints = LintOptions::StandalonePolicy(policy);
+        self
+    }
+
     /// Selects the admission profile used to verify emitted artifacts.
     #[must_use]
     pub fn with_mount_profile(mut self, mount_profile: fret_loader::MountProfile) -> Self {
@@ -302,6 +340,7 @@ impl Default for CompileOptions {
             mount_profile: fret_loader::MountProfile::default(),
             pack_mod: true,
             projected_library_entry: false,
+            lints: LintOptions::Default,
         }
     }
 }
@@ -455,6 +494,39 @@ pub struct HostType {
     pub members: Vec<(String, Option<u16>)>,
 }
 
+/// Compiles one self-contained app module using a virtual manifest and no host I/O.
+/// Use compile_package with a PackageFs for imports or external resources.
+#[must_use]
+pub fn compile_single_source(
+    entry_path: &str,
+    source: &str,
+    opts: &CompileOptions,
+) -> CompileOutput {
+    let mut fs = MemoryPackageFs::new();
+    let Some(entry) = manifest::normalize_lexical_relative_path("", entry_path)
+        .filter(|path| manifest::valid_path(entry_path) && path.ends_with(".fret"))
+    else {
+        return CompileOutput {
+            diagnostics: vec![CompilerDiagnostic::error(
+                "E604",
+                entry_path,
+                None,
+                "invalid entry path: expected a contained relative .fret path using forward slashes",
+            )],
+            ..CompileOutput::default()
+        };
+    };
+    fs.insert_text(
+        MANIFEST_FILENAME,
+        format!(
+            "[package]\nname='standalone'\nversion='0.1.0'\nrole='app'\nentry={}\n",
+            toml::Value::String(entry.clone())
+        ),
+    );
+    fs.insert_text(entry, source);
+    compile_package(&fs, "", None, opts)
+}
+
 /// Compiles `package_root/fret.toml` and its source closure using host-supplied reads.
 /// Libraries participate in static linking and can be checked independently.
 #[must_use]
@@ -465,6 +537,20 @@ pub fn compile_package(
     opts: &CompileOptions,
 ) -> CompileOutput {
     compile_package_inner(fs, package_root, workspace, opts, None, &[], false)
+}
+
+/// Links an independent package against an immutable library snapshot.
+#[must_use]
+pub fn compile_package_with_libraries(
+    fs: &dyn PackageFs,
+    package_root: &str,
+    workspace: Option<&WorkspaceManifest>,
+    opts: &CompileOptions,
+    libraries: &SharedCompiledLibraries,
+) -> CompileOutput {
+    libraries
+        .worker()
+        .compile_package_output(fs, package_root, workspace, opts, None, &[], false)
 }
 
 /// Compiles a package and retains component slot and part contracts for authoring tools.

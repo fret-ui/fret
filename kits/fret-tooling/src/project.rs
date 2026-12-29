@@ -25,74 +25,57 @@ mod embedded;
 
 pub use embedded::EmbeddedPackages;
 pub use fret_compiler::diagnostics::{BUILTIN_LINT_RULES, LintLevel, find_lint_rule, suggest_lint};
-pub use fret_compiler::manifest::with_check_lints;
 pub use fret_compiler::{
     AbiSnapshot, CompileOptions, LibraryApiSnapshot, MANIFEST_FILENAME, MemoryPackageFs,
     PackageManifest, PackageRole, WorkspaceManifest, blake3_64, diff_app_abi, diff_library_api,
     normalize_contained_path, parse_manifest,
 };
 
-/// Validate CLI lint overrides once at command scope and reuse the resolved policy
-/// on synthetic standalone manifests without re-emitting command-level diagnostics per file.
-pub fn with_standalone_check_lints<T>(check: impl FnOnce() -> T) -> (T, Vec<Diagnostic>) {
-    let (policy, diagnostics) = fret_compiler::manifest::check_lints(|flags| {
-        if flags.is_empty() {
-            return (None, Vec::new());
-        }
-        let mut resolved = ResolvedLintConfig::default();
-        let diagnostics = resolved
-            .apply_overrides(flags, "<command line>")
-            .into_iter()
-            .map(|item| Diagnostic::from_compiler(item, "<command line>", None))
-            .collect();
-        (Some(resolved), diagnostics)
-    });
-    let output = match policy {
-        Some(resolved) => fret_compiler::manifest::with_standalone_lint_policy(resolved, check),
-        None => check(),
-    };
-    (output, diagnostics)
+/// Resolve loose-document lint settings once per command, including invalid flags.
+pub fn standalone_check_options(
+    flags: &[(String, LintLevel)],
+) -> (CompileOptions, Vec<Diagnostic>) {
+    let mut policy = ResolvedLintConfig::default();
+    let diagnostics = policy
+        .apply_overrides(flags, "<command line>")
+        .into_iter()
+        .map(|item| Diagnostic::from_compiler(item, "<command line>", None))
+        .collect();
+    (
+        CompileOptions::default().with_standalone_lint_policy(policy),
+        diagnostics,
+    )
 }
 
-/// Apply the warnings policy to source-tool diagnostics and surface CLI errors for loose files.
-pub fn apply_check_lints(diagnostics: &mut Vec<Diagnostic>, standalone: bool) {
-    fret_compiler::manifest::check_lints(|flags| {
-        if standalone && !flags.is_empty() {
-            diagnostics.extend(
-                ResolvedLintConfig::default()
-                    .apply_overrides(flags, "<command line>")
-                    .into_iter()
-                    .map(|item| Diagnostic::from_compiler(item, "<command line>", None)),
-            );
-        }
-        let warnings_forbid = flags
+/// Applies the warnings group to diagnostics produced outside the compiler.
+pub fn apply_check_lints(diagnostics: &mut Vec<Diagnostic>, flags: &[(String, LintLevel)]) {
+    let warnings_forbid = flags
+        .iter()
+        .any(|(key, level)| key == "warnings" && *level == LintLevel::Forbid);
+    let warnings_level = if warnings_forbid {
+        Some(LintLevel::Forbid)
+    } else {
+        flags
             .iter()
-            .any(|(key, level)| key == "warnings" && *level == LintLevel::Forbid);
-        let warnings_level = if warnings_forbid {
-            Some(LintLevel::Forbid)
-        } else {
-            flags
-                .iter()
-                .rev()
-                .find(|(key, _)| key == "warnings")
-                .map(|(_, level)| *level)
-        };
-        match warnings_level {
-            Some(LintLevel::Allow) => {
-                diagnostics.retain(|item| {
-                    item.severity == crate::Severity::Error || item.lint_info().is_some()
-                });
-            }
-            Some(LintLevel::Deny | LintLevel::Forbid) => {
-                for item in diagnostics.iter_mut() {
-                    if item.severity == crate::Severity::Warning && item.lint_info().is_none() {
-                        item.severity = crate::Severity::Error;
-                    }
+            .rev()
+            .find(|(key, _)| key == "warnings")
+            .map(|(_, level)| *level)
+    };
+    match warnings_level {
+        Some(LintLevel::Allow) => {
+            diagnostics.retain(|item| {
+                item.severity == crate::Severity::Error || item.lint_info().is_some()
+            });
+        }
+        Some(LintLevel::Deny | LintLevel::Forbid) => {
+            for item in diagnostics.iter_mut() {
+                if item.severity == crate::Severity::Warning && item.lint_info().is_none() {
+                    item.severity = crate::Severity::Error;
                 }
             }
-            _ => {}
         }
-    });
+        _ => {}
+    }
 }
 
 /// Splits a v1 package import into its package ID and `[exports]` key.
@@ -265,7 +248,6 @@ pub struct ProjectFiles<Read, List, Escapes, Extent = fn(&Path) -> Option<(u32, 
     list: List,
     escapes: Escapes,
     extent: Extent,
-    lint_root: String,
 }
 
 impl<Read, List, Escapes> ProjectFiles<Read, List, Escapes>
@@ -280,7 +262,6 @@ where
             list,
             escapes,
             extent: |_| None,
-            lint_root: String::new(),
         }
     }
 
@@ -297,7 +278,6 @@ where
             list: self.list,
             escapes: self.escapes,
             extent,
-            lint_root: self.lint_root,
         }
     }
 }
@@ -309,10 +289,6 @@ where
     Escapes: Fn(&Path) -> bool,
     Extent: Fn(&Path) -> Option<(u32, u32)>,
 {
-    fn lint_root(&self) -> &str {
-        &self.lint_root
-    }
-
     fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
         (self.read)(Path::new(path))
     }
@@ -787,6 +763,7 @@ pub fn compile_project_with_source_budget(
 /// lock is held during compilation or across host callbacks.
 #[derive(Debug, Default)]
 pub struct ProjectCompileSession {
+    lint_overrides: Vec<(String, LintLevel)>,
     idle: Mutex<Vec<CompilerState>>,
 }
 
@@ -828,6 +805,17 @@ impl CompilerState {
 }
 
 impl ProjectCompileSession {
+    /// Applies command policy consistently to disk, installed and embedded package projections.
+    #[must_use]
+    pub fn with_lint_overrides(mut self, flags: Vec<(String, LintLevel)>) -> Self {
+        self.lint_overrides = flags;
+        self
+    }
+
+    pub fn lint_overrides(&self) -> &[(String, LintLevel)] {
+        &self.lint_overrides
+    }
+
     /// Compile using the default host policy.
     pub fn compile(
         &self,
@@ -853,6 +841,11 @@ impl ProjectCompileSession {
         budget: Option<&std::cell::RefCell<crate::sandbox::SourceBudget>>,
         options: CompileOptions,
     ) -> Option<ProjectCompilation> {
+        let options = if self.lint_overrides.is_empty() || !options.uses_default_lints() {
+            options
+        } else {
+            options.with_lint_overrides(self.lint_overrides.clone())
+        };
         // Sequential requests share the most recently used graph, including
         // libraries common to different roots. No IDs escape through the result.
         let state = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
@@ -895,7 +888,7 @@ fn compile_project_in(
     let sources = std::cell::RefCell::new(BTreeMap::<PathBuf, Source>::new());
     let files = std::cell::RefCell::new(BTreeMap::<String, Vec<u8>>::new());
     let image_extents = std::cell::RefCell::new(BTreeMap::new());
-    let mut fs = ProjectFiles::new(
+    let fs = ProjectFiles::new(
         |relative: &Path| {
             let relative = relative.to_str()?;
             if let Some(bytes) = files.borrow().get(relative) {
@@ -941,7 +934,6 @@ fn compile_project_in(
             .entry(relative.to_owned())
             .or_insert_with(|| fs.asset_image_extent(path(relative).to_str()?))
     });
-    fs.lint_root.clone_from(&package);
     #[cfg(test)]
     PROJECT_COMPILATIONS.set(PROJECT_COMPILATIONS.get() + 1);
     let tags =
@@ -1078,6 +1070,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_lints_take_precedence_over_session_defaults() {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "app/fret.toml",
+            "[package]\nname='app'\nrole='app'\nversion='1.0.0'\nentry='main.fret'",
+        );
+        fs.insert_text(
+            "app/main.fret",
+            "@fret(1)\nexport component Main() { row() @transition(prop: .bg, duration: 80ms) }",
+        );
+        let session = ProjectCompileSession::default()
+            .with_lint_overrides(vec![("no_raw_duration".into(), LintLevel::Deny)]);
+        let compile = |opts| {
+            session
+                .compile_with_options(
+                    &fs,
+                    Path::new("app"),
+                    |path| path.display().to_string(),
+                    None,
+                    opts,
+                )
+                .unwrap()
+        };
+        let allow = vec![("no_raw_duration".into(), LintLevel::Allow)];
+        for opts in [
+            standalone_check_options(&allow).0,
+            CompileOptions::default().with_lint_overrides(allow),
+        ] {
+            let allowed = compile(opts);
+            assert!(
+                allowed.fretb().is_some() && allowed.diagnostics.is_empty(),
+                "{:?}",
+                allowed.diagnostics
+            );
+        }
+        assert!(
+            compile(CompileOptions::default().with_lint_overrides(Vec::new()))
+                .fretb()
+                .is_some()
+        );
+        assert!(compile(CompileOptions::default()).fretb().is_none());
+    }
+
+    #[test]
     fn removing_large_dependency_releases_retained_inputs() {
         let session = ProjectCompileSession::default();
         let run = |fs: &MemoryPackageFs| {
@@ -1156,13 +1192,23 @@ mod tests {
         let base = || run(None, CompileOptions::default(), "base");
         let first = base();
         assert!(first.fretb().is_some(), "{:?}", first.diagnostics);
-        let deny = with_check_lints(&[("unused_import".into(), LintLevel::Deny)], base);
+        let deny = run(
+            None,
+            CompileOptions::default()
+                .with_lint_overrides(vec![("unused_import".into(), LintLevel::Deny)]),
+            "base",
+        );
         assert!(
             deny.fretb().is_none() && deny.diagnostics.iter().any(|d| d.code == "unused_import"),
             "{:?}",
             deny.diagnostics
         );
-        let allowed = with_check_lints(&[("unused_import".into(), LintLevel::Allow)], base);
+        let allowed = run(
+            None,
+            CompileOptions::default()
+                .with_lint_overrides(vec![("unused_import".into(), LintLevel::Allow)]),
+            "base",
+        );
         assert!(
             !allowed
                 .diagnostics

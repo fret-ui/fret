@@ -82,6 +82,7 @@ impl QueryDb {
             mount_profile,
             pack_mod,
             projected_library_entry,
+            lints: _,
         } = *opts;
         self.set_mount_profile(mount_profile);
         self.set_pack_mod(pack_mod);
@@ -101,8 +102,29 @@ impl QueryDb {
             ));
             return output;
         };
-        if root_spec.projected_library_entry != projected_library_entry {
-            root_spec.projected_library_entry = projected_library_entry;
+        let mut changed = root_spec.projected_library_entry != projected_library_entry;
+        root_spec.projected_library_entry = projected_library_entry;
+        if fs.is_none()
+            && let Some(manifest) = &mut root_spec.manifest
+        {
+            let mut diagnostics = Vec::new();
+            let lints =
+                project
+                    .root_lints
+                    .resolve(&manifest_path(&root_spec.root), opts, &mut diagnostics);
+            if diagnostics.iter().any(|d| d.severity == Severity::Error) {
+                output.diagnostics = diagnostics;
+                return output;
+            }
+            output
+                .diagnostics
+                .splice(..project.root_diagnostics_end, diagnostics);
+            if manifest.lints != lints {
+                Arc::make_mut(manifest).lints = lints;
+                changed = true;
+            }
+        }
+        if changed {
             self.set_package(root, root_spec.clone());
         }
         let Some(root_manifest) = root_spec.manifest.clone() else {

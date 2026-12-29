@@ -1195,6 +1195,48 @@ fn discovery_case_mismatch_never_falls_back_to_a_document() {
 }
 
 #[test]
+fn document_reloads_retain_the_selected_compiler_policy() {
+    use fret_compiler::{CompileOptions, LintLevel};
+
+    let uri = AssetUri::new("draft.fret").unwrap();
+    let mut assets = MemoryAssetProvider::default();
+    put_asset(
+        &mut assets,
+        uri.as_str(),
+        "@fret(1)\nexport component Main() { row }",
+    );
+    let options = CompileOptions::default()
+        .with_lint_overrides(vec![("no_raw_duration".into(), LintLevel::Deny)]);
+    let config = AssetLoaderConfig::default()
+        .with_load_mode(AssetLoadMode::Document)
+        .with_compile_options(options);
+    let LoadOutcome::Ready(blueprint) = AssetLoader::new(&mut assets, &mut SourceStore::default())
+        .with_config(config)
+        .load(&uri)
+        .unwrap()
+    else {
+        panic!("expected a valid draft")
+    };
+    let mut live = LiveBlueprint::new(uri.clone(), &blueprint);
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = mount_blueprint(&mut tree, &mut store, blueprint, "Main", None).unwrap();
+    let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.append_child(surface, mount.root()).unwrap();
+    put_asset(
+        &mut assets,
+        uri.as_str(),
+        "@fret(1)\nexport component Main() { row() @transition(prop: .bg, duration: 80ms) }",
+    );
+    let error = live
+        .reload(&mut assets, &mut tree, surface, &mut store, &mut mount)
+        .unwrap_err();
+    assert!(error.to_string().contains("no_raw_duration"), "{error}");
+    // A separate loader still uses the default warning level.
+    assert!(load_blueprint(&mut assets, &uri).is_ok());
+}
+
+#[test]
 fn discovery_scope_ceiling_and_explicit_document_mode_preserve_drafts() {
     let mut assets = MemoryAssetProvider::default();
     put_asset(&mut assets, "fret.toml", "malformed parent manifest");

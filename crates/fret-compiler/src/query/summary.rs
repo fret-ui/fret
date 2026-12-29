@@ -32,18 +32,11 @@ type UniverseFiles = (
 impl QueryDb {
     fn catalogs_for_file(&self, file: FileId, ctx: CatalogCtxId) -> Option<&LoadedCatalogs> {
         let package = self.package(file);
-        if self.control_catalog.0.is_some() {
-            return self.catalogs.get(&package).or_else(|| {
-                self.catalogs
-                    .values()
-                    .find(|loaded| loaded.contains(package))
-            });
-        }
-        let target_digest = self
-            .catalog_ctx_digests
-            .get(ctx.0 as usize)
-            .copied()
-            .flatten();
+        let target_digest = match ctx {
+            CatalogCtxId::Host(root) => return self.catalogs.get(&root),
+            CatalogCtxId::Manifest(id) => Some(self.catalog_ctx_digests[id as usize]),
+            CatalogCtxId::Empty => None,
+        };
         if target_digest.is_none()
             && let Some(own) = self.catalogs.get(&package)
             && own.root_manifest_digest().is_none()

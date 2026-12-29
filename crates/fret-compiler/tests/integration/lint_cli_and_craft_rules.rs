@@ -493,14 +493,15 @@ fn check_icon_button_dimensions_on_primitives_and_components() {
 
 #[test]
 fn workspace_diagnostics_obey_scoped_flags_without_leaking_to_other_checks() {
-    use fret_compiler::manifest::with_check_lints;
+    use fret_compiler::parse_manifest_with_options;
     let fs = MemoryPackageFs::new();
     let text = "[workspace]\nmembers = []\n[workspace.lints]\nno_raw_duraton = 'warn'\n";
-    let severity = || parse_manifest(&fs, "", text, None).2[0].severity;
-    with_check_lints(&[("warnings".into(), LintLevel::Deny)], || {
-        assert_eq!(severity(), Severity::Error);
-        with_check_lints(&[], || assert_eq!(severity(), Severity::Warning));
-        assert_eq!(severity(), Severity::Error);
-    });
-    assert_eq!(severity(), Severity::Warning);
+    let severity = |opts: &CompileOptions| {
+        parse_manifest_with_options(&fs, "", text, None, opts).2[0].severity
+    };
+    let deny =
+        CompileOptions::default().with_lint_overrides(vec![("warnings".into(), LintLevel::Deny)]);
+    assert_eq!(severity(&deny), Severity::Error);
+    assert_eq!(severity(&CompileOptions::default()), Severity::Warning);
+    assert_eq!(severity(&deny), Severity::Error);
 }

@@ -46,9 +46,17 @@ pub struct AssetLoaderConfig {
     strict_catalogs: bool,
     mode: AssetLoadMode,
     discovery_ceiling: Option<AssetDirectory>,
+    compile_options: Option<Arc<CompileOptions>>,
 }
 
 impl AssetLoaderConfig {
+    /// Uses the same compiler policy for this graph and its reloads. Source
+    /// loading consumes the verified bundle and never needs a Mod archive.
+    pub fn with_compile_options(mut self, options: CompileOptions) -> Self {
+        self.compile_options = Some(Arc::new(options.with_pack_mod(false)));
+        self
+    }
+
     /// Selects package discovery or deliberate standalone document loading.
     pub fn with_load_mode(mut self, mode: AssetLoadMode) -> Self {
         self.mode = mode;
@@ -131,6 +139,7 @@ impl fmt::Debug for AssetLoaderConfig {
                     .map_or(0, |profiles| profiles.len()),
             )
             .field("strict_catalogs", &self.strict_catalogs)
+            .field("compile_options", &self.compile_options)
             .field("mode", &self.mode)
             .field("discovery_ceiling", &self.discovery_ceiling)
             .finish_non_exhaustive()
@@ -239,7 +248,16 @@ impl LoadProvenance {
             initial: self.policy.as_deref(),
             mount: mount_policy,
         };
-        let limits = policies.iter().fold(self.config.limits, |limits, policy| {
+        let AssetLoaderConfig {
+            limits,
+            custom_tags,
+            mode,
+            discovery_ceiling,
+            compile_options,
+            localization: _,
+            strict_catalogs: _,
+        } = &self.config;
+        let limits = policies.iter().fold(*limits, |limits, policy| {
             intersect_parse_limits(limits, policy.parse_limits())
         });
         let mut outcome = load(
@@ -249,10 +267,11 @@ impl LoadProvenance {
             LoadOptions {
                 policies,
                 limits,
-                mode: self.config.mode,
+                mode: *mode,
                 manifest: self.manifest.as_ref(),
-                ceiling: self.config.discovery_ceiling.as_ref(),
-                custom_tags: &self.config.custom_tags,
+                ceiling: discovery_ceiling.as_ref(),
+                custom_tags,
+                compile_options: compile_options.as_deref(),
             },
             watches,
         )?;
@@ -321,6 +340,7 @@ struct LoadOptions<'a> {
     manifest: Option<&'a AssetUri>,
     ceiling: Option<&'a AssetDirectory>,
     custom_tags: &'a [CustomTagSpec],
+    compile_options: Option<&'a CompileOptions>,
 }
 
 fn load(
@@ -349,11 +369,19 @@ fn load(
     };
     let host_tags = crate::blueprint::source_compile::host_tag_names(options.custom_tags);
     let host_tags: Vec<_> = host_tags.iter().map(String::as_str).collect();
+    let defaults;
+    let compile_options = match options.compile_options {
+        Some(options) => options,
+        None => {
+            defaults = CompileOptions::default().with_pack_mod(false);
+            &defaults
+        }
+    };
     let output = fret_compiler::compile_package_with_host_tags(
         &fs,
         fs.mode.compiler_root(),
         None,
-        &CompileOptions::default().with_pack_mod(false),
+        compile_options,
         &host_tags,
     );
     let ProviderPackage { mode, state, .. } = fs;

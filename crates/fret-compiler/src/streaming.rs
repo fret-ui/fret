@@ -469,10 +469,6 @@ impl SourceOverlay<'_> {
 }
 
 impl PackageFs for SourceOverlay<'_> {
-    fn lint_root(&self) -> &str {
-        self.fs.lint_root()
-    }
-
     fn list_dir(&self, dir: &str) -> Option<Vec<String>> {
         self.add_entry(dir, self.fs.list_dir(dir))
     }

@@ -9,9 +9,9 @@ use super::{
     FileId, FrontendStatus, Inputs, PackageId, PackageSpec, QueryDb,
     library::{
         join_path, parent_path, relative_path, resolve_package_import, resolve_relative_import,
-        valid_path,
     },
 };
+use crate::manifest::valid_path;
 use crate::{
     PackageFs,
     hir::{ItemKind, ItemTree},

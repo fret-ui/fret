@@ -16,7 +16,8 @@ use crate::{
     PackageFs, PackageManifest, PackageResolution, PackageRole, PublicTypeGraph, SemVer,
     SemVerRange, Severity, SlotContract, WorkspaceManifest,
     hir::{ItemKind, OwnerId},
-    normalize_contained_path, parse_manifest, parse_semver,
+    manifest::{ManifestLints, parse_manifest_tracked, valid_path},
+    normalize_contained_path, parse_semver,
     sema::{
         ComponentSummary, ComponentTaintSummary, EnumSummary, EventFieldSummary, FnParamSummary,
         ModuleItemTable, ModuleScope, ParamSummary, ResolvedBinding, ResolvedSymbol, StructSummary,
@@ -280,6 +281,107 @@ impl CompiledLibrary {
     }
 }
 
+/// Checked library graphs with stable file and package identities. Share this value by
+/// reference or Arc, then create a private worker for each independent compilation.
+/// Source and manifest changes require a new snapshot. Assets referenced at link time
+/// still come from the worker's provider. Different root catalogs may require new checks.
+#[derive(Debug)]
+pub struct SharedCompiledLibraries {
+    db: QueryDb,
+}
+
+#[derive(Debug)]
+pub(super) struct FrozenPackage {
+    library: Arc<CompiledLibrary>,
+    manifest: Arc<PackageManifest>,
+    dependencies: BTreeMap<String, String>,
+    diagnostics: Vec<CompilerDiagnostic>,
+}
+
+impl SharedCompiledLibraries {
+    /// Loads library roots and their transitive dependencies in one identity space.
+    pub fn compile(
+        fs: &dyn PackageFs,
+        roots: &[&str],
+        workspace: Option<&WorkspaceManifest>,
+    ) -> Result<Self, QueryError> {
+        let mut db = QueryDb::new(usize::MAX);
+        let mut warnings = BTreeMap::new();
+        for root in roots {
+            let project = db.load_package_graph(fs, root, workspace)?;
+            for path in project.packages_by_root.keys() {
+                let manifest = join_path(path, MANIFEST_FILENAME);
+                warnings.insert(
+                    path.clone(),
+                    project.load_diagnostics[..project
+                        .catalog_start
+                        .unwrap_or(project.load_diagnostics.len())]
+                        .iter()
+                        .filter(|d| d.path == manifest)
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        let mut shared = BTreeMap::new();
+        for (path, diagnostics) in warnings {
+            let id = db.package_ids[&path];
+            let manifest = db.packages[&id]
+                .0
+                .manifest
+                .clone()
+                .ok_or(QueryError::MissingPackage(id))?;
+            if manifest.role != PackageRole::Library {
+                return Err(QueryError::PackageLoad(vec![CompilerDiagnostic::error(
+                    "E507",
+                    join_path(&path, MANIFEST_FILENAME),
+                    None,
+                    "shared package must have role 'library'",
+                )]));
+            }
+            let ctx = db.catalog_ctx_for_root(id);
+            let library = db.compiled_library_inner(id, ctx)?;
+            db.package_errors_inner(id, ctx)?;
+            for file in db.packages[&id].0.files.keys().copied().collect::<Vec<_>>() {
+                db.module_semantics_inner(file, ctx)?;
+                db.interface_hash_inner(file)?;
+            }
+            let dependencies = db.packages[&id]
+                .0
+                .dependencies
+                .iter()
+                .map(|(name, dep)| (name.clone(), db.packages[dep].0.root.clone()))
+                .collect();
+            shared.insert(
+                path,
+                FrozenPackage {
+                    library,
+                    manifest,
+                    dependencies,
+                    diagnostics,
+                },
+            );
+        }
+        // Workers compose new root views from the retained per-package catalogs.
+        db.catalogs.clear();
+        db.shared = Arc::new(shared);
+        db.capacity = db.memos.len().saturating_add(65_536);
+        db.reset_stats();
+        Ok(Self { db })
+    }
+
+    /// Returns the checked artifact by normalized package root.
+    pub fn get(&self, root: &str) -> Option<&Arc<CompiledLibrary>> {
+        let root = normalize_path("", root, |_| false)?;
+        Some(&self.db.shared.get(&root)?.library)
+    }
+
+    /// Copies mutable query bookkeeping while sharing syntax, HIR and semantic values.
+    pub fn worker(&self) -> QueryDb {
+        self.db.clone()
+    }
+}
+
 /// Handle returned by [`QueryDb::load_package_graph`] mapping loaded packages and files
 /// to their deterministic session identities.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -295,6 +397,9 @@ pub struct LoadedProject {
     pub files_by_path: BTreeMap<String, FileId>,
     /// Manifest or loading warnings/diagnostics collected during package discovery.
     pub load_diagnostics: Vec<CompilerDiagnostic>,
+    // Successful loads can only have lint diagnostics before dependency discovery.
+    pub(super) root_lints: ManifestLints,
+    pub(super) root_diagnostics_end: usize,
     // Catalog diagnostics are refreshed when an already loaded dependency changes.
     catalog_start: Option<usize>,
 }
@@ -366,7 +471,12 @@ impl QueryDb {
         package_root: &str,
         workspace: Option<&WorkspaceManifest>,
     ) -> Result<LoadedProject, QueryError> {
-        self.load_graph(fs, package_root, workspace, false)
+        self.load_graph(
+            fs,
+            package_root,
+            workspace,
+            &crate::CompileOptions::default(),
+        )
     }
 
     fn load_graph(
@@ -374,15 +484,22 @@ impl QueryDb {
         fs: &dyn PackageFs,
         package_root: &str,
         workspace: Option<&WorkspaceManifest>,
-        projected_entry: bool,
+        options: &crate::CompileOptions,
     ) -> Result<LoadedProject, QueryError> {
-        let mut project = PackageGraphLoader::new(fs, package_root, workspace, false)?.load(
-            self,
+        let mut project = PackageGraphLoader::new(
+            fs,
+            package_root,
+            workspace,
             false,
-            projected_entry,
-        )?;
+            options,
+            Arc::clone(&self.shared),
+        )?
+        .load(self, false, options.projected_library_entry)?;
         let mut changed = BTreeSet::new();
         for (path, &pkg) in &project.packages_by_root {
+            if self.shared.contains_key(path) {
+                continue;
+            }
             let manifest = self
                 .package_spec(pkg)
                 .and_then(|spec| spec.manifest.as_deref())
@@ -419,13 +536,14 @@ impl QueryDb {
         let crate::CompileOptions {
             mount_profile,
             pack_mod,
-            projected_library_entry,
+            projected_library_entry: _,
+            lints: _,
         } = *options;
         self.set_mount_profile(mount_profile);
         self.set_pack_mod(pack_mod);
         self.set_control_catalog(catalog);
         self.set_host_tags(host_tags.iter().map(|tag| (*tag).to_owned()).collect());
-        self.load_graph(fs, package_root, workspace, projected_library_entry)
+        self.load_graph(fs, package_root, workspace, options)
     }
 
     // Root first, then normalized dependency paths, independent of session history.
@@ -508,10 +626,17 @@ impl QueryDb {
         package_root: &str,
     ) -> Option<(Inputs, PackageId)> {
         let mut db = Self::new(4096);
-        let project = PackageGraphLoader::new(fs, package_root, None, false)
-            .ok()?
-            .load(&mut db, true, false)
-            .ok()?;
+        let project = PackageGraphLoader::new(
+            fs,
+            package_root,
+            None,
+            false,
+            &Default::default(),
+            Arc::default(),
+        )
+        .ok()?
+        .load(&mut db, true, false)
+        .ok()?;
         let mut inputs = Inputs::default();
         for &package in project.packages_by_root.values() {
             inputs
@@ -1463,7 +1588,10 @@ struct PackageRecord {
 
 struct PackageGraphLoader<'a> {
     fs: &'a dyn PackageFs,
+    shared: Arc<BTreeMap<String, FrozenPackage>>,
     workspace: Option<Workspace>,
+    root_lints: ManifestLints,
+    root_diagnostics_end: usize,
     packages: Vec<PackageRecord>,
     package_ids: BTreeMap<String, Option<usize>>,
     dependencies: Vec<BTreeMap<String, usize>>,
@@ -1474,7 +1602,14 @@ struct PackageGraphLoader<'a> {
 /// Resolve only manifests. Invalid edges still discover packages but never
 /// enter the directory map exposed to source tooling.
 pub(crate) fn resolve_packages(fs: &dyn PackageFs, package_root: &str) -> PackageResolution {
-    let Ok(loader) = PackageGraphLoader::new(fs, package_root, None, true) else {
+    let Ok(loader) = PackageGraphLoader::new(
+        fs,
+        package_root,
+        None,
+        true,
+        &Default::default(),
+        Arc::default(),
+    ) else {
         return PackageResolution::default();
     };
     PackageResolution {
@@ -1493,6 +1628,8 @@ impl<'a> PackageGraphLoader<'a> {
         package_root: &str,
         supplied: Option<&WorkspaceManifest>,
         collect_paths: bool,
+        options: &crate::CompileOptions,
+        shared: Arc<BTreeMap<String, FrozenPackage>>,
     ) -> Result<Self, QueryError> {
         let root = normalized_path(fs, "", package_root).ok_or_else(|| {
             QueryError::PackageLoad(vec![CompilerDiagnostic::error(
@@ -1503,32 +1640,62 @@ impl<'a> PackageGraphLoader<'a> {
             )])
         })?;
         let mut diagnostics = Vec::new();
-        let workspace = find_workspace(fs, &root, supplied, &mut diagnostics);
+        let mut root_lints = ManifestLints::default();
+        let workspace = find_workspace(
+            fs,
+            &root,
+            supplied,
+            options,
+            &mut root_lints,
+            &mut diagnostics,
+        );
         if diagnostics.iter().any(|d| d.severity == Severity::Error) {
             return Err(QueryError::PackageLoad(diagnostics));
         }
+        if shared.contains_key(&root) {
+            return Err(QueryError::PackageLoad(vec![CompilerDiagnostic::error(
+                "E507",
+                &root,
+                None,
+                "a frozen library cannot be the worker entry",
+            )]));
+        }
         let mut graph = Self {
             fs,
+            shared,
             workspace,
+            root_lints,
+            root_diagnostics_end: 0,
             packages: Vec::new(),
             dependencies: Vec::new(),
             dependency_paths: collect_paths.then(BTreeMap::new),
             package_ids: BTreeMap::new(),
             diagnostics,
         };
-        if graph.load_package(&root).is_none() {
+        if graph.load_package(&root, options).is_none() {
             return Err(QueryError::PackageLoad(graph.diagnostics));
         }
+        graph.root_diagnostics_end = graph.diagnostics.len();
         graph.load_dependencies();
         Ok(graph)
     }
 
-    fn load_package(&mut self, root: &str) -> Option<usize> {
+    fn load_package(&mut self, root: &str, options: &crate::CompileOptions) -> Option<usize> {
         if let Some(id) = self.package_ids.get(root) {
             return *id;
         }
         let workspace = self.workspace.as_ref().map(|ws| &ws.manifest);
-        let (manifest, diagnostics) = read_manifest(self.fs, root, workspace);
+        let (manifest, diagnostics) = if let Some(frozen) = self.shared.get(root) {
+            (Some((*frozen.manifest).clone()), frozen.diagnostics.clone())
+        } else {
+            let mut dependency_lints = ManifestLints::default();
+            let lints = if self.packages.is_empty() {
+                &mut self.root_lints
+            } else {
+                &mut dependency_lints
+            };
+            read_manifest(self.fs, root, workspace, options, lints)
+        };
         self.diagnostics.extend(diagnostics);
         let id = manifest.map(|manifest| {
             let id = self.packages.len();
@@ -1548,6 +1715,17 @@ impl<'a> PackageGraphLoader<'a> {
         let mut package = 0;
         while let Some(current) = self.packages.get(package) {
             let root = current.root.clone();
+            // Frozen edges refer to the same IDs as the shared HIR, even if the
+            // consumer has a different workspace or newer sibling packages.
+            if let Some(frozen) = self.shared.get(&root) {
+                for (name, path) in frozen.dependencies.clone() {
+                    if let Some(dep) = self.load_package(&path, &Default::default()) {
+                        self.dependencies[package].insert(name, dep);
+                    }
+                }
+                package += 1;
+                continue;
+            }
             let declarations = current.manifest.dependencies.clone();
             let target = current.manifest.mod_target.clone();
             for (name, spec) in &declarations {
@@ -1633,7 +1811,7 @@ impl<'a> PackageGraphLoader<'a> {
             };
             path
         };
-        let id = self.load_package(&path)?;
+        let id = self.load_package(&path, &Default::default())?;
         let manifest = &self.packages[id].manifest;
         let matching_name = manifest.name == name;
         let matching_version = compatible_version(manifest.version, required, target_range);
@@ -1706,8 +1884,16 @@ impl<'a> PackageGraphLoader<'a> {
                 let loaded;
                 let manifest = if let Some(id) = self.package_ids.get(&path) {
                     &self.packages[(*id)?].manifest
+                } else if let Some(frozen) = self.shared.get(&path) {
+                    &frozen.manifest
                 } else {
-                    (loaded, _) = read_manifest(self.fs, &path, workspace);
+                    (loaded, _) = read_manifest(
+                        self.fs,
+                        &path,
+                        workspace,
+                        &Default::default(),
+                        &mut ManifestLints::default(),
+                    );
                     loaded.as_ref()?
                 };
                 (manifest.name == name
@@ -1796,6 +1982,14 @@ impl<'a> PackageGraphLoader<'a> {
                 .packages_by_name
                 .entry(manifest.name.clone())
                 .or_insert(id);
+            if self.shared.contains_key(&package.root) {
+                let spec = db.package_spec(id).ok_or(QueryError::MissingPackage(id))?;
+                project
+                    .files_by_path
+                    .extend(spec.files.iter().map(|(&id, path)| (path.clone(), id)));
+                specs.push(spec.clone());
+                continue;
+            }
             specs.push(PackageSpec {
                 root: package.root.clone(),
                 name: manifest.name.clone(),
@@ -1813,6 +2007,9 @@ impl<'a> PackageGraphLoader<'a> {
         specs[0].projected_library_entry = projected_entry;
         let mut dirty = vec![false; self.packages.len()];
         for (index, package) in self.packages.iter().enumerate() {
+            if self.shared.contains_key(&package.root) {
+                continue;
+            }
             let spec = &mut specs[index];
             let id_for = |index: usize| project.packages_by_root[&self.packages[index].root];
             spec.dependencies = self.dependencies[index]
@@ -1957,6 +2154,9 @@ impl<'a> PackageGraphLoader<'a> {
 
         for (package, mut spec) in self.packages.iter().zip(specs) {
             let id = project.packages_by_root[&package.root];
+            if self.shared.contains_key(&package.root) {
+                continue;
+            }
             spec.manifest = Some(Arc::new(package.manifest.clone()));
             db.set_package(id, spec);
         }
@@ -1991,6 +2191,8 @@ impl<'a> PackageGraphLoader<'a> {
             }
             self.check_surfaces(db, &project)?;
         }
+        project.root_lints = self.root_lints;
+        project.root_diagnostics_end = self.root_diagnostics_end;
         project.load_diagnostics = self.diagnostics;
         Ok(project)
     }
@@ -2008,6 +2210,10 @@ impl<'a> PackageGraphLoader<'a> {
             let mut symbols = BTreeMap::new();
             for (file, path) in files {
                 let scope = db.module_scope(file)?;
+                if self.shared.contains_key(&package.root) {
+                    scopes.insert(file, scope);
+                    continue;
+                }
                 let relative = path
                     .strip_prefix(&package.root)
                     .unwrap_or(&path)
@@ -2244,6 +2450,8 @@ fn find_workspace(
     fs: &dyn PackageFs,
     root: &str,
     supplied: Option<&WorkspaceManifest>,
+    options: &crate::CompileOptions,
+    lints: &mut ManifestLints,
     diagnostics: &mut Vec<CompilerDiagnostic>,
 ) -> Option<Workspace> {
     let ancestors = || std::iter::successors(Some(root), |path| parent_path(path));
@@ -2252,24 +2460,17 @@ fn find_workspace(
         if !fs.is_symlink_escape(&manifest_path)
             && let Some(source) = fs.source_text(&manifest_path)
         {
-            let (_, workspace, errors) = parse_manifest(fs, ancestor, &source, supplied);
-            if let Some(workspace) = workspace {
+            let mut errors = Vec::new();
+            let workspace = lints.discover_workspace(&source, &manifest_path, options, &mut errors);
+            if workspace.is_some() || !errors.is_empty() {
+                // The selected manifest reports its own diagnostics during the full parse.
                 if ancestor != root {
                     diagnostics.extend(errors);
                 }
-                return Some(Workspace {
+                return workspace.map(|manifest| Workspace {
                     root: ancestor.to_owned(),
-                    manifest: supplied.cloned().unwrap_or(workspace),
+                    manifest: supplied.cloned().unwrap_or(manifest),
                 });
-            }
-            if !errors.is_empty()
-                && toml::from_str::<toml::Table>(&source)
-                    .map_or(true, |table| table.contains_key("workspace"))
-            {
-                if ancestor != root {
-                    diagnostics.extend(errors);
-                }
-                return None;
             }
         }
     }
@@ -2292,6 +2493,8 @@ fn read_manifest(
     fs: &dyn PackageFs,
     root: &str,
     workspace: Option<&WorkspaceManifest>,
+    options: &crate::CompileOptions,
+    lints: &mut ManifestLints,
 ) -> (Option<PackageManifest>, Vec<CompilerDiagnostic>) {
     let path = join_path(root, MANIFEST_FILENAME);
     if let Some(entries) = fs.list_dir(root) {
@@ -2335,7 +2538,8 @@ fn read_manifest(
             )],
         );
     };
-    let (manifest, _, mut diagnostics) = parse_manifest(fs, root, &source, workspace);
+    let (manifest, _, mut diagnostics) =
+        parse_manifest_tracked(fs, root, &source, workspace, options, lints);
     if let Some(manifest) = &manifest
         && !is_package_id(&manifest.name)
     {
@@ -2424,10 +2628,6 @@ fn version_prefix(version: SemVer, prefix: &str) -> bool {
     }
 }
 
-pub(super) fn valid_path(path: &str) -> bool {
-    !path.contains(['\\', ':']) && !path.chars().any(char::is_control)
-}
-
 pub(super) fn parent_path(path: &str) -> Option<&str> {
     if path.is_empty() || path == "/" {
         None
@@ -2454,6 +2654,10 @@ pub(super) fn relative_path(fs: &dyn PackageFs, base: &str, path: &str) -> Optio
 }
 
 fn normalized_path(fs: &dyn PackageFs, base: &str, path: &str) -> Option<String> {
+    normalize_path(base, path, |part| fs.is_symlink_escape(part))
+}
+
+fn normalize_path(base: &str, path: &str, escapes: impl Fn(&str) -> bool) -> Option<String> {
     if !valid_path(path) {
         return None;
     }
@@ -2469,12 +2673,12 @@ fn normalized_path(fs: &dyn PackageFs, base: &str, path: &str) -> Option<String>
     } else {
         String::new()
     };
-    if fs.is_symlink_escape(&prefix) {
+    if escapes(&prefix) {
         return None;
     }
     for part in &mut parts {
         prefix = join_path(&prefix, part);
-        if fs.is_symlink_escape(&prefix) {
+        if escapes(&prefix) {
             return None;
         }
     }
@@ -2484,7 +2688,7 @@ fn normalized_path(fs: &dyn PackageFs, base: &str, path: &str) -> Option<String>
             ".." => normalized.truncate(parent_path(&normalized)?.len()),
             part => normalized = join_path(&normalized, part),
         }
-        if fs.is_symlink_escape(&normalized) {
+        if escapes(&normalized) {
             return None;
         }
     }

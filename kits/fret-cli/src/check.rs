@@ -5,10 +5,10 @@ use std::{
 };
 
 use fret_data::{
-    BlueprintError, SandboxPolicy, UiBlueprint,
+    BlueprintError, SandboxPolicy, SourceStore, UiBlueprint,
     asset::{
-        AssetDirectory, AssetDiscovery, AssetProvider, AssetRef, AssetStatus, AssetUri,
-        LoadOutcome, PackageRoots,
+        AssetDirectory, AssetDiscovery, AssetLoadMode, AssetLoader, AssetLoaderConfig,
+        AssetProvider, AssetRef, AssetStatus, AssetUri, LoadOutcome, PackageRoots,
     },
     patch::CompiledModule,
     schema::DescriptorCatalog,
@@ -22,7 +22,7 @@ use fret_tooling::{
         distinct_compiler_diagnostics, projection_diagnostics, projection_errors,
         source_diagnostics,
     },
-    project::{LintLevel, ProjectCompilation, with_check_lints},
+    project::{LintLevel, ProjectCompilation, standalone_check_options},
     sandbox::SourceBudget,
     semantic::{DocumentIndex, Projection},
     sha256,
@@ -125,35 +125,35 @@ pub(super) fn run(
         }
     };
     let (uris, project) = files.project_uris(&path)?;
+    files.set_lint_overrides(&options.lints);
     let catalog = files.catalog();
     let mut provider = files.provider()?;
-    let report = with_check_lints(&options.lints, || {
-        if options.fix {
-            fix(
-                &files,
-                &mut *provider,
-                &uris,
-                project,
-                entry,
-                &options,
-                || {
-                    let (mut fresh, path) = sources.resolve(input)?;
-                    let (uris, project) = fresh.project_uris(&path)?;
-                    Ok((fresh, uris, project))
-                },
-            )
-        } else {
-            inspect(
-                &files,
-                &mut *provider,
-                &uris,
-                project,
-                entry,
-                options.schema_output.is_some(),
-                options.policy().as_ref(),
-            )
-        }
-    })?;
+    let report = if options.fix {
+        fix(
+            &files,
+            &mut *provider,
+            &uris,
+            project,
+            entry,
+            &options,
+            || {
+                let (mut fresh, path) = sources.resolve(input)?;
+                fresh.set_lint_overrides(&options.lints);
+                let (uris, project) = fresh.project_uris(&path)?;
+                Ok((fresh, uris, project))
+            },
+        )
+    } else {
+        inspect(
+            &files,
+            &mut *provider,
+            &uris,
+            project,
+            entry,
+            options.schema_output.is_some(),
+            options.policy().as_ref(),
+        )
+    }?;
     let success = options.successful(&report);
     let schema_stdout = success && matches!(options.schema_output, Some(None));
     write_diagnostics(options.format, &report.diagnostics, schema_stdout)?;
@@ -219,7 +219,7 @@ pub(super) fn inspect(
     let mut assets = crate::ai::ReadSet::new(provider);
     inspect_compilation(
         package.as_ref(),
-        files.catalog(),
+        files,
         &mut assets,
         uris,
         Inspection {
@@ -258,7 +258,7 @@ fn inspect_for_fix(
     let package = files.compile_target_with_budget(uris, overlay, budget.as_ref())?;
     let report = inspect_compilation(
         package.as_ref(),
-        files.catalog(),
+        files,
         &mut evidence,
         uris,
         inspection,
@@ -275,17 +275,19 @@ fn inspect_for_fix(
 
 fn inspect_compilation(
     package: Option<&ProjectCompilation>,
-    catalog: &ProjectCatalog,
+    files: &Files,
     provider: &mut dyn AssetProvider,
     uris: &[AssetUri],
     inspection: Inspection<'_>,
     budget: Option<&RefCell<SourceBudget>>,
 ) -> CliResult<Report> {
+    let catalog = files.catalog();
+    let flags = files.lint_overrides();
     let Inspection {
-        project,
         entry,
         schema,
         policy,
+        ..
     } = inspection;
     let budget_error = || budget.and_then(|budget| budget.borrow().error().cloned());
     if let Some(error) = budget_error() {
@@ -304,15 +306,9 @@ fn inspect_compilation(
     let mut report = if let Some(package) = package {
         inspect_package(package, catalog, provider, uris, entry, schema, policy)?
     } else {
-        let (result, cli_diagnostics) = fret_tooling::project::with_standalone_check_lints(|| {
-            inspect_sources_with_policy(provider, uris, project, catalog, entry, schema, policy)
-        });
-        let mut report = result?;
-        report.diagnostics.extend(cli_diagnostics);
-        sort_diagnostics(&mut report.diagnostics);
-        report
+        inspect_sources_with_policy(provider, uris, files, inspection)?
     };
-    fret_tooling::project::apply_check_lints(&mut report.diagnostics, false);
+    fret_tooling::project::apply_check_lints(&mut report.diagnostics, flags);
     if let Some(error) = budget_error() {
         report.diagnostics.push(error);
         report.schema = None;
@@ -499,26 +495,52 @@ fn project_source_checks(
 fn inspect_sources_with_policy(
     provider: &mut dyn AssetProvider,
     uris: &[AssetUri],
-    project: bool,
-    catalog: &ProjectCatalog,
-    entry: Option<&str>,
-    schema: bool,
-    policy: Option<&SandboxPolicy>,
+    files: &Files,
+    inspection: Inspection<'_>,
 ) -> CliResult<Report> {
+    let Inspection {
+        project,
+        entry,
+        schema,
+        policy,
+    } = inspection;
+    let catalog = files.catalog();
     let mut candidates = BTreeMap::new();
     let mut imported = BTreeSet::new();
-    let mut diagnostics = Vec::new();
+    let (options, mut diagnostics) = standalone_check_options(files.lint_overrides());
+    if !project
+        && let [uri] = uris
+        && (files.has_standalone_dependencies(uri) || catalog.path().is_some())
+    {
+        let package = files.compile_standalone(uri, provider, options)?;
+        let mut report = inspect_package(&package, catalog, provider, uris, entry, schema, policy)?;
+        report.diagnostics.extend(diagnostics);
+        sort_diagnostics(&mut report.diagnostics);
+        return Ok(report);
+    }
+    // Directory checks can encounter nested authored packages. For a loose file
+    // discovery has already established that no manifest owns the entry.
+    let mode = if project {
+        AssetLoadMode::Discover
+    } else {
+        AssetLoadMode::Document
+    };
+    let config = AssetLoaderConfig::default()
+        .with_load_mode(mode)
+        .with_custom_tags(catalog.tags())
+        .with_compile_options(options);
     for uri in uris {
         if project && imported.contains(uri.as_str()) {
             continue;
         }
         let mut assets = CheckAssets {
+            config: &config,
             provider,
             catalog,
             fetched: BTreeMap::new(),
             recovery: None,
         };
-        match crate::files::load_blueprint(&mut assets, uri, catalog.tags()) {
+        match assets.load(uri) {
             Ok(LoadOutcome::Ready(blueprint)) => {
                 let files: BTreeSet<_> = blueprint
                     .declarations
@@ -693,6 +715,7 @@ fn convert_source_diagnostics(
 }
 
 struct CheckAssets<'a> {
+    config: &'a AssetLoaderConfig,
     provider: &'a mut dyn AssetProvider,
     catalog: &'a ProjectCatalog,
     fetched: BTreeMap<String, AssetStatus>,
@@ -705,6 +728,13 @@ struct SyntaxRecovery {
 }
 
 impl CheckAssets<'_> {
+    fn load(&mut self, uri: &AssetUri) -> Result<LoadOutcome, BlueprintError> {
+        let config = self.config.clone();
+        AssetLoader::new(self, &mut SourceStore::default())
+            .with_config(config)
+            .load(uri)
+    }
+
     fn source_diagnostics(&self) -> Vec<Diagnostic> {
         let sources = self
             .fetched
@@ -732,8 +762,7 @@ impl CheckAssets<'_> {
             diagnostics,
         });
         // The same loader counts damaged sources as pending projections and keeps its graph limits.
-        let tags = self.catalog.tags();
-        let outcome = crate::files::load_blueprint(self, uri, tags);
+        let outcome = self.load(uri);
         let SyntaxRecovery {
             damaged,
             mut diagnostics,
