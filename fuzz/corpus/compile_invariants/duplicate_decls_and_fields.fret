@@ -1,0 +1,33 @@
+@fret(1)
+
+tokens Palette {
+    accent: Color = #3b82f6
+    accent: Color = #2563eb
+}
+
+theme dark for Palette {
+    accent = #60a5fa
+    accent = #1d4ed8
+}
+
+struct Record {
+    id: Int
+    id: String
+}
+
+enum Kind {
+    Alpha,
+    Alpha,
+}
+
+fn dup<T, T>(x: T, x: Int) -> Int = x
+
+component DuplicateProps(a: Int, a: Int = 1) {
+    text(f"{a}")
+}
+
+export component Main() {
+    frame(w: 100%) @theme(patch: { $Palette.accent: #111111, $Palette.accent: #222222 }) {
+        DuplicateProps(a: 1, a: 2)
+    }
+}

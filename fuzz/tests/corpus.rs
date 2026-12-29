@@ -1,8 +1,10 @@
 use fret_data::{SandboxLimit, ValidationKind};
 use fret_fuzz::{
-    MAX_FRETB_BYTES, MAX_INPUT_BYTES, a11y_actions, asset_uri, blueprint, cpu_raster, data_patch,
-    decode_fretb, editor_engine, expression, layout_bidi, lsp_incremental, patch_batch,
-    sample_fretb, sample_fretb_layer_mutations, sample_fretpak, stateful_ui, streaming_prefix,
+    MAX_FRETB_BYTES, MAX_INPUT_BYTES, a11y_actions, assert_diagnostics_equal, asset_uri,
+    audit_draw_list_geometry, blueprint, compile_invariants, cpu_raster, data_patch, decode_fretb,
+    editor_engine, expression, layout_bidi, lsp_incremental, patch_batch, sample_fretb,
+    sample_fretb_layer_mutations, sample_fretpak, stateful_ui, stateful_ui_invariants,
+    streaming_prefix,
 };
 use fret_loader::LoadError;
 
@@ -902,4 +904,386 @@ fn editor_core_multileaf_differential_replay() {
         let r = editor_core(&data).unwrap();
         assert!(r.leaves >= 3 && r.edits > 0 && r.yields > 0);
     }
+}
+
+#[test]
+fn compile_invariants_diagnostic_comparator_rejects_order_message_and_related_diffs() {
+    use fret_compiler::{CompilerDiagnostic, RelatedSpan};
+
+    let d_a = CompilerDiagnostic::error("E205", "app/src/main.fret", Some((0, 4)), "type mismatch");
+    let d_b = CompilerDiagnostic::error("E207", "app/src/main.fret", Some((5, 9)), "duplicate key");
+
+    // Exact identical ordered slices pass.
+    assert_diagnostics_equal(
+        &[d_a.clone(), d_b.clone()],
+        &[d_a.clone(), d_b.clone()],
+        "equal",
+    );
+
+    // Swapped order must fail.
+    assert!(
+        std::panic::catch_unwind(|| {
+            assert_diagnostics_equal(
+                &[d_a.clone(), d_b.clone()],
+                &[d_b.clone(), d_a.clone()],
+                "swapped order",
+            );
+        })
+        .is_err(),
+        "comparator must reject swapped diagnostic ordering"
+    );
+
+    // Different message at identical (path, span, code, severity) must fail.
+    let d_a_msg = CompilerDiagnostic::error(
+        "E205",
+        "app/src/main.fret",
+        Some((0, 4)),
+        "different diagnostic message",
+    );
+    assert!(
+        std::panic::catch_unwind(|| {
+            assert_diagnostics_equal(std::slice::from_ref(&d_a), &[d_a_msg], "message diff");
+        })
+        .is_err(),
+        "comparator must reject differing messages at the same span"
+    );
+
+    // Different related_spans must fail.
+    let mut d_a_rel = d_a.clone();
+    let mut rel = RelatedSpan::default();
+    rel.path = "app/src/main.fret".into();
+    rel.span = (10, 14);
+    rel.message = "previous declaration here".into();
+    d_a_rel.related_spans = rel.into();
+    assert!(
+        std::panic::catch_unwind(|| {
+            assert_diagnostics_equal(&[d_a], &[d_a_rel], "related_spans diff");
+        })
+        .is_err(),
+        "comparator must reject differing related_spans"
+    );
+}
+
+#[test]
+fn draw_list_geometry_audit_rejects_cross_layer_pops_and_bad_glyphs() {
+    use fret_render::{
+        BlendMode, ClipBox, ClipShape, Color, Corners, DrawCmd, DrawList, GlyphRunSource, Rect,
+    };
+
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+
+    // Valid layer-framed clip & transform pass cleanly.
+    let mut valid = DrawList::new();
+    let clip = ClipShape::Box(ClipBox::new(
+        Rect::new(0.0, 0.0, 100.0, 100.0),
+        Corners::default(),
+    ));
+    valid.push(DrawCmd::PushClip(clip));
+    valid.push_transform(identity);
+    valid.push(DrawCmd::PushLayer {
+        opacity: 1.0,
+        blend_mode: BlendMode::default(),
+        bounds: Rect::new(0.0, 0.0, 100.0, 100.0),
+        effect: None,
+    });
+    valid.push(DrawCmd::PushClip(clip));
+    valid.push(DrawCmd::PopClip);
+    valid.push(DrawCmd::PopLayer);
+    valid.push(DrawCmd::PopTransform);
+    valid.push(DrawCmd::PopClip);
+    let (cmds, xforms) = audit_draw_list_geometry(&valid);
+    assert_eq!((cmds, xforms), (8, 1));
+
+    // Cross-layer PopClip (popping outer clip from inside PushLayer) must fail.
+    let mut cross_clip = DrawList::new();
+    cross_clip.push(DrawCmd::PushClip(clip));
+    cross_clip.push(DrawCmd::PushLayer {
+        opacity: 1.0,
+        blend_mode: BlendMode::default(),
+        bounds: Rect::new(0.0, 0.0, 50.0, 50.0),
+        effect: None,
+    });
+    cross_clip.push(DrawCmd::PopClip);
+    cross_clip.push(DrawCmd::PopLayer);
+    assert!(
+        std::panic::catch_unwind(|| audit_draw_list_geometry(&cross_clip)).is_err(),
+        "audit must reject PopClip crossing PushLayer baseline"
+    );
+
+    // Cross-layer PopTransform must fail.
+    let mut cross_xform = DrawList::new();
+    cross_xform.push_transform(identity);
+    cross_xform.push(DrawCmd::PushLayer {
+        opacity: 1.0,
+        blend_mode: BlendMode::default(),
+        bounds: Rect::new(0.0, 0.0, 50.0, 50.0),
+        effect: None,
+    });
+    cross_xform.push(DrawCmd::PopTransform);
+    cross_xform.push(DrawCmd::PopLayer);
+    assert!(
+        std::panic::catch_unwind(|| audit_draw_list_geometry(&cross_xform)).is_err(),
+        "audit must reject PopTransform crossing PushLayer baseline"
+    );
+
+    // PopLayer with unpopped inner PushClip must fail.
+    let mut leaked_clip_in_layer = DrawList::new();
+    leaked_clip_in_layer.push(DrawCmd::PushLayer {
+        opacity: 1.0,
+        blend_mode: BlendMode::default(),
+        bounds: Rect::new(0.0, 0.0, 50.0, 50.0),
+        effect: None,
+    });
+    leaked_clip_in_layer.push(DrawCmd::PushClip(clip));
+    leaked_clip_in_layer.push(DrawCmd::PopLayer);
+    leaked_clip_in_layer.push(DrawCmd::PopClip);
+    assert!(
+        std::panic::catch_unwind(|| audit_draw_list_geometry(&leaked_clip_in_layer)).is_err(),
+        "audit must reject PopLayer before inner clips are restored"
+    );
+
+    // Out-of-bounds GlyphRun text slice must fail.
+    let mut bad_glyph_slice = DrawList::new();
+    bad_glyph_slice.push(DrawCmd::GlyphRun {
+        source: GlyphRunSource::Text { start: 0, count: 1 },
+        color: Color::WHITE,
+        offset: [0.0, 0.0],
+        stroke_width: 0.0,
+        tint_color_glyphs: false,
+        gradient: None,
+    });
+    assert!(
+        std::panic::catch_unwind(|| audit_draw_list_geometry(&bad_glyph_slice)).is_err(),
+        "audit must reject out-of-bounds GlyphRun slice"
+    );
+}
+
+#[test]
+fn compile_invariants_corpus_and_structural_mutation_sweep() {
+    use fret_compiler::{CompileOptions, MemoryPackageFs, Severity, compile_package};
+
+    let over_limit = vec![b'a'; MAX_INPUT_BYTES + 1];
+    assert!(compile_invariants(&over_limit).is_none());
+    assert!(compile_invariants(&[]).is_none());
+
+    let valid = compile_invariants(include_bytes!(
+        "../corpus/compile_invariants/valid_full_module.fret"
+    ))
+    .expect("valid_full_module seed runs");
+    assert_eq!(valid.modules_checked, 1, "{valid:?}");
+    assert_eq!(valid.raw_modules_checked, 1, "{valid:?}");
+    assert_eq!(valid.structured_modules_checked, 0, "{valid:?}");
+    assert_eq!(valid.bundles_emitted, 1, "{valid:?}");
+    assert_eq!(valid.error_rejections, 0, "{valid:?}");
+
+    let or_pat = compile_invariants(include_bytes!(
+        "../corpus/compile_invariants/or_patterns_match.fret"
+    ))
+    .expect("or_patterns_match seed runs");
+    assert_eq!(or_pat.modules_checked, 1, "{or_pat:?}");
+    assert_eq!(or_pat.raw_modules_checked, 1, "{or_pat:?}");
+    assert_eq!(or_pat.bundles_emitted, 1, "{or_pat:?}");
+    assert_eq!(or_pat.error_rejections, 0, "{or_pat:?}");
+
+    let valid_mod = compile_invariants(include_bytes!(
+        "../corpus/compile_invariants/mutate_valid_and_mod.bin"
+    ))
+    .expect("mutate_valid_and_mod seed runs");
+    assert_eq!(valid_mod.structured_modules_checked, 1, "{valid_mod:?}");
+    assert_eq!(valid_mod.bundles_emitted, 1, "{valid_mod:?}");
+    assert_eq!(valid_mod.mods_checked, 1, "{valid_mod:?}");
+    assert_eq!(valid_mod.mods_emitted, 1, "{valid_mod:?}");
+    assert_eq!(valid_mod.mod_error_rejections, 0, "{valid_mod:?}");
+
+    // Dedicated invalid Mod & truncated Mod seeds must emit clean App but reject Mod.
+    for mod_seed in [
+        include_bytes!("../corpus/compile_invariants/mutate_invalid_mod.bin").as_slice(),
+        include_bytes!("../corpus/compile_invariants/mutate_truncated_mod.bin").as_slice(),
+    ] {
+        let report = compile_invariants(mod_seed).expect("invalid/truncated mod seed runs");
+        assert_eq!(report.structured_modules_checked, 1, "{report:?}");
+        assert_eq!(report.bundles_emitted, 1, "{report:?}");
+        assert_eq!(report.mods_checked, 1, "{report:?}");
+        assert_eq!(report.mods_emitted, 0, "{report:?}");
+        assert_eq!(report.mod_error_rejections, 1, "{report:?}");
+    }
+
+    // All 64 zero-mutation feature_mask combinations must compile cleanly (App + Mod).
+    for mask in 0u8..64u8 {
+        let seed = [0x01, mask, 0x00];
+        let report = compile_invariants(&seed).expect("zero-mutation mask runs");
+        assert_eq!(
+            report.bundles_emitted, 1,
+            "feature_mask={mask:#04x} failed baseline App compile: {report:?}"
+        );
+        assert_eq!(
+            report.mods_emitted, 1,
+            "feature_mask={mask:#04x} failed baseline Mod compile: {report:?}"
+        );
+    }
+
+    // Deterministic negative seeds: verify zero bundles emitted and expected diagnostic codes.
+    let compile_raw = |bytes: &[u8]| {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "app/fret.toml",
+            "[package]\nname = 'fuzz_app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[exports]\n'.' = 'src/main.fret'\n",
+        );
+        fs.insert_text("app/src/main.fret", std::str::from_utf8(bytes).unwrap());
+        compile_package(&fs, "app", None, &CompileOptions::default())
+    };
+
+    for (name, seed, expected_code) in [
+        (
+            "malformed_truncated.fret",
+            include_bytes!("../corpus/compile_invariants/malformed_truncated.fret").as_slice(),
+            Some("E101"),
+        ),
+        (
+            "cycles.fret",
+            include_bytes!("../corpus/compile_invariants/cycles.fret").as_slice(),
+            Some("E216"),
+        ),
+        (
+            "named_calls_and_types.fret",
+            include_bytes!("../corpus/compile_invariants/named_calls_and_types.fret").as_slice(),
+            Some("E205"),
+        ),
+        (
+            "utf8_cjk_emoji_errors.fret",
+            include_bytes!("../corpus/compile_invariants/utf8_cjk_emoji_errors.fret").as_slice(),
+            Some("E205"),
+        ),
+        (
+            "duplicate_decls_and_fields.fret",
+            include_bytes!("../corpus/compile_invariants/duplicate_decls_and_fields.fret")
+                .as_slice(),
+            None,
+        ),
+    ] {
+        let report = compile_invariants(seed).expect("negative seed runs");
+        assert_eq!(report.raw_modules_checked, 1, "{name}: {report:?}");
+        assert_eq!(report.bundles_emitted, 0, "{name}: {report:?}");
+        assert_eq!(report.error_rejections, 1, "{name}: {report:?}");
+        if let Some(code) = expected_code {
+            let out = compile_raw(seed);
+            assert!(out.fretb.is_none(), "{name} must not emit .fretb");
+            assert!(
+                out.diagnostics
+                    .iter()
+                    .any(|d| d.severity == Severity::Error && d.code == code),
+                "{name} expected error code {code}, got: {:#?}",
+                out.diagnostics
+            );
+        }
+    }
+
+    let dup_mut = compile_invariants(include_bytes!(
+        "../corpus/compile_invariants/mutate_duplicates_and_cycles.bin"
+    ))
+    .expect("mutate_duplicates_and_cycles seed runs");
+    assert_eq!(dup_mut.structured_modules_checked, 1, "{dup_mut:?}");
+    assert_eq!(dup_mut.bundles_emitted, 0, "{dup_mut:?}");
+    assert!(dup_mut.error_rejections >= 1, "{dup_mut:?}");
+
+    let mut state = 0xc0a1_1e00_5eed_1234u64;
+    let mut total_emitted = 0usize;
+    let mut total_rejected = 0usize;
+    for round in 0..48 {
+        let mut buf = Vec::with_capacity(24);
+        for _ in 0..24 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            buf.push((state >> 56) as u8);
+        }
+        if round == 0 {
+            buf[0] = 0x01;
+            buf[1] = 0x3f;
+            buf[2] = 0x00;
+        }
+        let report = compile_invariants(&buf).expect("prng compile_invariants stream runs");
+        assert_eq!(report.structured_modules_checked, 1, "{report:?}");
+        total_emitted += report.bundles_emitted;
+        total_rejected += report.error_rejections;
+    }
+    assert!(total_emitted >= 1, "sweep must emit verified bundles");
+    assert!(total_rejected >= 1, "sweep must exercise error rejections");
+}
+
+#[test]
+fn stateful_ui_universal_invariants_corpus_and_sweep() {
+    let over_limit = vec![0x55u8; MAX_INPUT_BYTES + 1];
+    assert!(stateful_ui_invariants(&over_limit).is_none());
+    assert!(stateful_ui_invariants(&[]).is_none());
+
+    let quiescence_seed = include_bytes!("../corpus/stateful_ui/quiescence-after-motion-timers");
+    let _ = stateful_ui(quiescence_seed);
+    let q = stateful_ui_invariants(quiescence_seed).expect("quiescence seed runs");
+    assert!(q.quiescence_checks >= 3, "{q:?}");
+    assert!(q.idle_frames_verified >= 18, "{q:?}");
+    assert!(q.tooltip_cycles >= 1, "{q:?}");
+    assert!(q.hold_cancels >= 1, "{q:?}");
+    assert!(q.hold_completions >= 1, "{q:?}");
+    assert!(q.geometry_audits >= 1, "{q:?}");
+
+    let rapid_seed = include_bytes!("../corpus/stateful_ui/rapid-toggle-burst");
+    let _ = stateful_ui(rapid_seed);
+    let r = stateful_ui_invariants(rapid_seed).expect("rapid-toggle seed runs");
+    assert_eq!(r.rapid_toggle_bursts, 3, "{r:?}");
+    assert!(r.reinteractions_verified >= 3, "{r:?}");
+    assert!(r.quiescence_checks >= 2, "{r:?}");
+
+    let interrupt_seed = include_bytes!("../corpus/stateful_ui/mid-gesture-interrupt-sweep");
+    let _ = stateful_ui(interrupt_seed);
+    let m = stateful_ui_invariants(interrupt_seed).expect("mid-gesture interrupt seed runs");
+    assert_eq!(m.mid_gesture_interrupts, 6, "{m:?}");
+    assert!(m.reinteractions_verified >= 6, "{m:?}");
+    assert!(m.quiescence_checks >= 2, "{m:?}");
+    // Collapse device bit to verify all 6 (control x interrupt) pairs are covered by the fixed seed.
+    let collapsed_controls_x_interrupts =
+        (m.interrupt_matrix_mask | (m.interrupt_matrix_mask >> 6)) & 0b11_1111;
+    assert_eq!(
+        collapsed_controls_x_interrupts, 0b11_1111,
+        "mid-gesture-interrupt-sweep must cover all 6 (control x interrupt) combinations: {m:?}"
+    );
+    // Also verify both Mouse (bits 0..6) and Touch (bits 6..12) were exercised.
+    assert_ne!(m.interrupt_matrix_mask & 0b11_1111, 0, "{m:?}");
+    assert_ne!((m.interrupt_matrix_mask >> 6) & 0b11_1111, 0, "{m:?}");
+
+    let geom_seed = include_bytes!("../corpus/stateful_ui/geometry-transform-chaos");
+    let _ = stateful_ui(geom_seed);
+    let g = stateful_ui_invariants(geom_seed).expect("geometry-transform chaos seed runs");
+    assert!(g.scroll_changes >= 3, "{g:?}");
+    assert!(g.geometry_audits >= 10, "{g:?}");
+    assert!(g.draw_cmds_audited > 0, "{g:?}");
+    assert!(g.transforms_audited > 0, "{g:?}");
+    assert!(g.quiescence_checks >= 2, "{g:?}");
+
+    let mut state = 0x57a7_ef01_beef_9876u64;
+    let mut prng_interrupt_matrix = 0u16;
+    for _ in 0..32 {
+        let mut buf = Vec::with_capacity(32);
+        for _ in 0..32 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            buf.push((state >> 56) as u8);
+        }
+        let report = stateful_ui_invariants(&buf).expect("prng stateful_ui_invariants runs");
+        assert!(report.quiescence_checks >= 1, "{report:?}");
+        assert!(report.idle_frames_verified >= 6, "{report:?}");
+        assert!(report.geometry_audits >= 2, "{report:?}");
+        prng_interrupt_matrix |= report.interrupt_matrix_mask;
+    }
+    assert_eq!(
+        prng_interrupt_matrix,
+        (1u16 << 12) - 1,
+        "PRNG sweep must cover all 12 (device x control x interrupt) combinations: mask={prng_interrupt_matrix:#06x}"
+    );
 }

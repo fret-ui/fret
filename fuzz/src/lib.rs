@@ -1,21 +1,29 @@
 //! Shared entry points for libFuzzer and deterministic corpus tests.
 
 mod a11y_actions;
+mod compile_invariants;
 mod cpu_raster;
 mod data_patch;
 mod editor_core;
 mod editor_engine;
 mod lsp_incremental;
+mod stateful_ui;
 mod streaming_prefix;
 
 use std::{collections::BTreeMap, sync::OnceLock};
 
 pub use a11y_actions::{A11yActionsReport, a11y_actions};
+pub use compile_invariants::{
+    CompileInvariantsReport, assert_diagnostics_equal, compile_invariants,
+};
 pub use cpu_raster::{CpuRasterReport, cpu_raster};
 pub use data_patch::{DataPatchReport, data_patch};
 pub use editor_core::{EditorCoreReport, editor_core};
 pub use editor_engine::{EditorEngineReport, editor_engine};
 pub use lsp_incremental::{LspIncrementalReport, lsp_incremental};
+pub use stateful_ui::{
+    InvariantOp, StatefulInvariantsReport, audit_draw_list_geometry, stateful_ui_invariants,
+};
 pub use streaming_prefix::streaming_prefix;
 
 use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package};
@@ -182,16 +190,21 @@ pub fn patch_batch(input: &[u8]) -> Option<Result<(), Vec<ValidationIssue>>> {
     Some(result)
 }
 
-/// Replays a bounded operation stream, including its edit teardown, and returns the
-/// decoded operations and the transitions validated by the stateful oracles.
+/// Replays a bounded operation stream, including its edit teardown, and runs universal
+/// quiescence, rapid-toggle liveness, mid-gesture interrupt, and finite-geometry/transform
+/// invariants on the same bounded input stream.
 #[must_use]
 pub fn stateful_ui(input: &[u8]) -> (Vec<UiOp>, Observations) {
-    let operations = decode_ops(&input[..input.len().min(MAX_INPUT_BYTES)]);
+    let bounded = &input[..input.len().min(MAX_INPUT_BYTES)];
+    let operations = decode_ops(bounded);
     let observed = if operations.is_empty() {
         Observations::default()
     } else {
         run_ops(&operations)
     };
+    if !bounded.is_empty() {
+        let _ = stateful_ui_invariants(bounded);
+    }
     (operations, observed)
 }
 

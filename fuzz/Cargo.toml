@@ -270,3 +270,11 @@ required-features = ["fuzzing"]
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "compile_invariants"
+path = "fuzz_targets/compile_invariants.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false

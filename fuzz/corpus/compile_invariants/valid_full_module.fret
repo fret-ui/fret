@@ -1,0 +1,100 @@
+@fret(1)
+
+export tokens Palette {
+    accent: Color = #3b82f6
+    surface: Color = #181a20
+    ink: Color = #f5f7fa
+    gap: Length = 8dp
+}
+
+theme dark for Palette {
+    accent = #60a5fa
+}
+
+theme deep_dark for Palette extends dark {
+    surface = #0f172a
+}
+
+struct Pair<A, B> {
+    left: A
+    right: B
+}
+
+struct Entry {
+    id: Int
+    label: String
+}
+
+export enum Tone {
+    Neutral,
+    Accent,
+    Muted,
+}
+
+enum Payload {
+    Level(Int),
+    Tagged(name: String, active: Bool),
+}
+
+const base_step: Int = 2
+
+fn add_scaled(a: Int, b: Int = 2) -> Int = a + b
+
+fn identity<T>(x: T) -> T = x
+
+keyframes pulse {
+    from { opacity: 0.6 }
+    to { opacity: 1.0 }
+}
+
+bus AppBus {
+    extern readonly count: Int
+    action ping()
+    action save(Int)
+}
+
+keymap Shortcuts {
+    @shortcut("Ctrl+S", AppBus::ping)
+}
+
+skin CardSkin(tone: Tone = .Neutral) {
+    match tone {
+        .Neutral => { bg: $Palette.surface },
+        .Accent => { bg: $Palette.accent },
+        .Muted => { bg: $Palette.surface },
+    }
+    when .hover || .pressed { opacity: 0.9 }
+}
+
+component Helper(a: Int, b: Int = 1, label: String = "ok") {
+    row(gap: $Palette.gap) {
+        text(f"{label}:{a + b}")
+    }
+}
+
+export component Main(tone: Tone = .Neutral) {
+    let tone_rank = match tone {
+        .Neutral | .Accent => 1,
+        .Muted => 2,
+    }
+    let payload: Payload = .Tagged(name: "ok", active: true)
+    let payload_rank = match payload {
+        .Level(n) => n,
+        .Tagged(name: _, active: true | false) => 2,
+    }
+    let total = add_scaled(b: base_step, a: identity(tone_rank + payload_rank + AppBus::count))
+    frame &card(
+        w: 100%,
+        bg: $Palette.surface,
+        color: $Palette.ink,
+        skin: CardSkin(tone: tone),
+    ) @theme(patch: { $Palette.ink: #ffffff }) as export part card: Skin<Paint> {
+        col(gap: $Palette.gap) {
+            Helper(label: "named", b: 3, a: total)
+            button(key: "ping", w: 96dp) {
+                on click => emit AppBus::ping()
+                text(f"Step {total}")
+            }
+        }
+    }
+}

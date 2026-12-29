@@ -1,0 +1,13 @@
+@fret(1)
+
+// 多字节 UTF-8 注释与错误定位测试 🚀 🌍 שלום
+tokens Palette {
+    accent: Color = #3b82f6
+}
+
+export component Main() {
+    let label: String = "你好世界🚀"
+    let bad_sum: Int = label + 1
+    let bad_div = 1 / 0
+    text(f"状态🌍 {bad_sum} {bad_div}")
+}

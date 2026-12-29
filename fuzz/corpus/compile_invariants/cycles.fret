@@ -1,0 +1,49 @@
+@fret(1)
+
+tokens Palette {
+    accent: Color = #3b82f6
+}
+
+theme theme_a for Palette extends theme_b {
+    accent = #111111
+}
+
+theme theme_b for Palette extends theme_a {
+    accent = #222222
+}
+
+struct NodeA {
+    next: NodeB
+}
+
+struct NodeB {
+    prev: NodeA
+}
+
+const loop_a: Int = loop_b
+const loop_b: Int = loop_a
+
+fn ping(x: Int) -> Int = pong(x)
+fn pong(x: Int) -> Int = ping(x)
+
+skin SkinA {
+    ...SkinB
+}
+
+skin SkinB {
+    ...SkinA
+}
+
+component RecA(n: Int) {
+    RecB(n: n)
+}
+
+component RecB(n: Int) {
+    RecA(n: n)
+}
+
+export component Main() {
+    frame(skin: SkinA) {
+        RecA(n: ping(loop_a))
+    }
+}

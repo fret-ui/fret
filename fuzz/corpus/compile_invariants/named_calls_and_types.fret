@@ -1,0 +1,21 @@
+@fret(1)
+
+tokens Palette {
+    accent: Color = #3b82f6
+}
+
+fn calc(a: Int, b: Int = 2) -> Int = a + b
+
+component Widget(title: String, count: Int = 0) {
+    text(f"{title}:{count}")
+}
+
+export component Main(opt: Int? = null) {
+    let bad_div = 10 / 0
+    let bad_null: Int = opt
+    let bad_call = calc(b: 3, unknown: 4)
+    let bad_units = 4dp + 12ms
+    col @theme(patch: { $Palette.accent: opt }) {
+        Widget(count: bad_div + bad_null + bad_call, title: bad_units)
+    }
+}

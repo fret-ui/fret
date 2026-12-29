@@ -1,0 +1,23 @@
+@fret(1)
+
+export enum Inner {
+    Flag(Bool),
+    Empty,
+}
+
+export enum Outer {
+    Data(flag: Inner?, enabled: Bool),
+    Unit,
+}
+
+export component Main(value: (Outer?, Bool)) {
+    let score = match value {
+        (null, _) => 0,
+        (.Unit, true | false) => 1,
+        (.Data(flag: null, ...), _) => 2,
+        (.Data(flag: .Empty, ...), _) => 3,
+        (.Data(flag: .Flag(true | false), enabled: false), _) => 4,
+        (.Data(flag: .Flag(_), enabled: true), true | false) => 5,
+    }
+    text(f"{score}")
+}

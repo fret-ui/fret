@@ -1,0 +1,10 @@
+@fret(1)
+
+tokens Broken {
+    accent: Color = #3b82f6
+}
+
+export component Main(x: Int = 1 {
+    let y = match x {
+        1 | 2 => "unterminated
+    col(w: [1, (2 +
