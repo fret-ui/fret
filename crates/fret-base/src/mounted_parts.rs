@@ -32,7 +32,7 @@ impl MountedParts {
     ) -> Self {
         let source = (mount.tree_id() == tree.id()
             && mount.is_live_node(root)
-            && mount.tag(root) == Some(spec.tag))
+            && mount.live_tag(root) == Some(spec.tag))
         .then(|| tree.occupant_id(root))
         .flatten();
         let mut parts = Self {
@@ -153,7 +153,7 @@ impl MountedParts {
         if reloaded {
             self.module = Arc::downgrade(mount.module());
         }
-        let source = (mount.is_live_node(self.root) && mount.tag(self.root) == Some(self.tag))
+        let source = (mount.is_live_node(self.root) && mount.live_tag(self.root) == Some(self.tag))
             .then(|| tree.occupant_id(self.root))
             .flatten();
         if source != self.source {
@@ -179,7 +179,7 @@ impl MountedParts {
             self.bindings.retain(|&mut (part, occupant)| {
                 let node = occupant.node;
                 let keep = mount.is_live_node(node)
-                    && mount.controller_part(node) == Some(part.0)
+                    && mount.live_part(node) == Some(part.0)
                     && boundary(tree, mount, node) == Some(self.root);
                 if !keep {
                     released.push(occupant);
@@ -243,7 +243,7 @@ impl MountedParts {
             .position(|&(_, bound)| bound.node == node);
         let next = if mount.is_live_node(node) && boundary(tree, mount, node) == Some(self.root) {
             mount
-                .controller_part(node)
+                .live_part(node)
                 .and_then(|name| self.spec.iter().find(|spec| spec.name == name))
                 .map(|spec| PartId(spec.name))
                 .zip(tree.occupant_id(node))
@@ -326,25 +326,36 @@ pub(crate) fn owned_children<'a>(
         .filter(|&child| mount.is_live_node(child))
 }
 
-pub(crate) fn mounted_spec(mount: &MountedBlueprint, node: NodeId) -> Option<&'static ControlSpec> {
+pub(crate) fn mounted_spec(
+    mount: &fret_data::runtime::MountedBundle,
+    node: NodeId,
+) -> Option<&'static ControlSpec> {
     if !mount.is_live_node(node) {
         return None;
     }
-    let tag = mount.tag(node)?;
+    let tag = mount.live_tag(node)?;
     let spec = CONTROL_SPECS.iter().find(|spec| spec.tag == tag)?;
     let expected = spec.to_custom_tag_spec();
     mount
-        .module()
-        .custom_tags()
+        .registered_tags()
         .iter()
         .find(|descriptor| descriptor.tag == tag)
         .is_some_and(|descriptor| descriptor.is_compatible_with(&expected))
         .then_some(spec)
 }
 
-pub(crate) fn boundary(tree: &UiTree, mount: &MountedBlueprint, node: NodeId) -> Option<NodeId> {
+pub(crate) fn boundary(
+    tree: &UiTree,
+    mount: &fret_data::runtime::MountedBundle,
+    node: NodeId,
+) -> Option<NodeId> {
+    if !mount.is_live_node(node) || tree.kind(node).is_none() {
+        return None;
+    }
     if mount.wire_attachment(node).is_some() {
-        return mount.wire_owner(node).filter(|&id| id != node);
+        return mount
+            .wire_owner(node)
+            .filter(|&id| id != node && mount.is_live_node(id));
     }
     std::iter::successors(tree.parent(node), |&parent| tree.parent(parent))
         .take_while(|&parent| mount.is_live_node(parent))
@@ -352,21 +363,23 @@ pub(crate) fn boundary(tree: &UiTree, mount: &MountedBlueprint, node: NodeId) ->
         .filter(|&parent| is_boundary_for(mount, parent, 0))
 }
 
-fn is_boundary_for(mount: &MountedBlueprint, node: NodeId, controller_id: u8) -> bool {
-    mount.tag(node).is_some_and(|name| {
+fn is_boundary_for(
+    mount: &fret_data::runtime::MountedBundle,
+    node: NodeId,
+    controller_id: u8,
+) -> bool {
+    mount.live_tag(node).is_some_and(|name| {
         mount
-            .module()
-            .custom_tags()
+            .registered_tags()
             .iter()
             .any(|tag| tag.tag == name && tag.is_part_boundary() && tag.wire_id() == controller_id)
     })
 }
 
-fn is_any_boundary(mount: &MountedBlueprint, node: NodeId) -> bool {
-    mount.tag(node).is_some_and(|name| {
+fn is_any_boundary(mount: &fret_data::runtime::MountedBundle, node: NodeId) -> bool {
+    mount.live_tag(node).is_some_and(|name| {
         mount
-            .module()
-            .custom_tags()
+            .registered_tags()
             .iter()
             .any(|tag| tag.tag == name && tag.is_part_boundary())
     })

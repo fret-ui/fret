@@ -434,7 +434,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: crate::runtime::ControlMount<'_>,
+        mount: &fret_data::runtime::MountedBundle,
         id: ControlId,
     ) -> bool {
         let control = &mut self.controls[id];

@@ -104,7 +104,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: crate::runtime::ControlMount<'_>,
+        mount: &fret_data::runtime::MountedBundle,
         id: ControlId,
     ) {
         if let Some(request) = self
@@ -124,7 +124,7 @@ impl BaseRuntime {
             .filter(|collection| collection.popup())
             .map(|_| {
                 let root = self.controls[id].root;
-                let port = ValuePort::resolve_live_mount(tree, store, mount, root, id, VISIBILITY);
+                let port = ValuePort::resolve_live(tree, store, mount, root, id, VISIBILITY);
                 let writer = port.writer_authority(store);
                 (port, writer)
             });

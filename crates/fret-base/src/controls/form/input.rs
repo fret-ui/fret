@@ -48,7 +48,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: crate::runtime::ControlMount<'_>,
+        mount: &fret_data::runtime::MountedBundle,
         id: ControlId,
     ) -> bool {
         match self.controls[id].spec.kind {

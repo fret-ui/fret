@@ -251,14 +251,23 @@ impl PreparedReload {
         decisions: rustc_hash::FxHashMap<u64, bool>,
     ) -> Option<FxHashSet<u64>> {
         let dormant = &self.candidate()?.dormant_children;
-        if decisions.is_empty() && dormant.is_empty() {
+        // A controller only owns the decisions it supplies. An omitted decision
+        // must not remount children suspended by the host or a different owner.
+        if decisions
+            .iter()
+            .all(|(id, suspend)| dormant.contains(id) == *suspend)
+        {
             return None;
         }
-        let next: FxHashSet<_> = decisions
-            .into_iter()
-            .filter_map(|(id, dormant)| dormant.then_some(id))
-            .collect();
-        (&next != dormant).then_some(next)
+        let mut next = dormant.clone();
+        for (id, suspend) in decisions {
+            if suspend {
+                next.insert(id);
+            } else {
+                next.remove(&id);
+            }
+        }
+        Some(next)
     }
 
     pub(crate) fn controller_view<'a>(
@@ -444,7 +453,6 @@ impl MountedBundle {
             self.admit_live_choreography(tree, store, environment)?;
             return Ok(Some(PreparedBundleUpdate::Window(PreparedVirtualUpdate {
                 id,
-                use_staged_adapters: false,
             })));
         }
         self.prepare_structure(tree, store, adapters, environment, reconcile)
@@ -841,6 +849,16 @@ impl MountedBundle {
         store.reload_bundle_streaming_with(tree, self, bundle, entry, options, &mut ())
     }
 
+    pub(crate) fn check_binary_replacement(&self) -> Result<(), BundleError> {
+        if self.source_mount.is_some() {
+            return Err(BundleError::Mount {
+                code: "E205",
+                message: "a source mount must be reloaded through its compiled module",
+            });
+        }
+        Ok(())
+    }
+
     fn reload_image(
         &mut self,
         bundle: &FretBundle,
@@ -850,6 +868,7 @@ impl MountedBundle {
         options: BundleMountOptions<'_>,
         capture_impact: bool,
     ) -> Result<crate::patch::PatchImpactReport, BundleError> {
+        self.check_binary_replacement()?;
         let host_environment = options.environment;
         let surface = self.sandbox_presentation_surface(tree);
         let environment = store
@@ -871,12 +890,22 @@ impl MountedBundle {
         });
         let result = tree.with_style_reconciliation(|tree| {
             tree.defer_observer_invalidations(|tree| {
-                self.publish_replacement(prepared, tree, store, host_environment)
+                self.publish_replacement(
+                    prepared,
+                    tree,
+                    store,
+                    host_environment,
+                    options.virtual_adapters,
+                )
             })
         });
         tree.flush_observer_invalidations();
         result?;
-        Ok(impact.map_or_else(Default::default, |impact| impact.finish(self, tree, store)))
+        Ok(impact.map_or_else(Default::default, |impact| {
+            let report = impact.finish(self, tree, store);
+            self.reload_impact = Some(Box::new(report.clone()));
+            report
+        }))
     }
 
     pub(crate) fn publish_replacement(
@@ -885,19 +914,29 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
         host_environment: Option<crate::SurfaceEnvironment>,
+        adapters: Option<&VirtualAdapters>,
     ) -> Result<(), BundleError> {
         match prepared {
             PreparedBundleUpdate::Structure(prepared) => {
                 self.publish_reconciliation(*prepared, tree, store)
             }
             PreparedBundleUpdate::Presentation(prepared) => {
-                self.publish_presentation_reload(prepared, tree, store)
+                self.publish_presentation_reload(prepared, tree, store)?;
+                // Inactive providers are outside the presentation compatibility check.
+                if let Some(adapters) = adapters {
+                    self.virtual_adapters.copy_from(adapters);
+                } else {
+                    self.virtual_adapters = VirtualAdapters::default();
+                }
+                Ok(())
             }
             PreparedBundleUpdate::Window(_) | PreparedBundleUpdate::Themes(_) => {
                 Err(rom::INVALID.into())
             }
         }?;
         self.host_environment = host_environment;
+        self.virtual_dirty = false;
+        self.children_dirty = false;
         Ok(())
     }
 

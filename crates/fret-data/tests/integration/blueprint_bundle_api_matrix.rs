@@ -349,10 +349,7 @@ export component Main() {
         Some(path)
     );
     assert_eq!(view.binding_path(editor, "value"), Some(path));
-    assert_eq!(
-        view.read_binding(editor, "value").unwrap().direct_path(),
-        Some(path)
-    );
+    assert_eq!(view.read_binding(editor, "value"), Some(path));
     assert_eq!(view.write_binding(editor, "value").unwrap().path, path);
     assert_eq!(
         view.get_local(&store, local, "local_value"),
@@ -405,14 +402,19 @@ fn live_controller_query_and_phase_a_projection_share_the_same_output_port() {
         anchor: Option<fret_data::patch::ControllerAnchor>,
     }
     impl MountPublication for Project {
-        fn pending(&self, _: &UiTree, _: &DataStore, _: &MountedBlueprint) -> bool {
+        fn pending(
+            &self,
+            _: &UiTree,
+            _: &DataStore,
+            _: &fret_data::runtime::MountedBundle,
+        ) -> bool {
             true
         }
         fn prepare(
             &mut self,
             tree: &UiTree,
             store: &mut DataStore,
-            mount: &MountedBlueprint,
+            mount: &fret_data::runtime::MountedBundle,
             candidate: ControllerCandidate<'_>,
             edits: &mut ControllerProjections<'_>,
         ) {
@@ -436,12 +438,11 @@ fn live_controller_query_and_phase_a_projection_share_the_same_output_port() {
             assert_eq!(candidate.resolve_entry_template("Spare"), Some("Spare"));
             let flag = store.find_path("flag").unwrap();
             assert_eq!(candidate.write_binding("value").unwrap().path, flag);
+            assert_eq!(candidate.read_binding("value"), Some(flag));
             assert_eq!(
-                candidate.read_binding("value").unwrap().direct_path(),
-                Some(flag)
-            );
-            assert_eq!(
-                candidate.row_themes(mount, mount.module()).as_slice(),
+                candidate
+                    .row_themes(mount, mount.module().unwrap())
+                    .as_slice(),
                 ["accent"]
             );
             assert_eq!(
@@ -879,4 +880,192 @@ export component Main() {
     assert!(view.node_debug_origin(id).is_none());
     assert!(tree.node_debug_label(id).is_none());
     assert!(tree.node_debug_origin(id).is_none());
+}
+
+#[test]
+fn retained_bundle_owns_leases_and_stages_only_the_latest_window() {
+    use fret_data::{
+        ValueKey,
+        patch::{
+            MountDelta, VirtualAdapterSnapshot, VirtualAdapters, VirtualItemKey, VirtualRowSize,
+        },
+        runtime::{BundleMountOptions, FretBundle, MountedBundle},
+    };
+    let source = r#"@fret(1)
+extern readonly items: VirtualAdapter<Int>
+export component Main() {
+    scroll_view &list(w: 120px, h: 80px) {
+        for item in @virtual(items, extent: 20px, capacity: 2, overscan: 0) {
+            row(h: 20px) { text(f"{item}") }
+        }
+    }
+}
+"#;
+    let snapshot = |revision, keys: [u64; 2]| {
+        VirtualAdapterSnapshot::new(
+            1,
+            revision,
+            keys.into_iter()
+                .map(|key| (ValueKey::U64(key), i64::try_from(key).unwrap().into()))
+                .collect(),
+            0..2,
+            VirtualRowSize::Fixed(20.0),
+        )
+        .unwrap()
+    };
+    let program = fret_data::parse_blueprint(source)
+        .unwrap()
+        .compile(&[])
+        .unwrap();
+    for from_source in [true, false] {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut adapters = VirtualAdapters::default();
+        adapters.insert("items", snapshot(1, [7, 8])).unwrap();
+
+        let mut bundle: MountedBundle = if from_source {
+            program
+                .mount_with_virtual_adapters(
+                    &mut tree,
+                    &mut store,
+                    "Main",
+                    MountOptions {
+                        track_changes: true,
+                        ..Default::default()
+                    },
+                    adapters,
+                )
+                .unwrap()
+                .into_bundle()
+        } else {
+            FretBundle::from_fretb(program.fretb_bytes().unwrap(), &Default::default())
+                .unwrap()
+                .mount(
+                    "Main",
+                    &mut tree,
+                    &mut store,
+                    BundleMountOptions::default().with_virtual_adapters(&adapters),
+                )
+                .unwrap()
+        };
+        assert_eq!(bundle.module().is_some(), from_source);
+        assert_eq!(bundle.namespace().is_some(), from_source);
+        let list = bundle.named_node("list").unwrap();
+        let first = tree.children(list)[0];
+        let label = tree.children(first)[0];
+        assert!(bundle.owns_live_node(&tree, label));
+        assert!(!bundle.owns_live_node(&UiTree::new(), label));
+        assert!(bundle.check_ownership(&tree).next().is_none());
+        let lease = bundle.virtual_row_lease_for_node(&tree, label).unwrap();
+        let key = VirtualItemKey::Row(ValueKey::U64(7));
+        assert_eq!(bundle.virtual_item_key(&tree, first), Some(&key));
+        let pin = bundle
+            .lease_virtual_row_key(&tree, first, "items", 1)
+            .unwrap()
+            .unwrap();
+        let mut delta = MountDelta::default();
+        bundle.take_delta_into(&mut delta);
+        assert!(delta.spawned.contains(&label));
+        let capacity = delta.spawned.capacity();
+        bundle
+            .stage_virtual_adapter("items", snapshot(2, [7, 10]))
+            .unwrap();
+        bundle
+            .stage_virtual_adapter("items", snapshot(3, [8, 7]))
+            .unwrap();
+        assert_eq!(
+            bundle.virtual_viewport_snapshot(list).unwrap().revision(),
+            1
+        );
+        assert_eq!(
+            bundle.resolve_virtual_key_lease("items", &pin).unwrap(),
+            Some((1, None))
+        );
+        assert!(bundle.accepts_virtual_row_lease(&tree, lease));
+        store.publish_frames([(&mut tree, [&mut bundle])]).unwrap();
+        assert_eq!(
+            bundle.virtual_viewport_snapshot(list).unwrap().revision(),
+            3
+        );
+        assert_eq!(tree.children(list)[1], first);
+        assert!(bundle.accepts_virtual_row_lease(&tree, lease));
+        bundle.take_delta_into(&mut delta);
+        assert_eq!(delta.reordered, [list]);
+        assert!(delta.spawned.is_empty() && delta.removed.is_empty());
+        assert_eq!(delta.spawned.capacity(), capacity);
+        let sample = allocation_counter::measure(|| bundle.take_delta_into(&mut delta));
+        assert_eq!(sample.bytes_total, 0);
+        assert_eq!(delta, MountDelta::default());
+        bundle.flush(&mut tree, &mut store).unwrap();
+        let final_delta = bundle.unmount_with_delta(&mut tree, &mut store).unwrap();
+        assert!(final_delta.removed.contains(&label));
+        assert!(tree.kind(first).is_none());
+        assert!(!bundle.owns_live_node(&tree, label));
+        assert_eq!(bundle.take_delta(), MountDelta::default());
+    }
+}
+
+#[test]
+fn transferred_source_mount_rejects_raw_images_and_keeps_controller_changes_scoped() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+    let source = r#"@fret(1)
+export component Main() { col &panel { row &child } }"#;
+    let module = parse_blueprint(source).unwrap().compile(&[]).unwrap();
+    let image = FretBundle::compile_single_module(
+        "@fret(1)\nexport component Main() { text(\"replacement\") }",
+    )
+    .unwrap();
+    for track_changes in [true, false] {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut handle = module
+            .mount(
+                &mut tree,
+                &mut store,
+                "Main",
+                MountOptions {
+                    track_changes,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let panel = handle.named_node("panel").unwrap();
+        let child = handle.named_node("child").unwrap();
+        let root = handle.root();
+        handle.take_delta(&mut store);
+        assert!(handle.set_children_mounted(&mut store, panel, false));
+        let mut bundle = handle.into_bundle();
+        let options = BundleMountOptions::default();
+        assert!(
+            bundle
+                .reload(&image, "Main", &mut tree, &mut store, options)
+                .is_err()
+        );
+        assert!(
+            bundle
+                .reload_with_impact(&image, "Main", &mut tree, &mut store, options)
+                .is_err()
+        );
+        assert!(
+            bundle
+                .reload_streaming(&image, "Main", &mut tree, &mut store, options)
+                .is_err()
+        );
+        assert!(
+            bundle
+                .reload_streaming_with_impact(&image, "Main", &mut tree, &mut store, options)
+                .is_err()
+        );
+        assert!(
+            store
+                .reload_bundle_with(&mut tree, &mut bundle, &image, "Main", options, &mut ())
+                .is_err()
+        );
+        assert!(std::sync::Arc::ptr_eq(bundle.module().unwrap(), &module));
+        assert_eq!(bundle.root(), root);
+        assert_eq!(bundle.named_node("child"), Some(child));
+        bundle
+            .flush_with_controllers(&mut tree, &mut store, false, &|_, _| None, |_, _, _| {})
+            .unwrap();
+        assert!(tree.children(panel).is_empty());
+        assert_eq!(bundle.take_delta().removed.contains(&child), track_changes);
+    }
 }

@@ -539,7 +539,8 @@ impl MountedBundle {
         self.virtual_row_roots.get(&index)
     }
 
-    pub(crate) fn virtual_cell_region(
+    /// Returns the region occupied by a live virtual cell in its owning tree.
+    pub fn virtual_cell_region(
         &self,
         tree: &UiTree,
         node: NodeId,
@@ -582,7 +583,8 @@ impl MountedBundle {
         )
     }
 
-    pub(crate) fn virtual_viewport_snapshot(
+    /// Returns the published snapshot when this node has a single virtual provider.
+    pub fn virtual_viewport_snapshot(
         &self,
         node: NodeId,
     ) -> Option<&super::VirtualAdapterSnapshot> {
@@ -642,12 +644,10 @@ impl MountedBundle {
         }
     }
 
-    pub(crate) fn authored_row_key(&self, store: &DataStore, node: NodeId) -> Option<u64> {
-        let mut instance = self
-            .nodes
-            .iter()
-            .find(|retained| retained.node == node)?
-            .instance;
+    /// Returns the public row key of the nearest enclosing authored loop.
+    pub fn authored_row_key(&self, store: &DataStore, node: NodeId) -> Option<u64> {
+        self.ensure_mounted(store).ok()?;
+        let mut instance = self.nodes[self.live_node_index(node)?].instance;
         loop {
             let frame = self.instances.get(instance)?;
             if let Some(inputs) = &frame.loop_inputs {

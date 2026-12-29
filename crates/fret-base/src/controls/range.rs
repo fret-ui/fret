@@ -2104,14 +2104,13 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         id: ControlId,
-        mount: crate::runtime::ControlMount<'_>,
+        mount: &fret_data::runtime::MountedBundle,
     ) {
         let control = &mut self.controls[id];
         if let Some(empty) = control.part(PartId("empty"))
             && let Some(viewport) = control.part(VIEWPORT)
-            && let crate::runtime::ControlMount::Source(source) = mount
         {
-            let visible = source
+            let visible = mount
                 .virtual_viewport_snapshot(viewport)
                 .is_some_and(|snapshot| snapshot.row_count() == 0);
             tree.set_control_hidden(empty, !visible);

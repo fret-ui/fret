@@ -523,7 +523,7 @@ pub struct VirtualRowPool<K> {
 struct NewPoolSlot<K> {
     key: Option<K>,
     template: usize,
-    mount: MountedBlueprint,
+    mount: Box<super::SourceMount>,
     plan: PreparedNewPoolSlot,
 }
 
@@ -770,7 +770,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        parent: &MountedBlueprint,
+        parent: &crate::runtime::MountedBundle,
         container: NodeId,
     ) -> Result<(), VirtualRowPoolError> {
         if parent.tree_id() != tree.id()
@@ -1416,7 +1416,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 let surface = self
                     .surface
                     .unwrap_or_else(|| presenting_surface(tree, container));
-                let mount = MountedBlueprint::init_pool_slot(
+                let mount = super::SourceMount::init_pool_slot(
                     tree,
                     store,
                     Arc::clone(&self.module),
@@ -1556,7 +1556,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             if let Some(key) = slot.current_key.take() {
                 self.live.remove(&key);
             }
-            slot.mount.record_session_reset(store);
+            slot.mount.record_session_reset();
         }
 
         self.window_scratch.ordered.clear();
@@ -1669,7 +1669,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             if values.len() != template.fields.len() {
                 return Err(VirtualRowPoolError::ValueCount(template.fields.len()));
             }
-            let mount = MountedBlueprint::init_pool_slot(
+            let mount = super::SourceMount::init_pool_slot(
                 tree,
                 store,
                 Arc::clone(&self.module),
@@ -1772,10 +1772,10 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         let NewPoolSlot {
             key,
             template,
-            mut mount,
+            mount,
             plan,
         } = slot;
-        let (fields, defaults) =
+        let (mut mount, (fields, defaults)) =
             mount.publish_new_pool_slot(tree, store, (container, key.is_some()), plan)?;
         let root = mount.root();
         tree.set_root_sizing(root, RootSizing::IntrinsicCrossFill { axis: self.axis })?;
@@ -2072,7 +2072,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                         node: slot.mount.root(),
                         epoch: slot.epoch,
                     },
-                    slot.mount.token,
+                    slot.mount.token(),
                 )
             }),
         );

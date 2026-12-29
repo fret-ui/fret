@@ -204,7 +204,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: super::ControlMount<'_>,
+        mount: &fret_data::runtime::MountedBundle,
         delta: &fret_data::patch::MountDelta,
     ) {
         let instance = mount.root_instance();
@@ -247,7 +247,7 @@ impl BaseRuntime {
             if let Some(scopes) = self.seat_scopes.get_mut(&instance) {
                 scopes.claims.clear();
                 for &node in &scopes.boundaries {
-                    let Some(seat) = mount.input_scope_seat(tree, store, node) else {
+                    let Some(seat) = mount.live_input_scope_seat(tree, store, node) else {
                         continue;
                     };
                     let Some(occupant) = tree.occupant_id(node) else {

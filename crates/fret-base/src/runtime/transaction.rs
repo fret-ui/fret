@@ -14,7 +14,7 @@ use slotmap::Key;
 use smallvec::SmallVec;
 
 use super::{
-    BaseRuntime, ControlMount,
+    BaseRuntime,
     menus::{RadioEdit, RadioEditState, RadioGroupEdit},
 };
 use crate::{
@@ -874,14 +874,7 @@ impl ControlledPort {
         self.parts_generation = parts.binding_generation();
         let fallback = (binding_changed || !lost_write_eligibility && !self.state.local_edited)
             .then(|| self.fallback.clone());
-        let value = authored_read(
-            &port,
-            ControlMount::Source(mount),
-            store,
-            self.root,
-            self.spec,
-            fallback,
-        );
+        let value = authored_read(&port, mount, store, self.root, self.spec, fallback);
         let revision = port.revision(store);
         self.state.rebind(port, binding_changed, secret, policy);
         let Some(value) = value else {
@@ -1259,7 +1252,7 @@ impl ControlledPort {
 
 fn authored_read(
     port: &ValuePort,
-    mount: ControlMount<'_>,
+    mount: &fret_data::runtime::MountedBundle,
     store: &DataStore,
     root: NodeId,
     spec: ControlPortSpec,
@@ -1414,7 +1407,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: ControlMount<'_>,
+        mount: &fret_data::runtime::MountedBundle,
         id: ControlId,
         session_reset: bool,
         same_module: bool,
@@ -1444,7 +1437,7 @@ impl BaseRuntime {
         let next = if unbound_field {
             ValuePort::Local(LocalSlotId(id))
         } else {
-            let resolved = ValuePort::resolve_live_mount(tree, store, mount, root, id, spec);
+            let resolved = ValuePort::resolve_live(tree, store, mount, root, id, spec);
             if matches!(resolved, ValuePort::Local(_))
                 && control.spec.kind == ControlKind::MenuItemRadio
                 && matches!(&control.behavior, Behavior::Menus(menu) if menu.host_owned_group)
@@ -1458,7 +1451,7 @@ impl BaseRuntime {
                     ..spec
                 };
                 uses_default_value_port = true;
-                ValuePort::resolve_live_mount(tree, store, mount, root, id, effective_spec)
+                ValuePort::resolve_live(tree, store, mount, root, id, effective_spec)
             } else {
                 resolved
             }
@@ -2716,7 +2709,7 @@ impl BaseRuntime {
         local.sort_unstable();
         for id in local {
             self.controls[id].initialized = false;
-            self.sync_port(tree, store, ControlMount::Source(mount), id, false, true);
+            self.sync_port(tree, store, mount, id, false, true);
             self.project(tree, id);
         }
         Ok(())

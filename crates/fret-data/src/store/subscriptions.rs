@@ -430,14 +430,6 @@ impl DataStore {
                 self.remove_tree_bindings(id);
                 self.focus_requests.remove(&id);
             }
-            self.notify_watches(path, rows_changed, |_| true);
-        };
-        pub(super) fn notify_watches(&mut self, path: PathId, rows_changed: bool, include: impl Fn(MountToken) -> bool) -> () = {
-            let ordinary = self.watches.get(&path);
-            let rows = self.row_watches.get(&path).filter(|_| rows_changed);
-            for token in ordinary.into_iter().flatten().chain(rows.into_iter().flat_map(|owners| owners.keys())) {
-                if include(*token) && let Some(mount) = self.mounts.get_mut(token) { mount.changes.structural_dirty = true; }
-            }
         };
         /// Replaces the node's bindings. A pre-applied value supersedes queued work for that property.
         pub fn replace_bindings<E: Into<BindingExpr>>(&mut self, tree: &UiTree, node: NodeId, bindings: impl IntoIterator<Item = BindingInput<E>>) -> () = {

@@ -294,25 +294,20 @@ impl Mounted {
 }
 
 impl MountedBundle {
-    /// Returns the nominal endpoint on this mounted node, independently of its visual part.
+    /// Returns the nominal endpoint on this live node, independently of its visual part.
     pub fn wire_attachment(&self, node: NodeId) -> Option<WireAttachment> {
-        let wire = self.nodes[self.node_index(node)?].wire;
+        let wire = self.nodes[self.live_node_index(node)?].wire;
         wire.is_present().then_some(wire)
     }
     /// Nearest structural controller for a nominal endpoint, including a self role.
     pub fn wire_owner(&self, node: NodeId) -> Option<NodeId> {
-        Some(
-            self.nodes[*self
-                .lifecycle
-                .attachments
-                .owners
-                .get(&self.node_index(node)?)?]
-            .node,
-        )
+        let index = self.live_node_index(node)?;
+        let owner = self.nodes[*self.lifecycle.attachments.owners.get(&index)?].node;
+        self.is_live_node(owner).then_some(owner)
     }
     /// Behavioral role from a nominal wire or a custom tag part.
     pub fn controller_part(&self, node: NodeId) -> Option<&str> {
-        self.nodes[self.node_index(node)?].part_name.as_deref()
+        self.live_part(node)
     }
     /// Static patch installed at this lexical boundary.
     pub fn theme_patch_id(&self, node: NodeId) -> Option<abi::ThemeContextId> {

@@ -97,7 +97,7 @@ impl Layers {
         &self,
         tree: &UiTree,
         parts: &[crate::PartBinding],
-        mount: crate::runtime::ControlMount<'_>,
+        mount: &fret_data::runtime::MountedBundle,
         store: &mut DataStore,
     ) {
         if self.modal()
@@ -488,7 +488,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: crate::runtime::ControlMount<'_>,
+        mount: &fret_data::runtime::MountedBundle,
         id: ControlId,
     ) -> bool {
         let (snap_port, env_high_contrast) = match &self.controls[id].behavior {
@@ -499,8 +499,7 @@ impl BaseRuntime {
                 if let Some(content) = self.controls[id].part(CONTENT) {
                     tree.watch_theme_contrast(content, false);
                 }
-                let port =
-                    ValuePort::resolve_live_mount(tree, store, mount, root, id, ACTIVE_SNAP_POINT);
+                let port = ValuePort::resolve_live(tree, store, mount, root, id, ACTIVE_SNAP_POINT);
                 let writer = port.writer_authority(store);
                 let revision = port.revision(store);
                 let hc = surface_high_contrast(tree, store, surface);
@@ -676,7 +675,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: crate::runtime::ControlMount<'_>,
+        mount: &fret_data::runtime::MountedBundle,
         id: ControlId,
     ) {
         let handlers_changed = self.configure_layer_parts(tree, store, mount, id);

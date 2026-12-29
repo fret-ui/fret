@@ -201,7 +201,12 @@ impl MountCommitPipeline {
                 }
             }
             ControlUpdate::Scoped { removed, closing } => {
-                mount.lifecycle.control_changes.structure.merge(structure);
+                mount
+                    .lifecycle
+                    .control_changes
+                    .pending()
+                    .structure
+                    .merge(structure);
                 let exiting: FxHashSet<_> = closing
                     .iter()
                     .flat_map(|exit| exit.nodes.iter().map(|node| node.node))

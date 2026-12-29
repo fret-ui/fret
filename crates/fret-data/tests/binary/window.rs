@@ -95,3 +95,29 @@ fn same_image_reload_reports_the_sessions_reset_by_a_recycled_window() {
     let delta = mount.take_delta(&mut store);
     assert_eq!(delta.sessions_reset, [editor]);
 }
+
+#[test]
+fn immediate_window_publication_respects_source_tracking() {
+    let program = module(include_bytes!("fixtures/window.fretb"), Default::default());
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("rows", snapshot(1, 10, "First")).unwrap();
+    let mut mount = program
+        .mount_with_virtual_adapters(
+            &mut tree,
+            &mut store,
+            "Main",
+            MountOptions::default(),
+            adapters,
+        )
+        .unwrap()
+        .into_bundle();
+    let list = mount.named_node("list").unwrap();
+    let before = tree.occupant_id(tree.children(list)[0]).unwrap();
+    mount
+        .set_virtual_adapter(&mut tree, &mut store, "rows", snapshot(2, 20, "Second"))
+        .unwrap();
+    assert!(!before.is_live_in(&tree));
+    assert_eq!(mount.virtual_viewport_snapshot(list).unwrap().revision(), 2);
+    assert_eq!(mount.take_delta(), Default::default());
+}

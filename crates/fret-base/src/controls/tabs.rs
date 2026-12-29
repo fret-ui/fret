@@ -16,7 +16,7 @@ use fret_core::{
 use fret_data::{
     DataStore, PathId, SandboxTags, UiValue, WriterAuthority,
     expr::VectorChannel,
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
     schema::{PropSpec, PropType},
 };
 use fret_render::Rect;
@@ -503,7 +503,7 @@ impl Tabs {
         &mut self,
         tree: &UiTree,
         root: NodeId,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         store: &DataStore,
         parts: &[PartBinding],
     ) {

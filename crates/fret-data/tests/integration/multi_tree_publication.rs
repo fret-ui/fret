@@ -2355,3 +2355,132 @@ export component Main() {
         assert_eq!(store.get(rows), Some(&initial));
     }
 }
+
+#[test]
+fn bundle_frames_retry_shared_ingress_after_a_peer_rejects_admission() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle, MountedBundle};
+    let (mut left, mut right, mut store) = (UiTree::new(), UiTree::new(), DataStore::new());
+    let rows = store.path("rows");
+    let values = |n: i64| UiValue::from((1..=n).map(UiValue::I64).collect::<Vec<_>>());
+    assert!(store.set(rows, values(1)));
+    let source = r#"@fret(1)
+extern readonly rows: List<Int>
+export component Main() {
+    col &list { for group in [0] key group { for entry in rows key entry @bounded(max: 2) { text(f"{entry}") } } }
+}
+"#;
+    let handle = mount(
+        &mut left,
+        &mut store,
+        "left",
+        &source.replace("max: 2", "max: 4"),
+    );
+    let mut a: MountedBundle = handle.into_bundle();
+    let mut b = FretBundle::compile_single_module(source)
+        .unwrap()
+        .mount(
+            "Main",
+            &mut right,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[rows]),
+        )
+        .unwrap();
+    let (one, two) = (a.named_node("list").unwrap(), b.named_node("list").unwrap());
+    let prior = [left.children(one)[0], right.children(two)[0]];
+    a.take_delta();
+    b.take_delta();
+    let ingress = store.enable_ingress();
+    ingress.submit(rows, values(3));
+    let err = store
+        .publish_frames([(&mut left, [&mut a]), (&mut right, [&mut b])])
+        .unwrap_err();
+    assert!(err.message.contains("@bounded maximum"), "{err}");
+    assert_eq!(store.get(rows), Some(&values(1)));
+    assert_eq!(left.children(one), [prior[0]]);
+    assert_eq!(right.children(two), [prior[1]]);
+    assert_eq!(a.take_delta(), MountDelta::default());
+    assert_eq!(b.take_delta(), MountDelta::default());
+    assert!(!ingress.is_empty());
+    ingress.submit(rows, values(2));
+    let batches = store
+        .publish_frames([(&mut left, [&mut a]), (&mut right, [&mut b])])
+        .unwrap();
+    assert_eq!(batches[0].id, batches[1].id);
+    assert!(ingress.is_empty());
+    assert_eq!(left.children(one).len(), 2);
+    assert_eq!(right.children(two).len(), 2);
+    assert_eq!([left.children(one)[0], right.children(two)[0]], prior);
+}
+
+#[cfg(feature = "hot-reload")]
+#[test]
+fn enclosing_removal_merges_pending_child_removals_exactly_once() {
+    for drain_before_cleanup in [false, true] {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut parent = mount(
+            &mut tree,
+            &mut store,
+            "parent",
+            r#"@fret(1)
+export component Main() { host_slot &outlet(key: "slot") }"#,
+        );
+        let mut child = mount(
+            &mut tree,
+            &mut store,
+            "child",
+            r#"@fret(1)
+export component Main() {
+    state shown: Bool = true
+    if shown { row &early }
+    row &late
+}"#,
+        );
+        tree.append_child(parent.named_node("outlet").unwrap(), child.root())
+            .unwrap();
+        let mut expected = [
+            child.named_node("early").unwrap(),
+            child.named_node("late").unwrap(),
+        ];
+        expected.sort_unstable();
+        child.take_delta(&mut store);
+        assert!(store.set(child.state_path(None, "shown").unwrap(), false.into()));
+        child.flush(&mut tree, &mut store).unwrap();
+        patch_blueprint(
+            &mut tree,
+            &mut store,
+            &mut parent,
+            parse_blueprint("@fret(1)\nexport component Main() { row }").unwrap(),
+        )
+        .unwrap();
+        assert!(!child.tracks_changes(&store));
+        assert!(tree.kind(child.root()).is_none());
+        let delta = if drain_before_cleanup {
+            let delta = child.take_delta(&mut store);
+            assert_eq!(child.unmount(&mut tree, &mut store), MountDelta::default());
+            delta
+        } else {
+            child.unmount(&mut tree, &mut store)
+        };
+        assert_eq!(delta.removed, expected);
+        assert_eq!(child.take_delta(&mut store), MountDelta::default());
+    }
+}
+
+#[test]
+fn repeated_unmount_leaves_the_retirement_delta_for_its_consumer() {
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut child = mount(
+        &mut tree,
+        &mut store,
+        "child",
+        "@fret(1)\nexport component Main() { row &leaf }",
+    );
+    let leaf = child.named_node("leaf").unwrap();
+    child.take_delta(&mut store);
+    assert!(tree.remove_subtree(child.root()));
+    assert!(child.flush(&mut tree, &mut store).is_err());
+    assert_eq!(child.root(), NodeId::default());
+    assert_eq!(child.unmount(&mut tree, &mut store), MountDelta::default());
+    assert_eq!(child.take_delta(&mut store).removed, [leaf]);
+    assert_eq!(child.take_delta(&mut store), MountDelta::default());
+}

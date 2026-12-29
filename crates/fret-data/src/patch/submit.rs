@@ -1,3 +1,4 @@
+use crate::runtime::MountedBundle;
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex, PoisonError, Weak},
@@ -7,7 +8,7 @@ use fret_core::{EventKind, NodeId, OccupantId, TransactionId, UiTree};
 use smol_str::SmolStr;
 
 use super::{
-    EditorSubmitProvenance, EventRoute, InstanceId, MountedBlueprint,
+    EditorSubmitProvenance, EventRoute, InstanceId,
     text_config::{editor_matches_path, editor_provenance, is_secret_editor},
 };
 use crate::{DataStore, PathId, PathPrivacy, UiValue, store::StoreId};
@@ -137,7 +138,7 @@ impl SubmitPermit {
     }
 }
 
-impl MountedBlueprint {
+impl MountedBundle {
     /// Grants the host recipient a submit route for a private draft. Only the host can call this.
     #[allow(clippy::too_many_arguments)]
     pub fn grant_submit(
@@ -248,7 +249,7 @@ impl SubmitGrant {
     /// Issues an authorized one-shot receipt for the current submit proposal.
     pub fn issue(
         &mut self,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         tree: &UiTree,
         store: &mut DataStore,
         tx: TransactionId,
@@ -268,7 +269,7 @@ impl SubmitGrant {
     pub fn consume<'store>(
         &self,
         receipt: &mut SubmitReceipt,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         tree: &UiTree,
         store: &'store DataStore,
         recipient: &str,
@@ -294,7 +295,7 @@ impl SubmitGrant {
 
     fn stamp(
         &self,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         tree: &UiTree,
         store: &DataStore,
     ) -> Result<SubmitStamp, SubmitReceiptError> {

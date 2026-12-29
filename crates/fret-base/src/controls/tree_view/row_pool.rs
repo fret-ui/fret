@@ -18,7 +18,7 @@ const VARIABLE_ROW_EPSILON: f32 = 0.25;
 const MAX_VARIABLE_FEEDBACK_PASSES: u8 = 2;
 
 pub(super) fn project_label_parts(
-    mount: &MountedBlueprint,
+    mount: &fret_data::runtime::MountedBundle,
     store: &mut DataStore,
     label: &str,
 ) -> SmallVec<[(PathId, UiValue); 2]> {
@@ -45,7 +45,7 @@ pub(super) fn project_label_parts(
 }
 
 pub(super) fn project_variable_row_height(
-    mount: &MountedBlueprint,
+    mount: &fret_data::runtime::MountedBundle,
     store: &mut DataStore,
     variable_row_height: bool,
 ) -> bool {
@@ -132,7 +132,10 @@ impl RowParts {
         Ok(())
     }
 
-    fn read(tree: &UiTree, mount: &MountedBlueprint) -> Result<Self, TreeViewError> {
+    fn read(
+        tree: &UiTree,
+        mount: &fret_data::runtime::MountedBundle,
+    ) -> Result<Self, TreeViewError> {
         let part = |role: PartId| {
             let mut nodes = mount.live_nodes().filter(|&node| {
                 mount
@@ -306,7 +309,7 @@ impl PendingSkin {
     pub(super) fn new(
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &fret_data::runtime::MountedBundle,
         host: RowHost,
         skin: TreeViewSkin,
     ) -> Result<Self, TreeViewError> {
@@ -324,7 +327,7 @@ impl PendingSkin {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &fret_data::runtime::MountedBundle,
     ) {
         if let Some(pool) = &mut self.pool {
             let _ = pool.inherit_themes(tree, store, mount, self.host.content);
@@ -798,7 +801,7 @@ impl Rows {
     pub(super) fn position_row(
         tree: &mut UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &fret_data::runtime::MountedBundle,
         parts: RowParts,
         [top, height]: [f32; 2],
         indentation: f32,
@@ -1274,7 +1277,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &fret_data::runtime::MountedBundle,
         id: ControlId,
         skin: TreeViewSkin,
     ) -> Result<(), TreeViewError> {
@@ -1294,13 +1297,13 @@ impl BaseRuntime {
     pub(super) fn tree_view_host(
         &self,
         tree: &UiTree,
-        mount: &MountedBlueprint,
+        mount: &fret_data::runtime::MountedBundle,
         id: ControlId,
     ) -> Result<RowHost, TreeViewError> {
         let control = self.state(id).ok_or(TreeViewError::Unavailable)?;
         let content = control
             .part(CONTENT)
-            .filter(|&node| mount.is_host_container(node))
+            .filter(|&node| mount.is_live_node(node) && mount.is_host_container(node))
             .ok_or(TreeViewError::RowPart {
                 name: CONTENT.0,
                 requirement: "must be a host slot",
@@ -1328,7 +1331,7 @@ impl BaseRuntime {
         store: &mut DataStore,
         id: ControlId,
         candidate: &mut PendingSkin,
-        mount: Option<&MountedBlueprint>,
+        mount: Option<&fret_data::runtime::MountedBundle>,
     ) -> Result<(), TreeViewError> {
         let PendingSkin {
             host, skin, pool, ..
@@ -1405,7 +1408,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &fret_data::runtime::MountedBundle,
         id: ControlId,
         host: RowHost,
         skin: TreeViewSkin,
@@ -1425,7 +1428,7 @@ impl BaseRuntime {
         store: &mut DataStore,
         id: ControlId,
         mut candidate: Box<PendingSkin>,
-        mount: Option<&MountedBlueprint>,
+        mount: Option<&fret_data::runtime::MountedBundle>,
     ) -> Result<(), TreeViewError> {
         let error = match self.install_tree_view_skin(tree, store, id, &mut candidate, mount) {
             Ok(()) => return Ok(()),
@@ -1908,7 +1911,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &fret_data::runtime::MountedBundle,
     ) {
         let mut pending: SmallVec<[_; 4]> = self
             .tree_views

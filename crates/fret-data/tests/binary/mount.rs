@@ -40,11 +40,11 @@ fn bundle_frame_settles_dormant_children_before_publication() {
     }
 
     impl MountPublication for Controller {
-        fn pending_bundle(&self, _: &UiTree, _: &DataStore, _: &MountedBundle) -> bool {
+        fn pending(&self, _: &UiTree, _: &DataStore, _: &MountedBundle) -> bool {
             true
         }
 
-        fn prepare_bundle_controller(
+        fn prepare(
             &mut self,
             _: &UiTree,
             _: &mut DataStore,
@@ -103,7 +103,7 @@ fn bundle_reload_rejects_an_unsettled_controller_candidate_before_publication() 
     }
 
     impl MountPublication for Controller {
-        fn stage_bundle(
+        fn stage(
             &mut self,
             _: &UiTree,
             store: &mut DataStore,
@@ -113,11 +113,11 @@ fn bundle_reload_rejects_an_unsettled_controller_candidate_before_publication() 
             assert!(store.set(self.staged, "Updated".into()));
         }
 
-        fn pending_bundle(&self, _: &UiTree, _: &DataStore, _: &MountedBundle) -> bool {
+        fn pending(&self, _: &UiTree, _: &DataStore, _: &MountedBundle) -> bool {
             true
         }
 
-        fn prepare_bundle_controller(
+        fn prepare(
             &mut self,
             _: &UiTree,
             store: &mut DataStore,

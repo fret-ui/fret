@@ -471,3 +471,60 @@ export component Page() {
         },
     );
 }
+
+const DYNAMIC_OPTION: &str = r#"@fret(1)
+keyframes fade { from { opacity: 1.0 } to { opacity: 0.0 } }
+export component Page() {
+    state shown: Bool = true
+    listbox &list(w: 160px, h: 90px) {
+        col @wire(headless::Listbox::Content) as part content {
+            if shown {
+                row &choice(item_key: "first", w: 120px, h: 30px)
+                    @animation(frames: fade, track: "leave", duration: 200ms, curve: .linear, phase: .exit)
+                    @wire(headless::Listbox::Option) as part option
+            }
+            row &other(item_key: "second", w: 120px, h: 30px) @wire(headless::Listbox::Option) as part option
+        }
+    }
+}"#;
+
+#[test]
+fn exiting_wire_detaches_without_clearing_snapshot_state() {
+    for_each_mount(DYNAMIC_OPTION, &[], |scene| {
+        let choice = scene.node("choice");
+        let other = scene.node("other");
+        let owner = scene.base.part_owner(choice).unwrap();
+        let shown = match &scene.mount {
+            Mount::Source(mount) => mount.state_path(None, "shown"),
+            Mount::Bundle(mount) => mount.state_path(None, "shown"),
+        }
+        .unwrap();
+        let selected = scene
+            .tree
+            .state_attr(choice, "data-selected")
+            .unwrap()
+            .to_owned();
+        assert!(scene.store.set(shown, false.into()));
+        scene.flush();
+        assert!(scene.tree.is_exiting_snapshot(choice));
+        assert_eq!(scene.base.part_owner(choice), None);
+        assert_eq!(scene.base.part_owner(other), Some(owner));
+        assert_eq!(
+            scene.tree.state_attr(choice, "data-selected"),
+            Some(selected.as_str())
+        );
+    });
+}
+
+#[test]
+fn externally_removed_wire_detaches_on_flush() {
+    for_each_mount(DYNAMIC_OPTION, &[], |scene| {
+        let choice = scene.node("choice");
+        let other = scene.node("other");
+        let owner = scene.base.part_owner(choice).unwrap();
+        assert!(scene.tree.remove_subtree(choice));
+        scene.flush();
+        assert_eq!(scene.base.part_owner(choice), None);
+        assert_eq!(scene.base.part_owner(other), Some(owner));
+    });
+}

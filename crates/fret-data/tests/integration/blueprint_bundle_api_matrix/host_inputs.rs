@@ -31,7 +31,7 @@ export component Main() { col &panel { text &label(label) } }
 }
 
 #[test]
-fn direct_bundle_controller_inputs_include_only_requested_live_properties() {
+fn direct_bundle_controller_inputs_read_live_properties() {
     let source = r#"@fret(1)
 extern flag: Bool
 export component Main() {
@@ -59,29 +59,19 @@ export component Main() {
         .unwrap();
     let toggle = direct.named_node("toggle").unwrap();
     let trigger = direct.named_node("trigger").unwrap();
-    MountedBlueprint::with_bundle_control_inputs(
-        &tree,
-        &store,
-        &direct,
-        toggle,
-        [trigger],
-        &["value", "opacity"],
-        |inputs| {
-            assert_eq!(inputs.root(), toggle);
-            assert!(inputs.is_live_node(toggle) && inputs.is_live_node(trigger));
-            assert!(!inputs.is_live_node(direct.root()));
-            assert_eq!(inputs.write_binding(toggle, "value").unwrap().path, flag);
-            assert_eq!(
-                inputs.active_prop(&store, toggle, "value"),
-                Some(true.into())
-            );
-            assert_eq!(
-                inputs.active_prop(&store, trigger, "opacity"),
-                Some(0.4.into())
-            );
-            assert_eq!(inputs.active_prop(&store, trigger, "value"), None);
-        },
+    let inputs = &direct;
+    assert!(inputs.is_live_node(toggle) && inputs.is_live_node(trigger));
+    assert!(!inputs.is_live_node(direct.root()));
+    assert_eq!(inputs.write_binding(toggle, "value").unwrap().path, flag);
+    assert_eq!(
+        inputs.active_prop(&store, toggle, "value"),
+        Some(true.into())
     );
+    assert_eq!(
+        inputs.active_prop(&store, trigger, "opacity"),
+        Some(0.4.into())
+    );
+    assert_eq!(inputs.active_prop(&store, trigger, "value"), None);
 }
 
 #[test]

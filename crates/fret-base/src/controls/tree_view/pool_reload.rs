@@ -77,7 +77,7 @@ impl BaseRuntime {
         &self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &fret_data::runtime::MountedBundle,
         candidate: &ResidentMountCandidate<'_>,
     ) -> Result<TreeViewPoolReloads, BlueprintError> {
         let mut plans = SmallVec::new();
@@ -226,7 +226,7 @@ impl BaseRuntime {
         &self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &fret_data::runtime::MountedBundle,
         candidate: &ResidentMountCandidate<'_>,
         reloads: &TreeViewPoolReloads,
     ) -> Result<TreeViewPoolMounts, BlueprintError> {
@@ -419,7 +419,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &fret_data::runtime::MountedBundle,
         plans: TreeViewPoolMounts,
     ) -> Result<(), BlueprintError> {
         #[cfg(test)]
@@ -629,7 +629,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &fret_data::runtime::MountedBundle,
         id: ControlId,
     ) {
         let control = &self.controls[id];
@@ -689,7 +689,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &fret_data::runtime::MountedBundle,
     ) {
         if !tree.has_pending_selector_changes(|_| true) {
             return;

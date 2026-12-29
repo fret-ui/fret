@@ -264,9 +264,13 @@ impl TreeViewSkin {
         self
     }
 
-    fn authored(mount: &MountedBlueprint, store: &DataStore, root: NodeId) -> Option<Self> {
+    fn authored(
+        mount: &fret_data::runtime::MountedBundle,
+        store: &DataStore,
+        root: NodeId,
+    ) -> Option<Self> {
         Self::from_properties(
-            mount.module(),
+            mount.module()?,
             None,
             |name| mount.active_prop(store, root, name),
             |name| mount.resolve_entry_template(root, name),

@@ -7,7 +7,6 @@ use fret_data::{
         ResidentMountCandidate,
     },
     runtime::MountedBundle,
-    store::BindingExpr,
 };
 use smallvec::SmallVec;
 
@@ -15,9 +14,7 @@ use super::carousel::{CAN_NEXT, CAN_PREV, Carousel, PAGE_COUNT, SPEC as CAROUSEL
 use super::collection::{COMBOBOX, LOCAL_CHIP_ITEMS, SELECTED_LABELS, SelectedLabels};
 use super::toasts::{SLOT_TONES, TOAST_VIEWPORT};
 use super::tree_view::{TreeViewPoolMounts, TreeViewPoolReload, TreeViewPoolReloads};
-use super::{
-    BaseRuntime, ControlId, ControlMount, DataStore, InstanceId, MountedBlueprint, UiValue,
-};
+use super::{BaseRuntime, ControlId, DataStore, InstanceId, MountedBlueprint, UiValue};
 use crate::controls::rating::RatingDomain;
 use crate::{
     CONTROL_SPECS, ValuePort,
@@ -143,7 +140,7 @@ impl BaseRuntime {
         }
     }
 
-    fn recycle_mount_delta(&mut self, instance: InstanceId, delta: MountDelta) {
+    pub(super) fn recycle_mount_delta(&mut self, instance: InstanceId, delta: MountDelta) {
         if let Some(mounted) = self.mount_controls.get_mut(&instance) {
             mounted.delta = delta;
         }
@@ -397,7 +394,7 @@ impl BaseRuntime {
             let write = candidate.write_binding(port.name);
             let same_read = |previous: &ReadPort| match previous {
                 ReadPort::Literal => read.is_none(),
-                ReadPort::Binding(previous) => read == Some(previous),
+                ReadPort::Binding(previous) => read == Some(*previous),
             };
             previous
                 .filter(|control| {
@@ -476,7 +473,6 @@ impl BaseRuntime {
             let readonly = candidate.property(store, "read-only") == Some(UiValue::Bool(true));
             let read_secret = candidate
                 .read_binding(port.name)
-                .and_then(BindingExpr::direct_path)
                 .or_else(|| {
                     candidate
                         .write_binding(port.name)
@@ -602,14 +598,14 @@ impl<'a> BasePublication<'a> {
         }
     }
 
-    fn controls_for(&self, mount: &MountedBlueprint) -> &BaseRuntime {
+    fn controls_for(&self, mount: &MountedBundle) -> &BaseRuntime {
         self.additional
             .as_ref()
             .filter(|(instance, _)| *instance == mount.root_instance())
             .map_or(&*self.controls, |(_, controls)| &**controls)
     }
 
-    fn controls_for_mut(&mut self, mount: &MountedBlueprint) -> &mut BaseRuntime {
+    fn controls_for_mut(&mut self, mount: &MountedBundle) -> &mut BaseRuntime {
         match &mut self.additional {
             Some((instance, controls)) if *instance == mount.root_instance() => controls,
             _ => self.controls,
@@ -699,63 +695,6 @@ impl Drop for BasePublication<'_> {
 }
 
 impl MountPublication for BasePublication<'_> {
-    fn stage_bundle(
-        &mut self,
-        tree: &UiTree,
-        store: &mut DataStore,
-        mount: &MountedBundle,
-        settlements: &[EditSettlement],
-    ) {
-        self.controls
-            .stage_value_outputs(tree, store, mount, mount.root_instance(), settlements);
-    }
-
-    fn pending_bundle(&self, tree: &UiTree, store: &DataStore, mount: &MountedBundle) -> bool {
-        self.controls
-            .relative_lengths_pending(tree, mount.root_instance(), mount.root())
-            || self.attach_bundle
-                && mount
-                    .live_nodes()
-                    .any(|node| ControlMount::Bundle(mount).spec(node).is_some())
-            || self.controls.bundle_tabs_pending(store, mount)
-    }
-
-    fn retained_bundle_output(
-        &self,
-        mount: &MountedBundle,
-        node: NodeId,
-        name: &str,
-    ) -> Option<UiValue> {
-        self.controls
-            .retained_controller_output(mount.root_instance(), node, name)
-    }
-
-    fn prepare_bundle_controller(
-        &mut self,
-        tree: &UiTree,
-        store: &mut DataStore,
-        mount: &MountedBundle,
-        candidate: ControllerCandidate<'_>,
-        edits: &mut ControllerProjections<'_>,
-    ) {
-        let instance = mount.root_instance();
-        self.controls.stage_tabs_candidate(
-            store,
-            instance,
-            &candidate,
-            || candidate.bundle_parts(),
-            edits,
-        );
-        self.controls.stage_candidate_value(
-            self.controls.timed.now(tree),
-            self.controls.controller_view(tree, mount.root()),
-            store,
-            instance,
-            &candidate,
-            edits,
-        );
-    }
-
     fn commit_bundle(
         &mut self,
         tree: &mut UiTree,
@@ -769,7 +708,7 @@ impl MountPublication for BasePublication<'_> {
             return;
         }
         if self.attach_bundle {
-            controls.attach_controls(tree, store, ControlMount::Bundle(mount), mount.live_nodes());
+            controls.attach_controls(tree, store, mount, mount.live_nodes());
             mount.observe_pending_spawns();
         }
         controls.finish_bundle_flush(tree, store, mount, presence, settlements);
@@ -778,12 +717,7 @@ impl MountPublication for BasePublication<'_> {
         }
     }
 
-    fn retained_output(
-        &self,
-        mount: &MountedBlueprint,
-        node: NodeId,
-        name: &str,
-    ) -> Option<UiValue> {
+    fn retained_output(&self, mount: &MountedBundle, node: NodeId, name: &str) -> Option<UiValue> {
         self.controls_for(mount)
             .retained_controller_output(mount.root_instance(), node, name)
     }
@@ -797,7 +731,7 @@ impl MountPublication for BasePublication<'_> {
         Some(&mut **hook)
     }
 
-    fn pending(&self, tree: &UiTree, store: &DataStore, mount: &MountedBlueprint) -> bool {
+    fn pending(&self, tree: &UiTree, store: &DataStore, mount: &MountedBundle) -> bool {
         let controls = self.controls_for(mount);
         if controls.relative_lengths_pending(
             tree,
@@ -805,6 +739,13 @@ impl MountPublication for BasePublication<'_> {
             mount.presenting_surface(),
         ) {
             return true;
+        }
+        if mount.module().is_none() {
+            return self.attach_bundle
+                && mount
+                    .live_nodes()
+                    .any(|node| super::mounted_spec(mount, node).is_some())
+                || controls.bundle_tabs_pending(store, mount);
         }
         if controls.tabs.tabs_count == 0 && controls.tree_views.is_empty() {
             return false;
@@ -818,8 +759,7 @@ impl MountPublication for BasePublication<'_> {
             return true;
         }
         let mut pending = false;
-        mount.visit_pending_binding_nodes(
-            tree,
+        mount.visit_pending_control_bindings(
             store,
             |node, property| {
                 controls
@@ -849,25 +789,23 @@ impl MountPublication for BasePublication<'_> {
         &mut self,
         tree: &UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         settlements: &[EditSettlement],
     ) {
-        if let Some(bundle) = mount.mounted_bundle() {
-            self.controls_for_mut(mount).stage_value_outputs(
-                tree,
-                store,
-                bundle,
-                mount.root_instance(),
-                settlements,
-            );
-        }
+        self.controls_for_mut(mount).stage_value_outputs(
+            tree,
+            store,
+            mount,
+            mount.root_instance(),
+            settlements,
+        );
     }
 
     fn prepare(
         &mut self,
         tree: &UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         candidate: ControllerCandidate<'_>,
         edits: &mut ControllerProjections<'_>,
     ) {
@@ -978,7 +916,7 @@ impl MountPublication for BasePublication<'_> {
             .map_or_else(MountDelta::default, |mounted| {
                 std::mem::take(&mut mounted.delta)
             });
-        mount.take_delta_into(store, &mut delta);
+        mount.take_store_delta_into(store, &mut delta);
         controls.sync_closing_controls(tree, store, mount, presence);
         controls.reconcile_source(tree, store, mount, &delta);
         controls.sync_layer_accessibility_preferences(tree, Some(store));
@@ -987,7 +925,7 @@ impl MountPublication for BasePublication<'_> {
         }
         controls.retire_stale_edits(tree);
         controls.settle_logical_focus(tree);
-        controls.sync_tabs_mount(ControlMount::Source(mount), store, true);
+        controls.sync_tabs_mount(mount, store, true);
         if mount.commit_resumed_bindings(tree, store) {
             let resumed = mount.take_delta(store);
             controls.reconcile_source(tree, store, mount, &resumed);

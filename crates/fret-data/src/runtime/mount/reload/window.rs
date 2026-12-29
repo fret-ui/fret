@@ -20,12 +20,10 @@ use std::{ops::Range, sync::Arc};
 
 pub(crate) struct PreparedVirtualUpdate {
     pub(super) id: SmolStr,
-    pub(super) use_staged_adapters: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct VirtualUpdateScratch {
-    pub(super) staged_adapters: VirtualAdapters,
     edit_pins: EditPins,
     admit_scratch: AdmitWindowScratch,
     occupants: Vec<Occupant>,
@@ -194,73 +192,30 @@ impl MountedBundle {
         if !self.virtual_revisions.contains_key(id) {
             return Err(super::super::mount_error("E410", "unknown virtual adapter"));
         }
-        let mut staged = {
-            let mut scratch = self
-                .virtual_update_scratch
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut scratch.staged_adapters)
-        };
-        staged.copy_from(&self.virtual_adapters);
-        if let Err(err) = staged.insert(id, snapshot) {
-            let mut scratch = self
-                .virtual_update_scratch
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            scratch.staged_adapters = staged;
-            return Err(BundleError::VirtualAdapter(err));
-        }
-        let planned = self.plan_virtual_update(tree, store, &staged, self.environment);
-        match planned {
-            Ok(Some(planned_id)) => {
-                {
-                    let mut scratch = self
-                        .virtual_update_scratch
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    scratch.staged_adapters = staged;
-                }
-                let result = tree.defer_observer_invalidations(|tree| {
-                    self.publish_virtual_update(
-                        tree,
-                        store,
-                        PreparedVirtualUpdate {
-                            id: planned_id,
-                            use_staged_adapters: true,
-                        },
-                    )
-                });
-                tree.flush_observer_invalidations();
-                return result;
-            }
-            Err(error) => {
-                let mut scratch = self
-                    .virtual_update_scratch
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                scratch.staged_adapters = staged;
-                return Err(error);
-            }
-            Ok(None) => {}
-        }
+        // Preserve independently queued requests if this immediate update is rejected.
+        let prior = self
+            .virtual_dirty
+            .then(|| self.requested_adapters().clone());
+        self.stage_virtual_adapter(id, snapshot)
+            .map_err(BundleError::VirtualAdapter)?;
         let result = (|| {
-            if let Some(prepared) = self.prepare_structure(
+            let prepared = self.prepare_bundle_structure(
                 tree,
                 store,
-                Some(&staged),
+                Some(self.requested_adapters()),
                 self.environment,
                 BundleReconcile::default(),
-            )? {
-                self.publish_reconciliation(*prepared, tree, store)?;
-            }
-            Ok(())
+            )?;
+            let result = tree
+                .defer_observer_invalidations(|tree| self.publish_update(tree, store, prepared));
+            tree.flush_observer_invalidations();
+            result
         })();
-        {
-            let mut scratch = self
-                .virtual_update_scratch
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            scratch.staged_adapters = staged;
+        if result.is_err() {
+            self.virtual_dirty = prior.is_some();
+            if let Some(prior) = prior {
+                self.staged_virtual = Some(Box::new(prior));
+            }
         }
         result
     }
@@ -613,30 +568,7 @@ impl MountedBundle {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        prepared: PreparedVirtualUpdate,
-    ) -> Result<(), BundleError> {
-        self.publish_virtual_update_inner(tree, store, None, prepared)
-    }
-
-    pub(crate) fn publish_virtual_update_with_adapters(
-        &mut self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        external_adapters: &VirtualAdapters,
-        prepared: PreparedVirtualUpdate,
-    ) -> Result<(), BundleError> {
-        self.publish_virtual_update_inner(tree, store, Some(external_adapters), prepared)
-    }
-
-    fn publish_virtual_update_inner(
-        &mut self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        external_adapters: Option<&VirtualAdapters>,
-        PreparedVirtualUpdate {
-            id,
-            use_staged_adapters,
-        }: PreparedVirtualUpdate,
+        PreparedVirtualUpdate { id }: PreparedVirtualUpdate,
     ) -> Result<(), BundleError> {
         let mut scratch = {
             let mut guard = self
@@ -645,14 +577,7 @@ impl MountedBundle {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             std::mem::take(&mut *guard)
         };
-        let result = self.publish_virtual_update_with_scratch(
-            tree,
-            store,
-            external_adapters,
-            id,
-            use_staged_adapters,
-            &mut scratch,
-        );
+        let result = self.publish_virtual_update_with_scratch(tree, store, id, &mut scratch);
         scratch.clear_plan();
         scratch.undo.clear();
         scratch.undo_text_hashes.clear();
@@ -697,16 +622,10 @@ impl MountedBundle {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        external_adapters: Option<&VirtualAdapters>,
         id: SmolStr,
-        use_staged_adapters: bool,
         scratch: &mut VirtualUpdateScratch,
     ) -> Result<(), BundleError> {
-        let next_adapters: &VirtualAdapters = if use_staged_adapters {
-            &scratch.staged_adapters
-        } else {
-            external_adapters.ok_or(rom::INVALID)?
-        };
+        let next_adapters = self.staged_virtual.as_deref().ok_or(rom::INVALID)?;
         let next_gen = next_adapters.get(&id).ok_or(rom::INVALID)?.generation();
         let next_rev = super::super::adapter_revision(next_adapters.get(&id).ok_or(rom::INVALID)?);
         self.reap_row_exits(tree, store);
@@ -811,11 +730,7 @@ impl MountedBundle {
         // Swap adapters into self before recycling row leases so leases bind to the new revision.
         // Keep `old_snapshot` cloned (Arc bump = 0 B) in case sticky band reanchor needs it.
         let old_snapshot = self.virtual_adapters.get(&id).cloned();
-        if use_staged_adapters {
-            std::mem::swap(&mut self.virtual_adapters, &mut scratch.staged_adapters);
-        } else if let Some(external) = external_adapters {
-            self.virtual_adapters.copy_from(external);
-        }
+        self.publish_staged_adapters()?;
         let next_snapshot = self
             .virtual_adapters
             .get(&id)

@@ -75,9 +75,6 @@ struct LifecycleContext<'a> {
     store: &'a mut DataStore,
     owner: &'a Arc<()>,
     binding_mount: Option<MountToken>,
-    changed_properties: &'a mut FxHashSet<NodeId>,
-    changed_parts: &'a mut BTreeSet<NodeId>,
-    reset_sessions: &'a mut BTreeSet<NodeId>,
     capture_properties: bool,
 }
 
@@ -171,7 +168,7 @@ impl NodeLifecycle {
         match mode {
             AttachMode::Recycled => {
                 if ctx.capture_properties {
-                    ctx.reset_sessions.insert(id);
+                    control_changes.pending().reset_sessions.insert(id);
                 }
                 if let Some(scope) = &events.event_scope {
                     scope.renew(ctx.tree, ctx.store, ctx.binding_mount, node);
@@ -209,6 +206,9 @@ impl NodeLifecycle {
             tables.inspected_node = None;
         }
         control_changes.attach(id, index);
+        if let Some(token) = ctx.binding_mount {
+            ctx.store.track_mount_node(token, id, node.host_container);
+        }
         if !node.captures_control_properties() {
             tables.control_properties.remove(&id);
         }
@@ -244,6 +244,12 @@ impl NodeLifecycle {
                     continue;
                 }
                 RetireMode::BeginExit | RetireMode::Remove => {
+                    if let Some(token) = ctx.binding_mount {
+                        ctx.store.untrack_mount_node(token, id);
+                        if let Some(changes) = ctx.store.mount_changes_mut(token) {
+                            changes.forget_node(id);
+                        }
+                    }
                     control_changes.retire_node(id, host_children.contains(&id));
                 }
                 RetireMode::FinishExit => {} // Already absent from the live controller index.
@@ -255,9 +261,9 @@ impl NodeLifecycle {
                 ctx.owner,
                 matches!(mode, RetireMode::BeginExit),
             );
-            ctx.changed_properties.remove(&id);
-            ctx.changed_parts.remove(&id);
-            ctx.reset_sessions.remove(&id);
+            control_changes.pending().changed_properties.remove(&id);
+            control_changes.pending().changed_parts.remove(&id);
+            control_changes.pending().reset_sessions.remove(&id);
         }
     }
 
@@ -322,9 +328,6 @@ impl MountedBundle {
                 store,
                 owner: &self.lifetime,
                 binding_mount: self.binding_mount,
-                changed_properties: &mut self.changed_properties,
-                changed_parts: &mut self.changed_parts,
-                reset_sessions: &mut self.reset_sessions,
                 capture_properties: self.capture_properties,
             },
             &self.nodes,
@@ -384,9 +387,21 @@ impl MountedBundle {
 
     pub(super) fn clear_staging(&mut self) {
         self.lifecycle.clear();
-        self.changed_properties.clear();
-        self.changed_parts.clear();
-        self.reset_sessions.clear();
+        self.lifecycle
+            .control_changes
+            .pending()
+            .changed_properties
+            .clear();
+        self.lifecycle
+            .control_changes
+            .pending()
+            .changed_parts
+            .clear();
+        self.lifecycle
+            .control_changes
+            .pending()
+            .reset_sessions
+            .clear();
     }
 
     pub(super) fn retire_mount_nodes(&mut self, tree: &mut UiTree, store: &mut DataStore) {
@@ -412,6 +427,7 @@ impl MountedBundle {
             let id = self.nodes[index].node;
             self.lifecycle
                 .control_changes
+                .pending()
                 .structure
                 .record_parent(id, None, tree.parent(id));
             self.attach_node(tree, store, index, AttachMode::Fresh);
@@ -442,14 +458,16 @@ impl MountedBundle {
         let (lifecycle, mut ctx, nodes) = self.lifecycle_parts(tree, store);
         lifecycle
             .control_changes
+            .pending()
             .structure
             .reserve_parent_changes(removed.len());
         for &i in removed {
             let id = nodes[i].node;
-            lifecycle
-                .control_changes
-                .structure
-                .record_parent(id, ctx.tree.parent(id), None);
+            lifecycle.control_changes.pending().structure.record_parent(
+                id,
+                ctx.tree.parent(id),
+                None,
+            );
             let mode = if ctx.tree.is_exiting_snapshot(id) {
                 RetireMode::BeginExit
             } else {

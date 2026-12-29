@@ -634,7 +634,11 @@ component Dial() wraps headless::Slider {{
         }}
     }}
 }}
-export component Main() {{ Dial &dial {{ {handler} }} }}
+export component Main() {{
+    state expanded: Bool = false
+    Dial &dial {{ {handler} }}
+    if expanded {{ row &extra }}
+}}
 "#
             ),
             CONTROL_TAGS,
@@ -727,6 +731,15 @@ export component Main() {{ Dial &dial {{ {handler} }} }}
     ));
 
     let second = commit(&mut base, &mut tree, &mut store, &mut mount, 60.0);
+    // A structural refresh can renew the handler without replacing the program.
+    let revision = mount.controller_revision();
+    let expanded = mount.state_path(None, "expanded").unwrap();
+    assert!(store.set(expanded, true.into()));
+    base.flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    assert!(mount.named_node("extra").is_some());
+    assert!(mount.matches_controller_revision(&revision));
+    assert_eq!(base.state(id).unwrap().edit_key(), Some(second));
     let override_value = WriteOutcome::Accepted {
         canonical: UiValue::F64(55.0),
         revision: 10,

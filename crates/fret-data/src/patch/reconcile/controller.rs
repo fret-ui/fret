@@ -6,7 +6,7 @@ use fret_core::NodeStyle;
 /// `stage` runs against journaled values. `commit` installs controller state after admission.
 #[doc(hidden)]
 pub trait MountPublication {
-    fn pending(&self, _tree: &UiTree, _store: &DataStore, _mount: &MountedBlueprint) -> bool {
+    fn pending(&self, _tree: &UiTree, _store: &DataStore, _mount: &MountedBundle) -> bool {
         false
     }
 
@@ -14,7 +14,7 @@ pub trait MountPublication {
         &mut self,
         _tree: &UiTree,
         _store: &mut DataStore,
-        _mount: &MountedBlueprint,
+        _mount: &MountedBundle,
         _settlements: &[crate::frame::EditSettlement],
     ) {
     }
@@ -23,7 +23,7 @@ pub trait MountPublication {
         &mut self,
         _tree: &UiTree,
         _store: &mut DataStore,
-        _mount: &MountedBlueprint,
+        _mount: &MountedBundle,
         _candidate: ControllerCandidate<'_>,
         _edits: &mut ControllerProjections<'_>,
     ) {
@@ -31,7 +31,7 @@ pub trait MountPublication {
 
     fn retained_output(
         &self,
-        _mount: &MountedBlueprint,
+        _mount: &MountedBundle,
         _node: NodeId,
         _name: &str,
     ) -> Option<UiValue> {
@@ -96,43 +96,6 @@ pub trait MountPublication {
         Ok(())
     }
 
-    fn stage_bundle(
-        &mut self,
-        _tree: &UiTree,
-        _store: &mut DataStore,
-        _mount: &crate::runtime::MountedBundle,
-        _settlements: &[crate::frame::EditSettlement],
-    ) {
-    }
-
-    fn pending_bundle(
-        &self,
-        _tree: &UiTree,
-        _store: &DataStore,
-        _mount: &crate::runtime::MountedBundle,
-    ) -> bool {
-        false
-    }
-
-    fn retained_bundle_output(
-        &self,
-        _mount: &crate::runtime::MountedBundle,
-        _node: NodeId,
-        _name: &str,
-    ) -> Option<UiValue> {
-        None
-    }
-
-    fn prepare_bundle_controller(
-        &mut self,
-        _tree: &UiTree,
-        _store: &mut DataStore,
-        _mount: &crate::runtime::MountedBundle,
-        _candidate: ControllerCandidate<'_>,
-        _edits: &mut ControllerProjections<'_>,
-    ) {
-    }
-
     fn commit_bundle(
         &mut self,
         _tree: &mut UiTree,
@@ -170,7 +133,7 @@ pub trait MountAdmission {
 
 #[doc(hidden)]
 pub struct ResidentMountCandidate<'a> {
-    pub(super) mount: &'a MountedBlueprint,
+    pub(super) mount: &'a MountedBundle,
     pub(super) program: &'a Arc<CompiledModule>,
     pub(super) bundle: Option<BundleCandidate<'a>>,
     pub(super) reloading: bool,
@@ -261,12 +224,8 @@ impl ResidentMountCandidate<'_> {
     }
 
     fn bundle_view<'a>(&'a self, tree: &'a UiTree) -> Option<BundleCandidate<'a>> {
-        self.bundle.or_else(|| {
-            self.mount
-                .mounted_bundle
-                .as_ref()
-                .map(|bundle| BundleCandidate::retained(bundle, tree))
-        })
+        self.bundle
+            .or_else(|| Some(BundleCandidate::retained(self.mount, tree)))
     }
 
     /// Resolves the retained root and the candidate's direction declarations before
@@ -427,7 +386,7 @@ impl<'a> ControllerCandidate<'a> {
     pub fn owned_parts<'b>(
         &'b self,
         _tree: &'a UiTree,
-        _mount: &'a MountedBlueprint,
+        _mount: &'a MountedBundle,
     ) -> impl Iterator<Item = Self> + 'b {
         self.bundle_parts()
     }
@@ -515,7 +474,7 @@ impl<'a> ControllerCandidate<'a> {
         resolve_bundle_row_template(self.program?, self.bundle.mount(), self.id, name)
     }
 
-    pub fn row_themes(&self, _mount: &MountedBlueprint, _module: &CompiledModule) -> ThemeStack {
+    pub fn row_themes(&self, _mount: &MountedBundle, _module: &CompiledModule) -> ThemeStack {
         self.bundle.mount().row_theme_names(self.id)
     }
 
@@ -524,7 +483,7 @@ impl<'a> ControllerCandidate<'a> {
         &self,
         part: &Self,
         _tree: &'a UiTree,
-        _mount: &'a MountedBlueprint,
+        _mount: &'a MountedBundle,
         _store: &mut DataStore,
     ) -> Option<(Option<NodeId>, Option<fret_core::layout::AxisSizing>)> {
         let resolve_percent = |tree: &UiTree, viewport: NodeId| {
@@ -612,8 +571,8 @@ impl<'a> ControllerCandidate<'a> {
         self.bundle.mount().node_write_binding(self.id, name)
     }
 
-    pub fn read_binding(&self, name: &str) -> Option<&BindingExpr> {
-        self.bundle.mount().read_binding(self.id, name)
+    pub fn read_binding(&self, name: &str) -> Option<PathId> {
+        self.bundle.mount().public_binding_path(self.id, name)
     }
 
     pub fn property_is_bound(&self, name: &str) -> bool {

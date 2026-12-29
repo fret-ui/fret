@@ -2,7 +2,8 @@ use std::hash::Hash;
 
 use fret_data::{
     VirtualRowPool, VirtualRowPoolError,
-    patch::{MountedBlueprint, VirtualAdapterError, VirtualWindowSnapshot},
+    patch::FrameMount,
+    patch::{VirtualAdapterError, VirtualWindowSnapshot},
 };
 
 use crate::virtual_axis::{VirtualFocusOutcome, VirtualFocusRequest};
@@ -240,14 +241,18 @@ impl Collection {
 impl BaseRuntime {
     /// Stages an authored collection window with its current keyboard targets pinned.
     /// Include the pinned row payloads in `snapshot`; mount admission checks the complete window.
-    pub fn stage_collection_window(
+    pub fn stage_collection_window<'a, M: 'a>(
         &self,
         tree: &UiTree,
-        mount: &mut MountedBlueprint,
+        mount: &'a mut M,
         id: ControlId,
         adapter: &str,
         snapshot: VirtualWindowSnapshot,
-    ) -> Result<bool, VirtualAdapterError> {
+    ) -> Result<bool, VirtualAdapterError>
+    where
+        &'a mut M: Into<FrameMount<'a>>,
+    {
+        let mut mount = mount.into();
         let Some(collection) = self.collection(id) else {
             return Ok(false);
         };
@@ -301,7 +306,7 @@ impl BaseRuntime {
                 }
             }
         }
-        mount.set_virtual_adapter(adapter, snapshot.pin_keys(pins))?;
+        mount.stage_virtual_adapter(adapter, snapshot.pin_keys(pins))?;
         Ok(true)
     }
 

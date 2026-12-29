@@ -322,7 +322,11 @@ impl MountedBundle {
                 }
                 let state = self.lifecycle.tables.portal_bindings.entry(id).or_default();
                 if state.controlled_placement() != placement {
-                    self.changed_properties.insert(id);
+                    self.lifecycle
+                        .control_changes
+                        .pending()
+                        .changed_properties
+                        .insert(id);
                 }
                 match (state, placement) {
                     (PortalBinding::Controlled(Some(previous)), Some(placement)) => {
@@ -335,7 +339,11 @@ impl MountedBundle {
                 continue;
             }
             if self.controlled_portal_placement(id).is_some() {
-                self.changed_properties.insert(id);
+                self.lifecycle
+                    .control_changes
+                    .pending()
+                    .changed_properties
+                    .insert(id);
                 self.lifecycle.tables.portal_bindings.remove(&id);
             }
             if self.foreign_portal_opening(id, tree) {

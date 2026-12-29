@@ -45,7 +45,7 @@ impl PreparedPoolSlot {
         store: &DataStore,
         rebind: bool,
     ) -> (usize, &[NodeId]) {
-        if let (Some(prepared), Some(mount)) = (&mut self.prepared, &slot.mounted_bundle) {
+        if let (Some(prepared), Some(mount)) = (&mut self.prepared, slot.mounted_bundle()) {
             return prepared.row_parent_overlay_changes(mount, tree, store, rebind);
         }
         (0, &[])
@@ -183,19 +183,311 @@ impl MountedBlueprint {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) {
-        if let Some(mount) = &mut self.mounted_bundle {
-            let environment = store.surface_environment(self.tree, self.surface);
-            self.bundle_projection_error = mount.update_row(tree, store, None, environment).err();
-            self.record_bundle_updates(store);
+        let environment = store.surface_environment(self.tree, self.source_info().surface);
+        if let Some(mount) = self.mounted_bundle_mut() {
+            self.source_info_mut().bundle_projection_error =
+                mount.update_row(tree, store, None, environment).err();
+            self.inner.finish_control_update(store);
         }
     }
 
     pub(in crate::patch) fn stage_pool_retirement(&self, tree: &UiTree, store: &mut DataStore) {
-        if let Some(mount) = &self.mounted_bundle {
+        if let Some(mount) = self.mounted_bundle() {
             mount.stage_row_retirement(tree, store);
         }
     }
 
+    pub(in crate::patch) fn prepare_pool_update(
+        &self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        update: PoolSlotUpdate,
+    ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
+        self.prepare_bundle_pool_update(
+            (tree, store),
+            &self.source_info().program,
+            &self.source_info().row_themes,
+            update,
+            None,
+        )
+    }
+
+    pub(in crate::patch) fn prepare_pool_themes(
+        &self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        overrides: &[SmolStr],
+    ) -> Result<Option<PreparedPoolSlot>, VirtualRowPoolError> {
+        self.prepare_bundle_pool_update(
+            (tree, store),
+            &self.source_info().program,
+            overrides,
+            PoolSlotUpdate::Reload,
+            None,
+        )
+        .map(Some)
+    }
+
+    pub(in crate::patch) fn publish_pool_themes(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        (program, overrides): (&Arc<CompiledModule>, &[SmolStr]),
+        prepared: Option<PreparedPoolSlot>,
+    ) -> Result<(), VirtualRowPoolError> {
+        if let Some(plan) = prepared {
+            self.publish_pool_slot(tree, store, plan)?;
+        }
+        self.source_info_mut().program = Arc::clone(program);
+        if self.source_info().row_themes.as_ref() != overrides {
+            self.source_info_mut().row_themes = overrides.into();
+        }
+        Ok(())
+    }
+
+    pub(in crate::patch) fn prepare_pool_reload(
+        &self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        program: &Arc<CompiledModule>,
+        (contract, same_initializers): (&PoolMountContract, bool),
+        overrides: &[SmolStr],
+        layout: RetainedRowLayout<'_>,
+    ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
+        self.prepare_bundle_pool_update(
+            (tree, store),
+            program,
+            overrides,
+            PoolSlotUpdate::Reload,
+            Some((layout, same_initializers, contract)),
+        )
+    }
+
+    fn prepare_bundle_pool_update(
+        &self,
+        (tree, store): (&mut UiTree, &mut DataStore),
+        program: &CompiledModule,
+        overrides: impl IntoIterator<Item = impl AsRef<str>>,
+        update: PoolSlotUpdate,
+        retained: Option<(RetainedRowLayout<'_>, bool, &PoolMountContract)>,
+    ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
+        let mount = self.mounted_bundle().ok_or(VirtualRowPoolError::Detached)?;
+        let environment = store.surface_environment(self.tree, self.source_info().surface);
+        let admission = match update {
+            PoolSlotUpdate::Reload => Some(ReconcileAdmission::Standalone),
+            PoolSlotUpdate::Rebind => Some(ReconcileAdmission::RowWindow),
+            PoolSlotUpdate::FieldsChanged
+                if mount.row_fields_need_admission(tree, store, environment) =>
+            {
+                Some(ReconcileAdmission::RowWindow)
+            }
+            PoolSlotUpdate::Refresh
+                if mount.row_has_dynamic_key()
+                    && mount.row_has_pending_projection(tree, store, environment) =>
+            {
+                Some(ReconcileAdmission::RowWindow)
+            }
+            PoolSlotUpdate::FieldsChanged | PoolSlotUpdate::Refresh => mount
+                .row_needs_portal_admission(tree, store, environment)
+                .then_some(ReconcileAdmission::RowWindow),
+        };
+        let prepared = if let Some(admission) = admission {
+            let bundle = program
+                .bundle()
+                .ok_or(VirtualRowPoolError::IncompatibleTemplate)?;
+            let inherited_row_themes = theme_hashes(overrides);
+            let options = BundleMountOptions {
+                environment,
+                inherited_row_themes: &inherited_row_themes,
+                capture_properties: true,
+                ..Default::default()
+            };
+            let mode = if std::ptr::eq(program, &*self.source_info().program) {
+                ReconcileMode::Update
+            } else {
+                ReconcileMode::Reload
+            };
+            let options = match &retained {
+                Some((_, _, contract)) => contract.options(options),
+                None => options,
+            };
+            let (prepared, _) = store
+                .prepare_mount(self.token(), |store| {
+                    super::bundle::with_options(program, store, options, |store, options| {
+                        mount.prepare_row_reload(
+                            bundle,
+                            &self.source_info().template,
+                            (tree, store),
+                            options,
+                            BundleReconcile {
+                                mode,
+                                admission,
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .map_err(|error| self.bundle_source_error(&program.source, error).into())
+                })
+                .map_err(BlueprintError::from)?;
+            if !mount.row_reload_compatible(&prepared)
+                || retained.is_some_and(|(layout, same_initializers, _)| {
+                    !mount.row_layout_compatible(&prepared, store, layout, same_initializers)
+                })
+            {
+                return Err(VirtualRowPoolError::IncompatibleTemplate);
+            }
+            Some(prepared)
+        } else {
+            None
+        };
+        Ok(PreparedPoolSlot {
+            prepared,
+            environment,
+        })
+    }
+
+    pub(in crate::patch) fn publish_pool_slot(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        PreparedPoolSlot {
+            prepared,
+            environment,
+        }: PreparedPoolSlot,
+    ) -> Result<(), VirtualRowPoolError> {
+        let token = self.token();
+        let mount = self
+            .mounted_bundle_mut()
+            .ok_or(VirtualRowPoolError::Detached)?;
+        let prepared_reload = prepared.is_some();
+        let error = mount.update_row(tree, store, prepared, environment).err();
+        if error.is_none() && prepared_reload {
+            mount.bind_row_scope(tree, store, token);
+        }
+        self.source_info_mut().bundle_projection_error = error;
+        self.inner.finish_control_update(store);
+        if let Some(error) = &self.source_info().bundle_projection_error {
+            return Err(self.bundle_error(error).into());
+        }
+        Ok(())
+    }
+
+    pub(in crate::patch) fn accepts_pool_field(
+        &self,
+        store: &DataStore,
+        path: crate::PathId,
+        name: &str,
+        value: &crate::UiValue,
+    ) -> bool {
+        if let Some(mount) = self.mounted_bundle()
+            && !mount.accepts_row_field(name, value)
+        {
+            return false;
+        }
+        store.is_writable(path) && store.can_set_value(path, value)
+    }
+
+    pub(in crate::patch) fn accepts_pool_write(
+        &self,
+        store: &DataStore,
+        path: crate::PathId,
+        value: &crate::UiValue,
+    ) -> bool {
+        if let Some(mount) = self.mounted_bundle()
+            && !mount.accepts_row_write(path, value)
+        {
+            return false;
+        }
+        store.is_writable(path) && store.can_set_value(path, value)
+    }
+
+    pub(in crate::patch) fn admit_guarded_row_write(
+        &self,
+        tree: &UiTree,
+        store: &mut DataStore,
+        write: impl FnOnce(&mut DataStore) -> bool,
+    ) -> Result<bool, VirtualRowPoolError> {
+        let mount = self.mounted_bundle().ok_or(VirtualRowPoolError::Detached)?;
+        if !mount.row_has_dynamic_key() {
+            return Ok(write(store));
+        }
+        store.admit_source_write(VirtualRowPoolError::Detached, |store| {
+            if !write(store) {
+                return Ok(false);
+            }
+            let bundle = self
+                .source_info()
+                .program
+                .bundle()
+                .ok_or(VirtualRowPoolError::IncompatibleTemplate)?;
+            let inherited_row_themes = theme_hashes(&self.source_info().row_themes);
+            let options = BundleMountOptions {
+                environment: store.surface_environment(self.tree, self.source_info().surface),
+                inherited_row_themes: &inherited_row_themes,
+                ..Default::default()
+            };
+            let prepared = super::bundle::with_options(
+                &self.source_info().program,
+                store,
+                options,
+                |store, options| {
+                    mount.prepare_row_identity_check(
+                        bundle,
+                        &self.source_info().template,
+                        (tree, store),
+                        options,
+                    )
+                },
+            )
+            .map_err(|error| self.bundle_error(error))?;
+            if !mount.row_reload_compatible(&prepared) {
+                return Err(VirtualRowPoolError::IncompatibleTemplate);
+            }
+            Ok(true)
+        })
+    }
+
+    pub(in crate::patch) fn suspend_pool_slot(&mut self, tree: &mut UiTree, store: &mut DataStore) {
+        if let Some(mount) = self.mounted_bundle_mut() {
+            mount.suspend_row(tree, store);
+        }
+    }
+
+    pub(in crate::patch) fn pool_has_pending_projection(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+    ) -> bool {
+        if let Some(mount) = self.mounted_bundle() {
+            return mount.row_has_pending_projection(
+                tree,
+                store,
+                store.surface_environment(self.tree, self.source_info().surface),
+            );
+        }
+        false
+    }
+
+    pub(in crate::patch) fn pool_needs_frame_projection(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+    ) -> bool {
+        self.sandbox().is_some() || self.pool_has_pending_projection(tree, store)
+    }
+
+    pub(in crate::patch) fn rebase_pool_effects(
+        &mut self,
+        tree: &mut UiTree,
+        _store: &mut DataStore,
+    ) {
+        if let Some(mount) = self.mounted_bundle_mut() {
+            mount.rebase_row_effects(tree);
+        }
+    }
+}
+
+impl super::SourceMount {
     pub(in crate::patch) fn init_pool_slot(
         tree: &UiTree,
         store: &mut DataStore,
@@ -203,7 +495,7 @@ impl MountedBlueprint {
         template: &str,
         surface: NodeId,
         themes: &ThemeStack,
-    ) -> Result<Self, VirtualRowPoolError> {
+    ) -> Result<Box<Self>, VirtualRowPoolError> {
         let (mut mount, _) = super::init_compiled_mount(
             tree,
             store,
@@ -248,12 +540,12 @@ impl MountedBlueprint {
         };
         let options = BundleMountOptions {
             capture_properties: true,
-            environment: store.surface_environment(self.tree, self.surface),
+            environment: store.surface_environment(tree.id(), self.surface),
             inherited_row_themes: &inherited_row_themes,
             ..Default::default()
         };
         let mut row = RowSeed::new(seed.names, seed.values, seed.fallback);
-        let prepared = store.prepare_mount(self.token, |store| {
+        let prepared = store.prepare_mount(self.registration.token, |store| {
             let mount = super::bundle::with_options(
                 &self.program,
                 store,
@@ -280,307 +572,22 @@ impl MountedBlueprint {
         Ok(PreparedNewPoolSlot(Box::new(prepared)))
     }
 
-    pub(in crate::patch) fn prepare_pool_update(
-        &self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        update: PoolSlotUpdate,
-    ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
-        self.prepare_bundle_pool_update(
-            (tree, store),
-            &self.program,
-            &self.row_themes,
-            update,
-            None,
-        )
-    }
-
-    pub(in crate::patch) fn prepare_pool_themes(
-        &self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        overrides: &[SmolStr],
-    ) -> Result<Option<PreparedPoolSlot>, VirtualRowPoolError> {
-        self.prepare_bundle_pool_update(
-            (tree, store),
-            &self.program,
-            overrides,
-            PoolSlotUpdate::Reload,
-            None,
-        )
-        .map(Some)
-    }
-
-    pub(in crate::patch) fn publish_pool_themes(
-        &mut self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        (program, overrides): (&Arc<CompiledModule>, &[SmolStr]),
-        prepared: Option<PreparedPoolSlot>,
-    ) -> Result<(), VirtualRowPoolError> {
-        if let Some(plan) = prepared {
-            self.publish_pool_slot(tree, store, plan)?;
-        }
-        self.program = Arc::clone(program);
-        if self.row_themes.as_ref() != overrides {
-            self.row_themes = overrides.into();
-        }
-        Ok(())
-    }
-
-    pub(in crate::patch) fn prepare_pool_reload(
-        &self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        program: &Arc<CompiledModule>,
-        (contract, same_initializers): (&PoolMountContract, bool),
-        overrides: &[SmolStr],
-        layout: RetainedRowLayout<'_>,
-    ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
-        self.prepare_bundle_pool_update(
-            (tree, store),
-            program,
-            overrides,
-            PoolSlotUpdate::Reload,
-            Some((layout, same_initializers, contract)),
-        )
-    }
-
-    fn prepare_bundle_pool_update(
-        &self,
-        (tree, store): (&mut UiTree, &mut DataStore),
-        program: &CompiledModule,
-        overrides: impl IntoIterator<Item = impl AsRef<str>>,
-        update: PoolSlotUpdate,
-        retained: Option<(RetainedRowLayout<'_>, bool, &PoolMountContract)>,
-    ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
-        let mount = self
-            .mounted_bundle
-            .as_ref()
-            .ok_or(VirtualRowPoolError::Detached)?;
-        let environment = store.surface_environment(self.tree, self.surface);
-        let admission = match update {
-            PoolSlotUpdate::Reload => Some(ReconcileAdmission::Standalone),
-            PoolSlotUpdate::Rebind => Some(ReconcileAdmission::RowWindow),
-            PoolSlotUpdate::FieldsChanged
-                if mount.row_fields_need_admission(tree, store, environment) =>
-            {
-                Some(ReconcileAdmission::RowWindow)
-            }
-            PoolSlotUpdate::Refresh
-                if mount.row_has_dynamic_key()
-                    && mount.row_has_pending_projection(tree, store, environment) =>
-            {
-                Some(ReconcileAdmission::RowWindow)
-            }
-            PoolSlotUpdate::FieldsChanged | PoolSlotUpdate::Refresh => mount
-                .row_needs_portal_admission(tree, store, environment)
-                .then_some(ReconcileAdmission::RowWindow),
-        };
-        let prepared = if let Some(admission) = admission {
-            let bundle = program
-                .bundle()
-                .ok_or(VirtualRowPoolError::IncompatibleTemplate)?;
-            let inherited_row_themes = theme_hashes(overrides);
-            let options = BundleMountOptions {
-                environment,
-                inherited_row_themes: &inherited_row_themes,
-                capture_properties: true,
-                ..Default::default()
-            };
-            let mode = if std::ptr::eq(program, &*self.program) {
-                ReconcileMode::Update
-            } else {
-                ReconcileMode::Reload
-            };
-            let options = match &retained {
-                Some((_, _, contract)) => contract.options(options),
-                None => options,
-            };
-            let (prepared, _) = store
-                .prepare_mount(self.token, |store| {
-                    super::bundle::with_options(program, store, options, |store, options| {
-                        mount.prepare_row_reload(
-                            bundle,
-                            &self.template,
-                            (tree, store),
-                            options,
-                            BundleReconcile {
-                                mode,
-                                admission,
-                                ..Default::default()
-                            },
-                        )
-                    })
-                    .map_err(|error| self.bundle_source_error(&program.source, error).into())
-                })
-                .map_err(BlueprintError::from)?;
-            if !mount.row_reload_compatible(&prepared)
-                || retained.is_some_and(|(layout, same_initializers, _)| {
-                    !mount.row_layout_compatible(&prepared, store, layout, same_initializers)
-                })
-            {
-                return Err(VirtualRowPoolError::IncompatibleTemplate);
-            }
-            Some(prepared)
-        } else {
-            None
-        };
-        Ok(PreparedPoolSlot {
-            prepared,
-            environment,
-        })
-    }
-
-    pub(in crate::patch) fn publish_pool_slot(
-        &mut self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        PreparedPoolSlot {
-            prepared,
-            environment,
-        }: PreparedPoolSlot,
-    ) -> Result<(), VirtualRowPoolError> {
-        let mount = self
-            .mounted_bundle
-            .as_mut()
-            .ok_or(VirtualRowPoolError::Detached)?;
-        let prepared_reload = prepared.is_some();
-        self.bundle_projection_error = mount.update_row(tree, store, prepared, environment).err();
-        if self.bundle_projection_error.is_none() && prepared_reload {
-            mount.bind_row_scope(tree, store, self.token);
-        }
-        self.record_bundle_updates(store);
-        if let Some(error) = &self.bundle_projection_error {
-            return Err(self.bundle_error(error).into());
-        }
-        Ok(())
-    }
-
     pub(in crate::patch) fn publish_new_pool_slot(
-        &mut self,
+        self: Box<Self>,
         tree: &mut UiTree,
         store: &mut DataStore,
         (parent, active): (NodeId, bool),
         plan: PreparedNewPoolSlot,
-    ) -> Result<PublishedRowFields, VirtualRowPoolError> {
+    ) -> Result<(MountedBlueprint, PublishedRowFields), VirtualRowPoolError> {
         let published = plan
             .0
-            .publish(tree, store, (parent, self.token), active)
+            .publish(tree, store, (parent, self.registration.token), active)
             .map_err(|error| self.bundle_error(error))?;
-        self.root = published.mount.root();
-        store.set_mount_root(self.token, self.root);
-        store.retain_published_mount(self.token);
-        self.mounted_bundle = Some(Box::new(published.mount));
-        self.track_bundle_nodes(store);
-        self.record_bundle_updates(store);
-        Ok((published.fields, published.defaults))
-    }
-
-    pub(in crate::patch) fn accepts_pool_field(
-        &self,
-        store: &DataStore,
-        path: crate::PathId,
-        name: &str,
-        value: &crate::UiValue,
-    ) -> bool {
-        if let Some(mount) = &self.mounted_bundle
-            && !mount.accepts_row_field(name, value)
-        {
-            return false;
-        }
-        store.is_writable(path) && store.can_set_value(path, value)
-    }
-
-    pub(in crate::patch) fn accepts_pool_write(
-        &self,
-        store: &DataStore,
-        path: crate::PathId,
-        value: &crate::UiValue,
-    ) -> bool {
-        if let Some(mount) = &self.mounted_bundle
-            && !mount.accepts_row_write(path, value)
-        {
-            return false;
-        }
-        store.is_writable(path) && store.can_set_value(path, value)
-    }
-
-    pub(in crate::patch) fn admit_guarded_row_write(
-        &self,
-        tree: &UiTree,
-        store: &mut DataStore,
-        write: impl FnOnce(&mut DataStore) -> bool,
-    ) -> Result<bool, VirtualRowPoolError> {
-        let mount = self
-            .mounted_bundle
-            .as_ref()
-            .ok_or(VirtualRowPoolError::Detached)?;
-        if !mount.row_has_dynamic_key() {
-            return Ok(write(store));
-        }
-        store.admit_source_write(VirtualRowPoolError::Detached, |store| {
-            if !write(store) {
-                return Ok(false);
-            }
-            let bundle = self
-                .program
-                .bundle()
-                .ok_or(VirtualRowPoolError::IncompatibleTemplate)?;
-            let inherited_row_themes = theme_hashes(&self.row_themes);
-            let options = BundleMountOptions {
-                environment: store.surface_environment(self.tree, self.surface),
-                inherited_row_themes: &inherited_row_themes,
-                ..Default::default()
-            };
-            let prepared =
-                super::bundle::with_options(&self.program, store, options, |store, options| {
-                    mount.prepare_row_identity_check(bundle, &self.template, (tree, store), options)
-                })
-                .map_err(|error| self.bundle_error(error))?;
-            if !mount.row_reload_compatible(&prepared) {
-                return Err(VirtualRowPoolError::IncompatibleTemplate);
-            }
-            Ok(true)
-        })
-    }
-
-    pub(in crate::patch) fn suspend_pool_slot(&mut self, tree: &mut UiTree, store: &mut DataStore) {
-        if let Some(mount) = &mut self.mounted_bundle {
-            mount.suspend_row(tree, store);
-        }
-    }
-
-    pub(in crate::patch) fn pool_has_pending_projection(
-        &self,
-        tree: &UiTree,
-        store: &DataStore,
-    ) -> bool {
-        if let Some(mount) = &self.mounted_bundle {
-            return mount.row_has_pending_projection(
-                tree,
-                store,
-                store.surface_environment(self.tree, self.surface),
-            );
-        }
-        false
-    }
-
-    pub(in crate::patch) fn pool_needs_frame_projection(
-        &self,
-        tree: &UiTree,
-        store: &DataStore,
-    ) -> bool {
-        self.sandbox().is_some() || self.pool_has_pending_projection(tree, store)
-    }
-
-    pub(in crate::patch) fn rebase_pool_effects(
-        &mut self,
-        tree: &mut UiTree,
-        _store: &mut DataStore,
-    ) {
-        if let Some(mount) = &mut self.mounted_bundle {
-            mount.rebase_row_effects(tree);
-        }
+        store.set_mount_root(self.registration.token, published.mount.root());
+        store.retain_published_mount(self.registration.token);
+        Ok((
+            self.attach(published.mount, store),
+            (published.fields, published.defaults),
+        ))
     }
 }

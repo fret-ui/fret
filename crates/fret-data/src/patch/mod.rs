@@ -25,6 +25,7 @@ mod validation;
 mod virtual_adapter;
 
 pub use crate::handles::{LocalChannelPath, LocalPath, UntypedLocalPath};
+pub use crate::runtime::mount::ControllerRevision;
 pub use crate::runtime::mount::host_binding::{
     HostBindableMount, RawTokenHandle, TokenHandle, TokenValue,
 };
@@ -38,8 +39,8 @@ pub(crate) use reconcile::mount_internal;
 pub use reconcile::patch_blueprint;
 pub use reconcile::pool::{RowTemplateCandidate, RowTemplatePart};
 pub use reconcile::{
-    ControllerAnchor, ControllerCandidate, ControllerProjections, MountAdmission, MountPublication,
-    MountedBlueprint, ResidentMountCandidate, SubtreeBindings,
+    ControllerAnchor, ControllerCandidate, ControllerProjections, FrameMount, MountAdmission,
+    MountPublication, MountedBlueprint, ResidentMountCandidate, SubtreeBindings,
 };
 /// Whether a name can be used as a v1 `@input_seat` role.
 pub fn valid_input_role(name: &str) -> bool {
@@ -51,7 +52,7 @@ pub fn valid_input_role(name: &str) -> bool {
 }
 
 pub use crate::runtime::VirtualViewportSummary;
-pub(crate) use reconcile::{MountChanges, MountWorkspace};
+pub(crate) use reconcile::{MountChanges, MountWorkspace, SourceMount};
 #[cfg(feature = "source")]
 pub use reconcile::{mount_blueprint, mount_blueprint_with_tags};
 pub use row_pool::{
@@ -461,7 +462,7 @@ impl MountAdmissionOptions {
 }
 
 impl MountDelta {
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.spawned.clear();
         self.props_changed.clear();
         self.removed.clear();

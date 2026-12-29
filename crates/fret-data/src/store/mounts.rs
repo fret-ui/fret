@@ -469,8 +469,8 @@ impl DataStore {
         debug_assert!(tree.kind(root).is_none());
         let nodes = self.take_tracked_mount_nodes(token);
         if let Some(changes) = self.mount_changes_mut(token) {
-            for (node, host_container) in nodes {
-                changes.remove(node, host_container);
+            for (node, _) in nodes {
+                changes.remove(node);
             }
         }
         self.preserve_unmount_edits(tree, token);

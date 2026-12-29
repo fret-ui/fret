@@ -19,7 +19,7 @@ use fret_data::{
 };
 use smallvec::SmallVec;
 
-use super::{BaseRuntime, ControlMount, PointerContact, RoutedInput, within};
+use super::{BaseRuntime, PointerContact, RoutedInput, within};
 use crate::{
     ControlId, ControlState, DraftPhase, EditKey, EditOrigin, EditProposal, ReadPort, RowKey,
     ValuePort,
@@ -1122,7 +1122,7 @@ impl BaseRuntime {
 
     pub(super) fn sync_tabs_mount(
         &mut self,
-        mount: ControlMount<'_>,
+        mount: &fret_data::runtime::MountedBundle,
         store: &mut DataStore,
         structure_published: bool,
     ) {
@@ -1357,7 +1357,7 @@ fn candidate_tabs_value(
         .unwrap_or_default();
     let same_read = |port: &ReadPort| match port {
         ReadPort::Literal => read.is_none(),
-        ReadPort::Binding(binding) => read == Some(binding),
+        ReadPort::Binding(binding) => read == Some(*binding),
     };
     previous
         .filter(|control| match control.port() {

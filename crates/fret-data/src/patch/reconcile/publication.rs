@@ -1,12 +1,15 @@
 use super::*;
 use crate::frame::{EditSettlement, FrameMountInputs, PublishedBatch};
 use crate::patch::events::StagedActions;
-use crate::runtime::MountedBundle;
 use crate::runtime::mount::{PreparedReload, ThemeTopology};
+use crate::runtime::{
+    BundleError, MountedBundle,
+    mount::{BundleReconcile, ReconcileAdmission},
+};
 use std::collections::BTreeSet;
 
 mod binary;
-use binary::BundlePlan;
+pub(super) use binary::bundle_issue;
 
 type ProjectionStage<'a> = dyn Fn(&mut DataStore) -> Result<()> + 'a;
 
@@ -21,8 +24,7 @@ struct MountBatch<'a> {
 
 struct TreeMounts<'tree, 'mount> {
     tree: &'tree mut UiTree,
-    mounts: SmallVec<[&'mount mut MountedBlueprint; 16]>,
-    bundles: SmallVec<[&'mount mut MountedBundle; 16]>,
+    mounts: SmallVec<[FrameMount<'mount>; 16]>,
     actions: StagedActions,
     input: Option<fret_core::input::PublishedInput>,
     workspace: MountWorkspace,
@@ -32,7 +34,6 @@ struct TreeMounts<'tree, 'mount> {
 pub(crate) struct MountWorkspace {
     staged_controller_inputs: SmallVec<[Option<(u64, bool)>; 4]>,
     plans: SmallVec<[Option<PreparedApply>; 4]>,
-    bundle_plans: SmallVec<[Option<BundlePlan>; 4]>,
     order: SmallVec<[OrderedMount; 4]>,
     retiring_theme_anchors: BTreeSet<NodeId>,
     presence: MountPresence,
@@ -42,62 +43,99 @@ impl MountWorkspace {
     fn clear(&mut self) {
         self.staged_controller_inputs.clear();
         self.plans.clear();
-        self.bundle_plans.clear();
         self.order.clear();
         self.retiring_theme_anchors.clear();
         self.presence.clear();
     }
 
-    fn structure(&self, index: MountIndex) -> Option<&PreparedReload> {
-        match index {
-            MountIndex::Blueprint(index) => {
-                self.plans[index].as_ref()?.bundle.as_ref()?.structure()
-            }
-            MountIndex::Bundle(index) => self.bundle_plans[index].as_ref()?.structure(),
-        }
+    fn structure(&self, index: usize) -> Option<&PreparedReload> {
+        self.plans[index].as_ref()?.bundle.as_ref()?.structure()
     }
 
-    fn reverse_exits(
-        &mut self,
-        tree: &mut UiTree,
-        mounts: &mut [&mut MountedBlueprint],
-        bundles: &mut [&mut MountedBundle],
-    ) {
+    fn reverse_exits(&mut self, tree: &mut UiTree, mounts: &mut [FrameMount<'_>]) {
         for mount in &self.order {
-            match mount.index {
-                MountIndex::Blueprint(index) => {
-                    use crate::runtime::mount::PreparedBundleUpdate;
-                    if let Some(current) = &mut mounts[index].mounted_bundle
-                        && let Some(PreparedBundleUpdate::Structure(plan)) = self.plans[index]
-                            .as_mut()
-                            .and_then(|plan| plan.bundle.as_mut())
-                    {
-                        plan.reverse_exits(current, tree);
-                    }
-                }
-                MountIndex::Bundle(index) => {
-                    if let Some(plan) = self.bundle_plans[index]
-                        .as_mut()
-                        .and_then(BundlePlan::structure_mut)
-                    {
-                        plan.reverse_exits(bundles[index], tree);
-                    }
-                }
+            if let Some(PreparedBundleUpdate::Structure(plan)) = self.plans[mount.index]
+                .as_mut()
+                .and_then(|plan| plan.bundle.as_mut())
+            {
+                plan.reverse_exits(mounts[mount.index].bundle_mut(), tree);
             }
         }
     }
 }
 
-type MountPresence = SmallVec<[(MountIndex, SmallVec<[NodeId; 4]>); 4]>;
+type MountPresence = SmallVec<[(usize, SmallVec<[NodeId; 4]>); 4]>;
 
-#[derive(Clone, Copy)]
-enum MountIndex {
-    Blueprint(usize),
-    Bundle(usize),
+// Only legacy admission and completion callbacks need the original source handle.
+/// An exclusive mount borrow for publication and virtual row operations.
+/// Source handles retain control of their registration and replacement policy.
+#[derive(Debug)]
+pub enum FrameMount<'a> {
+    /// A mount managed by a compiled module.
+    Source(&'a mut MountedBlueprint),
+    /// A retained bundle, optionally carrying a source registration.
+    Direct(&'a mut MountedBundle),
+}
+impl std::ops::Deref for FrameMount<'_> {
+    type Target = MountedBundle;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Source(m) => m,
+            Self::Direct(m) => m,
+        }
+    }
+}
+impl<'a> From<&'a mut MountedBlueprint> for FrameMount<'a> {
+    fn from(mount: &'a mut MountedBlueprint) -> Self {
+        Self::Source(mount)
+    }
+}
+impl<'a> From<&'a mut MountedBundle> for FrameMount<'a> {
+    fn from(mount: &'a mut MountedBundle) -> Self {
+        Self::Direct(mount)
+    }
+}
+impl FrameMount<'_> {
+    fn bundle_mut(&mut self) -> &mut MountedBundle {
+        match self {
+            Self::Source(m) => &mut m.inner,
+            Self::Direct(m) => m,
+        }
+    }
+
+    /// Captures the current generation of a live row key.
+    pub fn lease_virtual_row_key(
+        &mut self,
+        tree: &UiTree,
+        root: NodeId,
+        adapter: &str,
+        generation: u64,
+    ) -> std::result::Result<Option<VirtualKeyLease>, VirtualAdapterError> {
+        self.bundle_mut()
+            .lease_virtual_row_key(tree, root, adapter, generation)
+    }
+
+    /// Stages a provider revision for the next publication.
+    pub fn stage_virtual_adapter(
+        &mut self,
+        id: &str,
+        snapshot: impl Into<VirtualAdapterSnapshot>,
+    ) -> std::result::Result<(), VirtualAdapterError> {
+        self.bundle_mut().stage_virtual_adapter(id, snapshot)
+    }
+
+    fn retire_lost(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Checked<bool> {
+        self.bundle_mut()
+            .retire_if_root_lost(tree, store)
+            .map_err(bundle_issue)
+    }
+    fn active(&self, store: &DataStore) -> bool {
+        self.ensure_mounted(store).is_ok()
+    }
 }
 
 struct OrderedMount {
-    index: MountIndex,
+    index: usize,
     depth: usize,
     ordinal: usize,
 }
@@ -109,8 +147,7 @@ impl<'tree, 'mount> TreeMounts<'tree, 'mount> {
     ) -> Self {
         Self {
             tree,
-            mounts: mounts.into_iter().collect(),
-            bundles: SmallVec::new(),
+            mounts: mounts.into_iter().map(FrameMount::Source).collect(),
             actions: StagedActions::default(),
             input: None,
             workspace: MountWorkspace::default(),
@@ -124,13 +161,7 @@ impl<'tree, 'mount> TreeMounts<'tree, 'mount> {
             .mounts
             .iter()
             .enumerate()
-            .map(|(index, mount)| (MountIndex::Blueprint(index), mount.root()))
-            .chain(
-                self.bundles
-                    .iter()
-                    .enumerate()
-                    .map(|(index, mount)| (MountIndex::Bundle(index), mount.root())),
-            );
+            .map(|(index, mount)| (index, mount.root()));
         for (ordinal, (index, root)) in roots.enumerate() {
             workspace.order.push(OrderedMount {
                 index,
@@ -156,13 +187,7 @@ impl<'tree, 'mount> TreeMounts<'tree, 'mount> {
         }
         let mut topology = ThemeTopology::default();
         for (order, (index, plan)) in structures().enumerate() {
-            let current = match index {
-                MountIndex::Blueprint(index) => self.mounts[index]
-                    .mounted_bundle
-                    .as_ref()
-                    .ok_or_else(|| invalid(Span::default(), "source bundle was retired"))?,
-                MountIndex::Bundle(index) => &*self.bundles[index],
-            };
+            let current = &self.mounts[index];
             plan.record_theme_topology(current, self.tree, &mut topology, order);
         }
         // A resident window attaches all new row anchors under its live container.
@@ -206,7 +231,7 @@ impl DataStore {
         mount: &MountedBlueprint,
         source: PathId,
     ) -> bool {
-        mount.check_store(self).is_ok() && self.register_mount_row_writer(mount.token, source)
+        mount.check_store(self).is_ok() && self.register_mount_row_writer(mount.token(), source)
     }
 
     /// Settles all the supplied mounts as one batch while keeping queued input for publication.
@@ -318,16 +343,21 @@ impl DataStore {
     /// rejected, every tree keeps its queued input and ingress can be retried.
     /// On success, each tree's actions and receipts appear in input order, with
     /// a shared publication ID. An empty input leaves pending ingress queued.
-    pub fn publish_frames<'tree, 'mount, Mounts>(
+    pub fn publish_frames<'tree, 'mount, Mounts, M: 'mount>(
         &mut self,
         groups: impl IntoIterator<Item = (&'tree mut UiTree, Mounts)>,
     ) -> Result<Vec<PublishedBatch>>
     where
-        Mounts: IntoIterator<Item = &'mount mut MountedBlueprint>,
+        Mounts: IntoIterator<Item = &'mount mut M>,
+        &'mount mut M: Into<FrameMount<'mount>>,
     {
         let mut groups: SmallVec<[_; 1]> = groups
             .into_iter()
-            .map(|(tree, mounts)| TreeMounts::new(tree, mounts))
+            .map(|(tree, mounts)| {
+                let mut group = TreeMounts::new(tree, []);
+                group.mounts.extend(mounts.into_iter().map(Into::into));
+                group
+            })
             .collect();
         self.publish_mount_batches(
             &mut groups,
@@ -428,19 +458,22 @@ impl DataStore {
         mount.retire_if_lost(tree, self);
         mount.ensure_mounted(self)?;
         let source = Arc::clone(&program.source);
-        let admitted = if mount.allow_row_template {
-            program.is_row_pool_template(&mount.template)
+        let admitted = if mount.source_info().allow_row_template {
+            program.is_row_pool_template(&mount.source_info().template)
         } else {
-            program.is_entry_template(&mount.template)
+            program.is_entry_template(&mount.source_info().template)
         };
         if !admitted {
             return Err(mount.bundle_source_error(
                 &source,
-                format!("entry component `{}` is missing", mount.template),
+                format!(
+                    "entry component `{}` is missing",
+                    mount.source_info().template
+                ),
             ));
         }
         let batch = MountBatch {
-            replacement: Some((mount.token, program)),
+            replacement: Some((mount.token(), program)),
             ..Default::default()
         };
         self.publish_mount_batch(
@@ -506,21 +539,17 @@ impl DataStore {
             let begin_frame = !batch.layout_feedback
                 && (epoch.is_some()
                     || group.tree.active_frame_epoch().is_some()
-                    || !group.mounts.is_empty()
-                    || !group.bundles.is_empty());
-            let TreeMounts {
-                tree,
-                mounts,
-                bundles,
-                ..
-            } = group;
+                    || !group.mounts.is_empty());
+            let TreeMounts { tree, mounts, .. } = group;
             for mount in &*mounts {
-                mount.check_owner(tree, self)?;
-            }
-            for bundle in &*bundles {
-                bundle
-                    .check_owner_identity(tree, self)
-                    .map_err(binary::bundle_issue)?;
+                Span::default().ensure(
+                    mount.tree_id() == tree.id(),
+                    "mount belongs to a different UI tree",
+                )?;
+                Span::default().ensure(
+                    mount.store == self.id(),
+                    "mount belongs to a different DataStore",
+                )?;
             }
             if mounts.len() > 1 {
                 mounts.sort_by_key(|mount| mount_depth(tree, mount.root()));
@@ -534,17 +563,9 @@ impl DataStore {
                 // External destruction revokes authority independently of admission.
                 for mount in mounts {
                     if !batch.layout_feedback {
-                        mount.reset_virtual_feedback_budget();
+                        mount.bundle_mut().reset_virtual_feedback_budget();
                     }
-                    mount.retire_if_lost(tree, self);
-                }
-                for mount in bundles {
-                    if !batch.layout_feedback {
-                        mount.reset_virtual_feedback_budget();
-                    }
-                    mount
-                        .retire_if_root_lost(tree, self)
-                        .map_err(binary::bundle_issue)?;
+                    mount.retire_lost(tree, self)?;
                 }
                 if batch.drain_actions {
                     tree.flush_drag_events();
@@ -588,7 +609,6 @@ impl DataStore {
                     store.publish_tree_mounts(
                         tree,
                         &mut group.mounts,
-                        &mut group.bundles,
                         &mut group.workspace,
                         controllers,
                     )
@@ -597,7 +617,6 @@ impl DataStore {
             for TreeMounts {
                 tree,
                 mounts,
-                bundles,
                 actions,
                 workspace,
                 ..
@@ -607,33 +626,25 @@ impl DataStore {
                     actions.retire_settlements(tree);
                     store.remember_local_receipts(tree, &actions.settlements);
                     for (entry, changed) in workspace.presence.drain(..) {
-                        match entry {
-                            MountIndex::Blueprint(index) => {
-                                let mount = &mut mounts[index];
-                                mount.retire_if_lost(tree, &mut store);
-                                controllers.try_commit(
-                                    tree,
-                                    &mut store,
-                                    mount,
-                                    &changed,
-                                    &actions.settlements,
-                                )?;
-                                store.take_row_publication_error()?;
-                            }
-                            MountIndex::Bundle(index) => {
-                                let mount = &mut bundles[index];
-                                if mount.retire_if_root_lost(tree, &mut store).is_err() {
-                                    continue;
-                                }
-                                controllers.commit_bundle(
-                                    tree,
-                                    &mut store,
-                                    mount,
-                                    &changed,
-                                    &actions.settlements,
-                                );
-                            }
+                        let mount = &mut mounts[entry];
+                        mount.retire_lost(tree, &mut store)?;
+                        match mount {
+                            FrameMount::Source(source) => controllers.try_commit(
+                                tree,
+                                &mut store,
+                                source,
+                                &changed,
+                                &actions.settlements,
+                            )?,
+                            FrameMount::Direct(bundle) => controllers.commit_bundle(
+                                tree,
+                                &mut store,
+                                bundle,
+                                &changed,
+                                &actions.settlements,
+                            ),
                         }
+                        store.take_row_publication_error()?;
                     }
                     Ok(())
                 })?;
@@ -656,12 +667,7 @@ impl DataStore {
         store.commit_publication_inputs();
         for group in &*groups {
             for mount in &group.mounts {
-                if let Some(bundle) = &mount.mounted_bundle {
-                    bundle.clear_consumed_bundle_changes(&store);
-                }
-            }
-            for bundle in &group.bundles {
-                bundle.clear_consumed_bundle_changes(&store);
+                mount.clear_consumed_bundle_changes(&store);
             }
         }
         if let Some(reduced) = batch
@@ -715,16 +721,14 @@ impl DataStore {
     fn publish_tree_mounts(
         &mut self,
         tree: &mut UiTree,
-        mounts: &mut [&mut MountedBlueprint],
-        bundles: &mut [&mut MountedBundle],
+        mounts: &mut [FrameMount<'_>],
         workspace: &mut MountWorkspace,
         controllers: &mut impl MountPublication,
     ) -> Checked<()> {
         self.release_reserved_overlays(tree);
-        workspace.reverse_exits(tree, mounts, bundles);
+        workspace.reverse_exits(tree, mounts);
         let MountWorkspace {
             plans,
-            bundle_plans,
             order,
             retiring_theme_anchors,
             presence: changed_presence,
@@ -736,12 +740,6 @@ impl DataStore {
                 .iter()
                 .flatten()
                 .flat_map(|plan| plan.closing_layers.iter())
-                .chain(
-                    bundle_plans
-                        .iter()
-                        .flatten()
-                        .flat_map(|plan| plan.closing_layers.iter()),
-                )
                 .copied(),
         );
         self.sync_tree_language(tree);
@@ -750,32 +748,20 @@ impl DataStore {
         }
         for entry in order.iter().map(|mount| mount.index) {
             let mut presence = SmallVec::new();
-            match entry {
-                MountIndex::Blueprint(index) => {
-                    let mount = &mut mounts[index];
-                    if let Some(plan) = plans[index].take()
-                        && self.mount_changes(mount.token).is_some()
-                        && !mount.retire_if_lost(tree, self)
-                    {
-                        presence = mount.publish_bundle_update(
-                            tree,
-                            self,
-                            plan.replacement,
-                            plan.bundle,
-                        )?;
-                        controllers.try_publish_resident_mounts(tree, self, mount)?;
-                        self.take_row_publication_error()?;
-                    }
-                }
-                MountIndex::Bundle(index) => {
-                    let mount = &mut bundles[index];
-                    if let Some(plan) = bundle_plans[index].take()
-                        && !mount
-                            .retire_if_root_lost(tree, self)
-                            .map_err(binary::bundle_issue)?
-                    {
-                        presence = plan.publish(tree, self, mount)?;
-                    }
+            let mount = &mut mounts[entry];
+            if let Some(plan) = plans[entry].take()
+                && mount.active(self)
+                && !mount.retire_lost(tree, self)?
+            {
+                presence = mount.bundle_mut().publish_bundle_update(
+                    tree,
+                    self,
+                    plan.replacement,
+                    plan.bundle,
+                )?;
+                if let FrameMount::Source(source) = mount {
+                    controllers.try_publish_resident_mounts(tree, self, source)?;
+                    self.take_row_publication_error()?;
                 }
             }
             changed_presence.push((entry, presence));
@@ -841,10 +827,7 @@ impl DataStore {
             Ok(store.settle_on(single_tree(groups)))
         })?;
 
-        let mount_count: usize = groups
-            .iter()
-            .map(|group| group.mounts.len() + group.bundles.len())
-            .sum();
+        let mount_count: usize = groups.iter().map(|group| group.mounts.len()).sum();
         for _ in 0..mount_count.saturating_add(32) {
             let revision = self.staged_revision();
             let result = self.prepare_mount_admissions(groups, batch, controllers);
@@ -880,49 +863,30 @@ impl DataStore {
         for TreeMounts {
             tree,
             mounts,
-            bundles,
-            workspace:
-                MountWorkspace {
-                    plans,
-                    bundle_plans,
-                    ..
-                },
-            actions,
+            workspace: MountWorkspace { plans, .. },
             ..
         } in &mut *groups
         {
             tree.defer_observer_invalidations(|tree| {
-                bundle_plans.clear();
-                for mount in &*bundles {
-                    bundle_plans.push(
-                        (mount.root() != NodeId::default())
-                            .then(|| {
-                                BundlePlan::prepare(
-                                    tree,
-                                    self,
-                                    mount,
-                                    &actions.settlements,
-                                    controllers,
-                                )
-                            })
-                            .transpose()?,
-                    );
-                }
                 plans.clear();
                 for mount in mounts {
-                    let plan = if self.mount_changes(mount.token).is_some() {
+                    let plan = if mount.active(self) {
                         let replacement = batch
                             .replacement
                             .as_ref()
-                            .filter(|(token, _)| *token == mount.token)
+                            .filter(|(token, _)| Some(*token) == mount.binding_owner())
                             .map(|(_, program)| Arc::clone(program));
                         let mut plan = PreparedApply {
                             bundle: None,
                             replacement,
                             closing_layers: SmallVec::new(),
                         };
-                        self.prepare_bundle_frame(tree, mount, &mut plan, controllers)?;
-                        self.admit_frame_mount(tree, mount, &mut plan, controllers)?;
+                        let force = plan.replacement.is_some() && matches!(mount,
+                            FrameMount::Source(source) if controllers.has_resident_mounts(source, true) || controllers.admission(source).is_some());
+                        self.prepare_bundle_frame(tree, mount, &mut plan, force, controllers)?;
+                        if let FrameMount::Source(source) = mount {
+                            self.admit_frame_mount(tree, source, &mut plan, controllers)?;
+                        }
                         Some(plan)
                     } else {
                         None
@@ -941,11 +905,10 @@ impl DataStore {
             },
             |owner| {
                 groups.iter().any(|group| {
-                    group.mounts.iter().any(|mount| mount.token == owner)
-                        || group
-                            .bundles
-                            .iter()
-                            .any(|mount| mount.publication_owner() == Some(owner))
+                    group
+                        .mounts
+                        .iter()
+                        .any(|mount| mount.binding_owner() == Some(owner))
                 })
             },
         )
@@ -959,7 +922,7 @@ impl DataStore {
         fn stage(
             store: &mut DataStore,
             tree: &mut UiTree,
-            mount: &MountedBlueprint,
+            mount: &MountedBundle,
             settlements: &[EditSettlement],
             controllers: &mut impl MountPublication,
         ) -> Checked<(u64, bool)> {
@@ -976,8 +939,8 @@ impl DataStore {
             staged.clear();
             for mount in &group.mounts {
                 staged.push(
-                    self.mount_changes(mount.token)
-                        .is_some()
+                    mount
+                        .active(self)
                         .then(|| {
                             group.tree.defer_observer_invalidations(|tree| {
                                 stage(self, tree, mount, &group.actions.settlements, controllers)
@@ -1002,7 +965,11 @@ impl DataStore {
                             if let Some((revision, needs_recheck)) = status
                                 && (*needs_recheck
                                     || self.staged_paths_since(*revision).any(|path| {
-                                        self.mount_reads_for_admission(tree.id(), mount.token, path)
+                                        self.mount_reads_for_admission(
+                                            tree.id(),
+                                            mount.binding_owner().unwrap_or_default(),
+                                            path,
+                                        )
                                     }))
                             {
                                 *status = Some(stage(
@@ -1037,12 +1004,12 @@ impl DataStore {
         if !resident && admission.is_none() {
             return Ok(());
         }
-        let program = plan.replacement.as_ref().unwrap_or(&mount.program);
+        let program = plan.replacement.as_ref().unwrap_or(mount.module());
         let candidate = ResidentMountCandidate {
             mount,
             program,
             reloading: plan.replacement.is_some(),
-            bundle: mount.mounted_bundle.as_ref().and_then(|current| {
+            bundle: mount.mounted_bundle().and_then(|current| {
                 plan.bundle
                     .as_ref()
                     .and_then(|bundle| bundle.structure())
@@ -1070,80 +1037,114 @@ impl DataStore {
     fn prepare_bundle_frame(
         &mut self,
         tree: &mut UiTree,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         plan: &mut PreparedApply,
+        force: bool,
         controllers: &mut impl MountPublication,
     ) -> Checked<()> {
-        use crate::runtime::mount::{BundleReconcile, ReconcileAdmission};
-        let current = mount
-            .mounted_bundle
-            .as_ref()
-            .ok_or_else(|| invalid(Span::default(), "bundle mount was retired"))?;
-        let program = plan.replacement.as_ref().unwrap_or(&mount.program);
-        let force = controllers.pending(tree, self, mount)
-            || self
-                .mount_changes(mount.token)
-                .is_some_and(|changes| changes.structural_dirty)
-            || plan.replacement.is_some()
-                && (controllers.has_resident_mounts(mount, true)
-                    || controllers.admission(mount).is_some());
-        let mut dormant = None;
-        let mut outputs = crate::runtime::mount::ControllerOutputs::default();
-        for _ in 0..96 {
-            let (mut prepared, _) = self.prepare_mount(mount.token, |store| {
-                let retained_output =
-                    |node, name: &str| controllers.retained_output(mount, node, name);
-                mount.prepare_bundle_update(
-                    tree,
-                    store,
-                    plan.replacement.as_deref(),
-                    BundleReconcile {
-                        force: force || dormant.is_some() || !outputs.is_empty(),
-                        dormant_children: dormant.as_ref(),
-                        retained_output: Some(&retained_output),
-                        controller_outputs: Some(&outputs),
-                        admission: ReconcileAdmission::Deferred,
-                        ..Default::default()
-                    },
-                )
+        let owner = mount.binding_owner().unwrap_or_default();
+        let program = plan.replacement.as_ref().or_else(|| mount.module());
+        let mut prepared = prepare_bundle_candidate(
+            tree,
+            self,
+            mount,
+            program.map(Arc::as_ref),
+            force,
+            controllers,
+            |tree, store, reconcile| {
+                mount
+                    .prepare_bundle_update(tree, store, plan.replacement.as_deref(), reconcile)
+                    .map_err(BundleError::Sandbox)
+            },
+        )
+        .map_err(bundle_issue)?;
+        if let Some(PreparedBundleUpdate::Structure(structure)) = &mut prepared {
+            self.prepare_mount(owner, |store| {
+                structure
+                    .admit_overlays(mount, tree, store)
+                    .map_err(|error| mount.publication_issue(program, error))?;
+                mount
+                    .admit_reconciliation(tree, store, structure)
+                    .map_err(|error| mount.publication_issue(program, error))
             })?;
-            if let Some(crate::runtime::mount::PreparedBundleUpdate::Structure(structure)) =
-                &mut prepared
-            {
-                let (next, next_outputs) = structure.prepare_controllers(
-                    current,
-                    Some(program),
-                    self,
+            plan.closing_layers
+                .extend_from_slice(structure.closing_layers());
+        } else {
+            mount.collect_closing_layers(tree, self, &mut plan.closing_layers);
+        }
+        plan.bundle = prepared;
+        Ok(())
+    }
+}
+
+fn prepare_bundle_candidate(
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    mount: &MountedBundle,
+    program: Option<&CompiledModule>,
+    force: bool,
+    controllers: &mut impl MountPublication,
+    mut prepare: impl FnMut(
+        &mut UiTree,
+        &mut DataStore,
+        BundleReconcile<'_>,
+    ) -> std::result::Result<Option<PreparedBundleUpdate>, BundleError>,
+) -> std::result::Result<Option<PreparedBundleUpdate>, BundleError> {
+    let owner = mount.binding_owner().unwrap_or_default();
+    let mut dormant = None;
+    let mut outputs = crate::runtime::mount::ControllerOutputs::default();
+    for _ in 0..96 {
+        let (prepared, _) = store.prepare_mount_result(owner, |store| {
+            prepare(
+                tree,
+                store,
+                BundleReconcile {
+                    force: force
+                        || mount.children_dirty
+                        || dormant.is_some()
+                        || !outputs.is_empty()
+                        || controllers.pending(tree, store, mount),
+                    dormant_children: dormant.as_ref(),
+                    retained_output: Some(&|node, name| {
+                        controllers.retained_output(mount, node, name)
+                    }),
+                    controller_outputs: Some(&outputs),
+                    admission: ReconcileAdmission::Deferred,
+                    ..Default::default()
+                },
+            )
+        })?;
+        if let Some(PreparedBundleUpdate::Structure(plan)) = &prepared {
+            let revision = store.value_revision();
+            let ((next, next_outputs), _) = store.prepare_mount_result(owner, |store| {
+                let candidate = plan.prepare_controllers(
+                    mount,
+                    program,
+                    store,
                     &outputs,
                     |store, candidate, edits| {
                         controllers.prepare(tree, store, mount, candidate, edits);
                     },
                 );
-                if next.is_some() || next_outputs.is_some() {
-                    dormant = next.or(dormant);
-                    if let Some(samples) = next_outputs {
-                        outputs = samples;
-                    }
-                    continue;
+                if store.value_revision() != revision {
+                    store.settle_on(Some(tree));
                 }
-                self.prepare_mount(mount.token, |store| {
-                    structure
-                        .admit_overlays(current, tree, store)
-                        .map_err(|error| mount.bundle_runtime_issue(&program.source, &error))?;
-                    current
-                        .admit_reconciliation(tree, store, structure)
-                        .map_err(|error| mount.bundle_runtime_issue(&program.source, &error))
-                })?;
-                plan.closing_layers
-                    .extend_from_slice(structure.closing_layers());
-            } else {
-                current.collect_closing_layers(tree, self, &mut plan.closing_layers);
+                Ok::<_, BundleError>(candidate)
+            })?;
+            if next.is_some() || next_outputs.is_some() || store.value_revision() != revision {
+                dormant = next.or(dormant);
+                if let Some(samples) = next_outputs {
+                    outputs = samples;
+                }
+                continue;
             }
-            plan.bundle = prepared;
-            return Ok(());
         }
-        Err(invalid(Span::default(), "controller panel mounts do not settle").into())
+        return Ok(prepared);
     }
+    Err(BundleError::Mount {
+        code: "E205",
+        message: "controller outputs or panel mounts do not settle",
+    })
 }
 
 fn single_tree<'a>(groups: &'a [TreeMounts<'_, '_>]) -> Option<&'a UiTree> {

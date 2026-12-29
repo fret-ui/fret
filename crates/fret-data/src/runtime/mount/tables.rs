@@ -159,8 +159,20 @@ impl MountNodeTables {
 impl MountedBundle {
     pub(super) fn clear_staged_node_tables(&mut self) {
         self.lifecycle.tables.clear_for_initial_publish();
-        self.changed_properties.clear();
-        self.changed_parts.clear();
-        self.reset_sessions.clear();
+        self.lifecycle
+            .control_changes
+            .pending()
+            .changed_properties
+            .clear();
+        self.lifecycle
+            .control_changes
+            .pending()
+            .changed_parts
+            .clear();
+        self.lifecycle
+            .control_changes
+            .pending()
+            .reset_sessions
+            .clear();
     }
 }

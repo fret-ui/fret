@@ -521,7 +521,7 @@ export component Main() { col &panel {
         assert!(!mount.lifecycle.tables.drag.contains_key(&drag));
         assert!(tree.kind(exiting).is_none());
         assert!(!mount.exit_removals.contains(&exiting));
-        let removed = mount.take_control_membership().2;
+        let removed = mount.take_delta().removed;
         assert!(removed.contains(&slot));
         assert!(!removed.contains(&empty));
     }
@@ -864,9 +864,24 @@ export component Main() {
         for id in [kept, outgoing] {
             tables.focus_observations.insert(id, 9_i64.into());
             tables.transition_values.entry(id).or_default();
-            mount.changed_parts.insert(id);
-            mount.changed_properties.insert(id);
-            mount.reset_sessions.insert(id);
+            mount
+                .lifecycle
+                .control_changes
+                .pending()
+                .changed_parts
+                .insert(id);
+            mount
+                .lifecycle
+                .control_changes
+                .pending()
+                .changed_properties
+                .insert(id);
+            mount
+                .lifecycle
+                .control_changes
+                .pending()
+                .reset_sessions
+                .insert(id);
         }
         let entries: Vec<_> = tables.entries_for(outgoing).collect();
         assert_eq!(entries.len(), 16, "{entries:?}");
@@ -894,9 +909,30 @@ export component Main() {
         assert!(tree.kind(outgoing).is_none());
         let leaked: Vec<_> = mount.lifecycle.tables.entries_for(outgoing).collect();
         assert!(leaked.is_empty(), "force={force}, leaked={leaked:?}");
-        assert!(!mount.changed_properties.contains(&outgoing));
-        assert!(!mount.changed_parts.contains(&outgoing));
-        assert!(!mount.reset_sessions.contains(&outgoing));
+        assert!(
+            !mount
+                .lifecycle
+                .control_changes
+                .pending()
+                .changed_properties
+                .contains(&outgoing)
+        );
+        assert!(
+            !mount
+                .lifecycle
+                .control_changes
+                .pending()
+                .changed_parts
+                .contains(&outgoing)
+        );
+        assert!(
+            !mount
+                .lifecycle
+                .control_changes
+                .pending()
+                .reset_sessions
+                .contains(&outgoing)
+        );
         assert!(mount.lifecycle.tables.properties.contains_key(&kept));
         assert!(mount.lifecycle.tables.scroll_reveals.contains_key(&kept));
         assert!(mount.lifecycle.tables.transition_values.contains_key(&kept));
@@ -969,7 +1005,7 @@ export component Main() {{ col &panel {{ {} {} }} }}"#,
         let saved = [left_7, left_9, right_7, right_9].map(|node| {
             (
                 node,
-                mount.state_path(Some(node), "note", None).unwrap(),
+                mount.scoped_state_path(Some(node), "note", None).unwrap(),
                 tree.occupant_epoch(node).unwrap(),
             )
         });
@@ -1029,7 +1065,10 @@ export component Main() {{ col &panel {{ {} {} }} }}"#,
                 .unwrap();
             assert_eq!(editors(&tree), expected);
             for ((node, path, epoch), initial) in saved.into_iter().zip(["L7", "L9", "R7", "R9"]) {
-                assert_eq!(mount.state_path(Some(node), "note", None), Some(path));
+                assert_eq!(
+                    mount.scoped_state_path(Some(node), "note", None),
+                    Some(path)
+                );
                 assert_eq!(store.get(path), Some(&format!("edited {initial}").into()));
                 assert_eq!(tree.occupant_epoch(node), Some(epoch));
             }
@@ -1605,10 +1644,10 @@ export component Main() { col { for item in items key item { host_slot(key: "edi
     let slot = mount.host_slots("editor")[1];
     let host = tree.spawn(fret_core::NodeKind::Box, Default::default());
     tree.append_child(slot, host).unwrap();
-    let _ = mount.take_control_membership();
+    let _ = mount.take_delta();
     assert!(store.set(items, int_items(&[1])));
     mount.flush(&mut tree, &mut store).unwrap();
-    assert_eq!(mount.take_control_membership().2, BTreeSet::from([slot]));
+    assert_eq!(mount.take_delta().removed, vec![slot]);
     assert!(tree.kind(host).is_none());
 }
 
@@ -1806,4 +1845,187 @@ export component Main() {
             }
         }
     }
+}
+
+fn inactive_rows(revision: u64) -> crate::patch::VirtualAdapterSnapshot {
+    crate::patch::VirtualAdapterSnapshot::new(
+        1,
+        revision,
+        vec![(crate::ValueKey::U64(1), 1.into())],
+        0..1,
+        crate::patch::VirtualRowSize::Fixed(20.0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn in_place_structure_commits_inactive_adapter_changes() {
+    for keyed in [true, false] {
+        let source = if keyed {
+            r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() { col { for item in items key item { text(f"{item}") } } }"#
+        } else {
+            r#"@fret(1)
+extern readonly shown: Bool
+export component Main() { col { if shown { row &entry } text("stable") } }"#
+        };
+        let bundle = FretBundle::compile_single_module(source).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let input = store.path(if keyed { "items" } else { "shown" });
+        assert!(store.set(
+            input,
+            if keyed {
+                int_items(&[1, 2])
+            } else {
+                false.into()
+            }
+        ));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&[input]),
+            )
+            .unwrap();
+        for attach in [true, false] {
+            if attach {
+                mount
+                    .stage_virtual_adapter("inactive", inactive_rows(1))
+                    .unwrap();
+            } else {
+                assert!(mount.remove_virtual_adapter("inactive"));
+            }
+            let next = if keyed {
+                int_items(if attach { &[2, 3] } else { &[1, 2] })
+            } else {
+                attach.into()
+            };
+            assert!(store.set(input, next));
+            let plan = mount
+                .prepare_structure(
+                    &mut tree,
+                    &mut store,
+                    Some(mount.requested_adapters()),
+                    None,
+                    Default::default(),
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(matches!(plan.payload, ReloadPayload::KeyedLoops(_)), keyed);
+            assert_eq!(plan.plan.scoped.is_some(), !keyed);
+            mount
+                .publish_update(
+                    &mut tree,
+                    &mut store,
+                    Some(PreparedBundleUpdate::Structure(plan)),
+                )
+                .unwrap();
+            assert_eq!(mount.virtual_adapters.get("inactive").is_some(), attach);
+            assert!(!mount.virtual_dirty);
+        }
+    }
+}
+
+#[test]
+fn presentation_updates_commit_staging_but_raw_replacements_supersede_it() {
+    let image =
+        FretBundle::compile_single_module("@fret(1)\nexport component Main() { row &panel }")
+            .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = image
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    mount
+        .stage_virtual_adapter("inactive", inactive_rows(1))
+        .unwrap();
+    let prepared = mount
+        .prepare_replacement(
+            &image,
+            "Main",
+            &mut tree,
+            &mut store,
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+    assert!(matches!(prepared, PreparedBundleUpdate::Presentation(_)));
+    mount
+        .publish_update(&mut tree, &mut store, Some(prepared))
+        .unwrap();
+    assert_eq!(
+        mount.virtual_adapter_revision("inactive").unwrap().revision,
+        1
+    );
+    mount
+        .stage_virtual_adapter("inactive", inactive_rows(2))
+        .unwrap();
+    mount.children_dirty = true;
+    let mut replacement = crate::patch::VirtualAdapters::default();
+    replacement.insert("inactive", inactive_rows(3)).unwrap();
+    let generation = mount.structure_generation();
+    mount
+        .reload(
+            &image,
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_virtual_adapters(&replacement),
+        )
+        .unwrap();
+    assert_eq!(mount.structure_generation(), generation);
+    assert!(!mount.virtual_dirty && !mount.children_dirty);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        mount.virtual_adapter_revision("inactive").unwrap().revision,
+        3
+    );
+}
+
+#[test]
+fn controller_reload_admits_paths_watched_by_the_binding_owner() {
+    use crate::{
+        MountId,
+        patch::MountPublication,
+        store::{MountToken, next_id},
+    };
+    struct Stage(crate::PathId);
+    impl MountPublication for Stage {
+        fn stage(
+            &mut self,
+            _: &UiTree,
+            store: &mut DataStore,
+            _: &MountedBundle,
+            _: &[crate::frame::EditSettlement],
+        ) {
+            assert!(store.set(self.0, true.into()));
+        }
+    }
+    let image = FretBundle::compile_single_module("@fret(1)\nextern readonly shown: Bool\nexport component Main() { if shown { row &entry } }").unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let paths = [store.path("shown")];
+    assert!(store.set(paths[0], false.into()));
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    let mut mount = image.mount("Main", &mut tree, &mut store, options).unwrap();
+    let token = MountToken(next_id());
+    store
+        .register_mount(tree.id(), token, &MountId("binding-owner".into()))
+        .unwrap();
+    store.set_mount_root(token, mount.root());
+    mount.bind_event_input(&mut tree, &mut store, token);
+    store.watch(token, mount.structural_paths().collect());
+    assert_ne!(mount.publication_owner(), Some(token));
+    assert!(store.mount_reads_for_admission(tree.id(), token, paths[0]));
+    store
+        .reload_bundle_with(
+            &mut tree,
+            &mut mount,
+            &image,
+            "Main",
+            options,
+            &mut Stage(paths[0]),
+        )
+        .unwrap();
+    assert!(mount.named_node("entry").is_some());
 }

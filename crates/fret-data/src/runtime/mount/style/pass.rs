@@ -428,7 +428,11 @@ impl MountedBundle {
                     .authored_display
                     .is_some_and(|old| old != authored_display)
                 {
-                    self.changed_properties.insert(id);
+                    self.lifecycle
+                        .control_changes
+                        .pending()
+                        .changed_properties
+                        .insert(id);
                 }
                 node.authored_display = Some(authored_display);
             }
@@ -535,7 +539,11 @@ impl MountedBundle {
                 if self.capture_properties
                     && !PropertySample::active_values_match(&previous, &properties)
                 {
-                    self.changed_properties.insert(id);
+                    self.lifecycle
+                        .control_changes
+                        .pending()
+                        .changed_properties
+                        .insert(id);
                 }
                 if !properties.is_empty() {
                     self.lifecycle.tables.properties.insert(id, properties);
@@ -1102,7 +1110,11 @@ impl MountedBundle {
             if properties.iter().any(|property| {
                 property.previous.as_ref() != property.active.then_some(&property.published.value)
             }) {
-                self.changed_properties.insert(node);
+                self.lifecycle
+                    .control_changes
+                    .pending()
+                    .changed_properties
+                    .insert(node);
             }
             *self
                 .lifecycle
@@ -1162,7 +1174,11 @@ impl MountedBundle {
                     &self.lifecycle.tables.properties[&node],
                 )
             {
-                self.changed_properties.insert(node);
+                self.lifecycle
+                    .control_changes
+                    .pending()
+                    .changed_properties
+                    .insert(node);
             }
             previous.clear();
             if previous.capacity() > self.property_scratch.capacity() {
@@ -1193,7 +1209,11 @@ impl MountedBundle {
             .authored_display
             .is_some_and(|old| old != authored_display)
         {
-            self.changed_properties.insert(node);
+            self.lifecycle
+                .control_changes
+                .pending()
+                .changed_properties
+                .insert(node);
         }
         let node = &mut self.nodes[index];
         node.visible = visible;

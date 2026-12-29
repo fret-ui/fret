@@ -468,7 +468,12 @@ impl MountedBundle {
             .chain(&plan.closing)
             .flat_map(|exit| exit.nodes.iter().map(|node| node.node))
             .collect();
-        candidate.changed_properties.clear();
+        candidate
+            .lifecycle
+            .control_changes
+            .pending()
+            .changed_properties
+            .clear();
         candidate.presence_changes.clear();
         let prune_portals = replacement || !structure.is_empty();
         MountCommitPipeline::controls(
@@ -501,7 +506,12 @@ impl MountedBundle {
                 || next.input_role != old.input_role
                 || next_parent_role != old_parent_role
             {
-                candidate.changed_properties.insert(next.node);
+                candidate
+                    .lifecycle
+                    .control_changes
+                    .pending()
+                    .changed_properties
+                    .insert(next.node);
             }
         }
         let preserved_routes = if !plan.reset {
@@ -545,6 +555,9 @@ impl MountedBundle {
             }
         }
         candidate.lower_faults = std::mem::take(&mut self.lower_faults);
+        candidate.source_mount = self.source_mount.take();
+        candidate.reload_impact = self.reload_impact.take();
+        candidate.staged_virtual = self.staged_virtual.take();
         let mut previous = std::mem::replace(self, *candidate);
         if prune_portals {
             tree.retain_declarative_portals(self.root, |id| {
@@ -619,7 +632,12 @@ impl MountedBundle {
                     || old.self_part != node.self_part
                     || old.parts != node.parts
                 {
-                    candidate.changed_parts.insert(node.node);
+                    candidate
+                        .lifecycle
+                        .control_changes
+                        .pending()
+                        .changed_parts
+                        .insert(node.node);
                 }
                 if resets_portal(
                     old,
@@ -632,7 +650,11 @@ impl MountedBundle {
                     .remove(&old.node)
                     .is_some_and(|binding| binding.controlled_placement().is_some())
                 {
-                    self.changed_properties.insert(old.node);
+                    self.lifecycle
+                        .control_changes
+                        .pending()
+                        .changed_properties
+                        .insert(old.node);
                 }
             }
         }
@@ -713,10 +735,17 @@ impl MountedBundle {
             });
         }
         if plan.reset {
-            self.reset_sessions
+            self.lifecycle
+                .control_changes
+                .pending()
+                .reset_sessions
                 .extend(self.nodes.iter().map(|node| node.node));
         } else {
-            self.reset_sessions.extend(reset_sessions);
+            self.lifecycle
+                .control_changes
+                .pending()
+                .reset_sessions
+                .extend(reset_sessions);
         }
     }
 

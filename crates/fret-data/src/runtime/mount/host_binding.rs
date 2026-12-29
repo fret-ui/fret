@@ -146,7 +146,7 @@ impl HostBindableMount for MountedBundle {
     }
 
     fn mount_id(&self) -> MountId {
-        self.entry.namespace.clone()
+        self.namespace().unwrap_or(&self.entry.namespace).clone()
     }
 
     fn host_schema_hash(&self) -> Option<[u8; 16]> {
@@ -317,7 +317,7 @@ impl HostBindableMount for MountedBlueprint {
         MountedBlueprint::host_schema_hash(self)
     }
     fn named_node(&self, name: &str) -> Option<NodeId> {
-        MountedBlueprint::named_node(self, name)
+        MountedBundle::named_node(self, name)
     }
 
     fn resolve_raw_token(

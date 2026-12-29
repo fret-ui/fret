@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, OnceLock, PoisonError, RwLock, Weak},
+    sync::{Arc, OnceLock, PoisonError, RwLock},
 };
 
 use fret_core::{
@@ -23,7 +23,7 @@ use smol_str::SmolStr;
 
 use crate::{
     MountId, PathId, PathPrivacy, SurfaceEnvironment,
-    store::{DroppedMounts, MountToken, StagedWrites, ValueField, next_id},
+    store::{MountToken, StagedWrites, ValueField, next_id},
 };
 
 use super::{
@@ -50,7 +50,7 @@ const MAX_DEPTH: usize = 96;
 
 pub(super) struct Scope {
     has_handlers: bool,
-    registration: EventRegistration,
+    registration: super::MountRegistration,
     _lifetime: Arc<()>,
     image: Arc<Image>,
 }
@@ -84,19 +84,6 @@ impl Scope {
     }
 }
 
-struct EventRegistration {
-    token: MountToken,
-    dropped: Weak<DroppedMounts>,
-}
-
-impl Drop for EventRegistration {
-    fn drop(&mut self) {
-        if let Some(dropped) = self.dropped.upgrade() {
-            dropped.push(self.token, std::iter::empty());
-        }
-    }
-}
-
 type Signature = Vec<(Option<SmolStr>, u16)>;
 
 struct Handler {
@@ -113,7 +100,7 @@ pub(super) struct RowEvents {
 }
 
 pub(super) struct PreparedEvents {
-    registration: EventRegistration,
+    registration: super::MountRegistration,
     sites: BTreeMap<usize, Vec<Handler>>,
     actions: BTreeMap<u64, (ActionId, ActionDesc)>,
 }
@@ -703,7 +690,7 @@ impl MountedBundle {
     pub(crate) fn publication_owner(&self) -> Option<MountToken> {
         self.lifecycle.events.event_scope.as_ref().map(Scope::token)
     }
-    pub(crate) fn state_path(
+    pub(crate) fn scoped_state_path(
         &self,
         node: Option<NodeId>,
         name: &str,
@@ -742,7 +729,8 @@ impl MountedBundle {
         self.global_path(Some(module?), name, false)
     }
 
-    pub(crate) fn public_binding_path(&self, node: NodeId, name: &str) -> Option<PathId> {
+    /// Returns the direct public store path of an unguarded property binding.
+    pub fn public_binding_path(&self, node: NodeId, name: &str) -> Option<PathId> {
         let retained = &self.nodes[self.live_node_index(node)?];
         let property = crate::schema::canonical_property(&retained.tag, name);
         let declaration = retained.props.iter().rev().find(|prop| {
@@ -757,38 +745,6 @@ impl MountedBundle {
         let source = dag.sources().next()?;
         (dag.reg_types.len() == 1).then_some(())?;
         self.diagnostic_input_path(Some(declaration.instance), source.opcode, source.a)
-    }
-
-    pub(crate) fn read_binding(
-        &self,
-        node: NodeId,
-        name: &str,
-    ) -> Option<&crate::store::BindingExpr> {
-        let path = self.public_binding_path(node, name)?;
-        self.direct_binding_exprs
-            .get_or_init(|| {
-                let image = self
-                    .lifecycle
-                    .events
-                    .event_scope
-                    .as_ref()
-                    .map(|scope| &scope.image);
-                self.bus
-                    .externs
-                    .values()
-                    .map(|entry| entry.path)
-                    .chain(image.into_iter().flat_map(|image| {
-                        image
-                            .state
-                            .values()
-                            .chain(image.backing.values())
-                            .chain(image.global_state.values())
-                            .copied()
-                    }))
-                    .map(|path| (path, crate::store::BindingExpr::Direct(path)))
-                    .collect()
-            })
-            .get(&path)
     }
 
     pub(super) fn diagnostic_target_path(&self, target: WriteTarget) -> Option<PathId> {
@@ -1230,7 +1186,7 @@ impl MountedBundle {
             .register_mount(tree.id(), token, &namespace)
             .ok_or(rom::INVALID)?;
         Ok(PreparedEvents {
-            registration: EventRegistration { token, dropped },
+            registration: super::MountRegistration { token, dropped },
             sites,
             actions,
         })
@@ -1245,7 +1201,6 @@ impl MountedBundle {
         reset: bool,
         preserved: Option<&PreservedRoutes>,
     ) {
-        self.direct_binding_exprs.take();
         let Some(PreparedEvents {
             registration,
             sites,
@@ -3199,7 +3154,9 @@ export component Main() {
             )
             .unwrap();
         let button = mount.named_node("trigger").unwrap();
-        let local = mount.state_path(Some(button), "local_count", None).unwrap();
+        let local = mount
+            .scoped_state_path(Some(button), "local_count", None)
+            .unwrap();
         let global = mount.public_global_path("shared_count").unwrap();
         assert_ne!(global, local);
         let image = Arc::clone(&mount.lifecycle.events.event_scope.as_ref().unwrap().image);

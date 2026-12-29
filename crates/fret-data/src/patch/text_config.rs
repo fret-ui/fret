@@ -1,4 +1,5 @@
-use super::{EditorSubmitProvenance, MountedBlueprint};
+use super::EditorSubmitProvenance;
+use crate::runtime::MountedBundle;
 use crate::store::SecretFieldAttrGrant;
 use crate::{DataStore, PathId, PathPrivacy};
 use fret_core::{NodeId, OccupantId, UiTree, semantics::SemanticsFlags};
@@ -11,13 +12,13 @@ pub(super) fn is_secret_editor(tree: &UiTree, editor: NodeId) -> bool {
 
 /// An unbound retained password editor can be paired with a host-owned secret path.
 /// A bound editor must agree with the host's selected path.
-pub(super) fn editor_matches_path(mount: &MountedBlueprint, editor: NodeId, path: PathId) -> bool {
+pub(super) fn editor_matches_path(mount: &MountedBundle, editor: NodeId, path: PathId) -> bool {
     if let Some(binding) = mount.write_binding(editor, "value") {
         return binding.path == path;
     }
     mount
         .read_binding(editor, "value")
-        .is_none_or(|binding| binding.direct_path() == Some(path))
+        .is_none_or(|binding| binding == path)
 }
 
 pub(super) fn editor_provenance(
@@ -60,7 +61,7 @@ impl DataStore {
     }
 }
 
-impl MountedBlueprint {
+impl MountedBundle {
     /// Issues an explicit host authorization for a single derived public attribute.
     /// The grant follows the editor and projection target's current occupants.
     pub fn authorize_secret_field_attr(

@@ -113,7 +113,7 @@ impl BaseRuntime {
         &self,
         tree: &UiTree,
         store: &DataStore,
-        mount: crate::runtime::ControlMount<'_>,
+        mount: &fret_data::runtime::MountedBundle,
         id: ControlId,
     ) -> Option<bool> {
         let control = self.controls.get(id)?;

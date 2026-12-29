@@ -5,6 +5,7 @@ mod attachments;
 mod build;
 pub(crate) mod choreography;
 mod controls;
+
 mod slots;
 use slots::Slots;
 mod dirty;
@@ -74,7 +75,7 @@ use crate::{
 use crate::{MountId, PathOrigin, SourceSpan};
 
 use super::{BundleError, FretBundle, ModArchive, vm};
-pub(crate) use controls::StructureChanges;
+
 pub use material::BundleMaterialBinding;
 use pools::Pools;
 pub(crate) use ports::ControllerOutputs;
@@ -507,13 +508,52 @@ struct HostBus {
     outputs: BTreeMap<u16, u16>,
 }
 
-struct BundleGpuLease {
-    token: MountToken,
-    dropped: std::sync::Weak<DroppedMounts>,
+/// Weak identity of the program that supplied a controller's current bindings.
+/// Structural updates keep this identity. Loading a different program changes it.
+#[doc(hidden)]
+pub struct ControllerRevision(ProgramIdentity);
+
+enum ProgramIdentity {
+    Source(std::sync::Weak<crate::patch::CompiledModule>),
+    Binary(super::bundle::BundleImage),
 }
 
-impl BundleGpuLease {
-    fn new(store: &mut DataStore, tree: &UiTree) -> Result<Self, BundleError> {
+impl std::fmt::Debug for ControllerRevision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControllerRevision").finish_non_exhaustive()
+    }
+}
+
+impl MountedBundle {
+    #[doc(hidden)]
+    pub fn controller_revision(&self) -> ControllerRevision {
+        ControllerRevision(match self.module() {
+            Some(module) => ProgramIdentity::Source(Arc::downgrade(module)),
+            None => ProgramIdentity::Binary(self.bundle.image_ref()),
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn matches_controller_revision(&self, revision: &ControllerRevision) -> bool {
+        match (&revision.0, self.module()) {
+            (ProgramIdentity::Source(previous), Some(module)) => {
+                previous.as_ptr() == Arc::as_ptr(module)
+            }
+            (ProgramIdentity::Binary(previous), None) => previous.matches(&self.bundle),
+            _ => false,
+        }
+    }
+}
+
+/// A store registration follows its owning scope through replacement and rollback.
+#[derive(Debug)]
+pub(crate) struct MountRegistration {
+    pub(crate) token: MountToken,
+    pub(crate) dropped: std::sync::Weak<DroppedMounts>,
+}
+
+impl MountRegistration {
+    fn gpu(store: &mut DataStore, tree: &UiTree) -> Result<Self, BundleError> {
         let token = MountToken(next_id());
         let namespace = MountId(smol_str::format_smolstr!("bundle-gpu.{}", token.0));
         let dropped = store
@@ -523,7 +563,7 @@ impl BundleGpuLease {
     }
 }
 
-impl Drop for BundleGpuLease {
+impl Drop for MountRegistration {
     fn drop(&mut self) {
         if let Some(dropped) = self.dropped.upgrade() {
             dropped.push(self.token, std::iter::empty());
@@ -1243,13 +1283,13 @@ struct EntryInputs {
 pub struct MountedBundle {
     // Present only while constructing a replacement, then transferred into ReloadPlan.
     prior_indices: Option<Arc<reload::PriorIndices>>,
-    bundle: FretBundle,
+    pub(crate) bundle: FretBundle,
     rom: Arc<Templates>,
     pools: Arc<Pools>,
     root: NodeId,
-    tree: TreeId,
-    store: StoreId,
-    lifetime: Arc<()>,
+    pub(crate) tree: TreeId,
+    pub(crate) store: StoreId,
+    pub(crate) lifetime: Arc<()>,
     bus: HostBus,
     nodes: Slots<Retained>,
     lifecycle: NodeLifecycle,
@@ -1267,13 +1307,13 @@ pub struct MountedBundle {
     last_flush_nodes: usize,
     lower_faults: style::LowerFaults,
     motion_faults: [usize; 2],
-    // The patch layer drains these publication queues by field.
-    pub(crate) changed_properties: FxHashSet<NodeId>,
-    pub(crate) reset_sessions: BTreeSet<NodeId>,
-    pub(crate) changed_parts: BTreeSet<NodeId>,
     instances: Slots<Instance>,
     port_schedule: ports::Schedule,
-    direct_binding_exprs: std::sync::OnceLock<FxHashMap<PathId, crate::store::BindingExpr>>,
+    pub(crate) source_mount: Option<Box<crate::patch::SourceMount>>,
+    pub(crate) reload_impact: Option<Box<crate::patch::PatchImpactReport>>,
+    pub(crate) virtual_dirty: bool,
+    pub(crate) children_dirty: bool,
+    staged_virtual: Option<Box<VirtualAdapters>>,
     binding_mount: Option<MountToken>,
     structural_reads: BTreeSet<WriteTarget>,
     structural_theme_schemas: [u64; 4],
@@ -1312,7 +1352,7 @@ pub struct MountedBundle {
     sandbox_surface: Option<NodeId>,
     sandbox_gpu: GpuAdmissionBudget,
     sandbox_retained_gpu: GpuAdmissionBudget,
-    sandbox_gpu_lease: Option<BundleGpuLease>,
+    sandbox_gpu_lease: Option<MountRegistration>,
     environment: Option<SurfaceEnvironment>,
     host_environment: Option<SurfaceEnvironment>,
     host_schema_pin: Option<[u8; 16]>,
@@ -1793,12 +1833,13 @@ impl FretBundle {
             last_flush_nodes: 0,
             lower_faults: Default::default(),
             motion_faults: [0; 2],
-            changed_properties: FxHashSet::default(),
-            reset_sessions: BTreeSet::new(),
-            changed_parts: BTreeSet::new(),
             instances: Slots::default(),
             port_schedule: ports::Schedule::default(),
-            direct_binding_exprs: Default::default(),
+            source_mount: None,
+            reload_impact: None,
+            virtual_dirty: false,
+            children_dirty: false,
+            staged_virtual: None,
             binding_mount: None,
             structural_reads: BTreeSet::new(),
             structural_theme_schemas: [0; 4],
@@ -2099,7 +2140,7 @@ impl MountedBundle {
         {
             lease.token
         } else {
-            let lease = BundleGpuLease::new(store, tree)?;
+            let lease = MountRegistration::gpu(store, tree)?;
             let token = lease.token;
             self.sandbox_gpu_lease = Some(lease);
             token
@@ -2205,11 +2246,8 @@ impl MountedBundle {
         Ok(())
     }
 
-    pub(crate) fn virtual_row_budget(
-        &self,
-        parent: NodeId,
-        adapter: &str,
-    ) -> Option<(usize, usize)> {
+    /// Returns the row capacity and overscan for a one-dimensional virtual site.
+    pub fn virtual_row_budget(&self, parent: NodeId, adapter: &str) -> Option<(usize, usize)> {
         let index = self.node_index(parent)?;
         let budget = self.virtual_budgets.get(&index)?.get(adapter)?;
         (budget.columns.is_none() && budget.frozen_rows == 0)
@@ -2220,7 +2258,8 @@ impl MountedBundle {
         self.structural_paths.iter().copied()
     }
 
-    pub(crate) fn reads_path(&self, path: PathId) -> bool {
+    /// Whether a retained binding or texture input subscribes to this store path.
+    pub fn reads_path(&self, path: PathId) -> bool {
         self.lifecycle
             .resources
             .texture_inputs
@@ -2245,8 +2284,9 @@ impl MountedBundle {
             .map(|node| (node.node, node.host_container))
     }
 
-    pub(crate) fn is_host_container(&self, id: NodeId) -> bool {
-        self.node_index(id)
+    /// Whether the node allows children supplied by the host.
+    pub fn is_host_container(&self, id: NodeId) -> bool {
+        self.live_node_index(id)
             .is_some_and(|index| self.nodes[index].host_container)
     }
 
@@ -2257,7 +2297,10 @@ impl MountedBundle {
 
     /// Looks up a handle declared in the root component instance.
     pub fn named_node(&self, handle: &str) -> Option<NodeId> {
-        self.instances.first()?.named_handle(handle)
+        self.instances
+            .first()?
+            .named_handle(handle)
+            .filter(|&id| self.is_live_node(id))
     }
 
     /// Returns the authored seat role inherited by a retained node.
@@ -2266,6 +2309,115 @@ impl MountedBundle {
     }
 
     /// Resolves the live seat for a retained node's authored input seat role.
+    pub fn live_input_scope_seat(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        node: NodeId,
+    ) -> Option<fret_core::SeatId> {
+        self.check_owner(tree, store).ok()?;
+        self.ensure_mounted(store).ok()?;
+        if let Some(token) = self.binding_mount {
+            tree.kind(node)?;
+            return store.live_mount_input_role_seat(tree, token, self.input_seat_role(node)?);
+        }
+        self.input_scope_seat(tree, node)
+    }
+
+    /// Resolves a live node's role, falling back to the presentation seat for unannotated nodes.
+    pub fn input_seat(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        node: NodeId,
+    ) -> Option<fret_core::SeatId> {
+        self.check_owner(tree, store).ok()?;
+        self.ensure_mounted(store).ok()?;
+        tree.kind(node)?;
+        (node == self.root || self.is_live_node(node)).then_some(())?;
+        let role = self.input_seat_role(node);
+        if let Some(token) = self.binding_mount {
+            return match role {
+                Some(role) => store.mount_input_role_seat(token, role),
+                None => Some(store.mount_presentation_seat(token)),
+            };
+        }
+        match role {
+            Some(role) => self
+                .input_roles
+                .iter()
+                .find_map(|(name, seat)| (name == role).then_some(*seat)),
+            None => Some(self.presentation_seat),
+        }
+    }
+
+    /// Rebinds an existing input role and renews its seat generation.
+    pub fn set_input_role(
+        &mut self,
+        tree: &UiTree,
+        store: &mut DataStore,
+        role: &str,
+        seat: fret_core::SeatId,
+    ) -> Result<(), BundleError> {
+        self.check_owner(tree, store)?;
+        self.ensure_mounted(store).map_err(BundleError::Sandbox)?;
+        if let Some(token) = self.binding_mount {
+            return store
+                .set_mount_input_role(tree, token, role, seat)
+                .then_some(())
+                .ok_or(BundleError::UnknownInputSeatRole);
+        }
+        if !self.input_roles.iter().any(|(name, _)| name == role) {
+            return Err(BundleError::UnknownInputSeatRole);
+        }
+        self.rebind_seats(tree, Some(role), seat);
+        Ok(())
+    }
+
+    /// Selects the seat whose device prompts are presented on unannotated nodes.
+    pub fn set_presentation_seat(
+        &mut self,
+        tree: &UiTree,
+        store: &mut DataStore,
+        seat: fret_core::SeatId,
+    ) -> Result<(), BundleError> {
+        self.check_owner(tree, store)?;
+        self.ensure_mounted(store).map_err(BundleError::Sandbox)?;
+        if let Some(token) = self.binding_mount {
+            store.register_mount_input(tree, token, self.presenting_surface(), seat, &[]);
+            store.set_mount_input_seat(tree, token, seat);
+        } else {
+            self.rebind_seats(tree, None, seat);
+        }
+        Ok(())
+    }
+
+    fn rebind_seats(&mut self, tree: &UiTree, role: Option<&str>, seat: fret_core::SeatId) {
+        let generation = tree.input_seat_generation(seat);
+        let presentation = if role.is_none() {
+            (seat, generation)
+        } else {
+            (self.presentation_seat, self.presentation_seat_generation)
+        };
+        let roles = self
+            .input_roles
+            .iter()
+            .map(|(name, old)| {
+                if role == Some(name.as_str()) {
+                    (name.clone(), seat, generation)
+                } else {
+                    (
+                        name.clone(),
+                        *old,
+                        self.role_generations.get(name).copied().unwrap_or_default(),
+                    )
+                }
+            })
+            .collect();
+        self.update_input_seats(tree, presentation, roles);
+    }
+
+    /// Returns the last published seat for a node with an authored input role.
     pub fn input_scope_seat(&self, tree: &UiTree, id: NodeId) -> Option<fret_core::SeatId> {
         if self.tree != tree.id() {
             return None;
@@ -2380,13 +2532,13 @@ impl MountedBundle {
 
     /// Returns the controller or primitive tag attached to a live authored node.
     pub fn tag(&self, node: NodeId) -> Option<&str> {
-        Some(self.nodes[self.node_index(node)?].tag.as_str())
+        self.live_tag(node)
     }
 
     /// Returns the unqualified `wraps` controller name attached to a component root node,
     /// even when the host has not registered a runtime behavior for that controller.
     pub fn wrapped_controller(&self, node: NodeId) -> Option<&str> {
-        let symbol = self.nodes[self.node_index(node)?].wrapped_symbol?;
+        let symbol = self.nodes[self.live_node_index(node)?].wrapped_symbol?;
         let qualified = self.bundle.string(symbol)?;
         Some(
             qualified
@@ -2586,7 +2738,7 @@ impl MountedBundle {
 
     /// Returns the authored part name of a mounted node.
     pub fn part(&self, node: NodeId) -> Option<&str> {
-        let i = self.node_index(node)?;
+        let i = self.live_node_index(node)?;
         self.lifecycle
             .attachments
             .visual
@@ -2597,7 +2749,7 @@ impl MountedBundle {
 
     /// Returns the part role a `wraps headless::*` control root declares for itself.
     pub fn self_part(&self, node: NodeId) -> Option<&str> {
-        self.nodes[self.node_index(node)?].self_part.as_deref()
+        self.live_self_part(node)
     }
 
     /// Resolves a projected node property to its admitted public host write channel.
@@ -2757,12 +2909,23 @@ impl MountedBundle {
     /// Callers should not invoke `UiTree::begin_frame` separately before `flush` in the same frame,
     /// as doing so clears Mod quota diagnostics before `flush` runs.
     pub fn flush(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<(), BundleError> {
+        if self.source_mount.is_some() {
+            self.check_owner_identity(tree, store)?;
+            return self
+                .flush_registered(tree, store)
+                .map_err(BundleError::Sandbox);
+        }
         self.check_owner(tree, store)?;
         store.sync_fallback();
         let surface = self.sandbox_presentation_surface(tree);
         let environment = self.presentation_environment(tree, store, surface);
-        let prepared =
-            self.prepare_structure(tree, store, None, environment, BundleReconcile::default())?;
+        let prepared = self.prepare_bundle_structure(
+            tree,
+            store,
+            self.virtual_dirty.then(|| self.requested_adapters()),
+            environment,
+            BundleReconcile::default(),
+        )?;
         if prepared.is_none() {
             self.admit_sandbox_surface(tree, store, surface, environment)?;
         }
@@ -2775,7 +2938,7 @@ impl MountedBundle {
                 self.reset_virtual_feedback_budget();
             }
         }
-        let flush = self.flush_admitted(tree, store, prepared.map(|prepared| *prepared));
+        let flush = self.publish_update(tree, store, prepared);
         tree.end_style_reconciliation();
         flush?;
         self.publish_sandbox_surface(store, tree, surface);
@@ -2807,10 +2970,10 @@ impl MountedBundle {
             let prepared = self.prepare_structure(
                 tree,
                 store,
-                None,
+                self.virtual_dirty.then(|| self.requested_adapters()),
                 environment,
                 BundleReconcile {
-                    force: force || dormant.is_some() || !outputs.is_empty(),
+                    force: force || self.children_dirty || dormant.is_some() || !outputs.is_empty(),
                     dormant_children: dormant.as_ref(),
                     retained_output: Some(retained_output),
                     controller_outputs: Some(&outputs),
@@ -2819,8 +2982,13 @@ impl MountedBundle {
                 },
             )?;
             let prepared = if let Some(mut prepared) = prepared {
-                let (next, next_outputs) =
-                    prepared.prepare_controllers(self, None, store, &outputs, &mut prepare);
+                let (next, next_outputs) = prepared.prepare_controllers(
+                    self,
+                    self.module().map(Arc::as_ref),
+                    store,
+                    &outputs,
+                    &mut prepare,
+                );
                 if next.is_some() || next_outputs.is_some() {
                     dormant = next.or(dormant);
                     if let Some(samples) = next_outputs {
@@ -2834,7 +3002,7 @@ impl MountedBundle {
                     &mut prepared,
                     ReconcileAdmission::Standalone,
                 )?;
-                Some(*prepared)
+                Some(PreparedBundleUpdate::Structure(prepared))
             } else {
                 self.admit_sandbox_surface(tree, store, surface, environment)?;
                 None
@@ -2843,7 +3011,7 @@ impl MountedBundle {
             self.apply_surface_environment(tree, surface, environment);
             self.reset_virtual_feedback_budget();
             tree.begin_mount_frame(None);
-            let flush = self.flush_admitted(tree, store, prepared);
+            let flush = self.publish_update(tree, store, prepared);
             tree.end_style_reconciliation();
             flush?;
             self.publish_sandbox_surface(store, tree, surface);
@@ -2964,7 +3132,69 @@ impl MountedBundle {
         tree.has_pending_selector_changes(|node| self.node_index(*node).is_some())
     }
 
-    fn binding_owner(&self) -> Option<MountToken> {
+    pub(crate) fn publish_update(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        prepared: Option<PreparedBundleUpdate>,
+    ) -> Result<(), BundleError> {
+        let generation = self.structure_generation();
+        match prepared {
+            Some(PreparedBundleUpdate::Structure(plan)) => {
+                self.flush_admitted(tree, store, Some(*plan))
+            }
+            Some(PreparedBundleUpdate::Presentation(plan)) => {
+                self.publish_presentation_reload(plan, tree, store)
+            }
+            Some(PreparedBundleUpdate::Window(plan)) => {
+                self.publish_virtual_update(tree, store, plan)
+            }
+            Some(PreparedBundleUpdate::Themes(plan)) => {
+                self.publish_theme_update(tree, store, plan)
+            }
+            None => self.flush_admitted(tree, store, None),
+        }?;
+        // Rebuilds own their admitted adapters and window updates install them before
+        // recycling rows. In-place updates still need to publish inactive providers.
+        if self.virtual_dirty {
+            self.publish_staged_adapters()?;
+        }
+        self.children_dirty = false;
+        self.sync_after_structural_update(tree, store, generation);
+        Ok(())
+    }
+
+    fn publish_staged_adapters(&mut self) -> Result<(), BundleError> {
+        let staged = self.staged_virtual.as_deref_mut().ok_or(rom::INVALID)?;
+        std::mem::swap(&mut self.virtual_adapters, staged);
+        self.virtual_dirty = false;
+        Ok(())
+    }
+
+    pub(crate) fn stage_adapters(&mut self) -> &mut VirtualAdapters {
+        let staged = self.staged_virtual.get_or_insert_with(Default::default);
+        if !self.virtual_dirty {
+            staged.copy_from(&self.virtual_adapters);
+        }
+        staged
+    }
+    pub(crate) fn requested_adapters(&self) -> &VirtualAdapters {
+        self.staged_virtual
+            .as_deref()
+            .filter(|_| self.virtual_dirty)
+            .unwrap_or(&self.virtual_adapters)
+    }
+    pub(crate) fn requested_adapters_mut(&mut self) -> &mut VirtualAdapters {
+        self.staged_virtual
+            .as_deref_mut()
+            .filter(|_| self.virtual_dirty)
+            .unwrap_or(&mut self.virtual_adapters)
+    }
+    /// Whether a live property has an authored declaration or projected value.
+    pub fn has_authored_prop(&self, store: &DataStore, node: NodeId, name: &str) -> bool {
+        self.has_active_property(node, name) || self.active_property(store, node, name).is_some()
+    }
+    pub(crate) fn binding_owner(&self) -> Option<MountToken> {
         self.binding_mount.or_else(|| {
             self.lifecycle
                 .events
@@ -3189,7 +3419,19 @@ impl MountedBundle {
 
     /// Removes the mounted subtree and its Mod ledger registrations.
     pub fn unmount(mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<(), BundleError> {
-        self.retire(tree, store)
+        self.retire(tree, store).map(|_| ())
+    }
+
+    /// Retires the subtree and drains the final changes for its controllers.
+    pub fn unmount_with_delta(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<crate::patch::MountDelta, BundleError> {
+        if !self.retire(tree, store)? {
+            return Ok(Default::default());
+        }
+        Ok(self.take_delta())
     }
 
     /// Releases this mount after its root was removed by the host or an enclosing mount.
@@ -3200,17 +3442,30 @@ impl MountedBundle {
         store: &mut DataStore,
     ) -> Result<bool, BundleError> {
         self.check_owner_identity(tree, store)?;
-        if self.root == NodeId::default() || tree.kind(self.root).is_some() {
+        if self.root == NodeId::default() || self.ensure_root(tree).is_ok() {
             return Ok(false);
         }
-        self.retire(tree, store)?;
-        Ok(true)
+        self.retire(tree, store)
     }
 
-    fn retire(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<(), BundleError> {
+    pub(crate) fn retire(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<bool, BundleError> {
         self.check_owner_identity(tree, store)?;
         if self.root == NodeId::default() {
-            return Ok(());
+            return Ok(false);
+        }
+        let registration = self.registered_source();
+        let tracked = self.tracks_changes(store);
+        // An enclosing mount may have retired this registration without its handle.
+        // Its store delta owns the final live set, while earlier removals stay local.
+        let detached = registration.filter(|&(token, _)| store.mount_changes(token).is_none());
+        let prior = detached.map(|_| self.take_pending_removals());
+        if let Some((token, _)) = registration {
+            store.preserve_unmount_edits(tree, token);
+            self.coalesce_unmount();
         }
         self.forget_choreography(store);
         self.remove_sandbox_gpu_lease(store);
@@ -3220,14 +3475,26 @@ impl MountedBundle {
         for layer in self.mods.drain(..) {
             tree.rollback_mod_runtime(layer.id);
         }
-        let _ = tree.remove_subtree(std::mem::take(&mut self.root));
+        let root = std::mem::take(&mut self.root);
+        let _ = tree.remove_subtree(root);
+        if let Some((token, surface)) = registration {
+            store.remove_mount(token);
+            if let Some(prior) = prior {
+                self.restore_retired_removals(prior, store.take_retired_delta(token));
+            } else if !tracked {
+                self.discard_control_changes();
+            }
+            if root == surface {
+                store.remove_surface_environment(self.tree, root);
+            }
+        }
         self.nodes.clear();
         self.instances.clear();
         self.bus = HostBus::default();
         self.presence_changes.clear();
         self.row_exits.clear();
         self.exit_removals.clear();
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn check_owner(&self, tree: &UiTree, store: &DataStore) -> Result<(), BundleError> {

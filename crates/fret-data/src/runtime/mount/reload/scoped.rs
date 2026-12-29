@@ -827,11 +827,11 @@ impl MountedBundle {
             }
         }
         for (parent, (original, ordered)) in orders {
-            self.lifecycle.control_changes.structure.record_order(
-                parent,
-                original.iter().copied(),
-                ordered.iter().copied(),
-            );
+            self.lifecycle
+                .control_changes
+                .pending()
+                .structure
+                .record_order(parent, original.iter().copied(), ordered.iter().copied());
             let host_container = self
                 .node_index(parent)
                 .is_some_and(|index| self.nodes[index].host_container);

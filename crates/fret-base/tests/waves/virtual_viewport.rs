@@ -172,3 +172,85 @@ fn far_jump_survives_recycling_the_focused_pool_slot() {
         assert!(tree.pending_logical_focus(surface, seat, owner).is_none());
     }
 }
+
+#[test]
+fn direct_bundle_keeps_the_focused_option_pinned_across_window_admission() {
+    use fret_base::CollectionItem;
+    use fret_core::SeatId;
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let source = r#"@fret(1)
+extern readonly rows: VirtualAdapter<u64>
+export component Main() {
+    listbox &list(w: 140px, h: 120px) {
+        scroll_view(w: 140px, h: 120px) @wire(headless::Listbox::Content) as export part content {
+            for item in @virtual(rows, extent: 40px, capacity: 2, overscan: 0) {
+                row(item_key: item, w: 120px, h: 32px) @wire(headless::Listbox::Option) as export part option
+            }
+        }
+    }
+}"#;
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("rows", window(1, 0..1, 0..1)).unwrap();
+    let mut mount = FretBundle::compile_single_module(source)
+        .unwrap()
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_tags(CONTROL_TAGS)
+                .with_virtual_adapters(&adapters),
+        )
+        .unwrap();
+    let mut runtime = BaseRuntime::default();
+    runtime
+        .attach_bundle(&mut tree, &mut store, &mount)
+        .unwrap();
+    runtime
+        .flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    let list = mount.named_node("list").unwrap();
+    let id = runtime.control(list).unwrap();
+    assert!(
+        runtime.set_collection_items_by_key(
+            &mut tree,
+            id,
+            [7_u64, 8, 9]
+                .into_iter()
+                .map(|key| CollectionItem::new_typed(key, key.to_string()))
+                .collect()
+        )
+    );
+    layout(&mut tree);
+    assert!(tree.set_focus_in(mount.root(), list));
+    assert!(runtime.focus_collection_item_by_key(
+        &mut tree,
+        mount.root(),
+        id,
+        &7_u64.into(),
+        SeatId::PRIMARY
+    ));
+    let active = |tree: &UiTree| tree.semantic_node(list).unwrap().active_descendant.unwrap();
+    let option = active(&tree);
+    let lease = mount.virtual_row_lease_for_node(&tree, option).unwrap();
+    for (revision, payloads, accepted) in [(2, 1..2, false), (3, 0..2, true)] {
+        assert!(
+            runtime
+                .stage_collection_window(
+                    &tree,
+                    &mut mount,
+                    id,
+                    "rows",
+                    window(revision, 1..2, payloads)
+                )
+                .unwrap()
+        );
+        let result = runtime.flush_bundle(&mut tree, &mut store, &mut mount);
+        assert_eq!(result.is_ok(), accepted, "{result:?}");
+        assert_eq!(active(&tree), option);
+        assert!(mount.accepts_virtual_row_lease(&tree, lease));
+    }
+}

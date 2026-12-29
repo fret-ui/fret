@@ -3,9 +3,8 @@ use fret_core::{
     ChangeReason, ChangeSource, CoreEditProposal, EventKind, NodeId, UiTree, WriteBinding,
 };
 use fret_data::{
-    DataStore, PathId, PathOrigin, PathPrivacy, UiValue, WriterAuthority,
-    patch::{EventRoute, MountedBlueprint},
-    store::BindingExpr,
+    DataStore, PathId, PathOrigin, PathPrivacy, UiValue, WriterAuthority, patch::EventRoute,
+    runtime::MountedBundle,
 };
 
 use crate::{ControlId, ControlPortSpec};
@@ -19,8 +18,8 @@ pub struct LocalSlotId(pub(crate) ControlId);
 pub enum ReadPort {
     /// The mount supplies the authored property without a read binding.
     Literal,
-    /// The mount evaluates this expression for the port's value.
-    Binding(BindingExpr),
+    /// The direct public path read by the port.
+    Binding(PathId),
 }
 
 impl ReadPort {
@@ -28,7 +27,7 @@ impl ReadPort {
     pub fn path(&self) -> Option<PathId> {
         match self {
             Self::Literal => None,
-            Self::Binding(binding) => binding.direct_path(),
+            Self::Binding(binding) => Some(*binding),
         }
     }
 }
@@ -144,7 +143,7 @@ impl ValuePort {
     }
 
     fn resolve(
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         store: &DataStore,
         root: NodeId,
         control: ControlId,
@@ -152,16 +151,12 @@ impl ValuePort {
     ) -> Self {
         let write = mount.write_binding(root, spec.name);
         let read = mount
-            .read_binding(root, spec.name)
-            .cloned()
-            .or_else(|| write.map(|binding| BindingExpr::Direct(binding.path)))
-            .or_else(|| mount.binding_path(root, spec.name).map(BindingExpr::Direct))
+            .public_binding_path(root, spec.name)
+            .or_else(|| write.map(|binding| binding.path))
             .map_or(ReadPort::Literal, ReadPort::Binding);
         if let Some(write) = write {
             Self::TwoWay { read, write }
-        } else if mount.property_source(root, spec.name).is_some()
-            || mount.active_prop(store, root, spec.name).is_some()
-        {
+        } else if mount.has_authored_prop(store, root, spec.name) {
             Self::Controlled { read }
         } else {
             Self::Local(LocalSlotId(control))
@@ -171,7 +166,7 @@ impl ValuePort {
     pub(crate) fn resolve_live(
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         root: NodeId,
         control: ControlId,
         spec: ControlPortSpec,
@@ -189,53 +184,6 @@ impl ValuePort {
             };
         }
         port
-    }
-
-    pub(crate) fn resolve_live_mount(
-        tree: &UiTree,
-        store: &DataStore,
-        mount: crate::runtime::ControlMount<'_>,
-        root: NodeId,
-        control: ControlId,
-        spec: ControlPortSpec,
-    ) -> Self {
-        match mount {
-            crate::runtime::ControlMount::Source(source) => {
-                Self::resolve_live(tree, store, source, root, control, spec)
-            }
-            crate::runtime::ControlMount::Bundle(bundle) => {
-                if let Some(write) = bundle.node_write_binding(root, spec.name) {
-                    Self::TwoWay {
-                        read: ReadPort::Binding(BindingExpr::Direct(write.path)),
-                        write,
-                    }
-                } else if bundle.has_active_property(root, spec.name) {
-                    let has_input = bundle.active_property(store, root, spec.name).is_some();
-                    let request = spec
-                        .request_action
-                        .filter(|_| has_input)
-                        .and_then(|request| {
-                            let event = EventKind::named(request);
-                            store
-                                .has_deliverable_event(tree, root, &event)
-                                .then_some(())?;
-                            Some((request, tree.authored_handler(root, &event)?))
-                        });
-                    match request {
-                        Some((request, generation)) => Self::AuthoredControlled {
-                            read: ReadPort::Literal,
-                            request,
-                            generation,
-                        },
-                        None => Self::Controlled {
-                            read: ReadPort::Literal,
-                        },
-                    }
-                } else {
-                    Self::Local(LocalSlotId(control))
-                }
-            }
-        }
     }
 
     pub(crate) fn request_route(&self) -> Option<WriteRoute> {
