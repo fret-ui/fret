@@ -9,10 +9,7 @@ use std::{
 use fret_loader::{
     ENTRY_PORT_FLAG_INOUT, ENTRY_PORT_FLAG_REQUIRED, EntryPortDesc, EntryPortKind,
     NULLABLE_TYPE_BIT, NominalTypeKind, OP_IS_PROVIDED, OP_LOAD_CONTEXT, OP_LOAD_EXTERN,
-    OP_LOAD_I18N, OP_LOAD_PARAM, OP_LOAD_STATE, OP_LOAD_TOKEN, TY_ANGLE_ID, TY_ASSET_CUE_ID,
-    TY_ASSET_CURSOR_ID, TY_ASSET_FONT_ID, TY_ASSET_ICON_ID, TY_ASSET_IMAGE_ID, TY_BOOL_ID,
-    TY_COLOR_ID, TY_DURATION_ID, TY_INT_ID, TY_LENGTH_ID, TY_NULL_LITERAL, TY_NUMBER_ID,
-    TY_RATIO_ID, TY_RATIO_SCALE_ID, TY_SIZE_SPEC_ID, TY_STRING_ID, TY_TRACK_SIZE_ID, TY_U64_ID,
+    OP_LOAD_I18N, OP_LOAD_PARAM, OP_LOAD_STATE, OP_LOAD_TOKEN, TY_LENGTH_ID,
 };
 
 use super::{
@@ -24,21 +21,16 @@ use crate::{
     ParameterDirection,
     emit::dag::{Constant, Expr, ExprKind},
     hir::{
-        BinaryOp, Block, BodyHir, Declaration, ExactDigest, ExprId, Handle, HirArg, HirAttr,
-        HirExpr, HirStmt, HirType, InoutKind, ItemKind, Literal, OwnerId, Slice, SpreadCaps,
-        Symbol, UnaryOp, Visibility,
+        BodyHir, Declaration, ExactDigest, ExprId, Handle, HirAttr, HirStmt, HirType, InoutKind,
+        ItemKind, OwnerId, SpreadCaps, Visibility,
     },
     library_api::{DependencyBinding, DependencyIdentity, DependencyPackage},
     model::{
         Taint,
-        expr::{branch, constant, length_bits, scalar, text},
-        types::{Ty, Types, base, nullable},
+        types::{Ty, Types, base},
     },
     query::{FileId, Inputs, PackageId, QueryDb},
-    sema::{
-        self, ConstValue as V, HirResolver, ResolvedBinding, ResolvedSymbol, TypeId, TypeKind,
-        types::NominalKind,
-    },
+    sema::{self, HirResolver, ResolvedBinding, ResolvedSymbol, TypeId},
 };
 
 #[derive(Default)]
@@ -55,41 +47,14 @@ struct DependencyIndex {
 
 type DepFacadeSymbol = (usize, String, String, ResolvedSymbol);
 
-static NO_PARAMS: BTreeMap<String, (u16, Ty)> = BTreeMap::new();
-type DefaultFrame<'s, 'c, 'a, 'd> = crate::hir::worklist::Frame<
-    's,
-    'c,
-    Builder<'a>,
-    (DefaultScope<'d>, ExprId, Option<Ty>),
-    Option<Expr>,
->;
-struct DefaultScope<'a> {
-    owner: OwnerId,
-    body: &'a BodyHir,
-    params: &'a BTreeMap<String, (u16, Ty)>,
-}
-
-// Parameter names make named and positional arguments share a cache key.
-// Expr equality is structural and checks collisions in the argument hash.
-type DefaultCall = (OwnerId, Option<Ty>, BTreeMap<String, Expr>);
-
 struct Builder<'a> {
     inputs: &'a Inputs,
     root: PackageId,
     role: PackageRole,
     resolver: HirResolver<'a>,
-    types: Types,
-    projected: BTreeMap<(TypeId, BTreeMap<String, Ty>), Ty>,
-    origin_to_owner: BTreeMap<Origin, OwnerId>,
     pkg_order: Vec<PackageId>,
-    pkg_index: BTreeMap<PackageId, usize>,
     instances: BTreeMap<PackageId, String>,
-    symbolic_tokens: Vec<(OwnerId, String, String)>,
-    symbolic_globals: Vec<(OwnerId, String)>,
-    symbolic_i18n: Vec<String>,
-    eval_locals: Vec<BTreeMap<String, Expr>>,
-    active_fns: BTreeSet<OwnerId>,
-    completed: HashMap<DefaultCall, Expr>,
+    defaults: crate::hir_emit::DefaultEnv<'a>,
 }
 
 pub(super) fn build(inputs: &Inputs, root: PackageId) -> PublicInterfaceModel {
@@ -108,18 +73,9 @@ impl<'a> Builder<'a> {
             root,
             role: inputs.specs[&root].role,
             resolver,
-            types: Types::default(),
-            projected: BTreeMap::new(),
-            origin_to_owner: BTreeMap::new(),
             pkg_order,
-            pkg_index,
             instances,
-            symbolic_tokens: Vec::new(),
-            symbolic_globals: Vec::new(),
-            symbolic_i18n: Vec::new(),
-            eval_locals: Vec::new(),
-            active_fns: BTreeSet::new(),
-            completed: HashMap::new(),
+            defaults: crate::hir_emit::DefaultEnv::new(inputs, pkg_index),
         }
     }
 }
@@ -425,11 +381,11 @@ impl<'a> Builder<'a> {
     }
 
     fn label(&self, ty: Ty, non_percent: bool, api: &mut ApiTypes) -> String {
-        self.types.interface_type(
+        self.defaults.types().interface_type(
             ty,
             non_percent,
             |origin, name| {
-                if let Some(&owner) = self.origin_to_owner.get(&origin) {
+                if let Some(owner) = self.defaults.nominal_owner(origin) {
                     api.declarations
                         .entry(owner)
                         .or_insert_with(|| self.nominal_id(owner, name))
@@ -449,125 +405,18 @@ impl<'a> Builder<'a> {
             .clone()
     }
 
-    fn project_sema_type(
-        &mut self,
-        id: TypeId,
-        generic_tys: &BTreeMap<String, Ty>,
-        depth: usize,
-    ) -> Option<Ty> {
-        crate::hir::worklist::run(self, (id, depth), async |mut frame, (id, depth)| {
-            let projection = (id, generic_tys.clone());
-            if let Some(&ty) = frame.projected.get(&projection) {
-                return Some(ty);
-            }
-            if depth >= 128 {
-                return None;
-            }
-            let kind = frame.resolver.types.get(id).clone();
-            let ty = match kind {
-                TypeKind::Primitive(p) => p.abi(),
-                TypeKind::TypeParam { name, .. } => *generic_tys.get(&name)?,
-                TypeKind::Option(inner) => nullable(frame.child((inner, depth + 1)).await?),
-                TypeKind::KeyedTable(key, value) => {
-                    let k = frame.child((key, depth + 1)).await?;
-                    let v = frame.child((value, depth + 1)).await?;
-                    frame.types.keyed_table(k, v).ok()?
-                }
-                TypeKind::VirtualAdapter(inner) => {
-                    let t = frame.child((inner, depth + 1)).await?;
-                    frame.types.virtual_adapter(t).ok()?
-                }
-                TypeKind::List(inner) => {
-                    let t = frame.child((inner, depth + 1)).await?;
-                    frame.types.list(t).ok()?
-                }
-                TypeKind::Secret(inner) => {
-                    let t = frame.child((inner, depth + 1)).await?;
-                    frame.types.secret(t).ok()?
-                }
-                TypeKind::Tuple(ts) => {
-                    let mut members = Vec::with_capacity(ts.len());
-                    for &t in ts.iter() {
-                        members.push(frame.child((t, depth + 1)).await?);
-                    }
-                    frame.types.tuple(members).ok()?
-                }
-                TypeKind::Record(fields) => {
-                    let mut members = Vec::with_capacity(fields.len());
-                    for (n, t) in fields.iter() {
-                        members.push((n.clone(), frame.child((*t, depth + 1)).await?));
-                    }
-                    frame
-                        .types
-                        .anonymous(NominalTypeKind::Struct, members)
-                        .ok()?
-                }
-                TypeKind::Nominal(def) if def.kind == NominalKind::PreludeEnum => {
-                    frame.types.prelude_enum(&def.name).ok()?
-                }
-                TypeKind::Nominal(def) if def.origin.is_none() && def.name == "TextStyle" => {
-                    frame.types.text_style().ok()?
-                }
-                TypeKind::Nominal(def) if def.origin.is_none() && def.name == "VirtualCell" => {
-                    let payload = def.members.last().and_then(|m| m.1)?;
-                    let t = frame.child((payload, depth + 1)).await?;
-                    frame.types.virtual_cell(t).ok()?
-                }
-                TypeKind::Nominal(def) => {
-                    let nom_origin = def.origin?;
-                    let sym = nom_origin.owner;
-                    let o_key = frame.origin_of(sym)?;
-                    let mut args = Vec::with_capacity(def.type_args.len());
-                    for &t in &def.type_args {
-                        args.push(frame.child((t, depth + 1)).await?);
-                    }
-                    let pkg_name = &frame.inputs.specs.get(&nom_origin.package)?.name;
-                    let qualified = format!("{pkg_name}::{}", def.name);
-                    let kind = if def.kind == NominalKind::Struct {
-                        NominalTypeKind::Struct
-                    } else {
-                        NominalTypeKind::Enum
-                    };
-                    frame.origin_to_owner.insert(o_key, sym);
-                    let ty = frame
-                        .types
-                        .reserve_nominal(o_key, kind, qualified, args)
-                        .ok()?;
-                    frame.projected.insert(projection.clone(), ty);
-                    let mut members = Vec::new();
-                    let mut units = BTreeSet::new();
-                    for (n, t) in &def.members {
-                        let member_ty = if let Some(t) = t {
-                            frame.child((*t, depth + 1)).await?
-                        } else {
-                            units.insert(u16::try_from(members.len()).ok()?);
-                            TY_BOOL_ID
-                        };
-                        members.push((n.clone(), member_ty));
-                    }
-                    frame.types.define_nominal(ty, members, units).ok()?;
-                    ty
-                }
-                TypeKind::Error | TypeKind::Unknown => return None,
-            };
-            frame.projected.insert(projection, ty);
-            Some(ty)
-        })
-    }
-
     fn resolve_hir_ty(
         &mut self,
         owner: OwnerId,
         body: &BodyHir,
         ty_h: Handle<HirType>,
         sema_subst: &sema::types::TypeSubst,
-        generic_tys: &BTreeMap<String, Ty>,
     ) -> Option<(Ty, bool)> {
         let tid = self
             .resolver
             .resolve_hir_type(owner, body, ty_h, sema_subst)
             .ok()?;
-        let ty = self.project_sema_type(tid, generic_tys, 0)?;
+        let ty = self.defaults.project(&self.resolver.types, tid)?;
         let non_percent =
             base(ty) == TY_LENGTH_ID && self.is_non_percent_hir(owner.file, body, ty_h, 0);
         Some((ty, non_percent))
@@ -611,14 +460,9 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn project_imported(
-        &mut self,
-        arena: &sema::TypeArena,
-        id: TypeId,
-        generic_tys: &BTreeMap<String, Ty>,
-    ) -> Option<(Ty, bool)> {
+    fn project_imported(&mut self, arena: &sema::TypeArena, id: TypeId) -> Option<(Ty, bool)> {
         let tid = self.resolver.types.import(arena, id, &BTreeMap::new());
-        let ty = self.project_sema_type(tid, generic_tys, 0)?;
+        let ty = self.defaults.project(&self.resolver.types, tid)?;
         let np = arena.as_primitive(arena.strip_option(id))
             == Some(sema::types::PrimitiveType::NonPercentLength);
         Some((ty, np))
@@ -831,7 +675,7 @@ impl<'a> Builder<'a> {
         model.index_facades();
         if self.role == PackageRole::App {
             let mut inputs_map = std::mem::take(&mut model.entry_parameter_types);
-            inputs_map.record_facades(&model, &facade_inputs, &self.types);
+            inputs_map.record_facades(&model, &facade_inputs, self.defaults.types());
             model.entry_parameter_types = inputs_map;
         }
 
@@ -871,7 +715,7 @@ impl<'a> Builder<'a> {
                         api.graph.nodes.extend(alias_api.graph.nodes);
                     }
                 }
-                if let Some(&owner_idx) = self.pkg_index.get(&owner_pkg) {
+                if let Some(&owner_idx) = self.defaults.symbols.pkg_index.get(&owner_pkg) {
                     model.dependency_exports.insert(
                         id.clone(),
                         DependencyIdentity {
@@ -963,7 +807,8 @@ impl<'a> Builder<'a> {
         let (_, _, body) = self.resolver.universe.body(owner)?;
         let type_param_names = sema::resolve::extract_type_params(body);
         let arity = type_param_names.len();
-        let (sema_subst, generic_tys) = self.make_generic_env(owner, origin, &type_param_names)?;
+        let sema_subst =
+            sema::resolve::schema_subst(&mut self.resolver.types, owner, &type_param_names);
 
         // 1. Parameters
         let mut parameters = BTreeMap::new();
@@ -979,8 +824,7 @@ impl<'a> Builder<'a> {
                 continue;
             };
             let Some(ty_h) = p.ty else { continue };
-            let Some((ty, non_percent)) =
-                self.resolve_hir_ty(owner, body, ty_h, &sema_subst, &generic_tys)
+            let Some((ty, non_percent)) = self.resolve_hir_ty(owner, body, ty_h, &sema_subst)
             else {
                 continue;
             };
@@ -1040,7 +884,7 @@ impl<'a> Builder<'a> {
                         });
                         if let (Some(oname), Some(oty)) = (oname, oty)
                             && let Some((ty, non_percent)) =
-                                self.resolve_hir_ty(owner, body, oty, &sema_subst, &generic_tys)
+                                self.resolve_hir_ty(owner, body, oty, &sema_subst)
                         {
                             output_tys.insert(oname.to_owned(), ty);
                             port_order.push((oname.to_owned(), EntryPortKind::Out));
@@ -1054,8 +898,7 @@ impl<'a> Builder<'a> {
                             _ => None,
                         });
                         if let Some(ename) = ename {
-                            let fields =
-                                self.payload_tys(owner, body, stmts, &sema_subst, &generic_tys);
+                            let fields = self.payload_tys(owner, body, stmts, &sema_subst);
                             port_order.push((ename.to_owned(), EntryPortKind::Event));
                             event_fields_ty.insert(ename.to_owned(), fields);
                         }
@@ -1090,7 +933,7 @@ impl<'a> Builder<'a> {
                     && let Some(fields) = p.fields.events.get(ename)
                 {
                     for (name, id) in fields {
-                        if let Some((ty, _)) = self.project_imported(&p.types, *id, &generic_tys) {
+                        if let Some((ty, _)) = self.project_imported(&p.types, *id) {
                             resolved.push((name.clone(), ty));
                         }
                     }
@@ -1119,7 +962,7 @@ impl<'a> Builder<'a> {
                     model.entry_parameter_types.record(
                         (entry.clone(), name.clone()),
                         ty,
-                        &self.types,
+                        self.defaults.types(),
                     );
                 }
             }
@@ -1146,7 +989,8 @@ impl<'a> Builder<'a> {
                                     [] => None,
                                     [(None, t)] => Some(*t),
                                     _ => self
-                                        .types
+                                        .defaults
+                                        .types_mut()
                                         .anonymous(
                                             NominalTypeKind::Struct,
                                             fields
@@ -1162,7 +1006,7 @@ impl<'a> Builder<'a> {
                 let desc = EntryPortDesc {
                     comp_name_hash: 0,
                     port_name_hash: 0,
-                    type_layout_hash: ty.map_or(0, |t| self.types.abi_hash(t)),
+                    type_layout_hash: ty.map_or(0, |t| self.defaults.types().abi_hash(t)),
                     port_kind: kind,
                     flags,
                     port_id: 0,
@@ -1180,7 +1024,7 @@ impl<'a> Builder<'a> {
                     ename.clone(),
                     fields
                         .iter()
-                        .map(|(n, ty)| (n.clone(), self.types.abi_hash(*ty)))
+                        .map(|(n, ty)| (n.clone(), self.defaults.types().abi_hash(*ty)))
                         .collect(),
                 )
             })
@@ -1213,8 +1057,7 @@ impl<'a> Builder<'a> {
                 {
                     for field in &mut slot.fields {
                         if let Some((_, id)) = fields.iter().find(|(name, _)| *name == field.name)
-                            && let Some((ty, np)) =
-                                self.project_imported(&p.types, *id, &generic_tys)
+                            && let Some((ty, np)) = self.project_imported(&p.types, *id)
                         {
                             field.ty = self.label(ty, np, api);
                         }
@@ -1253,36 +1096,12 @@ impl<'a> Builder<'a> {
         })
     }
 
-    fn make_generic_env(
-        &mut self,
-        owner: OwnerId,
-        origin: Origin,
-        type_params: &[String],
-    ) -> Option<(sema::types::TypeSubst, BTreeMap<String, Ty>)> {
-        let mut sema_subst = BTreeMap::new();
-        let mut generic_tys = BTreeMap::new();
-        for (pos, name) in type_params.iter().enumerate() {
-            let tid = self
-                .resolver
-                .types
-                .type_param(owner, u16::try_from(pos).ok()?, name.clone());
-            sema_subst.insert(name.clone(), tid);
-            let ty = self
-                .types
-                .schema_parameter(origin.0, origin.1, name, pos)
-                .ok()?;
-            generic_tys.insert(name.clone(), ty);
-        }
-        Some((sema_subst, generic_tys))
-    }
-
     fn payload_tys(
         &mut self,
         owner: OwnerId,
         body: &BodyHir,
         stmts: &[HirStmt],
         sema_subst: &sema::types::TypeSubst,
-        generic_tys: &BTreeMap<String, Ty>,
     ) -> Vec<(Option<String>, Ty)> {
         let mut out = Vec::new();
         for &stmt in stmts {
@@ -1292,9 +1111,7 @@ impl<'a> Builder<'a> {
             for &s in body.block(pblock).unwrap_or_default() {
                 match s {
                     HirStmt::Type(t) => {
-                        if let Some((ty, _)) =
-                            self.resolve_hir_ty(owner, body, t, sema_subst, generic_tys)
-                        {
+                        if let Some((ty, _)) = self.resolve_hir_ty(owner, body, t, sema_subst) {
                             out.push((None, ty));
                         }
                     }
@@ -1309,8 +1126,7 @@ impl<'a> Builder<'a> {
                             _ => None,
                         });
                         if let (Some(fname), Some(fty)) = (fname, fty)
-                            && let Some((ty, _)) =
-                                self.resolve_hir_ty(owner, body, fty, sema_subst, generic_tys)
+                            && let Some((ty, _)) = self.resolve_hir_ty(owner, body, fty, sema_subst)
                         {
                             out.push((Some(fname.to_owned()), ty));
                         }
@@ -1323,11 +1139,11 @@ impl<'a> Builder<'a> {
     }
 
     fn library_symbol(&mut self, owner: OwnerId, api: &mut ApiTypes) -> Option<LibrarySymbol> {
-        let origin = self.origin_of(owner)?;
         let (_, _, body) = self.resolver.universe.body(owner)?;
         let type_param_names = sema::resolve::extract_type_params(body);
         let type_parameters = type_param_names.len();
-        let (sema_subst, generic_tys) = self.make_generic_env(owner, origin, &type_param_names)?;
+        let sema_subst =
+            sema::resolve::schema_subst(&mut self.resolver.types, owner, &type_param_names);
 
         let sym = match owner.local.kind {
             ItemKind::Fn => {
@@ -1335,8 +1151,7 @@ impl<'a> Builder<'a> {
                 let mut param_slots = BTreeMap::new();
                 for p in sema::resolve::extract_fn_params(body) {
                     let name = body.text(p.name)?.to_owned();
-                    let (ty, non_percent) =
-                        self.resolve_hir_ty(owner, body, p.ty?, &sema_subst, &generic_tys)?;
+                    let (ty, non_percent) = self.resolve_hir_ty(owner, body, p.ty?, &sema_subst)?;
                     let default_fingerprint = p.default.and_then(|expr| {
                         self.default_fingerprint(owner, body, (expr, expr), ty, &param_slots, api)
                     });
@@ -1359,8 +1174,7 @@ impl<'a> Builder<'a> {
                         HirStmt::Type(t) => Some(t),
                         _ => None,
                     })?;
-                let (ret_ty, ret_np) =
-                    self.resolve_hir_ty(owner, body, ret_h, &sema_subst, &generic_tys)?;
+                let (ret_ty, ret_np) = self.resolve_hir_ty(owner, body, ret_h, &sema_subst)?;
                 LibrarySymbol::Function {
                     type_parameters,
                     parameters,
@@ -1376,8 +1190,7 @@ impl<'a> Builder<'a> {
                         _ => None,
                     });
                 let ty_label = if let Some(ty_h) = annotated {
-                    let (ty, np) =
-                        self.resolve_hir_ty(owner, body, ty_h, &sema_subst, &generic_tys)?;
+                    let (ty, np) = self.resolve_hir_ty(owner, body, ty_h, &sema_subst)?;
                     self.label(ty, np, api)
                 } else {
                     let typed = self.inputs.typed.get(&owner);
@@ -1390,7 +1203,7 @@ impl<'a> Builder<'a> {
                         });
                     if let Some((ty, np)) = typed
                         .zip(inferred)
-                        .and_then(|(t, id)| self.project_imported(&t.types, id, &generic_tys))
+                        .and_then(|(t, id)| self.project_imported(&t.types, id))
                     {
                         self.label(ty, np, api)
                     } else {
@@ -1409,7 +1222,7 @@ impl<'a> Builder<'a> {
                     HirStmt::Expr(e) => Some(e),
                     _ => None,
                 });
-                let (ty, np) = self.resolve_hir_ty(owner, body, ty_h, &sema_subst, &generic_tys)?;
+                let (ty, np) = self.resolve_hir_ty(owner, body, ty_h, &sema_subst)?;
                 let empty_params = BTreeMap::new();
                 let default_fingerprint = default.and_then(|expr| {
                     self.default_fingerprint(owner, body, (expr, expr), ty, &empty_params, api)
@@ -1447,8 +1260,7 @@ impl<'a> Builder<'a> {
                         HirStmt::Expr(e) => Some(e),
                         _ => None,
                     });
-                    let (ty, np) =
-                        self.resolve_hir_ty(owner, body, ty_h, &sema_subst, &generic_tys)?;
+                    let (ty, np) = self.resolve_hir_ty(owner, body, ty_h, &sema_subst)?;
                     let default_fingerprint = default.and_then(|expr| {
                         self.default_fingerprint(owner, body, (expr, expr), ty, &empty_params, api)
                     });
@@ -1480,8 +1292,7 @@ impl<'a> Builder<'a> {
                     }) else {
                         continue;
                     };
-                    let payload_fields =
-                        self.payload_tys(owner, body, vstmts, &sema_subst, &generic_tys);
+                    let payload_fields = self.payload_tys(owner, body, vstmts, &sema_subst);
                     let payload = match payload_fields.as_slice() {
                         [] => None,
                         [(None, t)] => Some(self.label(*t, false, api)),
@@ -1491,7 +1302,8 @@ impl<'a> Builder<'a> {
                                 .map(|(n, t)| Some((n?, t)))
                                 .collect::<Option<Vec<_>>>()?;
                             let rec_ty = self
-                                .types
+                                .defaults
+                                .types_mut()
                                 .anonymous(NominalTypeKind::Struct, members)
                                 .ok()?;
                             Some(self.label(rec_ty, false, api))
@@ -1512,7 +1324,7 @@ impl<'a> Builder<'a> {
                         HirStmt::Type(t) => Some(t),
                         _ => None,
                     })?;
-                let (ty, np) = self.resolve_hir_ty(owner, body, ty_h, &sema_subst, &generic_tys)?;
+                let (ty, np) = self.resolve_hir_ty(owner, body, ty_h, &sema_subst)?;
                 LibrarySymbol::TypeAlias {
                     type_parameters,
                     ty: self.label(ty, np, api),
@@ -1523,7 +1335,7 @@ impl<'a> Builder<'a> {
                 let schema = table.tokens.get(&owner)?;
                 let mut fields = BTreeMap::new();
                 for (path, slot) in &schema.slots {
-                    let (ty, np) = self.project_imported(&table.types, slot.ty, &generic_tys)?;
+                    let (ty, np) = self.project_imported(&table.types, slot.ty)?;
                     fields.insert(path.clone(), self.label(ty, np, api));
                 }
                 LibrarySymbol::Tokens { fields }
@@ -1544,8 +1356,7 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     let name = body.text(p.name)?.to_owned();
-                    let (ty, np) =
-                        self.resolve_hir_ty(owner, body, p.ty?, &sema_subst, &generic_tys)?;
+                    let (ty, np) = self.resolve_hir_ty(owner, body, p.ty?, &sema_subst)?;
                     let default_fingerprint = p.default.and_then(|expr| {
                         self.default_fingerprint(owner, body, (expr, expr), ty, &param_slots, api)
                     });
@@ -1644,12 +1455,12 @@ impl<'a> Builder<'a> {
         let mut queue = VecDeque::from([self.root]);
         let mut symbols = Vec::new();
         while let Some(owner_pkg) = queue.pop_front() {
-            let owner_idx = *self.pkg_index.get(&owner_pkg)?;
+            let owner_idx = *self.defaults.symbols.pkg_index.get(&owner_pkg)?;
             let Some(spec) = self.inputs.specs.get(&owner_pkg) else {
                 continue;
             };
             for (edge, &child_pkg) in &spec.dependencies {
-                let Some(&child_idx) = self.pkg_index.get(&child_pkg) else {
+                let Some(&child_idx) = self.defaults.symbols.pkg_index.get(&child_pkg) else {
                     continue;
                 };
                 if packages[child_idx].route.is_empty() {
@@ -1673,7 +1484,8 @@ impl<'a> Builder<'a> {
                             ResolvedBinding::Namespace(ns) => {
                                 if owner_pkg == self.root
                                     && ns.package != owner_pkg
-                                    && let Some(&target_idx) = self.pkg_index.get(&ns.package)
+                                    && let Some(&target_idx) =
+                                        self.defaults.symbols.pkg_index.get(&ns.package)
                                 {
                                     packages[target_idx]
                                         .namespace
@@ -1716,7 +1528,7 @@ impl<'a> Builder<'a> {
         params: &BTreeMap<String, (u16, Ty)>,
         api: &mut ApiTypes,
     ) -> Option<String> {
-        if self.types.taint(ty) != Taint::Public {
+        if self.defaults.types().taint(ty) != Taint::Public {
             return None;
         }
         let syntax_hex = body.exact().iter().find_map(|d| match d {
@@ -1731,28 +1543,24 @@ impl<'a> Builder<'a> {
             _ => None,
         })?;
         // The syntax digest includes state(...), but the value is its initializer.
-        let checked = self
-            .eval_default_expr(owner, body, value, Some(ty), params)
-            .map(|val| {
-                if base(ty) == TY_NUMBER_ID && matches!(val.ty, TY_INT_ID | TY_RATIO_ID) {
-                    Expr::new(
-                        TY_NUMBER_ID,
-                        ExprKind::Unary {
-                            opcode: fret_loader::OP_PURE_ARITH,
-                            mode: crate::emit::dag::ARITH_NUMBER,
-                            value: val,
-                        },
-                    )
-                } else if base(ty) == TY_SIZE_SPEC_ID && val.ty == TY_LENGTH_ID {
-                    as_size_expr(val)
-                } else {
-                    val
-                }
-            });
-        let Some(mut checked_expr) = checked else {
+        let Some(mut checked_expr) =
+            self.defaults
+                .lower(&mut self.resolver, owner, body, value, ty, params)
+        else {
             return Some(format!("v3:{syntax_hex}:expression-only"));
         };
-        fold_default(&mut checked_expr, &self.types);
+        // The wire order follows declaration slots. Interface identity follows names.
+        checked_expr.visit_mut(&mut |expr| {
+            if let Some(fields) = named_fields(self.defaults.types(), expr.ty)
+                && let ExprKind::Composite { slots } = &mut expr.kind
+            {
+                slots.sort_unstable_by_key(|(slot, _)| {
+                    fields
+                        .get(usize::from(*slot))
+                        .map(|(name, _)| name.as_str())
+                });
+            }
+        });
         let Some(digest) = self.expression_digest(&checked_expr, owner, params) else {
             return Some(format!("v3:{syntax_hex}:expression-only"));
         };
@@ -1767,1647 +1575,6 @@ impl<'a> Builder<'a> {
             out.push_str("-expression-only");
         }
         Some(out)
-    }
-
-    fn eval_default_expr(
-        &mut self,
-        owner: OwnerId,
-        body: &BodyHir,
-        expr: ExprId,
-        want: Option<Ty>,
-        params: &BTreeMap<String, (u16, Ty)>,
-    ) -> Option<Expr> {
-        let scope = DefaultScope {
-            owner,
-            body,
-            params,
-        };
-        crate::hir::worklist::run(
-            self,
-            (scope, expr, want),
-            async |mut frame, (scope, expr, want)| {
-                frame
-                    .reduce_default(scope.owner, scope.body, expr, want, scope.params)
-                    .await
-            },
-        )
-    }
-}
-
-impl<'d, 'a: 'd> DefaultFrame<'_, '_, 'a, 'd> {
-    async fn eval_default_expr(
-        &mut self,
-        owner: OwnerId,
-        body: &'d BodyHir,
-        expr: ExprId,
-        want: Option<Ty>,
-        params: &'d BTreeMap<String, (u16, Ty)>,
-    ) -> Option<Expr> {
-        self.child((
-            DefaultScope {
-                owner,
-                body,
-                params,
-            },
-            expr,
-            want,
-        ))
-        .await
-    }
-    async fn reduce_default(
-        &mut self,
-        owner: OwnerId,
-        body: &'d BodyHir,
-        expr_id: ExprId,
-        want: Option<Ty>,
-        params: &'d BTreeMap<String, (u16, Ty)>,
-    ) -> Option<Expr> {
-        let expr_id = sema::unwrap_group(body, expr_id);
-        let expr = body.exprs().get(expr_id)?;
-        let scope = &DefaultScope {
-            owner,
-            body,
-            params,
-        };
-        match *expr {
-            HirExpr::Literal(lit) => self.eval_literal(body, lit, want),
-            HirExpr::Ident(sym) => self.eval_default_ident(scope, sym, want).await,
-            HirExpr::Match { input, arms } => {
-                self.eval_default_match(scope, input, arms, want).await
-            }
-            HirExpr::Block(block) => self.eval_default_block(scope, block, want).await,
-            HirExpr::Path(_) | HirExpr::Specialized(_) => {
-                self.eval_default_path(owner, body, expr_id, want).await
-            }
-            HirExpr::DotMember { name, .. } => self.eval_default_member(body, name, want),
-            HirExpr::Field {
-                base: recv_expr,
-                field,
-                optional: is_opt,
-                ..
-            } => {
-                self.eval_default_field(scope, recv_expr, field, is_opt)
-                    .await
-            }
-            HirExpr::FmtString(args) => self.eval_default_format(scope, args).await,
-            HirExpr::Unary { op, expr: inner } => {
-                self.eval_default_unary(scope, op, inner, want).await
-            }
-            HirExpr::Binary { op, lhs, rhs } => {
-                self.eval_default_binary(scope, op, lhs, rhs, want).await
-            }
-            HirExpr::List(args) => self.eval_default_list(scope, args, want).await,
-            HirExpr::Tuple(args) => self.eval_default_tuple(scope, args, want).await,
-            HirExpr::Record(args) => self.eval_default_record(scope, args, want).await,
-            HirExpr::TokenRef(segs, ns) => self.eval_default_token(owner, body, segs, ns),
-            HirExpr::Ternary {
-                cond,
-                then_expr,
-                else_expr,
-            } => {
-                self.eval_default_ternary(scope, cond, then_expr, else_expr, want)
-                    .await
-            }
-            HirExpr::Call { callee, args } => {
-                self.eval_default_call(scope, expr_id, callee, args, want)
-                    .await
-            }
-            _ => self.eval_default_constant(owner, body, expr_id, want),
-        }
-    }
-
-    async fn eval_default_ident(
-        &mut self,
-        scope: &DefaultScope<'d>,
-        sym: Symbol,
-        want: Option<Ty>,
-    ) -> Option<Expr> {
-        let DefaultScope {
-            owner,
-            body,
-            params,
-        } = *scope;
-        let name = body.text(sym)?;
-        for scope in self.eval_locals.iter().rev() {
-            if let Some(val) = scope.get(name) {
-                return Some(val.clone());
-            }
-        }
-        if let Some(&(slot, ty)) = params.get(name) {
-            return Some(Expr::new(
-                ty,
-                ExprKind::Load {
-                    opcode: OP_LOAD_PARAM,
-                    a: slot,
-                    b: 0,
-                },
-            ));
-        }
-        let resolved = self.inputs.scopes.get(&owner.file)?.resolve(name)?;
-        self.eval_resolved_symbol(&resolved, want).await
-    }
-
-    async fn eval_default_match(
-        &mut self,
-        scope: &DefaultScope<'d>,
-        input: ExprId,
-        arms: Block,
-        want: Option<Ty>,
-    ) -> Option<Expr> {
-        let DefaultScope {
-            owner,
-            body,
-            params,
-        } = *scope;
-        let value = self
-            .eval_default_expr(owner, body, input, None, params)
-            .await?;
-        let mut choices = Vec::new();
-        for &s in body.block(arms)? {
-            let HirStmt::ValueArm(arm) = s else {
-                return None;
-            };
-            let [HirStmt::Pattern(p), HirStmt::Expr(e)] = *body.block(arm)? else {
-                return None;
-            };
-            self.eval_locals.push(BTreeMap::new());
-            let cond = self.eval_default_pattern(body, p, &value);
-            let res = if let Some(c) = cond {
-                self.eval_default_expr(owner, body, e, want, params)
-                    .await
-                    .map(|r| (c, r))
-            } else {
-                None
-            };
-            self.eval_locals.pop();
-            choices.push(res?);
-        }
-        let (_, mut result) = choices.pop()?;
-        for (cond, yes) in choices.into_iter().rev() {
-            let ty = result.ty;
-            result = Expr::new(
-                ty,
-                ExprKind::Branch {
-                    condition: cond,
-                    yes,
-                    no: result,
-                },
-            );
-        }
-        Some(result)
-    }
-
-    async fn eval_default_block(
-        &mut self,
-        scope: &DefaultScope<'d>,
-        block: Block,
-        want: Option<Ty>,
-    ) -> Option<Expr> {
-        let DefaultScope {
-            owner,
-            body,
-            params,
-        } = *scope;
-        self.eval_locals.push(BTreeMap::new());
-        let mut last = None;
-        for &stmt in body.block(block)? {
-            match stmt {
-                HirStmt::Declare(Declaration::Let, fblock) => {
-                    let fstmts = body.block(fblock)?;
-                    let binder = fstmts.iter().find_map(|s| match *s {
-                        HirStmt::Pattern(p) => match body.patterns().get(p)? {
-                            crate::hir::HirPattern::Bind(k) => body.text(*k),
-                            _ => None,
-                        },
-                        HirStmt::Binder(k) => body.text(k),
-                        _ => None,
-                    })?;
-                    let init = fstmts.iter().find_map(|s| match *s {
-                        HirStmt::Expr(e) => Some(e),
-                        _ => None,
-                    })?;
-                    let Some(val) = self
-                        .eval_default_expr(owner, body, init, None, params)
-                        .await
-                    else {
-                        self.eval_locals.pop();
-                        return None;
-                    };
-                    if let Some(top) = self.eval_locals.last_mut() {
-                        top.insert(binder.to_owned(), val);
-                    }
-                }
-                HirStmt::Expr(e) => {
-                    last = self.eval_default_expr(owner, body, e, want, params).await;
-                }
-                _ => {}
-            }
-        }
-        self.eval_locals.pop();
-        last
-    }
-
-    async fn eval_default_path(
-        &mut self,
-        owner: OwnerId,
-        body: &BodyHir,
-        expr_id: ExprId,
-        want: Option<Ty>,
-    ) -> Option<Expr> {
-        let path = sema::body_path_string(body, expr_id)?;
-        if let Some((head, variant)) = path.rsplit_once("::")
-            && let Some(sym) = self.inputs.scopes.get(&owner.file)?.resolve(head)
-            && sym.kind == ItemKind::Enum
-        {
-            let ty = want.map(base)?;
-            let (idx, payload_ty) = self.types.variant(ty, variant)?;
-            if payload_ty.is_none() {
-                return Some(Expr::new(
-                    ty,
-                    ExprKind::Enum {
-                        variant: idx,
-                        payload: None,
-                    },
-                ));
-            }
-        }
-        let resolved = self.inputs.scopes.get(&owner.file)?.resolve(&path)?;
-        self.eval_resolved_symbol(&resolved, want).await
-    }
-}
-
-impl<'a> Builder<'a> {
-    fn eval_default_member(
-        &mut self,
-        body: &BodyHir,
-        name: Symbol,
-        want: Option<Ty>,
-    ) -> Option<Expr> {
-        let member = body.text(name)?;
-        let target_ty = want.map(base)?;
-        if let Some((idx, payload)) = self.types.variant(target_ty, member)
-            && payload.is_none()
-        {
-            return Some(Expr::new(
-                target_ty,
-                ExprKind::Enum {
-                    variant: idx,
-                    payload: None,
-                },
-            ));
-        }
-        if target_ty == TY_COLOR_ID && member == "transparent" {
-            return Some(Expr::new(
-                TY_COLOR_ID,
-                ExprKind::Constant(Constant::Color([0, 0, 0, 0])),
-            ));
-        }
-        if target_ty == TY_SIZE_SPEC_ID {
-            let raw = match member {
-                "auto" => 0,
-                "fill" => length_bits(2, 1.0),
-                "fit" => length_bits(1, 0.0),
-                "split_lead" => length_bits(7, 0.0),
-                "unbounded" => length_bits(8, 0.0),
-                _ => return None,
-            };
-            return Some(Expr::new(
-                TY_SIZE_SPEC_ID,
-                ExprKind::Constant(Constant::Bits(raw)),
-            ));
-        }
-        if target_ty == TY_TRACK_SIZE_ID && member == "fit" {
-            return Some(Expr::new(
-                TY_TRACK_SIZE_ID,
-                ExprKind::Constant(Constant::Bits(length_bits(1, 0.0))),
-            ));
-        }
-        None
-    }
-}
-
-impl<'d, 'a: 'd> DefaultFrame<'_, '_, 'a, 'd> {
-    async fn eval_default_field(
-        &mut self,
-        scope: &DefaultScope<'d>,
-        recv_expr: ExprId,
-        field: Symbol,
-        is_opt: bool,
-    ) -> Option<Expr> {
-        let DefaultScope {
-            owner,
-            body,
-            params,
-        } = *scope;
-        let recv = self
-            .eval_default_expr(owner, body, recv_expr, None, params)
-            .await?;
-        let field_name = body.text(field)?;
-        let recv_base = base(recv.ty);
-        let (index, field_ty) = self.types.field(recv_base, field_name)?;
-        let out_ty = if is_opt || crate::model::types::optional(recv.ty) {
-            field_ty | NULLABLE_TYPE_BIT
-        } else {
-            field_ty
-        };
-        Some(Expr::new(
-            out_ty,
-            ExprKind::Field {
-                receiver: recv,
-                index,
-                optional: is_opt,
-            },
-        ))
-    }
-
-    async fn eval_default_format(
-        &mut self,
-        scope: &DefaultScope<'d>,
-        args: Slice<HirArg>,
-    ) -> Option<Expr> {
-        let DefaultScope {
-            owner,
-            body,
-            params,
-        } = *scope;
-        let mut parts = Vec::new();
-        for &arg in args.get(body.args())? {
-            parts.push(match arg {
-                HirArg::Interpolate(e, p) => {
-                    let val = self.eval_default_expr(owner, body, e, None, params).await?;
-                    let prec = match p.and_then(|k| body.text(k)) {
-                        Some(s) => Some(s.trim_start_matches([':', '.']).parse().ok()?),
-                        None => None,
-                    };
-                    (val, prec)
-                }
-                HirArg::Text(k) => (
-                    Expr::new(
-                        TY_STRING_ID,
-                        ExprKind::Constant(Constant::String(body.text(k)?.to_owned())),
-                    ),
-                    None,
-                ),
-                HirArg::Escape(k) => {
-                    let s = match body.text(k)? {
-                        "{{" => "{".to_owned(),
-                        "}}" => "}".to_owned(),
-                        other => fret_syntax::decode_cooked_string_body(other)?,
-                    };
-                    (
-                        Expr::new(TY_STRING_ID, ExprKind::Constant(Constant::String(s))),
-                        None,
-                    )
-                }
-                _ => return None,
-            });
-        }
-        Some(Expr::new(TY_STRING_ID, ExprKind::Format(parts)))
-    }
-
-    async fn eval_default_unary(
-        &mut self,
-        scope: &DefaultScope<'d>,
-        op: UnaryOp,
-        inner: ExprId,
-        want: Option<Ty>,
-    ) -> Option<Expr> {
-        let DefaultScope {
-            owner,
-            body,
-            params,
-        } = *scope;
-        let val = self
-            .eval_default_expr(owner, body, inner, want, params)
-            .await?;
-        let (mode, ty) = match op {
-            UnaryOp::Not => (crate::emit::dag::ARITH_NOT, TY_BOOL_ID),
-            UnaryOp::Negate => (crate::emit::dag::ARITH_NEG, val.ty),
-        };
-        Some(Expr::new(
-            ty,
-            ExprKind::Unary {
-                opcode: fret_loader::OP_PURE_ARITH,
-                mode,
-                value: val,
-            },
-        ))
-    }
-
-    async fn eval_default_binary(
-        &mut self,
-        scope: &DefaultScope<'d>,
-        op: BinaryOp,
-        lhs: ExprId,
-        rhs: ExprId,
-        want: Option<Ty>,
-    ) -> Option<Expr> {
-        let DefaultScope {
-            owner,
-            body,
-            params,
-        } = *scope;
-        if op == BinaryOp::Coalesce {
-            let left = self
-                .eval_default_expr(owner, body, lhs, want, params)
-                .await?;
-            let right = self
-                .eval_default_expr(owner, body, rhs, want, params)
-                .await?;
-            let ty = want.unwrap_or(right.ty);
-            return Some(Expr::new(ty, ExprKind::Coalesce { left, right }));
-        }
-        if op == BinaryOp::And {
-            let left = self
-                .eval_default_expr(owner, body, lhs, Some(TY_BOOL_ID), params)
-                .await?;
-            let right = self
-                .eval_default_expr(owner, body, rhs, Some(TY_BOOL_ID), params)
-                .await?;
-            return Some(Expr::new(
-                TY_BOOL_ID,
-                ExprKind::Branch {
-                    condition: left,
-                    yes: right,
-                    no: Expr::new(TY_BOOL_ID, ExprKind::Constant(Constant::Bits(0))),
-                },
-            ));
-        }
-        if op == BinaryOp::Or {
-            let left = self
-                .eval_default_expr(owner, body, lhs, Some(TY_BOOL_ID), params)
-                .await?;
-            let right = self
-                .eval_default_expr(owner, body, rhs, Some(TY_BOOL_ID), params)
-                .await?;
-            return Some(Expr::new(
-                TY_BOOL_ID,
-                ExprKind::Branch {
-                    condition: left,
-                    yes: Expr::new(TY_BOOL_ID, ExprKind::Constant(Constant::Bits(1))),
-                    no: right,
-                },
-            ));
-        }
-        let lhs_want = match op {
-            BinaryOp::Equal
-            | BinaryOp::NotEqual
-            | BinaryOp::Less
-            | BinaryOp::LessEqual
-            | BinaryOp::Greater
-            | BinaryOp::GreaterEqual
-            | BinaryOp::Multiply
-            | BinaryOp::Divide => None,
-            _ => want.filter(|&w| base(w) != TY_SIZE_SPEC_ID),
-        };
-        let mut left = self
-            .eval_default_expr(owner, body, lhs, lhs_want, params)
-            .await?;
-        let rhs_want = match op {
-            BinaryOp::Equal | BinaryOp::NotEqual => {
-                (left.ty != TY_NULL_LITERAL).then_some(base(left.ty))
-            }
-            BinaryOp::Divide | BinaryOp::Multiply => None,
-            _ if left.ty == TY_INT_ID => None,
-            _ => Some(left.ty),
-        };
-        let mut right = self
-            .eval_default_expr(owner, body, rhs, rhs_want, params)
-            .await?;
-        if matches!(op, BinaryOp::Multiply | BinaryOp::Divide)
-            && (left.ty == TY_LENGTH_ID || right.ty == TY_LENGTH_ID)
-        {
-            for v in [&mut left, &mut right] {
-                if v.ty == TY_RATIO_ID {
-                    *v = Expr::new(
-                        TY_NUMBER_ID,
-                        ExprKind::Unary {
-                            opcode: fret_loader::OP_PURE_ARITH,
-                            mode: crate::emit::dag::ARITH_NUMBER,
-                            value: v.clone(),
-                        },
-                    );
-                }
-            }
-        }
-        if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
-            && (left.ty == TY_NULL_LITERAL || right.ty == TY_NULL_LITERAL)
-        {
-            let value = if left.ty == TY_NULL_LITERAL {
-                right
-            } else {
-                left
-            };
-            let is_eq = op == BinaryOp::Equal;
-            return Some(
-                if !crate::model::types::optional(value.ty) || value.ty == TY_NULL_LITERAL {
-                    Expr::new(
-                        TY_BOOL_ID,
-                        ExprKind::Constant(Constant::Bits(u64::from(
-                            (value.ty == TY_NULL_LITERAL) == is_eq,
-                        ))),
-                    )
-                } else {
-                    let check = Expr::new(
-                        TY_BOOL_ID,
-                        ExprKind::Unary {
-                            opcode: fret_loader::OP_IS_NULL,
-                            mode: 0,
-                            value,
-                        },
-                    );
-                    if is_eq {
-                        check
-                    } else {
-                        Expr::new(
-                            TY_BOOL_ID,
-                            ExprKind::Unary {
-                                opcode: fret_loader::OP_PURE_ARITH,
-                                mode: crate::emit::dag::ARITH_NOT,
-                                value: check,
-                            },
-                        )
-                    }
-                },
-            );
-        }
-        if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
-            && base(left.ty) == TY_U64_ID
-            && right.ty == TY_INT_ID
-            && matches!(right.kind, ExprKind::Constant(_))
-        {
-            right.ty = TY_U64_ID;
-        }
-        let (opcode, mode, ty) = binary_op_info(op, left.ty)?;
-        Some(Expr::new(
-            ty,
-            ExprKind::Binary {
-                opcode,
-                mode,
-                left,
-                right,
-            },
-        ))
-    }
-
-    async fn eval_default_list(
-        &mut self,
-        scope: &DefaultScope<'d>,
-        args: Slice<HirArg>,
-        want: Option<Ty>,
-    ) -> Option<Expr> {
-        let DefaultScope {
-            owner,
-            body,
-            params,
-        } = *scope;
-        let ty = want.map(base)?;
-        let elem_ty = self.types.list_elem(ty)?;
-        let mut slots = Vec::new();
-        for (idx, &arg) in args.get(body.args())?.iter().enumerate() {
-            let HirArg::Value(e) = arg else {
-                return None;
-            };
-            let val = self
-                .eval_default_expr(owner, body, e, Some(elem_ty), params)
-                .await?;
-            slots.push((u16::try_from(idx).ok()?, val));
-        }
-        Some(Expr::new(ty, ExprKind::Composite { slots }))
-    }
-
-    async fn eval_default_tuple(
-        &mut self,
-        scope: &DefaultScope<'d>,
-        args: Slice<HirArg>,
-        want: Option<Ty>,
-    ) -> Option<Expr> {
-        let DefaultScope {
-            owner,
-            body,
-            params,
-        } = *scope;
-        let ty = want.map(base)?;
-        let nominal = self.types.get(ty)?.clone();
-        let mut slots = Vec::new();
-        for (idx, &arg) in args.get(body.args())?.iter().enumerate() {
-            let HirArg::Value(e) = arg else {
-                return None;
-            };
-            let elem_ty = nominal.members.get(idx).map(|(_, t)| *t);
-            let val = self
-                .eval_default_expr(owner, body, e, elem_ty, params)
-                .await?;
-            slots.push((u16::try_from(idx).ok()?, val));
-        }
-        Some(Expr::new(ty, ExprKind::Composite { slots }))
-    }
-
-    async fn eval_default_record(
-        &mut self,
-        scope: &DefaultScope<'d>,
-        args: Slice<HirArg>,
-        want: Option<Ty>,
-    ) -> Option<Expr> {
-        let DefaultScope {
-            owner,
-            body,
-            params,
-        } = *scope;
-        let ty = want.map(base)?;
-        let nominal = self.types.get(ty)?.clone();
-        let mut provided = BTreeMap::new();
-        for &arg in args.get(body.args())? {
-            let HirArg::Named(k, e) = arg else {
-                return None;
-            };
-            let field_name = body.text(k)?;
-            let (idx, field_ty) = self.types.field(ty, field_name)?;
-            let mut val = self
-                .eval_default_expr(owner, body, e, Some(field_ty), params)
-                .await?;
-            if base(field_ty) == TY_NUMBER_ID && matches!(val.ty, TY_INT_ID | TY_RATIO_ID) {
-                val = Expr::new(
-                    TY_NUMBER_ID,
-                    ExprKind::Unary {
-                        opcode: fret_loader::OP_PURE_ARITH,
-                        mode: crate::emit::dag::ARITH_NUMBER,
-                        value: val,
-                    },
-                );
-            }
-            provided.insert(idx, val);
-        }
-        if provided.len() != nominal.members.len() {
-            let struct_owner = nominal
-                .origin
-                .and_then(|o| self.origin_to_owner.get(&o).copied())?;
-            let (_, _, struct_body) = self.resolver.universe.body(struct_owner)?;
-
-            for (idx, (field_name, field_ty)) in nominal.members.iter().enumerate() {
-                let slot = u16::try_from(idx).ok()?;
-                if provided.contains_key(&slot) {
-                    continue;
-                }
-                let default_expr = struct_body
-                    .block(struct_body.root().fields)?
-                    .iter()
-                    .find_map(|s| {
-                        let HirStmt::Declare(Declaration::Field, fblock) = *s else {
-                            return None;
-                        };
-                        let fstmts = struct_body.block(fblock)?;
-                        let matches_name = fstmts.iter().any(|fs| match *fs {
-                            HirStmt::Binder(k) | HirStmt::Label(k) => {
-                                struct_body.text(k) == Some(field_name.as_str())
-                            }
-                            _ => false,
-                        });
-                        if !matches_name {
-                            return None;
-                        }
-                        fstmts.iter().find_map(|fs| match *fs {
-                            HirStmt::Expr(e) => Some(e),
-                            _ => None,
-                        })
-                    })?;
-                let mut val = self
-                    .eval_default_expr(
-                        struct_owner,
-                        struct_body,
-                        default_expr,
-                        Some(*field_ty),
-                        &NO_PARAMS,
-                    )
-                    .await?;
-                if base(*field_ty) == TY_NUMBER_ID && matches!(val.ty, TY_INT_ID | TY_RATIO_ID) {
-                    val = Expr::new(
-                        TY_NUMBER_ID,
-                        ExprKind::Unary {
-                            opcode: fret_loader::OP_PURE_ARITH,
-                            mode: crate::emit::dag::ARITH_NUMBER,
-                            value: val,
-                        },
-                    );
-                }
-                provided.insert(slot, val);
-            }
-        }
-        if provided.len() != nominal.members.len() {
-            return None;
-        }
-        Some(Expr::new(
-            ty,
-            ExprKind::Composite {
-                slots: provided.into_iter().collect(),
-            },
-        ))
-    }
-}
-
-impl<'a> Builder<'a> {
-    fn eval_default_token(
-        &mut self,
-        owner: OwnerId,
-        body: &BodyHir,
-        segs: Slice<Symbol>,
-        ns: u16,
-    ) -> Option<Expr> {
-        let names = segs.get(body.names())?;
-        let head_len = usize::from(ns) + 1;
-        let head = names
-            .iter()
-            .take(head_len)
-            .map(|&s| body.text(s))
-            .collect::<Option<Vec<_>>>()?
-            .join("::");
-        let mut key = String::new();
-        for &seg in names.iter().skip(head_len) {
-            key.push_str(&sema::token_key_segment(body.text(seg)?));
-        }
-        if matches!(head.as_str(), "view" | "env") {
-            let root = if head == "view" {
-                fret_loader::schema::QueryRoot::View
-            } else {
-                fret_loader::schema::QueryRoot::Env
-            };
-            return crate::model::tokens::builtin_token(root, &key);
-        }
-        let sym = self.inputs.scopes.get(&owner.file)?.resolve(&head)?;
-        if sym.kind != ItemKind::Tokens {
-            return None;
-        }
-        let schema = self
-            .inputs
-            .tables
-            .get(&sym.owner.file)?
-            .tokens
-            .get(&sym.owner)?;
-        let slot = schema.slots.get(&key)?;
-        let table = self.inputs.tables.get(&sym.owner.file)?;
-        let (slot_ty, _) = self.project_imported(&table.types, slot.ty, &BTreeMap::new())?;
-        let idx = u16::try_from(self.symbolic_tokens.len()).ok()?;
-        self.symbolic_tokens
-            .push((sym.owner, schema.name.clone(), key));
-        Some(Expr::new(
-            slot_ty,
-            ExprKind::Load {
-                opcode: OP_LOAD_TOKEN,
-                a: 2,
-                b: idx,
-            },
-        ))
-    }
-}
-
-impl<'d, 'a: 'd> DefaultFrame<'_, '_, 'a, 'd> {
-    async fn eval_default_ternary(
-        &mut self,
-        scope: &DefaultScope<'d>,
-        cond: ExprId,
-        then_expr: ExprId,
-        else_expr: ExprId,
-        want: Option<Ty>,
-    ) -> Option<Expr> {
-        let DefaultScope {
-            owner,
-            body,
-            params,
-        } = *scope;
-        let c = self
-            .eval_default_expr(owner, body, cond, Some(TY_BOOL_ID), params)
-            .await?;
-        let y = self
-            .eval_default_expr(owner, body, then_expr, want, params)
-            .await?;
-        let n = self
-            .eval_default_expr(owner, body, else_expr, want.or(Some(y.ty)), params)
-            .await?;
-        Some(Expr::new(
-            want.unwrap_or(y.ty),
-            ExprKind::Branch {
-                condition: c,
-                yes: y,
-                no: n,
-            },
-        ))
-    }
-
-    async fn eval_default_call(
-        &mut self,
-        scope: &DefaultScope<'d>,
-        expr_id: ExprId,
-        callee: ExprId,
-        args: Slice<HirArg>,
-        want: Option<Ty>,
-    ) -> Option<Expr> {
-        let DefaultScope {
-            owner,
-            body,
-            params,
-        } = *scope;
-        let name = sema::body_path_string(body, callee)?;
-        let arg_slice = args.get(body.args())?;
-        if name == "t" {
-            let first = arg_slice.first().and_then(|arg| match *arg {
-                HirArg::Value(e) | HirArg::Named(_, e) => self
-                    .resolver
-                    .eval_const_expr(owner, body, e, &BTreeMap::new(), None)
-                    .and_then(V::into_string),
-                _ => None,
-            })?;
-            let mut i18n_args = None;
-            let mut i18n_inline = None;
-            for &arg in arg_slice.iter().skip(1) {
-                if let HirArg::Named(k, e) = arg {
-                    let arg_name = body.text(k)?;
-                    let rec = self.eval_inline_record(owner, body, e, params).await?;
-                    if arg_name == "args" {
-                        i18n_args = Some(rec);
-                    } else if arg_name == "inline" {
-                        i18n_inline = Some(rec);
-                    }
-                }
-            }
-            if i18n_inline.is_some() && i18n_args.is_none() {
-                let empty_tuple_ty = self.types.tuple([]).ok()?;
-                i18n_args = Some(Expr::new(
-                    empty_tuple_ty,
-                    ExprKind::Composite { slots: Vec::new() },
-                ));
-            }
-            let call_args: Vec<Expr> = i18n_args.into_iter().chain(i18n_inline).collect();
-            let idx = u16::try_from(self.symbolic_i18n.len()).ok()?;
-            self.symbolic_i18n.push(first);
-            return Some(Expr::new(
-                want.map(base).unwrap_or(TY_STRING_ID),
-                ExprKind::Apply {
-                    opcode: OP_LOAD_I18N,
-                    mode: idx,
-                    args: call_args,
-                },
-            ));
-        }
-        if let Some(sym) = self.inputs.scopes.get(&owner.file)?.resolve(&name)
-            && sym.kind == ItemKind::Fn
-        {
-            return self
-                .eval_default_fn_call(sym.owner, owner, body, arg_slice, want, params)
-                .await;
-        }
-        if let Some((arity, mut opcode, mode)) = crate::emit::dag::builtin_apply_info(&name)
-            && arg_slice.len() == arity
-        {
-            let want_base = want.map(base);
-            let math = fret_loader::MathIntrinsic::by_name(&name);
-            let mut evaluated = Vec::with_capacity(arity);
-            for (idx, &arg) in arg_slice.iter().enumerate() {
-                let (HirArg::Value(e) | HirArg::Named(_, e)) = arg else {
-                    return None;
-                };
-                let hint = match name.as_str() {
-                    _ if math.is_some() => None,
-                    "len" => None,
-                    "fit_content" => Some(TY_LENGTH_ID),
-                    "repeat" if idx == 0 => Some(TY_INT_ID),
-                    "minmax" | "repeat" | "auto_fill" | "auto_fit" => Some(TY_TRACK_SIZE_ID),
-                    "clamp" if matches!(want_base, Some(TY_LENGTH_ID | TY_SIZE_SPEC_ID)) => {
-                        if matches!(body.exprs().get(e), Some(HirExpr::Ternary { .. })) {
-                            Some(TY_LENGTH_ID)
-                        } else {
-                            Some(TY_SIZE_SPEC_ID)
-                        }
-                    }
-                    "pct" | "ratio" | "fr" | "flex_fit" | "srgba" | "linear_rgba" => {
-                        Some(TY_NUMBER_ID)
-                    }
-                    "oklch" if idx < 2 => Some(TY_NUMBER_ID),
-                    "mix_color" | "with_alpha" => Some(if idx + 1 == arity {
-                        TY_NUMBER_ID
-                    } else {
-                        TY_COLOR_ID
-                    }),
-                    _ => want_base.filter(|&w| w != TY_SIZE_SPEC_ID),
-                };
-                let mut val = self.eval_default_expr(owner, body, e, hint, params).await?;
-                if hint == Some(TY_NUMBER_ID) && matches!(val.ty, TY_INT_ID | TY_RATIO_ID) {
-                    val = Expr::new(
-                        TY_NUMBER_ID,
-                        ExprKind::Unary {
-                            opcode: fret_loader::OP_PURE_ARITH,
-                            mode: crate::emit::dag::ARITH_NUMBER,
-                            value: val,
-                        },
-                    );
-                }
-                evaluated.push(val);
-            }
-            let ty = match name.as_str() {
-                "clamp"
-                    if want_base == Some(TY_SIZE_SPEC_ID)
-                        || evaluated.iter().any(|v| v.ty == TY_SIZE_SPEC_ID) =>
-                {
-                    opcode = fret_loader::OP_CONSTRUCT_SIZE;
-                    evaluated = evaluated.into_iter().map(as_size_expr).collect();
-                    TY_SIZE_SPEC_ID
-                }
-                "len" => TY_INT_ID,
-                "fit_content" | "minmax" | "repeat" | "auto_fill" | "auto_fit" => TY_TRACK_SIZE_ID,
-                "pct" => TY_LENGTH_ID,
-                "ratio" => TY_RATIO_ID,
-                "fr" if want_base == Some(TY_TRACK_SIZE_ID) => TY_TRACK_SIZE_ID,
-                "fr" | "flex_fit" => TY_SIZE_SPEC_ID,
-                "srgba" | "linear_rgba" | "oklch" | "with_alpha" | "mix_color" => TY_COLOR_ID,
-                "inverse_lerp" => TY_NUMBER_ID,
-                _ if let Some(math) = math => math.signature().return_type(),
-                _ => want_base
-                    .filter(|&w| w != TY_SIZE_SPEC_ID)
-                    .or_else(|| evaluated.first().map(|e| e.ty))?,
-            };
-            return Some(Expr::new(
-                ty,
-                ExprKind::Apply {
-                    opcode,
-                    mode,
-                    args: evaluated,
-                },
-            ));
-        }
-        if let Some((kind, ty)) = match name.as_str() {
-            "icon" => Some((1u8, TY_ASSET_ICON_ID)),
-            "image" => Some((2u8, TY_ASSET_IMAGE_ID)),
-            "cue" => Some((3u8, TY_ASSET_CUE_ID)),
-            "font" => Some((4u8, TY_ASSET_FONT_ID)),
-            "cursor" => Some((5u8, TY_ASSET_CURSOR_ID)),
-            _ => None,
-        } {
-            let raw = arg_slice.first().and_then(|arg| match *arg {
-                HirArg::Value(e) | HirArg::Named(_, e) => self
-                    .resolver
-                    .eval_const_expr(owner, body, e, &BTreeMap::new(), None)
-                    .and_then(V::into_string),
-                _ => None,
-            })?;
-            let pkg = self.inputs.scopes.get(&owner.file)?.package;
-            let spec = self.inputs.specs.get(&pkg)?;
-            let pkg_idx = *self.pkg_index.get(&pkg)?;
-            let normalized = raw.trim_start_matches("./");
-            let resolved = if spec.resources.contains_key(normalized) {
-                normalized.to_owned()
-            } else if let Some(found) = spec.resources.keys().find(|path| {
-                let stripped = path.strip_prefix("assets/").unwrap_or(path);
-                stripped == normalized
-                    || stripped
-                        .rsplit_once('.')
-                        .is_some_and(|(stem, ext)| stem == normalized && !ext.contains('/'))
-            }) {
-                found.clone()
-            } else {
-                normalized.to_owned()
-            };
-            return Some(Expr::new(
-                ty,
-                ExprKind::Constant(Constant::Asset {
-                    id: 0,
-                    origin: std::sync::Arc::new(crate::emit::dag::AssetOrigin {
-                        package: pkg_idx,
-                        kind,
-                        path: resolved,
-                    }),
-                }),
-            ));
-        }
-        self.eval_default_constant(owner, body, expr_id, want)
-    }
-}
-
-impl<'a> Builder<'a> {
-    fn eval_default_constant(
-        &mut self,
-        owner: OwnerId,
-        body: &BodyHir,
-        expr_id: ExprId,
-        want: Option<Ty>,
-    ) -> Option<Expr> {
-        let val = self
-            .resolver
-            .eval_const_expr(owner, body, expr_id, &BTreeMap::new(), None)?;
-        self.const_to_expr(val, want)
-    }
-
-    fn eval_default_pattern(
-        &mut self,
-        body: &BodyHir,
-        p: Handle<crate::hir::HirPattern>,
-        value: &Expr,
-    ) -> Option<Expr> {
-        crate::hir::worklist::run(self, (p, None::<Expr>), async |mut frame, (p, subject)| {
-            let value = subject.as_ref().unwrap_or(value);
-            use crate::hir::HirPattern;
-            if crate::model::types::optional(value.ty)
-                && matches!(
-                    body.patterns().get(p),
-                    Some(HirPattern::Literal(Literal::Int(_) | Literal::Str(_), _))
-                )
-            {
-                let present = Expr::new(
-                    base(value.ty),
-                    ExprKind::Unary {
-                        opcode: fret_loader::OP_UNWRAP_OPT,
-                        mode: 0,
-                        value: value.clone(),
-                    },
-                );
-                let test = frame.child((p, Some(present))).await?;
-                return Some(Expr::new(
-                    TY_BOOL_ID,
-                    ExprKind::Branch {
-                        condition: Expr::new(
-                            TY_BOOL_ID,
-                            ExprKind::Unary {
-                                opcode: fret_loader::OP_IS_NULL,
-                                mode: 0,
-                                value: value.clone(),
-                            },
-                        ),
-                        yes: Expr::new(TY_BOOL_ID, ExprKind::Constant(Constant::Bits(0))),
-                        no: test,
-                    },
-                ));
-            }
-            let rhs = match *body.patterns().get(p)? {
-                HirPattern::Tuple(block) => {
-                    let mut test = constant(TY_BOOL_ID, 1);
-                    for (index, &stmt) in body.block(block)?.iter().enumerate() {
-                        let HirStmt::Pattern(inner) = stmt else {
-                            return None;
-                        };
-                        if matches!(body.patterns().get(inner), Some(HirPattern::Rest)) {
-                            break;
-                        }
-                        let ty = frame.types.get(value.ty)?.members.get(index)?.1;
-                        let part = Expr::new(
-                            ty,
-                            ExprKind::Field {
-                                receiver: value.clone(),
-                                index: u16::try_from(index).ok()?,
-                                optional: false,
-                            },
-                        );
-                        let inner_test = frame.child((inner, Some(part))).await?;
-                        test = branch(TY_BOOL_ID, test, inner_test, constant(TY_BOOL_ID, 0));
-                    }
-                    return Some(test);
-                }
-                HirPattern::Alternative(block) => {
-                    let mut alternatives = crate::model::expr::PatternAlternatives::default();
-                    for &s in body.block(block)? {
-                        let HirStmt::Pattern(case) = s else {
-                            return None;
-                        };
-                        frame.eval_locals.push(BTreeMap::new());
-                        let test = frame.child((case, subject.clone())).await;
-                        let trial = frame.eval_locals.pop()?;
-                        alternatives.push(test?, trial)?;
-                    }
-                    return alternatives.finish(frame.eval_locals.last_mut()?);
-                }
-                HirPattern::Bind(k) => {
-                    let name = body.text(k)?;
-                    if name != "_"
-                        && let Some(top) = frame.eval_locals.last_mut()
-                    {
-                        top.insert(name.to_owned(), value.clone());
-                    }
-                    return Some(Expr::new(TY_BOOL_ID, ExprKind::Constant(Constant::Bits(1))));
-                }
-                HirPattern::Literal(Literal::Bool(v), _) => {
-                    Expr::new(TY_BOOL_ID, ExprKind::Constant(Constant::Bits(u64::from(v))))
-                }
-                HirPattern::Literal(Literal::Null, _) => {
-                    return Some(Expr::new(
-                        TY_BOOL_ID,
-                        ExprKind::Unary {
-                            opcode: fret_loader::OP_IS_NULL,
-                            mode: 0,
-                            value: value.clone(),
-                        },
-                    ));
-                }
-                HirPattern::Literal(Literal::Int(k), negative) => {
-                    let n = body.text(k)?.replace('_', "").parse::<i64>().ok()?;
-                    let n = if negative { -n } else { n };
-                    Expr::new(base(value.ty), ExprKind::Constant(Constant::Bits(n as u64)))
-                }
-                HirPattern::Literal(Literal::Str(k) | Literal::RawStr(k), _) => Expr::new(
-                    TY_STRING_ID,
-                    ExprKind::Constant(Constant::String(sema::decode_literal_string(
-                        body.text(k)?,
-                    )?)),
-                ),
-                HirPattern::Variant(e, args, _) => {
-                    let name = sema::dot_member_name(body, e)
-                        .map(str::to_owned)
-                        .or_else(|| sema::body_path_string(body, e))?;
-                    let vname = name.rsplit("::").next()?;
-                    let (mode, payload) = frame.types.variant(base(value.ty), vname)?;
-                    let receiver = if crate::model::types::optional(value.ty) {
-                        Expr::new(
-                            base(value.ty),
-                            ExprKind::Unary {
-                                opcode: fret_loader::OP_UNWRAP_OPT,
-                                mode: 0,
-                                value: value.clone(),
-                            },
-                        )
-                    } else {
-                        value.clone()
-                    };
-                    let mut test = Expr::new(
-                        TY_BOOL_ID,
-                        ExprKind::Unary {
-                            opcode: fret_loader::OP_IS_VARIANT,
-                            mode,
-                            value: receiver.clone(),
-                        },
-                    );
-                    if let Some(ty) = payload {
-                        let extracted = Expr::new(
-                            ty,
-                            ExprKind::VariantPayload {
-                                value: receiver,
-                                variant: mode,
-                                index: 0,
-                            },
-                        );
-                        for &stmt in body.block(args)? {
-                            let HirStmt::Pattern(arg) = stmt else {
-                                continue;
-                            };
-                            let (inner, subject) = match *body.patterns().get(arg)? {
-                                HirPattern::Rest => continue,
-                                HirPattern::Named(key, inner) => {
-                                    let (index, ty) = frame.types.field(ty, body.text(key)?)?;
-                                    (
-                                        inner,
-                                        Expr::new(
-                                            ty,
-                                            ExprKind::Field {
-                                                receiver: extracted.clone(),
-                                                index,
-                                                optional: false,
-                                            },
-                                        ),
-                                    )
-                                }
-                                _ => (arg, extracted.clone()),
-                            };
-                            let inner_test = frame.child((inner, Some(subject))).await?;
-                            test = branch(TY_BOOL_ID, test, inner_test, constant(TY_BOOL_ID, 0));
-                        }
-                    }
-                    if crate::model::types::optional(value.ty) {
-                        return Some(Expr::new(
-                            TY_BOOL_ID,
-                            ExprKind::Branch {
-                                condition: Expr::new(
-                                    TY_BOOL_ID,
-                                    ExprKind::Unary {
-                                        opcode: fret_loader::OP_IS_NULL,
-                                        mode: 0,
-                                        value: value.clone(),
-                                    },
-                                ),
-                                yes: Expr::new(TY_BOOL_ID, ExprKind::Constant(Constant::Bits(0))),
-                                no: test,
-                            },
-                        ));
-                    }
-                    return Some(test);
-                }
-                _ => return None,
-            };
-            Some(Expr::new(
-                TY_BOOL_ID,
-                ExprKind::Binary {
-                    opcode: fret_loader::OP_EQ_NE_CMP,
-                    mode: 0,
-                    left: value.clone(),
-                    right: rhs,
-                },
-            ))
-        })
-    }
-}
-
-impl<'d, 'a: 'd> DefaultFrame<'_, '_, 'a, 'd> {
-    async fn eval_default_fn_call(
-        &mut self,
-        fn_owner: OwnerId,
-        caller_owner: OwnerId,
-        caller_body: &'d BodyHir,
-        args: &[HirArg],
-        want: Option<Ty>,
-        caller_params: &'d BTreeMap<String, (u16, Ty)>,
-    ) -> Option<Expr> {
-        if self.active_fns.len() >= 16 || !self.active_fns.insert(fn_owner) {
-            return None;
-        }
-        let result = async {
-            let (_, _, fn_body) = self.resolver.universe.body(fn_owner)?;
-            let fn_params = sema::resolve::extract_fn_params(fn_body);
-            let empty_sema = BTreeMap::new();
-            let empty_tys = BTreeMap::new();
-            let mut fn_locals = BTreeMap::new();
-            let bound =
-                sema::arguments::BoundArguments::bind(caller_body, args, fn_body, &fn_params);
-            if !bound.valid(&fn_params) {
-                return None;
-            }
-            for (&arg, formal) in args.iter().zip(bound.actual_to_formal) {
-                let p = fn_params.get(formal?)?;
-                let e = sema::arguments::actual(arg)?;
-                let hint = p.ty.and_then(|t| {
-                    self.resolve_hir_ty(fn_owner, fn_body, t, &empty_sema, &empty_tys)
-                        .map(|(ty, _)| ty)
-                });
-                let val = self
-                    .eval_default_expr(caller_owner, caller_body, e, hint, caller_params)
-                    .await?;
-                fn_locals.insert(fn_body.text(p.name)?.to_owned(), val);
-            }
-            let stmts = fn_body.block(fn_body.root().fields)?;
-            let ret_ty = stmts.iter().find_map(|s| match *s {
-                HirStmt::Type(t) => self
-                    .resolve_hir_ty(fn_owner, fn_body, t, &empty_sema, &empty_tys)
-                    .map(|(ty, _)| ty),
-                _ => None,
-            });
-            let body_expr = stmts.iter().find_map(|s| match *s {
-                HirStmt::Expr(e) => Some(e),
-                _ => None,
-            })?;
-            let provided_key = (fn_owner, ret_ty.or(want), fn_locals.clone());
-            if let Some(value) = self.completed.get(&provided_key) {
-                return Some(value.clone());
-            }
-            let saved_locals = std::mem::replace(&mut self.eval_locals, vec![fn_locals]);
-            let evaluated = async {
-                for p in &fn_params {
-                    let pname = fn_body.text(p.name)?;
-                    let missing = self
-                        .eval_locals
-                        .last()
-                        .is_some_and(|m| !m.contains_key(pname));
-                    if missing {
-                        let def_e = p.default?;
-                        let hint = p.ty.and_then(|t| {
-                            self.resolve_hir_ty(fn_owner, fn_body, t, &empty_sema, &empty_tys)
-                                .map(|(ty, _)| ty)
-                        });
-                        let val = self
-                            .eval_default_expr(fn_owner, fn_body, def_e, hint, &NO_PARAMS)
-                            .await?;
-                        if let Some(top) = self.eval_locals.last_mut() {
-                            top.insert(pname.to_owned(), val);
-                        }
-                    }
-                }
-                let full_key = (fn_owner, ret_ty.or(want), self.eval_locals.last()?.clone());
-                if let Some(value) = self.completed.get(&full_key).cloned() {
-                    if full_key != provided_key {
-                        self.completed.insert(provided_key, value.clone());
-                    }
-                    return Some(value);
-                }
-                let result = self
-                    .eval_default_expr(fn_owner, fn_body, body_expr, full_key.1, &NO_PARAMS)
-                    .await?;
-                if full_key != provided_key {
-                    self.completed.insert(provided_key, result.clone());
-                }
-                self.completed.insert(full_key, result.clone());
-                Some(result)
-            }
-            .await;
-            self.eval_locals = saved_locals;
-            evaluated
-        }
-        .await;
-        self.active_fns.remove(&fn_owner);
-        result
-    }
-
-    async fn eval_inline_record(
-        &mut self,
-        owner: OwnerId,
-        body: &'d BodyHir,
-        expr_id: ExprId,
-        params: &'d BTreeMap<String, (u16, Ty)>,
-    ) -> Option<Expr> {
-        let expr_id = sema::unwrap_group(body, expr_id);
-        let HirExpr::Record(args) = body.exprs().get(expr_id)? else {
-            return None;
-        };
-        let mut fields = Vec::new();
-        for &arg in args.get(body.args())? {
-            let HirArg::Named(k, e) = arg else {
-                return None;
-            };
-            let name = body.text(k)?.to_owned();
-            let val = self.eval_default_expr(owner, body, e, None, params).await?;
-            fields.push((name, val));
-        }
-        fields.sort_by(|a, b| a.0.cmp(&b.0));
-        let members: Vec<(String, Ty)> = fields.iter().map(|(n, v)| (n.clone(), v.ty)).collect();
-        let ty = self
-            .types
-            .anonymous(NominalTypeKind::Struct, members)
-            .ok()?;
-        let slots = fields
-            .into_iter()
-            .enumerate()
-            .map(|(i, (_, v))| Some((u16::try_from(i).ok()?, v)))
-            .collect::<Option<Vec<_>>>()?;
-        Some(Expr::new(ty, ExprKind::Composite { slots }))
-    }
-
-    async fn eval_resolved_symbol(
-        &mut self,
-        sym: &ResolvedSymbol,
-        want: Option<Ty>,
-    ) -> Option<Expr> {
-        match sym.kind {
-            ItemKind::Const | ItemKind::PureAlias => {
-                if self.active_fns.len() < 16 && self.active_fns.insert(sym.owner) {
-                    let evaluated = async {
-                        let (_, _, cbody) = self.resolver.universe.body(sym.owner)?;
-                        let fields = cbody.block(cbody.root().fields)?;
-                        let empty_sema = BTreeMap::new();
-                        let empty_tys = BTreeMap::new();
-                        let decl_ty = fields.iter().find_map(|s| match *s {
-                            HirStmt::Type(t) => self
-                                .resolve_hir_ty(sym.owner, cbody, t, &empty_sema, &empty_tys)
-                                .map(|(ty, _)| ty),
-                            _ => None,
-                        });
-                        let key = (sym.owner, decl_ty.or(want), BTreeMap::new());
-                        if let Some(expr) = self.completed.get(&key) {
-                            return Some(expr.clone());
-                        }
-                        let init_expr = fields.iter().find_map(|s| match *s {
-                            HirStmt::Expr(e) => Some(e),
-                            _ => None,
-                        })?;
-
-                        let saved_locals = std::mem::take(&mut self.eval_locals);
-                        let res = self
-                            .eval_default_expr(
-                                sym.owner,
-                                cbody,
-                                init_expr,
-                                decl_ty.or(want),
-                                &NO_PARAMS,
-                            )
-                            .await;
-                        self.eval_locals = saved_locals;
-                        let expr = res?;
-                        self.completed.insert(key, expr.clone());
-                        Some(expr)
-                    }
-                    .await;
-                    self.active_fns.remove(&sym.owner);
-                    if let Some(expr) = evaluated {
-                        return Some(expr);
-                    }
-                }
-                let val = self
-                    .inputs
-                    .tables
-                    .get(&sym.owner.file)?
-                    .consts
-                    .get(&sym.owner)?
-                    .value
-                    .clone()?;
-                self.const_to_expr(val, want)
-            }
-            ItemKind::Extern | ItemKind::State | ItemKind::Computed | ItemKind::Context => {
-                let opcode = match sym.kind {
-                    ItemKind::Extern => OP_LOAD_EXTERN,
-                    ItemKind::Context => OP_LOAD_CONTEXT,
-                    _ => OP_LOAD_STATE,
-                };
-                let idx = u16::try_from(self.symbolic_globals.len()).ok()?;
-                let decl_name = sym.bus_member.clone().unwrap_or_else(|| sym.name.clone());
-                self.symbolic_globals.push((sym.owner, decl_name));
-                Some(Expr::new(
-                    want.map(base).unwrap_or(TY_INT_ID),
-                    ExprKind::Load {
-                        opcode,
-                        a: idx,
-                        b: 0,
-                    },
-                ))
-            }
-            _ => None,
-        }
-    }
-}
-
-impl<'a> Builder<'a> {
-    fn eval_literal(&self, body: &BodyHir, lit: Literal, want: Option<Ty>) -> Option<Expr> {
-        let want_base = want.map(base);
-        match lit {
-            Literal::Bool(b) => Some(Expr::new(
-                TY_BOOL_ID,
-                ExprKind::Constant(Constant::Bits(u64::from(b))),
-            )),
-            Literal::Null => Some(Expr::new(
-                TY_NULL_LITERAL,
-                ExprKind::Constant(Constant::Bits(0)),
-            )),
-            Literal::Int(k) => {
-                let raw = body.text(k)?.replace('_', "");
-                if want_base == Some(TY_U64_ID) {
-                    let n = raw.parse::<u64>().ok()?;
-                    Some(Expr::new(TY_U64_ID, ExprKind::Constant(Constant::Bits(n))))
-                } else if want_base == Some(TY_NUMBER_ID) {
-                    let n = raw.parse::<f64>().ok()?;
-                    Some(Expr::new(
-                        TY_NUMBER_ID,
-                        ExprKind::Constant(Constant::Bits(n.to_bits())),
-                    ))
-                } else if want_base == Some(TY_RATIO_SCALE_ID) {
-                    let n = raw.parse::<f64>().ok()?;
-                    Some(Expr::new(
-                        TY_RATIO_SCALE_ID,
-                        ExprKind::Constant(Constant::Bits(n.to_bits())),
-                    ))
-                } else {
-                    let n = raw.parse::<i64>().ok()?;
-                    Some(Expr::new(
-                        TY_INT_ID,
-                        ExprKind::Constant(Constant::Bits(n as u64)),
-                    ))
-                }
-            }
-            Literal::Float(k) => {
-                let raw = body.text(k)?.replace('_', "");
-                let n = raw.parse::<f64>().ok()?;
-                let ty = match want_base {
-                    Some(TY_RATIO_ID) => TY_RATIO_ID,
-                    Some(TY_RATIO_SCALE_ID) => TY_RATIO_SCALE_ID,
-                    _ => TY_NUMBER_ID,
-                };
-                Some(Expr::new(
-                    ty,
-                    ExprKind::Constant(Constant::Bits(n.to_bits())),
-                ))
-            }
-            Literal::Str(k) | Literal::RawStr(k) => {
-                let decoded = sema::decode_literal_string(body.text(k)?)?;
-                Some(Expr::new(
-                    TY_STRING_ID,
-                    ExprKind::Constant(Constant::String(decoded)),
-                ))
-            }
-            Literal::Color(k) => {
-                let rgba = sema::parse_color_literal(body.text(k)?)?;
-                Some(Expr::new(
-                    TY_COLOR_ID,
-                    ExprKind::Constant(Constant::Color(rgba)),
-                ))
-            }
-            Literal::U64(k) => {
-                let raw = body.text(k)?.trim_end_matches("u64").replace('_', "");
-                let n = raw.parse::<u64>().ok()?;
-                Some(Expr::new(TY_U64_ID, ExprKind::Constant(Constant::Bits(n))))
-            }
-            Literal::Length(k) => {
-                let (num, unit) = sema::split_numeric(body.text(k)?)?;
-                match unit {
-                    "ms" | "s" => {
-                        let v = num.replace('_', "").parse::<f64>().ok()?;
-                        let ms = if unit == "s" { v * 1000.0 } else { v };
-                        Some(Expr::new(
-                            TY_DURATION_ID,
-                            ExprKind::Constant(Constant::Bits(ms.to_bits())),
-                        ))
-                    }
-                    "rad" | "deg" | "turn" => {
-                        let v = num.replace('_', "").parse::<f64>().ok()?;
-                        let rad = match unit {
-                            "rad" => v,
-                            "deg" => v.to_radians(),
-                            _ => v * std::f64::consts::TAU,
-                        };
-                        Some(Expr::new(
-                            TY_ANGLE_ID,
-                            ExprKind::Constant(Constant::Bits(rad.to_bits())),
-                        ))
-                    }
-                    _ => {
-                        let v = num.replace('_', "").parse::<f32>().ok()?;
-                        let tag = match unit {
-                            "dp" => fret_loader::LEN_TAG_DP,
-                            "px" => fret_loader::LEN_TAG_PX,
-                            "rem" => fret_loader::LEN_TAG_REM,
-                            "%" => crate::model::expr::LENGTH_PERCENT,
-                            "fr" => 2,
-                            "vw" => fret_loader::LEN_TAG_VW,
-                            "vh" => fret_loader::LEN_TAG_VH,
-                            "vmin" => fret_loader::LEN_TAG_VMIN,
-                            "vmax" => fret_loader::LEN_TAG_VMAX,
-                            _ => return None,
-                        };
-                        let ty = if unit == "fr" || want_base == Some(TY_SIZE_SPEC_ID) {
-                            TY_SIZE_SPEC_ID
-                        } else {
-                            TY_LENGTH_ID
-                        };
-                        Some(Expr::new(
-                            ty,
-                            ExprKind::Constant(Constant::Bits(length_bits(tag, v))),
-                        ))
-                    }
-                }
-            }
-        }
-    }
-
-    fn const_to_expr(&self, val: V, want: Option<Ty>) -> Option<Expr> {
-        let want_base = want.map(base);
-        match val {
-            V::Bool(b) => Some(Expr::new(
-                TY_BOOL_ID,
-                ExprKind::Constant(Constant::Bits(u64::from(b))),
-            )),
-            V::Int(n) => Some(Expr::new(
-                if want_base == Some(TY_NUMBER_ID) {
-                    TY_NUMBER_ID
-                } else {
-                    TY_INT_ID
-                },
-                ExprKind::Constant(Constant::Bits(if want_base == Some(TY_NUMBER_ID) {
-                    (n as f64).to_bits()
-                } else {
-                    n as u64
-                })),
-            )),
-            V::U64(n) => Some(Expr::new(TY_U64_ID, ExprKind::Constant(Constant::Bits(n)))),
-            V::FloatBits(bits) => {
-                let ty = match want_base {
-                    Some(
-                        t @ (TY_NUMBER_ID | TY_RATIO_ID | TY_RATIO_SCALE_ID | TY_ANGLE_ID
-                        | TY_DURATION_ID),
-                    ) => t,
-                    _ => TY_NUMBER_ID,
-                };
-                Some(Expr::new(ty, ExprKind::Constant(Constant::Bits(bits))))
-            }
-            V::Length {
-                unit_tag,
-                value_bits,
-            } => Some(Expr::new(
-                if want_base == Some(TY_SIZE_SPEC_ID) {
-                    TY_SIZE_SPEC_ID
-                } else {
-                    TY_LENGTH_ID
-                },
-                ExprKind::Constant(Constant::Bits(length_bits(
-                    unit_tag,
-                    f32::from_bits(value_bits),
-                ))),
-            )),
-            V::Color(rgba) => Some(Expr::new(
-                TY_COLOR_ID,
-                ExprKind::Constant(Constant::Color(rgba)),
-            )),
-            V::String(_) => Some(Expr::new(
-                TY_STRING_ID,
-                ExprKind::Constant(Constant::String(val.into_string()?)),
-            )),
-            V::Null => Some(Expr::new(
-                TY_NULL_LITERAL,
-                ExprKind::Constant(Constant::Bits(0)),
-            )),
-            V::Enum { ref name, .. } => {
-                let ty = want_base?;
-                let (idx, payload) = self.types.variant(ty, name)?;
-                if payload.is_none() {
-                    Some(Expr::new(
-                        ty,
-                        ExprKind::Enum {
-                            variant: idx,
-                            payload: None,
-                        },
-                    ))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
     }
 
     fn expression_digest(
@@ -3425,13 +1592,13 @@ impl<'a> Builder<'a> {
             let mut hash = Blake3Hasher::new();
             // Nominal table offsets are local to a build. Use stable identities
             // for named types, and canonical field names for structural records.
-            if let Some(nominal) = self.types.get(item.ty) {
+            if let Some(nominal) = self.defaults.types().get(item.ty) {
                 hash.update(&[
                     nominal.kind as u8,
                     u8::from(item.ty & NULLABLE_TYPE_BIT != 0),
                 ]);
                 if let Some(origin) = nominal.origin
-                    && let Some(&owner) = self.origin_to_owner.get(&origin)
+                    && let Some(owner) = self.defaults.nominal_owner(origin)
                 {
                     // Library comparisons correlate the suffix declarations
                     // across renames. Only their first-use positions are stable.
@@ -3493,7 +1660,7 @@ impl<'a> Builder<'a> {
                                 hash.update(&a.to_le_bytes());
                                 hash.update(&b.to_le_bytes());
                             } else if let Some((schema_owner, schema_name, key)) =
-                                self.symbolic_tokens.get(usize::from(*b))
+                                self.defaults.symbols.tokens.get(usize::from(*b))
                                 && let Some(module) = self.module_name(schema_owner.file)
                             {
                                 hash_text(&mut hash, &module);
@@ -3505,7 +1672,7 @@ impl<'a> Builder<'a> {
                             hash.update(b"load");
                             hash.update(&[*opcode]);
                             if let Some((decl_owner, decl_name)) =
-                                self.symbolic_globals.get(usize::from(*a))
+                                self.defaults.symbols.globals.get(usize::from(*a))
                                 && let Some(module) = self.module_name(decl_owner.file)
                             {
                                 hash_text(&mut hash, &module);
@@ -3528,8 +1695,12 @@ impl<'a> Builder<'a> {
                     hash.update(b"unary");
                     hash.update(&[*opcode]);
                     if *opcode == fret_loader::OP_IS_VARIANT {
-                        let (name, _) =
-                            self.types.get(value.ty)?.members.get(usize::from(*mode))?;
+                        let (name, _) = self
+                            .defaults
+                            .types()
+                            .get(value.ty)?
+                            .members
+                            .get(usize::from(*mode))?;
                         hash_text(&mut hash, name);
                     } else {
                         hash.update(&mode.to_le_bytes());
@@ -3546,7 +1717,9 @@ impl<'a> Builder<'a> {
                     if *opcode == OP_LOAD_I18N {
                         symbolic = true;
                         let key = self
-                            .symbolic_i18n
+                            .defaults
+                            .symbols
+                            .i18n
                             .get(usize::from(*mode))
                             .map_or("", String::as_str);
                         hash_text(&mut hash, key);
@@ -3562,9 +1735,14 @@ impl<'a> Builder<'a> {
                 } => {
                     hash.update(b"field");
                     hash.update(&[u8::from(*optional)]);
-                    let receiver_ty = self.types.secret_inner(receiver.ty).unwrap_or(receiver.ty);
+                    let receiver_ty = self
+                        .defaults
+                        .types()
+                        .secret_inner(receiver.ty)
+                        .unwrap_or(receiver.ty);
                     if let Some((name, _)) = self
-                        .types
+                        .defaults
+                        .types()
                         .get(receiver_ty)
                         .and_then(|ty| ty.members.get(usize::from(*index)))
                     {
@@ -3588,7 +1766,7 @@ impl<'a> Builder<'a> {
                 ExprKind::Composite { slots } => {
                     hash.update(b"composite");
                     hash.update(&(slots.len() as u64).to_le_bytes());
-                    if let Some(fields) = named_fields(&self.types, item.ty) {
+                    if let Some(fields) = named_fields(self.defaults.types(), item.ty) {
                         hash.update(b"named");
                         for (slot, _) in slots {
                             let (name, _) = fields.get(usize::from(*slot))?;
@@ -3605,7 +1783,8 @@ impl<'a> Builder<'a> {
                 ExprKind::Enum { variant, payload } => {
                     hash.update(b"enum");
                     let (name, _) = self
-                        .types
+                        .defaults
+                        .types()
                         .get(item.ty)?
                         .members
                         .get(usize::from(*variant))?;
@@ -3619,7 +1798,8 @@ impl<'a> Builder<'a> {
                 } => {
                     hash.update(b"variant-payload");
                     let (name, _) = self
-                        .types
+                        .defaults
+                        .types()
                         .get(value.ty)?
                         .members
                         .get(usize::from(*variant))?;
@@ -3667,55 +1847,6 @@ struct CheckedDigest {
     symbolic: bool,
 }
 
-fn fold_default(value: &mut Expr, types: &Types) {
-    value.visit_mut(&mut |expr| fold_default_node(expr, types));
-}
-
-fn fold_default_node(value: &mut Expr, types: &Types) {
-    let folded = match &value.kind {
-        ExprKind::Branch { condition, yes, no } => scalar(condition).map(|condition| {
-            if condition != 0 {
-                yes.clone()
-            } else {
-                no.clone()
-            }
-        }),
-        ExprKind::Coalesce { left, right } if left.ty == TY_NULL_LITERAL => Some(right.clone()),
-        ExprKind::Coalesce { left, .. } if scalar(left).is_some() || text(left).is_some() => {
-            Some(left.clone())
-        }
-        ExprKind::Unary {
-            opcode: fret_loader::OP_PURE_ARITH,
-            mode,
-            value: operand,
-        } => crate::model::tokens::fold_unary(*mode, operand)
-            .map(|bits| Expr::new(value.ty, ExprKind::Constant(Constant::Bits(bits)))),
-        ExprKind::Binary {
-            opcode,
-            mode,
-            left,
-            right,
-        } => crate::model::tokens::fold_binary(value.ty, *opcode, *mode, left, right)
-            .map(|bits| Expr::new(value.ty, ExprKind::Constant(Constant::Bits(bits)))),
-        ExprKind::Apply { opcode, mode, args } => {
-            crate::model::tokens::fold_apply(value.ty, *opcode, *mode, args)
-        }
-        _ => None,
-    };
-    if let Some(folded) = folded {
-        *value = folded;
-    }
-    if let Some(fields) = named_fields(types, value.ty)
-        && let ExprKind::Composite { slots } = &mut value.kind
-    {
-        slots.sort_unstable_by_key(|(slot, _)| {
-            fields
-                .get(usize::from(*slot))
-                .map(|(name, _)| name.as_str())
-        });
-    }
-}
-
 fn named_fields(types: &Types, ty: Ty) -> Option<&[(String, Ty)]> {
     let ty = types.get(ty)?;
     (ty.kind == NominalTypeKind::Struct).then_some(&ty.members)
@@ -3724,44 +1855,6 @@ fn named_fields(types: &Types, ty: Ty) -> Option<&[(String, Ty)]> {
 fn hash_text(hash: &mut Blake3Hasher, text: &str) {
     hash.update(&(text.len() as u64).to_le_bytes());
     hash.update(text.as_bytes());
-}
-
-fn binary_op_info(op: BinaryOp, left_ty: Ty) -> Option<(u8, u16, Ty)> {
-    use crate::emit::dag::*;
-    use fret_loader::{OP_EQ_NE_CMP, OP_PURE_ARITH};
-    Some(match op {
-        BinaryOp::Add => (OP_PURE_ARITH, ARITH_ADD, left_ty),
-        BinaryOp::Subtract => (OP_PURE_ARITH, ARITH_SUB, left_ty),
-        BinaryOp::Multiply => (OP_PURE_ARITH, ARITH_MUL, left_ty),
-        BinaryOp::Divide => (OP_PURE_ARITH, ARITH_DIV, left_ty),
-        BinaryOp::Remainder => (OP_PURE_ARITH, ARITH_REM, left_ty),
-        BinaryOp::Equal => (OP_EQ_NE_CMP, 0, TY_BOOL_ID),
-        BinaryOp::NotEqual => (OP_EQ_NE_CMP, 1, TY_BOOL_ID),
-        BinaryOp::Less => (OP_PURE_ARITH, ARITH_LT, TY_BOOL_ID),
-        BinaryOp::LessEqual => (OP_PURE_ARITH, ARITH_LE, TY_BOOL_ID),
-        BinaryOp::Greater => (OP_PURE_ARITH, ARITH_GT, TY_BOOL_ID),
-        BinaryOp::GreaterEqual => (OP_PURE_ARITH, ARITH_GE, TY_BOOL_ID),
-        _ => return None,
-    })
-}
-
-fn as_size_expr(value: Expr) -> Expr {
-    if value.ty == TY_LENGTH_ID {
-        if let ExprKind::Constant(Constant::Bits(raw)) = value.kind {
-            Expr::new(TY_SIZE_SPEC_ID, ExprKind::Constant(Constant::Bits(raw)))
-        } else {
-            Expr::new(
-                TY_SIZE_SPEC_ID,
-                ExprKind::Unary {
-                    opcode: fret_loader::OP_PURE_ARITH,
-                    mode: crate::emit::dag::ARITH_LENGTH_TO_SIZE,
-                    value,
-                },
-            )
-        }
-    } else {
-        value
-    }
 }
 
 fn decl_kind_label(kind: ItemKind) -> &'static str {
@@ -4006,10 +2099,8 @@ fn keyed_table_projects_nested_public_labels() {
     let mut projected = Vec::new();
     for value in [tuple, record] {
         let table = arena.keyed_table(key, value).unwrap();
-        let (ty, _) = builder
-            .project_imported(&arena, table, &BTreeMap::new())
-            .unwrap();
-        projected.push(builder.types.type_label(ty));
+        let (ty, _) = builder.project_imported(&arena, table).unwrap();
+        projected.push(builder.defaults.types().type_label(ty));
     }
     assert_eq!(
         projected,

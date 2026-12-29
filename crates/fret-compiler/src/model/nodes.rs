@@ -238,28 +238,6 @@ pub(crate) enum NativeOutput {
     NullableList(Ty),
 }
 
-impl NativeOutput {
-    pub(crate) fn catalog(kind: &str) -> Option<Self> {
-        let scalar = |name: &str| {
-            super::types::builtin(name.trim_end_matches('?')).map(|ty| {
-                if name.ends_with('?') {
-                    nullable(ty)
-                } else {
-                    ty
-                }
-            })
-        };
-        if let Some(inner) = kind
-            .strip_prefix("List<")
-            .and_then(|s| s.strip_suffix(">?"))
-        {
-            scalar(inner).map(Self::NullableList)
-        } else {
-            scalar(kind).map(Self::Scalar)
-        }
-    }
-}
-
 // Keep the ABI keyword order when providing nominal types to the HIR checker.
 const PRESENTATION: &[&str] = &["modal", "inline", "embedded"];
 pub(crate) const CONTROLLER_ENUMS: &[(&str, &str)] = &[

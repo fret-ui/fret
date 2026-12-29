@@ -4,7 +4,7 @@ pub(crate) use package::override_target;
 
 use super::{
     ConstValue as V, HirResolver, SkinSummary, TypeId, TypeKind,
-    resolve::{eval_binary_const, extract_fn_params, is_root_props_param},
+    resolve::{is_root_props_param, match_const_pattern},
     types::{NominalKind, PrimitiveType, TypeSubst},
 };
 use crate::{
@@ -13,7 +13,11 @@ use crate::{
     model::expr::PSEUDO_STATES,
     query::{Inputs, PackageId, QueryError},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 /// A style assignment preserves its guard and part even when its value folds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -511,35 +515,86 @@ impl Cascade {
     }
 }
 
-struct PredEval<'a, 'u> {
+/// A probe fixes the disabled bucket but leaves the other axes unknown.
+/// During mask collection even unselected branches contribute dependencies.
+#[derive(Clone)]
+pub(super) struct Predicate<'a> {
+    // An unknown lexical binding still hides skin lets and parameters.
+    pub(super) locals: BTreeMap<String, Option<V>>,
+    pub(super) args: Cow<'a, BTreeMap<String, V>>,
+    pub(super) param_types: Cow<'a, BTreeMap<String, TypeId>>,
+    pub(super) lets: Cow<'a, LetEnv>,
+    bits: u32,
+    probing: bool,
+    mask: Option<&'a Cell<u32>>,
+}
+
+impl Predicate<'_> {
+    pub(super) fn function_scope(&self) -> Self {
+        Self {
+            locals: Default::default(),
+            args: Default::default(),
+            param_types: Default::default(),
+            lets: Default::default(),
+            bits: self.bits,
+            probing: self.probing,
+            mask: self.mask,
+        }
+    }
+    pub(super) fn collecting(&self) -> bool {
+        self.mask.is_some()
+    }
+    fn observe(&self, bit: u32) {
+        if let Some(mask) = self.mask {
+            mask.set(mask.get() | bit);
+        }
+    }
+    pub(super) fn token(&self, body: &BodyHir, path: Slice<Symbol>) {
+        if is_env_preference_token(body, path) {
+            self.observe(PREFERENCE);
+        }
+    }
+    pub(super) fn member(&self, name: &str) -> Option<V> {
+        if let Some(bit) = pseudo::<u32>(name).or((name == "rtl").then_some(RTL)) {
+            self.observe(bit);
+            return (!self.probing || bit == DISABLED).then_some(V::Bool(self.bits & bit != 0));
+        }
+        if matches!(name, "high_contrast" | "reduced_motion") {
+            self.observe(PREFERENCE);
+            return None;
+        }
+        Some(V::Enum {
+            variant: 0,
+            name: name.into(),
+            payload: None,
+        })
+    }
+    pub(super) fn infer(
+        &self,
+        resolver: &mut HirResolver<'_>,
+        owner: OwnerId,
+        body: &BodyHir,
+        id: ExprId,
+    ) -> Option<TypeId> {
+        PredicateTypes {
+            resolver,
+            owner,
+            body,
+            param_types: &self.param_types,
+            locals: &self.locals,
+        }
+        .infer_type(id, &self.lets, 64)
+    }
+}
+
+struct PredicateTypes<'a, 'u> {
     resolver: &'a mut HirResolver<'u>,
     owner: OwnerId,
     body: &'a BodyHir,
-    param_types: std::borrow::Cow<'a, BTreeMap<String, TypeId>>,
-    args: std::borrow::Cow<'a, BTreeMap<String, V>>,
-    bits: u32,
-    // During specialization the disabled bucket is fixed, but other state
-    // inputs are unknown. Boolean short circuits can still eliminate axes.
-    probing: bool,
-    mask: Option<&'a mut u32>,
+    param_types: &'a BTreeMap<String, TypeId>,
+    locals: &'a BTreeMap<String, Option<V>>,
 }
-
-impl<'a, 'u> PredEval<'a, 'u> {
-    fn unwrap_enum(&self, ty: TypeId) -> Option<TypeId> {
-        let inner = match self.resolver.types.get(ty) {
-            TypeKind::Option(inner) => *inner,
-            _ => ty,
-        };
-        match self.resolver.types.get(inner) {
-            TypeKind::Nominal(def)
-                if matches!(def.kind, NominalKind::Enum | NominalKind::PreludeEnum) =>
-            {
-                Some(inner)
-            }
-            _ => None,
-        }
-    }
-
+impl PredicateTypes<'_, '_> {
     fn unwrap_option(&self, ty: TypeId) -> TypeId {
         match self.resolver.types.get(ty) {
             TypeKind::Option(inner) => *inner,
@@ -565,6 +620,12 @@ impl<'a, 'u> PredEval<'a, 'u> {
             let mut ty = match expr {
                 HirExpr::Group(id) => {
                     work.push((id, depth - 1, scope, len, unwrap));
+                    continue;
+                }
+                // Do not infer an outer enum for a shadowing pattern binder.
+                HirExpr::Ident(n)
+                    if scope == 0 && len == lets.len() && self.locals.contains_key(b.text(n)?) =>
+                {
                     continue;
                 }
                 HirExpr::Ident(n) if env.iter().any(|(k, _, _)| Some(k.as_str()) == b.text(n)) => {
@@ -646,80 +707,11 @@ impl<'a, 'u> PredEval<'a, 'u> {
     fn infer_leaf(&mut self, e: ExprId) -> Option<TypeId> {
         let b = self.body;
         match *b.exprs().get(e)? {
-            HirExpr::Ident(n) => {
-                let name = b.text(n)?;
-                if let Some(&ty) = self.param_types.get(name) {
-                    return Some(ty);
-                }
-                if let Some(sym) = self.resolver.universe.resolve(self.owner.file, name)
-                    && matches!(sym.kind, ItemKind::Const | ItemKind::PureAlias)
-                    && let Some((_, _, cb)) = self.resolver.universe.body(sym.owner)
-                {
-                    let ty_h = cb
-                        .block(cb.root().fields)
-                        .unwrap_or_default()
-                        .iter()
-                        .find_map(|s| match *s {
-                            HirStmt::Type(t) => Some(t),
-                            _ => None,
-                        })?;
-                    return self
-                        .resolver
-                        .resolve_hir_type(sym.owner, cb, ty_h, &TypeSubst::new())
-                        .ok();
-                }
-                None
+            HirExpr::Ident(n) if self.param_types.contains_key(b.text(n)?) => {
+                self.param_types.get(b.text(n)?).copied()
             }
-            HirExpr::Path(_) => {
-                let path = super::body_path_string(b, e)?;
-                if let Some(sym) = self.resolver.universe.resolve(self.owner.file, &path)
-                    && matches!(sym.kind, ItemKind::Const | ItemKind::PureAlias)
-                    && let Some((_, _, cb)) = self.resolver.universe.body(sym.owner)
-                {
-                    let ty_h = cb
-                        .block(cb.root().fields)
-                        .unwrap_or_default()
-                        .iter()
-                        .find_map(|s| match *s {
-                            HirStmt::Type(t) => Some(t),
-                            _ => None,
-                        })?;
-                    return self
-                        .resolver
-                        .resolve_hir_type(sym.owner, cb, ty_h, &TypeSubst::new())
-                        .ok();
-                }
-                if let Some((owner_name, variant_name)) = path.rsplit_once("::")
-                    && let Ok(ty) = self.resolver.resolve_named_type(
-                        self.owner.file,
-                        owner_name,
-                        &[],
-                        &TypeSubst::new(),
-                    )
-                    && self.resolver.types.variant(ty, variant_name).is_some()
-                {
-                    return Some(ty);
-                }
-                None
-            }
-            HirExpr::Call { callee, .. } => {
-                let name = super::body_path_string(b, callee)?;
-                let sym = self.resolver.universe.resolve(self.owner.file, &name)?;
-                if sym.kind != ItemKind::Fn {
-                    return None;
-                }
-                let (_, _, fb) = self.resolver.universe.body(sym.owner)?;
-                let ty_h = fb
-                    .block(fb.root().fields)
-                    .unwrap_or_default()
-                    .iter()
-                    .find_map(|s| match *s {
-                        HirStmt::Type(t) => Some(t),
-                        _ => None,
-                    })?;
-                self.resolver
-                    .resolve_hir_type(sym.owner, fb, ty_h, &TypeSubst::new())
-                    .ok()
+            HirExpr::Ident(_) | HirExpr::Path(_) | HirExpr::Call { .. } => {
+                self.resolver.declared_value_type(self.owner, b, e)
             }
             HirExpr::Literal(Literal::Bool(_)) => {
                 Some(self.resolver.types.primitive(PrimitiveType::Bool))
@@ -735,591 +727,6 @@ impl<'a, 'u> PredEval<'a, 'u> {
             }
             _ => None,
         }
-    }
-
-    fn match_pattern(
-        &self,
-        pat: Handle<HirPattern>,
-        value: &V,
-        expected: Option<TypeId>,
-        bindings: &mut BTreeMap<String, V>,
-        depth: u8,
-    ) -> Option<bool> {
-        super::resolve::match_const_pattern(
-            self.body,
-            pat,
-            value,
-            expected
-                .and_then(|t| self.unwrap_enum(t))
-                .map(|ty| (&self.resolver.types, ty)),
-            bindings,
-            depth,
-        )
-    }
-
-    fn eval_leaf(&mut self, e: ExprId, expected: Option<TypeId>) -> Option<V> {
-        let b = self.body;
-        let owner = self.owner;
-        match *b.exprs().get(e)? {
-            HirExpr::DotMember {
-                name,
-                has_argument_list: false,
-                ..
-            } => {
-                let name = b.text(name)?;
-                if let Some(enum_ty) = expected.and_then(|t| self.unwrap_enum(t)) {
-                    let (variant, None) = self.resolver.types.variant(enum_ty, name)? else {
-                        return None;
-                    };
-                    return Some(V::Enum {
-                        variant,
-                        name: name.into(),
-                        payload: None,
-                    });
-                }
-                if let Some(bit) = pseudo::<u32>(name).or((name == "rtl").then_some(RTL)) {
-                    if let Some(mask) = self.mask.as_deref_mut() {
-                        *mask |= bit;
-                    }
-                    if self.probing && bit != DISABLED {
-                        return None;
-                    }
-                    Some(V::Bool(self.bits & bit != 0))
-                } else if matches!(name, "high_contrast" | "reduced_motion") {
-                    if let Some(mask) = self.mask.as_deref_mut() {
-                        *mask |= PREFERENCE;
-                    }
-                    None
-                } else {
-                    Some(V::Enum {
-                        variant: 0,
-                        name: name.into(),
-                        payload: None,
-                    })
-                }
-            }
-            HirExpr::Ident(n) => {
-                let name = b.text(n)?;
-                if let Some(v) = self.args.get(name) {
-                    return Some(v.clone());
-                }
-                if let Some(sym) = self.resolver.universe.resolve(owner.file, name)
-                    && matches!(sym.kind, ItemKind::Const | ItemKind::PureAlias)
-                {
-                    return self.resolver.eval_const_item(sym.owner);
-                }
-                None
-            }
-            HirExpr::Path(_) => {
-                let path = super::body_path_string(b, e)?;
-                if let Some(sym) = self.resolver.universe.resolve(owner.file, &path)
-                    && matches!(sym.kind, ItemKind::Const | ItemKind::PureAlias)
-                {
-                    return self.resolver.eval_const_item(sym.owner);
-                }
-                if let Some((owner_name, variant_name)) = path.rsplit_once("::")
-                    && let Ok(ty) = self.resolver.resolve_named_type(
-                        owner.file,
-                        owner_name,
-                        &[],
-                        &TypeSubst::new(),
-                    )
-                    && let Some((variant, None)) = self.resolver.types.variant(ty, variant_name)
-                {
-                    return Some(V::Enum {
-                        variant,
-                        name: variant_name.to_owned(),
-                        payload: None,
-                    });
-                }
-                None
-            }
-            HirExpr::TokenRef(s, _) => {
-                if is_env_preference_token(b, s)
-                    && let Some(mask) = self.mask.as_deref_mut()
-                {
-                    *mask |= PREFERENCE;
-                }
-                None
-            }
-            HirExpr::Literal(Literal::Bool(v)) => Some(V::Bool(v)),
-            HirExpr::Literal(Literal::Null) => Some(V::Null),
-            HirExpr::Literal(Literal::Int(k)) => {
-                let n = b.text(k)?.replace('_', "").parse::<i64>().ok()?;
-                Some(V::Int(n))
-            }
-            HirExpr::Literal(Literal::Float(k)) => {
-                let v = b.text(k)?.replace('_', "").parse::<f64>().ok()?;
-                Some(V::float(v))
-            }
-            HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k)) => {
-                Some(V::String(super::decode_literal_string(b.text(k)?)?))
-            }
-            _ => None,
-        }
-    }
-    fn builtin(name: &str, evaluated: &[V]) -> Option<V> {
-        match (name, evaluated) {
-            ("abs", [V::Int(v)]) => v.checked_abs().map(V::Int),
-            ("abs", [V::FloatBits(bits)]) => Some(V::float(f64::from_bits(*bits).abs())),
-            ("min", [V::Int(a), V::Int(b)]) => Some(V::Int((*a).min(*b))),
-            ("max", [V::Int(a), V::Int(b)]) => Some(V::Int((*a).max(*b))),
-            ("clamp", [V::Int(lo), V::Int(v), V::Int(hi)]) if lo <= hi => {
-                Some(V::Int((*v).clamp(*lo, *hi)))
-            }
-            _ => None,
-        }
-    }
-    fn eval(&mut self, e: ExprId, expected: Option<TypeId>, lets: &LetEnv, depth: u8) -> Option<V> {
-        use std::{borrow::Cow, mem::replace};
-        // The value stack distinguishes an unknown predicate from an absent
-        // operand. Mask collection visits even the arms skipped by evaluation.
-        enum Task<'b> {
-            Unknown,
-            Let(LetEntry, u8),
-            Bind(LetEntry),
-            Visit(ExprId, Option<TypeId>, u8),
-            Unary(UnaryOp),
-            Left(BinaryOp, ExprId, Option<TypeId>, u8),
-            Right(BinaryOp),
-            Choose(ExprId, ExprId, Option<TypeId>, u8),
-            Join(Option<bool>),
-            CompareArm(ExprId, Option<TypeId>, u8),
-            Match(Block, Option<TypeId>, Option<TypeId>, u8),
-            RestoreArgs,
-            RestoreLets,
-            Discard,
-            Tuple(&'b [HirArg], usize, u8),
-            Call(Box<CallState<'b>>, Option<TypeId>, u8),
-            Default(&'b str),
-            Return,
-            Builtin(String, usize),
-        }
-        struct CallState<'b> {
-            owner: OwnerId,
-            body: &'b BodyHir,
-            params: Vec<HirParam>,
-            types: BTreeMap<String, TypeId>,
-            names: Vec<Option<&'b str>>,
-        }
-        use Task::*;
-        let collecting = self.mask.is_some();
-        let mut work = vec![Visit(e, expected, depth)];
-        let mut values = Vec::<Option<V>>::new();
-        let mut env = Cow::Borrowed(lets);
-        let mut scopes = Vec::new();
-        let mut bindings = Vec::new();
-        let mut calls = Vec::new();
-        while let Some(task) = work.pop() {
-            let b = self.body;
-            let owner = self.owner;
-            let result = match task {
-                Visit(id, expected, depth) => {
-                    let Some(depth) = depth.checked_sub(1) else {
-                        values.push(None);
-                        continue;
-                    };
-                    let Some(&expr) = b.exprs().get(id) else {
-                        values.push(None);
-                        continue;
-                    };
-                    match expr {
-                        HirExpr::Group(x) => work.push(Visit(x, expected, depth)),
-                        HirExpr::Tuple(args) => work.push(Tuple(
-                            args.get(b.args()).unwrap_or_default(),
-                            values.len(),
-                            depth,
-                        )),
-                        HirExpr::Ident(k)
-                            if let Some(pos) = env
-                                .iter()
-                                .rposition(|(n, _, _)| Some(n.as_str()) == b.text(k)) =>
-                        {
-                            let (_, hint, value) = env[pos];
-                            let ty = hint.and_then(|h| {
-                                self.resolver
-                                    .resolve_hir_type(owner, b, h, &TypeSubst::new())
-                                    .ok()
-                            });
-                            let prefix = env[..pos].to_vec();
-                            scopes.push(replace(&mut env, Cow::Owned(prefix)));
-                            work.extend([RestoreLets, Visit(value, ty.or(expected), depth)]);
-                        }
-                        HirExpr::Unary { op, expr } => {
-                            work.extend([Unary(op), Visit(expr, None, depth)])
-                        }
-                        HirExpr::Binary { op, lhs, rhs } => {
-                            let (left, right) = match op {
-                                BinaryOp::Coalesce => {
-                                    let ty = self
-                                        .infer_type(lhs, &env, depth)
-                                        .and_then(|t| self.unwrap_enum(t))
-                                        .or_else(|| expected.and_then(|t| self.unwrap_enum(t)));
-                                    (expected, ty)
-                                }
-                                BinaryOp::Equal | BinaryOp::NotEqual => {
-                                    let l = self
-                                        .infer_type(lhs, &env, depth)
-                                        .and_then(|t| self.unwrap_enum(t));
-                                    let r = self
-                                        .infer_type(rhs, &env, depth)
-                                        .and_then(|t| self.unwrap_enum(t));
-                                    (l.or(r), r.or(l))
-                                }
-                                _ => (None, None),
-                            };
-                            work.extend([Left(op, rhs, right, depth), Visit(lhs, left, depth)]);
-                        }
-                        HirExpr::Ternary {
-                            cond,
-                            then_expr,
-                            else_expr,
-                        } => {
-                            let ty = expected
-                                .or_else(|| self.infer_type(then_expr, &env, depth))
-                                .or_else(|| self.infer_type(else_expr, &env, depth));
-                            work.extend([
-                                Choose(then_expr, else_expr, ty, depth),
-                                Visit(cond, None, depth),
-                            ]);
-                        }
-                        HirExpr::Match { input, arms } => {
-                            let ty = self.infer_type(input, &env, depth);
-                            work.push(Match(arms, ty, expected, depth));
-                            if collecting {
-                                for &stmt in b.block(arms).unwrap_or_default().iter().rev() {
-                                    if let HirStmt::ValueArm(arm) = stmt
-                                        && let Some(&HirStmt::Expr(e)) =
-                                            b.block(arm).unwrap_or_default().last()
-                                    {
-                                        work.extend([Discard, Visit(e, expected, depth)]);
-                                    }
-                                }
-                            }
-                            work.push(Visit(input, None, depth));
-                        }
-                        HirExpr::Block(block) => {
-                            let mut tail = None;
-                            scopes.push(env.clone());
-                            work.push(RestoreLets);
-                            let start = work.len();
-                            for &s in b.block(block).unwrap_or_default() {
-                                match s {
-                                    HirStmt::Declare(Declaration::Let, binding) => {
-                                        if let Some(entry) = let_binding(b, binding) {
-                                            if collecting {
-                                                work.push(Task::Let(entry, depth));
-                                            } else {
-                                                env.to_mut().push(entry);
-                                            }
-                                        }
-                                    }
-                                    HirStmt::Expr(e) => tail = Some(e),
-                                    _ => {}
-                                }
-                            }
-                            if let Some(e) = tail {
-                                work.push(Visit(e, expected, depth));
-                            } else {
-                                work.push(Task::Unknown);
-                            }
-                            work[start..].reverse();
-                        }
-                        HirExpr::Call { callee, args } => {
-                            let Some(name) = super::body_path_string(b, callee) else {
-                                values.push(None);
-                                continue;
-                            };
-                            let args = args.get(b.args()).unwrap_or_default();
-                            if let Some(sym) = self.resolver.universe.resolve(owner.file, &name)
-                                && sym.kind == ItemKind::Fn
-                                && let Some((_, _, body)) = self.resolver.universe.body(sym.owner)
-                            {
-                                let params = extract_fn_params(body);
-                                let mut types = BTreeMap::new();
-                                for p in &params {
-                                    if let (Some(name), Some(h)) = (body.text(p.name), p.ty)
-                                        && let Ok(ty) = self.resolver.resolve_hir_type(
-                                            sym.owner,
-                                            body,
-                                            h,
-                                            &TypeSubst::new(),
-                                        )
-                                    {
-                                        types.insert(name.to_owned(), ty);
-                                    }
-                                }
-                                let bound =
-                                    super::arguments::BoundArguments::bind(b, args, body, &params);
-                                if !bound.valid(&params) {
-                                    values.push(None);
-                                    continue;
-                                }
-                                let mut names = Vec::new();
-                                let start = work.len();
-                                for (arg, formal) in args.iter().zip(bound.actual_to_formal) {
-                                    let e = super::arguments::actual(*arg)?;
-                                    let key = body.text(params[formal?].name);
-                                    names.push(key);
-                                    work.push(Visit(
-                                        e,
-                                        key.and_then(|n| types.get(n).copied()),
-                                        depth,
-                                    ));
-                                }
-                                work.push(Task::Call(
-                                    Box::new(CallState {
-                                        owner: sym.owner,
-                                        body,
-                                        params,
-                                        types,
-                                        names,
-                                    }),
-                                    expected,
-                                    depth,
-                                ));
-                                work[start..].reverse();
-                            } else {
-                                work.push(Builtin(name, values.len()));
-                                for arg in args.iter().rev() {
-                                    work.push(match *arg {
-                                        HirArg::Value(e) | HirArg::Named(_, e) => {
-                                            Visit(e, None, depth)
-                                        }
-                                        _ => Task::Unknown,
-                                    });
-                                }
-                            }
-                        }
-                        _ => values.push(self.eval_leaf(id, expected)),
-                    }
-                    continue;
-                }
-                Unknown => None,
-                Let(entry, depth) => {
-                    let ty = entry.1.and_then(|h| {
-                        self.resolver
-                            .resolve_hir_type(owner, b, h, &TypeSubst::new())
-                            .ok()
-                    });
-                    let id = entry.2;
-                    work.extend([Bind(entry), Discard, Visit(id, ty, depth)]);
-                    continue;
-                }
-                Bind(entry) => {
-                    env.to_mut().push(entry);
-                    continue;
-                }
-                Discard => {
-                    values.pop();
-                    continue;
-                }
-                RestoreLets => {
-                    env = scopes.pop()?;
-                    continue;
-                }
-                RestoreArgs => {
-                    self.args = bindings.pop()?;
-                    continue;
-                }
-                Tuple(rest, start, depth) => {
-                    if values.len() > start && matches!(values.last(), Some(None)) {
-                        values.truncate(start);
-                        None
-                    } else if let Some((arg, rest)) = rest.split_first() {
-                        let HirArg::Value(e) = *arg else {
-                            values.truncate(start);
-                            values.push(None);
-                            continue;
-                        };
-                        work.extend([Tuple(rest, start, depth), Visit(e, None, depth)]);
-                        continue;
-                    } else {
-                        Some(V::Tuple(values.drain(start..).flatten().collect()))
-                    }
-                }
-                Unary(op) => match (op, values.pop()?) {
-                    (UnaryOp::Not, Some(V::Bool(v))) => Some(V::Bool(!v)),
-                    (UnaryOp::Negate, Some(V::Int(v))) => v.checked_neg().map(V::Int),
-                    (UnaryOp::Negate, Some(V::FloatBits(v))) => Some(V::float(-f64::from_bits(v))),
-                    _ => None,
-                },
-                Left(op, rhs, hint, depth) => {
-                    let left = values.last()?;
-                    if op == BinaryOp::Coalesce {
-                        if matches!(left, Some(V::Null)) {
-                            values.pop();
-                            work.push(Visit(rhs, hint, depth));
-                        } else if collecting {
-                            work.extend([Discard, Visit(rhs, hint, depth)]);
-                        }
-                    } else if collecting
-                        || !matches!(
-                            (op, left),
-                            (BinaryOp::And, Some(V::Bool(false)))
-                                | (BinaryOp::Or, Some(V::Bool(true)))
-                        )
-                    {
-                        work.extend([Right(op), Visit(rhs, hint, depth)]);
-                    }
-                    continue;
-                }
-                Right(op) => {
-                    let c = values.pop()?;
-                    let a = values.pop()?;
-                    match (op, &a, &c) {
-                        (BinaryOp::And, Some(V::Bool(false)), _)
-                        | (BinaryOp::And, _, Some(V::Bool(false))) => Some(V::Bool(false)),
-                        (BinaryOp::Or, Some(V::Bool(true)), _)
-                        | (BinaryOp::Or, _, Some(V::Bool(true))) => Some(V::Bool(true)),
-                        (BinaryOp::Equal | BinaryOp::NotEqual, Some(x), Some(y)) => {
-                            let eq = match (x, y) {
-                                (V::Enum { name: x, .. }, V::Enum { name: y, .. }) => x == y,
-                                _ => x == y,
-                            };
-                            Some(V::Bool(eq == (op == BinaryOp::Equal)))
-                        }
-                        _ => a.zip(c).and_then(|(l, r)| eval_binary_const(op, l, r)),
-                    }
-                }
-                Choose(yes, no, ty, depth) => {
-                    let cond = match values.pop()? {
-                        Some(V::Bool(v)) => Some(v),
-                        _ => None,
-                    };
-                    if collecting {
-                        work.extend([Join(cond), Visit(no, ty, depth), Visit(yes, ty, depth)]);
-                    } else if let Some(v) = cond {
-                        work.push(Visit(if v { yes } else { no }, ty, depth));
-                    } else {
-                        work.extend([CompareArm(no, ty, depth), Visit(yes, ty, depth)]);
-                    }
-                    continue;
-                }
-                CompareArm(no, ty, depth) => {
-                    if values.last()?.is_some() {
-                        work.extend([Join(None), Visit(no, ty, depth)]);
-                    }
-                    continue;
-                }
-                Join(cond) => {
-                    let no = values.pop()?;
-                    let yes = values.pop()?;
-                    match cond {
-                        Some(true) => yes,
-                        Some(false) => no,
-                        None => yes.filter(|v| Some(v) == no.as_ref()),
-                    }
-                }
-                Match(arms, ty, expected, depth) => {
-                    let mut chosen = None;
-                    if let Some(val) = values.pop()? {
-                        for &s in b.block(arms).unwrap_or_default() {
-                            let HirStmt::ValueArm(arm) = s else { continue };
-                            let [HirStmt::Pattern(pat), HirStmt::Expr(e)] =
-                                *b.block(arm).unwrap_or_default()
-                            else {
-                                continue;
-                            };
-                            let mut bound = BTreeMap::new();
-                            if self.match_pattern(pat, &val, ty, &mut bound, depth) == Some(true) {
-                                if !bound.is_empty() {
-                                    bindings.push(self.args.clone());
-                                    self.args.to_mut().extend(bound);
-                                    work.push(RestoreArgs);
-                                }
-                                chosen = Some(e);
-                                break;
-                            }
-                        }
-                    }
-                    if let Some(e) = chosen {
-                        work.push(Visit(e, expected, depth));
-                        continue;
-                    }
-                    None
-                }
-                Builtin(name, start) => values
-                    .drain(start..)
-                    .collect::<Option<Vec<_>>>()
-                    .and_then(|args| Self::builtin(&name, &args)),
-                Task::Call(call, expected, depth) => {
-                    let mut args = BTreeMap::new();
-                    let mut known = true;
-                    let start = values.len() - call.names.len();
-                    for (name, value) in call.names.into_iter().zip(values.drain(start..)) {
-                        if let (Some(n), Some(v)) = (name, value) {
-                            args.insert(n.to_owned(), v);
-                        } else {
-                            known = false;
-                        }
-                    }
-                    if !known && !collecting {
-                        values.push(None);
-                        continue;
-                    }
-                    let Some(tail) = call
-                        .body
-                        .block(call.body.root().fields)
-                        .unwrap_or_default()
-                        .iter()
-                        .find_map(|s| {
-                            if let HirStmt::Expr(e) = *s {
-                                Some(e)
-                            } else {
-                                None
-                            }
-                        })
-                    else {
-                        values.push(None);
-                        continue;
-                    };
-                    calls.push((
-                        self.owner,
-                        self.body,
-                        replace(&mut self.param_types, Cow::Owned(call.types)),
-                        replace(&mut self.args, Cow::Owned(args)),
-                        known,
-                    ));
-                    self.owner = call.owner;
-                    self.body = call.body;
-                    scopes.push(replace(&mut env, Cow::Owned(Vec::new())));
-                    work.extend([Return, Visit(tail, expected, depth)]);
-                    for p in call.params.iter().rev() {
-                        if let Some(n) = call.body.text(p.name)
-                            && !self.args.contains_key(n)
-                            && let Some(def) = p.default
-                        {
-                            work.extend([
-                                Default(n),
-                                Visit(def, self.param_types.get(n).copied(), depth),
-                            ]);
-                        }
-                    }
-                    continue;
-                }
-                Default(name) => {
-                    if let Some(v) = values.pop()? {
-                        self.args.to_mut().insert(name.to_owned(), v);
-                    } else {
-                        calls.last_mut()?.4 = false;
-                    }
-                    continue;
-                }
-                Return => {
-                    let known;
-                    (self.owner, self.body, self.param_types, self.args, known) = calls.pop()?;
-                    env = scopes.pop()?;
-                    if known {
-                        continue;
-                    }
-                    values.pop();
-                    None
-                }
-            };
-            values.push(result);
-        }
-        values.pop()?
     }
 }
 
@@ -1400,20 +807,24 @@ fn states(
     let mut masks = Vec::new();
     let mut cascades = Vec::new();
     for (idx, &(e, parent)) in s.guards.iter().enumerate() {
-        let mut mask = 0;
+        let mask = Cell::new(0);
         if !s.otherwise.contains(&idx) {
-            PredEval {
-                resolver,
+            resolver.eval_predicate(
                 owner,
-                body: b,
-                param_types: std::borrow::Cow::Borrowed(&param_types),
-                args: std::borrow::Cow::Borrowed(&args),
-                bits: 0,
-                probing: false,
-                mask: Some(&mut mask),
-            }
-            .eval(e, None, &guard_lets[idx], 64);
+                b,
+                e,
+                Predicate {
+                    param_types: Cow::Borrowed(&param_types),
+                    locals: Default::default(),
+                    args: Cow::Borrowed(&args),
+                    lets: Cow::Borrowed(&guard_lets[idx]),
+                    bits: 0,
+                    probing: false,
+                    mask: Some(&mask),
+                },
+            );
         }
+        let mask = mask.get();
         let inherited = parent.map_or(Cascade::default(), |p| cascades[p]);
         let cascade = if s.otherwise.contains(&idx) {
             inherited.otherwise(s.previous[idx].map_or(inherited, |p| cascades[p]))
@@ -1479,16 +890,6 @@ fn states(
                 for (n, &(e, parent)) in s.guards.iter().enumerate() {
                     let previous = s.previous[n].map_or(Some(false), |p| matched[p]);
                     let outer = parent.map_or(Some(true), |p| active[p]);
-                    let mut eval = PredEval {
-                        resolver,
-                        owner,
-                        body: b,
-                        param_types: std::borrow::Cow::Borrowed(&param_types),
-                        args: std::borrow::Cow::Borrowed(&args),
-                        bits: base | bits,
-                        probing,
-                        mask: None,
-                    };
                     let dynamic = masks[n] & !(DISABLED | PREFERENCE);
                     let condition = if outer == Some(false)
                         || previous == Some(true)
@@ -1498,11 +899,24 @@ fn states(
                     } else if s.otherwise.contains(&n) {
                         Some(true)
                     } else {
-                        let v = eval.eval(e, None, &guard_lets[n], 64);
+                        let v = resolver.eval_predicate(
+                            owner,
+                            b,
+                            e,
+                            Predicate {
+                                param_types: Cow::Borrowed(&param_types),
+                                locals: Default::default(),
+                                args: Cow::Borrowed(&args),
+                                lets: Cow::Borrowed(&guard_lets[n]),
+                                bits: base | bits,
+                                probing,
+                                mask: None,
+                            },
+                        );
                         if let Some(pat) = s.patterns[n] {
                             let value =
                                 v.ok_or("skin match must specialize to a discrete value")?;
-                            eval.match_pattern(pat, &value, None, &mut BTreeMap::new(), 64)
+                            match_const_pattern(b, pat, &value, None, &mut BTreeMap::new())
                         } else {
                             match v {
                                 Some(V::Bool(x)) => Some(x),
@@ -1839,4 +1253,96 @@ impl ThemeSkinLut<u32> {
     pub(crate) fn freeze_a(&self, _: &Inputs) -> Result<&Self, QueryError> {
         Ok(self)
     }
+}
+
+#[test]
+fn block_bindings_shadow_skin_lets_and_parameters_during_probing() {
+    // Pure blocks are function bodies in source. Evaluate that same HIR under
+    // a skin scope so both the outer let and the parameter can be varied.
+    for (outer, init, expected) in [
+        (true, "false", Some(V::Bool(false))),
+        (false, ".hover", None),
+    ] {
+        let mut fs = crate::MemoryPackageFs::new();
+        fs.insert_text(
+            "app/fret.toml",
+            "[package]\nname='app'\nversion='1.0.0'\nrole='app'\nentry='main.fret'\n",
+        );
+        fs.insert_text(
+            "app/main.fret",
+            format!(
+                "@fret(1)\nfn read(flag: Bool = {outer}) -> Bool {{ let flag = {init}; flag }}\n"
+            ),
+        );
+        let (inputs, _) = crate::query::QueryDb::editor_inputs(&fs, "app").unwrap();
+        let (&file, snapshot) = inputs.snapshots.iter().next().unwrap();
+        let (item, header) = snapshot.items().items().iter().next().unwrap();
+        let owner = OwnerId::new(file, header.key);
+        let body = snapshot.hir().body(item).unwrap();
+        let default = body.params().values()[0].default.unwrap();
+        let (block, _) = body
+            .exprs()
+            .iter()
+            .find(|(_, e)| matches!(e, HirExpr::Block(_)))
+            .unwrap();
+        let universe = inputs.universe();
+        for lets in [vec![], vec![("flag".into(), None, default)]] {
+            let probe = Predicate {
+                locals: Default::default(),
+                args: Cow::Owned(BTreeMap::from([("flag".into(), V::Bool(outer))])),
+                param_types: Default::default(),
+                lets: Cow::Owned(lets),
+                bits: 0,
+                probing: true,
+                mask: None,
+            };
+            assert_eq!(
+                HirResolver::new(&universe).eval_predicate(owner, body, block, probe),
+                expected,
+                "{init}"
+            );
+        }
+    }
+}
+
+#[test]
+fn collection_visits_later_operands_and_arms_even_for_unknown_inputs() {
+    let mut fs = crate::MemoryPackageFs::new();
+    fs.insert_text(
+        "app/fret.toml",
+        "[package]\nname='app'\nversion='1.0.0'\nrole='app'\nentry='main.fret'\n",
+    );
+    fs.insert_text(
+        "app/main.fret",
+        r#"@fret(1)
+skin Badge(count: Int) {
+    when (match (count, .rtl) {
+        (0, _) => [count > 0, .disabled][1],
+        (1, _) => f"{count}{.high_contrast}" == "1true",
+        _ => ({ a: count, b: .hover }).b,
+    }) { opacity: 0.5 }
+}"#,
+    );
+    let (inputs, _) = crate::query::QueryDb::editor_inputs(&fs, "app").unwrap();
+    let (&file, snapshot) = inputs.snapshots.iter().next().unwrap();
+    let (item, header) = snapshot.items().items().iter().next().unwrap();
+    let owner = OwnerId::new(file, header.key);
+    let body = snapshot.hir().body(item).unwrap();
+    let mask = Cell::new(0);
+    let probe = Predicate {
+        locals: Default::default(),
+        args: Default::default(),
+        param_types: Default::default(),
+        lets: Default::default(),
+        bits: 0,
+        probing: false,
+        mask: Some(&mask),
+    };
+    let universe = inputs.universe();
+    let guard = body.rules().values()[0].condition;
+    HirResolver::new(&universe).eval_predicate(owner, body, guard, probe);
+    assert_eq!(
+        mask.get(),
+        RTL | PREFERENCE | DISABLED | fret_loader::PseudoStateMask::HOVERED
+    );
 }

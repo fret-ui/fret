@@ -3,6 +3,30 @@ use super::*;
 use crate::model::nodes::{Controller, NativeOutput};
 use crate::sema::component::{ComponentContract, node_prop_expr};
 
+// Decode external controller descriptor syntax at the semantic boundary.
+// The list and its elements have separate nullability in the catalog.
+impl NativeOutput {
+    pub(crate) fn catalog(kind: &str) -> Option<Self> {
+        let scalar = |name: &str| {
+            crate::model::types::builtin(name.trim_end_matches('?')).map(|ty| {
+                if name.ends_with('?') {
+                    crate::model::types::nullable(ty)
+                } else {
+                    ty
+                }
+            })
+        };
+        if let Some(inner) = kind
+            .strip_prefix("List<")
+            .and_then(|s| s.strip_suffix(">?"))
+        {
+            scalar(inner).map(Self::NullableList)
+        } else {
+            scalar(kind).map(Self::Scalar)
+        }
+    }
+}
+
 type Fields = Vec<(Option<String>, TypeId)>;
 fn flag(b: &BodyHir, e: ExprId, env: &LocalEnv) -> Option<bool> {
     let e = body_path_string(b, e)

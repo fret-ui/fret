@@ -53,6 +53,14 @@ pub(super) struct HostSchemaMeta {
     pub slots: BTreeMap<String, HostSlotMeta>,
 }
 
+pub(super) fn asset_alias(path: &str, raw: &str) -> bool {
+    let stripped = path.strip_prefix("assets/").unwrap_or(path);
+    stripped == raw
+        || stripped
+            .rsplit_once('.')
+            .is_some_and(|(stem, ext)| stem == raw && !ext.contains('/'))
+}
+
 fn color_uses_hdr(color: [u32; 4]) -> bool {
     color.iter().take(3).any(|&b| f32::from_bits(b) > 1.0)
 }
@@ -775,12 +783,7 @@ impl Image {
             if *p != pkg {
                 return None;
             }
-            let stripped = path.strip_prefix("assets/").unwrap_or(path);
-            if stripped == raw
-                || stripped
-                    .rsplit_once('.')
-                    .is_some_and(|(stem, ext)| stem == raw && !ext.contains('/'))
-            {
+            if asset_alias(path, raw) {
                 Some(id)
             } else {
                 None

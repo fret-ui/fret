@@ -27,52 +27,6 @@ struct LayoutCall<'a> {
     start: u16,
 }
 
-fn kosaraju_sccs(graph: &BTreeMap<OwnerId, BTreeSet<OwnerId>>) -> Vec<Vec<OwnerId>> {
-    let mut reversed: BTreeMap<OwnerId, Vec<OwnerId>> = BTreeMap::new();
-    for (&site, edges) in graph {
-        reversed.entry(site).or_default();
-        for &callee in edges {
-            reversed.entry(callee).or_default().push(site);
-        }
-    }
-    let mut order = Vec::new();
-    let mut seen = BTreeSet::new();
-    for &site in graph.keys() {
-        let mut pending = vec![(site, false)];
-        while let Some((site, exiting)) = pending.pop() {
-            if exiting {
-                order.push(site);
-            } else if seen.insert(site) {
-                pending.push((site, true));
-                if let Some(edges) = graph.get(&site) {
-                    for &callee in edges {
-                        pending.push((callee, false));
-                    }
-                }
-            }
-        }
-    }
-    seen.clear();
-    let mut groups = Vec::new();
-    for site in order.into_iter().rev() {
-        if seen.contains(&site) {
-            continue;
-        }
-        let mut group = Vec::new();
-        let mut pending = vec![site];
-        while let Some(node) = pending.pop() {
-            if seen.insert(node) {
-                group.push(node);
-                if let Some(parents) = reversed.get(&node) {
-                    pending.extend(parents.iter().copied());
-                }
-            }
-        }
-        groups.push(group);
-    }
-    groups
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DepthVal {
     Bool(bool),
@@ -342,7 +296,7 @@ impl Image {
         if self.max_depths.is_empty() {
             return Ok(());
         }
-        for group in kosaraju_sccs(&graph) {
+        for group in sema::component::kosaraju_sccs(&graph) {
             let Some(&first) = group.first() else {
                 continue;
             };
@@ -385,6 +339,27 @@ impl Image {
             }
             let ty = match arena.get(id) {
                 TypeKind::Primitive(p) => p.abi(),
+                TypeKind::TypeParam {
+                    owner,
+                    position,
+                    name,
+                } if frame.interface_origins.is_some() => {
+                    let start = i
+                        .snapshots
+                        .get(&owner.file)
+                        .and_then(|s| s.item_range(owner.local))
+                        .ok_or(INVALID)?
+                        .start;
+                    frame
+                        .types
+                        .schema_parameter(
+                            owner.file.raw() as usize,
+                            start,
+                            name,
+                            usize::from(*position),
+                        )
+                        .map_err(|_| CAP)?
+                }
                 TypeKind::Option(t) => frame.child((*t, depth + 1)).await? | NULLABLE_TYPE_BIT,
                 TypeKind::KeyedTable(key, value) => {
                     let k = frame.child((*key, depth + 1)).await?;
@@ -449,22 +424,24 @@ impl Image {
                     } else {
                         NominalTypeKind::Enum
                     };
-                    let decl = i
-                        .snapshots
-                        .get(&sym.file)
-                        .and_then(|s| s.item_id(sym.local))
-                        .ok_or(INVALID)?;
+                    let snapshot = i.snapshots.get(&sym.file).ok_or(INVALID)?;
+                    let key = if let Some(origins) = &mut frame.interface_origins {
+                        let key = (
+                            sym.file.raw() as usize,
+                            snapshot.item_range(sym.local).ok_or(INVALID)?.start,
+                        );
+                        origins.insert(key, sym);
+                        key
+                    } else {
+                        let decl = snapshot.item_id(sym.local).ok_or(INVALID)?;
+                        (
+                            *i.module_rank.get(&sym.file).ok_or(INVALID)?,
+                            count(decl.index())?,
+                        )
+                    };
                     let ty = frame
                         .types
-                        .reserve_nominal(
-                            (
-                                *i.module_rank.get(&sym.file).ok_or(INVALID)?,
-                                count(decl.index())?,
-                            ),
-                            kind,
-                            name,
-                            args,
-                        )
+                        .reserve_nominal(key, kind, name, args)
                         .map_err(|_| CAP)?;
                     frame.projected.insert(id, ty);
                     frame.origins.insert(ty, sym);

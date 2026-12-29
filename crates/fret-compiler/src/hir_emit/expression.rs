@@ -1,6 +1,174 @@
 use super::*;
 use crate::hir::BinaryOp as Op;
 
+/// Symbolic addresses are local to an interface build. Only their stable
+/// identities enter the digest, never a runtime slot or a node handle.
+pub(crate) struct DefaultSymbols<'a> {
+    inputs: &'a Inputs,
+    pub(crate) pkg_index: BTreeMap<PackageId, usize>,
+    pub(crate) tokens: Vec<(OwnerId, String, String)>,
+    pub(crate) globals: Vec<(OwnerId, String)>,
+    pub(crate) i18n: Vec<String>,
+}
+
+pub(crate) struct DefaultEnv<'a> {
+    image: Box<Image>,
+    pub(crate) symbols: DefaultSymbols<'a>,
+}
+
+impl<'a> DefaultEnv<'a> {
+    pub(crate) fn new(inputs: &'a Inputs, pkg_index: BTreeMap<PackageId, usize>) -> Self {
+        Self {
+            image: Box::new(Image {
+                interface_origins: Some(BTreeMap::new()),
+                ..Default::default()
+            }),
+            symbols: DefaultSymbols {
+                inputs,
+                pkg_index,
+                tokens: Vec::new(),
+                globals: Vec::new(),
+                i18n: Vec::new(),
+            },
+        }
+    }
+    pub(crate) fn types(&self) -> &Types {
+        &self.image.types
+    }
+    pub(crate) fn types_mut(&mut self) -> &mut Types {
+        &mut self.image.types
+    }
+    pub(crate) fn project(&mut self, arena: &sema::TypeArena, id: sema::TypeId) -> Option<u16> {
+        self.image.project(self.symbols.inputs, arena, id, 0).ok()
+    }
+    pub(crate) fn nominal_owner(&self, origin: (usize, u32)) -> Option<OwnerId> {
+        self.image.interface_origins.as_ref()?.get(&origin).copied()
+    }
+    pub(crate) fn lower(
+        &mut self,
+        resolver: &mut HirResolver<'a>,
+        origin: OwnerId,
+        body: &BodyHir,
+        id: ExprId,
+        ty: u16,
+        params: &BTreeMap<String, (u16, u16)>,
+    ) -> Option<Expr> {
+        let locals = params
+            .iter()
+            .map(|(name, &(a, ty))| {
+                (
+                    name.clone(),
+                    Expr::new(
+                        ty,
+                        E::Load {
+                            opcode: OP_LOAD_PARAM,
+                            a,
+                            b: 0,
+                        },
+                    ),
+                )
+            })
+            .collect();
+        let mut owner = Owner {
+            id: 0,
+            origin,
+            kind: DagOwnerKind::AppComponent,
+            body,
+            resolver,
+            image: &mut self.image,
+            defaults: Some(&mut self.symbols),
+            locals,
+            bindings: Vec::new(),
+            guards: Vec::new(),
+            params: Vec::new(),
+            records: Vec::new(),
+            depth: 0,
+            style: Default::default(),
+            pruned_ifs: HashMap::new(),
+        };
+        owner.default_value(id, ty).ok()
+    }
+}
+
+impl Owner<'_, '_> {
+    pub(super) fn default_value(&mut self, id: ExprId, ty: u16) -> Result<Expr> {
+        Ok(crate::model::tokens::fold(self.expr(id, Some(ty))?))
+    }
+
+    fn projected_type(&mut self, id: sema::TypeId) -> Option<u16> {
+        if let Some(env) = &self.defaults {
+            self.image
+                .project(env.inputs, &self.resolver.types, id, 0)
+                .ok()
+        } else {
+            self.image.projected.get(&id).copied()
+        }
+    }
+
+    fn typed_body(&self, origin: OwnerId) -> Option<&sema::TypedBody> {
+        self.image
+            .typed
+            .get(&origin)
+            .or_else(|| self.defaults.as_ref()?.inputs.typed.get(&origin))
+            .map(AsRef::as_ref)
+    }
+
+    fn annotation_hint(
+        &mut self,
+        origin: OwnerId,
+        body: &BodyHir,
+        h: Handle<HirType>,
+    ) -> Option<u16> {
+        if let Some(env) = &self.defaults {
+            self.image
+                .annotation(env.inputs, self.resolver, origin, body, h)
+                .ok()
+        } else {
+            self.image.annotations.get(&(origin, h)).copied()
+        }
+    }
+
+    fn asset_value(&self, pkg: PackageId, raw: &str, ty: u16) -> Result<Expr> {
+        let Some(env) = &self.defaults else {
+            return Ok(bits(
+                ty,
+                u64::from(*self.image.resolve_asset_id(pkg, raw).ok_or(INVALID)?),
+            ));
+        };
+        let kind = match ty {
+            TY_ASSET_ICON_ID => 1,
+            TY_ASSET_IMAGE_ID => 2,
+            TY_ASSET_CUE_ID => 3,
+            TY_ASSET_FONT_ID => 4,
+            TY_ASSET_CURSOR_ID => 5,
+            _ => return Err(INVALID),
+        };
+        let spec = env.inputs.specs.get(&pkg).ok_or(INVALID)?;
+        let path = crate::manifest::normalize_lexical_relative_path("", raw).ok_or(INVALID)?;
+        let resolved = if spec.resources.contains_key(&path) {
+            path
+        } else {
+            spec.resources
+                .keys()
+                .find(|key| super::tokens::asset_alias(key, &path))
+                .cloned()
+                .unwrap_or(path)
+        };
+        let origin = dag::AssetOrigin {
+            package: *env.pkg_index.get(&pkg).ok_or(INVALID)?,
+            kind,
+            path: resolved,
+        };
+        Ok(Expr::new(
+            ty,
+            E::Constant(Constant::Asset {
+                id: 0,
+                origin: origin.into(),
+            }),
+        ))
+    }
+}
+
 pub(super) fn as_size(value: Expr) -> Expr {
     if value.ty == TY_LENGTH_ID {
         if let E::Constant(Constant::Bits(raw)) = value.kind {
@@ -158,7 +326,8 @@ impl Owner<'_, '_> {
                 },
             ));
         }
-        if want == Some(TY_SIZE_SPEC_ID) && value.ty == TY_LENGTH_ID {
+        if want.map(crate::model::types::base) == Some(TY_SIZE_SPEC_ID) && value.ty == TY_LENGTH_ID
+        {
             return Ok(as_size(value));
         }
         if let Some(ty) = want.map(crate::model::types::base)
@@ -183,9 +352,7 @@ impl EmitFrame<'_, '_, '_, '_> {
         let b = self.body;
         let id = sema::unwrap_group(b, id);
         let operand = self
-            .image
-            .typed
-            .get(&self.origin)
+            .typed_body(self.origin)
             .and_then(|body| body.operand_types.get(id.index()))
             .copied()
             .flatten();
@@ -210,6 +377,7 @@ impl EmitFrame<'_, '_, '_, '_> {
         match *b.exprs().get(id).ok_or(INVALID)? {
             HirExpr::Block(block) => self.expr_block(block, want, split_owner).await,
             HirExpr::Literal(Literal::Int(n)) if want == Some(TY_NUMBER_ID) => self.expr_number(n),
+            HirExpr::HandleRef(_) if self.defaults.is_some() => Err(INVALID),
             HirExpr::HandleRef(k) => self.expr_handle(k),
             HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k))
                 if matches!(
@@ -255,7 +423,9 @@ impl EmitFrame<'_, '_, '_, '_> {
             }
             HirExpr::Call { callee, args } => self.expr_call(id, callee, args, want).await,
             HirExpr::TokenRef(segs, ns) => self.expr_token(segs, ns, want),
-            HirExpr::Ident(_) | HirExpr::Path(_) => self.expr_path(id, want).await,
+            HirExpr::Ident(_) | HirExpr::Path(_) | HirExpr::Specialized(_) => {
+                self.expr_path(id, want).await
+            }
             HirExpr::DotMember {
                 name,
                 has_argument_list: false,
@@ -307,7 +477,8 @@ impl EmitFrame<'_, '_, '_, '_> {
                             }
                             HirStmt::Expr(e) => value = Some(e),
                             HirStmt::Type(t) => {
-                                hint = self.image.annotations.get(&(self.origin, t)).copied()
+                                let origin = self.origin;
+                                hint = self.annotation_hint(origin, b, t)
                             }
                             _ => {}
                         }
@@ -317,7 +488,8 @@ impl EmitFrame<'_, '_, '_, '_> {
                     let name = name.ok_or(INVALID)?;
                     // An inlined function has no template records of its own.
                     // Its let bindings must remain in the caller's expression.
-                    if self.origin.local.kind != ItemKind::Fn
+                    if self.defaults.is_none()
+                        && self.origin.local.kind != ItemKind::Fn
                         && self.kind == DagOwnerKind::AppComponent
                         && v.needs_split()
                     {
@@ -384,8 +556,7 @@ impl Owner<'_, '_> {
             .scope(self.origin.file)
             .ok_or(INVALID)?
             .package;
-        let &index = self.image.resolve_asset_id(pkg, &raw).ok_or(INVALID)?;
-        Ok(bits(asset_ty, u64::from(index)))
+        self.asset_value(pkg, &raw, asset_ty)
     }
 }
 
@@ -439,6 +610,17 @@ impl EmitFrame<'_, '_, '_, '_> {
             };
             let outer = self.locals.clone();
             let condition = self.pattern(p, &value)?;
+            // A known null has no payload to project into a rejected arm.
+            if value.ty == TY_NULL_LITERAL {
+                let matches = crate::model::tokens::fold(condition);
+                if crate::model::expr::scalar(&matches) == Some(0) {
+                    self.locals = outer;
+                    continue;
+                }
+                let result = self.expr(e, want).await;
+                self.locals = outer;
+                return result;
+            }
             let arm = self.expr(e, want).await?;
             let arm = if want == Some(TY_TRACK_SIZE_ID) {
                 as_track_size(arm)
@@ -703,7 +885,13 @@ impl EmitFrame<'_, '_, '_, '_> {
             .scope(self.origin.file)
             .ok_or(INVALID)?
             .package;
-        let mode = *self.image.messages.get(&(pkg, key)).ok_or(INVALID)?;
+        let mode = if let Some(env) = self.defaults.as_deref_mut() {
+            let index = short(env.i18n.len())?;
+            env.i18n.push(key);
+            index
+        } else {
+            *self.image.messages.get(&(pkg, key)).ok_or(INVALID)?
+        };
         let (mut values, mut inline) = (None, None);
         for &arg in rest {
             let HirArg::Named(k, id) = arg else {
@@ -778,7 +966,7 @@ impl EmitFrame<'_, '_, '_, '_> {
                     .universe
                     .resolve(self.origin.file, owner_name)?;
                 let id = self.resolver.resolve_nominal_decl(&sym, &[]).ok()?;
-                self.image.projected.get(&id).copied()
+                self.projected_type(id)
             })
             && let Some((variant, payload)) = self.image.types.variant(ty, variant_name)
         {
@@ -864,14 +1052,27 @@ impl Owner<'_, '_> {
             .resolve(self.origin.file, &schema)
             .ok_or(INVALID)?
             .owner;
-        let (a, slot, ty) =
-            if let Some(&(a, slot, ty)) = self.image.token_ids.get(&(owner, key.clone())) {
-                (a, slot, ty)
-            } else if matches!(self.kind, DagOwnerKind::ModOverride | DagOwnerKind::ModSkin) {
-                self.image.import_host_token(owner, &key)?
-            } else {
-                return Err(LoadError::TokenAbiMismatch);
-            };
+        let (a, slot, ty) = if let Some(env) = self.defaults.as_deref_mut() {
+            let table = env.inputs.tables.get(&owner.file).ok_or(INVALID)?;
+            let schema = table.tokens.get(&owner).ok_or(INVALID)?;
+            let slot = schema.slots.get(&key).ok_or(INVALID)?;
+            let tid = self
+                .resolver
+                .types
+                .import(&table.types, slot.ty, &BTreeMap::new());
+            let ty = self
+                .image
+                .project(env.inputs, &self.resolver.types, tid, 0)?;
+            let index = short(env.tokens.len())?;
+            env.tokens.push((owner, schema.name.clone(), key));
+            (crate::model::tokens::IMPORTED_SCHEMA_ID, index, ty)
+        } else if let Some(&(a, slot, ty)) = self.image.token_ids.get(&(owner, key.clone())) {
+            (a, slot, ty)
+        } else if matches!(self.kind, DagOwnerKind::ModOverride | DagOwnerKind::ModSkin) {
+            self.image.import_host_token(owner, &key)?
+        } else {
+            return Err(LoadError::TokenAbiMismatch);
+        };
         Ok(Expr::new(
             ty,
             E::Load {
@@ -903,6 +1104,26 @@ impl EmitFrame<'_, '_, '_, '_> {
             return Ok(local.clone());
         }
         if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
+            && matches!(
+                sym.kind,
+                ItemKind::Extern | ItemKind::State | ItemKind::Computed | ItemKind::Context
+            )
+            && let Some(env) = self.defaults.as_deref_mut()
+        {
+            let opcode = match sym.kind {
+                ItemKind::Extern => OP_LOAD_EXTERN,
+                ItemKind::Context => OP_LOAD_CONTEXT,
+                _ => OP_LOAD_STATE,
+            };
+            let a = short(env.globals.len())?;
+            env.globals
+                .push((sym.owner, sym.bus_member.unwrap_or(sym.name)));
+            return Ok(Expr::new(
+                want.unwrap_or(TY_INT_ID),
+                E::Load { opcode, a, b: 0 },
+            ));
+        }
+        if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
             && let Some(expr) = self.image.globals.get(&(sym.owner, sym.bus_member.clone()))
         {
             return Ok(expr.clone());
@@ -921,7 +1142,7 @@ impl EmitFrame<'_, '_, '_, '_> {
         {
             let fields = body.block(body.root().fields).ok_or(INVALID)?;
             let ty = fields.iter().find_map(|s| match *s {
-                HirStmt::Type(t) => self.image.annotations.get(&(sym.owner, t)).copied(),
+                HirStmt::Type(t) => self.annotation_hint(sym.owner, body, t),
                 _ => None,
             });
             let expr = fields.iter().find_map(|s| match *s {
@@ -940,11 +1161,7 @@ impl EmitFrame<'_, '_, '_, '_> {
                     .eval_const_expr(sym.owner, body, e, &BTreeMap::new(), None)
                     .and_then(V::into_string)
             {
-                let index = self
-                    .image
-                    .resolve_asset_id(sym.package, &path)
-                    .ok_or(INVALID)?;
-                return Ok(bits(ty, u64::from(*index)));
+                return self.asset_value(sym.package, &path, ty);
             }
             if let Some(e) = expr {
                 let target_ty = ty.or(want);
@@ -962,7 +1179,9 @@ impl EmitFrame<'_, '_, '_, '_> {
                     value
                 };
                 return Ok(
-                    if want == Some(TY_SIZE_SPEC_ID) && value.ty == TY_LENGTH_ID {
+                    if want.map(crate::model::types::base) == Some(TY_SIZE_SPEC_ID)
+                        && value.ty == TY_LENGTH_ID
+                    {
                         as_size(value)
                     } else {
                         value
@@ -983,7 +1202,7 @@ impl EmitFrame<'_, '_, '_, '_> {
                     .universe
                     .resolve(self.origin.file, owner_name)?;
                 let id = self.resolver.resolve_nominal_decl(&sym, &[]).ok()?;
-                self.image.projected.get(&id).copied()
+                self.projected_type(id)
             })
             && let Some((variant, None)) = self.image.types.variant(ty, variant_name)
         {
@@ -1013,6 +1232,9 @@ impl Owner<'_, '_> {
                     payload: None,
                 },
             ));
+        }
+        if want.map(crate::model::types::base) == Some(TY_COLOR_ID) && name == "transparent" {
+            return Ok(Expr::new(TY_COLOR_ID, E::Constant(Constant::Color([0; 4]))));
         }
         if let Some(value) = crate::model::tokens::preference_predicate(name) {
             return Ok(value);
@@ -1102,6 +1324,7 @@ impl EmitFrame<'_, '_, '_, '_> {
 
     async fn expr_unary(&mut self, op: UnaryOp, expr: ExprId, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
+        let expr = sema::unwrap_group(b, expr);
         // The positive magnitude of i64::MIN cannot be lowered as an Int.
         if op == UnaryOp::Negate
             && let Some(HirExpr::Literal(Literal::Int(k))) = b.exprs().get(expr)
@@ -1153,7 +1376,9 @@ impl EmitFrame<'_, '_, '_, '_> {
         let mut l = self.expr(lhs, hint).await?;
         let hint = match op {
             Op::Divide | Op::Multiply => None,
-            Op::Coalesce | Op::Equal | Op::NotEqual => Some(l.ty & !NULLABLE_TYPE_BIT),
+            Op::Coalesce | Op::Equal | Op::NotEqual => {
+                (l.ty != TY_NULL_LITERAL).then_some(l.ty & !NULLABLE_TYPE_BIT)
+            }
             _ if l.ty == TY_INT_ID => None,
             _ => Some(l.ty),
         };
@@ -1165,7 +1390,9 @@ impl EmitFrame<'_, '_, '_, '_> {
                     body.block(body.root().fields)?
                         .iter()
                         .find_map(|st| match *st {
-                            HirStmt::Type(t) => self.image.annotations.get(&(s.owner, t)).copied(),
+                            HirStmt::Type(t) => self
+                                .annotation_hint(s.owner, body, t)
+                                .map(crate::model::types::base),
                             _ => None,
                         })
                 })
@@ -1567,9 +1794,7 @@ impl Owner<'_, '_> {
     }
 
     fn inset_source(&self, site: Option<ExprId>) -> Option<ExprId> {
-        self.image
-            .typed
-            .get(&self.origin)?
+        self.typed_body(self.origin)?
             .inset_sources
             .get(&site?)
             .copied()
@@ -1621,8 +1846,7 @@ impl Owner<'_, '_> {
         slots: &mut [Option<Expr>; 4],
     ) -> Result<()> {
         let shape = self.image.types.get(value.ty).ok_or(INVALID)?;
-        let selected =
-            site.and_then(|id| self.image.typed.get(&self.origin)?.inset_fields.get(&id));
+        let selected = site.and_then(|id| self.typed_body(self.origin)?.inset_fields.get(&id));
         let mut segment = sema::InsetSegment::default();
         for (i, (name, t)) in shape.members.iter().enumerate() {
             let index = short(i)?;
@@ -1815,10 +2039,26 @@ impl Owner<'_, '_> {
     pub(super) fn pattern(&mut self, p: Handle<HirPattern>, value: &Expr) -> Result<Expr> {
         crate::hir::worklist::run(self, (p, None::<Expr>), async |mut frame, (p, subject)| {
             let value = subject.as_ref().unwrap_or(value);
+            if value.ty == TY_NULL_LITERAL {
+                match frame.body.patterns().get(p).ok_or(INVALID)? {
+                    HirPattern::Literal(Literal::Null, _) => return Ok(bits(TY_BOOL_ID, 1)),
+                    HirPattern::Literal(..) | HirPattern::Variant(..) | HirPattern::Tuple(_) => {
+                        return Ok(bits(TY_BOOL_ID, 0));
+                    }
+                    _ => {}
+                }
+            }
             if value.ty & NULLABLE_TYPE_BIT != 0
                 && matches!(
                     frame.body.patterns().get(p),
-                    Some(HirPattern::Literal(Literal::Int(_) | Literal::Str(_), _))
+                    Some(HirPattern::Literal(
+                        Literal::Bool(_)
+                            | Literal::Int(_)
+                            | Literal::U64(_)
+                            | Literal::Str(_)
+                            | Literal::RawStr(_),
+                        _
+                    ))
                 )
             {
                 let present = Expr::new(
@@ -1847,13 +2087,14 @@ impl Owner<'_, '_> {
             let rhs = match *b.patterns().get(p).ok_or(INVALID)? {
                 HirPattern::Tuple(block) => {
                     let mut condition = bits(TY_BOOL_ID, 1);
-                    for (idx, &s) in b.block(block).ok_or(INVALID)?.iter().enumerate() {
-                        let HirStmt::Pattern(p) = s else {
-                            return Err(INVALID);
-                        };
-                        if matches!(b.patterns().get(p), Some(HirPattern::Rest)) {
-                            break;
-                        }
+                    let arity = frame
+                        .image
+                        .types
+                        .get(value.ty)
+                        .ok_or(INVALID)?
+                        .members
+                        .len();
+                    for (idx, p) in sema::tuple_patterns(b, block, arity).ok_or(INVALID)? {
                         let ty = frame
                             .image
                             .types
@@ -1900,7 +2141,6 @@ impl Owner<'_, '_> {
                     }
                     return Ok(bits(TY_BOOL_ID, 1));
                 }
-                HirPattern::Literal(Literal::Bool(v), _) => bits(TY_BOOL_ID, v.into()),
                 HirPattern::Literal(Literal::Null, _) => {
                     return Ok(Expr::new(
                         TY_BOOL_ID,
@@ -1911,28 +2151,9 @@ impl Owner<'_, '_> {
                         },
                     ));
                 }
-                HirPattern::Literal(Literal::Int(k), negative) => {
-                    let n = b
-                        .text(k)
-                        .ok_or(INVALID)?
-                        .replace('_', "")
-                        .parse::<i64>()
-                        .map_err(|_| INVALID)?;
-                    constant(V::Int(if negative { -n } else { n }), Some(value.ty))?
-                }
-                HirPattern::Literal(Literal::U64(k), false) => {
-                    let (digits, _) =
-                        sema::split_numeric(b.text(k).ok_or(INVALID)?).ok_or(INVALID)?;
-                    bits(
-                        TY_U64_ID,
-                        digits.replace('_', "").parse().map_err(|_| INVALID)?,
-                    )
-                }
-                HirPattern::Literal(Literal::Str(k) | Literal::RawStr(k), _) => constant(
-                    V::String(
-                        sema::decode_literal_string(b.text(k).ok_or(INVALID)?).ok_or(INVALID)?,
-                    ),
-                    None,
+                HirPattern::Literal(lit, negative) => constant(
+                    sema::resolve::pattern_literal(b, lit, negative).ok_or(INVALID)?,
+                    Some(value.ty),
                 )?,
                 HirPattern::Variant(e, args, _) => {
                     let name = sema::dot_member_name(b, e)
@@ -2091,8 +2312,7 @@ impl EmitFrame<'_, '_, '_, '_> {
         for (arg, formal) in args.iter().zip(bound.actual_to_formal) {
             let p = params.get(formal.ok_or(INVALID)?).ok_or(INVALID)?;
             let e = sema::arguments::actual(*arg).ok_or(INVALID)?;
-            let hint =
-                p.ty.and_then(|t| self.image.annotations.get(&(origin, t)).copied());
+            let hint = p.ty.and_then(|t| self.annotation_hint(origin, body, t));
             locals.insert(
                 body.text(p.name).ok_or(INVALID)?.to_owned(),
                 self.expr(e, hint).await?,
@@ -2116,8 +2336,7 @@ impl EmitFrame<'_, '_, '_, '_> {
             for p in params {
                 let n = body.text(p.name).ok_or(INVALID)?;
                 if !self.locals.contains_key(n) {
-                    let hint =
-                        p.ty.and_then(|t| self.image.annotations.get(&(origin, t)).copied());
+                    let hint = p.ty.and_then(|t| self.annotation_hint(origin, body, t));
                     let value = self.expr(p.default.ok_or(INVALID)?, hint).await?;
                     self.locals.insert(n.to_owned(), value);
                 }
@@ -2135,7 +2354,7 @@ impl EmitFrame<'_, '_, '_, '_> {
                 .ok_or(INVALID)?;
             let ty = stmts.iter().find_map(|s| {
                 if let HirStmt::Type(t) = *s {
-                    self.image.annotations.get(&(origin, t)).copied()
+                    self.annotation_hint(origin, body, t)
                 } else {
                     None
                 }
@@ -2574,9 +2793,7 @@ impl EmitFrame<'_, '_, '_, '_> {
                 "minmax" | "repeat" | "auto_fill" | "auto_fit" => Some(TY_TRACK_SIZE_ID),
                 "clamp" if want == Some(TY_SIZE_SPEC_ID) => match idx {
                     1 if self
-                        .image
-                        .typed
-                        .get(&self.origin)
+                        .typed_body(self.origin)
                         .and_then(|body| {
                             body.operand_types
                                 .get(sema::unwrap_group(self.body, e).index())

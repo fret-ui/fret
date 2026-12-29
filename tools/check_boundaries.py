@@ -6170,6 +6170,42 @@ def check_compiled_abi_sources(sources: dict[Path, str], errors: list[str]) -> N
                     errors.append(f"{report_path}:{line}: {name} redefines a DAG mode; use fret_loader::expr_dag")
 
 
+def check_compiler_type_labels(sources: Mapping[Path, str], errors: list[str]) -> None:
+    """Keep type projection on structured semantic types, never display labels."""
+    base = ROOT / "crates/fret-compiler/src"
+    forbidden = {"resolve_label_ty", "resolve_label_sema_ty", "split_top_level_label"}
+    prefixes = {"List<", "KeyedTable<", "Option<", "Secret<", "VirtualAdapter<", "VirtualCell<", "(", "{"}
+    suffixes = {"?", ">", ")", "}", ">?"}
+    checks = {"strip_prefix": prefixes, "starts_with": prefixes,
+              "strip_suffix": suffixes, "ends_with": suffixes}
+    for path, source in sources.items():
+        relative = path.relative_to(base)
+        if Path(relative.parts[0]).stem not in {"hir_emit", "public_interface", "emit", "model"}:
+            continue
+        if not any(name in source for name in forbidden | checks.keys()):
+            continue
+        tokens = list(rust_tokens(source))
+        for index, (token, offset) in enumerate(tokens):
+            if token in checks:
+                args = [t for t, _ in tokens[index + 1:index + 3]]
+                if len(args) != 2 or args[0] != "(":
+                    continue
+                literal = args[1]
+                if literal.startswith('r') and '"' in literal:
+                    value = literal[literal.index('"') + 1:literal.rindex('"')]
+                elif literal.startswith(("'", '"')):
+                    value = literal[1:-1]
+                else:
+                    continue
+                if value not in checks[token]:
+                    continue
+                token = f"{token}({literal})"
+            elif token not in forbidden:
+                continue
+            line = source.count("\n", 0, offset) + 1
+            errors.append(f"{path.relative_to(ROOT)}:{line}: type reconstruction from display label: {token}")
+
+
 def check_compiler_cst(sources: Mapping[Path, str], errors: list[str]) -> None:
     """G02 confines parser trees to the two frontend adapters."""
     base = ROOT / "crates/fret-compiler/src"
@@ -6320,7 +6356,9 @@ def check_rust_sources(files: SourceFiles, errors: list[str]) -> None:
     check_mounted_bundle({path: files.read(path) for path in files.walk((".",)) if path.suffix == ".rs"}, errors)
     check_node_lifecycle(files.rust_sources(ROOT / "crates/fret-data/src/runtime/mount"), errors)
     check_editor_contracts({**files.rust_sources(ROOT / "crates"), **files.rust_sources(ROOT / "kits")}, errors)
-    check_compiler_cst(files.rust_sources(ROOT / "crates/fret-compiler/src"), errors)
+    compiler_sources = files.rust_sources(ROOT / "crates/fret-compiler/src")
+    check_compiler_cst(compiler_sources, errors)
+    check_compiler_type_labels(compiler_sources, errors)
     errors.extend(check_gpu_debug_labels(ROOT, files))
     host_sources = files.rust_sources(ROOT / "crates/fret-host/src")
     check_host_sources(host_sources, errors)

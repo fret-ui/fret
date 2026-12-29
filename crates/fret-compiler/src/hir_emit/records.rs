@@ -736,7 +736,7 @@ impl Owner<'_, '_> {
             );
         }
         if let Some(e) = p.state_initializer.or(p.default) {
-            let mut value = self.expr(e, Some(ty))?;
+            let mut value = self.default_value(e, ty)?;
             if Some(ty) == self.image.text_style_ty
                 && let Some(handle) = metrics::style_selection(&value)
             {
@@ -748,16 +748,6 @@ impl Owner<'_, '_> {
                 let rec = self.rec_mut(idx)?;
                 rec.type_patches.push((rec.payload.len(), ty));
                 rec.payload.push(0);
-            }
-            if ty == TY_NUMBER_ID && matches!(value.ty, TY_INT_ID | TY_RATIO_ID) {
-                value = crate::model::tokens::fold(Expr::new(
-                    ty,
-                    E::Unary {
-                        opcode: OP_PURE_ARITH,
-                        mode: dag::ARITH_NUMBER,
-                        value,
-                    },
-                ));
             }
             self.bind(idx, name, value, Some(slot))?;
         }
@@ -2910,6 +2900,7 @@ impl Image {
                 origin,
                 kind: DagOwnerKind::ModOverride,
                 body,
+                defaults: None,
                 image: self,
                 resolver,
                 locals: BTreeMap::new(),
@@ -2995,6 +2986,7 @@ impl Image {
                 origin: part.origin,
                 kind: DagOwnerKind::ModOverride,
                 body,
+                defaults: None,
                 image: self,
                 resolver,
                 locals: BTreeMap::new(),

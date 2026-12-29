@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod attachments;
 mod expression;
+pub(crate) use expression::DefaultEnv;
 mod guards;
 mod host_slots;
 mod layouts;
@@ -150,6 +151,9 @@ struct Image {
     compiling: BTreeSet<u16>,
 
     origins: BTreeMap<u16, OwnerId>,
+    // Public signatures identify declarations by source location. Encoded
+    // bundles use the canonical module rank and item index instead.
+    interface_origins: Option<BTreeMap<(usize, u32), OwnerId>>,
     projected: BTreeMap<sema::TypeId, u16>,
     substitutions: BTreeMap<OwnerId, sema::types::TypeSubst>,
     annotations: BTreeMap<(OwnerId, Handle<HirType>), u16>,
@@ -206,6 +210,7 @@ struct Owner<'a, 'u> {
     kind: DagOwnerKind,
     body: &'a BodyHir,
     image: &'a mut Image,
+    defaults: Option<&'a mut expression::DefaultSymbols<'u>>,
     resolver: &'a mut HirResolver<'u>,
     locals: BTreeMap<String, Expr>,
     bindings: Vec<Binding>,
@@ -1087,6 +1092,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             origin,
             kind,
             body,
+            defaults: None,
             image,
             resolver: &mut resolver,
             locals: BTreeMap::new(),
@@ -1368,6 +1374,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             origin: skin.origin,
             kind: skin.kind,
             body,
+            defaults: None,
             image,
             resolver: &mut resolver,
             locals: BTreeMap::new(),
@@ -1434,6 +1441,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                     origin: comp.origin,
                     kind: DagOwnerKind::AppComponent,
                     body,
+                    defaults: None,
                     image,
                     resolver: &mut resolver,
                     locals: BTreeMap::new(),
@@ -1484,6 +1492,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                     origin: ctx.origin,
                     kind: DagOwnerKind::AppComponent,
                     body,
+                    defaults: None,
                     image,
                     resolver: &mut resolver,
                     locals: BTreeMap::new(),

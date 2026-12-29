@@ -90,6 +90,11 @@ pub(crate) fn collect_binding_owners(
 }
 
 impl QueryDb {
+    #[cfg(test)]
+    pub(crate) fn test_inputs(&mut self, root: PackageId) -> Result<Inputs, QueryError> {
+        self.request(|db| db.build_inputs(root))
+    }
+
     pub(super) fn build_inputs(&mut self, root: PackageId) -> Result<Inputs, QueryError> {
         let ctx = self.catalog_ctx_for_root(root);
         let mut data = Inputs {

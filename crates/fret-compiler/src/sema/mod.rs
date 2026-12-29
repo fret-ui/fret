@@ -38,6 +38,35 @@ use fret_loader::schema::{
     CAP_SURFACE, CAP_TRANSFORM, CAP_TYPOGRAPHY,
 };
 
+/// Pair each explicit tuple pattern with its field. A rest consumes exactly
+/// the gap between the prefix and the suffix, including an empty gap.
+pub(crate) fn tuple_patterns(
+    body: &BodyHir,
+    block: crate::hir::Block,
+    arity: usize,
+) -> Option<Vec<(usize, Handle<crate::hir::HirPattern>)>> {
+    let items = body.block(block)?;
+    let mut pairs = Vec::with_capacity(items.len());
+    let mut index = 0;
+    let mut rest = false;
+    for &item in items {
+        let HirStmt::Pattern(p) = item else {
+            return None;
+        };
+        if matches!(body.patterns().get(p)?, crate::hir::HirPattern::Rest) {
+            if rest {
+                return None;
+            }
+            rest = true;
+            index += arity.checked_sub(items.len() - 1)?;
+        } else {
+            pairs.push((index, p));
+            index += 1;
+        }
+    }
+    (index == arity).then_some(pairs)
+}
+
 // Edges refine an axis in either order, but only within one direct segment.
 #[derive(Default)]
 pub(crate) struct InsetSegment([u8; 4]);

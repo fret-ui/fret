@@ -869,6 +869,404 @@ fn default_digest(source: &str) -> String {
     digest.to_owned()
 }
 
+// Constant indices alone do not prove parity. Compare the verified operations
+// and the typed constant records they reference against a literal initializer.
+fn default_dag(source: &str) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let out = verified(source);
+    let bundle = support::Bundle::verify(out.fretb.as_deref().unwrap(), BundleRole::App, None);
+    let dags = bundle.require_section(SectionKind::FlatExprDag);
+    let (count, start) = verify_flat_expr_dag_directory(dags, BundleRole::App).unwrap();
+    assert!(count > 0, "{source}");
+    let pool = SafeBytes(bundle.require_section(SectionKind::StringAndSymPool));
+    let word = |off| pool.u32_le(off).unwrap() as usize;
+    let string_start = 32 + 8 * word(0);
+    let strings = pool.slice(string_start, word(4)).unwrap();
+    let offset = string_start + word(4) + 4 * word(8);
+    let constants = pool.slice(offset, 24 * word(12)).unwrap();
+    // Unit enum constructors encode their discriminant directly in the DAG.
+    // The owner ordinal may change when an initializer references another declaration.
+    let mut program = dags.to_vec();
+    for desc in program[DAG_HEADER_LEN..start]
+        .as_chunks_mut::<DAG_DESCRIPTOR_LEN>()
+        .0
+    {
+        desc[10..12].fill(0);
+    }
+    (program, constants.to_vec(), strings.to_vec())
+}
+
+#[test]
+fn constants_public_defaults_and_emitted_dags_agree() {
+    use ConstValue::{Bool, Int, Length, List, Record, U64};
+    let sub = "fn sub(a: Int = 9, b: Int = 4) -> Int = a - b";
+    let pair = "export struct Pair { x: Int, y: Int }";
+    for (decl, ty, expr, literal, expected) in [
+        ("", "Int", "match 42u64 { 42u64 => 7, _ => 0 }", "7", Int(7)),
+        (
+            "",
+            "Int",
+            "match 18446744073709551615u64 { 42u64 => 7, _ => 9 }",
+            "9",
+            Int(9),
+        ),
+        (
+            "",
+            "u64",
+            "match 42u64 { 41u64 | 4_2u64 => 8u64, _ => 0u64 }",
+            "8u64",
+            U64(8),
+        ),
+        (
+            "",
+            "Int",
+            "match (1, 2, 3) { (a, _, c) => a + c }",
+            "4",
+            Int(4),
+        ),
+        ("", "Int", "match (1, 2, 3) { (_, _, c) => c }", "3", Int(3)),
+        ("", "Int", "match (1, 2, 3) { (a, _, _) => a }", "1", Int(1)),
+        ("", "Int", "match 1 { _ => 5 }", "5", Int(5)),
+        // In v1 a second tuple column can guard both alternatives while
+        // preserving fallthrough to the next arm when the guard fails.
+        (
+            "const cond: Bool = true",
+            "Int",
+            "match (2, cond) { (1 | 2, true) => 8, _ => 3 }",
+            "8",
+            Int(8),
+        ),
+        (
+            "const cond: Bool = false",
+            "Int",
+            "match (1, cond) { (1 | 2, true) => 8, _ => 3 }",
+            "3",
+            Int(3),
+        ),
+        (sub, "Int", "sub(b: 3, a: 10)", "7", Int(7)),
+        (sub, "Int", "sub(b: 2)", "7", Int(7)),
+        (sub, "Int", "sub()", "5", Int(5)),
+        ("", "Int", "-(4 + 2) * 3 + 20 % 7", "-12", Int(-12)),
+        ("", "Number", "9 / 2", "4.5", ConstValue::float(4.5)),
+        (
+            "",
+            "Bool",
+            "!(1 > 2) && (3 <= 4 || false)",
+            "true",
+            Bool(true),
+        ),
+        ("", "Bool", "1 != 1 || 5 == 4", "false", Bool(false)),
+        ("const x: Int? = null", "Int", "x ?? 8", "8", Int(8)),
+        ("const x: Int? = 0", "Int", "x ?? 8", "0", Int(0)),
+        ("", "Int", "2 < 1 ? 0 : 3 + 4", "7", Int(7)),
+        (
+            pair,
+            "Pair",
+            "{ y: 3 * 2, x: 2 + 1 }",
+            "{ x: 3, y: 6 }",
+            Record([("x".into(), Int(3)), ("y".into(), Int(6))].into()),
+        ),
+        (
+            "",
+            "List<Int>",
+            "[1 + 2, 4 * 2]",
+            "[3, 8]",
+            List(vec![Int(3), Int(8)]),
+        ),
+        ("", "Int", "[3, 8][1]", "8", Int(8)),
+        (
+            "",
+            "Length",
+            "2dp + 3dp",
+            "5dp",
+            Length {
+                unit_tag: fret_loader::LEN_TAG_DP,
+                value_bits: 5f32.to_bits(),
+            },
+        ),
+        (
+            "",
+            "Angle",
+            "90deg + 90deg",
+            "180deg",
+            ConstValue::float(std::f64::consts::PI),
+        ),
+        (
+            "",
+            "Duration",
+            "1s + 250ms",
+            "1250ms",
+            ConstValue::float(1250.0),
+        ),
+    ] {
+        assert_default(decl, ty, expr, literal, expected);
+    }
+}
+
+#[track_caller]
+fn assert_default(decl: &str, ty: &str, expr: &str, literal: &str, expected: ConstValue) {
+    let source = |init: &str| {
+        format!("@fret(1)\n{decl}\nexport component App(out: {ty} = {init}) {{ row }}\n")
+    };
+    let fs = package(&format!(
+        "@fret(1)\n{decl}\nconst result: {ty} = {expr}\nexport component App() {{ row }}\n"
+    ));
+    let mut db = QueryDb::new(512);
+    let project = db.load_package_graph(&fs, "app", None).unwrap();
+    let table = db
+        .module_item_table(project.files_by_path["app/src/main.fret"])
+        .unwrap();
+    let result = table.consts.values().find(|c| c.name == "result").unwrap();
+    assert_eq!(
+        result.value.as_ref(),
+        Some(&expected),
+        "{expr}: {:?}",
+        table.diagnostics
+    );
+    assert_eq!(
+        default_digest(&source(expr)),
+        default_digest(&source(literal)),
+        "{expr}"
+    );
+    assert_eq!(
+        default_dag(&source(expr)),
+        default_dag(&source(literal)),
+        "{expr}"
+    );
+}
+
+#[test]
+fn nullable_and_null_defaults_agree() {
+    use ConstValue::{Bool, Int};
+    verified(
+        "@fret(1)\nexport component App(flag: Bool?, out: Int = match flag { true => 1, _ => 0 }) { row }",
+    );
+    for (decl, ty, expr, literal, expected) in [
+        (
+            "export enum E { A(Int), B }\nconst x: E? = null",
+            "Int",
+            "match x { .A(v) => v, _ => 0 }",
+            "0",
+            Int(0),
+        ),
+        ("", "Bool", "null == 1dp", "false", Bool(false)),
+        ("", "Bool", "null != 1.5", "true", Bool(true)),
+        (
+            "",
+            "Int",
+            "match null { 1 => 3, null => 1, _ => 2 }",
+            "1",
+            Int(1),
+        ),
+        (
+            "const flag: Bool? = null",
+            "Int",
+            "match flag { true => 1, _ => 2 }",
+            "2",
+            Int(2),
+        ),
+        (
+            "const flag: Bool? = false",
+            "Int",
+            "match flag { false => 1, _ => 2 }",
+            "1",
+            Int(1),
+        ),
+        (
+            "",
+            "Size?",
+            "2dp + 3dp",
+            "5dp",
+            ConstValue::Length {
+                unit_tag: fret_loader::LEN_TAG_DP,
+                value_bits: 5f32.to_bits(),
+            },
+        ),
+        (
+            "",
+            "Color",
+            ".transparent",
+            "#00000000",
+            ConstValue::Color([0; 4]),
+        ),
+    ] {
+        assert_default(decl, ty, expr, literal, expected);
+    }
+}
+
+#[test]
+fn numeric_edge_defaults_agree() {
+    for expr in ["-9223372036854775808", "-(9223372036854775808)"] {
+        assert_default(
+            "",
+            "Int",
+            expr,
+            "-9223372036854775807 - 1",
+            ConstValue::Int(i64::MIN),
+        );
+    }
+    for expr in [
+        "-0.0 == 0.0",
+        "-0.0dp == 0.0dp",
+        "-0deg == 0deg",
+        "-0ms == 0ms",
+    ] {
+        assert_default("", "Bool", expr, "true", ConstValue::Bool(true));
+    }
+}
+
+#[test]
+fn payload_and_composite_defaults_agree() {
+    use ConstValue::{Bool, Int, List};
+    let decl = "export enum E { B, A(Int) }\nconst v: E = .A(1)";
+    assert_default(decl, "Int", "match v { .A(x) => x, _ => 2 }", "1", Int(1));
+    assert_default(decl, "Bool", "v == .A(2)", "false", Bool(false));
+    assert_default(decl, "Bool", "v == .A(1)", "true", Bool(true));
+    assert_default(
+        "export enum E { B, A(n: Int, flag: Bool) }\nconst v: E = .A(n: 3, flag: true)",
+        "Int",
+        "match v { .A(n: x, flag: true) => x, _ => 0 }",
+        "3",
+        Int(3),
+    );
+    assert_default(
+        "export enum E { A, B }\nconst x: E? = null",
+        "E",
+        "x ?? .A",
+        ".A",
+        ConstValue::Enum {
+            name: "A".into(),
+            variant: 0,
+            payload: None,
+        },
+    );
+    assert_default(
+        "export enum E { A, B }\nconst x: E? = .B",
+        "E",
+        "x ?? .A",
+        ".B",
+        ConstValue::Enum {
+            name: "B".into(),
+            variant: 1,
+            payload: None,
+        },
+    );
+    assert_default("", "Int", "[[1 + 2], [4]][0][0]", "3", Int(3));
+    assert_default(
+        "const xs: List<Int>? = [3]",
+        "List<Int>",
+        "xs ?? [4]",
+        "[3]",
+        List(vec![Int(3)]),
+    );
+    assert_default(
+        "const ink: Color? = #00000000",
+        "Color",
+        "ink ?? #fff",
+        "#00000000",
+        ConstValue::Color([0; 4]),
+    );
+    assert_default(
+        "",
+        "String",
+        r#"match true { true => "hello", _ => "other" }"#,
+        r#""hello""#,
+        ConstValue::String("hello".into()),
+    );
+}
+
+#[test]
+fn size_clamp_uses_the_checked_operand_type_in_public_defaults() {
+    let source = "@fret(1)\nexport component App(out: Size = clamp(10dp, .fill, 100dp)) { row }";
+    verified(source);
+    let other = source.replace(".fill", ".fit");
+    assert_ne!(default_digest(source), default_digest(&other));
+}
+
+#[test]
+fn skin_match_binders_shadow_skin_lets() {
+    let source = r#"@fret(1)
+skin Badge {
+    let x = true
+    when (match false { x => x }) { opacity: 0.2 }
+    when (match .hover { x => x }) { opacity: 0.3 }
+}
+export component App() { row(skin: Badge) }"#;
+    let mut db = QueryDb::default();
+    let project = db
+        .load_package_graph(&package(source), "app", None)
+        .unwrap();
+    let lut = db.theme_skin_lut(project.root).unwrap();
+    let table = lut.states.values().next().unwrap();
+    assert_eq!(table.row_for(0, 0), Some([].as_slice()));
+    assert_eq!(table.row_for(0, 1), Some([(1, false)].as_slice()));
+    verified(source);
+}
+
+#[test]
+fn unknown_guard_inputs_do_not_hide_state_dependencies() {
+    for expr in [
+        "match (count, .hover) { (_, x) => x }",
+        "match (count, .hover) { (1, x) => x, _ => .pressed }",
+        // Wildcards consume index and format results at compile time. Their
+        // runtime instructions are outside the skin ABI.
+        "match [count > 0, .hover][1] { _ => true }",
+        "match [count > 0, .hover] { _ => false }",
+        "({ a: count, b: .hover }).b",
+        "match [count > 0, false][.hover ? 0 : 1] { _ => true }",
+        "match count { 1 => .hover, x => x > 2 }",
+        "pick(.Pair(n: count, flag: .hover))",
+        "match count { 1 => false, _ => .hover }",
+        r#"match f"{count}{.hover}" { _ => true }"#,
+    ] {
+        let source = format!(
+            "@fret(1)\nenum Mode {{ Pair(n: Int, flag: Bool) }}\nfn pick(v: Mode) -> Bool = match v {{ .Pair(flag: f, ...) => f }}\nskin Badge(count: Int) {{ when ({expr}) {{ opacity: 0.5 }} }}\nexport component App() {{ row(skin: Badge(count: 1)) }}"
+        );
+        let mut db = QueryDb::default();
+        let project = db
+            .load_package_graph(&package(&source), "app", None)
+            .unwrap();
+        let lut = db.theme_skin_lut(project.root).unwrap();
+        let table = lut.states.values().next().unwrap();
+        assert_eq!(table.pseudo_mask & 1, 1, "{expr}");
+        verified(&source);
+    }
+}
+
+#[test]
+fn skin_probes_share_constant_patterns_and_preserve_unselected_axes() {
+    let source = r#"@fret(1)
+fn selected(value: u64, enabled: Bool = true) -> Bool = match value {
+    41u64 | 42u64 => enabled,
+    _ => false,
+}
+skin Badge(flag: Bool = false) {
+    let active = selected(value: 42u64)
+    when active && (flag ? .hover : .pressed) { opacity: 0.5 }
+    when .hover && false { opacity: 0.25 }
+}
+export component App() { row(skin: Badge()) }
+"#;
+    let mut db = QueryDb::default();
+    let project = db
+        .load_package_graph(&package(source), "app", None)
+        .unwrap();
+    let lut = db.theme_skin_lut(project.root).unwrap();
+    let table = lut.states.values().next().unwrap();
+    assert_eq!(table.pseudo_mask & 3, 3);
+    for flag in [false, true] {
+        for bits in 0..4 {
+            let active = bits & if flag { 1 } else { 2 } != 0;
+            let expected: &[(usize, bool)] = if active { &[(0, false)] } else { &[] };
+            assert_eq!(
+                table.row_for(usize::from(flag), bits),
+                Some(expected),
+                "{flag} {bits}"
+            );
+        }
+    }
+    verified(source);
+}
+
 #[test]
 fn default_expressions_preserve_selection_and_formal_order() {
     let source = "@fret(1)\nexport enum Choice { A(Int), B(Int) }\nexport component App(v: Choice = Choice::A(17), out: Int = match v { .A(x) | .B(x) => x }) { row }\n";

@@ -307,6 +307,59 @@ class CompilerCstTests(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class CompilerTypeLabelTests(unittest.TestCase):
+    base = check_boundaries.ROOT / "crates/fret-compiler/src"
+
+    layers = ("hir_emit", "public_interface", "emit", "model")
+
+    def test_rejects_type_parsing_in_projections(self):
+        source = """// resolve_label_ty
+fn resolve_label_sema_ty() { resolve_label_ty(split_top_level_label(s)) }
+s.strip_prefix /* comment */ ("List<"); s.strip_prefix('{');
+let example = "resolve_label_ty"; path.strip_prefix("assets/");"""
+        for layer in self.layers:
+            with self.subTest(layer=layer):
+                errors = []
+                check_boundaries.check_compiler_type_labels({
+                    self.base / layer / "nested/mod.rs": source,
+                    self.base / "sema/mod.rs": source,
+                }, errors)
+                self.assertEqual(len(errors), 5, errors)
+                self.assertIn(":3:", errors[-1])
+
+    def test_type_label_delimiters_and_raw_literals(self):
+        prefixes = ["List<", "KeyedTable<", "Option<", "Secret<", "VirtualAdapter<", "VirtualCell<", "(", "{"]
+        suffixes = ["?", ">", ")", "}"]
+        cases = [(method, value) for method in ("starts_with", "strip_prefix") for value in prefixes]
+        cases += [(method, value) for method in ("ends_with", "strip_suffix") for value in suffixes]
+        for method, value in cases:
+            with self.subTest(method=method, value=value):
+                literals = [f'"{value}"', f'r"{value}"', f'r##"{value}"##']
+                if len(value) == 1:
+                    literals.append(repr(value))
+                source = "\n".join(f'label.r#{method} /* gap */ ({lit});' for lit in literals)
+                errors = []
+                check_boundaries.check_compiler_type_labels({self.base / "emit.rs": source}, errors)
+                self.assertEqual(len(errors), len(literals), errors)
+
+    def test_display_formatting_and_unrelated_paths_are_allowed(self):
+        errors = []
+        check_boundaries.check_compiler_type_labels({
+            self.base / "model/types.rs": '''label.push_str("List<"); label.push('>');''',
+            self.base / "model/resources.rs": 'path.strip_prefix("assets/"); path.ends_with(".png");',
+            self.base / "emit/mod.rs": '''/* x.starts_with("Secret<") */ let s = r#"x.strip_suffix('?')"#;''',
+        }, errors)
+        self.assertEqual(errors, [])
+
+    def test_real_projections_use_structured_types(self):
+        errors = []
+        sources = {path: path.read_text(encoding="utf-8") for layer in self.layers
+                   for path in (self.base / layer).rglob("*.rs")}
+        self.assertTrue(sources)
+        check_boundaries.check_compiler_type_labels(sources, errors)
+        self.assertEqual(errors, [])
+
+
 class FloatingBoundaryTests(unittest.TestCase):
     def test_only_production_controls_must_use_floating(self):
         base = check_boundaries.ROOT / "crates" / "fret-base" / "src"

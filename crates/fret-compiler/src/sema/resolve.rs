@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use super::lut::Predicate;
 use crate::model::Taint;
 use crate::{
     CompilerDiagnostic, ParameterDirection,
@@ -27,6 +28,7 @@ use crate::{
 use fret_loader::{
     LEN_TAG_DP, LEN_TAG_PX, LEN_TAG_REM, LEN_TAG_VH, LEN_TAG_VMAX, LEN_TAG_VMIN, LEN_TAG_VW,
 };
+use std::rc::Rc;
 
 /// A resolved declaration target across files and packages.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1664,6 +1666,22 @@ impl<'a> HirResolver<'a> {
         self.eval_constant(ConstJob::Token(schema_owner, key, call_site))
     }
 
+    pub(super) fn eval_predicate(
+        &mut self,
+        owner: OwnerId,
+        body: &BodyHir,
+        id: ExprId,
+        probe: Predicate<'_>,
+    ) -> Option<ConstValue> {
+        self.eval_constant(ConstJob::Expr(
+            owner,
+            body,
+            id,
+            ConstScope::Predicate(Rc::new(probe)),
+            None,
+        ))
+    }
+
     fn eval_constant(&mut self, root: ConstJob<'_>) -> Option<ConstValue> {
         crate::hir::worklist::run(self, root, async |mut frame, job| match job {
             ConstJob::Expr(owner, body, id, scope, want) => {
@@ -1677,27 +1695,60 @@ impl<'a> HirResolver<'a> {
         })
     }
 
+    pub(super) fn declared_value_type(
+        &mut self,
+        owner: OwnerId,
+        body: &BodyHir,
+        id: ExprId,
+    ) -> Option<TypeId> {
+        let id = unwrap_group(body, id);
+        let id = match *body.exprs().get(id)? {
+            HirExpr::Call { callee, .. } => callee,
+            _ => id,
+        };
+        let name = body_path_string(body, id)?;
+        if let Some(sym) = self.universe.resolve(owner.file, &name)
+            && matches!(
+                sym.kind,
+                ItemKind::Const | ItemKind::PureAlias | ItemKind::Fn
+            )
+        {
+            let (_, _, decl) = self.universe.body(sym.owner)?;
+            let h = decl
+                .block(decl.root().fields)?
+                .iter()
+                .find_map(type_handle)?;
+            let ty = self
+                .resolve_hir_type(sym.owner, decl, h, &TypeSubst::new())
+                .ok()?;
+            return Some(ty);
+        }
+        let (ty, member) = name.rsplit_once("::")?;
+        let ty = self
+            .resolve_named_type(owner.file, ty, &[], &TypeSubst::new())
+            .ok()?;
+        self.types.variant(ty, member).map(|_| ty)
+    }
+
     fn eval_literal(
         &self,
         body: &BodyHir,
         lit: Literal,
+        negative: bool,
         want: Option<TypeId>,
     ) -> Option<ConstValue> {
         let want_prim = want.and_then(|t| self.types.as_primitive(self.types.strip_option(t)));
         Some(match lit {
-            Literal::Bool(b) => ConstValue::Bool(b),
-            Literal::Null => ConstValue::Null,
-            Literal::Str(s) | Literal::RawStr(s) => {
-                ConstValue::String(decode_literal_string(body.text(s)?)?)
-            }
+            Literal::Bool(_)
+            | Literal::Null
+            | Literal::Str(_)
+            | Literal::RawStr(_)
+            | Literal::U64(_) => pattern_literal(body, lit, false)?,
             Literal::Color(s) => ConstValue::Color(parse_color_literal(body.text(s)?)?),
-            Literal::U64(s) => {
-                let (num, _) = split_numeric(body.text(s)?)?;
-                ConstValue::U64(num.replace('_', "").parse().ok()?)
-            }
             Literal::Int(s) => {
-                let raw = body.text(s)?.replace('_', "");
-                let v: i64 = raw.parse().ok()?;
+                let ConstValue::Int(v) = pattern_literal(body, Literal::Int(s), negative)? else {
+                    return None;
+                };
                 if v == 0
                     && matches!(
                         want_prim,
@@ -1792,7 +1843,8 @@ type ConstLocals = BTreeMap<String, ConstValue>;
 #[derive(Clone)]
 enum ConstScope<'d> {
     Borrowed(&'d ConstLocals),
-    Shared(std::rc::Rc<ConstLocals>),
+    Shared(Rc<ConstLocals>),
+    Predicate(Rc<Predicate<'d>>),
 }
 impl std::ops::Deref for ConstScope<'_> {
     type Target = ConstLocals;
@@ -1800,7 +1852,54 @@ impl std::ops::Deref for ConstScope<'_> {
         match self {
             Self::Borrowed(env) => env,
             Self::Shared(env) => env,
+            Self::Predicate(probe) => &probe.args,
         }
+    }
+}
+impl<'d> ConstScope<'d> {
+    fn probe(&self) -> Option<&Predicate<'d>> {
+        if let Self::Predicate(p) = self {
+            Some(p)
+        } else {
+            None
+        }
+    }
+    fn bind(&mut self, name: String, value: Option<ConstValue>) {
+        if let Self::Predicate(p) = self {
+            Rc::make_mut(p).locals.insert(name, value);
+        } else if let Some(value) = value {
+            if let Self::Borrowed(env) = self {
+                *self = Self::Shared(Rc::new((**env).clone()));
+            }
+            if let Self::Shared(env) = self {
+                Rc::make_mut(env).insert(name, value);
+            }
+        }
+    }
+
+    fn shadow_pattern(&mut self, body: &BodyHir, pat: Handle<HirPattern>) -> Option<()> {
+        let mut pending = vec![pat];
+        while let Some(p) = pending.pop() {
+            match *body.patterns().get(p)? {
+                HirPattern::Bind(k) => {
+                    let name = body.text(k)?;
+                    if name != "_" {
+                        self.bind(name.to_owned(), None);
+                    }
+                }
+                HirPattern::Named(_, p) => pending.push(p),
+                HirPattern::Tuple(block)
+                | HirPattern::Alternative(block)
+                | HirPattern::Variant(_, block, _) => {
+                    pending.extend(body.block(block)?.iter().filter_map(|st| match *st {
+                        HirStmt::Pattern(p) => Some(p),
+                        _ => None,
+                    }));
+                }
+                _ => {}
+            }
+        }
+        Some(())
     }
 }
 enum ConstJob<'d> {
@@ -1823,6 +1922,41 @@ impl<'d, 'a: 'd>
         self.child(ConstJob::Expr(owner, body, expr_id, locals.clone(), want))
             .await
     }
+    // During mask collection an unknown argument invalidates the value, but
+    // later siblings still contribute dependencies to the same guard.
+    async fn eval_args(
+        &mut self,
+        owner: OwnerId,
+        body: &'d BodyHir,
+        args: &[HirArg],
+        locals: &ConstScope<'d>,
+        payload: Option<TypeId>,
+    ) -> Option<Vec<ConstValue>> {
+        let collecting = locals.probe().is_some_and(Predicate::collecting);
+        let mut values = Some(Vec::with_capacity(args.len()));
+        for &arg in args {
+            let (id, hint) = match arg {
+                HirArg::Text(_) | HirArg::Escape(_) => continue,
+                HirArg::Value(e) => (e, payload),
+                HirArg::Interpolate(e, _) | HirArg::Spread(e) => (e, None),
+                HirArg::Named(k, e) => (
+                    e,
+                    payload.and_then(|ty| self.types.field(ty, body.text(k)?).map(|(_, ty)| ty)),
+                ),
+            };
+            match self.eval_const_expr(owner, body, id, locals, hint).await {
+                Some(v) => {
+                    if let Some(out) = &mut values {
+                        out.push(v);
+                    }
+                }
+                None if collecting => values = None,
+                None => return None,
+            }
+        }
+        values
+    }
+
     async fn reduce_const(
         &mut self,
         owner: OwnerId,
@@ -1833,12 +1967,41 @@ impl<'d, 'a: 'd>
     ) -> Option<ConstValue> {
         let expr_id = unwrap_group(body, expr_id);
         let expr = *body.exprs().get(expr_id)?;
+        let probe = locals.probe();
+        let collecting = probe.is_some_and(Predicate::collecting);
         match expr {
-            HirExpr::Literal(lit) => self.eval_literal(body, lit, want),
+            HirExpr::Literal(lit) => self.eval_literal(body, lit, false, want),
             HirExpr::Ident(sym) => {
                 let name = body.text(sym)?;
+                if let Some(binding) = probe.and_then(|p| p.locals.get(name)) {
+                    return binding.clone();
+                }
+                if let Some(p) = probe
+                    && let Some(pos) = p.lets.iter().rposition(|(n, _, _)| n == name)
+                {
+                    let (_, annotation, init) = p.lets[pos];
+                    let hint = annotation.and_then(|t| {
+                        self.resolve_hir_type(owner, body, t, &TypeSubst::new())
+                            .ok()
+                    });
+                    let mut prefix = p.clone();
+                    prefix.locals.clear();
+                    prefix.lets.to_mut().truncate(pos);
+                    return self
+                        .eval_const_expr(
+                            owner,
+                            body,
+                            init,
+                            &ConstScope::Predicate(Rc::new(prefix)),
+                            hint.or(want),
+                        )
+                        .await;
+                }
                 if let Some(val) = locals.get(name) {
                     return Some(val.clone());
+                }
+                if probe.is_some_and(|p| p.param_types.contains_key(name)) {
+                    return None;
                 }
                 self.eval_named_value(owner.file, name).await
             }
@@ -1846,27 +2009,65 @@ impl<'d, 'a: 'd>
                 let name = body_path_string(body, expr_id)?;
                 self.eval_named_value(owner.file, &name).await
             }
+            HirExpr::TokenRef(path, _) if let Some(p) = probe => {
+                p.token(body, path);
+                None
+            }
             HirExpr::TokenRef(..) if self.reject_token_defaults => None,
             HirExpr::TokenRef(segs, ns) => {
                 self.eval_token_ref(owner, body, expr_id, segs, ns).await
             }
-            HirExpr::DotMember { name, .. } => {
+            HirExpr::DotMember {
+                name,
+                args,
+                has_argument_list,
+            } => {
                 let member = body.text(name)?;
+                let variant = want.and_then(|ty| self.types.variant(ty, member));
+                if has_argument_list {
+                    let args = args.get(body.args())?;
+                    let values = self
+                        .eval_args(owner, body, args, locals, variant.and_then(|(_, ty)| ty))
+                        .await?;
+                    let (tag, Some(_)) = variant? else {
+                        return None;
+                    };
+                    return enum_payload(body, member, tag, args, values);
+                }
+                let variant = if want.is_some_and(|ty| self.types.is_enum(ty)) {
+                    let (tag, None) = variant? else { return None };
+                    tag
+                } else if member == "transparent"
+                    && want.is_some_and(|ty| {
+                        self.types.as_primitive(self.types.strip_option(ty))
+                            == Some(PrimitiveType::Color)
+                    })
+                {
+                    return Some(ConstValue::Color([0; 4]));
+                } else if let Some(p) = probe {
+                    return p.member(member);
+                } else {
+                    0
+                };
                 Some(ConstValue::Enum {
-                    variant: 0,
+                    variant,
                     name: member.to_owned(),
                     payload: None,
                 })
             }
             HirExpr::Unary { op, expr } => {
+                let expr = unwrap_group(body, expr);
+                if op == UnaryOp::Negate
+                    && let HirExpr::Literal(Literal::Int(k)) = *body.exprs().get(expr)?
+                {
+                    return self.eval_literal(body, Literal::Int(k), true, want);
+                }
                 let val = self
                     .eval_const_expr(owner, body, expr, locals, want)
                     .await?;
                 match (op, val) {
                     (UnaryOp::Not, ConstValue::Bool(b)) => Some(ConstValue::Bool(!b)),
-                    (UnaryOp::Negate, ConstValue::Int(i)) => {
-                        Some(ConstValue::Int(i.wrapping_neg()))
-                    }
+                    (UnaryOp::Negate, ConstValue::Int(i)) => i.checked_neg().map(ConstValue::Int),
                     (UnaryOp::Negate, ConstValue::FloatBits(bits)) => {
                         Some(ConstValue::float(-f64::from_bits(bits)))
                     }
@@ -1885,107 +2086,162 @@ impl<'d, 'a: 'd>
             }
             HirExpr::Binary { op, lhs, rhs } => {
                 use crate::hir::BinaryOp;
-                let l = self.eval_const_expr(owner, body, lhs, locals, want).await?;
-                if matches!(
-                    (op, &l),
-                    (BinaryOp::And, ConstValue::Bool(false))
-                        | (BinaryOp::Or, ConstValue::Bool(true))
-                ) || (op == BinaryOp::Coalesce && l != ConstValue::Null)
-                {
-                    return Some(l);
+                use ConstValue as V;
+                let (left_hint, right_hint) = if let Some(p) = probe
+                    && matches!(
+                        op,
+                        BinaryOp::Equal | BinaryOp::NotEqual | BinaryOp::Coalesce
+                    ) {
+                    let left = p
+                        .infer(self, owner, body, lhs)
+                        .filter(|&t| self.types.is_enum(t));
+                    let right = p
+                        .infer(self, owner, body, rhs)
+                        .filter(|&t| self.types.is_enum(t));
+                    (left.or(right).or(want), right.or(left).or(want))
+                } else if matches!(
+                    op,
+                    BinaryOp::Equal | BinaryOp::NotEqual | BinaryOp::Coalesce
+                ) {
+                    let dot = |id| {
+                        matches!(
+                            body.exprs().get(unwrap_group(body, id)),
+                            Some(HirExpr::DotMember { .. })
+                        )
+                    };
+                    let hint = if dot(rhs) {
+                        self.declared_value_type(owner, body, lhs)
+                            .filter(|&ty| self.types.is_enum(ty))
+                    } else if dot(lhs) {
+                        self.declared_value_type(owner, body, rhs)
+                            .filter(|&ty| self.types.is_enum(ty))
+                    } else {
+                        None
+                    };
+                    (hint.or(want), hint.or(want))
+                } else {
+                    (want, want)
+                };
+                let left = self
+                    .eval_const_expr(owner, body, lhs, locals, left_hint)
+                    .await;
+                if left.is_none() && probe.is_none() {
+                    return None;
                 }
-                let r = self.eval_const_expr(owner, body, rhs, locals, want).await?;
-                eval_binary_const(op, l, r)
+                let skip = matches!(
+                    (op, &left),
+                    (BinaryOp::And, Some(V::Bool(false))) | (BinaryOp::Or, Some(V::Bool(true)))
+                ) || (op == BinaryOp::Coalesce
+                    && left.as_ref().is_some_and(|v| *v != V::Null));
+                if skip && !collecting {
+                    return left;
+                }
+                let right = self
+                    .eval_const_expr(owner, body, rhs, locals, right_hint)
+                    .await;
+                if skip {
+                    return left;
+                }
+                match (op, &right) {
+                    (BinaryOp::And, Some(V::Bool(false))) | (BinaryOp::Or, Some(V::Bool(true))) => {
+                        right
+                    }
+                    _ => eval_binary_const(op, left?, right?),
+                }
             }
             HirExpr::Ternary {
                 cond,
                 then_expr,
                 else_expr,
             } => {
-                let ConstValue::Bool(b) = self
-                    .eval_const_expr(owner, body, cond, locals, None)
-                    .await?
-                else {
-                    return None;
-                };
-                self.eval_const_expr(
-                    owner,
-                    body,
-                    if b { then_expr } else { else_expr },
-                    locals,
-                    want,
-                )
-                .await
-            }
-            HirExpr::List(args) => {
-                let mut out = Vec::new();
-                for arg in args.get(body.args())? {
-                    match *arg {
-                        HirArg::Value(e) => {
-                            out.push(self.eval_const_expr(owner, body, e, locals, None).await?);
-                        }
-                        HirArg::Spread(e) => {
-                            if let ConstValue::List(items) =
-                                &mut self.eval_const_expr(owner, body, e, locals, None).await?
-                            {
-                                out.append(items);
-                            } else {
-                                return None;
-                            }
-                        }
-                        _ => return None,
-                    }
+                let hint = want
+                    .or_else(|| probe?.infer(self, owner, body, then_expr))
+                    .or_else(|| probe?.infer(self, owner, body, else_expr));
+                let cond = self.eval_const_expr(owner, body, cond, locals, None).await;
+                if !collecting && let Some(ConstValue::Bool(b)) = cond {
+                    return self
+                        .eval_const_expr(
+                            owner,
+                            body,
+                            if b { then_expr } else { else_expr },
+                            locals,
+                            hint,
+                        )
+                        .await;
                 }
-                Some(ConstValue::List(out))
-            }
-            HirExpr::Tuple(args) => {
-                let mut out = Vec::new();
-                for arg in args.get(body.args())? {
-                    if let HirArg::Value(e) = *arg {
-                        out.push(self.eval_const_expr(owner, body, e, locals, None).await?);
-                    }
+                probe?;
+                let yes = self
+                    .eval_const_expr(owner, body, then_expr, locals, hint)
+                    .await;
+                let no = self
+                    .eval_const_expr(owner, body, else_expr, locals, hint)
+                    .await;
+                match cond {
+                    Some(ConstValue::Bool(true)) => yes,
+                    Some(ConstValue::Bool(false)) => no,
+                    _ if yes == no => yes,
+                    _ => None,
                 }
-                Some(ConstValue::Tuple(out))
             }
-            HirExpr::Record(args) => {
+            HirExpr::List(args) | HirExpr::Tuple(args) | HirExpr::Record(args) => {
+                let args = args.get(body.args())?;
+                let values = self.eval_args(owner, body, args, locals, None).await?;
+                if matches!(expr, HirExpr::Tuple(_)) {
+                    return Some(ConstValue::Tuple(values));
+                }
+                if matches!(expr, HirExpr::List(_)) {
+                    let mut out = Vec::new();
+                    for (arg, mut value) in args.iter().zip(values) {
+                        match (arg, &mut value) {
+                            (HirArg::Value(_), _) => out.push(value),
+                            (HirArg::Spread(_), ConstValue::List(items)) => out.append(items),
+                            _ => return None,
+                        }
+                    }
+                    return Some(ConstValue::List(out));
+                }
                 let mut fields = BTreeMap::new();
-                for arg in args.get(body.args())? {
-                    match *arg {
-                        HirArg::Named(key, e) => {
-                            let k = body.text(key)?.to_owned();
-                            let v = self.eval_const_expr(owner, body, e, locals, None).await?;
-                            fields.insert(k, v);
+                for (arg, mut value) in args.iter().zip(values) {
+                    match (arg, &mut value) {
+                        (HirArg::Named(key, _), _) => {
+                            fields.insert(body.text(*key)?.to_owned(), value);
                         }
-                        HirArg::Spread(e) => {
-                            if let ConstValue::Record(r) =
-                                &mut self.eval_const_expr(owner, body, e, locals, None).await?
-                            {
-                                fields.append(r);
-                            } else {
-                                return None;
-                            }
-                        }
+                        (HirArg::Spread(_), ConstValue::Record(r)) => fields.append(r),
                         _ => return None,
                     }
                 }
                 Some(ConstValue::Record(fields))
             }
+            HirExpr::Index {
+                base,
+                index,
+                optional,
+            } => {
+                let value = self.eval_const_expr(owner, body, base, locals, None).await;
+                let null = optional && matches!(value, Some(ConstValue::Null));
+                if !collecting && !matches!(value, Some(ConstValue::List(_))) {
+                    return null.then_some(ConstValue::Null);
+                }
+                let index = self.eval_const_expr(owner, body, index, locals, None).await;
+                if null {
+                    return Some(ConstValue::Null);
+                }
+                let (ConstValue::List(items), ConstValue::Int(idx)) = (&value?, index?) else {
+                    return None;
+                };
+                items.get(usize::try_from(idx).ok()?).cloned()
+            }
             HirExpr::Field { base, field, .. } => {
-                let target = self
-                    .eval_const_expr(owner, body, base, locals, None)
-                    .await?;
+                let target = self.eval_const_expr(owner, body, base, locals, None).await;
                 let member = body.text(field)?;
-                match &target {
+                match &target? {
                     ConstValue::Record(fields) => fields.get(member).cloned(),
-                    ConstValue::Tuple(items) => {
-                        let idx: usize = member.parse().ok()?;
-                        items.get(idx).cloned()
-                    }
+                    ConstValue::Tuple(items) => items.get(member.parse::<usize>().ok()?).cloned(),
                     _ => None,
                 }
             }
             HirExpr::Block(block) => {
-                let mut env = std::rc::Rc::new((**locals).clone());
+                let mut env = locals.clone();
                 let mut tail = None;
                 for stmt in body.block(block)? {
                     match *stmt {
@@ -2000,29 +2256,40 @@ impl<'d, 'a: 'd>
                                 _ => None,
                             });
                             if let (Some(p), Some(e)) = (pat, expr) {
-                                let v = self
-                                    .eval_const_expr(
-                                        owner,
-                                        body,
-                                        e,
-                                        &ConstScope::Shared(env.clone()),
-                                        None,
-                                    )
-                                    .await?;
-                                bind_const_pattern(body, p, v, std::rc::Rc::make_mut(&mut env));
+                                let hint = stmts.iter().find_map(|s| match *s {
+                                    HirStmt::Type(t) => self
+                                        .resolve_hir_type(owner, body, t, &TypeSubst::new())
+                                        .ok(),
+                                    _ => None,
+                                });
+                                let v = self.eval_const_expr(owner, body, e, &env, hint).await;
+                                let mut bindings = BTreeMap::new();
+                                let matched = v.as_ref().and_then(|v| {
+                                    match_const_pattern(body, p, v, None, &mut bindings)
+                                });
+                                if matched == Some(true) {
+                                    for (name, value) in bindings {
+                                        env.bind(name, Some(value));
+                                    }
+                                } else if collecting || (probe.is_some() && v.is_none()) {
+                                    env.shadow_pattern(body, p)?;
+                                } else {
+                                    return None;
+                                }
                             }
                         }
                         HirStmt::Expr(e) => tail = Some(e),
                         _ => {}
                     }
                 }
-                self.eval_const_expr(owner, body, tail?, &ConstScope::Shared(env), want)
-                    .await
+                self.eval_const_expr(owner, body, tail?, &env, want).await
             }
             HirExpr::Match { input, arms } => {
-                let value = self
-                    .eval_const_expr(owner, body, input, locals, None)
-                    .await?;
+                let hint = probe
+                    .and_then(|p| p.infer(self, owner, body, input))
+                    .filter(|&t| self.types.is_enum(t));
+                let value = self.eval_const_expr(owner, body, input, locals, hint).await;
+                let mut chosen = None;
                 for stmt in body.block(arms)? {
                     let HirStmt::ValueArm(arm) = *stmt else {
                         continue;
@@ -2031,21 +2298,45 @@ impl<'d, 'a: 'd>
                         return None;
                     };
                     let mut bindings = BTreeMap::new();
-                    if match_const_pattern(body, p, &value, None, &mut bindings, 64)? {
-                        let mut scope = (**locals).clone();
-                        scope.extend(bindings);
-                        return self
-                            .eval_const_expr(
-                                owner,
-                                body,
-                                e,
-                                &ConstScope::Shared(std::rc::Rc::new(scope)),
-                                want,
-                            )
-                            .await;
+                    let selected = if chosen.is_none()
+                        && let Some(v) = &value
+                    {
+                        match match_const_pattern(
+                            body,
+                            p,
+                            v,
+                            hint.map(|ty| (&self.types, self.types.strip_option(ty))),
+                            &mut bindings,
+                        ) {
+                            Some(matched) => matched,
+                            None if collecting => {
+                                chosen = Some(None);
+                                false
+                            }
+                            None => return None,
+                        }
+                    } else {
+                        false
+                    };
+                    if selected || collecting {
+                        let mut scope = locals.clone();
+                        if selected {
+                            for (name, value) in bindings {
+                                scope.bind(name, Some(value));
+                            }
+                        } else {
+                            scope.shadow_pattern(body, p)?;
+                        }
+                        let result = self.eval_const_expr(owner, body, e, &scope, want).await;
+                        if selected {
+                            if !collecting {
+                                return result;
+                            }
+                            chosen = Some(result);
+                        }
                     }
                 }
-                None
+                chosen.flatten()
             }
             HirExpr::Call { callee, args } => {
                 // Module/imported function calls never get shadowed by local parameters!
@@ -2061,55 +2352,67 @@ impl<'d, 'a: 'd>
                     if !bound.valid(&params) {
                         return None;
                     }
-                    let mut evaluated = vec![None; params.len()];
+                    let mut evaluated = Vec::with_capacity(arg_slice.len());
+                    let mut scope = match probe {
+                        Some(p) => ConstScope::Predicate(Rc::new(p.function_scope())),
+                        None => ConstScope::Shared(Rc::new(BTreeMap::new())),
+                    };
                     for (&arg, formal) in arg_slice.iter().zip(bound.actual_to_formal) {
                         let index = formal?;
                         let hint = params[index].ty.and_then(|t| {
                             self.resolve_hir_type(sym.owner, callee, t, &TypeSubst::new())
                                 .ok()
                         });
+                        if let Some(t) = hint
+                            && let ConstScope::Predicate(p) = &mut scope
+                        {
+                            Rc::make_mut(p)
+                                .param_types
+                                .to_mut()
+                                .insert(callee.text(params[index].name)?.to_owned(), t);
+                        }
                         let e = super::arguments::actual(arg)?;
-                        evaluated[index] =
-                            Some(self.eval_const_expr(owner, body, e, locals, hint).await?);
+                        let value = self.eval_const_expr(owner, body, e, locals, hint).await;
+                        if value.is_none() && !collecting {
+                            return None;
+                        }
+                        evaluated.push(value);
                     }
                     return self
-                        .eval_function(owner, expr_id, sym.owner, callee, &params, evaluated)
+                        .eval_function(
+                            (owner, expr_id),
+                            sym.owner,
+                            callee,
+                            params.iter().zip(bound.supplied),
+                            evaluated,
+                            scope,
+                        )
                         .await;
                 }
-                let mut evaluated = Vec::with_capacity(arg_slice.len());
-                for &arg in arg_slice {
-                    let e = super::arguments::actual(arg)?;
-                    evaluated.push(self.eval_const_expr(owner, body, e, locals, None).await?);
-                }
-                if !arg_slice.is_empty()
-                    && let Some((ty, member)) = name.rsplit_once("::")
-                    && let Ok(ty) = self.resolve_named_type(owner.file, ty, &[], &TypeSubst::new())
-                    && let Some((variant, Some(_))) = self.types.variant(ty, member)
-                {
-                    let payload = if matches!(arg_slice, [HirArg::Value(_)]) {
-                        evaluated.pop()?
-                    } else {
-                        let mut fields = BTreeMap::new();
-                        for (arg, value) in arg_slice.iter().zip(evaluated) {
-                            let HirArg::Named(k, _) = *arg else {
-                                return None;
-                            };
-                            fields.insert(body.text(k)?.to_owned(), value);
-                        }
-                        ConstValue::Record(fields)
-                    };
-                    return Some(ConstValue::Enum {
-                        variant,
-                        name: member.to_owned(),
-                        payload: Some(Box::new(payload)),
-                    });
+                let variant = name.rsplit_once("::").and_then(|(ty, member)| {
+                    let ty = self
+                        .resolve_named_type(owner.file, ty, &[], &TypeSubst::new())
+                        .ok()?;
+                    let (tag, payload) = self.types.variant(ty, member)?;
+                    Some((member, tag, payload?))
+                });
+                let evaluated = self
+                    .eval_args(owner, body, arg_slice, locals, variant.map(|(_, _, ty)| ty))
+                    .await?;
+                if let Some((member, tag, _)) = variant {
+                    return enum_payload(body, member, tag, arg_slice, evaluated);
                 }
                 self.eval_const_call(owner, expr_id, &name, &evaluated)
             }
             HirExpr::Group(inner) => self.eval_const_expr(owner, body, inner, locals, want).await,
             HirExpr::FmtString(args) => {
+                let args = args.get(body.args())?;
+                let mut values = self
+                    .eval_args(owner, body, args, locals, None)
+                    .await?
+                    .into_iter();
                 let mut out = String::new();
-                for arg in args.get(body.args())? {
+                for arg in args {
                     match *arg {
                         HirArg::Text(s) => out.push_str(body.text(s)?),
                         HirArg::Escape(s) => {
@@ -2122,8 +2425,8 @@ impl<'d, 'a: 'd>
                                 }
                             }
                         }
-                        HirArg::Interpolate(e, precision) => {
-                            let v = self.eval_const_expr(owner, body, e, locals, None).await?;
+                        HirArg::Interpolate(_, precision) => {
+                            let v = values.next()?;
                             if let Some(p) = precision {
                                 let digits = body
                                     .text(p)?
@@ -2352,41 +2655,52 @@ impl<'d, 'a: 'd>
         None
     }
 
-    async fn eval_function(
+    async fn eval_function<'p>(
         &mut self,
-        owner: OwnerId,
-        site: ExprId,
+        (owner, site): (OwnerId, ExprId),
         target: OwnerId,
         body: &'d BodyHir,
-        params: &[HirParam],
+        params: impl Iterator<Item = (&'p HirParam, Option<usize>)>,
         mut args: Vec<Option<ConstValue>>,
+        mut locals: ConstScope<'d>,
     ) -> Option<ConstValue> {
         if self.active_functions.len() >= 32 || !self.active_functions.insert(target) {
             self.error_at(owner, site, "E216", "recursive constant function call");
             return None;
         }
         let result = async {
-            let mut locals = std::rc::Rc::new(BTreeMap::new());
-            for (i, param) in params.iter().enumerate() {
-                let pname = body.text(param.name)?.to_owned();
-                if let Some(arg) = args[i].take() {
-                    std::rc::Rc::make_mut(&mut locals).insert(pname, arg);
+            let mut known = true;
+            for (param, actual) in params {
+                let name = body.text(param.name)?;
+                let value = if let Some(index) = actual {
+                    args[index].take()
                 } else {
-                    let def = param.default?;
                     let hint = param.ty.and_then(|t| {
                         self.resolve_hir_type(target, body, t, &TypeSubst::new())
                             .ok()
                     });
-                    let v = self
-                        .eval_const_expr(
-                            target,
-                            body,
-                            def,
-                            &ConstScope::Shared(locals.clone()),
-                            hint,
-                        )
-                        .await;
-                    std::rc::Rc::make_mut(&mut locals).insert(pname, v?);
+                    if let Some(t) = hint
+                        && let ConstScope::Predicate(p) = &mut locals
+                    {
+                        Rc::make_mut(p)
+                            .param_types
+                            .to_mut()
+                            .insert(name.to_owned(), t);
+                    }
+                    self.eval_const_expr(target, body, param.default?, &locals, hint)
+                        .await
+                };
+                if let Some(value) = value {
+                    if let ConstScope::Predicate(p) = &mut locals {
+                        Rc::make_mut(p).args.to_mut().insert(name.to_owned(), value);
+                    } else {
+                        locals.bind(name.to_owned(), Some(value));
+                    }
+                } else if locals.probe().is_some_and(Predicate::collecting) {
+                    locals.bind(name.to_owned(), None);
+                    known = false;
+                } else {
+                    return None;
                 }
             }
             let body_expr = body
@@ -2397,8 +2711,10 @@ impl<'d, 'a: 'd>
                     HirStmt::Expr(e) => Some(e),
                     _ => None,
                 })?;
-            self.eval_const_expr(target, body, body_expr, &ConstScope::Shared(locals), None)
-                .await
+            let result = self
+                .eval_const_expr(target, body, body_expr, &locals, None)
+                .await;
+            if known { result } else { None }
         }
         .await;
         self.active_functions.remove(&target);
@@ -3850,146 +4166,160 @@ pub(crate) fn collect_style_block_caps(
     }
 }
 
+pub(crate) fn pattern_literal(body: &BodyHir, lit: Literal, negative: bool) -> Option<ConstValue> {
+    Some(match (lit, negative) {
+        (Literal::Bool(b), false) => ConstValue::Bool(b),
+        (Literal::Null, false) => ConstValue::Null,
+        (Literal::Int(k), negative) => {
+            let raw = body.text(k)?.replace('_', "");
+            let n = if negative {
+                format!("-{raw}").parse().ok()?
+            } else {
+                raw.parse().ok()?
+            };
+            ConstValue::Int(n)
+        }
+        (Literal::U64(k), false) => {
+            let (digits, _) = split_numeric(body.text(k)?)?;
+            ConstValue::U64(digits.replace('_', "").parse().ok()?)
+        }
+        (Literal::Str(k) | Literal::RawStr(k), false) => {
+            ConstValue::String(decode_literal_string(body.text(k)?)?)
+        }
+        _ => return None,
+    })
+}
+
 pub(super) fn match_const_pattern(
     b: &BodyHir,
     pat: Handle<HirPattern>,
     value: &ConstValue,
     expected: Option<(&TypeArena, TypeId)>,
     bindings: &mut BTreeMap<String, ConstValue>,
-    depth: u8,
 ) -> Option<bool> {
-    if depth == 0 {
-        return None;
-    }
     use ConstValue as V;
-    match *b.patterns().get(pat)? {
-        HirPattern::Tuple(block) => {
-            let V::Tuple(values) = value else {
-                return Some(false);
-            };
-            let mut values = values.iter();
-            for stmt in b.block(block)? {
-                if let HirStmt::Pattern(p) = *stmt
-                    && !match_const_pattern(b, p, values.next()?, None, bindings, depth - 1)?
-                {
-                    return Some(false);
-                }
-            }
-            Some(values.next().is_none())
-        }
-        HirPattern::Alternative(block) => {
-            for &st in b.block(block).unwrap_or_default() {
-                if let HirStmt::Pattern(case) = st {
-                    let mut trial = bindings.clone();
-                    if match_const_pattern(b, case, value, expected, &mut trial, depth - 1)? {
-                        *bindings = trial;
-                        return Some(true);
-                    }
-                }
-            }
-            Some(false)
-        }
-        HirPattern::Bind(k) => {
-            let name = b.text(k)?;
-            if name != "_" {
-                bindings.insert(name.to_owned(), value.clone());
-            }
-            Some(true)
-        }
-        HirPattern::Literal(Literal::Bool(v), _) => Some(*value == V::Bool(v)),
-        HirPattern::Literal(Literal::Null, _) => Some(*value == V::Null),
-        HirPattern::Literal(Literal::Int(k), neg) => {
-            let n = b.text(k)?.replace('_', "").parse::<i64>().ok()?;
-            let n = if neg { n.checked_neg()? } else { n };
-            Some(*value == V::Int(n))
-        }
-        HirPattern::Literal(Literal::Str(k) | Literal::RawStr(k), _) => {
-            let s = super::decode_literal_string(b.text(k)?)?;
-            Some(*value == V::String(s))
-        }
-        HirPattern::Variant(e, args, _) => {
-            let V::Enum {
-                name: val_name,
-                payload,
-                ..
-            } = value
-            else {
-                return Some(false);
-            };
-            let pat_name = super::dot_member_name(b, e)
-                .map(str::to_owned)
-                .or_else(|| super::body_path_string(b, e))?;
-            let variant_name = pat_name.rsplit("::").next()?;
-            if let Some((types, enum_ty)) = expected
-                && types.variant(enum_ty, variant_name).is_none()
-            {
-                return Some(false);
-            }
-            if val_name != variant_name {
-                return Some(false);
-            }
-            let mut positional = payload.as_deref();
-            for stmt in b.block(args)? {
-                let HirStmt::Pattern(p) = *stmt else { continue };
-                let (p, field) = match *b.patterns().get(p)? {
-                    HirPattern::Rest => continue,
-                    HirPattern::Named(k, p) => {
-                        let V::Record(fields) = payload.as_deref()? else {
-                            return None;
-                        };
-                        (p, fields.get(b.text(k)?)?)
-                    }
-                    _ => (p, positional.take()?),
-                };
-                if !match_const_pattern(b, p, field, None, bindings, depth - 1)? {
-                    return Some(false);
-                }
-            }
-            Some(true)
-        }
-        _ => None,
-    }
-}
-
-fn bind_const_pattern(
-    body: &BodyHir,
-    pat_id: Handle<HirPattern>,
-    value: ConstValue,
-    env: &mut BTreeMap<String, ConstValue>,
-) {
-    let mut work = vec![(pat_id, value)];
-    while let Some((pat_id, mut value)) = work.pop() {
-        let Some(pat) = body.patterns().get(pat_id) else {
-            continue;
-        };
-        match *pat {
-            HirPattern::Bind(sym) => {
-                if let Some(name) = body.text(sym)
-                    && name != "_"
-                {
-                    env.insert(name.to_owned(), value);
-                }
-            }
+    crate::hir::worklist::run(
+        bindings,
+        (pat, value, expected),
+        async |mut frame, (pat, value, expected)| match *b.patterns().get(pat)? {
             HirPattern::Tuple(block) => {
-                if let ConstValue::Tuple(items) = &mut value {
-                    let pats: Vec<_> = body
-                        .block(block)
-                        .unwrap_or_default()
-                        .iter()
-                        .filter_map(|s| match *s {
-                            HirStmt::Pattern(p) => Some(p),
-                            _ => None,
-                        })
-                        .collect();
-                    work.extend(pats.into_iter().zip(items.drain(..)).rev());
+                let V::Tuple(values) = value else {
+                    return Some(false);
+                };
+                let Some(pairs) = super::tuple_patterns(b, block, values.len()) else {
+                    return Some(false);
+                };
+                for (p_index, p) in pairs {
+                    if !frame.child((p, values.get(p_index)?, None)).await? {
+                        return Some(false);
+                    }
                 }
+                Some(true)
             }
-            _ => {}
-        }
-    }
+            HirPattern::Alternative(block) => {
+                for &st in b.block(block).unwrap_or_default() {
+                    if let HirStmt::Pattern(case) = st {
+                        let saved = frame.clone();
+                        if frame.child((case, value, expected)).await? {
+                            return Some(true);
+                        }
+                        *frame = saved;
+                    }
+                }
+                Some(false)
+            }
+            HirPattern::Rest => Some(true),
+            HirPattern::Bind(k) => {
+                let name = b.text(k)?;
+                if name != "_" {
+                    frame.insert(name.to_owned(), value.clone());
+                }
+                Some(true)
+            }
+            HirPattern::Literal(lit, negative) => {
+                Some(*value == pattern_literal(b, lit, negative)?)
+            }
+            HirPattern::Variant(e, args, _) => {
+                let V::Enum {
+                    name: val_name,
+                    payload,
+                    ..
+                } = value
+                else {
+                    return Some(false);
+                };
+                let pat_name = super::dot_member_name(b, e)
+                    .map(str::to_owned)
+                    .or_else(|| super::body_path_string(b, e))?;
+                let variant_name = pat_name.rsplit("::").next()?;
+                if let Some((types, enum_ty)) = expected
+                    && types.variant(enum_ty, variant_name).is_none()
+                {
+                    return Some(false);
+                }
+                if val_name != variant_name {
+                    return Some(false);
+                }
+                let mut positional = payload.as_deref();
+                for stmt in b.block(args)? {
+                    let HirStmt::Pattern(p) = *stmt else { continue };
+                    let (p, field) = match *b.patterns().get(p)? {
+                        HirPattern::Rest => continue,
+                        HirPattern::Named(k, p) => {
+                            let V::Record(fields) = payload.as_deref()? else {
+                                return None;
+                            };
+                            (p, fields.get(b.text(k)?)?)
+                        }
+                        _ => (p, positional.take()?),
+                    };
+                    if !frame.child((p, field, None)).await? {
+                        return Some(false);
+                    }
+                }
+                Some(true)
+            }
+            _ => None,
+        },
+    )
 }
 
-pub(super) fn eval_binary_const(
+fn enum_payload(
+    body: &BodyHir,
+    member: &str,
+    variant: u16,
+    args: &[HirArg],
+    mut values: Vec<ConstValue>,
+) -> Option<ConstValue> {
+    let payload = match args {
+        [] => return None,
+        [HirArg::Value(_)] => values.pop()?,
+        _ => {
+            let mut fields = BTreeMap::new();
+            for (arg, value) in args.iter().zip(values) {
+                let HirArg::Named(k, _) = *arg else {
+                    return None;
+                };
+                fields.insert(body.text(k)?.to_owned(), value);
+            }
+            ConstValue::Record(fields)
+        }
+    };
+    Some(ConstValue::Enum {
+        variant,
+        name: member.to_owned(),
+        payload: Some(Box::new(payload)),
+    })
+}
+
+fn finite_length(unit_tag: u32, value: f32) -> Option<ConstValue> {
+    value.is_finite().then(|| ConstValue::Length {
+        unit_tag,
+        value_bits: value.to_bits(),
+    })
+}
+
+fn eval_binary_const(
     op: crate::hir::BinaryOp,
     lhs: ConstValue,
     rhs: ConstValue,
@@ -3997,8 +4327,44 @@ pub(super) fn eval_binary_const(
     use crate::hir::BinaryOp as Op;
     match op {
         Op::Coalesce => Some(if lhs == ConstValue::Null { rhs } else { lhs }),
-        Op::Equal => Some(ConstValue::Bool(lhs == rhs)),
-        Op::NotEqual => Some(ConstValue::Bool(lhs != rhs)),
+        Op::Equal | Op::NotEqual => {
+            let equal = match (&lhs, &rhs) {
+                (
+                    ConstValue::Length {
+                        unit_tag: a,
+                        value_bits: x,
+                    },
+                    ConstValue::Length {
+                        unit_tag: b,
+                        value_bits: y,
+                    },
+                ) => {
+                    let (x, y) = (f32::from_bits(*x), f32::from_bits(*y));
+                    if a != b
+                        || matches!(*a, LEN_TAG_VW..=LEN_TAG_VMAX)
+                        || !x.is_finite()
+                        || !y.is_finite()
+                    {
+                        return None;
+                    }
+                    x == y
+                }
+                (
+                    ConstValue::Enum {
+                        name: x,
+                        payload: a,
+                        ..
+                    },
+                    ConstValue::Enum {
+                        name: y,
+                        payload: b,
+                        ..
+                    },
+                ) => x == y && a == b,
+                _ => lhs == rhs,
+            };
+            Some(ConstValue::Bool(equal == (op == Op::Equal)))
+        }
         Op::And => match (lhs, rhs) {
             (ConstValue::Bool(a), ConstValue::Bool(b)) => Some(ConstValue::Bool(a && b)),
             _ => None,
@@ -4036,16 +4402,15 @@ pub(super) fn eval_binary_const(
             ) if t1 == t2 => {
                 let a = f32::from_bits(b1);
                 let b = f32::from_bits(b2);
+                if !a.is_finite() || !b.is_finite() {
+                    return None;
+                }
                 match op {
-                    Op::Add => Some(ConstValue::Length {
-                        unit_tag: t1,
-                        value_bits: (a + b).to_bits(),
-                    }),
-                    Op::Subtract => Some(ConstValue::Length {
-                        unit_tag: t1,
-                        value_bits: (a - b).to_bits(),
-                    }),
-                    Op::Divide if b != 0.0 => Some(ConstValue::float(f64::from(a) / f64::from(b))),
+                    Op::Add => finite_length(t1, a + b),
+                    Op::Subtract => finite_length(t1, a - b),
+                    Op::Divide if b != 0.0 && !matches!(t1, LEN_TAG_VW..=LEN_TAG_VMAX) => {
+                        Some(ConstValue::float(f64::from(a) / f64::from(b)))
+                    }
                     _ => None,
                 }
             }
@@ -4058,15 +4423,12 @@ pub(super) fn eval_binary_const(
             ) => {
                 let s = scalar.as_f64()? as f32;
                 let a = f32::from_bits(value_bits);
+                if !s.is_finite() {
+                    return None;
+                }
                 match op {
-                    Op::Multiply => Some(ConstValue::Length {
-                        unit_tag,
-                        value_bits: (a * s).to_bits(),
-                    }),
-                    Op::Divide if s != 0.0 => Some(ConstValue::Length {
-                        unit_tag,
-                        value_bits: (a / s).to_bits(),
-                    }),
+                    Op::Multiply => finite_length(unit_tag, a * s),
+                    Op::Divide if s != 0.0 => finite_length(unit_tag, a / s),
                     _ => None,
                 }
             }
@@ -4079,10 +4441,7 @@ pub(super) fn eval_binary_const(
             ) if op == Op::Multiply => {
                 let s = scalar.as_f64()? as f32;
                 let a = f32::from_bits(value_bits);
-                Some(ConstValue::Length {
-                    unit_tag,
-                    value_bits: (s * a).to_bits(),
-                })
+                finite_length(unit_tag, s * a)
             }
             (a, b) => {
                 let x = a.as_f64()?;
@@ -4128,6 +4487,37 @@ pub(super) fn eval_binary_const(
             }))
         }
     }
+}
+
+#[test]
+fn constant_lengths_require_finite_values_and_stable_units() {
+    use crate::hir::BinaryOp as Op;
+    let length = |unit_tag, v: f32| ConstValue::Length {
+        unit_tag,
+        value_bits: v.to_bits(),
+    };
+    for unit in LEN_TAG_VW..=LEN_TAG_VMAX {
+        for op in [Op::Equal, Op::NotEqual, Op::Divide] {
+            assert_eq!(
+                eval_binary_const(op, length(unit, 1.), length(unit, 2.)),
+                None
+            );
+        }
+    }
+    let max = length(LEN_TAG_DP, f32::MAX);
+    assert_eq!(eval_binary_const(Op::Add, max.clone(), max.clone()), None);
+    assert_eq!(
+        eval_binary_const(Op::Multiply, max.clone(), ConstValue::Int(2)),
+        None
+    );
+    assert_eq!(
+        eval_binary_const(Op::Multiply, ConstValue::Int(2), max.clone()),
+        None
+    );
+    assert_eq!(
+        eval_binary_const(Op::Divide, max, ConstValue::float(0.5)),
+        None
+    );
 }
 
 fn canonical_bus_wire_key(bus_name: Option<&str>, member: &str) -> String {

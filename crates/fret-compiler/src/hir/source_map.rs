@@ -931,6 +931,123 @@ fn generic_inference_walks_deep_synthetic_type_groups() {
 }
 
 #[test]
+fn synthetic_rest_patterns_align_prefix_and_suffix() {
+    use crate::{
+        MemoryPackageFs, PublicInterfaceModel, hir_emit,
+        query::QueryDb,
+        sema::{ConstValue, HirResolver, lut::ThemeSkinLut},
+    };
+    use fret_loader::{MountProfile, SectionKind, verify_fretb_envelope};
+    fn project(source: &str, expected: i64, inject: bool) -> (String, Vec<u8>, Vec<u8>) {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "app/fret.toml",
+            "[package]\nname='app'\nversion='1.0.0'\nrole='app'\nentry='main.fret'\n",
+        );
+        fs.insert_text("app/main.fret", source);
+        let mut db = QueryDb::default();
+        let project = db.load_package_graph(&fs, "app", None).unwrap();
+        let root = project.root;
+        let file = project.files_by_path["app/main.fret"];
+        let mut inputs = db.test_inputs(root).unwrap();
+        if inject {
+            let mut lowered = lower(fret_syntax::parse(source).cursor()).unwrap();
+            let (item, _) = lowered.items.items().iter().next().unwrap();
+            let original = lowered.hir.body(item).unwrap();
+            let mut cols = Columns::default();
+            cols.append(original);
+            let marker = cols
+                .patterns
+                .iter_mut()
+                .find(|p| matches!(p,HirPattern::Bind(k) if original.text(*k)==Some("gap")))
+                .unwrap();
+            *marker = HirPattern::Rest;
+            let body = BodyHir {
+                storage: cols.freeze(),
+                index: 0,
+                root: original.root(),
+                fingerprint: 0,
+                eval_fingerprint: 0,
+            };
+            Arc::get_mut(&mut lowered.hir).unwrap().bodies[item.index()] =
+                ItemBody::Shared(Arc::new(body));
+            inputs
+                .snapshots
+                .insert(file, ModuleSnapshot::new(file, Arc::new(lowered)));
+        }
+        let snapshot = &inputs.snapshots[&file];
+        let (item, header) = snapshot.items().items().iter().next().unwrap();
+        let owner = OwnerId::new(file, header.key);
+        let body = snapshot.hir().body(item).unwrap();
+        let expr = body.params().values()[0].default.unwrap();
+        let universe = inputs.universe();
+        let value = HirResolver::new(&universe).eval_const_expr(
+            owner,
+            body,
+            expr,
+            &Default::default(),
+            None,
+        );
+        assert_eq!(value, Some(ConstValue::Int(expected)), "{source}");
+        let model = PublicInterfaceModel::from_hir(&inputs, root);
+        let entry = model.mounts().next().unwrap().1;
+        let digest = entry.parameters["out"]
+            .default_fingerprint
+            .as_ref()
+            .unwrap()
+            .splitn(3, ':')
+            .nth(2)
+            .unwrap();
+        assert_ne!(digest, "expression-only");
+        let product = hir_emit::encode(root, &inputs, &ThemeSkinLut::default()).unwrap();
+        let (_, sections) = verify_fretb_envelope(
+            &product.bytes,
+            None,
+            &MountProfile::default(),
+            crate::blake3_128_domain,
+            |_, _| false,
+        )
+        .unwrap();
+        let section = |kind| {
+            sections
+                .iter()
+                .flatten()
+                .find(|s| s.kind == kind)
+                .unwrap()
+                .slice(&product.bytes)
+                .unwrap()
+                .to_vec()
+        };
+        (
+            digest.to_owned(),
+            section(SectionKind::FlatExprDag),
+            section(SectionKind::StringAndSymPool),
+        )
+    }
+    // The frozen parser admits a rest only in variant payloads. Replace a
+    // marker in the arena to exercise the more general HIR directly.
+    for (input, pattern, result, expected) in [
+        ("1", "gap", "7", 7),
+        ("(1, 2, 3)", "(a, gap)", "a", 1),
+        ("(1, 2, 3)", "(gap, c)", "c", 3),
+        ("(1, 2, 3)", "(a, gap, c)", "a + c", 4),
+        ("(1, 2)", "(a, gap, c)", "a + c", 3),
+        ("(1, 2, 3, 4)", "(a, gap, c)", "a + c", 5),
+        ("(1, 2, 3u64)", "(gap, 3u64)", "9", 9),
+        ("(1, 2, 3u64)", "(gap, 2u64)", "9", 0),
+    ] {
+        let source =
+            |expr: &str| format!("@fret(1)\nexport component App(out: Int = {expr}) {{ row }}");
+        let expr = format!("match {input} {{ {pattern} => {result}, _ => 0 }}");
+        assert_eq!(
+            project(&source(&expr), expected, true),
+            project(&source(&expected.to_string()), expected, false),
+            "{expr}"
+        );
+    }
+}
+
+#[test]
 fn deep_skin_predicates_reach_sema_lut_and_lints_on_one_mib() {
     std::thread::Builder::new()
         .stack_size(1024 * 1024)

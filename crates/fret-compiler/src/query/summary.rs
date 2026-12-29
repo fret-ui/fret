@@ -1137,61 +1137,7 @@ impl QueryDb {
 }
 
 fn component_sccs(graph: &BTreeMap<OwnerId, BTreeSet<OwnerId>>) -> Vec<Vec<OwnerId>> {
-    let mut rev: BTreeMap<OwnerId, Vec<OwnerId>> = BTreeMap::new();
-    for (&u, edges) in graph {
-        rev.entry(u).or_default();
-        for &v in edges {
-            if graph.contains_key(&v) {
-                rev.entry(v).or_default().push(u);
-            }
-        }
-    }
-    let mut visited = BTreeSet::new();
-    let mut order = Vec::with_capacity(graph.len());
-    for &root in graph.keys() {
-        if visited.contains(&root) {
-            continue;
-        }
-        let mut stack = vec![(root, false)];
-        while let Some((u, exit)) = stack.pop() {
-            if exit {
-                order.push(u);
-            } else if visited.insert(u) {
-                stack.push((u, true));
-                if let Some(edges) = graph.get(&u) {
-                    for &v in edges {
-                        if graph.contains_key(&v) && !visited.contains(&v) {
-                            stack.push((v, false));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    visited.clear();
-    let mut sccs = Vec::new();
-    for root in order.into_iter().rev() {
-        if visited.contains(&root) {
-            continue;
-        }
-        let mut group = Vec::new();
-        let mut stack = vec![root];
-        while let Some(u) = stack.pop() {
-            if visited.insert(u) {
-                group.push(u);
-                if let Some(parents) = rev.get(&u) {
-                    for &p in parents {
-                        if !visited.contains(&p) {
-                            stack.push(p);
-                        }
-                    }
-                }
-            }
-        }
-        group.sort();
-        sccs.push(group);
-    }
-    // Reverse so callees appear before callers.
+    let mut sccs = crate::sema::component::kosaraju_sccs(graph);
     sccs.reverse();
     sccs
 }

@@ -2999,7 +2999,7 @@ fn eval_depth_cond(
     if let Bool(v) = result { Some(v) } else { None }
 }
 
-fn kosaraju_sccs(graph: &BTreeMap<OwnerId, BTreeSet<OwnerId>>) -> Vec<Vec<OwnerId>> {
+pub(crate) fn kosaraju_sccs(graph: &BTreeMap<OwnerId, BTreeSet<OwnerId>>) -> Vec<Vec<OwnerId>> {
     let mut rev: BTreeMap<OwnerId, Vec<OwnerId>> = BTreeMap::new();
     for (&u, edges) in graph {
         rev.entry(u).or_default();

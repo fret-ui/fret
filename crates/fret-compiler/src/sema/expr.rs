@@ -6402,7 +6402,17 @@ impl<'a> ExprChecker<'a> {
                         (Case::Present, P::Literal(Literal::Null, _)) => continue,
                         (Case::Present, p) => vec![p],
                         (Case::Bool(b), P::Literal(Literal::Bool(v), _)) if v == *b => vec![],
-                        (Case::Tuple, P::Tuple(b)) => self.pattern_args(b),
+                        (Case::Tuple, P::Tuple(b)) => {
+                            let Some(pairs) = super::tuple_patterns(self.body, b, fields.len())
+                            else {
+                                continue;
+                            };
+                            let mut args = vec![P::Rest; fields.len()];
+                            for (index, pat) in pairs {
+                                args[index] = *self.body.patterns().get(pat).unwrap_or(&P::Error);
+                            }
+                            args
+                        }
                         (Case::Variant(name), P::Variant(e, b, _)) => {
                             let path = body_path_string(self.body, e);
                             if dot_member_name(self.body, e)
@@ -6496,18 +6506,29 @@ impl<'a> ExprChecker<'a> {
                         }
                     }
                     HirPattern::Tuple(block) => {
-                        let elems: Vec<Handle<HirPattern>> = frame
-                            .checker
-                            .body
-                            .block(block)
-                            .unwrap_or_default()
-                            .iter()
-                            .filter_map(|s| match *s {
-                                HirStmt::Pattern(p) => Some(p),
-                                _ => None,
-                            })
-                            .collect();
-                        for (i, p) in elems.into_iter().enumerate() {
+                        let types = &frame.checker.resolver.types;
+                        let ty = types.secret_inner(scr_ty).unwrap_or(scr_ty);
+                        let pairs = match types.get(types.strip_option(ty)) {
+                            TypeKind::Tuple(fields) => {
+                                super::tuple_patterns(frame.checker.body, block, fields.len())
+                            }
+                            _ => None,
+                        };
+                        let elems = pairs.unwrap_or_else(|| {
+                            frame
+                                .checker
+                                .body
+                                .block(block)
+                                .unwrap_or_default()
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(index, s)| match *s {
+                                    HirStmt::Pattern(p) => Some((index, p)),
+                                    _ => None,
+                                })
+                                .collect()
+                        });
+                        for (i, p) in elems {
                             let field_ty = frame
                                 .checker
                                 .resolver

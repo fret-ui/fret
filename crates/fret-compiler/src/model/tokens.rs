@@ -92,7 +92,14 @@ fn fold_with(value: &Expr, done: &mut HashMap<*const ExprNode, Expr>) -> Expr {
                     } => {
                         pending.extend([Select(expr, condition), Visit(condition)]);
                     }
-                    Composite { .. } | Binary { .. } | Apply { .. } => {
+                    Composite { .. }
+                    | Enum { .. }
+                    | VariantPayload { .. }
+                    | Binary { .. }
+                    | Apply { .. }
+                    | Unary { .. }
+                    | Field { .. }
+                    | Index { .. } => {
                         pending.push(Reduce(expr));
                         expr.children_rev(|child, _| pending.push(Visit(child)));
                     }
@@ -109,7 +116,7 @@ fn fold_with(value: &Expr, done: &mut HashMap<*const ExprNode, Expr>) -> Expr {
                 let selected = match &expr.kind {
                     Branch { yes, no, .. } => scalar(left).map(|v| if v != 0 { yes } else { no }),
                     Coalesce { right, .. } if left.ty == TY_NULL_LITERAL => Some(right),
-                    Coalesce { .. } if scalar(left).is_some() || text(left).is_some() => Some(test),
+                    Coalesce { .. } if pure_constant(left) => Some(test),
                     _ => None,
                 };
                 if let Some(child) = selected {
@@ -122,6 +129,59 @@ fn fold_with(value: &Expr, done: &mut HashMap<*const ExprNode, Expr>) -> Expr {
             Reduce(expr) => {
                 let node = expr.with_children(done);
                 let folded = match &node.kind {
+                    Unary {
+                        opcode: OP_IS_NULL,
+                        value,
+                        ..
+                    } if pure_constant(value) => {
+                        Some(constant(TY_BOOL_ID, u64::from(value.ty == TY_NULL_LITERAL)))
+                    }
+                    Unary {
+                        opcode: OP_UNWRAP_OPT,
+                        value,
+                        ..
+                    } if value.ty != TY_NULL_LITERAL && pure_constant(value) => {
+                        let mut result = value.clone();
+                        result.ty = node.ty;
+                        Some(result)
+                    }
+                    Unary {
+                        opcode: OP_IS_VARIANT,
+                        mode,
+                        value,
+                    } if let Enum { variant, .. } = &value.kind
+                        && pure_constant(value) =>
+                    {
+                        Some(constant(TY_BOOL_ID, u64::from(variant == mode)))
+                    }
+                    VariantPayload {
+                        value,
+                        variant,
+                        index,
+                    } if let Enum {
+                        variant: tag,
+                        payload: Some(payload),
+                    } = &value.kind
+                        && tag == variant
+                        && pure_constant(payload) =>
+                    {
+                        if *index == 0 {
+                            Some(payload.clone())
+                        } else {
+                            constant_slot(payload, index - 1)
+                        }
+                    }
+                    Unary {
+                        opcode: OP_PURE_ARITH,
+                        mode,
+                        value,
+                    } => fold_unary(*mode, value).map(|bits| constant(node.ty, bits)),
+                    Field {
+                        receiver, index, ..
+                    } => constant_slot(receiver, *index),
+                    Index {
+                        receiver, index, ..
+                    } => scalar(index).and_then(|n| constant_slot(receiver, n.try_into().ok()?)),
                     Binary {
                         opcode,
                         mode,
@@ -138,6 +198,33 @@ fn fold_with(value: &Expr, done: &mut HashMap<*const ExprNode, Expr>) -> Expr {
         done.insert(expr.id(), result);
     }
     done.get(&value.id()).unwrap_or(value).clone()
+}
+
+// Discarding an unevaluated sibling could suppress a fault or a dependency.
+fn pure_constant(value: &Expr) -> bool {
+    match value.kind {
+        ExprKind::Constant(_) => true,
+        ExprKind::Composite { .. } | ExprKind::Enum { .. } => value.postorder().all(|expr| {
+            matches!(
+                expr.kind,
+                ExprKind::Constant(_) | ExprKind::Composite { .. } | ExprKind::Enum { .. }
+            )
+        }),
+        _ => false,
+    }
+}
+
+fn constant_slot(receiver: &Expr, index: u16) -> Option<Expr> {
+    let ExprKind::Composite { slots } = &receiver.kind else {
+        return None;
+    };
+    if !pure_constant(receiver) {
+        return None;
+    }
+    slots
+        .iter()
+        .find(|(slot, _)| *slot == index)
+        .map(|(_, v)| v.clone())
 }
 
 pub(crate) fn fold_unary(mode: u16, value: &Expr) -> Option<u64> {
@@ -319,6 +406,90 @@ fn fold_color(mode: u16, args: &[Expr], number: impl Fn(&Expr) -> Option<f64>) -
     })
 }
 
+// A constructor is comparable only after every argument has folded. In
+// particular a differing tag must not suppress a dependency in its payload.
+fn enum_equal(left: &Expr, right: &Expr) -> Option<bool> {
+    use ExprKind::*;
+    if !pure_constant(left) || !pure_constant(right) {
+        return None;
+    }
+    let mut work = vec![(left, right)];
+    let mut seen = std::collections::HashSet::new();
+    while let Some((a, b)) = work.pop() {
+        if !seen.insert((a.id(), b.id())) {
+            continue;
+        }
+        match (&a.kind, &b.kind) {
+            (
+                Enum {
+                    variant: x,
+                    payload: p,
+                },
+                Enum {
+                    variant: y,
+                    payload: q,
+                },
+            ) => {
+                if x != y {
+                    return Some(false);
+                }
+                match (p, q) {
+                    (Some(p), Some(q)) => work.push((p, q)),
+                    (None, None) => {}
+                    _ => return None,
+                }
+            }
+            (Composite { slots: x }, Composite { slots: y }) => {
+                if x.len() != y.len() {
+                    return Some(false);
+                }
+                for ((i, p), (j, q)) in x.iter().zip(y) {
+                    if i != j {
+                        return None;
+                    }
+                    work.push((p, q));
+                }
+            }
+            (Constant(_), Constant(_)) => {
+                if !constant_equal(a, b)? {
+                    return Some(false);
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(true)
+}
+
+fn constant_equal(left: &Expr, right: &Expr) -> Option<bool> {
+    if left.ty == TY_NULL_LITERAL || right.ty == TY_NULL_LITERAL {
+        return (pure_constant(left) && pure_constant(right)).then_some(left.ty == right.ty);
+    }
+    if let (Some(a), Some(b)) = (text(left), text(right)) {
+        return Some(a == b);
+    }
+    let (a, b) = (scalar(left)?, scalar(right)?);
+    if left.ty == TY_LENGTH_ID && right.ty == TY_LENGTH_ID {
+        let (unit, x) = length_parts(a);
+        let (other, y) = length_parts(b);
+        if unit != other || matches!(unit, LEN_TAG_VW..=LEN_TAG_VMAX) {
+            return None;
+        }
+        let (x, y) = (f32::from_bits(x), f32::from_bits(y));
+        return (x.is_finite() && y.is_finite()).then_some(x == y);
+    }
+    if left.ty == right.ty
+        && matches!(
+            left.ty,
+            TY_NUMBER_ID | TY_RATIO_ID | TY_RATIO_SCALE_ID | TY_ANGLE_ID | TY_DURATION_ID
+        )
+    {
+        let (x, y) = (f64::from_bits(a), f64::from_bits(b));
+        return (!x.is_nan() && !y.is_nan()).then_some(x == y);
+    }
+    Some(a == b)
+}
+
 pub(crate) fn fold_binary(
     out: Ty,
     opcode: u8,
@@ -331,20 +502,17 @@ pub(crate) fn fold_binary(
         ARITH_SUB,
     };
 
-    let (a, b) = (scalar(left)?, scalar(right)?);
     if opcode == OP_EQ_NE_CMP {
-        if left.ty == TY_LENGTH_ID && right.ty == TY_LENGTH_ID {
-            let (unit, x) = length_parts(a);
-            let (other, y) = length_parts(b);
-            if unit != other || matches!(unit, LEN_TAG_VW..=LEN_TAG_VMAX) {
-                return None;
-            }
-            return Some(u64::from(
-                (f32::from_bits(x) == f32::from_bits(y)) != (mode == 1),
-            ));
-        }
-        return Some(u64::from((a == b) != (mode == 1)));
+        let equal = if matches!(left.kind, ExprKind::Enum { .. })
+            && matches!(right.kind, ExprKind::Enum { .. })
+        {
+            enum_equal(left, right)?
+        } else {
+            constant_equal(left, right)?
+        };
+        return Some(u64::from(equal != (mode == 1)));
     }
+    let (a, b) = (scalar(left)?, scalar(right)?);
     if opcode != OP_PURE_ARITH {
         return None;
     }
@@ -587,4 +755,62 @@ fn viewport_length_comparisons_and_division_retain_runtime_units() {
         ),
         None
     );
+}
+
+#[test]
+fn optional_and_enum_folds_preserve_dynamic_siblings() {
+    use ExprKind as E;
+    let unary = |opcode, value| {
+        fold(Expr::new(
+            TY_BOOL_ID,
+            E::Unary {
+                opcode,
+                mode: 0,
+                value,
+            },
+        ))
+    };
+    let null = constant(TY_NULL_LITERAL, 0);
+    let yes = constant(TY_BOOL_ID, 1);
+    assert_eq!(scalar(&unary(OP_IS_NULL, null.clone())), Some(1));
+    assert_eq!(scalar(&unary(OP_IS_NULL, yes.clone())), Some(0));
+    assert_eq!(scalar(&unary(OP_UNWRAP_OPT, yes.clone())), Some(1));
+    assert!(matches!(unary(OP_UNWRAP_OPT, null).kind, E::Unary { .. }));
+    let dynamic = load(TY_BOOL_ID, OP_LOAD_PARAM, 0, 0);
+    let pair = Expr::new(
+        33,
+        E::Composite {
+            slots: vec![(0, yes), (1, dynamic)],
+        },
+    );
+    let value = Expr::new(
+        34,
+        E::Enum {
+            variant: 0,
+            payload: Some(pair),
+        },
+    );
+    assert!(matches!(
+        unary(OP_IS_VARIANT, value.clone()).kind,
+        E::Unary { .. }
+    ));
+    let get = fold(Expr::new(
+        TY_BOOL_ID,
+        E::VariantPayload {
+            value: value.clone(),
+            variant: 0,
+            index: 1,
+        },
+    ));
+    assert!(matches!(get.kind, E::VariantPayload { .. }));
+    let fallback = fold(Expr::new(
+        34,
+        E::Coalesce {
+            left: value.clone(),
+            right: value,
+        },
+    ));
+    assert!(matches!(fallback.kind, E::Coalesce { .. }));
+    let nan = constant(TY_NUMBER_ID, f64::NAN.to_bits());
+    assert_eq!(fold_binary(TY_BOOL_ID, OP_EQ_NE_CMP, 0, &nan, &nan), None);
 }
