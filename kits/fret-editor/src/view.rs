@@ -53,6 +53,7 @@ pub type SharedEditorStore = Rc<RefCell<EditorStore>>;
 #[derive(Clone, Debug)]
 pub struct EditorAttachment {
     life: std::rc::Weak<()>,
+    target: Option<std::rc::Weak<()>>,
     store: std::rc::Weak<RefCell<EditorStore>>,
     key: ViewKey,
     doc: DocumentKey,
@@ -62,6 +63,7 @@ impl EditorAttachment {
     /// The original view still exists and the live store has the same document revision.
     pub fn is_current(&self) -> bool {
         self.life.strong_count() != 0
+            && self.target.as_ref().is_none_or(|t| t.strong_count() != 0)
             && self.store.upgrade().is_some_and(|s| {
                 s.try_borrow().is_ok_and(|store| {
                     store
@@ -99,6 +101,7 @@ impl std::ops::Deref for Grammar {
 /// Document edits and undo history are shared through the kernel store.
 pub struct EditorView {
     life: Rc<()>,
+    target_life: Rc<()>,
     last_commit_result: Option<EditorCommitResult>,
     detached: bool,
     pending_selection: bool,
@@ -112,6 +115,7 @@ pub struct EditorView {
     selection: SelectionSet,
     viewport: VirtualLineViewport,
     frame: PreparedViewportSnapshot,
+    published_completion: std::cell::Cell<Option<layers::MenuPlacement>>,
     pointer: input::PointerState,
     blink: input::CaretBlink,
     input: target::InputSession,
@@ -209,6 +213,7 @@ impl EditorView {
         viewport.attach_editor(doc_id);
         let mut editor = Self {
             life: Rc::new(()),
+            target_life: Rc::new(()),
             doc_id,
             pointer: input::PointerState {
                 drag_mode: DragMode::None,
@@ -264,6 +269,7 @@ impl EditorView {
             viewport,
             rope,
             frame: Default::default(),
+            published_completion: Default::default(),
             work: Default::default(),
             extensions: Default::default(),
             background: Default::default(),
@@ -291,10 +297,18 @@ impl EditorView {
     pub fn attachment(&self) -> EditorAttachment {
         EditorAttachment {
             life: Rc::downgrade(&self.life),
+            target: None,
             store: Rc::downgrade(&self.store),
             key: self.key,
             doc: self.doc,
             revision: self.revision,
+        }
+    }
+    // A document comparison can survive seat changes. Published input actions cannot.
+    fn publication_attachment(&self) -> EditorAttachment {
+        EditorAttachment {
+            target: Some(Rc::downgrade(&self.target_life)),
+            ..self.attachment()
         }
     }
     /// Stable document handle in this store.
@@ -304,6 +318,25 @@ impl EditorView {
     /// View-local handle.
     pub fn view_key(&self) -> ViewKey {
         self.key
+    }
+    /// Pending host decisions for this view, excluding sibling proposals.
+    pub fn has_pending_host_proposals(&self) -> bool {
+        !self.ide.pending.is_empty()
+            || self
+                .document()
+                .is_some_and(|d| d.proposals().any(|p| p.source_view() == Some(self.key)))
+    }
+    /// Import completed decisions before withdrawing this view's remaining proposals.
+    pub fn cancel_pending_host_proposals(&mut self) {
+        self.synchronize();
+        if self.store.borrow_mut().cancel_view_proposals(self.key) != 0 {
+            self.synchronize();
+        }
+    }
+    /// Install provider scopes for this exact snapshot, falling back to syntax after edits.
+    pub fn set_scope_headers(&mut self, headers: Option<ScopeHeaderIndex>) {
+        self.work.provider_scopes = headers;
+        self.needs_layout = true;
     }
     /// Last synchronized revision.
     pub fn revision(&self) -> u64 {

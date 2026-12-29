@@ -10,6 +10,21 @@ impl EditorView {
         self.needs_layout = true;
         handle
     }
+    /// Check registration independent of visibility and folding.
+    pub fn has_layer(&self, handle: LayerHandle) -> bool {
+        self.extensions.layers.iter().any(|(h, ..)| *h == handle)
+    }
+    pub(crate) fn retire_band_layers(&mut self) {
+        while let Some(handle) = self
+            .extensions
+            .layers
+            .iter()
+            .find_map(|(h, _, layer)| layer.band_owner().map(|_| *h))
+        {
+            self.remove_layer(handle);
+        }
+    }
+
     /// Remove the registration, returning false for stale or foreign handles.
     pub fn remove_layer(&mut self, handle: LayerHandle) -> bool {
         let Some(i) = self
@@ -20,7 +35,11 @@ impl EditorView {
         else {
             return false;
         };
-        self.extensions.layers.remove(i);
+        let (_, _, layer) = self.extensions.layers.remove(i);
+        if let Some(owner) = layer.band_owner() {
+            self.clear_owner_bands(owner);
+            self.frame.bands.retain(|b| b.band().owner() != owner);
+        }
         self.frame.hits.retain(|r| r.layer() != Some(handle));
         if matches!(self.pointer.drag_mode,DragMode::Overlay(r) if r.layer()==Some(handle)) {
             self.pointer.drag_mode = DragMode::None;
@@ -228,7 +247,15 @@ impl EditorView {
             return;
         }
         let mut ctx = EditorPaintContext::new(out, self.frame.font_scope(), bounds, opacity);
-        self.extensions.paint(&self.frame, &mut ctx);
+        self.paint_frame(&mut ctx);
+    }
+    fn paint_frame(&self, ctx: &mut EditorPaintContext<'_>) {
+        self.extensions.paint(&self.frame, ctx);
+        self.publish_completion();
+    }
+    pub(super) fn publish_completion(&self) {
+        self.published_completion
+            .set(self.frame.completion.placement());
     }
     /// Attach this view to a mounted paint slot.
     pub fn mount_overlay(&mut self, node: NodeId) {
@@ -250,7 +277,7 @@ impl PaintOverlay for EditorView {
             && self.frame.layout_generation() != 0
         {
             let mut ctx = EditorPaintContext::from_overlay(out, context);
-            self.extensions.paint(&self.frame, &mut ctx);
+            self.paint_frame(&mut ctx);
         }
     }
 }

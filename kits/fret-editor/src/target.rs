@@ -226,8 +226,17 @@ impl EditorView {
         if self.input.session == target {
             return;
         }
+        self.rotate_input_session(target);
+    }
+    pub(super) fn advance_input_session(&mut self) {
+        let mut target = self.input.session;
+        target.session_gen = target.session_gen.wrapping_add(1);
+        self.rotate_input_session(target);
+    }
+    fn rotate_input_session(&mut self, target: TextTargetStamp) {
         self.input.receipt = None;
         self.ide.pending.clear();
+        self.target_life = Rc::new(());
         self.input.session = target;
         self.frame.stamp.target = target;
         if let Some(p) = &mut self.input.pending {
@@ -239,7 +248,9 @@ impl EditorView {
             self.pointer_up();
         }
         self.frame.hits.clear();
+        self.ide.completion.take_if(|s| s.snapshot.is_some());
         self.frame.completion.bounds = None;
+        self.published_completion.set(None);
         self.needs_layout = true;
         self.frame.incarnation = next_incarnation();
     }
@@ -249,10 +260,11 @@ impl EditorView {
             return;
         }
         self.cancel_preedit();
-        self.input.receipt = None;
-        self.ide.pending.clear();
+        self.advance_input_session();
         self.input.protected = value;
-        self.input.session.session_gen += 1;
+        if value {
+            self.ide.completion = None;
+        }
         // Do not re-expose a previously protected publication before a fresh
         // layout. Cancelled marked text must never survive a privacy transition.
         self.frame.map = Default::default();
@@ -427,9 +439,10 @@ impl EditorView {
 }
 impl TextInputTarget for EditorView {
     fn retire_surface(&mut self) {
+        self.retire_band_layers();
+        self.cancel_pending_host_proposals();
         {
             let mut store = self.store.borrow_mut();
-            store.cancel_view_proposals(self.key);
             if let Some(g) = store
                 .view(self.key)
                 .and_then(|v| v.composition())
@@ -439,21 +452,18 @@ impl TextInputTarget for EditorView {
             }
         }
         self.cancel_preedit();
-        self.input.receipt = None;
-        self.ide.pending.clear();
+        self.life = Rc::new(());
         self.ide.transition = None;
         self.ide.completion = None;
         self.ide.snippet = Default::default();
         self.pointer_up();
         self.blink.focused = false;
         self.input.generation = None;
-        self.input.session.session_gen = self.input.session.session_gen.wrapping_add(1);
         self.node = None;
         self.frame = Default::default();
         self.frame.protected = true;
+        self.advance_input_session();
         self.freeze_target();
-        self.frame.incarnation = next_incarnation();
-        self.needs_layout = true;
     }
 
     fn supports_commit_receipts(&self) -> bool {

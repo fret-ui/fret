@@ -811,6 +811,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-editor-lsp"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "fret-editor",
+ "fret-editor-core",
+ "fret-render",
+ "ls-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "fret-editor-treesitter"
 version = "0.1.0"
 dependencies = [
@@ -917,6 +931,7 @@ dependencies = [
  "dunce",
  "fret-bindgen",
  "fret-data",
+ "fret-editor-lsp",
  "fret-syntax",
  "fret-tooling",
  "fret-ui-assets",

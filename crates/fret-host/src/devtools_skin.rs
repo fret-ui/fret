@@ -203,15 +203,6 @@ impl<'a> DiagnosticOverlay<'a> {
     ) -> Self {
         Self { root, marks, app }
     }
-
-    pub(crate) fn set_overlays(
-        &mut self,
-        marks: &'a [OverlayDescriptor],
-        app: Option<&'a mut dyn PaintOverlay>,
-    ) {
-        self.marks = marks;
-        self.app = app;
-    }
 }
 
 impl PaintOverlay for DiagnosticOverlay<'_> {

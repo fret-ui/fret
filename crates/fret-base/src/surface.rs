@@ -805,9 +805,9 @@ impl<'a> UiSurfaceRuntime<'a> {
     /// Advances time, settles geometry and mount feedback, then invokes the pre-paint hook.
     #[doc(hidden)]
     pub fn finish_with_layout_feedback<'overlay, T, E: From<BlueprintError>>(
-        mut self,
-        mut input: SurfaceFrameInput,
-        mut context: T,
+        self,
+        input: SurfaceFrameInput,
+        context: T,
         layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
         feedback: impl FnMut(&mut T, &mut UiSurfaceRuntime<'_>) -> Result<(), E>,
         pre_paint: impl FnOnce(
@@ -815,22 +815,50 @@ impl<'a> UiSurfaceRuntime<'a> {
             &mut SurfaceFrame<'_>,
         ) -> Result<Option<&'overlay mut dyn PaintOverlay>, E>,
     ) -> Result<SurfaceFrameResult, E> {
+        self.finish_with_scoped_overlays(
+            input,
+            context,
+            layout,
+            feedback,
+            pre_paint,
+            |overlay, paint| paint(overlay),
+        )
+    }
+
+    /// Advances time, settles geometry and mount feedback, then borrows painters for extraction.
+    #[doc(hidden)]
+    pub fn finish_with_scoped_overlays<T, O, E: From<BlueprintError>>(
+        mut self,
+        mut input: SurfaceFrameInput,
+        mut context: T,
+        layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
+        feedback: impl FnMut(&mut T, &mut UiSurfaceRuntime<'_>) -> Result<(), E>,
+        pre_paint: impl FnOnce(T, &mut SurfaceFrame<'_>) -> Result<O, E>,
+        with_overlay: impl FnOnce(
+            O,
+            &mut dyn FnMut(Option<&mut dyn PaintOverlay>) -> SurfaceFrameResult,
+        ) -> SurfaceFrameResult,
+    ) -> Result<SurfaceFrameResult, E> {
         if let Some(clock) = self.clock.or(input.clock()) {
             self.clock = Some(clock);
             input = input.with_clock(clock);
             self.metrics = self.metrics.or(Some(input));
             self.advance(Duration::ZERO);
         }
-        self.frame.try_finish_with_layout(input, |frame| {
-            solve_surface_layout(
-                (frame, self.controls),
-                input,
-                &mut context,
-                layout,
-                feedback,
-            )?;
-            pre_paint(context, frame)
-        })
+        self.frame.try_finish_with_scoped_overlay(
+            input,
+            |frame| {
+                solve_surface_layout(
+                    (frame, self.controls),
+                    input,
+                    &mut context,
+                    layout,
+                    feedback,
+                )?;
+                pre_paint(context, frame)
+            },
+            with_overlay,
+        )
     }
 }
 

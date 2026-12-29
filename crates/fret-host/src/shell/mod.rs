@@ -672,6 +672,7 @@ impl HostedSurface {
         node: NodeId,
         epoch: u64,
     ) -> Option<fret_core::TextInputStamp> {
+        self.custom_ime_discard.take_if(|d| d.node == node);
         let old = self.custom_ime.take_if(|s| s.node == node)?;
         old.stamp.filter(|_| old.ime_epoch == epoch)
     }
@@ -1359,8 +1360,6 @@ impl HostedSurface {
         let layout_started = context.inspector.measure();
         #[cfg(feature = "devtools")]
         let mut paint_started = None;
-        #[cfg(feature = "devtools")]
-        let mut overlay = devtools_skin::DiagnosticOverlay::new(self.root, &[], None);
         let runtime = UiSurfaceRuntime::new(
             SurfaceFrame {
                 tree: &mut self.tree,
@@ -1394,12 +1393,12 @@ impl HostedSurface {
                 phase.transition(fret_render::ProfileSpan::Extract);
             }
         };
-        let result = runtime.finish_with_layout_feedback(
+        let result = runtime.finish_with_scoped_overlays(
             input,
             context,
             AppLayout::solve,
             AppLayout::feedback,
-            |context, _frame| -> Result<Option<&mut dyn PaintOverlay>, HostError> {
+            |context, _frame| -> Result<_, HostError> {
                 #[cfg(feature = "devtools")]
                 {
                     let AppLayout {
@@ -1423,8 +1422,7 @@ impl HostedSurface {
                         }
                         paint_started = layout_started.map(|_| Instant::now());
                         before_paint(_frame);
-                        overlay.set_overlays(&inspector.marks, app.paint_overlay(surface));
-                        return Ok(Some(&mut overlay));
+                        return Ok((app, Some((root, &inspector.marks[..]))));
                     }
                     inspector.flush_pending_bundle_release(
                         _frame.tree,
@@ -1435,13 +1433,37 @@ impl HostedSurface {
                         live_mount,
                     )?;
                     before_paint(_frame);
-                    Ok(app.paint_overlay(surface))
+                    Ok((app, None))
                 }
                 #[cfg(not(feature = "devtools"))]
                 {
                     before_paint(_frame);
-                    Ok(context.app.paint_overlay(surface))
+                    Ok((context.app, ()))
                 }
+            },
+            |(app, _inspector), paint| {
+                let mut extract = |overlay: Option<&mut dyn PaintOverlay>| {
+                    #[cfg(feature = "devtools")]
+                    if let Some((root, marks)) = _inspector {
+                        let mut overlay = overlay;
+                        let mut diagnostic = devtools_skin::DiagnosticOverlay::new(
+                            root,
+                            marks,
+                            overlay.as_mut().map(|o| &mut **o as &mut dyn PaintOverlay),
+                        );
+                        return paint(Some(&mut diagnostic));
+                    }
+                    paint(overlay)
+                };
+                // End the borrow of the registration table before borrowing the legacy painter.
+                {
+                    let mut app_mux = crate::PaintOverlayMux::new();
+                    app.paint_overlays(surface, &mut app_mux);
+                    if !app_mux.is_empty() {
+                        return extract(Some(&mut app_mux));
+                    }
+                }
+                extract(app.paint_overlay(surface))
             },
         )?;
         drop(phase);
@@ -2091,6 +2113,12 @@ pub trait HostApp {
     /// Runs before the session destroys a surface, while its tree and store are still available.
     /// Application-owned mounts can unmount here and dispatch their final deltas.
     fn on_surface_destroyed(&mut self, _id: SurfaceId, _ui: &mut HostedSurface) {}
+
+    /// Register up to eight node overlays after layout, including on clean frames.
+    /// Use [`crate::PaintOverlayMux::set_fallback`] to dispatch additional nodes from
+    /// persistent application storage. An empty mux delegates to `paint_overlay`.
+    /// Both hooks borrow application state only for the current surface.
+    fn paint_overlays<'a>(&'a mut self, _id: SurfaceId, _mux: &mut crate::PaintOverlayMux<'a>) {}
 
     /// Borrows a painter for overlays drawn after a widget's children in this surface.
     /// Invalidate paint or request an animation frame when application-owned overlay state changes.

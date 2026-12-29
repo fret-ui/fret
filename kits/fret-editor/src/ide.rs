@@ -118,6 +118,8 @@ impl EditorView {
             Transition::Typing(text) => {
                 if completion && let Some(session) = &mut self.ide.completion {
                     session.filter(&format!("{}{text}", session.query()));
+                    self.ide.generations.completion_gen += 1;
+                    session.batch_gen = self.ide.generations.completion_gen;
                 }
                 if !ghost {
                     return;
@@ -359,7 +361,7 @@ impl EditorView {
         &mut self,
         cache: &mut TextLayoutCache,
     ) -> Option<OverlaySnapshot<'_, CompletionSession>> {
-        self.ide.completion.as_ref()?;
+        self.completion()?;
         Some(OverlaySnapshot {
             anchor: self.primary_caret_rect(cache)?,
             content: self.ide.completion.as_ref()?,
@@ -367,14 +369,51 @@ impl EditorView {
         })
     }
     /// Installs a provider response. The query is the replacement prefix before each caret.
-    pub fn start_completion(&mut self, session: CompletionSession) {
+    pub fn start_completion(&mut self, mut session: CompletionSession) {
+        if let Some(binding) = &mut session.snapshot {
+            if !binding.matches(self) {
+                return;
+            }
+            binding.target = Some(self.input.session);
+        }
         self.needs_layout = true;
         self.ide.generations.completion_gen += 1;
+        session.batch_gen = self.ide.generations.completion_gen;
         self.ide.completion = Some(session);
+    }
+    pub(super) fn dismiss_expired_completion(&mut self) {
+        if self.ide.completion.is_some() && self.completion().is_none() {
+            // Expiry retires the popup. A host-approved snippet from this same
+            // generation may still be waiting for the next store synchronization.
+            self.ide.completion = None;
+            self.frame.completion.bounds = None;
+            self.needs_layout = true;
+        }
     }
     /// Current candidate list.
     pub fn completion(&self) -> Option<&CompletionSession> {
-        self.ide.completion.as_ref()
+        self.ide
+            .completion
+            .as_ref()
+            .filter(|s| s.snapshot.as_ref().is_none_or(|b| b.matches(self)))
+    }
+    pub(crate) fn matches_live_completion(
+        &self,
+        id: fret_editor_core::StoreId,
+        target: Option<fret_core::text::TextTargetStamp>,
+    ) -> bool {
+        !self.input.protected
+            && target.is_none_or(|t| t == self.input.session)
+            && self.store.try_borrow().is_ok_and(|s| {
+                s.id() == id
+                    && s.view(self.key).is_some_and(|v| {
+                        v.document() == self.doc
+                            && (self.pending_selection || v.selection() == &self.selection)
+                    })
+                    && s.document(self.doc).is_some_and(|d| {
+                        d.revision() == self.revision && d.rope().id() == self.rope.id()
+                    })
+            })
     }
     /// Whether Tab can visit another placeholder or the final exit.
     pub fn snippet_active(&self) -> bool {
@@ -425,6 +464,7 @@ impl EditorView {
         if self.active_preedit().is_some() {
             return Ok(false);
         }
+        self.dismiss_expired_completion();
         if let Some(session) = &mut self.ide.completion {
             self.needs_layout = true;
             if session.navigate(key, page_size) {
@@ -482,47 +522,115 @@ impl EditorView {
             let Some(item) = session.selected() else {
                 return Ok(false);
             };
-            let Some(instances) = item.instance_count(view.selection.len()) else {
+            let structured = item.edit_range.is_some()
+                || item.replace_range.is_some()
+                || !item.additional_edits.is_empty();
+            if structured && (session.snapshot.is_none() || view.selection.len() != 1)
+                || session.snapshot.as_ref().is_some_and(|b| !b.matches(view))
+            {
+                return view.reject_edit();
+            }
+            let expanded = if let Some(raw) = &item.snippet_template {
+                let Some(expanded) = CompletionItem::try_snippet(raw) else {
+                    return view.reject_edit();
+                };
+                Some(expanded)
+            } else {
+                None
+            };
+            let insertion = expanded.as_ref().unwrap_or(item);
+            let Some(instances) = insertion.instance_count(view.selection.len()) else {
                 return view.reject_edit();
             };
-            let mut ranges = Vec::new();
-            let mut previous_end = 0;
-            for r in view.selection().iter() {
+            let text = insertion.insertion();
+            let mut plan = Vec::new();
+            if let Some(replace) = &item.replace_range
+                && item.edit_range.as_ref().is_none_or(|insert| {
+                    insert.start != replace.start
+                        || insert.end > replace.end
+                        || replace.end > view.rope().len_bytes()
+                        || view.rope().snap_grapheme_floor(replace.end) != replace.end
+                })
+            {
+                return view.reject_edit();
+            }
+            for (i, r) in view.selection().iter().enumerate() {
                 let mut range = r.range();
-                if r.is_collapsed() {
+                if let Some(insert) = &item.edit_range {
+                    if !(insert.start..=insert.end).contains(&r.head) {
+                        return view.reject_edit();
+                    }
+                    range = match session.mode {
+                        CompletionInsertMode::Insert => insert.clone(),
+                        CompletionInsertMode::Replace => {
+                            item.replace_range.as_ref().unwrap_or(insert).clone()
+                        }
+                    };
+                } else if r.is_collapsed() {
                     let Some(start) = r.head.checked_sub(session.query().len()) else {
                         return Ok(false);
                     };
-                    if start < previous_end
-                        || !view
-                            .rope()
-                            .slice(start..r.head)
-                            .is_ok_and(|s| s.to_cow() == session.query())
+                    if !view
+                        .rope()
+                        .slice(start..r.head)
+                        .is_ok_and(|s| s.to_cow() == session.query())
                     {
                         return Ok(false);
                     }
                     range.start = start;
                 }
-                previous_end = range.end;
-                ranges.push(range);
+                plan.push((range, text, Some(i)));
             }
-            let text = item.insertion();
-            if !view.allow_exact_insert(&ranges, text) {
+            plan.extend(
+                item.additional_edits
+                    .iter()
+                    .map(|(r, t)| (r.clone(), t.as_str(), None)),
+            );
+            plan.sort_unstable_by_key(|(r, _, _)| r.start);
+            let bytes = plan
+                .iter()
+                .try_fold(0usize, |n, (_, t, _)| n.checked_add(t.len()));
+            if !view.within_expanded_byte_budget(bytes)
+                || plan
+                    .windows(2)
+                    .any(|p| p[0].0.end > p[1].0.start || p[0].0.start == p[1].0.start)
+                || plan.iter().any(|(r, _, _)| {
+                    r.start > r.end
+                        || r.end > view.rope().len_bytes()
+                        || [r.start, r.end]
+                            .iter()
+                            .any(|&b| view.rope().snap_grapheme_floor(b) != b)
+                })
+            {
                 return view.reject_edit();
             }
+            let ranges: Vec<_> = plan.iter().map(|(r, _, _)| r.clone()).collect();
+            let proposed = plan.iter().map(|(_, t, _)| t.to_string()).collect();
             let mut snippet = SnippetSession::with_capacity(instances);
-            let mut edits = Vec::new();
-            let mut removed = 0;
-            for (i, r) in ranges.iter().enumerate() {
-                snippet.add(
-                    item,
-                    r.start - removed + i * text.len(),
-                    i == view.selection().primary_index(),
-                );
+            let mut edits = Vec::with_capacity(plan.len());
+            let (mut removed, mut inserted) = (0, 0);
+            for (r, replacement, cursor) in plan {
+                if let Some(i) = cursor {
+                    snippet.add(
+                        insertion,
+                        r.start - removed + inserted,
+                        i == view.selection().primary_index(),
+                    );
+                }
                 removed += r.len();
-                edits.push(TextEdit::replace(r.start, r.end, text));
+                inserted += replacement.len();
+                edits.push(TextEdit::replace(r.start, r.end, replacement));
             }
             let changes = ChangeSet::from_edits(view.rope().len_bytes(), edits)?;
+            // The hook may also retire the provider while inspecting the proposed payload.
+            if !view.allow_exact_batch(&ranges, changes.inserted_text(), proposed)
+                || session
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|binding| !binding.matches(view))
+            {
+                return view.reject_edit();
+            }
             let candidate = view.after(&changes)?;
             if !snippet.valid_on(&candidate) {
                 return view.reject_edit();
@@ -544,7 +652,7 @@ impl EditorView {
             view.flush_selection()?;
             view.ide.transition = Some(Transition::Completion(snippet));
             let outcome = view.dispatch_edit(
-                Transaction::new(changes.clone(), EditOrigin::UserInput, time_ms)
+                Transaction::new(changes, EditOrigin::UserInput, time_ms)
                     .with_selection(selection)
                     .with_history(HistoryPolicy::RecordSeparate),
                 EditMapping::Ordinary,

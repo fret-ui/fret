@@ -121,8 +121,8 @@ jobs:
 
       - uses: ./.github/actions/install-linux-deps
 
-      - name: Verify LSP stdio launch contract
-        run: cargo test --locked --manifest-path kits/Cargo.toml -p fret-lsp --test stdio
+      - name: Verify LSP stdio launch and live editor protocol
+        run: cargo test --locked --manifest-path kits/Cargo.toml -p fret-lsp --test stdio --test editor_lsp_e2e
 
       - name: Clippy (core, vello, complex-scripts, kits & fuzz)
         run: |
@@ -137,6 +137,10 @@ jobs:
           cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-diff --no-default-features --all-targets -- -D warnings
           cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-diff --features editor-view --all-targets -- -D warnings
           cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor-diff --features editor-view
+          cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-lsp --no-default-features --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-lsp --features editor-view --all-targets -- -D warnings
+          cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor-lsp --no-default-features
+          cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor-lsp --features editor-view
           cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
           cargo check --locked --manifest-path fuzz/Cargo.toml --features fuzzing --bins
           cargo check --locked --manifest-path kits/Cargo.toml -p fret-cli --features gpu
@@ -185,8 +189,9 @@ jobs:
           cargo check --locked --target wasm32-unknown-unknown -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-wgpu -p fret-a11y -p fret-driver
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --features vello
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --example embedded_3d_sandbox
-          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-datetime -p fret-dockspace -p fret-dopesheet -p fret-editor -p fret-editor-core -p fret-editor-diff -p fret-game -p fret-graph -p fret-table -p fret-timeline -p fret-grid -p fret-fluent -p fret-tooling -p fret-ui-assets
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-datetime -p fret-dockspace -p fret-dopesheet -p fret-editor -p fret-editor-core -p fret-editor-diff -p fret-editor-lsp -p fret-game -p fret-graph -p fret-table -p fret-timeline -p fret-grid -p fret-fluent -p fret-tooling -p fret-ui-assets
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-diff --features editor-view
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-lsp --features editor-view
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-game --features graph
 
       - name: Check all web player targets
@@ -469,6 +474,12 @@ jobs:
         env:
           FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
         run: cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor-diff --features gpu-tests --test render gpu_diff_parity
+
+      - name: Compare inline peek scenes on CPU and GPU
+        env:
+          FRET_PEEK_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
+          FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
+        run: cargo test --locked -p fret-host --features gpu-tests --test inline_peek
 
       - name: Compare sticky scroll scenes on CPU and GPU
         env:

@@ -1335,7 +1335,8 @@ impl ChangeSet {
 }
 
 impl ChangeDesc {
-    pub(crate) fn retained_bytes(&self) -> usize {
+    /// Heap storage retained by the mapping sections.
+    pub fn retained_bytes(&self) -> usize {
         self.sections.capacity() * std::mem::size_of::<ChangeSection>()
     }
 }
@@ -1360,3 +1361,34 @@ impl ChangeSet {
 
 #[cfg(test)]
 thread_local! {pub(crate) static SECTION_VISITS:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
+
+#[test]
+fn sorted_nested_endpoints_visit_each_section_at_most_once_plus_one_per_endpoint() {
+    // Mirror the provider sweep with the kernel's actual section counter enabled.
+    let n = 8192;
+    let changes =
+        ChangeSet::from_edits(2 * n, (0..n).map(|i| TextEdit::insert(2 * i, "x"))).unwrap();
+    let mut endpoints: Vec<_> = (0..n)
+        .rev()
+        .flat_map(|i| [(n + i, true), (2 * n, false)])
+        .collect();
+    endpoints.sort_unstable();
+    let mut cursor = changes.desc().map_cursor();
+    SECTION_VISITS.with(|v| v.set(0));
+    for (pos, start) in endpoints {
+        let mapped = cursor.map_pos(
+            pos,
+            if start {
+                MapAssoc::After
+            } else {
+                MapAssoc::Before
+            },
+        );
+        assert_eq!(mapped, if start { pos + pos / 2 + 1 } else { 3 * n });
+    }
+    let visits = SECTION_VISITS.with(|v| v.get());
+    assert!(
+        visits <= changes.desc().sections().len() + 2 * n,
+        "{visits}"
+    );
+}

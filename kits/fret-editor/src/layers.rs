@@ -33,6 +33,7 @@ pub enum LayerSizing {
 /// after all extensions have seen the same projection.
 #[derive(Debug)]
 pub struct LayerPreparation<'a> {
+    pub(crate) attachment: EditorAttachment,
     pub(crate) frame: &'a PreparedViewportSnapshot,
     pub(crate) config: &'a EditorViewConfig,
     pub(crate) style: &'a fret_core::text::TextStyle,
@@ -42,6 +43,10 @@ pub struct LayerPreparation<'a> {
     pub(crate) read_only: bool,
 }
 impl<'a> LayerPreparation<'a> {
+    /// Lifetime fence for actions published during this preparation.
+    pub fn attachment(&self) -> EditorAttachment {
+        self.attachment.clone()
+    }
     /// Current band rectangles and scroll position.
     pub fn snapshot(&self) -> &'a PreparedViewportSnapshot {
         self.frame
@@ -85,6 +90,10 @@ impl<'a> LayerPreparation<'a> {
 }
 /// Extension rendered after the built-ins in its declared pass.
 pub trait EditorLayer {
+    /// Exclusive reservations to retire when this layer is removed.
+    fn band_owner(&self) -> Option<BlockOwnerId> {
+        None
+    }
     /// Refresh bounded virtual content before hit regions and paint are published.
     fn prepare(
         &mut self,
@@ -96,6 +105,8 @@ pub trait EditorLayer {
     fn sizing_result(&mut self, _request: LayerSizing, _accepted: bool) {}
     /// Stable position within the sandwich.
     fn pass(&self) -> EditorLayerPass;
+    /// Prepare pinned foreground geometry before dependent layers see the final viewport.
+    fn prepare_occlusion(&mut self, _frame: &LayerPreparation<'_>, _cache: &mut TextLayoutCache) {}
     /// Height of opaque foreground content covering the top of the code viewport.
     fn top_occlusion(&self, _snapshot: &PreparedViewportSnapshot) -> f32 {
         0.
@@ -370,6 +381,25 @@ pub(crate) fn compute_fold_chevron_rect(
 
 use fret_core::text::{ParagraphShapeRequest, ShapedParagraph, TextLayoutCache, TextStyle};
 
+#[derive(Clone, Copy)]
+pub(super) struct MenuPlacement {
+    bounds: Rect,
+    first: usize,
+    height: f32,
+    batch_gen: u64,
+}
+impl MenuPlacement {
+    pub(super) fn hit(self, [x, y]: [f32; 2]) -> Option<(u64, usize)> {
+        let r = self.bounds;
+        (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height).then(|| {
+            (
+                self.batch_gen,
+                self.first + ((y - r.y) / self.height) as usize,
+            )
+        })
+    }
+}
+
 /// A bounded set of retained labels. Hosts can instead use a native popup.
 #[derive(Default)]
 pub(crate) struct CompletionMenu {
@@ -378,6 +408,7 @@ pub(crate) struct CompletionMenu {
     selected: usize,
     count: usize,
     height: f32,
+    batch_gen: u64,
     rows: Vec<(String, ShapedParagraph)>,
 }
 impl CompletionMenu {
@@ -390,6 +421,7 @@ impl CompletionMenu {
         style: &TextStyle,
         scale: f32,
     ) {
+        self.batch_gen = session.batch_gen;
         self.height = caret.height.max(12.) + 4.;
         let above = caret.y - code.y;
         let below = code.height - above - caret.height;
@@ -436,10 +468,19 @@ impl CompletionMenu {
         };
         self.bounds = Some(Rect::new(x, y, width, height));
     }
-    pub fn hit(&self, [x, y]: [f32; 2]) -> Option<usize> {
-        let r = self.bounds?;
-        (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
-            .then(|| self.first + ((y - r.y) / self.height) as usize)
+    pub(super) fn placement(&self) -> Option<MenuPlacement> {
+        Some(MenuPlacement {
+            bounds: self.bounds?,
+            first: self.first,
+            height: self.height,
+            batch_gen: self.batch_gen,
+        })
+    }
+    pub fn hit_identity(&self, pos: [f32; 2]) -> Option<(u64, usize)> {
+        self.placement()?.hit(pos)
+    }
+    pub fn hit(&self, pos: [f32; 2]) -> Option<usize> {
+        self.hit_identity(pos).map(|(_, row)| row)
     }
     fn paint(&self, t: EditorTheme, ctx: &mut EditorPaintContext<'_>) {
         let Some(r) = self.bounds else { return };
@@ -454,4 +495,24 @@ impl CompletionMenu {
             }
         });
     }
+}
+
+pub(crate) fn unique_layer_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.try_update(Relaxed, Relaxed, |v| v.checked_add(1))
+        .expect("layer identity exhausted")
+}
+
+// Sharing the serial across layers prevents namespaces with the same high bits
+// from resolving a stale action against a different layer's current publication.
+/// Allocate a unique action for one publication, preserving the high 16 namespace bits.
+pub fn fresh_publication_action(base: u64) -> crate::OverlayActionId {
+    const SERIAL_MASK: u64 = (1 << 48) - 1;
+    let serial = unique_layer_id();
+    assert!(
+        serial <= SERIAL_MASK,
+        "overlay publication counter exhausted"
+    );
+    crate::OverlayActionId::new((base & !SERIAL_MASK) | serial)
 }

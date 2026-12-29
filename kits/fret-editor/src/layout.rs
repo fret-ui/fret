@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use transform::{leading_indent_columns, paint_spans, transform};
 #[derive(Default)]
 pub(super) struct LayoutWork {
+    pub provider_scopes: Option<ScopeHeaderIndex>,
     column_widths: Vec<f32>,
     pub pending_sizing: bool,
     pub folds_dirty: bool,
@@ -81,8 +82,9 @@ impl EditorView {
         self.needs_layout = true;
     }
     pub(super) fn ensure_frame(&mut self, cache: &mut TextLayoutCache) {
+        self.dismiss_expired_completion();
         if !self.is_attached() || self.needs_layout || !self.work.probe.is_compatible_with(cache) {
-            self.prepare_frame(self.surface_bounds, cache);
+            self.layout_frame(self.surface_bounds, cache);
         }
     }
     /// Add coordinator solver rounds to the next publication. Resets on every prepare, including idle frames.
@@ -95,6 +97,15 @@ impl EditorView {
         bounds: Rect,
         cache: &mut TextLayoutCache,
     ) -> &PreparedViewportSnapshot {
+        self.layout_frame(bounds, cache);
+        self.publish_completion();
+        &self.frame
+    }
+    // Input also needs current geometry, but cannot publish a new menu to the host.
+    fn layout_frame(&mut self, bounds: Rect, cache: &mut TextLayoutCache) {
+        self.frame
+            .provider_scopes
+            .clone_from(&self.work.provider_scopes);
         self.prepare_pass(bounds, cache, false);
         if !self.detached {
             self.work.pending_sizing = false;
@@ -107,7 +118,6 @@ impl EditorView {
             }
             self.finish_projection(cache);
         }
-        &self.frame
     }
     fn prepare_layers(&mut self, cache: &mut TextLayoutCache, read_only: bool) {
         let Some(style) = self.work.style.as_ref() else {
@@ -115,6 +125,7 @@ impl EditorView {
         };
         let mut requests = Vec::new();
         let mut context = LayerPreparation {
+            attachment: self.publication_attachment(),
             frame: &self.frame,
             config: &self.config,
             style,
@@ -151,17 +162,42 @@ impl EditorView {
     }
     fn finish_projection(&mut self, cache: &mut TextLayoutCache) {
         self.frame.top_occlusion = 0.;
+        if let Some(style) = self.work.style.as_ref() {
+            let context = LayerPreparation {
+                attachment: self.publication_attachment(),
+                frame: &self.frame,
+                config: &self.config,
+                style,
+                metrics: [self.mono_advance, self.default_line_height],
+                requests: &mut Vec::new(),
+                layer: 0,
+                read_only: true,
+            };
+            for (_, pass, layer) in &mut self.extensions.layers {
+                if *pass == EditorLayerPass::ForegroundOverlay {
+                    layer.prepare_occlusion(&context, cache);
+                }
+            }
+        }
+        self.frame.top_occlusion = self.foreground_occlusion();
         self.prepare_layers(cache, true);
-        self.frame.top_occlusion = self
-            .extensions
+        // Legacy foreground layers discover their height in prepare. Give dependents
+        // one final read-only pass before publishing any hit regions.
+        let resolved = self.foreground_occlusion();
+        if resolved != self.frame.top_occlusion {
+            self.frame.top_occlusion = resolved;
+            self.prepare_layers(cache, true);
+        }
+        self.freeze_hits();
+    }
+    fn foreground_occlusion(&self) -> f32 {
+        self.extensions
             .layers
             .iter()
             .filter(|(_, rank, _)| *rank == EditorLayerPass::ForegroundOverlay)
             .map(|(_, _, l)| l.top_occlusion(&self.frame))
             .fold(0., f32::max)
-            .min(self.frame.regions.code_rect.height);
-        // Pending sizing schedules the next publication. Input still targets this one.
-        self.freeze_hits();
+            .min(self.frame.regions.code_rect.height)
     }
     /// Reproject bands without another deferred measurement grant. Visible
     /// paragraphs always contribute their actual geometry, even on this pass.
@@ -198,6 +234,7 @@ impl EditorView {
         frozen: bool,
     ) -> &PreparedViewportSnapshot {
         self.synchronize();
+        self.dismiss_expired_completion();
         let stats = self.frame.stats();
         self.frame.measured = 0;
         self.frame.telemetry = EditorFrameTelemetry {

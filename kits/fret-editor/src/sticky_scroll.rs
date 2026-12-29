@@ -122,7 +122,7 @@ impl Pin {
         limit: usize,
         frame: &LayerPreparation<'_>,
         cache: &mut TextLayoutCache,
-        pass: &SyntaxPassResult,
+        pass: Option<&SyntaxPassResult>,
     ) {
         let f = frame.snapshot();
         self.line = line;
@@ -145,10 +145,13 @@ impl Pin {
             &mut self.number,
         );
     }
-    fn restyle(&mut self, f: &PreparedViewportSnapshot, pass: &SyntaxPassResult) {
+    fn restyle(&mut self, f: &PreparedViewportSnapshot, pass: Option<&SyntaxPassResult>) {
         let bytes = self.bytes.clone();
         self.paint.clear();
         self.metrics.clear();
+        let Some(pass) = pass else {
+            return;
+        };
         for span in pass.spans_in(bytes.clone()) {
             let range = self
                 .map
@@ -169,7 +172,7 @@ impl Pin {
     }
 }
 struct CacheKey {
-    pass: SyntaxPassResult,
+    pass: Option<SyntaxPassResult>,
     revision: u64,
     font: FontScope,
     style: TextStyle,
@@ -216,12 +219,6 @@ impl StickyScrollHandle {
         self.0.borrow().hits.len()
     }
 }
-fn unique_id() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.try_update(Relaxed, Relaxed, |v| v.checked_add(1))
-        .expect("sticky identity exhausted")
-}
 /// Single-owner foreground layer. Obtain a handle before registration.
 pub struct StickyScrollLayer {
     layer_id: u64,
@@ -256,7 +253,7 @@ impl StickyScrollLayer {
     /// Create a layer with caller-defined limits.
     pub fn new(config: StickyScrollConfig) -> Self {
         Self {
-            layer_id: unique_id(),
+            layer_id: crate::layers::unique_layer_id(),
             handle: Default::default(),
             config,
             key: None,
@@ -276,7 +273,7 @@ impl StickyScrollLayer {
         line: usize,
         frame: &LayerPreparation<'_>,
         cache: &mut TextLayoutCache,
-        pass: &SyntaxPassResult,
+        pass: Option<&SyntaxPassResult>,
     ) -> Option<usize> {
         self.clock += 1;
         if let Some(i) = self.pins.iter().position(|p| p.used != 0 && p.line == line) {
@@ -326,18 +323,21 @@ impl EditorLayer for StickyScrollLayer {
     fn pass(&self) -> EditorLayerPass {
         EditorLayerPass::ForegroundOverlay
     }
-    fn prepare(&mut self, frame: &mut LayerPreparation<'_>, cache: &mut TextLayoutCache) {
-        if !frame.is_read_only() {
-            return;
-        }
+    fn prepare_occlusion(&mut self, frame: &LayerPreparation<'_>, cache: &mut TextLayoutCache) {
         self.rows.clear();
         self.handle.0.borrow_mut().hits.clear();
         let f = frame.snapshot();
-        let Some(pass) = f.syntax_pass() else {
+        let Some(scopes) = f.scope_headers() else {
             self.key = None;
             self.pins.clear();
             *self.handle.0.borrow_mut() = Publication::default();
             return;
+        };
+        let pass = f.syntax_pass();
+        let same_pass = |k: &CacheKey| match (&k.pass, pass) {
+            (Some(a), Some(b)) => a.same_publication(b),
+            (None, None) => true,
+            _ => false,
         };
         let code = f.regions.code_rect;
         let surface = f.regions.surface_bounds;
@@ -351,8 +351,11 @@ impl EditorLayer for StickyScrollLayer {
         self.x = code.x + frame.config().code_padding_left - f.scroll.0 as f32;
         if self.key.as_ref().is_none_or(|k| {
             k.revision != f.revision
-                || (!k.pass.same_publication(pass)
-                    && (pass.affects_metrics() || k.pass.affects_metrics()))
+                || (!same_pass(k)
+                    && (pass.is_some_and(SyntaxPassResult::affects_metrics)
+                        || k.pass
+                            .as_ref()
+                            .is_some_and(SyntaxPassResult::affects_metrics)))
                 || k.font != f.font_scope()
                 || k.style != *frame.style()
                 || k.scale != frame.scale()
@@ -360,7 +363,7 @@ impl EditorLayer for StickyScrollLayer {
         }) {
             self.pins.clear();
             self.key = Some(CacheKey {
-                pass: pass.clone(),
+                pass: pass.cloned(),
                 revision: f.revision,
                 font: f.font_scope(),
                 style: frame.style().clone(),
@@ -369,23 +372,22 @@ impl EditorLayer for StickyScrollLayer {
                 theme: f.theme,
             });
         } else if let Some(key) = &mut self.key
-            && (key.theme != f.theme || !key.pass.same_publication(pass))
+            && (key.theme != f.theme || !same_pass(key))
         {
             for p in self.pins.iter_mut().filter(|p| p.used != 0) {
                 p.restyle(f, pass);
             }
             key.theme = f.theme;
-            key.pass = pass.clone();
+            key.pass = pass.cloned();
         }
-        let generation = unique_id();
+        let generation = crate::layers::unique_layer_id();
         let mut previous = None;
         for slot in 0..limit {
             let top = code.y + h * slot as f32;
             let Some(line) = f.top_scope_anchor_line(top) else {
                 break;
             };
-            pass.scope_headers()
-                .enclosing_header_lines(line, limit, &mut self.scopes);
+            scopes.enclosing_header_lines(line, limit, &mut self.scopes);
             let Some(&scope) = self.scopes.iter().find(|s| {
                 previous.is_none_or(|prev| s.header_line > prev) && !f.is_line_folded(s.header_line)
             }) else {
@@ -411,14 +413,7 @@ impl EditorLayer for StickyScrollLayer {
             let Some(pin) = self.pin(scope.header_line, frame, cache, pass) else {
                 break;
             };
-            // Disjoint namespaces must never turn two unique serials into the same token.
-            const SERIAL_MASK: u64 = (1 << 48) - 1;
-            let serial = unique_id();
-            assert!(
-                serial <= SERIAL_MASK,
-                "sticky publication counter exhausted"
-            );
-            let action = OverlayActionId::new((self.config.action_id_base & !SERIAL_MASK) | serial);
+            let action = crate::layers::fresh_publication_action(self.config.action_id_base);
             let hit = StickyScrollHit {
                 layer_id: self.layer_id,
                 publication_gen: generation,

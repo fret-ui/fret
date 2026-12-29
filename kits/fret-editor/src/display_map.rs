@@ -859,6 +859,7 @@ impl HighlightBox {
 /// native callbacks, uses the same pinned paragraphs and presentation coordinates.
 #[derive(Default)]
 pub struct PreparedViewportSnapshot {
+    pub(crate) provider_scopes: Option<ScopeHeaderIndex>,
     pub(crate) top_occlusion: f32,
     pub(crate) sticky_hover: Option<crate::StickyScrollHit>,
     pub(crate) syntax: Option<SyntaxPassResult>,
@@ -918,7 +919,13 @@ impl PreparedViewportSnapshot {
     }
     /// Structural declarations for this publication.
     pub fn scope_headers(&self) -> Option<&ScopeHeaderIndex> {
-        self.syntax_pass().map(SyntaxPassResult::scope_headers)
+        if self.protected {
+            return None;
+        }
+        self.provider_scopes
+            .as_ref()
+            .filter(|s| s.rope_id() == self.rope.id())
+            .or_else(|| self.syntax_pass().map(SyntaxPassResult::scope_headers))
     }
     /// True for collapsed headers and lines hidden by them.
     pub fn is_line_folded(&self, line: usize) -> bool {
@@ -933,6 +940,14 @@ impl PreparedViewportSnapshot {
     /// Opaque foreground height at the top of the code viewport in logical pixels.
     pub fn top_occlusion_px(&self) -> f32 {
         self.top_occlusion
+    }
+    /// Code viewport excluding the frozen foreground stack.
+    pub fn interactive_code_rect(&self) -> Rect {
+        let mut r = self.regions.code_rect;
+        let top = self.top_occlusion.clamp(0., r.height.max(0.));
+        r.y += top;
+        r.height = (r.height - top).max(0.);
+        r
     }
     /// Resolve an anchor even when no text row intersects a tall reservation.
     pub fn top_scope_anchor_line(&self, y: f32) -> Option<usize> {

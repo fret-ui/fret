@@ -133,6 +133,22 @@ class EditorContractTests(unittest.TestCase):
             check_boundaries.check_workspace_edges(package, errors, graph)
             self.assertEqual(bool(errors), kind is None)
 
+    def test_host_golden_renderer_is_native_test_only(self):
+        native = 'cfg(not(target_arch = "wasm32"))'
+        for kind, target, defaults, allowed in [
+            ("dev", native, False, True), (None, native, False, False),
+            ("build", native, False, False), ("dev", None, False, False),
+            ("dev", native, True, False),
+        ]:
+            errors = []
+            check_boundaries.check_workspace_edges({
+                "name": "fret-host",
+                "manifest_path": check_boundaries.ROOT / "crates/fret-host/Cargo.toml",
+                "dependencies": [{"name": "fret-test", "kind": kind, "target": target,
+                                  "uses_default_features": defaults}],
+            }, errors)
+            self.assertEqual(len(errors), 0 if allowed else 1)
+
     def test_kit_edges_include_renames_build_and_test_targets(self):
         for name in ("fret-core", "fret-a11y", "fret-host"):
             errors = []
@@ -1967,6 +1983,20 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertIn("disallowed internal dependencies ['fret-base']", stderr)
         self.assertIn("forbidden external dependencies ['winit']", stderr)
 
+    def test_editor_lsp_headless_closure(self):
+        root = "fret-editor-lsp"
+        errors = []
+        check_boundaries.check_runtime_sources({
+            check_boundaries.ROOT / "kits/fret-editor-lsp/src/view.rs": "fn render() { UiTree::new(); }",
+        }, errors)
+        self.assertEqual(len(errors), 1)
+        for dep in ("tokio", "fret-editor", "fret-core", "fret-render", "fret-host"):
+            tree = f"0 {root} v1\n1 ls-types v1\n2 {dep} v1\n"
+            status, _, stderr, commands = self.report(trees={(root, "all", "normal,build"): tree})
+            self.assertEqual(status, 1)
+            self.assertIn(f"forbidden headless dependency: {dep}", stderr)
+            self.assertEqual({"--no-default-features" in c for c in commands if root in c}, {True, False})
+
     def test_diff_engine_headless_closure(self):
         root = "fret-editor-diff"
         errors = []
@@ -2754,7 +2784,7 @@ class BoundaryReportTests(unittest.TestCase):
                 self.assertEqual(
                     {command[command.index("--package") + 1] for command in commands
                      if command[1] == "tree" and command[command.index("--edges") + 1] == "normal,build"},
-                    check_boundaries.MINIMAL_ROOTS | {"fret-lsp", "fret-tooling", "fret-editor-core", "fret-editor-diff"},
+                    check_boundaries.MINIMAL_ROOTS | {"fret-lsp", "fret-tooling", "fret-editor-core", "fret-editor-diff", "fret-editor-lsp"},
                 )
 
     def test_closures_do_not_join_mutually_exclusive_target_edges(self):

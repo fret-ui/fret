@@ -71,8 +71,18 @@ pub struct CompletionItem {
     pub detail: String,
     /// Side-panel documentation.
     pub documentation: String,
-    /// Expanded insertion. Empty ordinary items fall back to the label.
+    /// Literal insertion. Empty ordinary items default to the label unless explicitly supplied.
     pub insert_text: String,
+    /// An explicit empty insertion deletes the replacement range.
+    pub explicit_insert: bool,
+    /// Unexpanded provider snippet. Parsed only on acceptance.
+    pub snippet_template: Option<String>,
+    /// Snapshot byte range for a normal edit or the shorter insert alternative.
+    pub edit_range: Option<Range<usize>>,
+    /// Longer replacement alternative for insert/replace edits.
+    pub replace_range: Option<Range<usize>>,
+    /// Disjoint edits such as imports, committed with the primary edit.
+    pub additional_edits: Vec<(Range<usize>, String)>,
     /// Optional alternative lookup key. Empty uses the label.
     pub filter_text: String,
     /// Explicit stops in the expanded insertion.
@@ -138,36 +148,44 @@ impl CompletionItem {
 
     /// Expands numbered placeholders, nested defaults, linked mirrors and choices.
     pub fn snippet(label: impl Into<String>, template: &str) -> Self {
-        let mut item = Self::new(label, CompletionKind::Snippet);
+        let mut item = Self::try_snippet(template).unwrap_or_else(|| Self {
+            insert_text: template.into(),
+            ..Self::default()
+        });
+        item.kind = CompletionKind::Snippet;
+        item.label = label.into();
+        item
+    }
+    /// Expand a provider template, rejecting malformed syntax and unsupported transforms.
+    /// Unbound variables expand to their default or empty text.
+    pub fn try_snippet(template: &str) -> Option<Self> {
+        let mut item = Self::new(String::new(), CompletionKind::Snippet);
+        item.explicit_insert = true;
         if template.len() > MAX_EXPANSION {
-            item.insert_text = template.into();
-            return item;
+            return None;
         }
         let mut parser = Parser {
             rest: template,
             stops: MAX_STOPS,
             choices_left: MAX_EXPANSION,
         };
-        let Some(parts) = parser.parts(0) else {
-            item.insert_text = template.into();
-            return item;
-        };
+        let parts = parser.parts(0)?;
         let mut defaults = Defaults::new();
         collect_defaults(&parts, &mut defaults);
         let mut size = ExpansionSize::default();
         if size.measure(&parts, &defaults, &mut Vec::new()).is_none()
             || size.stops + usize::from(!size.exit) > MAX_STOPS
         {
-            item.insert_text = template.into();
-            return item;
+            return None;
         }
         item.insert_text.reserve_exact(size.bytes);
         item.snippet_tabstops.reserve_exact(size.stops);
         expand(&parts, &defaults, &mut item);
-        item
+        Some(item)
     }
     pub(crate) fn insertion(&self) -> &str {
-        if self.insert_text.is_empty() && self.snippet_tabstops.is_empty() {
+        if !self.explicit_insert && self.insert_text.is_empty() && self.snippet_tabstops.is_empty()
+        {
             &self.label
         } else {
             &self.insert_text
@@ -220,6 +238,30 @@ impl Parser<'_> {
                 '$' => {
                     let braced = self.eat('{');
                     let digits = self.rest.bytes().take_while(u8::is_ascii_digit).count();
+                    if digits == 0
+                        && self
+                            .rest
+                            .as_bytes()
+                            .first()
+                            .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+                    {
+                        let len = self
+                            .rest
+                            .bytes()
+                            .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                            .count();
+                        self.rest = &self.rest[len..];
+                        if braced && !self.eat('}') {
+                            if !self.eat(':') {
+                                return None;
+                            }
+                            if !text.is_empty() {
+                                parts.push(Part::Text(std::mem::take(&mut text)));
+                            }
+                            parts.extend(self.parts(depth + 1)?);
+                        }
+                        continue;
+                    }
                     if digits == 0 && !braced {
                         text.push('$');
                         continue;
@@ -508,9 +550,65 @@ pub enum IdeKey {
     CtrlRight,
 }
 
+/// Choice of primary range for insert/replace completions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CompletionInsertMode {
+    /// Preserve the suffix after the caret.
+    Insert,
+    /// Replace the whole provider range.
+    #[default]
+    Replace,
+}
+/// Exact document and request authority for an asynchronous completion.
+#[derive(Debug, Clone)]
+pub struct CompletionBinding {
+    store: fret_editor_core::StoreId,
+    key: fret_editor_core::DocumentKey,
+    revision: u64,
+    rope: fret_editor_core::RopeId,
+    request_byte: usize,
+    authority: std::sync::Weak<()>,
+    pub(crate) target: Option<fret_core::text::TextTargetStamp>,
+}
+impl CompletionBinding {
+    /// The provider keeps the only strong reference while this request is current.
+    pub fn new(
+        store: fret_editor_core::StoreId,
+        key: fret_editor_core::DocumentKey,
+        revision: u64,
+        rope: fret_editor_core::RopeId,
+        request_byte: usize,
+        authority: std::sync::Weak<()>,
+    ) -> Self {
+        Self {
+            store,
+            key,
+            revision,
+            rope,
+            request_byte,
+            authority,
+            target: None,
+        }
+    }
+    /// Check the synchronized view, live store and single request caret together.
+    pub fn matches(&self, view: &crate::EditorView) -> bool {
+        self.authority.strong_count() != 0
+            && view.document_key() == self.key
+            && view.revision() == self.revision
+            && view.rope().id() == self.rope
+            && view.selection().len() == 1
+            && view.selection().primary().is_collapsed()
+            && view.selection().primary().head == self.request_byte
+            && view.matches_live_completion(self.store, self.target)
+    }
+}
 /// Filtered provider list and keyboard selection. Ranking ties preserve provider order.
 #[derive(Debug, Clone, Default)]
 pub struct CompletionSession {
+    // Stable across navigation, unlike the generation guarding deferred edits.
+    pub(crate) batch_gen: u64,
+    pub(crate) snapshot: Option<CompletionBinding>,
+    pub(crate) mode: CompletionInsertMode,
     items: Vec<CompletionItem>,
     matches: Vec<CompletionMatch>,
     query: String,
@@ -526,6 +624,16 @@ impl CompletionSession {
         };
         session.filter(query);
         session
+    }
+    /// Bind provider coordinates once. Clones retain their original authority.
+    pub fn for_snapshot(mut self, binding: CompletionBinding) -> Self {
+        self.snapshot.get_or_insert(binding);
+        self
+    }
+    /// Choose how insert/replace alternatives are accepted.
+    pub fn with_insert_mode(mut self, mode: CompletionInsertMode) -> Self {
+        self.mode = mode;
+        self
     }
     /// Re-ranks all candidates, resetting keyboard selection.
     pub fn filter(&mut self, query: &str) {
@@ -1099,5 +1207,16 @@ mod review_tests {
         assert!(score > fuzzy_match("format", "forma_t").unwrap().0);
         assert!(fuzzy_match("format", "FORMAT").unwrap().0 > score);
         assert_eq!(fuzzy_match("ké", "KÉ_ké").unwrap().1, [0, 3]);
+    }
+
+    #[test]
+    fn provider_variables_preserve_nested_stops_and_reject_transforms() {
+        let item = CompletionItem::try_snippet(
+            r"$TM_FILENAME:${TM_FILENAME:untitled}:${TM_SELECTED_TEXT}:${DEFAULT:${1:body}}:$1",
+        )
+        .unwrap();
+        assert_eq!(item.insert_text, ":untitled::body:body");
+        assert_eq!(item.snippet_tabstops.len(), 2);
+        assert!(CompletionItem::try_snippet("${VAR/regex/fmt/flags}").is_none());
     }
 }

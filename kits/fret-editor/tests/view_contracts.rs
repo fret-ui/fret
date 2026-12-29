@@ -1249,3 +1249,141 @@ fn accesskit_fold_placeholder_never_spans_hidden_bytes() {
 
 #[path = "view_contracts/regressions.rs"]
 mod regressions;
+
+#[test]
+fn structured_completion_hook_sees_import_and_primary_in_source_order() {
+    use fret_core::text::BeforeInputDecision;
+    let store = SharedEditorStore::default();
+    let doc = store
+        .borrow_mut()
+        .open_document("abc", SettlementMode::Standalone);
+    let key = store.borrow_mut().open_view(doc).unwrap();
+    let mut v = EditorView::from_store(store.clone(), key).unwrap();
+    let token = std::sync::Arc::new(());
+    let mut item = CompletionItem::new("foo", CompletionKind::Text);
+    item.additional_edits.push((0..0, "use x;\n".into()));
+    v.set_selection(SelectionSet::caret(3));
+    let binding = CompletionBinding::new(
+        store.borrow().id(),
+        doc,
+        v.revision(),
+        v.rope().id(),
+        3,
+        std::sync::Arc::downgrade(&token),
+    );
+    let menu = CompletionSession::new(vec![item], "").for_snapshot(binding);
+    v.start_completion(menu);
+    v.set_before_input_hook(|event| {
+        assert_eq!(event.data(), "use x;\nfoo");
+        if event.data().contains('\n') {
+            BeforeInputDecision::Reject
+        } else {
+            BeforeInputDecision::Accept
+        }
+    });
+    assert!(matches!(
+        v.commit_completion_with_outcome(1),
+        Ok(TransactionOutcome::Rejected)
+    ));
+    assert_eq!(v.rope(), &"abc");
+    assert_eq!(v.revision(), 0);
+    v.clear_before_input_hook();
+    assert!(v.insert_text("f", BeforeInputKind::InsertText, 2).unwrap());
+    assert!(v.completion().is_none());
+    assert!(!v.handle_ide_key(IdeKey::Enter, 1, 3).unwrap());
+    v.start_completion(CompletionSession::new(
+        vec![CompletionItem::new("foo", CompletionKind::Text)],
+        "f",
+    ));
+    assert!(v.insert_text("o", BeforeInputKind::InsertText, 4).unwrap());
+    assert_eq!(v.completion().unwrap().query(), "fo");
+}
+
+#[test]
+fn legacy_foreground_height_reaches_dependents_in_same_frame() {
+    struct Foreground(f32);
+    impl EditorLayer for Foreground {
+        fn pass(&self) -> EditorLayerPass {
+            EditorLayerPass::ForegroundOverlay
+        }
+        fn prepare(&mut self, p: &mut LayerPreparation<'_>, _: &mut TextLayoutCache) {
+            if p.is_read_only() {
+                self.0 = 35.;
+            }
+        }
+        fn top_occlusion(&self, _: &PreparedViewportSnapshot) -> f32 {
+            self.0
+        }
+        fn paint(&self, _: &PreparedViewportSnapshot, _: &mut EditorPaintContext<'_>) {}
+    }
+    struct Observer(Rc<std::cell::Cell<f32>>);
+    impl EditorLayer for Observer {
+        fn pass(&self) -> EditorLayerPass {
+            EditorLayerPass::ForegroundOverlay
+        }
+        fn prepare(&mut self, p: &mut LayerPreparation<'_>, _: &mut TextLayoutCache) {
+            if p.is_read_only() {
+                self.0.set(p.snapshot().top_occlusion_px());
+            }
+        }
+        fn paint(&self, _: &PreparedViewportSnapshot, _: &mut EditorPaintContext<'_>) {}
+    }
+    let seen = Rc::new(std::cell::Cell::new(0.));
+    let mut v = EditorView::from_text("header\nbody\n");
+    v.add_layer(Observer(seen.clone()));
+    v.add_layer(Foreground(0.));
+    v.prepare_frame(bounds(), &mut TextLayoutCache::default());
+    assert_eq!(v.snapshot().top_occlusion_px(), 35.);
+    assert_eq!(seen.get(), 35.);
+}
+
+#[test]
+fn input_layout_cannot_publish_a_replacement_menu() {
+    let menu = |prefix: &str| {
+        CompletionSession::new(
+            (0..3)
+                .map(|i| CompletionItem::new(format!("{prefix}{i}"), Default::default()))
+                .collect(),
+            "",
+        )
+    };
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for motion in [false, true] {
+        let mut v = EditorView::from_text(&"\n".repeat(100));
+        v.start_completion(menu("a"));
+        let r = v
+            .prepare_frame(bounds(), &mut cache)
+            .completion_bounds()
+            .unwrap();
+        let point = [r.x + 3., r.y + 3.];
+        v.start_completion(menu("b"));
+        if motion {
+            v.pointer_move(point, &mut cache);
+        }
+        assert_eq!(v.scroll_at(point, [0., 10.]), [0., 10.]);
+        assert_eq!(v.scroll_offset().1, 0.);
+        assert_eq!(v.completion().unwrap().selected_index(), 0);
+        for _ in 0..2 {
+            let click = v.pointer_down(point, 1, Default::default(), 0, &mut cache);
+            assert!(click.handled && click.needs_repaint && !click.selection_changed);
+            assert_eq!(click.press_owner, PointerPressOwner::Completion);
+            assert!(v.last_commit_result().is_none());
+            assert_eq!(v.revision(), 0);
+        }
+        if motion {
+            v.paint_prepared(bounds(), 1., &mut DrawList::new());
+        } else {
+            v.prepare_frame(bounds(), &mut cache);
+        }
+        for i in 1..=2 {
+            assert_eq!(v.scroll_at(point, [0., 10.]), [0., 0.]);
+            assert_eq!(v.completion().unwrap().selected_index(), i);
+        }
+        v.prepare_frame(bounds(), &mut cache);
+        assert!(
+            v.pointer_down(point, 1, Default::default(), 1, &mut cache)
+                .handled
+        );
+        assert!(v.rope().to_string().starts_with("b0"));
+    }
+}

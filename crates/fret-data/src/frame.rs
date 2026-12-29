@@ -721,9 +721,24 @@ impl SurfaceFrame<'_> {
 
     #[doc(hidden)]
     pub fn try_finish_with_layout<'overlay, E>(
-        mut self,
+        self,
         input: SurfaceFrameInput,
         layout: impl FnOnce(&mut Self) -> Result<Option<&'overlay mut dyn PaintOverlay>, E>,
+    ) -> Result<SurfaceFrameResult, E> {
+        self.try_finish_with_scoped_overlay(input, layout, |overlay, paint| paint(overlay))
+    }
+
+    /// Let a host borrow node-local painters during frame finalization. The layout result
+    /// owns the registration context and the callback invokes `paint` exactly once.
+    #[doc(hidden)]
+    pub fn try_finish_with_scoped_overlay<T, E>(
+        mut self,
+        input: SurfaceFrameInput,
+        layout: impl FnOnce(&mut Self) -> Result<T, E>,
+        with_overlay: impl FnOnce(
+            T,
+            &mut dyn FnMut(Option<&mut dyn PaintOverlay>) -> SurfaceFrameResult,
+        ) -> SurfaceFrameResult,
     ) -> Result<SurfaceFrameResult, E> {
         use fret_core::{FrameStage, WakeDemand};
 
@@ -736,58 +751,61 @@ impl SurfaceFrame<'_> {
                 return Err(err);
             }
         };
-        self.store.sync_material_paint(self.tree);
-        self.tree.end_frame_style_reconciliation(input.root);
-        self.tree.reconcile_active_pointer_hover();
-        let now = self.tree.frame_monotonic_ns();
-        let wake = if let Some(epoch) = input.frame_epoch
-            && self.tree.diagnostic_sink().is_some()
-        {
-            let wake = self.tree.record_surface_wake(input.root, now);
-            self.tree
-                .flush_diagnostics(epoch, FrameStage::LayoutAndMotion);
-            wake
-        } else {
-            self.tree.surface_wake_demand(input.root, now)
-        };
-        let repainted = input.force_extract
-            || self.tree.has_dirty_surface_visuals(input.root)
-            || self.draw_list.font_scope() != self.text.font_scope();
-        if !repainted {
-            self.tree.observe_frame(self.draw_list);
-        } else if let Some(overlay) = overlay {
-            extract_draw_list_with_overlay(
-                self.tree,
-                input.root,
-                self.text,
-                self.paint_cache,
-                input.surface.scale_factor(),
-                self.draw_list,
-                overlay,
-            );
-        } else {
-            extract_draw_list(
-                self.tree,
-                input.root,
-                self.text,
-                self.paint_cache,
-                input.surface.scale_factor(),
-                self.draw_list,
-            );
-        }
-        self.tree.clear_surface_visuals(input.root);
-        self.tree.clear_dirty();
-        if let Some(epoch) = input.frame_epoch
-            && self.tree.diagnostic_sink().is_some()
-        {
-            self.tree
-                .flush_diagnostics(epoch, FrameStage::ProjectionAndPresent);
-        }
-        Ok(SurfaceFrameResult {
-            repainted,
-            motion_busy: wake.demand == WakeDemand::ContinuousFrame,
-            wake: wake.demand,
-        })
+        // Acquire application painters at the original post-layout point on every frame.
+        Ok(with_overlay(overlay, &mut |overlay| {
+            self.store.sync_material_paint(self.tree);
+            self.tree.end_frame_style_reconciliation(input.root);
+            self.tree.reconcile_active_pointer_hover();
+            let now = self.tree.frame_monotonic_ns();
+            let wake = if let Some(epoch) = input.frame_epoch
+                && self.tree.diagnostic_sink().is_some()
+            {
+                let wake = self.tree.record_surface_wake(input.root, now);
+                self.tree
+                    .flush_diagnostics(epoch, FrameStage::LayoutAndMotion);
+                wake
+            } else {
+                self.tree.surface_wake_demand(input.root, now)
+            };
+            let repainted = input.force_extract
+                || self.tree.has_dirty_surface_visuals(input.root)
+                || self.draw_list.font_scope() != self.text.font_scope();
+            if !repainted {
+                self.tree.observe_frame(self.draw_list);
+            } else if let Some(overlay) = overlay {
+                extract_draw_list_with_overlay(
+                    self.tree,
+                    input.root,
+                    self.text,
+                    self.paint_cache,
+                    input.surface.scale_factor(),
+                    self.draw_list,
+                    overlay,
+                );
+            } else {
+                extract_draw_list(
+                    self.tree,
+                    input.root,
+                    self.text,
+                    self.paint_cache,
+                    input.surface.scale_factor(),
+                    self.draw_list,
+                );
+            }
+            self.tree.clear_surface_visuals(input.root);
+            self.tree.clear_dirty();
+            if let Some(epoch) = input.frame_epoch
+                && self.tree.diagnostic_sink().is_some()
+            {
+                self.tree
+                    .flush_diagnostics(epoch, FrameStage::ProjectionAndPresent);
+            }
+            SurfaceFrameResult {
+                repainted,
+                motion_busy: wake.demand == WakeDemand::ContinuousFrame,
+                wake: wake.demand,
+            }
+        }))
     }
 
     /// Settles proved layout dependencies, then delivers focus requests against the final geometry.

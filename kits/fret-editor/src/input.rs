@@ -243,10 +243,20 @@ impl EditorView {
         if !self.is_attached() {
             return rest;
         }
-        if self.frame.completion.hit(point).is_some() {
-            if rest[1] != 0.
-                && let Some(session) = &mut self.ide.completion
-            {
+        self.dismiss_expired_completion();
+        let published = self.published_completion.get().and_then(|m| m.hit(point));
+        let current = self.frame.completion.hit_identity(point);
+        if published.is_some() || current.is_some() {
+            let Some((batch, _)) = published else {
+                return rest;
+            };
+            let Some(session) = &mut self.ide.completion else {
+                return rest;
+            };
+            if session.batch_gen != batch || current.map(|hit| hit.0) != Some(batch) {
+                return rest;
+            }
+            if rest[1] != 0. {
                 let key = if rest[1] > 0. {
                     IdeKey::Down
                 } else {
@@ -294,8 +304,9 @@ impl EditorView {
         text_cache: &mut TextLayoutCache,
     ) -> EditorInputOutcome {
         self.last_commit_result = None;
+        let painted_row = self.published_completion.get().and_then(|m| m.hit(pos));
         // A press can refer to the last painted menu while preedit is starting.
-        if self.active_preedit().is_some() && self.frame.completion.hit(pos).is_some() {
+        if self.active_preedit().is_some() && painted_row.is_some() {
             return EditorInputOutcome {
                 press_owner: PointerPressOwner::Completion,
                 handled: true,
@@ -308,6 +319,21 @@ impl EditorView {
         self.ensure_frame(text_cache);
         self.pointer.drag_mode = DragMode::None;
         self.pointer.minimap_interaction.pointer_up();
+        if painted_row != self.frame.completion.hit_identity(pos)
+            || painted_row.is_some_and(|(batch, _)| {
+                self.ide
+                    .completion
+                    .as_ref()
+                    .is_none_or(|s| s.batch_gen != batch)
+            })
+        {
+            return EditorInputOutcome {
+                press_owner: PointerPressOwner::Completion,
+                handled: true,
+                needs_repaint: true,
+                ..Default::default()
+            };
+        }
         let identity = |h: OverlayHitRegion| (h.layer(), h.id(), h.action());
         if let Some(hit) = painted
             && self.frame.hit_test_overlay(pos).map(identity) != Some(identity(hit))
@@ -318,7 +344,7 @@ impl EditorView {
                 ..Default::default()
             };
         }
-        if let Some(row) = self.frame.completion.hit(pos)
+        if let Some((_, row)) = painted_row
             && let Some(session) = &mut self.ide.completion
             && session.item(row).is_some()
         {

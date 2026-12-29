@@ -962,3 +962,87 @@ fn approval_reclaims_stale_proposals_across_full_cycles() {
         ));
     }
 }
+
+#[test]
+fn withdrawing_proposals_preserves_store_decisions_and_exact_snippet_state() {
+    for approved in [Some(true), Some(false), None] {
+        let (store, mut v) = host("");
+        v.start_completion(snippet());
+        v.commit_completion_with_outcome(0).unwrap();
+        let p = proposed(&v);
+        if let Some(accept) = approved {
+            let decision = if accept {
+                approve(&p)
+            } else {
+                HostSettlementDecision::Rejected
+            };
+            store
+                .borrow_mut()
+                .settle_host_proposal(p.proposal_id(), decision)
+                .unwrap();
+        }
+        for _ in 0..2 {
+            v.cancel_pending_host_proposals();
+            assert!(!v.has_pending_host_proposals());
+            let result = v.last_commit_result().unwrap().as_ref().unwrap();
+            match approved {
+                Some(true) => {
+                    assert!(
+                        matches!(result, TransactionOutcome::Committed(delta) if delta.revision() == 1)
+                    );
+                    assert!(v.snippet_active() && v.completion().is_none());
+                    assert_eq!(v.selection().primary().range(), 3..7);
+                    assert_eq!(v.rope(), &"fn name(x)");
+                }
+                Some(false) => assert!(matches!(result, TransactionOutcome::Rejected)),
+                None => assert!(matches!(result, TransactionOutcome::Superseded)),
+            }
+            if approved != Some(true) {
+                assert!(!v.snippet_active() && v.completion().is_some());
+                assert_eq!(v.rope(), &"");
+            }
+        }
+    }
+}
+
+#[test]
+fn evicted_receipts_settle_even_beyond_the_stale_id_limit() {
+    for route in ["approve", "sync", "close"] {
+        let (store, mut v) = host("");
+        let doc = v.document_key();
+        v.paste_with_outcome("pending", 0).unwrap();
+        let mut evicted = vec![proposed(&v)];
+        let mut s = store.borrow_mut();
+        for _ in 0..65 {
+            let TransactionOutcome::Proposed(p) = s.dispatch_transaction(doc, None, tx(0)).unwrap()
+            else {
+                panic!()
+            };
+            evicted.push(p);
+        }
+        match route {
+            "approve" => {
+                let sibling = evicted.pop().unwrap();
+                s.settle_host_proposal(sibling.proposal_id(), approve(&sibling))
+                    .unwrap();
+            }
+            "sync" => {
+                s.sync_host_authoritative(doc, tx(0).changes().clone(), 1)
+                    .unwrap();
+            }
+            _ => assert!(s.close_document(doc)),
+        }
+        drop(s);
+        for p in evicted {
+            assert!(matches!(
+                p.settlement(),
+                Some(TransactionOutcome::Superseded)
+            ));
+        }
+        v.prepare_frame(bounds(), &mut TextLayoutCache::default());
+        assert!(matches!(
+            v.last_commit_result(),
+            Some(Ok(TransactionOutcome::Superseded))
+        ));
+    }
+}

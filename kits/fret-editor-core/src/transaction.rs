@@ -257,6 +257,8 @@ pub struct ProposalId(pub(crate) u64);
 /// Validated candidate awaiting a host receipt.
 #[derive(Debug, Clone)]
 pub struct ProposedTransaction {
+    // Shared only by clones of this proposal. No store-wide history of outcomes.
+    pub(crate) receipt: std::sync::Arc<std::sync::OnceLock<TransactionOutcome>>,
     pub(crate) proposal_id: ProposalId,
     pub(crate) depth: usize,
     pub(crate) doc: DocumentKey,
@@ -268,6 +270,17 @@ pub struct ProposedTransaction {
     pub(crate) selection: SelectionSet,
 }
 impl ProposedTransaction {
+    /// The host decision, including rejections that do not advance the revision.
+    pub fn settlement(&self) -> Option<&TransactionOutcome> {
+        self.receipt.get()
+    }
+    pub(crate) fn record_settlement(&self, outcome: &TransactionOutcome) {
+        if std::sync::Arc::strong_count(&self.receipt) > 1 {
+            self.receipt
+                .set(outcome.clone())
+                .expect("single host settlement");
+        }
+    }
     /// Receipt correlation key.
     pub fn proposal_id(&self) -> ProposalId {
         self.proposal_id
@@ -325,6 +338,9 @@ pub enum HostSettlementDecision {
 /// Owned commit notification, safe to inspect while querying the store.
 #[derive(Debug, Clone)]
 pub struct StoreDelta {
+    pub(crate) store_id: crate::StoreId,
+    pub(crate) before_rope_id: crate::RopeId,
+    pub(crate) after_rope_id: crate::RopeId,
     pub(crate) doc: DocumentKey,
     pub(crate) source: Option<ViewKey>,
     pub(crate) revision: u64,
@@ -332,6 +348,18 @@ pub struct StoreDelta {
     pub(crate) barrier: ConflictBarrier,
 }
 impl StoreDelta {
+    /// Owner of this transition's document key.
+    pub fn store_id(&self) -> crate::StoreId {
+        self.store_id
+    }
+    /// Source snapshot of the committed edit.
+    pub fn before_rope_id(&self) -> crate::RopeId {
+        self.before_rope_id
+    }
+    /// Published snapshot of the committed edit.
+    pub fn after_rope_id(&self) -> crate::RopeId {
+        self.after_rope_id
+    }
     /// Target handle.
     pub fn doc(&self) -> DocumentKey {
         self.doc

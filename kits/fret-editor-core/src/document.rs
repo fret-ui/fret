@@ -32,7 +32,18 @@ pub struct Document {
     pub(crate) syntax: SyntaxDocumentState,
     pub(crate) last_writer: Option<ViewKey>,
 }
+impl Drop for Document {
+    fn drop(&mut self) {
+        self.supersede_pending();
+    }
+}
 impl Document {
+    pub(crate) fn supersede_pending(&mut self) {
+        for proposal in self.pending.values() {
+            proposal.record_settlement(&TransactionOutcome::Superseded);
+        }
+        self.pending.clear();
+    }
     pub(crate) fn new(rope: Rope, mode: SettlementMode) -> Self {
         Self {
             rope,

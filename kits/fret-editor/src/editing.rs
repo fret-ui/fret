@@ -41,12 +41,11 @@ impl EditorView {
         if self.detached {
             return;
         }
+        self.retire_band_layers();
         self.detached = true;
-        self.input.receipt = None;
+        self.advance_input_session();
         self.pointer.drag_mode = DragMode::None;
-        self.ide.pending.clear();
         self.ide.transition = None;
-        self.input.session.session_gen = self.input.session.session_gen.wrapping_add(1);
         self.input.pending = None;
         self.input.ime_preedit = None;
         self.input.ime_saved_folds = None;
@@ -78,6 +77,7 @@ impl EditorView {
         let old = std::mem::replace(&mut self.rope, rope);
         self.input.receipt = None;
         self.revision = revision;
+        self.ide.completion.take_if(|s| s.snapshot.is_some());
         self.invalidate_overview_cache();
         self.pending_selection = false;
         let recovered = if matches!(mapping, EditMapping::Endings(_)) {
@@ -112,6 +112,11 @@ impl EditorView {
         let Ok(store) = shared.try_borrow() else {
             return;
         };
+        if let Some(Ok(TransactionOutcome::Proposed(p))) = &self.last_commit_result
+            && let Some(outcome) = p.settlement()
+        {
+            self.last_commit_result = Some(Ok(outcome.clone()));
+        }
         let (Some(view), Some(d)) = (store.view(self.key), store.document(self.doc)) else {
             self.detach();
             return;

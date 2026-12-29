@@ -114,6 +114,15 @@ fn revision_log_enforces_both_limits_and_host_revision_gaps() {
         panic!()
     };
     assert_eq!(desc.map_pos(1, MapAssoc::After), 3);
+    let RebaseResult::Composed(prefix) = log.rebase_text_between(2, 4) else {
+        panic!()
+    };
+    assert_eq!(prefix.map_pos(1, MapAssoc::After), 2);
+    assert!(matches!(
+        log.rebase_text_between(2, 3),
+        RebaseResult::Evicted { .. }
+    ));
+    assert_eq!(log.rebase_text_between(4, 2), RebaseResult::FutureRevision);
     for base in [0, 1, 3] {
         assert_eq!(
             log.rebase_since(base),
@@ -237,4 +246,20 @@ fn directed_selection_ownership_survives_both_history_branches() {
             }
         }
     }
+}
+
+#[test]
+fn only_text_coordinates_skip_byte_identical_store_commits() {
+    let (mut s, d, v) = setup("abc");
+    edit(&mut s, d, Some(v), TextEdit::replace(0, 3, "abc"));
+    let log = s.document(d).unwrap().revision_log();
+    assert_eq!(log.rebase_text_since(0), RebaseResult::Current);
+    let RebaseResult::Composed(intent) = log.rebase_since(0) else {
+        panic!()
+    };
+    assert_eq!(intent.map_pos(1, MapAssoc::After), 3);
+    edit(&mut s, d, Some(v), TextEdit::replace(0, 3, "xyz"));
+    let log = s.document(d).unwrap().revision_log();
+    assert_eq!(log.rebase_text_since(0), log.rebase_since(1));
+    assert_ne!(log.rebase_text_since(0), RebaseResult::Current);
 }

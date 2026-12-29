@@ -646,6 +646,13 @@ pub enum RebaseResult {
     /// Unknown future base.
     FutureRevision,
 }
+#[derive(Debug)]
+struct RevisionEntry {
+    base: u64,
+    desc: ChangeDesc,
+    source: Option<crate::RopeId>,
+    equivalent: bool,
+}
 /// Bounded chain of revisions. Host revisions may jump.
 #[derive(Debug)]
 pub struct RevisionLog {
@@ -654,7 +661,7 @@ pub struct RevisionLog {
     max_entries: usize,
     max_retained_bytes: usize,
     bytes: usize,
-    entries: VecDeque<(u64, ChangeDesc, Option<crate::RopeId>)>,
+    entries: VecDeque<RevisionEntry>,
 }
 impl RevisionLog {
     /// Starts at an explicit revision with independent entry and heap limits.
@@ -684,7 +691,7 @@ impl RevisionLog {
     }
     fn trim(&mut self) {
         while self.entries.len() > self.max_entries || self.bytes > self.max_retained_bytes {
-            self.bytes -= self.entries.pop_front().unwrap().1.retained_bytes();
+            self.bytes -= self.entries.pop_front().unwrap().desc.retained_bytes();
         }
     }
     /// Appends one contiguous transition, rejecting stale revisions and inconsistent lengths.
@@ -694,41 +701,74 @@ impl RevisionLog {
     pub(crate) fn matches_snapshot(&self, rev: u64, id: crate::RopeId) -> bool {
         self.entries
             .iter()
-            .any(|(base, _, source)| *base == rev && *source == Some(id))
+            .any(|entry| entry.base == rev && entry.source == Some(id))
     }
     pub(crate) fn push_from(
         &mut self,
         revision: u64,
         desc: ChangeDesc,
-        source: Option<crate::RopeId>,
+        snapshots: Option<(&Rope, &Rope)>,
     ) -> bool {
         if revision <= self.latest || self.latest_doc_len.is_some_and(|len| len != desc.length()) {
             return false;
         }
         self.latest_doc_len = Some(desc.new_length());
         self.bytes += desc.retained_bytes();
-        self.entries.push_back((self.latest, desc, source));
+        self.entries.push_back(RevisionEntry {
+            base: self.latest,
+            desc,
+            source: snapshots.map(|(before, _)| before.id()),
+            equivalent: snapshots.is_some_and(|(before, after)| before == after),
+        });
         self.latest = revision;
         self.trim();
         true
     }
     /// Composes from an exact retained base, including across host revision jumps.
     pub fn rebase_since(&self, from_rev: u64) -> RebaseResult {
-        if from_rev == self.latest {
-            return RebaseResult::Current;
-        }
-        if from_rev > self.latest {
+        self.compose_between(from_rev, self.latest, false)
+    }
+    /// Rebase read-only coordinates, skipping store commits with byte-identical
+    /// text. Use `rebase_since` for selection and edit intent. Descriptors pushed
+    /// without snapshots always retain their original mapping.
+    pub fn rebase_text_since(&self, from_rev: u64) -> RebaseResult {
+        self.rebase_text_between(from_rev, self.latest)
+    }
+    /// Map read-only coordinates between two exact revisions of the retained chain.
+    /// Host revision numbers can jump, so both endpoints must be known.
+    pub fn rebase_text_between(&self, from_rev: u64, to_rev: u64) -> RebaseResult {
+        self.compose_between(from_rev, to_rev, true)
+    }
+    fn compose_between(&self, from_rev: u64, to_rev: u64, text_only: bool) -> RebaseResult {
+        if from_rev > to_rev || to_rev > self.latest {
             return RebaseResult::FutureRevision;
         }
-        let Some(i) = self.entries.iter().position(|(r, _, _)| *r == from_rev) else {
+        let index = |rev| {
+            if rev == self.latest {
+                Some(self.entries.len())
+            } else {
+                self.entries
+                    .binary_search_by_key(&rev, |entry| entry.base)
+                    .ok()
+            }
+        };
+        let (Some(start), Some(end)) = (index(from_rev), index(to_rev)) else {
             return RebaseResult::Evicted {
-                oldest_available_rev: self.entries.front().map_or(self.latest, |e| e.0),
+                oldest_available_rev: self.entries.front().map_or(self.latest, |e| e.base),
                 latest_rev: self.latest,
             };
         };
-        let mut result = self.entries[i].1.clone();
-        for (_, d, _) in self.entries.iter().skip(i + 1) {
-            result = result.compose(d).expect("contiguous revision chain");
+        let mut changes = self
+            .entries
+            .range(start..end)
+            .filter(|entry| !text_only || !entry.equivalent)
+            .map(|entry| &entry.desc);
+        let Some(first) = changes.next() else {
+            return RebaseResult::Current;
+        };
+        let mut result = first.clone();
+        for desc in changes {
+            result = result.compose(desc).expect("contiguous revision chain");
         }
         RebaseResult::Composed(result)
     }

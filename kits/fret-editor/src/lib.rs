@@ -20,6 +20,10 @@ mod theme;
 pub use theme::*;
 mod display_map;
 pub use display_map::*;
+mod inline_peek;
+/// Drawing and text types needed by independent editor layers.
+pub use fret_core::{paint::EditorPaintContext, text::TextLayoutCache};
+pub use inline_peek::*;
 mod sticky_scroll;
 pub use sticky_scroll::*;
 mod layers;

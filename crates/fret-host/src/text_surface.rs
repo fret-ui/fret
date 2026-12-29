@@ -195,6 +195,7 @@ pub struct TextSurfaceHostBridge {
     alt: Option<([f32; 2], u64)>,
     last_tick: u64,
     before_key: Option<SeatStamp>,
+    cancelled_escape: Option<SeatStamp>,
     escape: bool,
     limit: usize,
     copy_limit: usize,
@@ -214,6 +215,7 @@ impl TextSurfaceHostBridge {
             alt: None,
             last_tick: 0,
             before_key: None,
+            cancelled_escape: None,
             escape: false,
             limit: MAX_PASTE_BYTES,
             copy_limit: usize::MAX,
@@ -269,6 +271,11 @@ impl TextSurfaceHostBridge {
         device: fret_core::InputDeviceId,
         event: &InputEvent,
     ) {
+        if matches!(event, InputEvent::KeyUp { stroke } if stroke.key == KeyCode::Escape)
+            && self.cancelled_escape == Some(tree.seat_stamp(tree.seat_for_input(event, device)))
+        {
+            self.cancelled_escape = None;
+        }
         if matches!(event, InputEvent::KeyDown { .. }) {
             let seat = tree.seat_for_input(event, device);
             self.before_key =
@@ -333,25 +340,36 @@ impl TextSurfaceHostBridge {
             remaining,
         }
     }
+    /// Suspend a hidden text surface while preserving the view and its pending edits.
+    /// Call `mount` and synchronize focus and geometry when the slot becomes visible.
+    pub fn suspend(&mut self, ui: &mut HostedSurface, target: &mut dyn TextInputTarget) {
+        ui.revoke_custom_ime(self.node, self.epoch);
+        ui.tree.set_control_keys(self.node, ControlKeys::default());
+        ui.tree.clear_focus_for_node(self.node);
+        self.detach(&mut ui.tree, target);
+    }
+    /// Retire input now when the accessibility bridge is owned by the host.
+    /// Omit the slot from the next complete custom text publication.
+    pub fn retire(mut self, ui: &mut HostedSurface, target: &mut dyn TextInputTarget) {
+        self.suspend(ui, target);
+        target.retire_surface();
+    }
     /// Retire this bridge before reusing its node. Drop capture, wake and native
     /// publications together. A replacement target supplies a fresh action incarnation.
     pub fn teardown(
-        mut self,
+        self,
         ui: &mut HostedSurface,
         accessibility: &mut Accessibility,
         target: &mut dyn TextInputTarget,
     ) {
-        ui.revoke_custom_ime(self.node, self.epoch);
         accessibility.clear_custom_text(self.node);
-        ui.tree.set_control_keys(self.node, ControlKeys::default());
-        ui.tree.clear_focus_for_node(self.node);
-        self.detach(&mut ui.tree, target);
-        target.retire_surface();
+        self.retire(ui, target);
     }
     pub fn detach(&mut self, tree: &mut UiTree, target: &mut dyn TextInputTarget) {
         self.release(tree);
         self.wake = None;
         self.before_key = None;
+        self.cancelled_escape = None;
         self.seat = None;
         self.attachment = None;
         self.ime = None;
@@ -380,6 +398,7 @@ impl TextSurfaceHostBridge {
             if self.seat.is_some() {
                 let _ = Self::cancel(target);
             }
+            self.cancelled_escape = None;
             self.seat = seat;
             self.epoch = self.epoch.wrapping_add(1);
             self.ime = None;
@@ -421,6 +440,7 @@ impl TextSurfaceHostBridge {
         }
         Ok(())
     }
+    /// Refresh both native projections after a sibling moves. Preserve the IME session epoch.
     pub fn invalidate_geometry(&mut self) {
         self.scroll = None;
         self.ime = None;
@@ -644,9 +664,12 @@ impl TextSurfaceHostBridge {
         let composing = matches!(
             event,
             InputEvent::KeyDown { .. } | InputEvent::TextCommit(_)
-        ) && ui
-            .custom_ime()
-            .is_some_and(|p| p.node() == self.node && p.is_composing());
+        ) && ui.custom_ime().is_some_and(|p| {
+            p.node() == self.node
+                && p.is_composing()
+                && p.input_stamp()
+                    .is_some_and(|s| s.target == target.a11y_meta().target_stamp())
+        });
         let tree = &mut ui.tree;
         let route = PointerRoute::from_response(ui.root, event, response);
         let hit = route.target() == Some(self.node) && !route.is_cleanup_only();
@@ -749,8 +772,16 @@ impl TextSurfaceHostBridge {
             {
                 return None;
             }
-            InputEvent::KeyDown { ref stroke, .. } => {
+            InputEvent::KeyDown { ref stroke, repeat } => {
                 if self.before_key.take() != Some(tree.seat_stamp(response.seat)) {
+                    return None;
+                }
+                // Escape dismisses one interaction per physical press, including IME cancel.
+                if stroke.key == KeyCode::Escape
+                    && (repeat || self.cancelled_escape == Some(tree.seat_stamp(response.seat)))
+                {
+                    response.consumed = true;
+                    response.accepts_text = false;
                     return None;
                 }
                 if stroke.key == KeyCode::Tab && self.escape {
@@ -775,6 +806,7 @@ impl TextSurfaceHostBridge {
                         return None;
                     }
                     Self::cancel(target).ok()?;
+                    self.cancelled_escape = Some(tree.seat_stamp(response.seat));
                     self.invalidate_geometry();
                     return Some(InputApplied);
                 }

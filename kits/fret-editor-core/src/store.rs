@@ -154,7 +154,13 @@ impl EditorStore {
         doc.stale.retain(|_, source| *source != Some(key));
         let pending = &mut doc.pending;
         let before = pending.len();
-        pending.retain(|_, p| p.source != Some(key));
+        pending.retain(|_, p| {
+            if p.source == Some(key) {
+                p.record_settlement(&TransactionOutcome::Superseded);
+                return false;
+            }
+            true
+        });
         before - pending.len()
     }
     /// Drop both local history branches, leaving other batch members tagged.
@@ -460,6 +466,7 @@ impl EditorStore {
                 .ok_or(TransactionError::StaleRevision)?;
             let proposal_id = ProposalId(self.proposal_seq);
             let p = ProposedTransaction {
+                receipt: Default::default(),
                 proposal_id,
                 depth,
                 doc,
@@ -572,7 +579,7 @@ impl EditorStore {
         }
         let old = std::mem::replace(&mut d.rope, rope.clone());
         d.revision = revision;
-        assert!(d.log.push_from(revision, desc.clone(), Some(old.id())));
+        assert!(d.log.push_from(revision, desc.clone(), Some((&old, &rope))));
         for c in d.channels.values_mut() {
             c.map(desc);
         }
@@ -601,6 +608,9 @@ impl EditorStore {
         }
         restore.restore(self, doc);
         StoreDelta {
+            store_id: self.id(),
+            before_rope_id: old.id(),
+            after_rope_id: rope.id(),
             doc,
             source,
             revision,
@@ -680,13 +690,16 @@ impl EditorStore {
         } = decision
         else {
             let d = self.docs[index].value.as_mut().unwrap();
-            d.pending.remove(&id);
             d.stale.remove(&id);
-            return Ok(match decision {
+            let outcome = match decision {
                 HostSettlementDecision::Rejected => TransactionOutcome::Rejected,
                 HostSettlementDecision::Superseded => TransactionOutcome::Superseded,
                 _ => TransactionOutcome::Unchanged,
-            });
+            };
+            if let Some(p) = d.pending.remove(&id) {
+                p.record_settlement(&outcome);
+            }
+            return Ok(outcome);
         };
         let p = d.pending.get(&id).ok_or(TransactionError::StaleRevision)?;
         let (doc, source, depth) = (p.doc, p.source, p.depth);
@@ -710,15 +723,12 @@ impl EditorStore {
         // Every other candidate shares the old base. Keep only bounded
         // receipt identities, releasing edits and selections before notification.
         let d = self.doc_mut(doc).unwrap();
-        d.pending.remove(&id);
+        let proposal = d.pending.remove(&id).expect("validated proposal");
         const STALE_RECEIPTS: usize = 64;
-        for (id, p) in std::mem::take(&mut d.pending)
-            .into_iter()
-            .rev()
-            .take(STALE_RECEIPTS)
-        {
+        for (&id, p) in d.pending.iter().rev().take(STALE_RECEIPTS) {
             d.stale.insert(id, p.source);
         }
+        d.supersede_pending();
         while d.stale.len() > STALE_RECEIPTS {
             d.stale.pop_first();
         }
@@ -726,7 +736,9 @@ impl EditorStore {
         if let Some(view) = source.and_then(|v| self.view_mut(v)) {
             view.settled = Some((id, revision, exact.then_some(view.selection_generation)));
         }
-        self.notify(delta, depth)
+        let outcome = self.notify(delta, depth)?;
+        proposal.record_settlement(&outcome);
+        Ok(outcome)
     }
     /// Installs a host change against the current snapshot, superseding all pending proposals.
     /// A full replacement is valid for recovery when incremental changes are unavailable.
@@ -747,7 +759,7 @@ impl EditorStore {
             Transaction::new(changes, EditOrigin::RemoteSync, 0).with_history(HistoryPolicy::Skip);
         let candidate = self.prepare(doc, None, tx, Preparation::Authority)?;
         let d = self.doc_mut(doc).unwrap();
-        d.pending.clear();
+        d.supersede_pending();
         d.stale.clear();
         let delta = self.publish(doc, None, candidate, revision, None);
         self.notify(delta, 0)

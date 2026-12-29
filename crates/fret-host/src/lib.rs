@@ -18,6 +18,8 @@ mod live_mount;
 pub use live_mount::LiveMount;
 #[cfg(all(feature = "hot-reload", not(target_arch = "wasm32")))]
 pub use live_mount::LiveMountError;
+mod overlay_mux;
+pub use overlay_mux::PaintOverlayMux;
 pub mod browser;
 #[cfg(feature = "backend-cpu")]
 mod cpu;

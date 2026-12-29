@@ -1,0 +1,30 @@
+[package]
+name = "fret-editor-lsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "WASM-safe sans-I/O Language Server Protocol bridge for Fret editor views"
+readme = "README.md"
+exclude = ["/tests/"]
+
+[features]
+default = []
+editor-view = ["dep:fret-editor", "dep:fret-render"]
+
+[dependencies]
+fret-editor-core.workspace = true
+ls-types = "0.0.6"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+fret-editor = { version = "0.1.0", path = "../fret-editor", optional = true }
+fret-render = { workspace = true, optional = true }
+
+[dev-dependencies]
+allocation-counter.workspace = true
+
+[lints]
+workspace = true
