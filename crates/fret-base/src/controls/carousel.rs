@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use crate::controls::props::{TypedProps, pixel_property, value_props};
 use std::time::Duration;
 
@@ -1840,9 +1841,9 @@ impl Carousel {
             _ => return false,
         };
         if has_track {
-            runtime.track_carousels.insert(id);
+            runtime.index.track_carousels.insert(id);
         } else {
-            runtime.track_carousels.remove(&id);
+            runtime.index.track_carousels.remove(&id);
         }
         if loop_changed {
             if let Behavior::Carousel(carousel) = &mut runtime.controls[id].behavior {
@@ -1854,15 +1855,15 @@ impl Carousel {
     }
 
     pub(in crate::runtime) fn sync_all_tracks(runtime: &mut BaseRuntime, tree: &mut UiTree) {
-        if runtime.track_carousels.is_empty() {
+        if runtime.index.track_carousels.is_empty() {
             return;
         }
-        let mut ids = std::mem::take(&mut runtime.carousel_work);
+        let mut ids = std::mem::take(&mut runtime.scratch.carousel);
         ids.clear();
-        ids.extend(runtime.track_carousels.iter().copied());
+        ids.extend(runtime.index.track_carousels.iter().copied());
         for &id in &ids {
             if !runtime.controls.contains_key(id) {
-                runtime.track_carousels.remove(&id);
+                runtime.index.track_carousels.remove(&id);
                 continue;
             }
             let changed = Self::sync_track(runtime, tree, id);
@@ -1874,8 +1875,8 @@ impl Carousel {
             }
         }
         ids.clear();
-        if ids.capacity() > runtime.carousel_work.capacity() {
-            runtime.carousel_work = ids;
+        if ids.capacity() > runtime.scratch.carousel.capacity() {
+            runtime.scratch.carousel = ids;
         }
     }
 
@@ -2205,9 +2206,8 @@ impl Carousel {
         id: ControlId,
         origin: EditOrigin,
     ) -> Option<EditKey> {
-        if !tree.can_interact_for_seat(
-            origin.surface,
-            origin.seat,
+        if !ControlAdmission::Routed(origin.surface, origin.seat).allows(
+            tree,
             origin.target,
             Interaction::Activate,
         ) {
@@ -2258,9 +2258,8 @@ impl Carousel {
         if carousel.autoplay.is_zero()
             || !carousel.can_navigate(control)
             || control.part(AUTOPLAY_TOGGLE) != Some(origin.target)
-            || !tree.can_interact_for_seat(
-                origin.surface,
-                origin.seat,
+            || !ControlAdmission::Routed(origin.surface, origin.seat).allows(
+                tree,
                 origin.target,
                 Interaction::Activate,
             )
@@ -2348,9 +2347,8 @@ impl Carousel {
             .key()
             .filter(|_| {
                 carousel.can_navigate(control)
-                    && input.tree.can_interact_for_seat(
-                        input.surface,
-                        input.seat,
+                    && ControlAdmission::Routed(input.surface, input.seat).allows(
+                        input.tree,
                         root,
                         Interaction::Edit,
                     )
@@ -2413,7 +2411,7 @@ impl Carousel {
                 }
                 let caught = swipe.caught_target.is_some();
                 carousel.swipe = Some(swipe);
-                runtime.autoplay_carousels.insert(id);
+                runtime.active.autoplay_carousels.insert(id);
                 if caught {
                     runtime.project(input.tree, id);
                 }
@@ -2439,7 +2437,7 @@ impl Carousel {
         }
         if need_project {
             if matches!(&runtime.controls[id].behavior, Behavior::Carousel(c) if c.autoplay()) {
-                runtime.autoplay_carousels.insert(id);
+                runtime.active.autoplay_carousels.insert(id);
             }
             runtime.project(input.tree, id);
         }
@@ -2538,7 +2536,11 @@ impl Carousel {
                             )
                     })
             })
-            || !tree.can_interact_for_seat(input.surface, input.seat, target, Interaction::Pointer)
+            || !ControlAdmission::Routed(input.surface, input.seat).allows(
+                tree,
+                target,
+                Interaction::Pointer,
+            )
         {
             return None;
         }
@@ -2682,9 +2684,8 @@ impl Carousel {
             && self.orientation == swipe.orientation
             && swipe.lease.is_live(tree)
             && swipe.pressed.is_live_in(tree)
-            && tree.can_interact_for_seat(
-                swipe.lease.surface(),
-                swipe.lease.seat(),
+            && ControlAdmission::Routed(swipe.lease.surface(), swipe.lease.seat()).allows(
+                tree,
                 swipe.pressed.node,
                 Interaction::Pointer,
             );
@@ -3163,13 +3164,13 @@ impl Carousel {
 
     pub(super) fn cancel_swipes_for_seat(runtime: &mut BaseRuntime, input: &mut RoutedInput<'_>) {
         if !matches!(input.event, InputEvent::Cancel { .. })
-            || runtime.autoplay_carousels.is_empty()
+            || runtime.active.autoplay_carousels.is_empty()
         {
             return;
         }
-        let mut ids = std::mem::take(&mut runtime.carousel_work);
+        let mut ids = std::mem::take(&mut runtime.scratch.carousel);
         ids.clear();
-        ids.extend(runtime.autoplay_carousels.iter().copied());
+        ids.extend(runtime.active.autoplay_carousels.iter().copied());
         for &id in &ids {
             let matching = matches!(
                 runtime.controls.get(id).map(|control| &control.behavior),
@@ -3194,8 +3195,8 @@ impl Carousel {
             }
         }
         ids.clear();
-        if ids.capacity() > runtime.carousel_work.capacity() {
-            runtime.carousel_work = ids;
+        if ids.capacity() > runtime.scratch.carousel.capacity() {
+            runtime.scratch.carousel = ids;
         }
     }
 
@@ -3276,8 +3277,11 @@ impl Carousel {
                 .any(|part| tree.pseudo_state(part.node).contains(P::HOVERED));
         let now = runtime.timed.now(tree);
         let reduced_motion = tree.reduced_motion();
-        let can_interact =
-            tree.can_interact_for_seat(surface, SeatId::PRIMARY, root, Interaction::Edit);
+        let can_interact = ControlAdmission::Routed(surface, SeatId::PRIMARY).allows(
+            tree,
+            root,
+            Interaction::Edit,
+        );
         let has_next = snaps.destination(Move::Next).is_some();
 
         let Behavior::Carousel(carousel) = &mut runtime.controls[id].behavior else {
@@ -3381,23 +3385,23 @@ impl Carousel {
         }
         let active = carousel.autoplay();
         if active {
-            runtime.autoplay_carousels.insert(id);
+            runtime.active.autoplay_carousels.insert(id);
         } else {
-            runtime.autoplay_carousels.remove(&id);
+            runtime.active.autoplay_carousels.remove(&id);
         }
         before != carousel.phase || presentation_changed
     }
 
     pub(super) fn refresh_timers(runtime: &mut BaseRuntime, tree: &mut UiTree) {
-        if runtime.autoplay_carousels.is_empty() {
+        if runtime.active.autoplay_carousels.is_empty() {
             return;
         }
-        let mut ids = std::mem::take(&mut runtime.carousel_work);
+        let mut ids = std::mem::take(&mut runtime.scratch.carousel);
         ids.clear();
-        ids.extend(runtime.autoplay_carousels.iter().copied());
+        ids.extend(runtime.active.autoplay_carousels.iter().copied());
         for &id in &ids {
             if !runtime.controls.contains_key(id) {
-                runtime.autoplay_carousels.remove(&id);
+                runtime.active.autoplay_carousels.remove(&id);
                 continue;
             }
             if Self::sync_timer(runtime, tree, id) {
@@ -3405,12 +3409,12 @@ impl Carousel {
             }
             if matches!(&runtime.controls[id].behavior, Behavior::Carousel(carousel) if !carousel.autoplay())
             {
-                runtime.autoplay_carousels.remove(&id);
+                runtime.active.autoplay_carousels.remove(&id);
             }
         }
         ids.clear();
-        if ids.capacity() > runtime.carousel_work.capacity() {
-            runtime.carousel_work = ids;
+        if ids.capacity() > runtime.scratch.carousel.capacity() {
+            runtime.scratch.carousel = ids;
         }
     }
 
@@ -3421,12 +3425,15 @@ impl Carousel {
             || self.is_settling()
     }
 
-    pub(super) fn rebase_deadlines(&mut self, old: Duration, now: Duration) {
-        if let CarouselPhase::Autoplay { deadline } = &mut self.phase {
-            *deadline = now.saturating_add(deadline.saturating_sub(old));
-        }
+    pub(super) fn rebase_deadlines(&mut self, old: Duration, now: Duration) -> Option<Duration> {
         if let Some(swipe) = &mut self.swipe {
             swipe.sampled_at = now.saturating_sub(old.saturating_sub(swipe.sampled_at));
+        }
+        if let CarouselPhase::Autoplay { deadline } = &mut self.phase {
+            *deadline = now.saturating_add(deadline.saturating_sub(old));
+            Some(*deadline)
+        } else {
+            None
         }
     }
 
@@ -3602,7 +3609,7 @@ fn first_focusable_in(
     stack.push(root);
     while let Some(node) = stack.pop() {
         if tree.focus_mode(node) != FocusMode::None
-            && tree.can_interact_for_seat(surface, seat, node, Interaction::Focus)
+            && ControlAdmission::Routed(surface, seat).allows(tree, node, Interaction::Focus)
         {
             return Some(node);
         }

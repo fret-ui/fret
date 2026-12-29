@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::{
     ChangeReason, CoreEditProposal,
     behaviors::{LayerKind, Placement, PlacementSize, PresentationSeat},
@@ -185,7 +186,8 @@ impl BaseRuntime {
             .exiting_collections
             .retain(|&other| other != id);
         self.floating.select_presses.retain(|other| *other != id);
-        self.pending_ime_announcements
+        self.active
+            .pending_ime_announcements
             .retain(|(pending, _)| *pending != id);
         let Some(control) = self.controls.get_mut(id) else {
             return;
@@ -352,11 +354,14 @@ impl BaseRuntime {
             return false;
         }
         let palette = collection.palette();
-        if !(tree.can_interact_for_seat(surface, seat, control.root, Interaction::Restore)
-            || palette
-                && !collection.embedded
-                && tree.interaction_root(control.root) == surface
-                && tree.is_available(control.root))
+        if !(ControlAdmission::Routed(surface, seat).allows(
+            tree,
+            control.root,
+            Interaction::Restore,
+        ) || palette
+            && !collection.embedded
+            && tree.interaction_root(control.root) == surface
+            && tree.is_available(control.root))
         {
             return false;
         }
@@ -392,7 +397,7 @@ impl BaseRuntime {
             })
         } else {
             let Some(anchor) = anchor.filter(|&node| {
-                tree.can_interact_for_seat(surface, seat, node, Interaction::Restore)
+                ControlAdmission::Routed(surface, seat).allows(tree, node, Interaction::Restore)
             }) else {
                 return false;
             };
@@ -725,7 +730,8 @@ impl BaseRuntime {
         if exiting && !self.floating.exiting_collections.contains(&id) {
             self.floating.exiting_collections.push(id);
         }
-        self.pending_ime_announcements
+        self.active
+            .pending_ime_announcements
             .retain(|(pending, _)| *pending != id);
     }
 

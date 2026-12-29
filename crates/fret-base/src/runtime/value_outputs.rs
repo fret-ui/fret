@@ -152,7 +152,21 @@ impl BaseRuntime {
                         Behavior::Carousel(carousel) => {
                             carousel.meta_outputs_pending = false;
                         }
-                        _ => {}
+                        Behavior::Toggle(_)
+                        | Behavior::Tabs(_)
+                        | Behavior::DragNumber(_)
+                        | Behavior::Choices(_)
+                        | Behavior::Form(_)
+                        | Behavior::Rating(_)
+                        | Behavior::Range(_)
+                        | Behavior::Collection(_)
+                        | Behavior::Disclosure(_)
+                        | Behavior::Layers(_)
+                        | Behavior::TreeView(_)
+                        | Behavior::Typewriter(_)
+                        | Behavior::SlotTransfer(_)
+                        | Behavior::Sortable(_)
+                        | Behavior::InputCapture(_) => {}
                     }
                 }
             }
@@ -173,8 +187,8 @@ impl BaseRuntime {
         instance: InstanceId,
         settlements: &[EditSettlement],
     ) {
-        let mut pending = std::mem::take(&mut self.value_output_work);
-        let mut seen = std::mem::take(&mut self.value_output_seen);
+        let mut pending = std::mem::take(&mut self.scratch.value_output);
+        let mut seen = std::mem::take(&mut self.scratch.value_output_seen);
         let mut collect = |id| {
             if seen.insert(id) {
                 pending.push(id);
@@ -364,8 +378,8 @@ impl BaseRuntime {
                 mount.publish_controller_output(store, control.root, port.name, &value);
             }
         }
-        self.value_output_work = pending;
-        self.value_output_seen = seen;
+        self.scratch.value_output = pending;
+        self.scratch.value_output_seen = seen;
     }
 
     fn relative_lengths_pending(
@@ -406,9 +420,11 @@ impl BaseRuntime {
                 .and_then(|node| self.mount_control(instance, node))
                 .and_then(|id| self.state(id))
                 .filter(|control| !control.secret && !control.port.is_secret(store))
-                .and_then(|control| match &control.behavior {
-                    Behavior::Menus(menu) => menu.primary_radial_aim(tree, control),
-                    _ => None,
+                .and_then(|control| {
+                    let Behavior::Menus(menu) = &control.behavior else {
+                        return None;
+                    };
+                    menu.primary_radial_aim(tree, control)
                 })
                 .and_then(|(node, key)| {
                     let (index, part) = candidate
@@ -587,8 +603,11 @@ impl BaseRuntime {
             let properties = candidate.evaluated_properties(store);
             let measured_can_loop = has_track
                 .then(|| {
-                    previous.and_then(|control| match &control.behavior {
-                        Behavior::Carousel(carousel) => carousel.measured_can_loop_if_matching(
+                    previous.and_then(|control| {
+                        let Behavior::Carousel(carousel) = &control.behavior else {
+                            return None;
+                        };
+                        carousel.measured_can_loop_if_matching(
                             slides,
                             crate::controls::props::TypedProps::new(|key| {
                                 properties
@@ -597,8 +616,7 @@ impl BaseRuntime {
                                     .map_or(UiValue::Null, |(_, value)| value.clone())
                             })
                             .with_view(view),
-                        ),
-                        _ => None,
+                        )
                     })
                 })
                 .flatten();
@@ -806,11 +824,11 @@ impl MountPublication for BasePublication<'_> {
                     .any(|node| super::mounted_spec(mount, node).is_some())
                 || controls.bundle_tabs_pending(store, mount);
         }
-        if controls.tabs.tabs_count == 0 && controls.tree_views.is_empty() {
+        if controls.tabs.tabs_count == 0 && controls.index.tree_views.is_empty() {
             return false;
         }
         let instance = mount.root_instance();
-        if controls.tabs.tabs_lifecycle.iter().any(|&id| {
+        if controls.active.pending_bindings.iter().any(|&id| {
             let control = &controls.controls[id];
             control.mount_instance == Some(instance)
                 && matches!(control.behavior, Behavior::Tabs(_))
@@ -827,7 +845,7 @@ impl MountPublication for BasePublication<'_> {
                     .is_some_and(|id| {
                         controls.control_owned_by(id, instance)
                             && (matches!(controls.controls[id].behavior, Behavior::Tabs(_))
-                                || (controls.tree_views.contains(&id)
+                                || (controls.index.tree_views.contains(&id)
                                     && ((controls.controls[id].root == node
                                         && matches!(
                                             property,
@@ -895,6 +913,7 @@ impl MountPublication for BasePublication<'_> {
         let controls = self.controls_for(mount);
         self.candidate_tree_views.contains(&mount.root_instance())
             || controls
+                .index
                 .tree_views
                 .iter()
                 .any(|&id| controls.control_owned_by(id, mount.root_instance()))

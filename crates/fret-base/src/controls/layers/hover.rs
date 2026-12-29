@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::{
     SeatStamp, WakeReason,
     text::{TextLayoutCache, TextOverflow, WhiteSpace},
@@ -139,9 +140,8 @@ impl Hover {
                 opening.is_some_and(|opening| tree.floating_hover_held(opening, entry.contact));
             let on_trigger = !corridor
                 && hit.is_some_and(|hit| within(tree, hit, trigger))
-                && tree.can_interact_for_seat(
-                    surface,
-                    entry.seat.seat,
+                && ControlAdmission::Routed(surface, entry.seat.seat).allows(
+                    tree,
                     trigger,
                     Interaction::Pointer,
                 );
@@ -205,9 +205,11 @@ impl Hover {
             && input
                 .target
                 .is_some_and(|hit| within(input.tree, hit, trigger))
-            && input
-                .tree
-                .can_interact_for_seat(input.surface, seat, trigger, Interaction::Pointer);
+            && ControlAdmission::Routed(input.surface, seat).allows(
+                input.tree,
+                trigger,
+                Interaction::Pointer,
+            );
         let on_content = opening.is_some_and(|opening| {
             input
                 .target
@@ -467,7 +469,7 @@ impl BaseRuntime {
         settled: bool,
     ) {
         let refresh_geometry = settled || tree.has_pending_pointer_hover();
-        if !self.anchored_overlays.is_empty() || !self.floating.collections.is_empty() {
+        if !self.index.anchored_overlays.is_empty() || !self.floating.collections.is_empty() {
             tree.reconcile_active_pointer_hover();
         }
         self.sync_layer_hover_interest(tree, None, refresh_geometry);
@@ -479,9 +481,9 @@ impl BaseRuntime {
         surface: Option<NodeId>,
         refresh_geometry: bool,
     ) {
-        let mut candidates = std::mem::take(&mut self.hover_sync_scratch);
+        let mut candidates = std::mem::take(&mut self.scratch.hover_sync);
         candidates.clear();
-        candidates.extend(self.anchored_overlays.iter().copied());
+        candidates.extend(self.index.anchored_overlays.iter().copied());
         for (_, focused) in tree.focused_seats() {
             for ancestor in std::iter::successors(Some(focused), |&node| tree.parent(node)) {
                 let owners = self
@@ -572,8 +574,8 @@ impl BaseRuntime {
             }
         }
         candidates.clear();
-        if self.hover_sync_scratch.capacity() < candidates.capacity() {
-            self.hover_sync_scratch = candidates;
+        if self.scratch.hover_sync.capacity() < candidates.capacity() {
+            self.scratch.hover_sync = candidates;
         }
     }
 
@@ -584,7 +586,7 @@ impl BaseRuntime {
     ) {
         let revision = tree.settled_layout_revision();
         let mut pending = SmallVec::<[_; 4]>::new();
-        for &id in &self.anchored_overlays {
+        for &id in &self.index.anchored_overlays {
             let control = &self.controls[id];
             let Behavior::Layers(layers) = &control.behavior else {
                 continue;
@@ -917,7 +919,7 @@ impl BaseRuntime {
                 peers.push(peer);
             }
         }
-        for &peer in &self.active_edits {
+        for &peer in &self.active.edits {
             let peer_control = &self.controls[peer];
             if matches!(&peer_control.behavior, Behavior::Layers(other)
                 if other.hover.automatic && !other.requested_open
@@ -1163,7 +1165,7 @@ pub(super) fn hover_focus(
                     .opening_id(content)
                     .is_some_and(|opening| tree.opening_contains(opening, node)))
         .then_some(stamp)
-        .filter(|_| tree.can_interact_for_seat(surface, seat, node, Interaction::Focus))
+        .filter(|_| ControlAdmission::Routed(surface, seat).allows(tree, node, Interaction::Focus))
     })
 }
 

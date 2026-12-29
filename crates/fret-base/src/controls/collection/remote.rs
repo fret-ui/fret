@@ -105,18 +105,20 @@ impl BaseRuntime {
 
     pub(super) fn queue_ime_announcement(&mut self, id: ControlId, revision: u64) {
         if let Some((_, pending)) = self
+            .active
             .pending_ime_announcements
             .iter_mut()
             .find(|(pending_id, _)| *pending_id == id)
         {
             *pending = revision;
         } else {
-            self.pending_ime_announcements.push((id, revision));
+            self.active.pending_ime_announcements.push((id, revision));
         }
     }
 
     pub(super) fn clear_pending_ime_announcement(&mut self, id: ControlId) {
-        self.pending_ime_announcements
+        self.active
+            .pending_ime_announcements
             .retain(|(pending_id, _)| *pending_id != id);
     }
 
@@ -125,23 +127,23 @@ impl BaseRuntime {
         tree: &mut UiTree,
         instance: fret_data::patch::InstanceId,
     ) {
-        if self.pending_ime_announcements.is_empty()
+        if self.active.pending_ime_announcements.is_empty()
             || self.owner.is_none_or(|(owner, _)| owner != tree.id())
         {
             return;
         }
         let mut index = 0;
-        while index < self.pending_ime_announcements.len() {
-            let (id, revision) = self.pending_ime_announcements[index];
+        while index < self.active.pending_ime_announcements.len() {
+            let (id, revision) = self.active.pending_ime_announcements[index];
             let Some(control) = self.controls.get_mut(id) else {
-                self.pending_ime_announcements.remove(index);
+                self.active.pending_ime_announcements.remove(index);
                 continue;
             };
             if control.mount_instance != Some(instance) {
                 index += 1;
                 continue;
             }
-            self.pending_ime_announcements.remove(index);
+            self.active.pending_ime_announcements.remove(index);
             if let Behavior::Collection(collection) = &mut control.behavior {
                 if collection.exiting || !collection.open_state(tree).presented {
                     collection.remote.failure_pending = false;

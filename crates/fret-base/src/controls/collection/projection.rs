@@ -21,11 +21,7 @@ fn authored_hidden(tree: &UiTree, node: NodeId) -> bool {
 }
 
 impl Collection {
-    pub(in crate::runtime) fn select_described_by(
-        &self,
-        tree: &UiTree,
-        control: &ControlState,
-    ) -> Option<NodeId> {
+    fn select_described_by(&self, tree: &UiTree, root: NodeId) -> Option<NodeId> {
         if self.kind != ControlKind::Select {
             return None;
         }
@@ -38,7 +34,7 @@ impl Collection {
         }
         self.parts
             .value_label
-            .filter(|&node| crate::controls::semantic_relation_target(tree, control.root, node))
+            .filter(|&node| crate::controls::semantic_relation_target(tree, root, node))
     }
 
     pub(in crate::runtime) fn relation_targets_changed(
@@ -47,11 +43,11 @@ impl Collection {
         control: &ControlState,
     ) -> bool {
         self.kind == ControlKind::Select
-            && self.projected_described_by != self.select_described_by(tree, control)
+            && self.projected_described_by != self.select_described_by(tree, control.root)
     }
 
-    pub(in crate::runtime) fn set_projected_described_by(&mut self, node: Option<NodeId>) {
-        self.projected_described_by = node;
+    pub(in crate::runtime) fn sync_projected_described_by(&mut self, tree: &UiTree, root: NodeId) {
+        self.projected_described_by = self.select_described_by(tree, root);
     }
 
     pub(crate) fn project(
@@ -773,7 +769,7 @@ impl Collection {
         }
         projection.semantics.actions = actions;
         if self.kind == ControlKind::Select && part == TRIGGER {
-            let described_by = self.select_described_by(tree, control);
+            let described_by = self.select_described_by(tree, control.root);
             if tree
                 .authored_semantics(node)
                 .is_none_or(|s| s.described_by.is_none())

@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::{
     ChangeReason, ChangeSource, EditPhase, InputEvent, InputRoutePolicy, NodeId, PointerId, SeatId,
     TransactionId, UiTree,
@@ -190,6 +191,35 @@ pub(super) struct SeatScopes {
     claims: rustc_hash::FxHashMap<SeatId, (fret_core::OccupantId, fret_core::SeatStamp)>,
 }
 
+impl Behavior {
+    fn route_leaf(runtime: &mut BaseRuntime, id: ControlId, input: &mut RoutedInput<'_>) -> bool {
+        match runtime.controls[id].behavior {
+            Behavior::Carousel(_) => super::carousel::Carousel::route(runtime, id, input),
+            Behavior::Typewriter(_) => super::typewriter::Typewriter::route(runtime, id, input),
+            Behavior::SlotTransfer(_) => {
+                super::slot_transfer::SlotTransfer::route(runtime, id, input)
+            }
+            Behavior::Sortable(_) => super::sortable::Sortable::route(runtime, id, input),
+            Behavior::InputCapture(_) => {
+                super::input_capture::InputCapture::route(runtime, id, input)
+            }
+            Behavior::Toggle(_)
+            | Behavior::Tabs(_)
+            | Behavior::DragNumber(_)
+            | Behavior::Choices(_)
+            | Behavior::Form(_)
+            | Behavior::Rating(_)
+            | Behavior::Range(_)
+            | Behavior::Collection(_)
+            | Behavior::Disclosure(_)
+            | Behavior::Menus(_)
+            | Behavior::Layers(_)
+            | Behavior::Feedback(_)
+            | Behavior::TreeView(_) => false,
+        }
+    }
+}
+
 impl BaseRuntime {
     pub(super) fn retire_seat_scopes(
         &mut self,
@@ -290,7 +320,7 @@ impl BaseRuntime {
         if self.seat_scopes.is_empty() && self.owned_seat_scopes.is_empty() {
             return;
         }
-        let mut candidates = std::mem::take(&mut self.seat_scope_candidates);
+        let mut candidates = std::mem::take(&mut self.scratch.seat_scope_candidates);
         candidates.clear();
         for scopes in self.seat_scopes.values() {
             for (&seat, &(occupant, stamp)) in &scopes.claims {
@@ -326,7 +356,7 @@ impl BaseRuntime {
                 self.owned_seat_scopes.insert(seat, occupant);
             }
         }
-        self.seat_scope_candidates = candidates;
+        self.scratch.seat_scope_candidates = candidates;
     }
 
     /// Registers a control root or bound part during collection or while routing PointerDown.
@@ -577,7 +607,11 @@ impl BaseRuntime {
             }
         }
         if matches!(input.event, ControlEvent::Activate)
-            && tree.can_interact_for_seat(surface, input.seat, target, Interaction::Activate)
+            && ControlAdmission::Routed(surface, input.seat).allows(
+                tree,
+                target,
+                Interaction::Activate,
+            )
             && !control
                 .part(INPUT)
                 .is_some_and(|node| tree.marked_range_utf16(node).is_some())
@@ -616,7 +650,11 @@ impl BaseRuntime {
                 }
                 Behavior::Choices(ref choices) => {
                     let button_active = choices.is_activatable_button()
-                        && tree.can_interact_for_seat(surface, seat, target, Interaction::Edit);
+                        && ControlAdmission::Routed(surface, seat).allows(
+                            tree,
+                            target,
+                            Interaction::Edit,
+                        );
                     let choice_edit =
                         self.activate_choices(tree, store, surface, id, target, seat, source);
                     let (wrapped_handled, wrapped_edit) = if button_active && attached.is_none() {
@@ -716,7 +754,14 @@ impl BaseRuntime {
                     );
                     return (edit.is_some(), edit);
                 }
-                _ => {}
+                Behavior::Toggle(_)
+                | Behavior::Tabs(_)
+                | Behavior::Rating(_)
+                | Behavior::Range(_)
+                | Behavior::Typewriter(_)
+                | Behavior::SlotTransfer(_)
+                | Behavior::Sortable(_)
+                | Behavior::InputCapture(_) => {}
             }
         }
         if attached.is_some() {
@@ -799,9 +844,8 @@ impl BaseRuntime {
                     && !tree
                         .semantic_flags(origin.target)
                         .contains(SemanticsFlags::SECRET)))
-            && tree.can_interact_for_seat(
-                origin.surface,
-                origin.seat,
+            && ControlAdmission::Routed(origin.surface, origin.seat).allows(
+                tree,
                 origin.target,
                 Interaction::Edit,
             )
@@ -1104,7 +1148,11 @@ impl BaseRuntime {
             && tree.window_has_focus(surface)
             && tree.input_route_policy_for_seat(surface, snapshot.seat, node)
                 != InputRoutePolicy::EngineOnly
-            && tree.can_interact_for_seat(surface, snapshot.seat, node, Interaction::Edit)
+            && ControlAdmission::Routed(surface, snapshot.seat).allows(
+                tree,
+                node,
+                Interaction::Edit,
+            )
         {
             tree.set_text_editing(node, true);
         }
@@ -1547,7 +1595,7 @@ impl BaseRuntime {
             return false;
         };
         rating.hover.clear();
-        self.hovered_ratings.retain(|active| *active != id);
+        self.active.hovered_ratings.retain(|active| *active != id);
         rating.preview.take().is_some()
     }
 
@@ -1570,16 +1618,16 @@ impl BaseRuntime {
             // Keep the most recently sampled contact last, including moves within one star.
             rating.hover.remove(contact);
             rating.hover.insert(tree, context.surface, contact, ());
-            if !self.hovered_ratings.contains(&id) {
-                self.hovered_ratings.push(id);
+            if !self.active.hovered_ratings.contains(&id) {
+                self.active.hovered_ratings.push(id);
             }
         }
         self.reconcile_rating_hover(tree);
     }
 
     pub(super) fn reconcile_rating_hover(&mut self, tree: &mut UiTree) {
-        for index in (0..self.hovered_ratings.len()).rev() {
-            let id = self.hovered_ratings[index];
+        for index in (0..self.active.hovered_ratings.len()).rev() {
+            let id = self.active.hovered_ratings[index];
             let control = &mut self.controls[id];
             let writable = control.writable();
             let Behavior::Rating(rating) = &mut control.behavior else {
@@ -1590,9 +1638,8 @@ impl BaseRuntime {
                 let (device, pointer) = entry.contact;
                 if !writable
                     || !tree.pointer_hovers_for_device(device, pointer, control.root)
-                    || !tree.can_interact_for_seat(
-                        entry.surface.node,
-                        entry.seat.seat,
+                    || !ControlAdmission::Routed(entry.surface.node, entry.seat.seat).allows(
+                        tree,
                         control.root,
                         Interaction::Edit,
                     )
@@ -1606,7 +1653,7 @@ impl BaseRuntime {
                 true
             });
             if rating.hover.is_empty() {
-                self.hovered_ratings.swap_remove(index);
+                self.active.hovered_ratings.swap_remove(index);
             }
             if rating.preview != preview {
                 rating.preview = preview;
@@ -1716,14 +1763,7 @@ impl BaseRuntime {
         else {
             return false;
         };
-        match self.controls[id].behavior {
-            Behavior::Carousel(_) => super::carousel::Carousel::route(self, id, input),
-            Behavior::Typewriter(_) => super::typewriter::Typewriter::route(self, id, input),
-            Behavior::SlotTransfer(_) => super::slot_transfer::SlotTransfer::route(self, id, input),
-            Behavior::Sortable(_) => super::sortable::Sortable::route(self, id, input),
-            Behavior::InputCapture(_) => super::input_capture::InputCapture::route(self, id, input),
-            _ => false,
-        }
+        Behavior::route_leaf(self, id, input)
     }
 
     fn cleanup_routed_input(
@@ -1855,7 +1895,22 @@ impl BaseRuntime {
                     match &self.controls[owner.control].behavior {
                         Behavior::Menus(_) => true,
                         Behavior::Collection(collection) => collection.is_controlled_open(),
-                        _ => false,
+                        Behavior::Toggle(_)
+                        | Behavior::Tabs(_)
+                        | Behavior::DragNumber(_)
+                        | Behavior::Choices(_)
+                        | Behavior::Form(_)
+                        | Behavior::Rating(_)
+                        | Behavior::Range(_)
+                        | Behavior::Disclosure(_)
+                        | Behavior::Layers(_)
+                        | Behavior::Feedback(_)
+                        | Behavior::TreeView(_)
+                        | Behavior::Carousel(_)
+                        | Behavior::Typewriter(_)
+                        | Behavior::SlotTransfer(_)
+                        | Behavior::Sortable(_)
+                        | Behavior::InputCapture(_) => false,
                     }
                 })
         });
@@ -1990,9 +2045,8 @@ impl BaseRuntime {
                         && self
                             .owned_menu_trigger_part(tree, id)
                             .is_some_and(|(_, wrapper)| wrapper == owner)
-                        && tree.can_interact_for_seat(
-                            surface,
-                            seat,
+                        && ControlAdmission::Routed(surface, seat).allows(
+                            tree,
                             owner,
                             Interaction::Activate,
                         ) =>
@@ -2012,7 +2066,12 @@ impl BaseRuntime {
                 (
                     SemanticsActions::ACTIVATE,
                     ControlKind::MenuItemCheckbox | ControlKind::MenuItemRadio,
-                ) if tree.can_interact_for_seat(surface, seat, owner, Interaction::Activate) => {
+                ) if ControlAdmission::Routed(surface, seat).allows(
+                    tree,
+                    owner,
+                    Interaction::Activate,
+                ) =>
+                {
                     let source = ChangeSource::Programmatic;
                     let click = tree.with_input_origin(surface, seat, |tree| {
                         tree.trigger_for_seat(owner, &EventKind::Click, source, seat)
@@ -2034,7 +2093,11 @@ impl BaseRuntime {
                 ) if self
                     .part_owner(owner)
                     .is_some_and(|part| super::layers::is_layer_close_part(part.part))
-                    && tree.can_interact_for_seat(surface, seat, owner, Interaction::Activate) =>
+                    && ControlAdmission::Routed(surface, seat).allows(
+                        tree,
+                        owner,
+                        Interaction::Activate,
+                    ) =>
                 {
                     let source = ChangeSource::Programmatic;
                     let click_target = if target != owner
@@ -2162,9 +2225,8 @@ impl BaseRuntime {
                 }
                 (SemanticsActions::ACTIVATE, _)
                     if self.collection(id).is_some()
-                        && tree.can_interact_for_seat(
-                            surface,
-                            seat,
+                        && ControlAdmission::Routed(surface, seat).allows(
+                            tree,
                             owner,
                             Interaction::Activate,
                         ) =>
@@ -2288,7 +2350,23 @@ impl BaseRuntime {
                         let edit = self.semantic_range(tree, store, surface, seat, request);
                         return (edit.is_some(), edit);
                     }
-                    _ => return (false, None),
+                    Behavior::Toggle(_)
+                    | Behavior::Tabs(_)
+                    | Behavior::DragNumber(_)
+                    | Behavior::Choices(_)
+                    | Behavior::Form(_)
+                    | Behavior::Rating(_)
+                    | Behavior::Collection(_)
+                    | Behavior::Disclosure(_)
+                    | Behavior::Menus(_)
+                    | Behavior::Layers(_)
+                    | Behavior::Feedback(_)
+                    | Behavior::TreeView(_)
+                    | Behavior::Carousel(_)
+                    | Behavior::Typewriter(_)
+                    | Behavior::SlotTransfer(_)
+                    | Behavior::Sortable(_)
+                    | Behavior::InputCapture(_) => return (false, None),
                 }
             }
             _ => return (false, None),

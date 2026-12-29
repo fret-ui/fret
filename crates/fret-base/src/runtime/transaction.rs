@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::input::CaptureRequest;
 use fret_core::{
     ChangeReason, ChangeSource, ControlledValue, CoreEditProposal, EditMode, EditPhase,
@@ -967,9 +968,8 @@ impl ControlledPort {
             || !parts.owns(tree, origin.target)
             || !self.accepts_proposal(proposal)
             || self.state.live_writer(store) == WriterAuthority::ReadOnly
-            || !tree.can_interact_for_seat(
-                origin.surface,
-                origin.seat,
+            || !ControlAdmission::Routed(origin.surface, origin.seat).allows(
+                tree,
                 origin.target,
                 fret_core::behaviors::Interaction::Edit,
             )
@@ -1296,7 +1296,8 @@ impl BaseRuntime {
         settlements: &[EditSettlement],
     ) {
         let cached: SmallVec<[_; 4]> = self
-            .active_edits
+            .active
+            .edits
             .iter()
             .filter_map(|&id| {
                 let control = &self.controls[id];
@@ -1418,7 +1419,7 @@ impl BaseRuntime {
                 &control.port,
                 store,
                 WriteRestrictions {
-                    authored_read_only: self.authored_read_only.contains(&control.root),
+                    authored_read_only: self.index.authored_read_only.contains(&control.root),
                     private_editor: false,
                 },
             );
@@ -1487,7 +1488,7 @@ impl BaseRuntime {
             &next,
             store,
             WriteRestrictions {
-                authored_read_only: self.authored_read_only.contains(&root),
+                authored_read_only: self.index.authored_read_only.contains(&root),
                 private_editor,
             },
         );
@@ -1686,7 +1687,7 @@ impl BaseRuntime {
     ) -> Option<EditKey> {
         self.retire_stale_edit(tree, id);
         let key = self.controlled_port(id)?.begin(tree, origin, reason, tx)?;
-        self.active_edits.insert(id);
+        self.active.edits.insert(id);
         Some(key)
     }
 
@@ -1706,7 +1707,8 @@ impl BaseRuntime {
         self.reconcile_number_step_holds(tree);
         self.retire_stale_layer_snap_requests(tree);
         let retired: SmallVec<[_; 4]> = self
-            .active_edits
+            .active
+            .edits
             .iter()
             .copied()
             .filter(|&id| {
@@ -1721,7 +1723,8 @@ impl BaseRuntime {
             self.retire_stale_edit(tree, id);
         }
         let mut numbers: SmallVec<[_; 4]> = self
-            .active_edits
+            .active
+            .edits
             .iter()
             .copied()
             .filter(|&id| {
@@ -2488,7 +2491,7 @@ impl BaseRuntime {
         }
         self.frame = frame;
         let mut updated = SmallVec::<[ControlId; 4]>::new();
-        for &id in &self.active_edits {
+        for &id in &self.active.edits {
             if self
                 .controls
                 .get_mut(id)
@@ -2514,7 +2517,7 @@ impl BaseRuntime {
                 let state = &mut self.controls[key.control].value_state;
                 state.value.cancel_draft();
                 state.draft = None;
-                self.active_edits.remove(&key.control);
+                self.active.edits.remove(&key.control);
             } else if let Behavior::Collection(collection) =
                 &mut self.controls[key.control].behavior
             {
@@ -2545,11 +2548,11 @@ impl BaseRuntime {
         else {
             return;
         };
-        self.active_edits.remove(&key.control);
+        self.active.edits.remove(&key.control);
         if self.controls[key.control].value_state.readbacks.is_empty() {
-            self.controls_with_readbacks.remove(&key.control);
+            self.active.readbacks.remove(&key.control);
         } else {
-            self.controls_with_readbacks.insert(key.control);
+            self.active.readbacks.insert(key.control);
         }
         let outcome = if current {
             SettlementOutcome::Applied { revision }
@@ -2729,17 +2732,20 @@ impl BaseRuntime {
                 .is_some_and(|owner| owner.part == INPUT && controls.ids.contains(&owner.control))
         });
         let tree_views: SmallVec<[_; 4]> = self
+            .index
             .tree_views
             .intersection(&controls.ids)
             .copied()
             .collect();
         let mut affected: SmallVec<[_; 8]> = self
-            .active_edits
+            .active
+            .edits
             .intersection(&controls.ids)
             .copied()
             .collect();
         affected.extend(
-            self.range_drags
+            self.active
+                .range_drags
                 .values()
                 .copied()
                 .filter(|id| controls.ids.contains(id)),
@@ -2815,7 +2821,7 @@ impl BaseRuntime {
         else {
             return;
         };
-        self.active_edits.remove(&id);
+        self.active.edits.remove(&id);
         let control = &self.controls[id];
         self.delta.cancelled.push(draft.key);
         if let Some(scrub) = &draft.scrub {

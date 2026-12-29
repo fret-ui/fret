@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::controls::ControlAdmission;
 use std::{collections::HashMap, hash::Hash, ops::Range};
 
 use fret_core::{
@@ -717,7 +718,11 @@ impl<K> VirtualFocusRequest<K> {
             && self.presenting == presenting_root(tree, owner)
             && self.surface_occupant.is_live_in(tree)
             && tree.window_has_focus(self.surface)
-            && tree.can_interact_for_seat(self.surface, self.seat, owner, Interaction::Activate)
+            && ControlAdmission::Routed(self.surface, self.seat).allows(
+                tree,
+                owner,
+                Interaction::Activate,
+            )
     }
 
     /// Computes the reveal for this request after checking its focus and presentation lease.
@@ -739,9 +744,8 @@ impl<K> VirtualFocusRequest<K> {
         (self.is_current(tree, self.owner.node)
             && item.is_live_in(tree)
             && presenting_root(tree, item.node) == self.presenting
-            && tree.can_interact_for_seat(
-                self.surface,
-                self.seat,
+            && ControlAdmission::Routed(self.surface, self.seat).allows(
+                tree,
                 item.node,
                 Interaction::Activate,
             ))
@@ -814,7 +818,7 @@ impl<K, S: Eq + Hash> VirtualFocus<K, S> {
         key: K,
     ) -> bool {
         if !tree.window_has_focus(surface)
-            || !tree.can_interact_for_seat(surface, seat, owner, Interaction::Activate)
+            || !ControlAdmission::Routed(surface, seat).allows(tree, owner, Interaction::Activate)
         {
             return false;
         }

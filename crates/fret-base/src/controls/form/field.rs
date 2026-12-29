@@ -332,7 +332,7 @@ impl BaseRuntime {
     }
 
     pub(in crate::runtime) fn retire_form(&mut self, tree: &mut UiTree, id: ControlId) {
-        if let Some(validation) = self.form_validation.remove(&id) {
+        if let Some(validation) = self.index.form_validation.remove(&id) {
             self.refresh_violations(
                 tree,
                 validation
@@ -665,7 +665,7 @@ impl BaseRuntime {
             || value_changed;
         let validation = containers
             .last()
-            .and_then(|form| self.form_validation.get(form));
+            .and_then(|form| self.index.form_validation.get(form));
         let next_issue = field_issue(field, issue, private, partial_pin).or_else(|| {
             validation?
                 .rules

@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use crate::typeahead::fold_case;
 
 use super::*;
@@ -141,8 +142,16 @@ impl BaseRuntime {
         let editor = collection.parts.input?;
         if collection.composing(tree)
             || tree.semantic_flags(editor).contains(F::SECRET)
-            || !tree.can_interact_for_seat(origin.surface, origin.seat, editor, Interaction::Edit)
-            || !tree.can_interact_for_seat(origin.surface, origin.seat, row, Interaction::Edit)
+            || !ControlAdmission::Routed(origin.surface, origin.seat).allows(
+                tree,
+                editor,
+                Interaction::Edit,
+            )
+            || !ControlAdmission::Routed(origin.surface, origin.seat).allows(
+                tree,
+                row,
+                Interaction::Edit,
+            )
         {
             return None;
         }

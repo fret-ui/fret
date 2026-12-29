@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use std::time::Duration;
 
 use fret_core::{
@@ -126,8 +127,12 @@ impl NumberRuntime {
             .collect()
     }
 
-    pub(in crate::runtime) fn clear(&mut self) {
-        *self = Self::default();
+    #[cfg(test)]
+    pub(in crate::runtime) fn is_empty(&self) -> bool {
+        self.scrubs.is_empty()
+            && self.scrub_groups.is_empty()
+            && self.pending_scrub_groups.is_empty()
+            && self.number_step_holds.is_empty()
     }
 }
 
@@ -225,7 +230,11 @@ impl BaseRuntime {
         if !control.can_write(store)
             || !number.valid()
             || tree.marked_range_utf16(node).is_some()
-            || !tree.can_interact_for_seat(origin.surface, origin.seat, node, Interaction::Edit)
+            || !ControlAdmission::Routed(origin.surface, origin.seat).allows(
+                tree,
+                node,
+                Interaction::Edit,
+            )
             || number.scrub_active(control)
             || control.draft.is_some() && control.draft_phase() != Some(DraftPhase::Editing)
         {
@@ -408,7 +417,11 @@ impl BaseRuntime {
                     || self.numbers.scrubs.contains_key(&identity)
                     || control.draft.is_some() && !self.can_replace_rejected_draft(id, seat)
                     || !control.can_write(store)
-                    || !tree.can_interact_for_seat(surface, seat, target, Interaction::Edit)
+                    || !ControlAdmission::Routed(surface, seat).allows(
+                        tree,
+                        target,
+                        Interaction::Edit,
+                    )
                     || control
                         .part(INPUT)
                         .is_some_and(|input| tree.marked_range_utf16(input).is_some())
@@ -422,9 +435,8 @@ impl BaseRuntime {
                         && !mods.alt
                         && !mods.meta
                         && let Some(input) = control.part(INPUT)
-                        && tree.can_interact_for_seat(
-                            surface,
-                            SeatId::PRIMARY,
+                        && ControlAdmission::Routed(surface, SeatId::PRIMARY).allows(
+                            tree,
                             input,
                             Interaction::Edit,
                         )
@@ -982,10 +994,18 @@ impl BaseRuntime {
                 if number.pressed.is_some()
                     || control.draft.is_some() && !self.can_replace_rejected_draft(id, seat)
                     || control.writer_authority(store) == WriterAuthority::ReadOnly
-                    || !tree.can_interact_for_seat(surface, seat, target, Interaction::Edit)
+                    || !ControlAdmission::Routed(surface, seat).allows(
+                        tree,
+                        target,
+                        Interaction::Edit,
+                    )
                     || control.part(INPUT).is_some_and(|input| {
                         tree.marked_range_utf16(input).is_some()
-                            || !tree.can_interact_for_seat(surface, seat, input, Interaction::Edit)
+                            || !ControlAdmission::Routed(surface, seat).allows(
+                                tree,
+                                input,
+                                Interaction::Edit,
+                            )
                     })
                 {
                     continue;
@@ -1050,7 +1070,7 @@ impl BaseRuntime {
                 && control.writable()
                 && control.draft.as_ref().is_some_and(|draft| {
                     draft.matches_nodes(tree, control.root)
-                        && tree.can_interact_for_seat(surface, draft.key.seat, draft.target, Interaction::Edit)
+                        && ControlAdmission::Routed(surface, draft.key.seat).allows(tree, draft.target, Interaction::Edit)
                 })
         }))
     }
@@ -1337,7 +1357,7 @@ impl BaseRuntime {
             } => point,
             _ => return,
         };
-        let candidate = if self.drag_number_count != 0
+        let candidate = if self.index.drag_number_count != 0
             && self.owns(tree, store)
             && event.scroll_delta().is_some()
         {
@@ -1391,7 +1411,7 @@ impl BaseRuntime {
             || number.pressed.is_some()
             || !control.can_write(store)
             || tree.marked_range_utf16(input).is_some()
-            || !tree.can_interact_for_seat(surface, seat, target, Interaction::Edit)
+            || !ControlAdmission::Routed(surface, seat).allows(tree, target, Interaction::Edit)
         {
             return None;
         }
@@ -1630,7 +1650,7 @@ impl BaseRuntime {
                 && (tree.focused_for_seat(seat) != Some(editor) || !tree.window_has_focus(surface))
         });
         let editor_blocked = editor.is_some_and(|editor| {
-            !tree.can_interact_for_seat(surface, seat, editor, Interaction::Edit)
+            !ControlAdmission::Routed(surface, seat).allows(tree, editor, Interaction::Edit)
         });
         if text_blurred && matches!(control.issue(), Some(WriteIssue::Rejected(_))) {
             self.end_blurred_number_edit(tree, id, seat);

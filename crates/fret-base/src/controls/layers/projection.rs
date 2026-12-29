@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::semantics::{HasPopup, SemanticsActions};
 
 use crate::{
@@ -446,7 +447,7 @@ impl BaseRuntime {
             return Some(false);
         }
         let surface = tree.interaction_root(node);
-        if !crate::controls::semantic_available(tree, surface, node, Interaction::Edit) {
+        if !ControlAdmission::Semantic(surface).allows(tree, node, Interaction::Edit) {
             return Some(false);
         }
         let own = (btn.spec.kind == ControlKind::Button && btn.part(TRIGGER).is_none())
@@ -641,7 +642,7 @@ impl BaseRuntime {
             return false;
         }
         let surface = tree.interaction_root(anchor);
-        if !crate::controls::semantic_available(tree, surface, anchor, Interaction::Edit) {
+        if !ControlAdmission::Semantic(surface).allows(tree, anchor, Interaction::Edit) {
             return false;
         }
         let mut cursor = tree.parent(anchor);

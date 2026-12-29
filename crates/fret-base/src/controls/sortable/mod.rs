@@ -7,6 +7,7 @@
 mod geometry;
 mod input;
 
+use crate::controls::ControlAdmission;
 use std::time::Duration;
 
 use fret_core::{
@@ -25,7 +26,6 @@ use fret_data::{
     schema::{PropSpec, PropType},
 };
 use fret_render::Affine2d;
-use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 
 use crate::{
@@ -264,7 +264,6 @@ pub(crate) struct Sortable {
     pub(super) config_delta: ConfigDelta,
     active: Option<ActiveDrag>,
     copy: Option<Box<SortableCopy>>,
-    pub(crate) keys: FxHashMap<NodeId, RowKey>,
     pub(super) scratch: GeometryScratch,
     wrapped_handles: Vec<(NodeId, OccupantId)>,
     logical_focus_nodes: Vec<NodeId>,
@@ -292,7 +291,6 @@ impl Default for Sortable {
             config_delta: ConfigDelta::default(),
             active: None,
             copy: None,
-            keys: FxHashMap::default(),
             scratch: GeometryScratch::default(),
             wrapped_handles: Vec::new(),
             logical_focus_nodes: Vec::new(),
@@ -934,14 +932,19 @@ impl Sortable {
         }
     }
 
-    pub(super) fn node_label(&self, tree: &UiTree, node: NodeId) -> SmolStr {
+    pub(super) fn node_label(
+        &self,
+        keys: &crate::runtime::PartKeys,
+        tree: &UiTree,
+        node: NodeId,
+    ) -> SmolStr {
         if let Some(sem) = tree.semantic_node(node)
             && let Some(label) = sem.label
             && !label.is_empty()
         {
             return label;
         }
-        if let Some(key) = self.keys.get(&node).and_then(RowKey::as_str)
+        if let Some(key) = keys.get(&node).and_then(RowKey::as_str)
             && !key.is_empty()
         {
             return SmolStr::new(key);
@@ -949,14 +952,19 @@ impl Sortable {
         self.copy().item_fallback.clone()
     }
 
-    pub(super) fn container_label(&self, tree: &UiTree, node: NodeId) -> SmolStr {
+    pub(super) fn container_label(
+        &self,
+        keys: &crate::runtime::PartKeys,
+        tree: &UiTree,
+        node: NodeId,
+    ) -> SmolStr {
         if let Some(sem) = tree.semantic_node(node)
             && let Some(label) = sem.label
             && !label.is_empty()
         {
             return label;
         }
-        if let Some(key) = self.keys.get(&node).and_then(RowKey::as_str)
+        if let Some(key) = keys.get(&node).and_then(RowKey::as_str)
             && !key.is_empty()
         {
             return SmolStr::new(key);
@@ -1342,9 +1350,8 @@ impl Sortable {
                     && list.key.as_ref() == Some(expected_parent)
                 {
                     let focus_node = self.focus_target_for_item(tree, item.node);
-                    if tree.can_interact_for_seat(
-                        request.surface,
-                        request.seat,
+                    if ControlAdmission::Routed(request.surface, request.seat).allows(
+                        tree,
                         focus_node,
                         Interaction::Focus,
                     ) && tree.set_focus_for_seat(request.surface, request.seat, focus_node)
@@ -1363,9 +1370,8 @@ impl Sortable {
                     continue;
                 }
                 let focus_node = self.focus_target_for_item(tree, item.node);
-                if tree.can_interact_for_seat(
-                    request.surface,
-                    request.seat,
+                if ControlAdmission::Routed(request.surface, request.seat).allows(
+                    tree,
                     focus_node,
                     Interaction::Focus,
                 ) && tree.set_focus_for_seat(request.surface, request.seat, focus_node)
@@ -1426,25 +1432,24 @@ impl Sortable {
         elapsed: Duration,
         reduced_motion: bool,
     ) {
-        if runtime.active_sortables.is_empty() {
+        if runtime.active.sortables.is_empty() {
             return;
         }
-        let mut work = std::mem::take(&mut runtime.sortable_work);
+        let mut work = std::mem::take(&mut runtime.scratch.sortable);
         work.clear();
-        work.extend(runtime.active_sortables.iter().copied());
+        work.extend(runtime.active.sortables.iter().copied());
         work.sort_unstable();
 
         for &id in &work {
             let Some(control) = runtime.controls.get(id) else {
-                runtime.active_sortables.remove(&id);
+                runtime.active.sortables.remove(&id);
                 runtime.timed.remove(&id);
                 continue;
             };
             let valid = match &control.behavior {
-                Behavior::Sortable(s) => s
-                    .active
-                    .as_ref()
-                    .is_some_and(|drag| s.enabled && drag.is_live_full(tree, s, control.root)),
+                Behavior::Sortable(s) => s.active.as_ref().is_some_and(|drag| {
+                    s.enabled && drag.is_live_full(&control.keys, tree, s, control.root)
+                }),
                 _ => false,
             };
             if !valid {
@@ -1495,7 +1500,7 @@ impl Sortable {
             Self::schedule_displacement_motion(runtime, tree, id, root, still_moving);
         }
         work.clear();
-        runtime.sortable_work = work;
+        runtime.scratch.sortable = work;
     }
 
     pub(in crate::runtime) fn advance_timed(
@@ -1505,7 +1510,7 @@ impl Sortable {
         elapsed: Duration,
         reduced_motion: bool,
     ) {
-        if runtime.active_sortables.contains(&id) {
+        if runtime.active.sortables.contains(&id) {
             return;
         }
         let dt = elapsed.as_secs_f32();
@@ -1535,17 +1540,18 @@ impl Sortable {
     /// Re-applies floating overlay, source paint shift, and drop-indicator bounds/transforms
     /// after a layout pass during active drags (0 B when idle!).
     pub(in crate::runtime) fn sync_all_active_layout(runtime: &mut BaseRuntime, tree: &mut UiTree) {
-        if runtime.active_sortables.is_empty() {
+        if runtime.active.sortables.is_empty() {
             return;
         }
-        let mut work = std::mem::take(&mut runtime.sortable_work);
+        let mut work = std::mem::take(&mut runtime.scratch.sortable);
         work.clear();
-        work.extend(runtime.active_sortables.iter().copied());
+        work.extend(runtime.active.sortables.iter().copied());
         for &id in &work {
             let Some(control) = runtime.controls.get_mut(id) else {
                 continue;
             };
             let ControlState {
+                keys,
                 root,
                 parts,
                 behavior,
@@ -1567,7 +1573,7 @@ impl Sortable {
             // keep `active_rect` and `indicator_rect` aligned with the resolved target slot.
             let mut active_rect = drag.active_rect;
             if is_keyboard {
-                ensure_topology(tree, *root, parts, &sortable.keys, &mut sortable.scratch);
+                ensure_topology(tree, *root, parts, keys, &mut sortable.scratch);
                 refresh_geometry(
                     tree,
                     surface,
@@ -1648,18 +1654,19 @@ impl Sortable {
             }
         }
         work.clear();
-        runtime.sortable_work = work;
+        runtime.scratch.sortable = work;
     }
 
     pub(super) fn collect_geometry(
         &mut self,
+        keys: &crate::runtime::PartKeys,
         tree: &UiTree,
         surface: NodeId,
         seat: fret_core::SeatId,
         root: NodeId,
         parts: &[PartBinding],
     ) {
-        ensure_topology(tree, root, parts, &self.keys, &mut self.scratch);
+        ensure_topology(tree, root, parts, keys, &mut self.scratch);
         refresh_geometry(
             tree,
             surface,
@@ -1851,13 +1858,14 @@ impl BaseRuntime {
         // 1. Ensure unified nearest-boundary topology is up to date (linear, 0 B once warmed).
         if let Some(control) = self.controls.get_mut(id) {
             let ControlState {
+                keys,
                 root,
                 parts,
                 behavior,
                 ..
             } = control;
             if let Behavior::Sortable(sortable) = behavior {
-                ensure_topology(tree, *root, parts, &sortable.keys, &mut sortable.scratch);
+                ensure_topology(tree, *root, parts, keys, &mut sortable.scratch);
             } else {
                 return;
             }

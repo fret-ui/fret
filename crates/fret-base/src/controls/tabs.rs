@@ -149,7 +149,6 @@ pub(crate) struct Tabs {
     pub recent_fallback: bool,
     pub fallback_request: Option<FallbackRequest>,
     pub queued_activations: DeferredActivations,
-    pub keys: FxHashMap<NodeId, RowKey>,
     duplicate_parts: SmallVec<[PartBinding; 2]>,
     pub managed_panels: SmallVec<[OccupantId; 4]>,
     pub exited_panels: SmallVec<[OccupantId; 2]>,
@@ -304,7 +303,6 @@ impl Default for Tabs {
             recent_fallback: false,
             fallback_request: None,
             queued_activations: DeferredActivations::default(),
-            keys: FxHashMap::default(),
             duplicate_parts: SmallVec::new(),
             managed_panels: SmallVec::new(),
             exited_panels: SmallVec::new(),
@@ -464,6 +462,7 @@ impl Tabs {
         &mut self,
         tree: &mut UiTree,
         strip: NodeId,
+        keys: &crate::runtime::PartKeys,
         is_header: impl Fn(NodeId) -> bool,
     ) {
         let Some(widths) = &mut self.close_widths else {
@@ -481,7 +480,7 @@ impl Tabs {
             let node = header.owner.node;
             let keep = header.owner.is_live_in(tree)
                 && is_header(node)
-                && self.keys.get(&node) == Some(&header.key)
+                && keys.get(&node) == Some(&header.key)
                 && tree.is_painted(node);
             header.apply(tree, widths.orientation, keep);
             keep
@@ -506,6 +505,7 @@ impl Tabs {
         mount: &MountedBundle,
         store: &DataStore,
         parts: &[PartBinding],
+        keys: &crate::runtime::PartKeys,
     ) {
         self.path_writer = mount.write_binding(root, VALUE.name).map(|write| {
             let path = write.path;
@@ -516,13 +516,13 @@ impl Tabs {
                 vector,
             }
         });
-        let keys = &self.keys;
         std::mem::swap(&mut self.tabs, &mut self.previous_order);
         self.tabs.clear();
         self.duplicate_parts.clear();
         let mut seen = FxHashSet::default();
         for part in parts {
-            if part.owner.part == PANEL && !self.is_owned_panel(tree, root, part.node, parts) {
+            if part.owner.part == PANEL && !Self::is_owned_panel(keys, tree, root, part.node, parts)
+            {
                 continue;
             }
             if part.owner.part == CLOSE && is_inside_panel(tree, root, part.node, parts) {
@@ -541,7 +541,7 @@ impl Tabs {
             .filter(|part| {
                 part.owner.part == PANEL
                     && unique(part)
-                    && self.is_owned_panel(tree, root, part.node, parts)
+                    && Self::is_owned_panel(keys, tree, root, part.node, parts)
             })
             .filter_map(|part| Some((keys.get(&part.node)?, part.node)))
             .collect();
@@ -550,7 +550,7 @@ impl Tabs {
             .filter(|part| {
                 part.owner.part == PANEL
                     && unique(part)
-                    && self.is_owned_panel(tree, root, part.node, parts)
+                    && Self::is_owned_panel(keys, tree, root, part.node, parts)
             })
             .filter_map(|part| tree.occupant_id(part.node))
             .collect();
@@ -615,13 +615,13 @@ impl Tabs {
     }
 
     fn is_owned_panel(
-        &self,
+        keys: &crate::runtime::PartKeys,
         tree: &UiTree,
         root: NodeId,
         node: NodeId,
         parts: &[PartBinding],
     ) -> bool {
-        self.keys.contains_key(&node) && !is_inside_panel(tree, root, node, parts)
+        keys.contains_key(&node) && !is_inside_panel(tree, root, node, parts)
     }
 
     fn control_keys(&self) -> ControlKeys {
@@ -865,7 +865,7 @@ impl Tabs {
             .iter()
             .filter(|part| part.owner.part == DIRTY_INDICATOR)
         {
-            let tab = self
+            let tab = control
                 .keys
                 .get(&part.node)
                 .and_then(|key| self.tabs.iter().find(|tab| &tab.row_key == key));
@@ -898,7 +898,13 @@ impl Tabs {
         for part in &control.parts {
             if part.owner.part != PANEL
                 || self.duplicate_parts.contains(part)
-                || !self.is_owned_panel(tree, control.root, part.node, &control.parts)
+                || !Self::is_owned_panel(
+                    &control.keys,
+                    tree,
+                    control.root,
+                    part.node,
+                    &control.parts,
+                )
             {
                 continue;
             }

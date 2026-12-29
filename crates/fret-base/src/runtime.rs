@@ -15,6 +15,7 @@ mod input;
 pub(crate) mod input_capture;
 #[path = "controls/layers/mod.rs"]
 pub(crate) mod layers;
+mod lifecycle;
 #[path = "controls/menus/mod.rs"]
 pub(crate) mod menus;
 #[path = "controls/range.rs"]
@@ -34,6 +35,7 @@ pub(crate) mod tree_view;
 pub(crate) mod typewriter;
 pub(crate) mod value_outputs;
 
+use crate::controls::ControlAdmission;
 use std::time::Duration;
 
 use fret_core::{
@@ -74,6 +76,20 @@ pub use input::{ControlEvent, ControlInput, ControlInputSnapshot, SemanticDispat
 pub use transaction::ControlledPort;
 use transaction::PortValueState;
 
+pub(crate) type PartKeys = FxHashMap<NodeId, RowKey>;
+
+fn update_key(keys: &mut PartKeys, node: NodeId, key: Option<RowKey>) -> bool {
+    if keys.get(&node) == key.as_ref() {
+        return false;
+    }
+    if let Some(key) = key {
+        keys.insert(node, key);
+    } else {
+        keys.remove(&node);
+    }
+    true
+}
+
 type PointerContact = (InputDeviceId, PointerId);
 
 /// Controller changes accumulated between calls to [`BaseRuntime::take_delta`] or
@@ -101,7 +117,7 @@ pub struct ControlState {
     pub(crate) parts: SmallVec<[PartBinding; 6]>,
     self_part: Option<PartId>,
     behavior: Behavior,
-    keys: FxHashMap<NodeId, SmolStr>,
+    pub(crate) keys: PartKeys,
     decorator_anchor: Option<NodeId>,
     decorator_route: Option<SmolStr>,
     actions: FxHashMap<(&'static str, NodeId), fret_data::patch::EventRoute>,
@@ -202,16 +218,7 @@ impl ControlState {
     }
     /// Returns the text key of a keyed part. Numeric keys return `None`.
     pub fn part_key(&self, node: NodeId) -> Option<&str> {
-        match &self.behavior {
-            Behavior::Tabs(tabs) => tabs.keys.get(&node)?.as_str(),
-            Behavior::Choices(choices) => choices.keys.get(&node)?.as_str(),
-            Behavior::Disclosure(disclosure) if self.spec.kind == crate::ControlKind::Accordion => {
-                disclosure.keys.get(&node)?.as_str()
-            }
-            Behavior::SlotTransfer(transfer) => transfer.keys.get(&node)?.as_str(),
-            Behavior::Sortable(sortable) => sortable.keys.get(&node)?.as_str(),
-            _ => self.keys.get(&node).map(SmolStr::as_str),
-        }
+        self.keys.get(&node)?.as_str()
     }
     /// Returns the first node bound to the role, falling back to the root or decorator trigger.
     pub fn part(&self, part: PartId) -> Option<NodeId> {
@@ -234,12 +241,10 @@ impl ControlState {
 
     /// Returns the authored name of a drag-number group that scrubs together.
     pub fn scrub_group(&self) -> Option<&str> {
-        match &self.behavior {
-            Behavior::DragNumber(number) if !number.scrub_group.is_empty() => {
-                Some(number.scrub_group.as_str())
-            }
-            _ => None,
-        }
+        let Behavior::DragNumber(number) = &self.behavior else {
+            return None;
+        };
+        (!number.scrub_group.is_empty()).then_some(number.scrub_group.as_str())
     }
 
     pub(crate) fn projected_state(&self) -> PseudoState {
@@ -295,6 +300,61 @@ enum LifecycleRetire {
     Unmount,
 }
 
+#[derive(Debug, Default)]
+struct RuntimeScratch {
+    seat_scope_candidates: FxHashMap<SeatId, OccupantId>,
+    value_output: Vec<ControlId>,
+    value_output_seen: FxHashSet<ControlId>,
+    affected_controls: Vec<ControlId>,
+    timed: SmallVec<[ControlId; 8]>,
+    carousel: Vec<ControlId>,
+    hover_sync: Vec<ControlId>,
+    overlay_anchor: Vec<ControlId>,
+    layer_route: Vec<ControlId>,
+    layer_hover_route: Vec<(bool, ControlId)>,
+    layer_authored: Vec<NodeId>,
+    layer_pref: Vec<ControlId>,
+    drawer_retreat: Vec<layers::DrawerStackEntry>,
+    sortable: Vec<ControlId>,
+    tree_layout: Vec<ControlId>,
+}
+
+#[derive(Debug, Default)]
+struct ControlIndex {
+    drag_number_count: usize,
+    ranges: Vec<ControlId>,
+    transient_toggles: Vec<ControlId>,
+    tree_views: FxHashSet<ControlId>,
+    toast_grids: FxHashSet<ControlId>,
+    track_carousels: FxHashSet<ControlId>,
+    indicators: FxHashSet<ControlId>,
+    anchored_overlays: FxHashSet<ControlId>,
+    spring_loads: FxHashMap<NodeId, ControlId>,
+    authored_read_only: FxHashSet<NodeId>,
+    authored_cues: FxHashMap<ControlId, (OccupantId, fret_core::CueTrigger)>,
+    form_validation: FxHashMap<ControlId, form::FormValidation>,
+}
+
+#[derive(Debug, Default)]
+struct ActiveControls {
+    // Both tab panels and button press bindings settle after publication.
+    pending_bindings: FxHashSet<ControlId>,
+    readbacks: FxHashSet<ControlId>,
+    edits: FxHashSet<ControlId>,
+    space_presses: choices::SpacePressTable,
+    paused_toasts: FxHashSet<ControlId>,
+    autoplay_carousels: FxHashSet<ControlId>,
+    revealing_typewriters: FxHashSet<ControlId>,
+    pending_ime_announcements: SmallVec<[(ControlId, u64); 2]>,
+    pending_collection_reveals: FxHashSet<ControlId>,
+    picked_transfers: FxHashSet<ControlId>,
+    sortables: FxHashSet<ControlId>,
+    armed_captures: FxHashMap<(NodeId, SeatId), ControlId>,
+    captured_presses: SmallVec<[input_capture::CapturedPress; 4]>,
+    range_drags: FxHashMap<PointerContact, ControlId>,
+    hovered_ratings: SmallVec<[ControlId; 2]>,
+}
+
 /// Retains controls for one tree and store. A presenter supplies input events and frame numbers.
 #[derive(Debug, Default)]
 pub struct BaseRuntime {
@@ -302,69 +362,31 @@ pub struct BaseRuntime {
     owner: Option<(TreeId, StoreId)>,
     seat_scopes: FxHashMap<InstanceId, input::SeatScopes>,
     owned_seat_scopes: FxHashMap<SeatId, OccupantId>,
-    seat_scope_candidates: FxHashMap<SeatId, OccupantId>,
     projector: Option<ControlProjector>,
     controls: SlotMap<ControlId, ControlState>,
-    drag_number_count: usize,
     roots: FxHashMap<NodeId, ControlId>,
     mount_controls: FxHashMap<InstanceId, MountedControls>,
     publication_deltas: SmallVec<[(InstanceId, MountDelta); 4]>,
     pending_value_outputs: FxHashMap<InstanceId, FxHashSet<ControlId>>,
-    value_output_work: Vec<ControlId>,
-    value_output_seen: FxHashSet<ControlId>,
-    affected_controls: Vec<ControlId>,
     owners: FxHashMap<NodeId, PartOwner>,
     decorators: FxHashMap<NodeId, SmallVec<[ControlId; 2]>>,
     decorator_attachments: Vec<DecoratorAttachment>,
     frame: u64,
     last_frame_epoch: Option<(TreeId, u64)>,
     unassigned_row_sources: FxHashSet<PathId>,
-    controls_with_readbacks: FxHashSet<ControlId>,
-    active_edits: FxHashSet<ControlId>,
-    form_validation: FxHashMap<ControlId, form::FormValidation>,
     numbers: drag_number::NumberRuntime,
-    space_presses: choices::SpacePressTable,
     timed: timers::TimedControls,
-    timed_work: Vec<ControlId>,
-    spring_loads: FxHashMap<NodeId, ControlId>,
-    paused_toasts: FxHashSet<ControlId>,
-    toast_grids: FxHashSet<ControlId>,
-    autoplay_carousels: FxHashSet<ControlId>,
-    track_carousels: FxHashSet<ControlId>,
-    carousel_work: Vec<ControlId>,
-    revealing_typewriters: FxHashSet<ControlId>,
-    indicators: FxHashSet<ControlId>,
-    pending_ime_announcements: SmallVec<[(ControlId, u64); 2]>,
-    anchored_overlays: FxHashSet<ControlId>,
-    hover_sync_scratch: Vec<ControlId>,
-    overlay_anchor_scratch: Vec<ControlId>,
-    layer_route_scratch: Vec<ControlId>,
-    layer_hover_route_scratch: Vec<(bool, ControlId)>,
-    layer_authored_scratch: Vec<NodeId>,
-    layer_pref_scratch: Vec<ControlId>,
-    drawer_retreat_scratch: Vec<layers::DrawerStackEntry>,
     pub(crate) floating: crate::overlay::OverlayRequests,
     tabs: tabs::TabRuntime,
     menus: menus::MenuRuntime,
     pub(crate) defer_typewriter_wakes: bool,
     pub(crate) deferred_typewriter_wakes: SmallVec<[NodeId; 2]>,
     pub(crate) defer_collection_reveals: bool,
-    pending_collection_reveals: FxHashSet<ControlId>,
-    picked_transfers: FxHashSet<ControlId>,
-    active_sortables: FxHashSet<ControlId>,
-    sortable_work: Vec<ControlId>,
-    armed_captures: FxHashMap<(NodeId, SeatId), ControlId>,
-    captured_presses: SmallVec<[input_capture::CapturedPress; 4]>,
-    range_drags: FxHashMap<PointerContact, ControlId>,
-    ranges: Vec<ControlId>,
-    transient_toggles: Vec<ControlId>,
-    hovered_ratings: SmallVec<[ControlId; 2]>,
-    tree_views: FxHashSet<ControlId>,
-    tree_layout_work: Vec<ControlId>,
-    authored_read_only: FxHashSet<NodeId>,
     delta: BaseDelta,
-    authored_cues: FxHashMap<ControlId, (OccupantId, fret_core::CueTrigger)>,
     command_matcher: crate::fuzzy::CommandMatcherSlot,
+    scratch: RuntimeScratch,
+    index: ControlIndex,
+    active: ActiveControls,
 }
 
 impl BaseRuntime {
@@ -656,7 +678,7 @@ impl BaseRuntime {
 
     fn bundle_tabs_pending(&self, store: &DataStore, mount: &MountedBundle) -> bool {
         let instance = mount.root_instance();
-        let mut tabs_dirty = self.tabs.tabs_lifecycle.iter().any(|&id| {
+        let mut tabs_dirty = self.active.pending_bindings.iter().any(|&id| {
             self.control_owned_by(id, instance)
                 && matches!(&self.controls[id].behavior, Behavior::Tabs(tabs)
                     if tabs.lifecycle == fret_core::behaviors::KeepLifecycle::Destroy)
@@ -801,7 +823,7 @@ impl BaseRuntime {
         self.check_bundle_owner_identity(tree, store, &mount)?;
         let instance = mount.root_instance();
         for node in mount.live_nodes() {
-            self.authored_read_only.remove(&node);
+            self.index.authored_read_only.remove(&node);
         }
         mount.unmount_with_delta(tree, store)?;
         self.finish_bundle_retirement(tree, store, instance);
@@ -830,9 +852,16 @@ impl BaseRuntime {
         mount: &mut MountedBundle,
     ) {
         for node in mount.pending_removals() {
-            self.authored_read_only.remove(&node);
+            self.index.authored_read_only.remove(&node);
         }
         self.finish_bundle_retirement(tree, store, mount.root_instance());
+    }
+
+    fn retire_missing_surfaces(&mut self, tree: &UiTree) {
+        self.menus.retire_missing_surfaces(tree);
+        self.active
+            .captured_presses
+            .retain(|press| press.is_live(tree));
     }
 
     fn finish_bundle_retirement(
@@ -845,6 +874,7 @@ impl BaseRuntime {
         self.floating.clear_placement(instance);
         let mut removed = SmallVec::new();
         self.retire_mounted_controls(tree, store, instance, &mut removed);
+        self.retire_missing_surfaces(tree);
         self.publish_parts(removed, SmallVec::new());
     }
 
@@ -937,7 +967,21 @@ impl BaseRuntime {
                     self.project(tree, id);
                 }
                 Behavior::Collection(_) => self.begin_controlled_collection_exit(tree, id),
-                _ => {}
+                Behavior::Toggle(_)
+                | Behavior::Tabs(_)
+                | Behavior::DragNumber(_)
+                | Behavior::Choices(_)
+                | Behavior::Form(_)
+                | Behavior::Rating(_)
+                | Behavior::Range(_)
+                | Behavior::Disclosure(_)
+                | Behavior::Feedback(_)
+                | Behavior::TreeView(_)
+                | Behavior::Carousel(_)
+                | Behavior::Typewriter(_)
+                | Behavior::SlotTransfer(_)
+                | Behavior::Sortable(_)
+                | Behavior::InputCapture(_) => continue,
             }
         }
     }
@@ -962,7 +1006,20 @@ impl BaseRuntime {
                 Behavior::Sortable(sortable) => {
                     sortable.restore_focus_request(tree, &self.controls[id], request);
                 }
-                _ => {}
+                Behavior::Toggle(_)
+                | Behavior::DragNumber(_)
+                | Behavior::Choices(_)
+                | Behavior::Form(_)
+                | Behavior::Rating(_)
+                | Behavior::Range(_)
+                | Behavior::Disclosure(_)
+                | Behavior::Menus(_)
+                | Behavior::Layers(_)
+                | Behavior::Feedback(_)
+                | Behavior::Carousel(_)
+                | Behavior::Typewriter(_)
+                | Behavior::SlotTransfer(_)
+                | Behavior::InputCapture(_) => {}
             }
         }
         self.sync_tree_view_focus(tree);
@@ -1110,7 +1167,7 @@ impl BaseRuntime {
             .filter(|&node| mount.is_live_node(node))
             .collect();
         let first_descendant = candidates.len();
-        let mut affected = std::mem::take(&mut self.affected_controls);
+        let mut affected = std::mem::take(&mut self.scratch.affected_controls);
         let surface = mount.presenting_surface();
         let view = self.controller_view(tree, surface);
         if let Some(mounted) = self.mount_controls.get_mut(&instance)
@@ -1129,11 +1186,6 @@ impl BaseRuntime {
                 if current.is_none_or(|spec| spec.kind != self.controls[id].spec.kind)
                     || tree.kind(node).is_none()
                 {
-                    if let Some(controls) = self.mount_controls.get_mut(&instance) {
-                        controls.ids.remove(&id);
-                        controls.relative_lengths.remove(&id);
-                        controls.attached.remove(&id);
-                    }
                     self.retire(tree, store, id, &mut removed);
                     candidates.extend(live_children(mount, tree, node));
                 }
@@ -1143,7 +1195,7 @@ impl BaseRuntime {
             self.retire_mounted_controls(tree, store, instance, &mut removed);
         }
         if !delta.removed.is_empty() || mount.root() == NodeId::default() {
-            self.menus.retire_missing_surfaces(tree);
+            self.retire_missing_surfaces(tree);
         }
         let mut module_changed = false;
         if let Some(controls) = self.mount_controls.get_mut(&instance)
@@ -1174,14 +1226,10 @@ impl BaseRuntime {
                     .live_self_part(node)
                     .and_then(|name| spec.parts.iter().find(|part| part.name == name))
                     .map(|part| part.id());
-                if previous == Some(id) && self.controls[id].self_part != self_part {
+                let role_changed = self.controls[id].self_part != self_part;
+                if previous == Some(id) && role_changed {
                     if !delta.sessions_reset.contains(&node) {
-                        self.retire_control_lifecycle(
-                            tree,
-                            store,
-                            id,
-                            LifecycleRetire::SessionReset,
-                        );
+                        self.reset_control(tree, store, id);
                         tree.reset_interactive_state(node);
                     }
                     if let Some(projector) = &self.projector {
@@ -1190,6 +1238,21 @@ impl BaseRuntime {
                     tree.set_strict_pointer_tap(node, false);
                 }
                 self.controls[id].self_part = self_part;
+                if role_changed && matches!(self.controls[id].behavior, Behavior::Menus(_)) {
+                    // A self-wired menu root has no descendant binding to initialize its key.
+                    if let Some(part) = self_part {
+                        self.sync_part_key(
+                            tree,
+                            store,
+                            mount,
+                            node,
+                            PartOwner { control: id, part },
+                        );
+                    } else {
+                        self.controls[id].keys.remove(&node);
+                        self.sync_menu_node_key(tree, store, mount, id, node);
+                    }
+                }
                 self.mount_controls
                     .entry(instance)
                     .or_insert_with(|| MountedControls {
@@ -1202,8 +1265,8 @@ impl BaseRuntime {
                     })
                     .ids
                     .insert(id);
-                self.value_output_work.reserve(self.controls.len());
-                self.value_output_seen.reserve(self.controls.len());
+                self.scratch.value_output.reserve(self.controls.len());
+                self.scratch.value_output_seen.reserve(self.controls.len());
                 affected.push(id);
             }
         }
@@ -1260,7 +1323,7 @@ impl BaseRuntime {
             }
         }
         for node in &delta.removed {
-            self.authored_read_only.remove(node);
+            self.index.authored_read_only.remove(node);
         }
         for &node in delta.spawned.iter().chain(&delta.props_changed) {
             // A one-way search query has no write destination. Omitted queries use
@@ -1273,9 +1336,9 @@ impl BaseRuntime {
                     && mount.has_authored_prop(store, node, "value")
                     && mount.write_binding(node, "value").is_none();
             let changed = if read_only {
-                self.authored_read_only.insert(node)
+                self.index.authored_read_only.insert(node)
             } else {
-                self.authored_read_only.remove(&node)
+                self.index.authored_read_only.remove(&node)
             };
             if changed {
                 tree.set_pseudo_state(node, PseudoState::READ_ONLY, read_only);
@@ -1401,7 +1464,7 @@ impl BaseRuntime {
                 .flatten()
             {
                 if self.controls[id].root == node {
-                    self.retire_control_lifecycle(tree, store, id, LifecycleRetire::SessionReset);
+                    self.reset_control(tree, store, id);
                 } else {
                     self.cancel(tree, id, true);
                     self.clear_collection_ime_deferral(id, Some(node));
@@ -1409,10 +1472,10 @@ impl BaseRuntime {
                 affected.push(id);
             }
         }
-        affected.extend(self.controls_with_readbacks.iter().copied().filter(|&id| {
+        affected.extend(self.active.readbacks.iter().copied().filter(|&id| {
             self.control_owned_by(id, instance) && self.controls[id].port.writes_locally(store)
         }));
-        affected.extend(self.ranges.iter().copied().filter(|&id| {
+        affected.extend(self.index.ranges.iter().copied().filter(|&id| {
             self.control_owned_by(id, instance)
                 && matches!(
                     &self.controls[id].behavior,
@@ -1426,7 +1489,7 @@ impl BaseRuntime {
                     Behavior::Disclosure(disclosure) if disclosure.is_moving()
                 )
         }));
-        affected.extend(self.transient_toggles.iter().copied().filter(|&id| {
+        affected.extend(self.index.transient_toggles.iter().copied().filter(|&id| {
             self.control_owned_by(id, instance)
                 && is_toggle_disabled(tree, &self.controls[id])
                 && local_toggle_port_is_true(store, &self.controls[id].port)
@@ -1571,7 +1634,7 @@ impl BaseRuntime {
                 let next = tree
                     .occupant_id(target)
                     .zip(mount.authored_cue(store, root));
-                if let Some((old, old_trigger)) = self.authored_cues.remove(&id)
+                if let Some((old, old_trigger)) = self.index.authored_cues.remove(&id)
                     && next.as_ref().is_none_or(|(target, _)| *target != old)
                     && tree.kind(old.node).is_some()
                 {
@@ -1579,7 +1642,7 @@ impl BaseRuntime {
                 }
                 if let Some((target, cue)) = next {
                     tree.set_cue(target.node, trigger, Some(cue));
-                    self.authored_cues.insert(id, (target, trigger));
+                    self.index.authored_cues.insert(id, (target, trigger));
                 }
             }
             control.has_value_output = control
@@ -1662,90 +1725,16 @@ impl BaseRuntime {
                     mounted.relative_lengths.remove(&id);
                 }
             }
-            if let Behavior::Layers(layers) = &mut control.behavior
-                && control.spec.kind == crate::ControlKind::Tooltip
-            {
-                layers.warm_group.provider =
-                    mount.property_context_provider(tree, root, "skip-delay-ms");
-            }
-            if let Behavior::Tabs(tabs) = &mut control.behavior {
-                tabs.sync_parts(tree, root, mount, store, &control.parts);
-                self.tabs.tab_close_presses.retain(|_, press| {
-                    press.control != id
-                        || tabs.tabs.iter().any(|tab| {
-                            tab.header == press.header && tab.row_key == press.key && tab.closable
-                        })
-                });
-                tabs.prepare_headers(tree);
-            }
-            match control.behavior {
-                Behavior::Disclosure(_) if module_changed => self.retire_space_presses(tree, id),
-                Behavior::Menus(ref mut menu) => {
-                    if control.spec.kind == crate::ControlKind::RadialMenu {
-                        menu.owner_seat = mount
-                            .input_seat(tree, store, root)
-                            .unwrap_or(SeatId::PRIMARY);
-                        menu.sync_radial_outputs(
-                            tree,
-                            (
-                                mount.has_controller_output(root, menus::SELECTED_ITEM),
-                                mount.has_controller_output(root, menus::SELECTED_INDEX),
-                            ),
-                            parts_dirty.contains(&id),
-                            &control.parts,
-                            &control.keys,
-                        );
-                    }
-                    let focus = control
-                        .parts
-                        .iter()
-                        .find(|part| part.owner.part == crate::registry::TRIGGER)
-                        .is_some_and(|part| {
-                            ["focus-mode", "focusable"]
-                                .into_iter()
-                                .any(|prop| mount.active_prop(store, part.node, prop).is_some())
-                        });
-                    menu.configure_context_anchor(
-                        tree,
-                        root,
-                        mount.active_prop(store, root, "anchor"),
-                        focus,
-                    );
-                    menu.configure_select_args(
-                        std::iter::once(root).chain(control.parts.iter().map(|part| part.node)),
-                        |node| mount.active_prop(store, node, "arg"),
-                    );
-                }
-                Behavior::Toggle(ref toggle) => {
-                    if toggle.reset_on_disable {
-                        if let Err(index) = self.transient_toggles.binary_search(&id) {
-                            self.transient_toggles.insert(index, id);
-                        }
-                    } else if let Ok(index) = self.transient_toggles.binary_search(&id) {
-                        self.transient_toggles.remove(index);
-                    }
-                }
-                Behavior::Range(_) => {
-                    if let Err(index) = self.ranges.binary_search(&id) {
-                        self.ranges.insert(index, id);
-                    }
-                    self.sync_range_parts(tree, id, mount);
-                }
-                Behavior::SlotTransfer(_) => slot_transfer::SlotTransfer::reconcile(self, tree, id),
-                Behavior::Sortable(_) => sortable::Sortable::reconcile(self, tree, id),
-                _ => {}
-            }
+            Behavior::reconcile_parts(
+                self,
+                tree,
+                store,
+                mount,
+                id,
+                parts_dirty.contains(&id),
+                module_changed,
+            );
             let session_reset = delta.sessions_reset.contains(&root);
-            match self.controls[id].behavior {
-                Behavior::Collection(_) => self.configure_collection_parts(tree, store, mount, id),
-                Behavior::Layers(_) => {
-                    let _ = self.configure_layer_parts(tree, store, mount, id);
-                }
-                Behavior::TreeView(_) => {
-                    self.reconcile_tree_view(tree, store, mount, id);
-                }
-                _ => {}
-            }
             self.sync_port(tree, store, mount, id, session_reset, !module_changed);
             if self.reset_disabled_transient_toggle(tree, store, id) {
                 self.sync_port(tree, store, mount, id, false, !module_changed);
@@ -1789,45 +1778,39 @@ impl BaseRuntime {
                     if !self.control_owned_by(owner.control, instance) {
                         continue;
                     }
-                    match &self.controls[owner.control].behavior {
+                    let queue = match &self.controls[owner.control].behavior {
                         Behavior::Layers(_)
-                            if matches!(owner.part, registry::CONTENT | registry::TRIGGER)
-                                && !layer_rechecks.contains(&owner.control) =>
+                            if matches!(owner.part, registry::CONTENT | registry::TRIGGER) =>
                         {
-                            layer_rechecks.push(owner.control);
+                            &mut layer_rechecks
                         }
                         Behavior::Disclosure(disclosure)
                             if owner.part == registry::TRIGGER
                                 && (disclosure::Disclosure::is_display_contents(
                                     tree, ancestor,
-                                ) || disclosure.wrapped_trigger_for(ancestor).is_some())
-                                && !wrapped_rechecks.contains(&owner.control) =>
+                                ) || disclosure.wrapped_trigger_for(ancestor).is_some()) =>
                         {
-                            wrapped_rechecks.push(owner.control);
+                            &mut wrapped_rechecks
                         }
                         Behavior::Choices(choices)
                             if owner.part == registry::ITEM
                                 && choices.is_toggle_group()
                                 && (choices::Choices::is_display_contents(tree, ancestor)
-                                    || choices.wrapped_item_for(ancestor).is_some())
-                                && !wrapped_rechecks.contains(&owner.control) =>
+                                    || choices.wrapped_item_for(ancestor).is_some()) =>
                         {
-                            wrapped_rechecks.push(owner.control);
+                            &mut wrapped_rechecks
                         }
                         Behavior::Sortable(sortable)
                             if owner.part == sortable::SORTABLE_HANDLE
                                 && (sortable::Sortable::is_display_contents(tree, ancestor)
-                                    || sortable.wrapped_handle_for(ancestor).is_some())
-                                && !wrapped_rechecks.contains(&owner.control) =>
+                                    || sortable.wrapped_handle_for(ancestor).is_some()) =>
                         {
-                            wrapped_rechecks.push(owner.control);
+                            &mut wrapped_rechecks
                         }
                         Behavior::Collection(collection)
-                            if collection.is_palette()
-                                && owner.part == registry::CONTENT
-                                && !group_rechecks.contains(&owner.control) =>
+                            if collection.is_palette() && owner.part == registry::CONTENT =>
                         {
-                            group_rechecks.push(owner.control);
+                            &mut group_rechecks
                         }
                         Behavior::Collection(collection)
                             if collection.is_palette()
@@ -1836,12 +1819,31 @@ impl BaseRuntime {
                                     || collection::Collection::is_display_contents(
                                         tree, ancestor,
                                     )
-                                    || collection.wrapped_trigger().is_some())
-                                && !wrapped_rechecks.contains(&owner.control) =>
+                                    || collection.wrapped_trigger().is_some()) =>
                         {
-                            wrapped_rechecks.push(owner.control);
+                            &mut wrapped_rechecks
                         }
-                        _ => {}
+                        Behavior::Toggle(_)
+                        | Behavior::Tabs(_)
+                        | Behavior::DragNumber(_)
+                        | Behavior::Choices(_)
+                        | Behavior::Form(_)
+                        | Behavior::Rating(_)
+                        | Behavior::Range(_)
+                        | Behavior::Collection(_)
+                        | Behavior::Disclosure(_)
+                        | Behavior::Menus(_)
+                        | Behavior::Layers(_)
+                        | Behavior::Feedback(_)
+                        | Behavior::TreeView(_)
+                        | Behavior::Carousel(_)
+                        | Behavior::Typewriter(_)
+                        | Behavior::SlotTransfer(_)
+                        | Behavior::Sortable(_)
+                        | Behavior::InputCapture(_) => continue,
+                    };
+                    if !queue.contains(&owner.control) {
+                        queue.push(owner.control);
                     }
                 }
             }
@@ -1871,8 +1873,8 @@ impl BaseRuntime {
         for id in toolbars {
             self.project(tree, id);
         }
-        if affected.capacity() > self.affected_controls.capacity() {
-            self.affected_controls = affected;
+        if affected.capacity() > self.scratch.affected_controls.capacity() {
+            self.scratch.affected_controls = affected;
         }
         self.sync_changed_tab_panels(tree, delta);
         self.sync_layer_accessibility_preferences(tree, Some(store));
@@ -1963,7 +1965,8 @@ impl BaseRuntime {
             if let Behavior::Collection(collection) = &mut behavior {
                 collection.set_matcher(self.command_matcher.clone());
             }
-            self.drag_number_count += usize::from(matches!(behavior, Behavior::DragNumber(_)));
+            self.index.drag_number_count +=
+                usize::from(matches!(behavior, Behavior::DragNumber(_)));
             let id = self.controls.insert_with_key(|id| ControlState {
                 root,
                 spec,
@@ -1979,7 +1982,7 @@ impl BaseRuntime {
                 has_value_output: false,
             });
             if spec.kind == crate::ControlKind::TreeView {
-                self.tree_views.insert(id);
+                self.index.tree_views.insert(id);
             }
             id
         })
@@ -1990,7 +1993,8 @@ impl BaseRuntime {
             && input.is_none_or(|node| collection.input_part() == Some(node))
         {
             collection.clear_pending_failure();
-            self.pending_ime_announcements
+            self.active
+                .pending_ime_announcements
                 .retain(|(pending, _)| *pending != id);
         }
     }
@@ -2031,9 +2035,11 @@ impl BaseRuntime {
         let control = &mut self.controls[owner.control];
         control.parts.retain(|binding| binding.node != node);
         control.keys.remove(&node);
+        if let Behavior::Menus(menu) = &mut control.behavior {
+            menu.trigger_keys.remove(&node);
+        }
         let mut detached_sortable_target = None;
         if let Behavior::Tabs(tabs) = &mut control.behavior {
-            tabs.keys.remove(&node);
             if owner.part == registry::PANEL {
                 tabs.managed_panels.retain(|panel| panel.node != node);
                 tabs.exited_panels.retain(|panel| panel.node != node);
@@ -2050,21 +2056,17 @@ impl BaseRuntime {
             if owner.part == registry::ITEM && choices.is_toggle_group() {
                 detached_toggle_target = choices.take_wrapped_item_for(node);
             }
-            choices.keys.remove(&node);
         } else if let Behavior::Disclosure(disclosure) = &mut control.behavior {
             if owner.part == registry::TRIGGER {
                 tree.cancel_control_space_press(node);
                 detached_disclosure_target = disclosure.take_wrapped_trigger_for(node);
             }
-            disclosure.keys.remove(&node);
-        } else if let Behavior::SlotTransfer(transfer) = &mut control.behavior {
-            transfer.keys.remove(&node);
+        } else if let Behavior::SlotTransfer(_) = &mut control.behavior {
             slot_transfer::SlotTransfer::clear_slot_state(tree, node);
         } else if let Behavior::Sortable(sortable) = &mut control.behavior {
             if owner.part == sortable::SORTABLE_HANDLE {
                 detached_sortable_target = sortable.take_wrapped_handle_for(node);
             }
-            sortable.keys.remove(&node);
             sortable.clear_part_state(tree, &mut self.floating, node, owner.part);
         } else if let Behavior::Collection(collection) = &mut control.behavior {
             if owner.part == registry::TRIGGER && collection.is_palette() {
@@ -2088,282 +2090,6 @@ impl BaseRuntime {
         }
         if let Some(target) = detached_collection_target {
             self.clear_wrapped_popup(tree, target);
-        }
-    }
-
-    fn retire_control_lifecycle(
-        &mut self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        id: ControlId,
-        mode: LifecycleRetire,
-    ) {
-        self.cancel(tree, id, true);
-        self.tabs
-            .retire_control(tree, id, &mut self.controls[id], mode);
-        let reset = mode == LifecycleRetire::SessionReset;
-        let root = self.controls[id].root;
-        let spec = self.controls[id].spec;
-        self.clear_rating_hover(id);
-        let rebuild = match &mut self.controls[id].behavior {
-            Behavior::Toggle(toggle) => {
-                if !reset {
-                    if let Ok(index) = self.transient_toggles.binary_search(&id) {
-                        self.transient_toggles.remove(index);
-                    }
-                    if toggle.reset_on_disable {
-                        reset_local_toggle_port(store, &self.controls[id].port);
-                    }
-                }
-                false
-            }
-            Behavior::Rating(_) => false,
-            Behavior::Tabs(tabs) => {
-                tabs.fallback_request = None;
-                tabs.indicator.clear(tree);
-                if !reset {
-                    self.indicators.remove(&id);
-                }
-                false
-            }
-            Behavior::DragNumber(_) => {
-                self.retire_number_input(tree, id);
-                true
-            }
-            Behavior::Choices(_) => {
-                self.retire_space_presses(tree, id);
-                spec.metadata.reset.is_some()
-            }
-            Behavior::Form(_) => {
-                self.retire_form(tree, id);
-                false
-            }
-            Behavior::Range(range) => {
-                range.clear_layout(tree);
-                if !reset && let Ok(index) = self.ranges.binary_search(&id) {
-                    self.ranges.remove(index);
-                }
-                spec.metadata.reset.is_some()
-            }
-            Behavior::Collection(collection) => {
-                match mode {
-                    LifecycleRetire::SessionReset => {
-                        collection.clear_pending_failure();
-                        self.pending_ime_announcements
-                            .retain(|(pending, _)| *pending != id);
-                        tree.suspend_input(root);
-                    }
-                    LifecycleRetire::Unmount => self.retire_collection(tree, id),
-                }
-                false
-            }
-            Behavior::Disclosure(_) => {
-                self.retire_space_presses(tree, id);
-                if reset {
-                    self.advance_disclosure(tree, id, Duration::MAX);
-                }
-                spec.metadata.reset.is_some()
-            }
-            Behavior::Menus(_) => {
-                self.retire_menus(tree, id, mode);
-                self.reconcile_menu_pointer_focus(tree);
-                false
-            }
-            Behavior::Layers(_) => {
-                self.retire_layers(tree, id);
-                true
-            }
-            Behavior::Feedback(_) => {
-                self.retire_feedback(tree, id);
-                true
-            }
-            Behavior::TreeView(_) => {
-                match mode {
-                    LifecycleRetire::SessionReset => {
-                        tree.suspend_input(root);
-                        tree.clear_logical_focus_cursors(root);
-                        self.cancel_tree_rename(tree, id, false);
-                        self.advance_tree_view(tree, store, id, Duration::ZERO);
-                    }
-                    LifecycleRetire::Unmount => {
-                        self.retire_tree_view(tree, store, id);
-                        self.tree_views.remove(&id);
-                    }
-                }
-                false
-            }
-            Behavior::Carousel(carousel) => {
-                carousel.release_motion_leases(tree);
-                if reset {
-                    tree.suspend_input(root);
-                }
-                self.autoplay_carousels.remove(&id);
-                self.track_carousels.remove(&id);
-                true
-            }
-            Behavior::Typewriter(_) => {
-                self.revealing_typewriters.remove(&id);
-                true
-            }
-            Behavior::SlotTransfer(transfer) => {
-                transfer.reset(tree);
-                self.picked_transfers.remove(&id);
-                if reset {
-                    tree.suspend_input(root);
-                }
-                false
-            }
-            Behavior::Sortable(_) => {
-                let ControlState {
-                    parts, behavior, ..
-                } = &mut self.controls[id];
-                if let Behavior::Sortable(sortable) = behavior {
-                    if reset {
-                        sortable.reset(tree, &mut self.floating, parts);
-                    } else {
-                        sortable.retire(tree, &mut self.floating, parts);
-                    }
-                }
-                self.active_sortables.remove(&id);
-                if reset {
-                    tree.suspend_input(root);
-                }
-                false
-            }
-            Behavior::InputCapture(_) => {
-                self.armed_captures.retain(|_, owner| *owner != id);
-                true
-            }
-        };
-        self.timed.remove(&id);
-        if reset && rebuild {
-            let previous_wrapped_disclosure = match &mut self.controls[id].behavior {
-                Behavior::Disclosure(disclosure) => disclosure.take_wrapped_triggers(),
-                _ => SmallVec::new(),
-            };
-            let previous_wrapped_toggle = match &mut self.controls[id].behavior {
-                Behavior::Choices(choices) if choices.is_toggle_group() => {
-                    choices.take_wrapped_items()
-                }
-                _ => SmallVec::new(),
-            };
-            let previous_wrapped_sortable = match &mut self.controls[id].behavior {
-                Behavior::Sortable(sortable) => sortable.take_wrapped_handles(),
-                _ => Vec::new(),
-            };
-            let mut behavior = Behavior::new(spec.kind);
-            if let Behavior::Collection(collection) = &mut behavior {
-                collection.set_matcher(self.command_matcher.clone());
-            }
-            self.drag_number_count -= usize::from(matches!(
-                self.controls[id].behavior,
-                Behavior::DragNumber(_)
-            ));
-            self.drag_number_count += usize::from(matches!(behavior, Behavior::DragNumber(_)));
-            self.controls[id].behavior = behavior;
-            for (wrapper, target) in previous_wrapped_disclosure {
-                self.cancel_delegated_gestures_for_target(tree, id, wrapper, Some(target.node));
-                self.reproject_wrapped_disclosure_target(tree, target, id, None);
-            }
-            for (wrapper, target) in previous_wrapped_toggle {
-                self.cancel_delegated_gestures_for_target(tree, id, wrapper, Some(target.node));
-                self.reproject_wrapped_toggle_item(tree, target, id, None);
-            }
-            for (_, target) in previous_wrapped_sortable {
-                self.reproject_wrapped_sortable_handle(tree, target, id, None);
-            }
-        }
-        if !reset {
-            self.controls_with_readbacks.remove(&id);
-            if let Some(instance) = self.controls[id].mount_instance
-                && let Some(pending) = self.pending_value_outputs.get_mut(&instance)
-            {
-                pending.remove(&id);
-            }
-        }
-    }
-
-    fn retire(
-        &mut self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        id: ControlId,
-        removed: &mut SmallVec<[PartBinding; 8]>,
-    ) {
-        self.retire_control_lifecycle(tree, store, id, LifecycleRetire::Unmount);
-        if let Some((target, trigger)) = self.authored_cues.remove(&id)
-            && tree.kind(target.node).is_some()
-        {
-            tree.set_cue(target.node, trigger, None);
-        }
-        self.pending_collection_reveals.remove(&id);
-        let control = self.controls.remove(id).expect("attached control");
-        self.drag_number_count -= usize::from(matches!(control.behavior, Behavior::DragNumber(_)));
-        if self.controls.is_empty() {
-            self.numbers.clear();
-            self.tabs.clear();
-            self.menus.clear();
-        }
-        self.roots.remove(&control.root);
-        if control.decorator_anchor.is_some() {
-            self.decorator_attachments
-                .retain(|edge| edge.decorator != control.root);
-        }
-        if let Some(node) = control.decorator_anchor
-            && let Some(decorators) = self.decorators.get_mut(&node)
-        {
-            decorators.retain(|decorator| *decorator != id);
-            if decorators.is_empty() {
-                self.decorators.remove(&node);
-            }
-        }
-        if let Some(anchor) = control.decorator_anchor {
-            if let Some(owner) = self
-                .part_owner(anchor)
-                .map(|owner| owner.control)
-                .or_else(|| self.control(anchor))
-            {
-                self.project(tree, owner);
-            } else {
-                tree.set_control_semantics(anchor, None);
-                self.project_decorator_anchor(tree, anchor);
-            }
-        }
-        if let Some(projector) = &self.projector {
-            projector.clear(tree, control.root);
-        }
-        if control.self_part.is_some() {
-            tree.set_strict_pointer_tap(control.root, false);
-        }
-        for binding in control.parts {
-            self.owners.remove(&binding.node);
-            if matches!(control.behavior, Behavior::Tabs(_)) {
-                crate::controls::tabs::clear_part_focus(tree, binding.node, binding.owner.part);
-            }
-            if let Some(projector) = &self.projector {
-                projector.clear(tree, binding.node);
-            }
-            removed.push(binding);
-        }
-        match control.behavior {
-            Behavior::Disclosure(mut disclosure) => {
-                for (wrapper, target) in disclosure.take_wrapped_triggers() {
-                    self.cancel_delegated_gestures_for_target(tree, id, wrapper, Some(target.node));
-                    self.reproject_wrapped_disclosure_target(tree, target, id, None);
-                }
-            }
-            Behavior::Choices(mut choices) if choices.is_toggle_group() => {
-                for (wrapper, target) in choices.take_wrapped_items() {
-                    self.cancel_delegated_gestures_for_target(tree, id, wrapper, Some(target.node));
-                    self.reproject_wrapped_toggle_item(tree, target, id, None);
-                }
-            }
-            Behavior::Sortable(mut sortable) => {
-                for (_, target) in sortable.take_wrapped_handles() {
-                    self.reproject_wrapped_sortable_handle(tree, target, id, None);
-                }
-            }
-            _ => {}
         }
     }
 
@@ -2426,75 +2152,37 @@ impl BaseRuntime {
         let value = mount
             .active_prop(store, node, "item-key")
             .or_else(|| mount.active_prop(store, node, "key"));
-        let typed_keys = match &mut control.behavior {
-            Behavior::Tabs(tabs) => Some(&mut tabs.keys),
-            Behavior::Choices(choices) => Some(&mut choices.keys),
-            Behavior::Disclosure(disclosure)
-                if control.spec.kind == crate::ControlKind::Accordion =>
-            {
-                Some(&mut disclosure.keys)
-            }
-            Behavior::SlotTransfer(transfer) => Some(&mut transfer.keys),
-            Behavior::Sortable(sortable) => Some(&mut sortable.keys),
-            _ => None,
+        // Menu trigger credentials also track numeric changes when a separate
+        // text key supplies the public label. Ordinary parts need only one entry.
+        let trigger_changed = if let Behavior::Menus(menu) = &mut control.behavior
+            && matches!(owner.part, registry::TRIGGER | PartId("menu_sub_trigger"))
+        {
+            let numeric = value
+                .as_ref()
+                .filter(|key| key.as_str().is_none())
+                .and_then(RowKey::from_value);
+            update_key(&mut menu.trigger_keys, node, numeric)
+        } else {
+            false
         };
-        if let Some(keys) = typed_keys {
-            let key = value
-                .as_ref()
-                .and_then(RowKey::from_value)
-                .or_else(|| tree.key(node).map(RowKey::from));
-            if keys.get(&node) == key.as_ref() {
-                return false;
-            }
-            if let Some(key) = key {
-                keys.insert(node, key);
-            } else {
-                keys.remove(&node);
-            }
-            return true;
-        }
-        if let Behavior::Menus(menu) = &mut control.behavior {
-            let row_key = value
-                .as_ref()
-                .and_then(RowKey::from_value)
-                .or_else(|| tree.key(node).map(RowKey::from));
-            let row_changed = menu.part_keys.get(&node) != row_key.as_ref();
-            if row_changed {
-                if let Some(key) = row_key {
-                    menu.part_keys.insert(node, key);
-                } else {
-                    menu.part_keys.remove(&node);
-                }
-            }
-            let keys = &mut control.keys;
-            let str_key = value
-                .as_ref()
-                .and_then(|value| value.as_str().map(SmolStr::new))
-                .or_else(|| tree.key(node).map(SmolStr::new));
-            let str_changed = keys.get(&node) != str_key.as_ref();
-            if str_changed {
-                if let Some(key) = str_key {
-                    keys.insert(node, key);
-                } else {
-                    keys.remove(&node);
-                }
-            }
-            return row_changed || str_changed;
-        }
-        let keys = &mut control.keys;
+        let typed = matches!(
+            control.behavior,
+            Behavior::Tabs(_)
+                | Behavior::Choices(_)
+                | Behavior::SlotTransfer(_)
+                | Behavior::Sortable(_)
+        ) || control.spec.kind == crate::ControlKind::Accordion;
         let key = value
             .as_ref()
-            .and_then(|value| value.as_str().map(SmolStr::new))
-            .or_else(|| tree.key(node).map(SmolStr::new));
-        if keys.get(&node) == key.as_ref() {
-            return false;
-        }
-        if let Some(key) = key {
-            keys.insert(node, key);
-        } else {
-            keys.remove(&node);
-        }
-        true
+            .and_then(|value| {
+                if typed {
+                    RowKey::from_value(value)
+                } else {
+                    value.as_str().map(RowKey::from)
+                }
+            })
+            .or_else(|| tree.key(node).map(RowKey::from));
+        update_key(&mut control.keys, node, key) || trigger_changed
     }
 
     fn sync_menu_node_key(
@@ -2505,25 +2193,24 @@ impl BaseRuntime {
         menu_id: ControlId,
         node: NodeId,
     ) -> bool {
+        if self
+            .part_owner(node)
+            .is_some_and(|owner| owner.control == menu_id)
+        {
+            // Direct parts and self-wired roots were reconciled by sync_part_key.
+            return false;
+        }
         let value = mount
             .active_prop(store, node, "item-key")
             .or_else(|| mount.active_prop(store, node, "key"));
-        let row_key = value
-            .as_ref()
-            .and_then(RowKey::from_value)
-            .or_else(|| tree.key(node).map(RowKey::from));
         let Behavior::Menus(menu) = &mut self.controls[menu_id].behavior else {
             return false;
         };
-        if menu.part_keys.get(&node) == row_key.as_ref() {
-            return false;
-        }
-        if let Some(key) = row_key {
-            menu.part_keys.insert(node, key);
-        } else {
-            menu.part_keys.remove(&node);
-        }
-        true
+        let key = value
+            .as_ref()
+            .and_then(RowKey::from_value)
+            .or_else(|| tree.key(node).map(RowKey::from));
+        update_key(&mut menu.trigger_keys, node, key)
     }
 
     fn sync_menu_wrapped_key(
@@ -2546,26 +2233,7 @@ impl BaseRuntime {
     }
 
     fn project(&mut self, tree: &mut UiTree, id: ControlId) {
-        if let Some(control) = self.controls.get(id) {
-            match control.behavior {
-                Behavior::Choices(_) => self.sync_choices(tree, id),
-                Behavior::Range(_) => self.sync_range(tree, id),
-                Behavior::Collection(_) => self.sync_collection(tree, id),
-                Behavior::Tabs(_) => self.sync_tabs(tree, id),
-                Behavior::Disclosure(_) => self.sync_disclosure(tree, id),
-                Behavior::Menus(_) => self.sync_menus(tree, id),
-                Behavior::Layers(_) => self.sync_layers(tree, id),
-                Behavior::Feedback(_) => self.sync_feedback(tree, id),
-                Behavior::TreeView(_) => self.sync_tree_view(tree, id),
-                Behavior::Carousel(_) => {
-                    carousel::Carousel::sync_track(self, tree, id);
-                    carousel::Carousel::sync_timer(self, tree, id);
-                }
-                Behavior::Typewriter(_) => typewriter::Typewriter::sync_timer(self, tree, id),
-                Behavior::Sortable(_) => self.sync_sortable(tree, id),
-                _ => {}
-            }
-        }
+        Behavior::sync(self, tree, id);
         self.project_synced_control(tree, id);
     }
 
@@ -2573,14 +2241,10 @@ impl BaseRuntime {
         if let (Some(projector), Some(control)) = (&self.projector, self.controls.get(id)) {
             control.behavior.project(projector, tree, control);
         }
-        if let Some(control) = self.controls.get_mut(id) {
-            let described_by = match &control.behavior {
-                Behavior::Collection(collection) => collection.select_described_by(tree, control),
-                _ => None,
-            };
-            if let Behavior::Collection(collection) = &mut control.behavior {
-                collection.set_projected_described_by(described_by);
-            }
+        if let Some(control) = self.controls.get_mut(id)
+            && let Behavior::Collection(collection) = &mut control.behavior
+        {
+            collection.sync_projected_described_by(tree, control.root);
         }
         self.schedule_collection_reveal(tree, id);
         self.sync_form(tree, id);
@@ -2667,42 +2331,19 @@ impl BaseRuntime {
         self.reconcile_exiting_collections(tree);
         self.settle_floating_hover(tree, store);
         carousel::Carousel::refresh_timers(self, tree);
-        let mut active = std::mem::take(&mut self.timed_work);
+        let mut active = std::mem::take(&mut self.scratch.timed);
         active.extend(self.timed.iter().copied());
         active.sort_unstable();
         for id in active.drain(..) {
-            let Some(control) = self.controls.get(id).filter(|control| {
+            if !self.controls.get(id).is_some_and(|control| {
                 tree.kind(control.root).is_some() && tree.interaction_mount_live(control.root)
-            }) else {
+            }) {
                 self.timed.remove(&id);
                 continue;
-            };
-            match control.behavior {
-                Behavior::DragNumber(_) => self.advance_number_step_hold(tree, store, id),
-                Behavior::Range(_) => self.advance_range(tree, id, elapsed),
-                Behavior::Tabs(_) => self.advance_tabs(tree, id, elapsed),
-                Behavior::Disclosure(_) => self.advance_disclosure(tree, id, elapsed),
-                Behavior::Menus(_) => self.advance_menus(tree, store, id, elapsed),
-                Behavior::Choices(_) => self.advance_choices(tree, store, id, elapsed),
-                Behavior::Layers(_) => self.advance_layers(tree, store, id, elapsed),
-                Behavior::Feedback(_) => self.advance_feedback(tree, store, id, elapsed),
-                Behavior::TreeView(_) => self.advance_tree_view(tree, store, id, elapsed),
-                // Track springs snap immediately under reduced_motion while autoplay stays paused.
-                Behavior::Carousel(_) => {
-                    carousel::Carousel::advance(self, tree, store, id, elapsed, reduced_motion);
-                }
-                // A preference change may complete the reveal. Wait for admission before
-                // changing the typewriter's progress or queueing its completion.
-                Behavior::Typewriter(_) if reduced_motion == tree.reduced_motion() => {
-                    typewriter::Typewriter::advance(self, tree, id);
-                }
-                Behavior::Sortable(_) => {
-                    sortable::Sortable::advance_timed(self, tree, id, elapsed, reduced_motion);
-                }
-                _ => {}
             }
+            Behavior::advance_timer(self, tree, store, id, elapsed, reduced_motion);
         }
-        self.timed_work = active;
+        self.scratch.timed = active;
         tree.route_gamepad_navigation_before_motion(elapsed, |tree, surface, event| {
             self.dispatch(tree, store, surface, event, Default::default())
         });
@@ -2762,12 +2403,14 @@ impl BaseRuntime {
         let tx = TransactionId::allocate();
         // A pointer may select a command opened by another seat. Keep the input
         // origin intact while resolving the command against the opener's focus.
-        let command_context = match &control.behavior {
-            Behavior::Collection(collection) if action == "select" && collection.is_palette() => {
-                collection.palette_context(tree).cloned()
-            }
-            _ => std::iter::successors(Some(target), |&node| tree.parent(node))
-                .find_map(|node| tree.layer_command_context(node, seat).cloned()),
+        let command_context = if let Behavior::Collection(collection) = &control.behavior
+            && action == "select"
+            && collection.is_palette()
+        {
+            collection.palette_context(tree).cloned()
+        } else {
+            std::iter::successors(Some(target), |&node| tree.parent(node))
+                .find_map(|node| tree.layer_command_context(node, seat).cloned())
         };
         let event = EventKind::named(action);
         let input = AuthoredEventInput {
@@ -2933,7 +2576,9 @@ pub(crate) fn next_roving(
 ) -> Option<NodeId> {
     let order: SmallVec<[NodeId; 12]> = order
         .into_iter()
-        .filter(|&node| tree.can_interact_for_seat(surface, seat, node, Interaction::Focus))
+        .filter(|&node| {
+            ControlAdmission::Routed(surface, seat).allows(tree, node, Interaction::Focus)
+        })
         .collect();
     let forward = match (key, orientation) {
         (KeyCode::Home, _) => return order.first().copied(),
@@ -2961,6 +2606,9 @@ pub(crate) fn next_roving(
         },
     )
 }
+
+#[cfg(test)]
+mod invariants_tests;
 
 #[cfg(test)]
 mod audit_tests {
@@ -3166,8 +2814,8 @@ export component Main() {
             .control(mount.named_node("rating").unwrap())
             .unwrap();
         assert_eq!(runtime.state(id).unwrap().parts().len(), 20);
-        assert!(!runtime.ranges.contains(&id));
-        assert!(runtime.hovered_ratings.is_empty());
+        assert!(!runtime.index.ranges.contains(&id));
+        assert!(runtime.active.hovered_ratings.is_empty());
         tree.layout(LayoutPass::new(ViewportMetrics::new([640., 480.])));
         tree.clear_dirty();
         runtime.sync_layout(&mut tree);
@@ -3220,16 +2868,16 @@ export component Main() {
         let surviving = runtime
             .control(mount.named_node("surviving").unwrap())
             .unwrap();
-        assert!(runtime.tabs.tabs_lifecycle.is_empty());
+        assert!(runtime.active.pending_bindings.is_empty());
         runtime.sync_choices(&mut tree, temporary);
         runtime.sync_choices(&mut tree, surviving);
-        assert!(runtime.tabs.tabs_lifecycle.contains(&temporary));
-        assert!(runtime.tabs.tabs_lifecycle.contains(&surviving));
+        assert!(runtime.active.pending_bindings.contains(&temporary));
+        assert!(runtime.active.pending_bindings.contains(&surviving));
         let mut removed = SmallVec::new();
         runtime.retire(&mut tree, &mut store, temporary, &mut removed);
         assert!(runtime.state(temporary).is_none());
-        assert!(!runtime.tabs.tabs_lifecycle.contains(&temporary));
-        assert!(runtime.tabs.tabs_lifecycle.contains(&surviving));
+        assert!(!runtime.active.pending_bindings.contains(&temporary));
+        assert!(runtime.active.pending_bindings.contains(&surviving));
 
         assert!(store.set(visible, false.into()));
         runtime
@@ -3239,7 +2887,7 @@ export component Main() {
         assert!(runtime.state(control).is_none());
         assert!(runtime.part_owner(trigger).is_none());
         assert!(runtime.state(surviving).is_some());
-        assert!(runtime.tabs.tabs_lifecycle.is_empty());
+        assert!(runtime.active.pending_bindings.is_empty());
     }
 
     #[test]

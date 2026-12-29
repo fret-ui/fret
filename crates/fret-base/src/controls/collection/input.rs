@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::{
     PointerId,
     input::{CueTrigger, Modifiers, PointerButton},
@@ -427,10 +428,11 @@ impl BaseRuntime {
         let route = input.pointer_route();
         let seat = input.seat;
         let source = input.source();
-        if !input
-            .tree
-            .can_interact_for_seat(input.surface, seat, trigger, Interaction::Activate)
-        {
+        if !ControlAdmission::Routed(input.surface, seat).allows(
+            input.tree,
+            trigger,
+            Interaction::Activate,
+        ) {
             return false;
         }
         let Some(trigger_occupant) = input.tree.occupant_id(trigger) else {
@@ -655,9 +657,8 @@ impl BaseRuntime {
             && collection.position(index).is_some()
             && collection.bound_node(input.tree, index) == Some(option)
             && collection.enabled_live(input.tree, index)
-            && input.tree.can_interact_for_seat(
-                input.surface,
-                input.seat,
+            && ControlAdmission::Routed(input.surface, input.seat).allows(
+                input.tree,
                 option,
                 Interaction::Activate,
             )
@@ -713,9 +714,8 @@ impl BaseRuntime {
             chip: collection.active_chip(input.tree).is_some(),
             blocked: collection.blocked()
                 || input.tree.semantic_flags(target).contains(F::SECRET)
-                || !input.tree.can_interact_for_seat(
-                    input.surface,
-                    input.seat,
+                || !ControlAdmission::Routed(input.surface, input.seat).allows(
+                    input.tree,
                     target,
                     Interaction::Focus,
                 )
@@ -736,9 +736,8 @@ impl BaseRuntime {
                     Some(EnterDecision::CreateItem)
                 } else if collection.implicit_create_query().is_some()
                     && self.control_action_route(id, target, CREATE).is_some()
-                    && input.tree.can_interact_for_seat(
-                        input.surface,
-                        input.seat,
+                    && ControlAdmission::Routed(input.surface, input.seat).allows(
+                        input.tree,
                         target,
                         Interaction::Edit,
                     )
@@ -1231,10 +1230,11 @@ impl BaseRuntime {
         if input.target != Some(target) && input.tree.input_control_key() != Some(target) {
             return false;
         }
-        if !input
-            .tree
-            .can_interact_for_seat(input.surface, seat, target, Interaction::Focus)
-        {
+        if !ControlAdmission::Routed(input.surface, seat).allows(
+            input.tree,
+            target,
+            Interaction::Focus,
+        ) {
             return false;
         }
         let multi = collection.multi_combobox();

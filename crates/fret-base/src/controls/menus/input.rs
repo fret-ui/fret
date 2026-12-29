@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use crate::{
     logical_axis::{inline_step, is_inline_forward},
     runtime::next_roving,
@@ -159,7 +160,7 @@ impl BaseRuntime {
             let checked =
                 menu.kind == ControlKind::MenuItemRadio || control.accepted != UiValue::Bool(true);
             if !control.can_write(store)
-                || !tree.can_interact_for_seat(surface, seat, target, Interaction::Edit)
+                || !ControlAdmission::Routed(surface, seat).allows(tree, target, Interaction::Edit)
             {
                 return None;
             }
@@ -258,7 +259,11 @@ impl BaseRuntime {
                 target
             };
             if !self.owns_radial_item_part(tree, id, sector)
-                || !tree.can_interact_for_seat(surface, seat, sector, Interaction::Activate)
+                || !ControlAdmission::Routed(surface, seat).allows(
+                    tree,
+                    sector,
+                    Interaction::Activate,
+                )
             {
                 return None;
             }
@@ -504,10 +509,11 @@ impl BaseRuntime {
             .is_some_and(|(direction, id)| is_inline_forward(direction, popup_direction(id)))
             || on_trigger && submenu_parent.is_none() && vertical
         {
-            if !input
-                .tree
-                .can_interact_for_seat(input.surface, seat, target, Interaction::Activate)
-            {
+            if !ControlAdmission::Routed(input.surface, seat).allows(
+                input.tree,
+                target,
+                Interaction::Activate,
+            ) {
                 return true;
             }
             let focus = if key == KeyCode::Arrow(NavDirection::Up) {
@@ -719,9 +725,8 @@ impl BaseRuntime {
             let current = items.iter().position(|&node| node == target);
             if let Some(index) = search.buffer.find(items.len(), current, |index| {
                 let node = items[index];
-                if !input.tree.can_interact_for_seat(
-                    input.surface,
-                    seat,
+                if !ControlAdmission::Routed(input.surface, seat).allows(
+                    input.tree,
                     node,
                     Interaction::Activate,
                 ) {

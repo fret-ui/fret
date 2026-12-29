@@ -1,6 +1,7 @@
 //! Unified inventory/hotbar `slot_transfer` controller supporting mouse drag-drop and
 //! gamepad/keyboard pick-move-swap-cancel in a single headless state machine.
 
+use crate::controls::ControlAdmission;
 use crate::controls::props::TypedProps;
 use std::sync::Arc;
 
@@ -236,7 +237,7 @@ impl ActivePick {
         };
         tree.announce(self.surface, message, LiveRegion::Polite);
         // A retired source cannot originate a mounted event for its previous occupant.
-        let origin = if self.source.is_current(tree, &st.keys, control.root) {
+        let origin = if self.source.is_current(tree, &control.keys, control.root) {
             self.source.node()
         } else {
             control.root
@@ -282,7 +283,6 @@ pub(crate) struct SlotTransfer {
     drop_rejected: bool,
     active: Option<ActivePick>,
     copy: Option<Box<SlotTransferCopy>>,
-    pub(super) keys: FxHashMap<NodeId, RowKey>,
 }
 
 impl Default for SlotTransfer {
@@ -294,7 +294,6 @@ impl Default for SlotTransfer {
             drop_rejected: false,
             active: None,
             copy: None,
-            keys: FxHashMap::default(),
         }
     }
 }
@@ -343,13 +342,13 @@ impl SlotTransfer {
             return;
         };
         let enabled = st.enabled;
-        let keys = &st.keys;
+        let keys = &control.keys;
         let root = control.root;
         if let Some(mut pick) = st
             .active
             .take_if(|pick| !enabled || !pick.is_live(tree, keys, root))
         {
-            runtime.picked_transfers.remove(&id);
+            runtime.active.picked_transfers.remove(&id);
             pick.retire(tree);
             pick.emit_cancel(tree, control, ChangeSource::Programmatic);
         }
@@ -388,11 +387,13 @@ impl SlotTransfer {
         control: &ControlState,
     ) {
         let active = self.active.as_ref().filter(|pick| {
-            pick.pending.is_none() && self.enabled && pick.is_live(tree, &self.keys, control.root)
+            pick.pending.is_none()
+                && self.enabled
+                && pick.is_live(tree, &control.keys, control.root)
         });
         let drop_target = active
             .and_then(|pick| pick.hovered.as_ref())
-            .filter(|slot| slot.is_current(tree, &self.keys, control.root))
+            .filter(|slot| slot.is_current(tree, &control.keys, control.root))
             .map(SlotOccupant::node);
         let mut root_proj = Projection {
             state: Some(if active.is_some() { "active" } else { "idle" }),
@@ -456,9 +457,9 @@ impl SlotTransfer {
         }
     }
 
-    fn slot_at(&self, tree: &UiTree, node: NodeId) -> Option<SlotOccupant> {
+    fn slot_at(control: &ControlState, tree: &UiTree, node: NodeId) -> Option<SlotOccupant> {
         Some(SlotOccupant {
-            key: self.keys.get(&node)?.clone(),
+            key: control.keys.get(&node)?.clone(),
             identity: tree.occupant_id(node)?,
         })
     }
@@ -468,12 +469,9 @@ impl SlotTransfer {
         control: &ControlState,
         node: NodeId,
     ) -> Option<SlotOccupant> {
-        let Behavior::SlotTransfer(st) = &control.behavior else {
-            return None;
-        };
         std::iter::successors(Some(node), |&current| tree.parent(current))
             .take_while(|&current| current != control.root)
-            .find_map(|current| st.slot_at(tree, current))
+            .find_map(|current| Self::slot_at(control, tree, current))
     }
 
     fn cancel_active(
@@ -491,7 +489,7 @@ impl SlotTransfer {
         let Some(mut pick) = cancelled else {
             return false;
         };
-        runtime.picked_transfers.remove(&id);
+        runtime.active.picked_transfers.remove(&id);
         pick.retire(tree);
         pick.emit_cancel(tree, &runtime.controls[id], source);
         runtime.project(tree, id);
@@ -518,6 +516,7 @@ impl SlotTransfer {
             _ => return false,
         };
         let ids: SmallVec<[ControlId; 2]> = runtime
+            .active
             .picked_transfers
             .iter()
             .copied()
@@ -566,7 +565,7 @@ impl SlotTransfer {
             rejected: Rejection::default(),
             hovered: None,
         });
-        runtime.picked_transfers.insert(id);
+        runtime.active.picked_transfers.insert(id);
         if pointer.is_none() {
             Self::activate_pick(runtime, tree, id, origin.source);
         }
@@ -607,7 +606,7 @@ impl SlotTransfer {
         let Behavior::SlotTransfer(st) = &mut control.behavior else {
             return;
         };
-        let keys = &st.keys;
+        let keys = &control.keys;
         let Some(pick) = st.active.as_mut().filter(|pick| {
             pick.pending.is_none()
                 && pick.surface == input.surface
@@ -648,12 +647,12 @@ impl SlotTransfer {
                 .as_ref()
                 .is_none_or(|old| old.node() != slot.node())
             && matches!(&runtime.controls[id].behavior, Behavior::SlotTransfer(st)
-                if pick.source_is_eligible(tree, &st.keys, runtime.controls[id].root))
+                if pick.source_is_eligible(tree, &runtime.controls[id].keys, runtime.controls[id].root))
             && let Some((origin, payload)) = pick.preview(Some(slot.clone()), source)
         {
             let _ = runtime.emit_control_action(tree, id, origin, "preview", Some(payload));
         }
-        runtime.picked_transfers.remove(&id);
+        runtime.active.picked_transfers.remove(&id);
         pick.retire(tree);
         let control = &runtime.controls[id];
         let Behavior::SlotTransfer(st) = &control.behavior else {
@@ -666,8 +665,8 @@ impl SlotTransfer {
                 && st.enabled
                 && !rejected
                 && pick.hovered.as_ref() == Some(slot)
-                && pick.source_is_eligible(tree, &st.keys, control.root)
-                && slot.is_current(tree, &st.keys, control.root)
+                && pick.source_is_eligible(tree, &control.keys, control.root)
+                && slot.is_current(tree, &control.keys, control.root)
         });
         if let Some(slot) = destination {
             tree.announce(pick.surface, &st.copy().dropped, LiveRegion::Polite);
@@ -690,7 +689,7 @@ impl SlotTransfer {
     }
 
     fn slot_interactive(tree: &UiTree, surface: NodeId, seat: SeatId, node: NodeId) -> bool {
-        tree.can_interact_for_seat(surface, seat, node, Interaction::Activate)
+        ControlAdmission::Routed(surface, seat).allows(tree, node, Interaction::Activate)
     }
 
     pub(in crate::runtime) fn route(
@@ -824,7 +823,7 @@ impl SlotTransfer {
                 let matching_pointer = matches!(
                     &control.behavior,
                     Behavior::SlotTransfer(st) if st.active.as_ref().is_some_and(|pick| {
-                        pick.owns_pointer(input) && pick.is_live(input.tree, &st.keys, control.root)
+                        pick.owns_pointer(input) && pick.is_live(input.tree, &control.keys, control.root)
                     })
                 );
                 if !matching_pointer {
@@ -884,7 +883,7 @@ impl SlotTransfer {
                     let tap =
                         (point[0] - x).hypot(point[1] - y) <= input.tree.gesture_slop(*pointer);
                     if dest.is_none() || (tap && dest.as_ref() != Some(&pick.source)) {
-                        runtime.picked_transfers.remove(&id);
+                        runtime.active.picked_transfers.remove(&id);
                         pick.retire(input.tree);
                         return true;
                     }
@@ -1070,7 +1069,7 @@ impl SlotTransfer {
             .parts
             .iter()
             .map(|binding| binding.node)
-            .filter(|node| st.keys.contains_key(node))
+            .filter(|node| control.keys.contains_key(node))
             .collect();
         let surface = input.surface;
         let seat = input.seat;
@@ -1088,7 +1087,9 @@ impl SlotTransfer {
             let mut cells: SmallVec<[NodeId; 16]> = slots
                 .iter()
                 .copied()
-                .filter(|&node| tree.can_interact_for_seat(surface, seat, node, Interaction::Focus))
+                .filter(|&node| {
+                    ControlAdmission::Routed(surface, seat).allows(tree, node, Interaction::Focus)
+                })
                 .collect();
             let rows: SmallVec<[&[NodeId]; 8]> =
                 tree.visual_grid_rows(control.root, &mut cells).collect();
@@ -1122,7 +1123,9 @@ impl SlotTransfer {
                 .map(|n| index as isize + n * step)
                 .take_while(|i| st.wrap || (0..len).contains(i))
                 .map(|i| slots[i.rem_euclid(len) as usize])
-                .find(|&node| tree.can_interact_for_seat(surface, seat, node, Interaction::Focus))
+                .find(|&node| {
+                    ControlAdmission::Routed(surface, seat).allows(tree, node, Interaction::Focus)
+                })
         };
         let Some(next_node) = next_node else {
             return false;
@@ -1130,14 +1133,14 @@ impl SlotTransfer {
         if !tree.set_focus_for_seat(surface, seat, next_node) {
             return false;
         }
-        let hovered = st.slot_at(tree, next_node);
+        let hovered = Self::slot_at(control, tree, next_node);
         Self::update_preview(runtime, id, input, hovered);
         true
     }
 
     pub(crate) fn advance(runtime: &mut BaseRuntime, tree: &mut UiTree) {
         let mut retired = SmallVec::<[_; 4]>::new();
-        runtime.picked_transfers.retain(|&id| {
+        runtime.active.picked_transfers.retain(|&id| {
             let Some(control) = runtime.controls.get(id) else {
                 return false;
             };
@@ -1147,7 +1150,7 @@ impl SlotTransfer {
             let Some(pick) = &transfer.active else {
                 return false;
             };
-            if !transfer.enabled || !pick.is_live(tree, &transfer.keys, control.root) {
+            if !transfer.enabled || !pick.is_live(tree, &control.keys, control.root) {
                 retired.push(id);
                 return false;
             }

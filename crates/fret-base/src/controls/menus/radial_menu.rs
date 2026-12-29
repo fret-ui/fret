@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use std::f32::consts::TAU;
 
 use fret_core::{
@@ -36,14 +37,14 @@ impl Menus {
         subscriptions: (bool, bool),
         parts_dirty: bool,
         parts: &[crate::PartBinding],
-        keys: &FxHashMap<NodeId, SmolStr>,
+        keys: &crate::runtime::PartKeys,
     ) {
         // A rebound part cannot regain an old aim by restoring the previous key.
         for aim in &mut self.aims {
             if let Some(node) = aim.node
                 && (!tree.is_available(node)
                     || tree.semantics_id(node) != aim.identity
-                    || keys.get(&node) != Some(&aim.key))
+                    || keys.get(&node).and_then(crate::RowKey::as_str) != Some(aim.key.as_str()))
             {
                 aim.node = None;
             }
@@ -62,7 +63,7 @@ impl Menus {
                     .filter(|part| part.owner.part == ITEM)
                     .map(|part| {
                         keys.get(&part.node)
-                            .map_or(UiValue::Null, |key| UiValue::from(key.as_str()))
+                            .map_or(UiValue::Null, crate::RowKey::to_value)
                     }),
             );
         } else if !item {
@@ -98,7 +99,7 @@ impl Menus {
         (tree.semantics_id(node) == aim.identity
             && control.part_key(node) == Some(aim.key.as_str())
             && radial_route_allowed(tree, surface, seat, node)
-            && tree.can_interact_for_seat(surface, seat, node, Interaction::Activate))
+            && ControlAdmission::Routed(surface, seat).allows(tree, node, Interaction::Activate))
         .then_some(node)
     }
 
@@ -448,9 +449,8 @@ impl BaseRuntime {
             })
             .filter(|&target| {
                 (!release || release_allows_target(input.tree, point, target, input.hit_filter))
-                    && input.tree.can_interact_for_seat(
-                        surface,
-                        seat,
+                    && ControlAdmission::Routed(surface, seat).allows(
+                        input.tree,
                         target,
                         Interaction::Activate,
                     )
@@ -467,9 +467,11 @@ impl BaseRuntime {
                 .is_some_and(|sequence| sequence.max_excursion > 0.0)
             && chosen.is_some_and(|target| {
                 release_allows_target(input.tree, point, target, input.hit_filter)
-                    && input
-                        .tree
-                        .can_interact_for_seat(surface, seat, target, Interaction::Edit)
+                    && ControlAdmission::Routed(surface, seat).allows(
+                        input.tree,
+                        target,
+                        Interaction::Edit,
+                    )
             })
             && control.can_write(input.store);
         let terminal = release || confirmed;
@@ -551,9 +553,8 @@ impl BaseRuntime {
                 (control.spec.kind == ControlKind::RadialMenu
                     && radial_route_allowed(tree, surface, seat, node)
                     && radial_route_allowed(tree, surface, seat, control.root)
-                    && tree.can_interact_for_seat(
-                        surface,
-                        seat,
+                    && ControlAdmission::Routed(surface, seat).allows(
+                        tree,
                         control.root,
                         Interaction::Activate,
                     ))
@@ -724,7 +725,11 @@ impl BaseRuntime {
         };
         if menu.kind != ControlKind::RadialMenu
             || !radial_control_route_allowed(tree, control, surface, seat)
-            || !tree.can_interact_for_seat(surface, seat, control.root, Interaction::Activate)
+            || !ControlAdmission::Routed(surface, seat).allows(
+                tree,
+                control.root,
+                Interaction::Activate,
+            )
         {
             return None;
         }
@@ -732,7 +737,11 @@ impl BaseRuntime {
             .aim_sector(tree, control, surface, seat, direction, deadzone.max(0.0))
             .filter(|&node| {
                 radial_route_allowed(tree, surface, seat, node)
-                    && tree.can_interact_for_seat(surface, seat, node, Interaction::Activate)
+                    && ControlAdmission::Routed(surface, seat).allows(
+                        tree,
+                        node,
+                        Interaction::Activate,
+                    )
             });
         let aim = active.and_then(|node| radial_aim(tree, &control.keys, surface, seat, node));
         self.set_radial_aim(tree, id, surface, seat, aim);
@@ -761,7 +770,11 @@ impl BaseRuntime {
         };
         if menu.kind != ControlKind::RadialMenu
             || !radial_control_route_allowed(tree, control, surface, seat)
-            || !tree.can_interact_for_seat(surface, seat, control.root, Interaction::Activate)
+            || !ControlAdmission::Routed(surface, seat).allows(
+                tree,
+                control.root,
+                Interaction::Activate,
+            )
         {
             return None;
         }
@@ -829,7 +842,11 @@ impl BaseRuntime {
             .aim_sector(tree, control, surface, seat, direction, stick_deadzone)
             .filter(|&node| {
                 radial_route_allowed(tree, surface, seat, node)
-                    && tree.can_interact_for_seat(surface, seat, node, Interaction::Activate)
+                    && ControlAdmission::Routed(surface, seat).allows(
+                        tree,
+                        node,
+                        Interaction::Activate,
+                    )
             });
         let aim = active.and_then(|node| {
             let mut entry = radial_aim(tree, &control.keys, surface, seat, node)?;
@@ -874,9 +891,8 @@ impl BaseRuntime {
                 .filter(|part| {
                     part.owner.part == ITEM
                         && radial_route_allowed(tree, surface, seat, part.node)
-                        && tree.can_interact_for_seat(
-                            surface,
-                            seat,
+                        && ControlAdmission::Routed(surface, seat).allows(
+                            tree,
                             part.node,
                             Interaction::Activate,
                         )
@@ -1105,7 +1121,7 @@ pub(super) struct RadialAim {
 
 fn radial_aim(
     tree: &UiTree,
-    keys: &rustc_hash::FxHashMap<NodeId, SmolStr>,
+    keys: &crate::runtime::PartKeys,
     surface: NodeId,
     seat: SeatId,
     node: NodeId,
@@ -1115,7 +1131,10 @@ fn radial_aim(
         seat_stamp: tree.seat_stamp(seat),
         node: Some(node),
         identity: tree.semantics_id(node),
-        key: keys.get(&node)?.clone(),
+        key: match keys.get(&node)? {
+            crate::RowKey::String(key) => key.clone(),
+            _ => return None,
+        },
         stick_dir: None,
         peak_mag: 0.0,
         snap_lockout_until_ns: 0,

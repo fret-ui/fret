@@ -133,7 +133,6 @@ pub(crate) struct Disclosure {
     orientation: Orientation,
     duration: Duration,
     parts_dirty: bool,
-    pub(crate) keys: FxHashMap<NodeId, RowKey>,
     triggers: FxHashMap<RowKey, NodeId>,
     counterparts: FxHashMap<NodeId, NodeId>,
     duplicates: FxHashSet<NodeId>,
@@ -483,7 +482,6 @@ impl Disclosure {
             orientation: Orientation::Vertical,
             duration: Duration::from_millis(160),
             parts_dirty: true,
-            keys: FxHashMap::default(),
             triggers: FxHashMap::default(),
             counterparts: FxHashMap::default(),
             duplicates: FxHashSet::default(),
@@ -544,6 +542,7 @@ impl Disclosure {
 
     fn is_owned_part(
         &self,
+        keys: &crate::runtime::PartKeys,
         tree: &UiTree,
         root: NodeId,
         part: &PartBinding,
@@ -553,7 +552,7 @@ impl Disclosure {
             return false;
         }
         if self.accordion && matches!(part.owner.part, TRIGGER | CONTENT) {
-            return self.keys.contains_key(&part.node);
+            return keys.contains_key(&part.node);
         }
         true
     }
@@ -569,7 +568,7 @@ impl Disclosure {
             .iter()
             .find(|part| part.node == node && part.owner.part == TRIGGER)
             .is_some_and(|part| {
-                self.is_owned_part(tree, control.root, part, &control.parts)
+                self.is_owned_part(&control.keys, tree, control.root, part, &control.parts)
                     && !self.duplicates.contains(&node)
             })
     }
@@ -590,8 +589,11 @@ impl Disclosure {
             return None;
         }
         let duplicate = self.duplicates.contains(&wrapper);
-        let open =
-            !duplicate && self.open(control.controlled_value().accepted, self.keys.get(&wrapper));
+        let open = !duplicate
+            && self.open(
+                control.controlled_value().accepted,
+                control.keys.get(&wrapper),
+            );
         let locked = self.locked(open);
         let disabled = tree
             .semantic_flags(control.root)
@@ -723,13 +725,18 @@ impl Disclosure {
             .unwrap_or_default()
     }
 
-    fn sync_selection(&mut self, value: &UiValue, parts: &[PartBinding]) {
+    fn sync_selection(
+        &mut self,
+        keys: &crate::runtime::PartKeys,
+        value: &UiValue,
+        parts: &[PartBinding],
+    ) {
         if !self.accordion || self.last_accepted.as_ref() == Some(value) {
             return;
         }
         let topology = SectionTopology {
             parts,
-            keys: &self.keys,
+            keys,
             triggers: &self.triggers,
         };
         self.selection.clear(&mut self.selection_delta);
@@ -742,7 +749,13 @@ impl Disclosure {
         }
     }
 
-    fn sync_parts(&mut self, tree: &mut UiTree, root: NodeId, parts: &[crate::PartBinding]) {
+    fn sync_parts(
+        &mut self,
+        keys: &crate::runtime::PartKeys,
+        tree: &mut UiTree,
+        root: NodeId,
+        parts: &[crate::PartBinding],
+    ) {
         self.parts_dirty = false;
         self.triggers.clear();
         self.counterparts.clear();
@@ -755,7 +768,7 @@ impl Disclosure {
         }) {
             if !self.accordion {
                 trigger = Some(part.node);
-            } else if let Some(key) = self.keys.get(&part.node) {
+            } else if let Some(key) = keys.get(&part.node) {
                 match self.triggers.entry(key.clone()) {
                     Entry::Vacant(entry) => {
                         entry.insert(part.node);
@@ -767,12 +780,12 @@ impl Disclosure {
             }
         }
         for part in parts {
-            if part.owner.part != CONTENT || !self.is_owned_part(tree, root, part, parts) {
+            if part.owner.part != CONTENT || !self.is_owned_part(keys, tree, root, part, parts) {
                 continue;
             }
             panels.insert(part.node);
             let trigger = if self.accordion {
-                self.keys.get(&part.node).and_then(|key| {
+                keys.get(&part.node).and_then(|key| {
                     if !content.insert(key) {
                         self.duplicates.insert(part.node);
                         return None;
@@ -816,8 +829,13 @@ impl Disclosure {
         key.is_some_and(|key| self.selection.contains(key))
     }
 
-    fn accordion_value(&self, value: &UiValue, trigger: NodeId) -> Option<UiValue> {
-        let key = self.keys.get(&trigger)?;
+    fn accordion_value(
+        &self,
+        keys: &crate::runtime::PartKeys,
+        value: &UiValue,
+        trigger: NodeId,
+    ) -> Option<UiValue> {
+        let key = keys.get(&trigger)?;
         let open = self.selection.contains(key);
         if self.duplicates.contains(&trigger) || self.locked(open) {
             return None;
@@ -857,7 +875,7 @@ impl Disclosure {
             },
         );
         for binding in &control.parts {
-            if !self.is_owned_part(tree, control.root, binding, &control.parts) {
+            if !self.is_owned_part(&control.keys, tree, control.root, binding, &control.parts) {
                 continue;
             }
             let node = binding.node;
@@ -868,8 +886,8 @@ impl Disclosure {
                 continue;
             }
             let duplicate = self.duplicates.contains(&node);
-            let open =
-                !duplicate && self.open(control.controlled_value().accepted, self.keys.get(&node));
+            let open = !duplicate
+                && self.open(control.controlled_value().accepted, control.keys.get(&node));
             let mut projection = Projection {
                 pseudo,
                 state: Some(if open { "open" } else { "closed" }),
@@ -978,7 +996,7 @@ impl BaseRuntime {
         };
         if disclosure.parts_dirty {
             let root = control.root;
-            disclosure.sync_parts(tree, root, &control.parts);
+            disclosure.sync_parts(&control.keys, tree, root, &control.parts);
         }
         let cancelled = disclosure.accordion
             && control
@@ -998,7 +1016,7 @@ impl BaseRuntime {
             disclosure.normalize(control.value_state.controlled_value().accepted, || {
                 let topology = SectionTopology {
                     parts: &control.parts,
-                    keys: &disclosure.keys,
+                    keys: &control.keys,
                     triggers: &disclosure.triggers,
                 };
                 topology
@@ -1012,7 +1030,7 @@ impl BaseRuntime {
                     .and_then(|key| disclosure.triggers.get_key_value(key).map(|(key, _)| key))
             })
         };
-        disclosure.sync_selection(&canonical, &control.parts);
+        disclosure.sync_selection(&control.keys, &canonical, &control.parts);
         if let Some(raw) =
             self.delta
                 .normalize_value(id, &mut control.value_state.accepted, &canonical, true)
@@ -1035,7 +1053,7 @@ impl BaseRuntime {
         let root = control.root;
         for part in &control.parts {
             if part.owner.part != CONTENT
-                || !disclosure.is_owned_part(tree, root, part, &control.parts)
+                || !disclosure.is_owned_part(&control.keys, tree, root, part, &control.parts)
             {
                 continue;
             }
@@ -1043,7 +1061,7 @@ impl BaseRuntime {
             let Some(occupant) = tree.occupant_epoch(node) else {
                 continue;
             };
-            let key = disclosure.keys.get(&node);
+            let key = control.keys.get(&node);
             let open = !disclosure.duplicates.contains(&node)
                 && disclosure.open(&control.value_state.accepted, key);
             let focus_target = disclosure
@@ -1150,7 +1168,7 @@ impl BaseRuntime {
             };
             let mut iter = control.parts.iter().filter_map(|part| {
                 (part.owner.part == TRIGGER
-                    && disclosure.is_owned_part(tree, root, part, &control.parts))
+                    && disclosure.is_owned_part(&control.keys, tree, root, part, &control.parts))
                 .then(|| {
                     self.find_wrapped_disclosure_trigger(tree, part.node)
                         .map(|occupant| (part.node, occupant))
@@ -1173,7 +1191,7 @@ impl BaseRuntime {
                 };
                 for part in &control.parts {
                     if part.owner.part == TRIGGER
-                        && disclosure.is_owned_part(tree, root, part, &control.parts)
+                        && disclosure.is_owned_part(&control.keys, tree, root, part, &control.parts)
                         && let Some(occupant) =
                             self.find_wrapped_disclosure_trigger(tree, part.node)
                     {
@@ -1300,6 +1318,7 @@ impl BaseRuntime {
                 && let Some(control) = self.controls.get(owner.control)
                 && let Behavior::Disclosure(disclosure) = &control.behavior
                 && disclosure.is_owned_part(
+                    &control.keys,
                     tree,
                     control.root,
                     &PartBinding { node, owner },
@@ -1365,6 +1384,7 @@ impl BaseRuntime {
             return None;
         };
         if !disclosure.is_owned_part(
+            &control.keys,
             tree,
             control.root,
             &PartBinding {
@@ -1383,7 +1403,7 @@ impl BaseRuntime {
         let reason = ChangeReason::TriggerToggle;
         let proposal = if disclosure.accordion {
             EditProposal::absolute(
-                disclosure.accordion_value(accepted, wrapper)?,
+                disclosure.accordion_value(&control.keys, accepted, wrapper)?,
                 EditPhase::Commit,
                 reason,
             )
@@ -1493,6 +1513,7 @@ impl BaseRuntime {
                 return None;
             };
             if !disclosure.is_owned_part(
+                &control.keys,
                 tree,
                 control.root,
                 &PartBinding {
@@ -1532,7 +1553,7 @@ impl BaseRuntime {
         let reason = ChangeReason::TriggerToggle;
         let proposal = if disclosure.accordion {
             EditProposal::absolute(
-                disclosure.accordion_value(accepted, target)?,
+                disclosure.accordion_value(&control.keys, accepted, target)?,
                 EditPhase::Commit,
                 reason,
             )
@@ -1576,7 +1597,7 @@ impl BaseRuntime {
                     matches!(
                         &control.behavior,
                         Behavior::Disclosure(disclosure)
-                            if disclosure.is_owned_part(
+                            if disclosure.is_owned_part(&control.keys,
                                 input.tree,
                                 control.root,
                                 &PartBinding {
@@ -1609,7 +1630,13 @@ impl BaseRuntime {
             .iter()
             .filter(|part| {
                 part.owner.part == TRIGGER
-                    && disclosure.is_owned_part(input.tree, control.root, part, &control.parts)
+                    && disclosure.is_owned_part(
+                        &control.keys,
+                        input.tree,
+                        control.root,
+                        part,
+                        &control.parts,
+                    )
                     && !disclosure.duplicates.contains(&part.node)
             })
             .map(|part| disclosure.effective_trigger_ref(input.tree, &part.node));

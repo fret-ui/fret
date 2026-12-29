@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::{
     CollectionTopology, ItemEligibility, NodeEligibility,
     behaviors::{SelectionOp, selection::LinearNavDelegate},
@@ -451,7 +452,7 @@ impl Collection {
         }
         if let Some(node) = self.bound_node(tree, index) {
             return !self.multi_combobox()
-                || tree.can_interact_for_seat(surface, seat, node, Interaction::Edit);
+                || ControlAdmission::Routed(surface, seat).allows(tree, node, Interaction::Edit);
         }
         // Registered commands may run outside their reusable display slots.
         self.registered_palette()
@@ -992,9 +993,8 @@ impl BaseRuntime {
     ) -> Option<EditKey> {
         let control = self.state(id)?;
         if self.collection(id).is_some_and(Collection::multi_combobox)
-            && !tree.can_interact_for_seat(
-                origin.surface,
-                origin.seat,
+            && !ControlAdmission::Routed(origin.surface, origin.seat).allows(
+                tree,
                 control.root,
                 Interaction::Edit,
             )

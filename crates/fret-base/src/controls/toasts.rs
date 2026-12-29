@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use crate::controls::props::{TypedProps, pixel_property, scaled_pixels, value_props};
 use fret_core::behaviors::{DragSpring, DragSpringConfig, PanelExit, PanelPresence};
 
@@ -996,7 +997,7 @@ impl Deck {
     ) -> bool {
         let contains = |bounds: Rect| bounds.contains(point[0], point[1]);
         tree.interaction_root(root) == surface
-            && tree.can_interact_for_seat(surface, seat, root, Interaction::Pointer)
+            && ControlAdmission::Routed(surface, seat).allows(tree, root, Interaction::Pointer)
             && (tree
                 .overlay_anchor_bounds(surface, root)
                 .is_some_and(contains)
@@ -2129,12 +2130,12 @@ impl BaseRuntime {
             if let Some(stack) = deck.stack.take() {
                 stack.restore(tree);
             }
-            self.toast_grids.remove(&id);
+            self.index.toast_grids.remove(&id);
         } else {
             if deck.stack.is_none() && nodes.iter().all(|&node| !tree.can_retain_exit(node)) {
                 deck.stack = Some(Box::default());
             }
-            self.toast_grids.insert(id);
+            self.index.toast_grids.insert(id);
         }
         deck.sync_swipe_translation(tree, root);
         deck.paint_stack(tree, root);
@@ -2224,9 +2225,9 @@ impl BaseRuntime {
             || deck.stack.is_some() && !deck.slots.is_empty()
             || (deck.paused || deck.suspended) && deck.countdowns().next().is_some()
         {
-            self.paused_toasts.insert(id);
+            self.active.paused_toasts.insert(id);
         } else {
-            self.paused_toasts.remove(&id);
+            self.active.paused_toasts.remove(&id);
         }
         self.timed
             .schedule_toast_deck(tree, id, root, deck.next_deadline(), deck.needs_frame());
@@ -2277,7 +2278,8 @@ impl BaseRuntime {
 
     fn toast_lifecycle_decks(&self) -> impl Iterator<Item = ControlId> + '_ {
         self.timed.toast_decks().chain(
-            self.paused_toasts
+            self.active
+                .paused_toasts
                 .iter()
                 .copied()
                 .filter(|id| !self.timed.contains(id)),
@@ -2295,7 +2297,7 @@ impl BaseRuntime {
                 deck.timer_projection_dirty = true;
                 let deadline = deck.next_deadline();
                 let exiting = deck.needs_frame();
-                self.paused_toasts.insert(id);
+                self.active.paused_toasts.insert(id);
                 self.timed
                     .schedule_toast_deck(tree, id, root, deadline, exiting);
             }
@@ -2319,6 +2321,7 @@ impl BaseRuntime {
     pub(super) fn sync_toast_grid_layout(&mut self, tree: &mut UiTree) {
         // A style projection can restore an authored grid line after the deck has reflowed.
         let changed: SmallVec<[_; 4]> = self
+            .index
             .toast_grids
             .iter()
             .copied()
@@ -2334,7 +2337,7 @@ impl BaseRuntime {
         for id in changed {
             self.project(tree, id);
         }
-        for &id in &self.toast_grids {
+        for &id in &self.index.toast_grids {
             let control = &mut self.controls[id];
             let trigger = control.part(TRIGGER);
             let Behavior::Feedback(feedback) = &mut control.behavior else {
@@ -2357,8 +2360,8 @@ impl BaseRuntime {
     }
 
     pub(super) fn retire_feedback(&mut self, tree: &mut UiTree, id: ControlId) {
-        self.paused_toasts.remove(&id);
-        self.toast_grids.remove(&id);
+        self.active.paused_toasts.remove(&id);
+        self.index.toast_grids.remove(&id);
         let root = self.controls[id].root;
         tree.set_outside_dismiss_exempt(root, false);
         if let Some(deck) = self.toast_deck_mut(id) {
@@ -2399,7 +2402,7 @@ impl BaseRuntime {
     ) -> Option<EditKey> {
         let deck = self.toast_deck(id)?;
         let part = self.part_owner(target)?.part;
-        if !tree.can_interact_for_seat(surface, seat, target, Interaction::Activate) {
+        if !ControlAdmission::Routed(surface, seat).allows(tree, target, Interaction::Activate) {
             return None;
         }
         if part == TRIGGER {
@@ -2459,6 +2462,7 @@ impl BaseRuntime {
             return;
         }
         let tracked: SmallVec<[_; 4]> = self
+            .active
             .paused_toasts
             .iter()
             .copied()
@@ -2657,9 +2661,8 @@ impl BaseRuntime {
             && let Some(owner) = self
                 .part_owner(target)
                 .filter(|owner| owner.part == TOAST_DISMISS)
-            && input.tree.can_interact_for_seat(
-                input.surface,
-                input.seat,
+            && ControlAdmission::Routed(input.surface, input.seat).allows(
+                input.tree,
                 target,
                 Interaction::Activate,
             )

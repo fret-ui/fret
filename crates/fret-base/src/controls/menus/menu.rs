@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::{
     CommandContext,
     behaviors::{OpeningId, Placement, PlacementSide, PlacementSize, PresentationSeat},
@@ -695,7 +696,7 @@ impl BaseRuntime {
     ) {
         let mut menus = std::mem::take(&mut self.menus.open_menu_scratch);
         menus.clear();
-        menus.extend(self.anchored_overlays.iter().filter_map(|&id| {
+        menus.extend(self.index.anchored_overlays.iter().filter_map(|&id| {
             if published_mount.is_some_and(|instance| !self.control_owned_by(id, instance)) {
                 return None;
             }
@@ -738,7 +739,7 @@ impl BaseRuntime {
         let trigger = next_trigger.map(|target| target.node);
         let wrapped = trigger.filter(|&node| trigger_wrapper != Some(node));
         let owner = self.enclosing_menu(tree, root);
-        if self.anchored_overlays.contains(&id) && self.detached_menu(tree, id) {
+        if self.index.anchored_overlays.contains(&id) && self.detached_menu(tree, id) {
             let close = if let Behavior::Menus(menu) = &mut self.controls[id].behavior {
                 menu.detached = true;
                 menu.closing = false;
@@ -1023,16 +1024,19 @@ impl BaseRuntime {
                         tree.layer_surface(parent) == Some(surface)
                             && tree.layer_open_generation(parent).is_some()
                             && trigger.is_some_and(|trigger| {
-                                tree.can_interact_for_seat(
-                                    surface,
-                                    seat,
+                                ControlAdmission::Routed(surface, seat).allows(
+                                    tree,
                                     trigger,
                                     Interaction::Activate,
                                 )
                             })
                     } else {
                         anchor.is_none_or(|anchor| {
-                            tree.can_interact_for_seat(surface, seat, anchor, Interaction::Restore)
+                            ControlAdmission::Routed(surface, seat).allows(
+                                tree,
+                                anchor,
+                                Interaction::Restore,
+                            )
                         })
                     };
                 if available || was_open {
@@ -1132,9 +1136,9 @@ impl BaseRuntime {
                 && (anchor.is_some()
                     || content.is_some_and(|content| tree.controlled_portal(content).is_some()))
         {
-            self.anchored_overlays.insert(id);
+            self.index.anchored_overlays.insert(id);
         } else {
-            self.anchored_overlays.remove(&id);
+            self.index.anchored_overlays.remove(&id);
         }
         if self.controls[id].spec.kind == ControlKind::MenuBar {
             self.sync_menu_bar_focus(tree, id);
@@ -1364,7 +1368,7 @@ impl BaseRuntime {
                 menu.open.set_requested_open(false);
             }
             self.timed.remove(&id);
-            self.anchored_overlays.remove(&id);
+            self.index.anchored_overlays.remove(&id);
             self.cancel(tree, id, true);
             let revision = self.controls[id].revision();
             self.publish_value(
@@ -1383,7 +1387,7 @@ impl BaseRuntime {
         id: ControlId,
         mode: LifecycleRetire,
     ) {
-        self.anchored_overlays.remove(&id);
+        self.index.anchored_overlays.remove(&id);
         let control = &self.controls[id];
         let Behavior::Menus(menu) = &control.behavior else {
             return;
@@ -1855,7 +1859,7 @@ impl BaseRuntime {
             false
         });
         self.timed.remove(&id);
-        self.anchored_overlays.remove(&id);
+        self.index.anchored_overlays.remove(&id);
         if let Some(close) = close {
             self.abort_menu_close(tree, close);
         }

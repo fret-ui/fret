@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use std::{iter::successors, time::Duration};
 
 use fret_core::{
@@ -50,27 +51,26 @@ pub(super) struct MiddleTabPress {
 #[derive(Debug, Default)]
 pub(super) struct TabRuntime {
     pub(super) tabs_count: usize,
-    pub(super) tabs_lifecycle: rustc_hash::FxHashSet<ControlId>,
     tab_close_width_locks: rustc_hash::FxHashMap<ControlId, InputDeviceId>,
     pub(super) tab_close_presses: rustc_hash::FxHashMap<(NodeId, PointerContact), MiddleTabPress>,
 }
 
 impl TabRuntime {
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.tabs_count == 0
+            && self.tab_close_width_locks.is_empty()
+            && self.tab_close_presses.is_empty()
+    }
+
     pub(super) fn retire_control(
         &mut self,
         tree: &mut UiTree,
         id: ControlId,
-        control: &mut ControlState,
+        tabs: &mut Tabs,
         mode: super::LifecycleRetire,
     ) {
         let unmount = mode == super::LifecycleRetire::Unmount;
-        if unmount {
-            // Button activations also use the publication lifecycle queue.
-            self.tabs_lifecycle.remove(&id);
-        }
-        let Behavior::Tabs(tabs) = &mut control.behavior else {
-            return;
-        };
         tabs.release_close_widths(tree);
         self.tab_close_width_locks.remove(&id);
         self.tab_close_presses
@@ -105,10 +105,6 @@ impl TabRuntime {
             false
         });
     }
-
-    pub(super) fn clear(&mut self) {
-        *self = Self::default();
-    }
 }
 
 impl<'nodes, I> CollectionTopology<NodeId> for HeaderTopology<'nodes, I>
@@ -116,10 +112,11 @@ where
     I: DoubleEndedIterator<Item = &'nodes NodeId> + Clone,
 {
     fn eligibility(&self, key: &NodeId) -> ItemEligibility {
-        if self
-            .tree
-            .can_interact_for_seat(self.surface, self.seat, *key, Interaction::Focus)
-        {
+        if ControlAdmission::Routed(self.surface, self.seat).allows(
+            self.tree,
+            *key,
+            Interaction::Focus,
+        ) {
             ItemEligibility::EXISTS | ItemEligibility::VISIBLE | ItemEligibility::FOCUSABLE
         } else {
             ItemEligibility::empty()
@@ -507,7 +504,7 @@ impl BaseRuntime {
         let Behavior::Tabs(tabs) = &mut control.behavior else {
             return;
         };
-        tabs.sync_close_widths(tree, strip, |node| {
+        tabs.sync_close_widths(tree, strip, &control.keys, |node| {
             self.owners
                 .get(&node)
                 .is_some_and(|owner| owner.control == id && owner.part == TAB)
@@ -567,9 +564,8 @@ impl BaseRuntime {
         let control = &mut self.controls[id];
         if !control.writable()
             || tree.focused_for_seat(origin.seat) != Some(origin.target)
-            || !tree.can_interact_for_seat(
-                origin.surface,
-                origin.seat,
+            || !ControlAdmission::Routed(origin.surface, origin.seat).allows(
+                tree,
                 origin.target,
                 Interaction::Edit,
             )
@@ -663,8 +659,12 @@ impl BaseRuntime {
             .iter()
             .find(|tab| tab.header == target || tab.close == Some(target))?;
         (tab.closable
-            && tree.can_interact_for_seat(surface, seat, tab.header, Interaction::Activate)
-            && tree.can_interact_for_seat(surface, seat, target, Interaction::Activate))
+            && ControlAdmission::Routed(surface, seat).allows(
+                tree,
+                tab.header,
+                Interaction::Activate,
+            )
+            && ControlAdmission::Routed(surface, seat).allows(tree, target, Interaction::Activate))
         .then_some(tab)
     }
 
@@ -700,10 +700,10 @@ impl BaseRuntime {
         if self.tabs.tab_close_width_locks.contains_key(&id) {
             self.reconcile_tab_close_widths(tree, id);
         }
-        let exited: SmallVec<[fret_core::OccupantId; 2]> = match &mut self.controls[id].behavior {
-            Behavior::Tabs(tabs) => std::mem::take(&mut tabs.exited_panels),
-            _ => return,
+        let Behavior::Tabs(tabs) = &mut self.controls[id].behavior else {
+            return;
         };
+        let exited = std::mem::take(&mut tabs.exited_panels);
         for old in exited {
             if !old.is_live_in(tree) {
                 continue;
@@ -869,15 +869,15 @@ impl BaseRuntime {
             }
         }
         if indicator {
-            self.indicators.insert(id);
+            self.index.indicators.insert(id);
         } else {
             if let Behavior::Tabs(tabs) = &mut self.controls[id].behavior {
                 tabs.indicator.clear(tree);
             }
-            self.indicators.remove(&id);
+            self.index.indicators.remove(&id);
             self.timed.remove(&id);
         }
-        self.tabs.tabs_lifecycle.insert(id);
+        self.active.pending_bindings.insert(id);
     }
 
     fn propose_tabs_value(
@@ -927,9 +927,8 @@ impl BaseRuntime {
         let route = control.port.route_for(authority)?;
         if !control.writable()
             || !control.accepts_edit(proposal.value())
-            || !tree.can_interact_for_seat(
-                origin.surface,
-                origin.seat,
+            || !ControlAdmission::Routed(origin.surface, origin.seat).allows(
+                tree,
                 origin.target,
                 Interaction::Edit,
             )
@@ -1035,9 +1034,11 @@ impl BaseRuntime {
             .and_then(|node| self.mount_control(instance, node))
             .and_then(|id| self.controls.get(id))
             .filter(|control| control.spec.kind == crate::ControlKind::Tabs);
-        let tabs = control.and_then(|control| match &control.behavior {
-            Behavior::Tabs(tabs) => Some(tabs.as_ref()),
-            _ => None,
+        let tabs = control.and_then(|control| {
+            let Behavior::Tabs(tabs) = &control.behavior else {
+                return None;
+            };
+            Some(tabs.as_ref())
         });
         let destroy = candidate
             .property(store, "keep-lifecycle")
@@ -1125,7 +1126,7 @@ impl BaseRuntime {
         store: &mut DataStore,
         structure_published: bool,
     ) {
-        let mut pending = std::mem::take(&mut self.tabs.tabs_lifecycle);
+        let mut pending = std::mem::take(&mut self.active.pending_bindings);
         pending.retain(|&id| {
             let Some(control) = self.controls.get_mut(id) else {
                 return false;
@@ -1164,7 +1165,7 @@ impl BaseRuntime {
             }
             !structure_published && tabs.lifecycle == KeepLifecycle::Destroy
         });
-        self.tabs.tabs_lifecycle = pending;
+        self.active.pending_bindings = pending;
     }
 
     pub(super) fn sync_changed_tab_panels(&self, tree: &mut UiTree, delta: &MountDelta) {
@@ -1244,7 +1245,7 @@ impl BaseRuntime {
                 self.release_tab_close_widths(tree, id);
             }
         }
-        for &id in &self.indicators {
+        for &id in &self.index.indicators {
             sync_indicator(&mut self.controls, &mut self.timed, tree, id);
         }
         if !self.defer_collection_reveals {
@@ -1263,7 +1264,7 @@ impl BaseRuntime {
 
     pub(super) fn refresh_tab_motion(&mut self, tree: &mut UiTree) {
         if tree.reduced_motion() {
-            for &id in &self.indicators {
+            for &id in &self.index.indicators {
                 if self.timed.contains(&id) {
                     sync_indicator(&mut self.controls, &mut self.timed, tree, id);
                 }

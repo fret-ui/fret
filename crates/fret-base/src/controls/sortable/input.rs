@@ -1,5 +1,6 @@
 //! Pointer drag-drop and accessible keyboard/gamepad DnD state machine for `headless::Sortable`.
 
+use crate::controls::ControlAdmission;
 use std::sync::Arc;
 
 use fret_core::{
@@ -185,15 +186,19 @@ impl ActiveDrag {
 
     /// Full liveness check including lease credential, armed press sequence, handle delegation,
     /// and keyboard focus boundary.
-    pub(super) fn is_live_full(&self, tree: &UiTree, sortable: &Sortable, root: NodeId) -> bool {
+    pub(super) fn is_live_full(
+        &self,
+        keys: &crate::runtime::PartKeys,
+        tree: &UiTree,
+        sortable: &Sortable,
+        root: NodeId,
+    ) -> bool {
         if !tree.is_seat_stamp_live(self.seat_stamp)
             || !self.source.identity.is_live_in(tree)
-            || sortable.keys.get(&self.source.node()) != Some(&self.source.key)
-            || !tree.interaction_mount_live(self.source.node())
+            || keys.get(&self.source.node()) != Some(&self.source.key)
             || !crate::runtime::within(tree, self.source.node(), root)
-            || !tree.can_interact_for_seat(
-                self.surface,
-                self.seat(),
+            || !ControlAdmission::Routed(self.surface, self.seat()).allows(
+                tree,
                 self.source.node(),
                 Interaction::Pointer,
             )
@@ -332,11 +337,8 @@ fn dispatch_cancel_event(
     drag: &ActiveDrag,
     source: ChangeSource,
 ) {
-    let Behavior::Sortable(sortable) = &control.behavior else {
-        return;
-    };
     let origin = if drag.source.identity.is_live_in(tree)
-        && sortable.keys.get(&drag.source.node()) == Some(&drag.source.key)
+        && control.keys.get(&drag.source.node()) == Some(&drag.source.key)
         && crate::runtime::within(tree, drag.source.node(), control.root)
     {
         drag.source.node()
@@ -758,6 +760,7 @@ impl Sortable {
         {
             let (controls, floating) = (&mut runtime.controls, &mut runtime.floating);
             let ControlState {
+                keys,
                 root,
                 parts,
                 behavior,
@@ -781,14 +784,14 @@ impl Sortable {
                     sortable.active = Some(drag);
                     cancel_now = true;
                 } else {
-                    sortable.collect_geometry(tree, drag.surface, drag.seat(), *root, parts);
+                    sortable.collect_geometry(keys, tree, drag.surface, drag.seat(), *root, parts);
                     let sig = sortable.scratch.order_signature;
                     let sig_changed = sig != drag.order_signature;
 
                     // Attempt live source sync / cross-column key recovery before rejecting!
                     let live_item_idx = sortable.sync_live_source_slot(tree, &mut drag);
                     if let Some(live_item_idx) =
-                        live_item_idx.filter(|_| drag.is_live_full(tree, sortable, *root))
+                        live_item_idx.filter(|_| drag.is_live_full(keys, tree, sortable, *root))
                     {
                         let live_list_idx = sortable.scratch.items[live_item_idx].list_index;
 
@@ -1013,18 +1016,21 @@ impl Sortable {
         let was_keyboard = drag.mode == DragMode::Keyboard;
         let had_focus_on_anchor = was_keyboard && drag.keyboard_focus_valid(tree);
         drag.retire_capture(tree);
-        runtime.active_sortables.remove(&id);
+        runtime.active.sortables.remove(&id);
         runtime.timed.remove(&id);
         {
             let (controls, floating) = (&mut runtime.controls, &mut runtime.floating);
             let ControlState {
-                parts, behavior, ..
+                keys,
+                parts,
+                behavior,
+                ..
             } = &mut controls[id];
             if let Behavior::Sortable(sortable) = behavior {
                 sortable.clear_active_visuals(tree, floating, parts);
                 if was_promoted && announce {
                     sortable.announce_if_subscribed(tree, drag.surface, |s, tree| {
-                        let label = s.node_label(tree, drag.source.node());
+                        let label = s.node_label(keys, tree, drag.source.node());
                         s.format_cancelled(&label)
                     });
                 }
@@ -1056,7 +1062,7 @@ impl Sortable {
         source: ChangeSource,
     ) {
         drag.retire_capture(tree);
-        runtime.active_sortables.remove(&id);
+        runtime.active.sortables.remove(&id);
         runtime.timed.remove(&id);
         let was_promoted = drag.is_promoted();
         let was_keyboard = drag.mode == DragMode::Keyboard;
@@ -1079,6 +1085,7 @@ impl Sortable {
         let (valid_drop, rejected, payload) = {
             let (controls, floating) = (&mut runtime.controls, &mut runtime.floating);
             let ControlState {
+                keys,
                 root,
                 parts,
                 behavior,
@@ -1088,7 +1095,7 @@ impl Sortable {
                 return;
             };
             sortable.clear_active_visuals(tree, floating, parts);
-            sortable.collect_geometry(tree, drag.surface, drag.seat(), *root, parts);
+            sortable.collect_geometry(keys, tree, drag.surface, drag.seat(), *root, parts);
             let live_item_idx = sortable.sync_live_source_slot(tree, &mut drag);
             let source_ok = sortable.enabled
                 && live_item_idx.is_some()
@@ -1118,7 +1125,7 @@ impl Sortable {
                     }
                 };
                 sortable.announce_if_subscribed(tree, drag.surface, |s, tree| {
-                    let label = s.node_label(tree, drag.source.node());
+                    let label = s.node_label(keys, tree, drag.source.node());
                     s.format_dropped(&label, target.to_index + 1, total)
                 });
                 let payload = move_payload(
@@ -1132,7 +1139,7 @@ impl Sortable {
                 (true, false, Some(payload))
             } else {
                 sortable.announce_if_subscribed(tree, drag.surface, |s, tree| {
-                    let label = s.node_label(tree, drag.source.node());
+                    let label = s.node_label(keys, tree, drag.source.node());
                     if rejected {
                         s.format_rejected(&label)
                     } else {
@@ -1191,6 +1198,7 @@ impl Sortable {
         let payload = {
             let (controls, floating) = (&mut runtime.controls, &mut runtime.floating);
             let ControlState {
+                keys,
                 root,
                 parts,
                 behavior,
@@ -1203,7 +1211,7 @@ impl Sortable {
             if !sortable.enabled || sortable.active.is_some() {
                 return false;
             }
-            sortable.collect_geometry(tree, surface, seat, *root, parts);
+            sortable.collect_geometry(keys, tree, surface, seat, *root, parts);
             let Some(&item_idx) = sortable.scratch.item_by_node.get(&item.node()) else {
                 return false;
             };
@@ -1223,7 +1231,7 @@ impl Sortable {
             };
             let total = list_geo.item_count().max(1);
             sortable.announce_if_subscribed(tree, surface, |s, tree| {
-                let label = s.node_label(tree, item.node());
+                let label = s.node_label(keys, tree, item.node());
                 s.format_picked(&label, item_geo.index_in_list + 1, total)
             });
             let payload = wants_start_event.then(|| {
@@ -1274,7 +1282,7 @@ impl Sortable {
             sortable.sync_overlay_and_indicator(tree, floating, parts, None);
             payload
         };
-        runtime.active_sortables.insert(id);
+        runtime.active.sortables.insert(id);
         if let Some(payload) = payload {
             let _ = runtime.emit_control_action(
                 tree,
@@ -1301,83 +1309,82 @@ impl Sortable {
         source: ChangeSource,
     ) -> bool {
         let mut retire_armed = false;
-        let promoted_info = {
-            let ControlState {
-                root,
-                parts,
-                behavior,
-                ..
-            } = &mut runtime.controls[id];
-            let Behavior::Sortable(sortable) = behavior else {
-                return false;
-            };
-            let Some(mut drag) = sortable.active.take() else {
-                return false;
-            };
-            sortable.collect_geometry(tree, drag.surface, drag.seat(), *root, parts);
-            if !sortable.enabled || !drag.is_live_full(tree, sortable, *root) {
-                drag.retire_capture(tree);
-                retire_armed = true;
-                None
-            } else if let Some(lease) = drag.lease {
-                // Retarget pointer capture onto `root` when interactive so eager cross-column
-                // source item unmounts/recreations preserve the active capture!
-                let mut claim_lease = if tree.can_interact_for_seat(
-                    drag.surface,
-                    drag.seat(),
-                    *root,
-                    Interaction::Pointer,
-                ) {
-                    lease.for_owner(tree, *root).unwrap_or(lease)
-                } else {
-                    lease
+        let promoted_info =
+            {
+                let ControlState {
+                    keys,
+                    root,
+                    parts,
+                    behavior,
+                    ..
+                } = &mut runtime.controls[id];
+                let Behavior::Sortable(sortable) = behavior else {
+                    return false;
                 };
-                if !claim_lease.claim_pointer(tree, true) {
-                    // Failed claim retires the armed drag immediately WITHOUT emitting cancel!
+                let Some(mut drag) = sortable.active.take() else {
+                    return false;
+                };
+                sortable.collect_geometry(keys, tree, drag.surface, drag.seat(), *root, parts);
+                if !sortable.enabled || !drag.is_live_full(keys, tree, sortable, *root) {
                     drag.retire_capture(tree);
                     retire_armed = true;
                     None
+                } else if let Some(lease) = drag.lease {
+                    // Retarget pointer capture onto `root` when interactive so eager cross-column
+                    // source item unmounts/recreations preserve the active capture!
+                    let mut claim_lease = if ControlAdmission::Routed(drag.surface, drag.seat())
+                        .allows(tree, *root, Interaction::Pointer)
+                    {
+                        lease.for_owner(tree, *root).unwrap_or(lease)
+                    } else {
+                        lease
+                    };
+                    if !claim_lease.claim_pointer(tree, true) {
+                        // Failed claim retires the armed drag immediately WITHOUT emitting cancel!
+                        drag.retire_capture(tree);
+                        retire_armed = true;
+                        None
+                    } else {
+                        drag.lease = Some(claim_lease);
+                        drag.pending_anchor = None;
+                        drag.pointer = point;
+                        drag.last_scroll_revision = tree.scroll_revision();
+                        drag.active_rect = sortable.apply_active_rect(
+                            drag.source_lift_origin,
+                            drag.source_size,
+                            drag.source_orientation,
+                            drag.grab_offset,
+                            point,
+                        );
+                        let total = sortable
+                            .scratch
+                            .lists
+                            .iter()
+                            .find(|list| list.node == drag.live_container_node)
+                            .map_or(1, |list| list.item_count().max(1));
+                        sortable.announce_if_subscribed(tree, drag.surface, |s, tree| {
+                            let label = s.node_label(keys, tree, drag.source.node());
+                            s.format_picked(&label, drag.origin_index + 1, total)
+                        });
+                        let info = (
+                            drag.surface,
+                            drag.seat(),
+                            drag.source.node(),
+                            drag.origin_key.clone(),
+                            drag.origin_container.clone(),
+                            drag.origin_index,
+                        );
+                        sortable.active = Some(drag);
+                        Some(info)
+                    }
                 } else {
-                    drag.lease = Some(claim_lease);
-                    drag.pending_anchor = None;
-                    drag.pointer = point;
-                    drag.last_scroll_revision = tree.scroll_revision();
-                    drag.active_rect = sortable.apply_active_rect(
-                        drag.source_lift_origin,
-                        drag.source_size,
-                        drag.source_orientation,
-                        drag.grab_offset,
-                        point,
-                    );
-                    let total = sortable
-                        .scratch
-                        .lists
-                        .iter()
-                        .find(|list| list.node == drag.live_container_node)
-                        .map_or(1, |list| list.item_count().max(1));
-                    sortable.announce_if_subscribed(tree, drag.surface, |s, tree| {
-                        let label = s.node_label(tree, drag.source.node());
-                        s.format_picked(&label, drag.origin_index + 1, total)
-                    });
-                    let info = (
-                        drag.surface,
-                        drag.seat(),
-                        drag.source.node(),
-                        drag.origin_key.clone(),
-                        drag.origin_container.clone(),
-                        drag.origin_index,
-                    );
-                    sortable.active = Some(drag);
-                    Some(info)
+                    retire_armed = true;
+                    None
                 }
-            } else {
-                retire_armed = true;
-                None
-            }
-        };
+            };
 
         if retire_armed {
-            runtime.active_sortables.remove(&id);
+            runtime.active.sortables.remove(&id);
             runtime.timed.remove(&id);
             return false;
         }
@@ -1387,7 +1394,7 @@ impl Sortable {
             return false;
         };
 
-        runtime.active_sortables.insert(id);
+        runtime.active.sortables.insert(id);
         if runtime.has_control_action(id, item_node, "drag_start") {
             let payload =
                 drag_start_or_cancel_payload(&origin_key, origin_container.as_ref(), origin_index);
@@ -1429,6 +1436,7 @@ impl Sortable {
         {
             let (controls, floating) = (&mut runtime.controls, &mut runtime.floating);
             let ControlState {
+                keys,
                 root,
                 parts,
                 behavior,
@@ -1455,7 +1463,7 @@ impl Sortable {
                     point,
                 );
 
-                sortable.collect_geometry(tree, drag.surface, drag.seat(), *root, parts);
+                sortable.collect_geometry(keys, tree, drag.surface, drag.seat(), *root, parts);
 
                 let sig = sortable.scratch.order_signature;
                 let sig_changed = sig != drag.order_signature;
@@ -1592,6 +1600,7 @@ impl Sortable {
         let moved = {
             let (controls, floating) = (&mut runtime.controls, &mut runtime.floating);
             let ControlState {
+                keys,
                 root,
                 parts,
                 behavior,
@@ -1608,7 +1617,7 @@ impl Sortable {
                 cancel_now = true;
                 false
             } else {
-                sortable.collect_geometry(tree, drag.surface, drag.seat(), *root, parts);
+                sortable.collect_geometry(keys, tree, drag.surface, drag.seat(), *root, parts);
                 if let Some(live_item_idx) = sortable.sync_live_source_slot(tree, &mut drag) {
                     let live_list_idx = sortable.scratch.items[live_item_idx].list_index;
                     if let Some(cur_hit) =
@@ -1864,9 +1873,10 @@ impl Sortable {
                             target_list.item_count() + 1
                         };
                         sortable.announce_if_subscribed(tree, drag.surface, |s, tree| {
-                            let label = s.node_label(tree, drag.source.node());
+                            let label = s.node_label(keys, tree, drag.source.node());
                             if list_changed {
-                                let container_label = s.container_label(tree, target_list.node);
+                                let container_label =
+                                    s.container_label(keys, tree, target_list.node);
                                 s.format_moved_container(
                                     &label,
                                     &container_label,
@@ -1957,7 +1967,8 @@ impl Sortable {
         };
         let route = input.pointer_route();
         let ids: SmallVec<[ControlId; 4]> = runtime
-            .active_sortables
+            .active
+            .sortables
             .iter()
             .copied()
             .filter(|&id| {
@@ -2006,11 +2017,12 @@ impl Sortable {
     ) -> bool {
         // Retire any keyboard drag whose seat focus has already left its focus anchor (e.g. Tab
         // or programmatic focus change) so the newly focused control receives input normally!
-        if !runtime.active_sortables.is_empty()
+        if !runtime.active.sortables.is_empty()
             && !matches!(input.event, InputEvent::WindowFocus(false))
         {
             let blurred_kb: SmallVec<[ControlId; 2]> = runtime
-                .active_sortables
+                .active
+                .sortables
                 .iter()
                 .copied()
                 .filter(|&id| {
@@ -2046,8 +2058,8 @@ impl Sortable {
                 | InputEvent::PointerLeave { .. }
         );
         if is_pointer_event {
-            if !runtime.active_sortables.is_empty() {
-                let owner_id = runtime.active_sortables.iter().copied().find(|&id| {
+            if !runtime.active.sortables.is_empty() {
+                let owner_id = runtime.active.sortables.iter().copied().find(|&id| {
                     matches!(
                         &runtime.controls[id].behavior,
                         Behavior::Sortable(s) if s.active.as_ref().is_some_and(|drag| drag.owns_pointer(input))
@@ -2072,9 +2084,9 @@ impl Sortable {
         }
 
         // 2. Keyboard / Gamepad / Confirm / Cancel / Navigate family.
-        if !runtime.active_sortables.is_empty() {
+        if !runtime.active.sortables.is_empty() {
             // Active keyboard drag on this `(surface, seat)` takes priority while focused.
-            let active_kb = runtime.active_sortables.iter().copied().find(|&id| {
+            let active_kb = runtime.active.sortables.iter().copied().find(|&id| {
                 matches!(
                     &runtime.controls[id].behavior,
                     Behavior::Sortable(s) if s.active.as_ref().is_some_and(|drag| {
@@ -2100,7 +2112,7 @@ impl Sortable {
                         repeat: false,
                     }
             ) {
-                let active_ptr = runtime.active_sortables.iter().copied().find(|&id| {
+                let active_ptr = runtime.active.sortables.iter().copied().find(|&id| {
                     matches!(
                         &runtime.controls[id].behavior,
                         Behavior::Sortable(s) if s.active.as_ref().is_some_and(|drag| {
@@ -2226,6 +2238,7 @@ impl Sortable {
                 }
                 let matched = {
                     let ControlState {
+                        keys,
                         root,
                         parts,
                         behavior,
@@ -2234,13 +2247,7 @@ impl Sortable {
                     let Behavior::Sortable(sortable) = behavior else {
                         return false;
                     };
-                    ensure_topology(
-                        input.tree,
-                        *root,
-                        parts,
-                        &sortable.keys,
-                        &mut sortable.scratch,
-                    );
+                    ensure_topology(input.tree, *root, parts, keys, &mut sortable.scratch);
                     sortable.item_for_handle_or_node(input.tree, *root, hit, true)
                 };
                 let Some((item, handle_identity)) = matched else {
@@ -2249,9 +2256,8 @@ impl Sortable {
                 let anchor_node = handle_identity
                     .map(|hi| hi.target.node)
                     .unwrap_or_else(|| item.node());
-                if !input.tree.can_interact_for_seat(
-                    surface,
-                    seat,
+                if !ControlAdmission::Routed(surface, seat).allows(
+                    input.tree,
                     anchor_node,
                     Interaction::Pointer,
                 ) || input
@@ -2277,6 +2283,7 @@ impl Sortable {
 
                 let armed = {
                     let ControlState {
+                        keys,
                         root,
                         parts,
                         behavior,
@@ -2285,7 +2292,7 @@ impl Sortable {
                     let Behavior::Sortable(sortable) = behavior else {
                         return false;
                     };
-                    sortable.collect_geometry(input.tree, surface, seat, *root, parts);
+                    sortable.collect_geometry(keys, input.tree, surface, seat, *root, parts);
                     let Some(&item_idx) = sortable.scratch.item_by_node.get(&item.node()) else {
                         return false;
                     };
@@ -2329,7 +2336,7 @@ impl Sortable {
                     true
                 };
                 if armed {
-                    runtime.active_sortables.insert(id);
+                    runtime.active.sortables.insert(id);
                 }
                 // Do not consume PointerDown before slop so child buttons & focus clicks work normally.
                 false
@@ -2492,6 +2499,7 @@ impl Sortable {
                 };
                 let lift_target = {
                     let ControlState {
+                        keys,
                         root,
                         parts,
                         behavior,
@@ -2500,13 +2508,7 @@ impl Sortable {
                     let Behavior::Sortable(sortable) = behavior else {
                         return false;
                     };
-                    ensure_topology(
-                        input.tree,
-                        *root,
-                        parts,
-                        &sortable.keys,
-                        &mut sortable.scratch,
-                    );
+                    ensure_topology(input.tree, *root, parts, keys, &mut sortable.scratch);
                     sortable.lift_target_for_focus(input.tree, *root, focused)
                 };
                 let Some((item, handle_identity)) = lift_target else {
@@ -2605,6 +2607,7 @@ impl Sortable {
                 };
                 let lift_target = {
                     let ControlState {
+                        keys,
                         root,
                         parts,
                         behavior,
@@ -2613,13 +2616,7 @@ impl Sortable {
                     let Behavior::Sortable(sortable) = behavior else {
                         return false;
                     };
-                    ensure_topology(
-                        input.tree,
-                        *root,
-                        parts,
-                        &sortable.keys,
-                        &mut sortable.scratch,
-                    );
+                    ensure_topology(input.tree, *root, parts, keys, &mut sortable.scratch);
                     sortable.lift_target_for_focus(input.tree, *root, focused)
                 };
                 let Some((item, handle_identity)) = lift_target else {
@@ -2653,6 +2650,7 @@ impl Sortable {
         _source: ChangeSource,
     ) {
         let ControlState {
+            keys,
             root,
             parts,
             behavior,
@@ -2672,7 +2670,7 @@ impl Sortable {
             drag.grab_offset,
             point,
         );
-        sortable.collect_geometry(tree, drag.surface, drag.seat(), *root, parts);
+        sortable.collect_geometry(keys, tree, drag.surface, drag.seat(), *root, parts);
         if let Some(live_item_idx) = sortable.sync_live_source_slot(tree, &mut drag) {
             let live_list_index = sortable.scratch.items[live_item_idx].list_index;
             let eff_ptr = Self::effective_collision_pointer(drag.active_rect, drag.grab_offset);
@@ -2706,6 +2704,7 @@ impl Sortable {
         // their normal semantic routing even during an active keyboard drag!
         let (authorized_target, active_for_target) = {
             let ControlState {
+                keys,
                 root,
                 parts,
                 behavior,
@@ -2717,7 +2716,7 @@ impl Sortable {
             if !sortable.enabled {
                 return false;
             }
-            ensure_topology(tree, *root, parts, &sortable.keys, &mut sortable.scratch);
+            ensure_topology(tree, *root, parts, keys, &mut sortable.scratch);
             let lifted = sortable.lift_target_for_focus(tree, *root, target);
             let is_active_anchor = sortable.active.as_ref().is_some_and(|drag| {
                 drag.mode == DragMode::Keyboard

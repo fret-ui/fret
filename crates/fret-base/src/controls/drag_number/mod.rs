@@ -4,6 +4,7 @@ pub use syntax::{NumberFormatOptions, NumberParseStatus, NumberSyntax};
 
 pub(super) use input::{NumberRuntime, NumberTextOutcome};
 
+use crate::controls::ControlAdmission;
 use crate::controls::props::{TypedProps, scalar, value_props};
 use std::sync::Arc;
 
@@ -1058,13 +1059,20 @@ impl DragNumber {
             let surface = tree.interaction_root(input);
             let editable = control.writable()
                 && !control.waiting_for_receipt()
-                && crate::controls::semantic_available(tree, surface, input, Interaction::Edit);
+                && ControlAdmission::Semantic(surface).allows(tree, input, Interaction::Edit);
             let accepts_keys = editable
-                && (tree.can_interact_for_seat(surface, SeatId::PRIMARY, input, Interaction::Edit)
-                    || tree.focused_seats().any(|(seat, focus)| {
-                        focus == input
-                            && tree.can_interact_for_seat(surface, seat, input, Interaction::Edit)
-                    }));
+                && (ControlAdmission::Routed(surface, SeatId::PRIMARY).allows(
+                    tree,
+                    input,
+                    Interaction::Edit,
+                ) || tree.focused_seats().any(|(seat, focus)| {
+                    focus == input
+                        && ControlAdmission::Routed(surface, seat).allows(
+                            tree,
+                            input,
+                            Interaction::Edit,
+                        )
+                }));
             let keys = if accepts_keys && (control.draft.is_none() || self.can_step(control)) {
                 let mut keys = ControlKeys::VERTICAL
                     | ControlKeys::CTRL_VERTICAL

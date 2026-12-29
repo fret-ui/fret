@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::{
     PointerId,
     input::{DragAxis, GestureSpec},
@@ -34,7 +35,8 @@ impl TreeView {
         key: &RowKey,
     ) -> Option<NodeId> {
         let toggle = self.bound_toggle(tree, key)?;
-        tree.can_interact_for_seat(surface, seat, toggle, Interaction::Edit)
+        ControlAdmission::Routed(surface, seat)
+            .allows(tree, toggle, Interaction::Edit)
             .then_some(toggle)
     }
 
@@ -257,7 +259,7 @@ impl BaseRuntime {
 
     fn cancel_tree_swipes(&mut self, input: &mut RoutedInput<'_>) -> bool {
         let mut cancelled = false;
-        for &id in &self.tree_views {
+        for &id in &self.index.tree_views {
             if let Behavior::TreeView(view) = &mut self.controls[id].behavior
                 && let Some(rows) = &mut view.rows
                 && rows

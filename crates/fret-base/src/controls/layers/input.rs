@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use crate::{EditKey, controls::pointer_lease::PointerRoute};
 
 use super::*;
@@ -34,7 +35,7 @@ impl BaseRuntime {
         let attempts = if input.defer_dismissals || passive_motion {
             SmallVec::new()
         } else {
-            let mut authored = std::mem::take(&mut self.layer_authored_scratch);
+            let mut authored = std::mem::take(&mut self.scratch.layer_authored);
             authored.clear();
             authored.extend(
                 input
@@ -54,8 +55,8 @@ impl BaseRuntime {
                     })
             });
             authored.clear();
-            if self.layer_authored_scratch.capacity() < authored.capacity() {
-                self.layer_authored_scratch = authored;
+            if self.scratch.layer_authored.capacity() < authored.capacity() {
+                self.scratch.layer_authored = authored;
             }
             attempts
         };
@@ -86,7 +87,7 @@ impl BaseRuntime {
         if !input.cleanup_only {
             consumed |= self.route_attached_context(input, seat);
         }
-        let mut ids = std::mem::take(&mut self.layer_route_scratch);
+        let mut ids = std::mem::take(&mut self.scratch.layer_route);
         ids.clear();
         ids.extend(self.timed.iter().copied().filter(|&id| {
             let control = &self.controls[id];
@@ -102,7 +103,7 @@ impl BaseRuntime {
                 ids.push(owner.control);
             }
         }
-        for &id in &self.anchored_overlays {
+        for &id in &self.index.anchored_overlays {
             let control = &self.controls[id];
             if matches!(&control.behavior, Behavior::Layers(layers)
                 if (layers.hover.interested() || layers.hover.suppressed)
@@ -136,7 +137,7 @@ impl BaseRuntime {
                 }
             }
         }
-        let mut hover_ids = std::mem::take(&mut self.layer_hover_route_scratch);
+        let mut hover_ids = std::mem::take(&mut self.scratch.layer_hover_route);
         hover_ids.clear();
         let nearest_tooltip = input
             .target
@@ -266,12 +267,12 @@ impl BaseRuntime {
             self.drive_hover(input.tree, input.store, id, input.surface);
         }
         ids.clear();
-        if self.layer_route_scratch.capacity() < ids.capacity() {
-            self.layer_route_scratch = ids;
+        if self.scratch.layer_route.capacity() < ids.capacity() {
+            self.scratch.layer_route = ids;
         }
         hover_ids.clear();
-        if self.layer_hover_route_scratch.capacity() < hover_ids.capacity() {
-            self.layer_hover_route_scratch = hover_ids;
+        if self.scratch.layer_hover_route.capacity() < hover_ids.capacity() {
+            self.scratch.layer_hover_route = hover_ids;
         }
         (consumed, click_through_dismissed)
     }
@@ -441,49 +442,48 @@ impl BaseRuntime {
         let mut collection_hit = None;
         while let Some(node) = cursor {
             if let Some(owner) = self.part_owner(node) {
-                match &self.controls[owner.control].behavior {
-                    Behavior::Layers(layers) => {
-                        if owner.part == CLOSE
-                            && Layers::is_display_contents(tree, node)
-                            && layers.presented(tree)
-                            && layers
-                                .content
-                                .is_some_and(|content| within(tree, origin.target, content))
-                        {
-                            hit = Some(owner.control);
-                            break;
-                        }
-                        if owner.part == TRIGGER
-                            && !layers.hover_kind()
-                            && layers.wrapped_trigger.is_some_and(|wrapped| {
-                                wrapped.node == origin.target && wrapped.is_live_in(tree)
-                            })
-                        {
-                            hit = Some(owner.control);
-                            break;
-                        }
+                let behavior = &self.controls[owner.control].behavior;
+                if let Behavior::Layers(layers) = behavior {
+                    if owner.part == CLOSE
+                        && Layers::is_display_contents(tree, node)
+                        && layers.presented(tree)
+                        && layers
+                            .content
+                            .is_some_and(|content| within(tree, origin.target, content))
+                    {
+                        hit = Some(owner.control);
+                        break;
                     }
-                    Behavior::Collection(collection) if collection.is_palette() => {
-                        if owner.part == CLOSE
-                            && Layers::is_display_contents(tree, node)
-                            && collection.is_open_presented()
-                            && collection
-                                .content_node()
-                                .is_some_and(|content| within(tree, origin.target, content))
-                        {
-                            collection_hit = Some((owner.control, node));
-                            break;
-                        }
-                        if owner.part == TRIGGER
-                            && collection.wrapped_trigger().is_some_and(|wrapped| {
-                                wrapped.node == origin.target && wrapped.is_live_in(tree)
-                            })
-                        {
-                            collection_hit = Some((owner.control, node));
-                            break;
-                        }
+                    if owner.part == TRIGGER
+                        && !layers.hover_kind()
+                        && layers.wrapped_trigger.is_some_and(|wrapped| {
+                            wrapped.node == origin.target && wrapped.is_live_in(tree)
+                        })
+                    {
+                        hit = Some(owner.control);
+                        break;
                     }
-                    _ => {}
+                } else if let Behavior::Collection(collection) = behavior
+                    && collection.is_palette()
+                {
+                    if owner.part == CLOSE
+                        && Layers::is_display_contents(tree, node)
+                        && collection.is_open_presented()
+                        && collection
+                            .content_node()
+                            .is_some_and(|content| within(tree, origin.target, content))
+                    {
+                        collection_hit = Some((owner.control, node));
+                        break;
+                    }
+                    if owner.part == TRIGGER
+                        && collection.wrapped_trigger().is_some_and(|wrapped| {
+                            wrapped.node == origin.target && wrapped.is_live_in(tree)
+                        })
+                    {
+                        collection_hit = Some((owner.control, node));
+                        break;
+                    }
                 }
             }
             if tree.layers().is_layer_root(node) {
@@ -618,10 +618,11 @@ impl BaseRuntime {
         else {
             return false;
         };
-        if !input
-            .tree
-            .can_interact_for_seat(input.surface, seat, target, Interaction::Activate)
-        {
+        if !ControlAdmission::Routed(input.surface, seat).allows(
+            input.tree,
+            target,
+            Interaction::Activate,
+        ) {
             return false;
         }
         let source = input.source();

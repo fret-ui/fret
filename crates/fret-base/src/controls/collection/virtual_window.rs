@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use std::hash::Hash;
 
 use fret_data::{
@@ -343,9 +344,9 @@ impl BaseRuntime {
             .collection(id)
             .is_some_and(Collection::has_pending_reveal)
         {
-            self.pending_collection_reveals.insert(id);
+            self.active.pending_collection_reveals.insert(id);
         } else {
-            self.pending_collection_reveals.remove(&id);
+            self.active.pending_collection_reveals.remove(&id);
         }
     }
 
@@ -365,15 +366,15 @@ impl BaseRuntime {
         mounts_settled: bool,
     ) -> bool {
         let Some(control) = self.controls.get(id) else {
-            self.pending_collection_reveals.remove(&id);
+            self.active.pending_collection_reveals.remove(&id);
             return false;
         };
         let Behavior::Collection(collection) = &control.behavior else {
-            self.pending_collection_reveals.remove(&id);
+            self.active.pending_collection_reveals.remove(&id);
             return false;
         };
         let Some(reveal) = collection.pending_reveal.as_ref() else {
-            self.pending_collection_reveals.remove(&id);
+            self.active.pending_collection_reveals.remove(&id);
             return false;
         };
         if collection.popup() && !collection.open.presented {
@@ -381,9 +382,9 @@ impl BaseRuntime {
                 if let Some(collection) = self.collection_mut(id) {
                     collection.clear_pending_reveal();
                 }
-                self.pending_collection_reveals.remove(&id);
+                self.active.pending_collection_reveals.remove(&id);
             } else {
-                self.pending_collection_reveals.insert(id);
+                self.active.pending_collection_reveals.insert(id);
             }
             return false;
         }
@@ -394,7 +395,7 @@ impl BaseRuntime {
             if let Some(collection) = self.collection_mut(id) {
                 collection.clear_pending_reveal();
             }
-            self.pending_collection_reveals.remove(&id);
+            self.active.pending_collection_reveals.remove(&id);
             return false;
         }
         if let Some(seat) = reveal.seat
@@ -410,7 +411,7 @@ impl BaseRuntime {
                 if let Some(collection) = self.collection_mut(id) {
                     collection.clear_pending_reveal();
                 }
-                self.pending_collection_reveals.remove(&id);
+                self.active.pending_collection_reveals.remove(&id);
                 return false;
             }
         }
@@ -419,9 +420,9 @@ impl BaseRuntime {
                 if let Some(collection) = self.collection_mut(id) {
                     collection.clear_pending_reveal();
                 }
-                self.pending_collection_reveals.remove(&id);
+                self.active.pending_collection_reveals.remove(&id);
             } else {
-                self.pending_collection_reveals.insert(id);
+                self.active.pending_collection_reveals.insert(id);
             }
             return false;
         };
@@ -430,9 +431,9 @@ impl BaseRuntime {
                 if let Some(collection) = self.collection_mut(id) {
                     collection.clear_pending_reveal();
                 }
-                self.pending_collection_reveals.remove(&id);
+                self.active.pending_collection_reveals.remove(&id);
             } else {
-                self.pending_collection_reveals.insert(id);
+                self.active.pending_collection_reveals.insert(id);
             }
             return false;
         };
@@ -443,7 +444,7 @@ impl BaseRuntime {
             if let Some(collection) = self.collection_mut(id) {
                 collection.clear_pending_reveal();
             }
-            self.pending_collection_reveals.remove(&id);
+            self.active.pending_collection_reveals.remove(&id);
             return false;
         }
         let target_surface = collection.reveal_surface(tree, content);
@@ -454,9 +455,9 @@ impl BaseRuntime {
                 if let Some(collection) = self.collection_mut(id) {
                     collection.clear_pending_reveal();
                 }
-                self.pending_collection_reveals.remove(&id);
+                self.active.pending_collection_reveals.remove(&id);
             } else {
-                self.pending_collection_reveals.insert(id);
+                self.active.pending_collection_reveals.insert(id);
             }
             return false;
         }
@@ -471,7 +472,7 @@ impl BaseRuntime {
             || (collection.external && row_pending);
 
         if wait_feedback && (!mounts_settled || !layout_advanced || row_pending) {
-            self.pending_collection_reveals.insert(id);
+            self.active.pending_collection_reveals.insert(id);
             return false;
         }
         if is_popup_layer && tree.bounds(node).is_none() {
@@ -479,10 +480,10 @@ impl BaseRuntime {
                 if let Some(collection) = self.collection_mut(id) {
                     collection.clear_pending_reveal();
                 }
-                self.pending_collection_reveals.remove(&id);
+                self.active.pending_collection_reveals.remove(&id);
                 tree.reveal_after_layout(content, node);
             } else {
-                self.pending_collection_reveals.insert(id);
+                self.active.pending_collection_reveals.insert(id);
             }
             return false;
         }
@@ -491,21 +492,21 @@ impl BaseRuntime {
             || tree.bounds(node).is_none()
             || tree.bounds(content).is_none()
         {
-            self.pending_collection_reveals.insert(id);
+            self.active.pending_collection_reveals.insert(id);
             return false;
         }
         let target_surface = target_surface.unwrap_or_else(|| tree.interaction_root(content));
         if let Some(collection) = self.collection_mut(id) {
             collection.clear_pending_reveal();
         }
-        self.pending_collection_reveals.remove(&id);
+        self.active.pending_collection_reveals.remove(&id);
         let before = tree.scroll_revision();
         let _ = tree.scroll_into_view(target_surface, node);
         tree.scroll_revision() != before
     }
 
     pub(crate) fn has_pending_collection_reveal(&self, tree: &UiTree) -> bool {
-        self.pending_collection_reveals.iter().any(|&id| {
+        self.active.pending_collection_reveals.iter().any(|&id| {
             let Some(control) = self.controls.get(id) else {
                 return false;
             };
@@ -540,12 +541,16 @@ impl BaseRuntime {
         tree: &mut UiTree,
         mounts_settled: bool,
     ) -> bool {
-        if self.pending_collection_reveals.is_empty() {
+        if self.active.pending_collection_reveals.is_empty() {
             return false;
         }
         let mut revealed = false;
-        let ids: SmallVec<[ControlId; 8]> =
-            self.pending_collection_reveals.iter().copied().collect();
+        let ids: SmallVec<[ControlId; 8]> = self
+            .active
+            .pending_collection_reveals
+            .iter()
+            .copied()
+            .collect();
         for id in ids {
             if self.try_consume_collection_reveal(tree, id, mounts_settled) {
                 revealed = true;
@@ -640,7 +645,7 @@ impl BaseRuntime {
                 if let Some(collection) = self.collection_mut(id) {
                     collection.clear_pending_reveal();
                 }
-                self.pending_collection_reveals.remove(&id);
+                self.active.pending_collection_reveals.remove(&id);
                 let _ = tree.scroll_into_view(target_surface, node);
             } else if let Some(content) = content
                 && is_popup_layer
@@ -649,7 +654,7 @@ impl BaseRuntime {
                 if let Some(collection) = self.collection_mut(id) {
                     collection.clear_pending_reveal();
                 }
-                self.pending_collection_reveals.remove(&id);
+                self.active.pending_collection_reveals.remove(&id);
                 tree.reveal_after_layout(content, node);
             } else {
                 let key = collection.items.get(index).map(|item| item.key.clone());
@@ -667,7 +672,7 @@ impl BaseRuntime {
                             || (is_popup_layer && collection.external),
                     });
                 }
-                self.pending_collection_reveals.insert(id);
+                self.active.pending_collection_reveals.insert(id);
             }
         }
     }
@@ -839,16 +844,15 @@ impl BaseRuntime {
         let editors = tree.focused_seats().filter_map(|(seat, node)| {
             let surface = tree.focus_surface(seat)?;
             ((tree.is_text_editing(node) || tree.marked_range_utf16(node).is_some())
-                && tree.can_interact_for_seat(surface, seat, node, Interaction::Edit))
+                && ControlAdmission::Routed(surface, seat).allows(tree, node, Interaction::Edit))
             .then_some(node)
         });
-        let edits = self.active_edits.iter().filter_map(|&id| {
+        let edits = self.active.edits.iter().filter_map(|&id| {
             let control = self.controls.get(id)?;
             let draft = control.draft.as_ref()?;
             (draft.matches_nodes(tree, control.root)
-                && tree.can_interact_for_seat(
-                    draft.surface.root,
-                    draft.key.seat,
+                && ControlAdmission::Routed(draft.surface.root, draft.key.seat).allows(
+                    tree,
                     draft.target,
                     Interaction::Edit,
                 ))

@@ -220,7 +220,7 @@ impl BaseRuntime {
         if !matches!(target.scope, MenuSwitchScope::Branch(_)) {
             return;
         }
-        for id in self.active_edits.iter().copied() {
+        for id in self.active.edits.iter().copied() {
             let control = &mut self.controls[id];
             if control.waiting_for_receipt()
                 && let Some(edit) = control.edit_key()
@@ -450,7 +450,7 @@ impl BaseRuntime {
             if let Some(step) = close.steps.last().copied() {
                 if instant {
                     let _ = self.floating.close(tree, step.root);
-                    self.anchored_overlays.remove(&step.id);
+                    self.index.anchored_overlays.remove(&step.id);
                 }
                 self.project(tree, step.id);
             }

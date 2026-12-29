@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use crate::{ControlProjector, projector::Projection, runtime::ControlState};
 
 use super::*;
@@ -236,9 +237,8 @@ impl TreeView {
                     SemanticsActions::ACTIVATE,
                     control.actions.contains_key(&("toggle", control.root))
                         && self.bound_toggle(tree, key) == Some(toggle)
-                        && crate::controls::semantic_available(
+                        && ControlAdmission::Semantic(surface).allows(
                             tree,
-                            surface,
                             toggle,
                             Interaction::Edit,
                         ),
@@ -252,7 +252,7 @@ impl TreeView {
 impl BaseRuntime {
     pub(in crate::runtime) fn sync_tree_view_focus(&mut self, tree: &mut UiTree) {
         let mut changed = SmallVec::<[ControlId; 2]>::new();
-        for id in self.tree_views.iter().copied() {
+        for id in self.index.tree_views.iter().copied() {
             let control = &mut self.controls[id];
             let Behavior::TreeView(view) = &mut control.behavior else {
                 continue;

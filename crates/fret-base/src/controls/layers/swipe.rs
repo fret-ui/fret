@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::{
     behaviors::{DragSpringConfig, rubber_band, rubber_band_inverse},
     input::{ArenaCandidateId, CandidateState, DragAxis, GestureSpec, arena::AxisDragOptions},
@@ -397,9 +398,8 @@ impl Swipe {
         self.lease.is_live(tree)
             && self.pressed.is_live_in(tree)
             && within(tree, self.pressed.node, self.owner())
-            && tree.can_interact_for_seat(
-                self.lease.surface(),
-                self.lease.seat(),
+            && ControlAdmission::Routed(self.lease.surface(), self.lease.seat()).allows(
+                tree,
                 self.pressed.node,
                 Interaction::Pointer,
             )

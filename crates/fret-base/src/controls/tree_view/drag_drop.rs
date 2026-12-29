@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use std::{sync::Mutex, time::Duration};
 
 use fret_core::{
@@ -482,7 +483,11 @@ impl BaseRuntime {
             || !tree
                 .focused_for_seat(seat)
                 .is_some_and(|node| within(tree, node, control.root))
-            || !tree.can_interact_for_seat(surface, seat, control.root, Interaction::Activate)
+            || !ControlAdmission::Routed(surface, seat).allows(
+                tree,
+                control.root,
+                Interaction::Activate,
+            )
         {
             return false;
         }
@@ -689,13 +694,13 @@ impl BaseRuntime {
         }
         for (&node, &old_token) in &rows.spring_targets {
             if desired.get(&node) != Some(&old_token) {
-                self.spring_loads.remove(&node);
+                self.index.spring_loads.remove(&node);
                 tree.set_spring_load(node, None);
             }
         }
         for (&node, &token) in &desired {
             if rows.spring_targets.get(&node) != Some(&token) {
-                self.spring_loads.insert(node, id);
+                self.index.spring_loads.insert(node, id);
                 tree.set_spring_load(node, Some(fret_core::SpringLoad { dwell: AUTO_EXPAND }));
             }
         }
@@ -748,6 +753,7 @@ impl BaseRuntime {
             event: input.event,
         };
         let affected: SmallVec<[_; 2]> = self
+            .index
             .tree_views
             .iter()
             .copied()

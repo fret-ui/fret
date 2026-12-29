@@ -287,6 +287,17 @@ pub(crate) struct OverlayRequests {
 }
 
 impl OverlayRequests {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.openings.is_empty()
+            && self.collections.is_empty()
+            && self.exiting_collections.is_empty()
+            && self.select_presses.is_empty()
+            && self.authored_placement.is_empty()
+            && self.placement_roots.is_empty()
+            && self.warm_hover.is_empty()
+    }
+
     pub(crate) fn hover_is_warm(
         &self,
         tree: &UiTree,

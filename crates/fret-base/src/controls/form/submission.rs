@@ -5,6 +5,7 @@ use super::input::primary_multiline_submit;
 use super::spec::{RESET, SUBMIT};
 use super::target::{FieldTargets, FieldValueOwner};
 use crate::controls::Behavior;
+use crate::controls::ControlAdmission;
 use crate::pending_intent::PendingIntent;
 use crate::registry::TRIGGER;
 use crate::runtime::input::RoutedInput;
@@ -69,7 +70,8 @@ impl BaseRuntime {
             self.refresh_field(tree, field, false, false);
         }
         let pending: SmallVec<[ControlId; 8]> = self
-            .active_edits
+            .active
+            .edits
             .iter()
             .copied()
             .filter(|&id| self.controls[id].waiting_for_receipt())
@@ -193,7 +195,8 @@ impl BaseRuntime {
     fn reset_form_state(&mut self, tree: &mut UiTree, fields: &[ControlId]) {
         let mut targets = FieldTargets::default();
         let edits: SmallVec<[_; 8]> = self
-            .active_edits
+            .active
+            .edits
             .iter()
             .copied()
             .filter(|&edit| {
@@ -246,7 +249,7 @@ impl BaseRuntime {
     ) -> Option<EditKey> {
         let control = self.controls.get(id)?;
         if control.part(RESET) == Some(target) {
-            if !tree.can_interact_for_seat(surface, seat, target, Interaction::Activate)
+            if !ControlAdmission::Routed(surface, seat).allows(tree, target, Interaction::Activate)
                 || !self.reset_form_to_initial(tree, store, id)
             {
                 return None;
@@ -321,9 +324,8 @@ impl BaseRuntime {
         if tree.kind(root).is_none()
             || tree.pseudo_state(root).contains(P::EXITING)
             || origin.is_some_and(|origin| {
-                !tree.can_interact_for_seat(
-                    origin.surface,
-                    origin.seat,
+                !ControlAdmission::Routed(origin.surface, origin.seat).allows(
+                    tree,
                     origin.target,
                     Interaction::Activate,
                 )
@@ -342,7 +344,8 @@ impl BaseRuntime {
             })
             .collect();
         let edits: SmallVec<[_; 4]> = self
-            .active_edits
+            .active
+            .edits
             .iter()
             .copied()
             .filter(|&id| {
@@ -355,7 +358,7 @@ impl BaseRuntime {
                 self.sync_number_edit(tree, id);
             }
         }
-        if edits.iter().any(|id| self.active_edits.contains(id)) {
+        if edits.iter().any(|id| self.active.edits.contains(id)) {
             return false;
         }
         if !edits.is_empty() {
@@ -399,7 +402,7 @@ impl BaseRuntime {
                 && tree
                     .semantic_flags(owner)
                     .contains(SemanticsFlags::FOCUSABLE)
-                && tree.can_interact_for_seat(surface, seat, owner, Interaction::Focus)
+                && ControlAdmission::Routed(surface, seat).allows(tree, owner, Interaction::Focus)
             {
                 let order = authored_order(tree, root, owner);
                 if first
@@ -537,7 +540,11 @@ impl BaseRuntime {
         let Some(route) = self.control_action_route(form, target, SUBMIT) else {
             return false;
         };
-        if !tree.can_interact_for_seat(input.surface, seat, target, Interaction::Activate) {
+        if !ControlAdmission::Routed(input.surface, seat).allows(
+            tree,
+            target,
+            Interaction::Activate,
+        ) {
             return false;
         }
         let origin = EditOrigin {

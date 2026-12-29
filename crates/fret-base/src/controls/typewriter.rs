@@ -3,6 +3,7 @@
 //! Keeps the complete string on the `text` part so wrapped multi-line dialogue never reflows
 //! or jumps words mid-reveal, and reveals instantaneously when `reduced-motion` is enabled.
 
+use crate::controls::ControlAdmission;
 use crate::controls::props::TypedProps;
 use std::time::Duration;
 
@@ -250,7 +251,7 @@ impl Typewriter {
             );
             let surface = tree.interaction_root(control.root);
             let interactive =
-                crate::controls::semantic_available(tree, surface, advance, Interaction::Activate);
+                ControlAdmission::Semantic(surface).allows(tree, advance, Interaction::Activate);
             let mut adv_proj = Projection {
                 state: Some(state),
                 ..Projection::default()
@@ -276,7 +277,7 @@ impl Typewriter {
         target: fret_core::NodeId,
         seat: SeatId,
     ) -> bool {
-        if !tree.can_interact_for_seat(surface, seat, target, Interaction::Activate) {
+        if !ControlAdmission::Routed(surface, seat).allows(tree, target, Interaction::Activate) {
             return false;
         }
         Self::request_advance(
@@ -365,10 +366,11 @@ impl Typewriter {
             _ => ChangeSource::Keyboard,
         };
         let surface = input.surface;
-        if !input
-            .tree
-            .can_interact_for_seat(surface, seat, target, Interaction::Activate)
-        {
+        if !ControlAdmission::Routed(surface, seat).allows(
+            input.tree,
+            target,
+            Interaction::Activate,
+        ) {
             return false;
         }
         Self::request_advance(
@@ -428,8 +430,7 @@ impl Typewriter {
     }
 
     pub(crate) fn refresh_timers(runtime: &mut BaseRuntime, tree: &mut UiTree) {
-        let active: smallvec::SmallVec<[_; 8]> = runtime
-            .revealing_typewriters
+        let active: smallvec::SmallVec<[_; 8]> = runtime.active.revealing_typewriters
             .iter()
             .copied()
             .filter(|&id| {
@@ -451,12 +452,12 @@ impl Typewriter {
             return;
         };
         if tw.is_complete() || !tree.interaction_mount_live(control.root) {
-            runtime.revealing_typewriters.remove(&id);
+            runtime.active.revealing_typewriters.remove(&id);
             runtime.timed.remove(&id);
             return;
         }
         // A paused reveal still responds to the surface's reduced-motion preference.
-        runtime.revealing_typewriters.insert(id);
+        runtime.active.revealing_typewriters.insert(id);
         let reduced = tw.effective_reduced_motion(tree);
         if tw.paused && !reduced {
             runtime.timed.remove(&id);

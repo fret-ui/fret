@@ -81,7 +81,7 @@ impl BaseRuntime {
         candidate: &ResidentMountCandidate<'_>,
     ) -> Result<TreeViewPoolReloads, BlueprintError> {
         let mut plans = SmallVec::new();
-        for &id in &self.tree_views {
+        for &id in &self.index.tree_views {
             let control = &self.controls[id];
             if control.mount_instance != Some(mount.root_instance()) {
                 continue;
@@ -694,7 +694,7 @@ impl BaseRuntime {
         if !tree.has_pending_selector_changes(|_| true) {
             return;
         }
-        for &id in &self.tree_views {
+        for &id in &self.index.tree_views {
             let control = &mut self.controls[id];
             if control.mount_instance == Some(mount.root_instance())
                 && let Behavior::TreeView(view) = &mut control.behavior

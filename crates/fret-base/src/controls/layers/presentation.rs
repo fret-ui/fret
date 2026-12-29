@@ -661,12 +661,12 @@ impl BaseRuntime {
             return;
         }
         if let Some(old) = layers.spring_target.filter(|old| Some(*old) != target) {
-            self.spring_loads.remove(&old);
+            self.index.spring_loads.remove(&old);
             tree.set_spring_load(old, None);
         }
         layers.spring_target = target;
         if let Some((target, dwell)) = target.zip(dwell) {
-            self.spring_loads.insert(target, id);
+            self.index.spring_loads.insert(target, id);
             tree.set_spring_load(target, Some(fret_core::SpringLoad { dwell }));
         }
     }
@@ -842,7 +842,7 @@ impl BaseRuntime {
             layers.reconcile_swipe(tree, None, now);
             layers.projected_title = None;
             layers.projected_description = None;
-            self.anchored_overlays.remove(&id);
+            self.index.anchored_overlays.remove(&id);
             self.timed.remove(&id);
             self.sync_wrapped_trigger(tree, id);
             self.sync_spring_target(tree, id, false);
@@ -1023,9 +1023,9 @@ impl BaseRuntime {
             && !layers.retired
             && (layers.modal() || layers.at_edge() || !layers.requires_trigger() || has_anchor)
         {
-            self.anchored_overlays.insert(id);
+            self.index.anchored_overlays.insert(id);
         } else {
-            self.anchored_overlays.remove(&id);
+            self.index.anchored_overlays.remove(&id);
         }
         let available = !tree
             .semantic_flags(root)
@@ -1354,10 +1354,11 @@ impl BaseRuntime {
         surface: Option<NodeId>,
     ) {
         self.sync_layer_hover_interest(tree, surface, true);
-        let mut changed = std::mem::take(&mut self.overlay_anchor_scratch);
+        let mut changed = std::mem::take(&mut self.scratch.overlay_anchor);
         changed.clear();
         changed.extend(
-            self.anchored_overlays
+            self.index
+                .anchored_overlays
                 .iter()
                 .chain(&self.floating.collections)
                 .filter_map(|&id| {
@@ -1446,8 +1447,8 @@ impl BaseRuntime {
             self.project(tree, id);
         }
         changed.clear();
-        if self.overlay_anchor_scratch.capacity() < changed.capacity() {
-            self.overlay_anchor_scratch = changed;
+        if self.scratch.overlay_anchor.capacity() < changed.capacity() {
+            self.scratch.overlay_anchor = changed;
         }
     }
 
@@ -1617,7 +1618,7 @@ impl BaseRuntime {
     }
 
     pub(in crate::runtime) fn retire_layers(&mut self, tree: &mut UiTree, id: ControlId) {
-        self.anchored_overlays.remove(&id);
+        self.index.anchored_overlays.remove(&id);
         let sibling_anchor = self
             .controls
             .get(id)
@@ -1648,7 +1649,7 @@ impl BaseRuntime {
                 wrapped_popup = wrapped_trigger;
             }
             if let Some(target) = layers.spring_target.take() {
-                self.spring_loads.remove(&target);
+                self.index.spring_loads.remove(&target);
                 tree.set_spring_load(target, None);
             }
             cancel_swipe(tree, &mut layers.swipe);
@@ -1685,9 +1686,9 @@ impl BaseRuntime {
     }
 
     pub(in crate::runtime) fn retire_stale_layer_snap_requests(&mut self, tree: &mut UiTree) {
-        let mut stale = std::mem::take(&mut self.layer_pref_scratch);
+        let mut stale = std::mem::take(&mut self.scratch.layer_pref);
         stale.clear();
-        for &id in &self.anchored_overlays {
+        for &id in &self.index.anchored_overlays {
             let Some(control) = self.controls.get(id) else {
                 continue;
             };
@@ -1712,8 +1713,8 @@ impl BaseRuntime {
             self.project(tree, id);
         }
         stale.clear();
-        if self.layer_pref_scratch.capacity() < stale.capacity() {
-            self.layer_pref_scratch = stale;
+        if self.scratch.layer_pref.capacity() < stale.capacity() {
+            self.scratch.layer_pref = stale;
         }
     }
 
@@ -1722,9 +1723,9 @@ impl BaseRuntime {
         tree: &mut UiTree,
         store: Option<&DataStore>,
     ) {
-        let mut changed = std::mem::take(&mut self.layer_pref_scratch);
+        let mut changed = std::mem::take(&mut self.scratch.layer_pref);
         changed.clear();
-        for &id in &self.anchored_overlays {
+        for &id in &self.index.anchored_overlays {
             let Some(control) = self.controls.get_mut(id) else {
                 continue;
             };
@@ -1751,8 +1752,8 @@ impl BaseRuntime {
             self.project(tree, id);
         }
         changed.clear();
-        if self.layer_pref_scratch.capacity() < changed.capacity() {
-            self.layer_pref_scratch = changed;
+        if self.scratch.layer_pref.capacity() < changed.capacity() {
+            self.scratch.layer_pref = changed;
         }
     }
 
@@ -1928,7 +1929,7 @@ impl BaseRuntime {
     }
 
     pub(super) fn sync_nested_drawer_retreat(&mut self, tree: &mut UiTree, surface: NodeId) {
-        let mut stack = std::mem::take(&mut self.drawer_retreat_scratch);
+        let mut stack = std::mem::take(&mut self.scratch.drawer_retreat);
         stack.clear();
         for layer in tree.surface_layers(surface) {
             if !layer_live(tree, layer.root) {
@@ -2046,8 +2047,8 @@ impl BaseRuntime {
             }
         }
         stack.clear();
-        if self.drawer_retreat_scratch.capacity() < stack.capacity() {
-            self.drawer_retreat_scratch = stack;
+        if self.scratch.drawer_retreat.capacity() < stack.capacity() {
+            self.scratch.drawer_retreat = stack;
         }
     }
 }

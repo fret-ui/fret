@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::semantics::HasPopup;
 
 use crate::ControlProjector;
@@ -280,8 +281,7 @@ impl BaseRuntime {
                 )
             })
             .is_none_or(|_| {
-                crate::controls::semantic_available(tree, surface, node, Interaction::Activate)
-                    && crate::runtime::choices::node_allows_edit(tree, surface, node)
+                ControlAdmission::Semantic(surface).allows_wrapped_activation(tree, node)
             });
         let role = if menu.composite_trigger {
             R::MenuItem

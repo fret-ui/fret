@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use crate::runtime::presenting_root;
 use fret_core::{
     OccupantId,
@@ -44,9 +45,8 @@ impl TreeView {
             && rename.presenting == presenting_root(tree, root)
             && tree.focus_surface(rename.seat) == Some(rename.surface)
             && tree.window_has_focus(rename.surface)
-            && tree.can_interact_for_seat(
-                rename.surface,
-                rename.seat,
+            && ControlAdmission::Routed(rename.surface, rename.seat).allows(
+                tree,
                 rename.editor,
                 Interaction::Edit,
             )

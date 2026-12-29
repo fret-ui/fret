@@ -85,6 +85,21 @@ pub(super) struct MenuRuntime {
 }
 
 impl MenuRuntime {
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.radials.is_empty()
+            && self.radial_aims.is_empty()
+            && self.radial_triggers.is_empty()
+            && self.menu_key_entries.is_empty()
+            && self.menu_alt_presses.is_empty()
+            && self.menu_bar_presses.is_empty()
+            && self.wrapped_menu_triggers.is_empty()
+            && self.menu_pointer_focus.is_empty()
+            && self.delegated_menu_closes.is_empty()
+            && self.context_switches.is_empty()
+            && self.menu_radio_groups.is_empty()
+    }
+
     fn retire_control(
         &mut self,
         tree: &mut UiTree,
@@ -521,7 +536,8 @@ pub(crate) struct Menus {
     trigger_wrapper: Option<OccupantId>,
     retained_anchor: Option<OccupantId>,
     pub(in crate::runtime) trigger_binding_version: u64,
-    pub(in crate::runtime) part_keys: FxHashMap<NodeId, crate::RowKey>,
+    // Root and delegated credentials, plus numeric trigger overrides only.
+    pub(in crate::runtime) trigger_keys: crate::runtime::PartKeys,
     projected_items: SmallVec<[OccupantId; 8]>,
     pending_open: PendingIntentSlot<PendingMenuOpenPayload>,
     context_anchor: Option<Option<NodeId>>,
@@ -578,7 +594,7 @@ impl Menus {
             trigger_wrapper: None,
             retained_anchor: None,
             trigger_binding_version: 0,
-            part_keys: FxHashMap::default(),
+            trigger_keys: FxHashMap::default(),
             projected_items: SmallVec::new(),
             pending_open: PendingIntentSlot::default(),
             context_anchor: None,

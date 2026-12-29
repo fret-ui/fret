@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use crate::{
     DismissAttempt, EditKey,
     overlay::{DismissalInvalidation, PendingDismiss},
@@ -140,7 +141,8 @@ impl BaseRuntime {
 
     pub(super) fn validate_pending_layer_closes(&mut self, tree: &mut UiTree, surface: NodeId) {
         let cancelled: SmallVec<[(ControlId, bool); 4]> = self
-            .active_edits
+            .active
+            .edits
             .iter()
             .filter_map(|&id| {
                 let control = self.controls.get(id)?;
@@ -201,7 +203,7 @@ impl BaseRuntime {
         let Behavior::Layers(layers) = &mut control.behavior else {
             return (false, None);
         };
-        if !tree.can_interact_for_seat(surface, seat, target, Interaction::Activate) {
+        if !ControlAdmission::Routed(surface, seat).allows(tree, target, Interaction::Activate) {
             return (false, None);
         }
         let part = if control.decorator_anchor == Some(target)
@@ -359,7 +361,11 @@ impl BaseRuntime {
             || !layers.presented(tree)
             || layers.content != Some(content)
             || intent.attempt().is_none()
-                && !tree.can_interact_for_seat(surface, intent.seat, target, Interaction::Activate)
+                && !ControlAdmission::Routed(surface, intent.seat).allows(
+                    tree,
+                    target,
+                    Interaction::Activate,
+                )
             || !dismiss_allowed(control, store)
         {
             intent.reject(tree);

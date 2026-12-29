@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::behaviors::FocusScope;
 
 use crate::controls::pointer_lease::PointerLease;
@@ -125,7 +126,11 @@ impl BaseRuntime {
             if let Some(target) = self.menu_items(tree, bar).into_iter().find(|&node| {
                 self.menu_trigger_owner(tree, node)
                     .is_none_or(|id| self.menu_trigger_enabled(tree, id, node))
-                    && tree.can_interact_for_seat(surface, seat, node, Interaction::Focus)
+                    && ControlAdmission::Routed(surface, seat).allows(
+                        tree,
+                        node,
+                        Interaction::Focus,
+                    )
             }) && tree.set_focus_for_seat(surface, seat, target)
             {
                 self.menus.menu_key_entries.insert(
@@ -286,9 +291,8 @@ impl BaseRuntime {
                 if !eligible
                     || self.menu_trigger(id) != Some(trigger)
                     || !self.menu_trigger_enabled(input.tree, id, trigger)
-                    || !input.tree.can_interact_for_seat(
-                        input.surface,
-                        input.seat,
+                    || !ControlAdmission::Routed(input.surface, input.seat).allows(
+                        input.tree,
                         trigger,
                         Interaction::Activate,
                     )
@@ -403,9 +407,8 @@ impl BaseRuntime {
                 {
                     let seat = input.seat;
                     let source = input.source();
-                    if input.tree.can_interact_for_seat(
-                        input.surface,
-                        seat,
+                    if ControlAdmission::Routed(input.surface, seat).allows(
+                        input.tree,
                         item,
                         Interaction::Activate,
                     ) {

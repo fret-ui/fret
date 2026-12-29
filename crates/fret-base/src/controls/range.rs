@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use crate::controls::props::{TypedProps, pixel_property, value_props};
 use std::{cmp::Ordering, time::Duration};
 
@@ -387,7 +388,7 @@ struct SwapFocus {
 
 fn thumb_editable(tree: &UiTree, root: NodeId, seat: SeatId) -> impl Fn(NodeId) -> bool + '_ {
     let surface = tree.interaction_root(root);
-    move |thumb| tree.can_interact_for_seat(surface, seat, thumb, Interaction::Edit)
+    move |thumb| ControlAdmission::Routed(surface, seat).allows(tree, thumb, Interaction::Edit)
 }
 
 impl Slider {
@@ -1176,10 +1177,9 @@ impl Range {
                 for (index, thumb) in slider.thumbs.iter().copied().enumerate() {
                     let numeric = slider.numeric(&numeric_values, index, |peer| {
                         let surface = tree.interaction_root(root);
-                        crate::controls::semantic_available(tree, surface, thumb, Interaction::Edit)
-                            && crate::controls::semantic_available(
+                        ControlAdmission::Semantic(surface).allows(tree, thumb, Interaction::Edit)
+                            && ControlAdmission::Semantic(surface).allows(
                                 tree,
-                                surface,
                                 peer,
                                 Interaction::Edit,
                             )
@@ -1353,9 +1353,8 @@ impl Range {
         let slider = matches!(self.model, Model::Slider(_));
         if adjustable
             && (!slider
-                || crate::controls::semantic_available(
+                || ControlAdmission::Semantic(tree.interaction_root(control.root)).allows(
                     tree,
-                    tree.interaction_root(control.root),
                     part,
                     Interaction::Edit,
                 ))
@@ -1543,10 +1542,18 @@ impl Range {
                     .enumerate()
                     .filter_map(|(index, &thumb)| {
                         let domain = slider.numeric(&values, index, |peer| {
-                            tree.can_interact_for_seat(surface, seat, peer, Interaction::Edit)
+                            ControlAdmission::Routed(surface, seat).allows(
+                                tree,
+                                peer,
+                                Interaction::Edit,
+                            )
                         });
                         if domain.min >= domain.max
-                            || !tree.can_interact_for_seat(surface, seat, thumb, Interaction::Edit)
+                            || !ControlAdmission::Routed(surface, seat).allows(
+                                tree,
+                                thumb,
+                                Interaction::Edit,
+                            )
                         {
                             return None;
                         }
@@ -2208,8 +2215,8 @@ impl BaseRuntime {
             return;
         }
         tree.with_layout_feedback(|tree| {
-            for index in 0..self.ranges.len() {
-                let id = self.ranges[index];
+            for index in 0..self.index.ranges.len() {
+                let id = self.index.ranges[index];
                 let control = &mut self.controls[id];
                 let root = control.root;
                 if tree.kind(root).is_none() {
@@ -2235,7 +2242,7 @@ impl BaseRuntime {
                 button: PointerButton::Primary,
             } => self.begin_range_drag(input, (device, id), point),
             InputEvent::PointerMove { id, point, .. }
-                if self.range_drags.contains_key(&(device, id)) =>
+                if self.active.range_drags.contains_key(&(device, id)) =>
             {
                 let contact = (device, id);
                 if self.captured_range_target(input.tree, contact).is_some() {
@@ -2249,10 +2256,12 @@ impl BaseRuntime {
                 id,
                 point,
                 button: PointerButton::Primary,
-            } if self.range_drags.contains_key(&(device, id)) => {
+            } if self.active.range_drags.contains_key(&(device, id)) => {
                 self.release_range_drag(input, (device, id), point)
             }
-            InputEvent::PointerCancel { id } if self.range_drags.contains_key(&(device, id)) => {
+            InputEvent::PointerCancel { id }
+                if self.active.range_drags.contains_key(&(device, id)) =>
+            {
                 self.finish_range_drag(input, (device, id), false);
                 true
             }
@@ -2272,6 +2281,7 @@ impl BaseRuntime {
 
     pub(super) fn cleanup_range_drags(&mut self, input: &mut RoutedInput<'_>) {
         let interrupted: SmallVec<[_; 2]> = self
+            .active
             .range_drags
             .keys()
             .copied()
@@ -2327,7 +2337,7 @@ impl BaseRuntime {
             thumb_editable(tree, control.root, seat),
         )?;
         if numeric.min >= numeric.max
-            || !tree.can_interact_for_seat(surface, seat, target.node, Interaction::Edit)
+            || !ControlAdmission::Routed(surface, seat).allows(tree, target.node, Interaction::Edit)
         {
             return None;
         }
@@ -2398,7 +2408,7 @@ impl BaseRuntime {
         };
         let pointer = sequence.key.pointer;
         let contact = (sequence.key.device, pointer);
-        if self.range_drags.contains_key(&contact) {
+        if self.active.range_drags.contains_key(&contact) {
             return;
         }
         let Some((id, press)) = self.range_press(
@@ -2446,7 +2456,7 @@ impl BaseRuntime {
     fn store_range_drag(&mut self, id: ControlId, drag: Drag) {
         if let Behavior::Range(range) = &mut self.controls[id].behavior {
             range.drag = Some(drag);
-            self.range_drags.insert(drag.lease.contact(), id);
+            self.active.range_drags.insert(drag.lease.contact(), id);
         }
     }
 
@@ -2474,7 +2484,7 @@ impl BaseRuntime {
             {
                 return false;
             }
-            (self.range_drags[&contact], drag)
+            (self.active.range_drags[&contact], drag)
         } else {
             let Some((id, press)) = self.range_press(
                 input.tree,
@@ -2587,7 +2597,7 @@ impl BaseRuntime {
                     if let Behavior::Range(range) = &mut self.controls[id].behavior {
                         range.drag = None;
                     }
-                    self.range_drags.remove(&drag.lease.contact());
+                    self.active.range_drags.remove(&drag.lease.contact());
                     self.cancel_edit(input.tree, id, false, ChangeReason::Drag);
                 }
                 self.handle_with_reason(
@@ -2622,7 +2632,7 @@ impl BaseRuntime {
         let release = self.range_drag(contact).filter(|&drag| {
             drag.lease.is_live(input.tree)
                 && drag.capture_owner().is_live_in(input.tree)
-                && self.valid_range_drag(input.tree, self.range_drags[&contact], drag)
+                && self.valid_range_drag(input.tree, self.active.range_drags[&contact], drag)
                 && drag.lease.accepts_release(
                     input.pointer_route(),
                     input.capture_before,
@@ -2639,7 +2649,7 @@ impl BaseRuntime {
         });
         // A peer displaced in a live draft may have become protected before release.
         let release = release.filter(|drag| {
-            let control = &self.controls[self.range_drags[&contact]];
+            let control = &self.controls[self.active.range_drags[&contact]];
             if let Behavior::Range(range) = &control.behavior
                 && let Model::Slider(slider) = &range.model
                 && slider.collision != Collision::None
@@ -2665,8 +2675,12 @@ impl BaseRuntime {
                 }
                 RangeCapture::Pending { .. } => {}
                 RangeCapture::Editing if point != drag.point || drag.slider_revalidate => {
-                    let previewed =
-                        self.preview_range_drag(input, self.range_drags[&contact], point, false);
+                    let previewed = self.preview_range_drag(
+                        input,
+                        self.active.range_drags[&contact],
+                        point,
+                        false,
+                    );
                     submit = previewed || !drag.slider_revalidate;
                 }
                 RangeCapture::Editing => {}
@@ -2682,7 +2696,7 @@ impl BaseRuntime {
         mut drag: Drag,
         point: [f32; 2],
     ) -> bool {
-        let id = self.range_drags[&drag.lease.contact()];
+        let id = self.active.range_drags[&drag.lease.contact()];
         let _ = self.take_range_drag(input.tree, id);
         if drag
             .lease
@@ -2706,9 +2720,11 @@ impl BaseRuntime {
         };
         let seat = drag.lease.seat();
         if next != drag.target()
-            && !input
-                .tree
-                .can_interact_for_seat(input.surface, seat, next, Interaction::Edit)
+            && !ControlAdmission::Routed(input.surface, seat).allows(
+                input.tree,
+                next,
+                Interaction::Edit,
+            )
         {
             return false;
         }
@@ -2734,7 +2750,7 @@ impl BaseRuntime {
     }
 
     fn range_drag(&self, contact: PointerContact) -> Option<Drag> {
-        let id = *self.range_drags.get(&contact)?;
+        let id = *self.active.range_drags.get(&contact)?;
         let Behavior::Range(range) = &self.controls.get(id)?.behavior else {
             return None;
         };
@@ -2753,7 +2769,7 @@ impl BaseRuntime {
                 drag.lease.candidate_state(tree, drag.candidate),
                 Some(CandidateState::Pending | CandidateState::Claimed)
             )
-            && self.valid_range_drag(tree, self.range_drags[&contact], drag))
+            && self.valid_range_drag(tree, self.active.range_drags[&contact], drag))
         .then_some(drag.target())
     }
 
@@ -2791,7 +2807,7 @@ impl BaseRuntime {
         else {
             return;
         };
-        let id = self.range_drags[&contact];
+        let id = self.active.range_drags[&contact];
         if matches!(drag.capture, RangeCapture::Pending { .. }) {
             if drag.lease.candidate_state(input.tree, drag.candidate)
                 != Some(CandidateState::Claimed)
@@ -2838,9 +2854,8 @@ impl BaseRuntime {
                 .draft
                 .as_ref()
                 .is_none_or(|draft| draft.matches_nodes(input.tree, control.root))
-                && input.tree.can_interact_for_seat(
-                    input.surface,
-                    drag.lease.seat(),
+                && ControlAdmission::Routed(input.surface, drag.lease.seat()).allows(
+                    input.tree,
                     next,
                     Interaction::Edit,
                 );
@@ -2889,7 +2904,7 @@ impl BaseRuntime {
         contact: PointerContact,
         submit: bool,
     ) {
-        let Some(&id) = self.range_drags.get(&contact) else {
+        let Some(&id) = self.active.range_drags.get(&contact) else {
             return;
         };
         if !submit || !self.controls[id].can_write(input.store) {
@@ -2935,7 +2950,7 @@ impl BaseRuntime {
             return None;
         };
         let drag = range.drag.take()?;
-        self.range_drags.remove(&drag.lease.contact());
+        self.active.range_drags.remove(&drag.lease.contact());
         drag.retire(tree);
         Some(drag)
     }
@@ -3005,8 +3020,8 @@ impl BaseRuntime {
             return None;
         };
         if range.drag.is_some()
-            || !tree.can_interact_for_seat(surface, seat, target.node, Interaction::Edit)
-            || !tree.can_interact_for_seat(surface, seat, next, Interaction::Edit)
+            || !ControlAdmission::Routed(surface, seat).allows(tree, target.node, Interaction::Edit)
+            || !ControlAdmission::Routed(surface, seat).allows(tree, next, Interaction::Edit)
         {
             return None;
         }
@@ -3127,7 +3142,11 @@ impl BaseRuntime {
             && tree.focus_revision_for_seat(key.seat) == focus.focus_revision
             && tree.focused_for_seat(key.seat) == Some(focus.original.node)
             && let Some(next) = slider.canonical_thumb(&focus, &control.value_state.accepted)
-            && tree.can_interact_for_seat(focus.surface, key.seat, next, Interaction::Edit)
+            && ControlAdmission::Routed(focus.surface, key.seat).allows(
+                tree,
+                next,
+                Interaction::Edit,
+            )
         {
             let _ = tree.set_focus_for_seat(focus.surface, key.seat, next);
         }
@@ -3192,7 +3211,7 @@ impl BaseRuntime {
             )?
         } else {
             range.semantic(control, target.node, request, |node| {
-                tree.can_interact_for_seat(surface, seat, node, Interaction::Edit)
+                ControlAdmission::Routed(surface, seat).allows(tree, node, Interaction::Edit)
             })?
         };
         self.commit_range(

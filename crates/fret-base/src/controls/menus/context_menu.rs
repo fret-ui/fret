@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::{
     OccupantId, PointerId, SeatStamp, WakeReason,
     input::{ArenaCandidateId, CandidateState, GestureCollector, OwnerStamp},
@@ -325,7 +326,7 @@ impl BaseRuntime {
         previous: ControlId,
         invocation: Option<ContextInvocation>,
     ) -> bool {
-        for id in self.active_edits.iter().copied() {
+        for id in self.active.edits.iter().copied() {
             let control = &mut self.controls[id];
             if control.waiting_for_receipt()
                 && let Some(edit) = control.edit_key()
@@ -366,12 +367,19 @@ impl BaseRuntime {
         };
         let open = self.open_menu_content(tree, id);
         if !self.owns(tree, store)
-            || !(tree.can_interact_for_seat(surface, seat, target, Interaction::Activate)
-                || open.is_some_and(|content| tree.layer_surface(content) == Some(surface))
-                    && tree.can_interact_for_seat(surface, seat, target, Interaction::Restore)
-                    && !tree
-                        .semantic_flags(target)
-                        .contains(fret_core::semantics::SemanticsFlags::DISABLED))
+            || !(ControlAdmission::Routed(surface, seat).allows(
+                tree,
+                target,
+                Interaction::Activate,
+            ) || open.is_some_and(|content| tree.layer_surface(content) == Some(surface))
+                && ControlAdmission::Routed(surface, seat).allows(
+                    tree,
+                    target,
+                    Interaction::Restore,
+                )
+                && !tree
+                    .semantic_flags(target)
+                    .contains(fret_core::semantics::SemanticsFlags::DISABLED))
         {
             return false;
         }
@@ -458,14 +466,12 @@ impl BaseRuntime {
             return false;
         };
         if tree.layer_surface(content) != Some(opening.surface)
-            || !(tree.can_interact_for_seat(
-                opening.surface,
-                opening.seat.seat(),
+            || !(ControlAdmission::Routed(opening.surface, opening.seat.seat()).allows(
+                tree,
                 opening.target,
                 Interaction::Activate,
-            ) || tree.can_interact_for_seat(
-                opening.surface,
-                opening.seat.seat(),
+            ) || ControlAdmission::Routed(opening.surface, opening.seat.seat()).allows(
+                tree,
                 opening.target,
                 Interaction::Restore,
             ))
@@ -520,9 +526,8 @@ impl BaseRuntime {
         if menu.context_hold.is_some_and(|hold| hold.is_live(tree))
             || !control.can_write(store)
             || !self.menu_trigger_enabled(tree, id, target)
-            || !tree.can_interact_for_seat(
-                sequence.surface,
-                sequence.seat,
+            || !ControlAdmission::Routed(sequence.surface, sequence.seat).allows(
+                tree,
                 target,
                 Interaction::Activate,
             )

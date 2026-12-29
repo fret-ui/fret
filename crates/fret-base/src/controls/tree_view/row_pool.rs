@@ -1914,6 +1914,7 @@ impl BaseRuntime {
         mount: &fret_data::runtime::MountedBundle,
     ) {
         let mut pending: SmallVec<[_; 4]> = self
+            .index
             .tree_views
             .iter()
             .copied()
@@ -1939,7 +1940,8 @@ impl BaseRuntime {
     }
 
     pub(crate) fn tree_view_layout_changed(&self, tree: &UiTree) -> bool {
-        self.tree_views
+        self.index
+            .tree_views
             .iter()
             .any(|&id| self.tree_view_needs_layout(tree, id))
     }
@@ -2004,9 +2006,9 @@ impl BaseRuntime {
             return Ok(false);
         }
         let mut refreshed = false;
-        let mut trees = std::mem::take(&mut self.tree_layout_work);
+        let mut trees = std::mem::take(&mut self.scratch.tree_layout);
         trees.clear();
-        trees.extend(self.tree_views.iter().copied());
+        trees.extend(self.index.tree_views.iter().copied());
         trees.sort_unstable();
         let mut result = Ok(());
         for &id in &trees {
@@ -2040,7 +2042,7 @@ impl BaseRuntime {
                 view.sync_row_drop_zones(tree, store);
             }
         }
-        self.tree_layout_work = trees;
+        self.scratch.tree_layout = trees;
         result.map(|()| refreshed)
     }
 
@@ -2061,7 +2063,7 @@ impl BaseRuntime {
             view.typeahead.clear();
             if let Some(rows) = view.rows.take() {
                 for node in rows.spring_targets.keys() {
-                    self.spring_loads.remove(node);
+                    self.index.spring_loads.remove(node);
                     tree.set_spring_load(*node, None);
                 }
                 for node in rows.by_node.keys() {

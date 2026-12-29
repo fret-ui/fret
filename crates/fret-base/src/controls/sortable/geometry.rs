@@ -5,6 +5,7 @@
 //! All per-move and per-frame paths operate over reusable [`GeometryScratch`] buffers in
 //! linear time so steady-state dragging allocates 0 bytes without quadratic part scanning.
 
+use crate::controls::ControlAdmission;
 use std::ops::Range;
 
 use fret_core::{
@@ -632,8 +633,11 @@ pub(crate) fn refresh_geometry(
         let scroll_target = resolve_list_scroll_target(tree, root, meta.node);
         let eligible = !meta.duplicate_key
             && tree.is_painted(meta.node)
-            && tree.interaction_mount_live(meta.node)
-            && tree.can_interact_for_seat(surface, seat, meta.node, Interaction::Pointer);
+            && ControlAdmission::Routed(surface, seat).allows(
+                tree,
+                meta.node,
+                Interaction::Pointer,
+            );
         let resolved_gap = tree
             .effective_layout_gap(meta.node)
             .map(|[col_gap, row_gap]| match orientation {
@@ -666,8 +670,11 @@ pub(crate) fn refresh_geometry(
         let eligible = meta.key_valid
             && list_eligible
             && tree.is_painted(meta.node)
-            && tree.interaction_mount_live(meta.node)
-            && tree.can_interact_for_seat(surface, seat, meta.node, Interaction::Pointer);
+            && ControlAdmission::Routed(surface, seat).allows(
+                tree,
+                meta.node,
+                Interaction::Pointer,
+            );
         let bounds = tree.visual_bounds(meta.node).unwrap_or_default();
         scratch.items.push(ItemGeo {
             node: meta.node,

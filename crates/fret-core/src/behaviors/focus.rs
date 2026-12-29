@@ -1637,6 +1637,10 @@ impl UiTree {
         /// Checks routed ancestry, active scopes, and edit permissions for an interaction.
         pub fn can_interact_in(&self, root: NodeId, id: NodeId, intent: Interaction) -> bool =
             self.can_interact_for_seat(root, SeatId::PRIMARY, id, intent);
+        /// Checks eligibility for shared actions on a surface, including its applicable modal.
+        /// Dispatch must also check the requesting seat with [`Self::can_interact_for_seat`].
+        pub fn can_interact_on_surface(&self, root: NodeId, id: NodeId, intent: Interaction) -> bool =
+            self.can_interact_in_scope(root, id, intent, self.active_modal_for(root, id).map(|modal| modal.root));
         /// Checks interaction using the specified seat's focus trap.
         pub fn can_interact_for_seat(&self, root: NodeId, seat: SeatId, id: NodeId, intent: Interaction) -> bool = {
             if self.containing_layer(id).is_some_and(|layer| !self.local_modal_allows_seat(layer, seat)) {

@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::{
     ChangeSource, NodeId, OccupantId, SeatId, SeatStamp, UiTree, behaviors::Interaction,
 };
@@ -191,9 +192,8 @@ impl DeferredActivations {
                     && tree.focus_revision_for_seat(seat) == intent.payload.focus_revision
                     && tree.focused_for_seat(seat) == Some(target)
                     && eligible(target, &intent.payload.row_key)
-                    && tree.can_interact_for_seat(
-                        intent.surface.node,
-                        seat,
+                    && ControlAdmission::Routed(intent.surface.node, seat).allows(
+                        tree,
                         target,
                         Interaction::Edit,
                     )

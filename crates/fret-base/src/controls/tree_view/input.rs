@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::{
     ChangeReason, CollectionTopology, EditPhase, Modifiers, NavDelegate,
     semantics::SemanticActionRequest,
@@ -107,7 +108,7 @@ impl BaseRuntime {
 
     /// Records a host presentation change that bypasses routed window focus events.
     pub fn note_tree_surface_presentation_changed(&mut self, surface: NodeId) {
-        for id in self.tree_views.iter().copied() {
+        for id in self.index.tree_views.iter().copied() {
             if let Behavior::TreeView(view) = &mut self.controls[id].behavior {
                 view.focus_requests
                     .note_surface_presentation_changed(surface);
@@ -280,9 +281,8 @@ impl BaseRuntime {
     ) -> Option<EditKey> {
         let control = self.state(id)?;
         if !control.can_write(store)
-            || !tree.can_interact_for_seat(
-                origin.surface,
-                origin.seat,
+            || !ControlAdmission::Routed(origin.surface, origin.seat).allows(
+                tree,
                 origin.target,
                 Interaction::Edit,
             )
@@ -367,7 +367,11 @@ impl BaseRuntime {
             SemanticsActions::COLLAPSE => false,
             _ => return None,
         };
-        if !tree.can_interact_for_seat(surface, seat, request.target, Interaction::Activate) {
+        if !ControlAdmission::Routed(surface, seat).allows(
+            tree,
+            request.target,
+            Interaction::Activate,
+        ) {
             return None;
         }
         let key = self.tree_view(id)?.row_typed_key(request.target)?.clone();

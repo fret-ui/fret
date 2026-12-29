@@ -1,3 +1,4 @@
+use crate::controls::ControlAdmission;
 use fret_core::{SeatStamp, WakeReason, input::InputContext};
 
 use crate::{hover::HoverEntry, runtime::within};
@@ -70,7 +71,8 @@ impl BaseRuntime {
                 .retain(|focus| !focus.on(surface, seat));
         }
         let invalid: SmallVec<[_; 4]> = self
-            .active_edits
+            .active
+            .edits
             .iter()
             .copied()
             .filter(|&id| {
@@ -177,7 +179,7 @@ impl BaseRuntime {
         mut hovered: Option<(ControlId, MenuTarget)>,
         moving: bool,
     ) {
-        for id in self.active_edits.iter().copied() {
+        for id in self.active.edits.iter().copied() {
             let control = &mut self.controls[id];
             if control.waiting_for_receipt()
                 && let Some(pending_key) = control
@@ -518,12 +520,8 @@ impl BaseRuntime {
             && tree.pointer_capture_for_device(device, pointer).is_none()
             && hover.parent.map_or_else(
                 || {
-                    tree.can_interact_for_seat(
-                        hover.surface,
-                        tree.pointer_device_seat(device),
-                        hover.target,
-                        Interaction::Activate,
-                    )
+                    ControlAdmission::Routed(hover.surface, tree.pointer_device_seat(device))
+                        .allows(tree, hover.target, Interaction::Activate)
                 },
                 |parent| {
                     self.valid_menu_parent(tree, hover.surface, parent)
@@ -549,7 +547,8 @@ impl BaseRuntime {
 
     fn reconcile_pending_menu_opens(&mut self, tree: &mut UiTree) {
         let stale: SmallVec<[_; 4]> = self
-            .active_edits
+            .active
+            .edits
             .iter()
             .copied()
             .filter(|&id| {
@@ -870,7 +869,8 @@ impl BaseRuntime {
 
     pub(super) fn cancel_blurred_menu_intents(&mut self, tree: &mut UiTree, surface: NodeId) {
         let pending: SmallVec<[_; 4]> = self
-            .active_edits
+            .active
+            .edits
             .iter()
             .copied()
             .filter(|&id| {
@@ -927,6 +927,11 @@ pub(super) struct MenuLeave {
 pub(in crate::runtime) struct MenuPointerFocusTable(SmallVec<[MenuPointerFocus; 2]>);
 
 impl MenuPointerFocusTable {
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(super) fn cleanup_surface(&mut self, surface: NodeId) {
         self.0.retain(|focus| focus.surface != surface);
     }

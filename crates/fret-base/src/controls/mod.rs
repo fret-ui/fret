@@ -26,20 +26,36 @@ use crate::{
     },
 };
 
-// Shared actions describe the live target, even when no seat currently has focus
-// outside a local trap. Core checks the requesting seat's trap at dispatch.
-pub(crate) fn semantic_available(
-    tree: &UiTree,
-    surface: NodeId,
-    target: NodeId,
-    intent: Interaction,
-) -> bool {
-    let state = tree.pseudo_state(target);
-    !state.contains(PseudoState::DISABLED)
-        && (intent != Interaction::Edit || !state.contains(PseudoState::READ_ONLY))
-        && tree.is_available(target)
-        && tree.interaction_mount_live(target)
-        && tree.modal_allows(surface, target)
+/// Input dispatch is bound to the requesting seat. Shared semantic actions are
+/// projected once for the surface and checked against the requesting seat at dispatch.
+#[derive(Clone, Copy)]
+pub(crate) enum ControlAdmission {
+    Routed(NodeId, fret_core::SeatId),
+    Semantic(NodeId),
+}
+
+impl ControlAdmission {
+    /// Delegated buttons use activation scope (including menu openers) but may
+    /// not change a read-only owner anywhere along the delegation path.
+    pub(crate) fn allows_wrapped_activation(self, tree: &UiTree, target: NodeId) -> bool {
+        let (Self::Routed(surface, _) | Self::Semantic(surface)) = self;
+        let read_only = PseudoState::READ_ONLY;
+        self.allows(tree, target, Interaction::Activate)
+            && !tree.pseudo_state(surface).contains(read_only)
+            && std::iter::successors(Some(target), |&node| tree.parent(node))
+                .all(|node| !tree.pseudo_state(node).contains(read_only))
+    }
+
+    pub(crate) fn allows(self, tree: &UiTree, target: NodeId, intent: Interaction) -> bool {
+        match self {
+            // Core owns ancestor eligibility (including exits), mount lifetime, modal
+            // scopes, pointer layers, focus traps and the activation-opener exception.
+            Self::Routed(surface, seat) => {
+                tree.can_interact_for_seat(surface, seat, target, intent)
+            }
+            Self::Semantic(surface) => tree.can_interact_on_surface(surface, target, intent),
+        }
+    }
 }
 
 /// Returns whether `node` is live, non-exiting, within `root`, and semantically projectable
@@ -254,7 +270,22 @@ impl Behavior {
         match self {
             Self::Toggle(_) => toggle::step((), toggle::Event::Activate, view).proposal,
             Self::Tabs(tabs) => tabs::step(tabs, tabs::Event::Activate(target), view).proposal,
-            _ => None,
+            Self::DragNumber(_)
+            | Self::Choices(_)
+            | Self::Form(_)
+            | Self::Rating(_)
+            | Self::Range(_)
+            | Self::Collection(_)
+            | Self::Disclosure(_)
+            | Self::Menus(_)
+            | Self::Layers(_)
+            | Self::Feedback(_)
+            | Self::TreeView(_)
+            | Self::Carousel(_)
+            | Self::Typewriter(_)
+            | Self::SlotTransfer(_)
+            | Self::Sortable(_)
+            | Self::InputCapture(_) => None,
         }
     }
 

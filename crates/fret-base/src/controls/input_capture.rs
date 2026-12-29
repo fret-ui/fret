@@ -3,6 +3,7 @@
 //! Arms on activation, intercepts the next key chord, mouse button, or gamepad input before
 //! normal UI/menu routing can consume or leak it, and cancels cleanly on Escape/Cancel/blur.
 
+use crate::controls::ControlAdmission;
 use std::time::Duration;
 
 use crate::controls::props::{TypedProps, value_props};
@@ -164,6 +165,13 @@ struct ArmedCapture {
     trigger: OccupantId,
 }
 
+impl CapturedPress {
+    // Repeat and release belong to the physical press even after its controller closes.
+    pub(super) fn is_live(&self, tree: &UiTree) -> bool {
+        tree.kind(self.surface).is_some() && tree.is_seat_stamp_live(self.seat)
+    }
+}
+
 impl BaseRuntime {
     /// Forgets the press when a physical pointer release must bypass control dispatch.
     pub fn cancel_captured_pointer_for_cleanup(
@@ -175,11 +183,11 @@ impl BaseRuntime {
         let seat = tree.seat_stamp(tree.pointer_device_seat(key.device));
         let button =
             CapturedButton::Pointer(key.device, key.pointer, key.button, Some(key.sequence));
-        let before = self.captured_presses.len();
-        self.captured_presses.retain(|press| {
+        let before = self.active.captured_presses.len();
+        self.active.captured_presses.retain(|press| {
             press.surface != surface || press.seat != seat || !press.button.matches(&button)
         });
-        self.captured_presses.len() != before
+        self.active.captured_presses.len() != before
     }
 
     pub(super) fn cancel_captured_key_release_for_cleanup(
@@ -190,13 +198,13 @@ impl BaseRuntime {
         stroke: &KeyStroke,
     ) {
         let button = CapturedButton::Key(device, stroke.key.clone(), stroke.physical_key);
-        self.captured_presses.retain(|press| {
+        self.active.captured_presses.retain(|press| {
             press.surface != surface || press.seat != seat || !press.button.matches(&button)
         });
     }
 
     pub(super) fn retire_keyboard_captures(&mut self, surface: NodeId) {
-        self.captured_presses.retain(|press| {
+        self.active.captured_presses.retain(|press| {
             press.surface != surface || !matches!(press.button, CapturedButton::Key(..))
         });
     }
@@ -208,15 +216,17 @@ impl BaseRuntime {
         surface: NodeId,
         publish_cancel: bool,
     ) {
-        self.captured_presses
+        self.active
+            .captured_presses
             .retain(|press| press.surface != surface);
         let blurred: SmallVec<[_; 4]> = self
+            .active
             .armed_captures
             .iter()
             .filter_map(|(&key, &id)| (key.0 == surface).then_some((key, id)))
             .collect();
         for (key, id) in blurred {
-            self.armed_captures.remove(&key);
+            self.active.armed_captures.remove(&key);
             if let Some((target, armed)) = InputCapture::armed_state(self, id)
                 && armed.key() == key
             {
@@ -252,13 +262,16 @@ impl ArmedCapture {
             && tree.is_seat_stamp_live(self.seat_stamp)
             && tree.focus_surface(self.seat()) == Some(self.surface)
             && capture_route_allowed(tree, self.surface, self.seat(), target)
-            && tree.can_interact_for_seat(self.surface, self.seat(), target, Interaction::Edit)
+            && ControlAdmission::Routed(self.surface, self.seat()).allows(
+                tree,
+                target,
+                Interaction::Edit,
+            )
             && tree.focused_for_seat(self.seat()).is_some_and(|focused| {
                 within(tree, focused, root)
                     && capture_route_allowed(tree, self.surface, self.seat(), focused)
-                    && tree.can_interact_for_seat(
-                        self.surface,
-                        self.seat(),
+                    && ControlAdmission::Routed(self.surface, self.seat()).allows(
+                        tree,
                         focused,
                         Interaction::Focus,
                     )
@@ -375,7 +388,7 @@ impl InputCapture {
             let surface = tree.interaction_root(trigger);
             let writable = control.writable()
                 && !control.waiting_for_receipt()
-                && crate::controls::semantic_available(tree, surface, trigger, Interaction::Edit);
+                && ControlAdmission::Semantic(surface).allows(tree, trigger, Interaction::Edit);
             trig_proj.semantics.actions = crate::projector::activatable(writable);
             projector.project(tree, &SPEC, trigger, Some(TRIGGER), trig_proj);
             tree.set_control_focus_mode(trigger, Some(FocusMode::All));
@@ -412,7 +425,7 @@ impl InputCapture {
             device: pointer_device,
             ..
         } = context;
-        if runtime.armed_captures.is_empty() && runtime.captured_presses.is_empty() {
+        if runtime.active.armed_captures.is_empty() && runtime.active.captured_presses.is_empty() {
             return None;
         }
         if matches!(event, InputEvent::WindowFocus(false)) {
@@ -425,7 +438,7 @@ impl InputCapture {
             if let Some(key) = sequence {
                 runtime.cancel_captured_pointer_for_cleanup(tree, surface, key);
             } else {
-                runtime.captured_presses.retain(|press| {
+                runtime.active.captured_presses.retain(|press| {
                     press.surface != surface || !matches!(press.button,
                         CapturedButton::Pointer(device, pointer, _, _) if device == pointer_device && pointer == *id)
                 });
@@ -433,7 +446,7 @@ impl InputCapture {
         }
         let edge = CapturedButton::from_event(event, pointer_device, sequence);
         let captured = edge.as_ref().and_then(|(button, _)| {
-            runtime.captured_presses.iter().position(|press| {
+            runtime.active.captured_presses.iter().position(|press| {
                 press.surface == surface && press.seat == seat_stamp && press.button.matches(button)
             })
         });
@@ -441,7 +454,7 @@ impl InputCapture {
             && *edge != ButtonEdge::Press
         {
             if *edge == ButtonEdge::Release {
-                runtime.captured_presses.swap_remove(index);
+                runtime.active.captured_presses.swap_remove(index);
             }
             return Some(InputResponse::default().with(|response| {
                 response.consumed = true;
@@ -451,7 +464,7 @@ impl InputCapture {
             }));
         }
         let key = (surface, seat);
-        let id = *runtime.armed_captures.get(&key)?;
+        let id = *runtime.active.armed_captures.get(&key)?;
         let Some((
             allow_modifiers,
             max_strokes,
@@ -485,7 +498,7 @@ impl InputCapture {
             ))
         })
         else {
-            runtime.armed_captures.remove(&key);
+            runtime.active.armed_captures.remove(&key);
             return None;
         };
         let has_pending_chord = pending_deadline.is_some();
@@ -670,7 +683,7 @@ impl InputCapture {
         if captured.is_none()
             && let Some((button, ButtonEdge::Press)) = edge
         {
-            runtime.captured_presses.push(CapturedPress {
+            runtime.active.captured_presses.push(CapturedPress {
                 surface,
                 seat: seat_stamp,
                 button,
@@ -705,8 +718,8 @@ impl InputCapture {
         capture.pending_chord = None;
         runtime.timed.remove(&id);
         let armed = capture.armed.take()?;
-        if runtime.armed_captures.get(&armed.key()) == Some(&id) {
-            runtime.armed_captures.remove(&armed.key());
+        if runtime.active.armed_captures.get(&armed.key()) == Some(&id) {
+            runtime.active.armed_captures.remove(&armed.key());
         }
         Some(armed)
     }
@@ -781,7 +794,7 @@ impl InputCapture {
         };
         if !writable
             || !capture_route_allowed(tree, surface, seat, trigger)
-            || !tree.can_interact_for_seat(surface, seat, trigger, Interaction::Edit)
+            || !ControlAdmission::Routed(surface, seat).allows(tree, trigger, Interaction::Edit)
         {
             return false;
         }
@@ -789,7 +802,7 @@ impl InputCapture {
             return false;
         };
         let key = (surface, seat);
-        if let Some(previous) = runtime.armed_captures.remove(&key)
+        if let Some(previous) = runtime.active.armed_captures.remove(&key)
             && previous != id
             && let Some((prev_target, prev_armed)) = Self::armed_state(runtime, previous)
             && prev_armed.key() == key
@@ -821,7 +834,7 @@ impl InputCapture {
             seat_stamp: tree.seat_stamp(seat),
             trigger: trigger_occupant,
         });
-        runtime.armed_captures.insert(key, id);
+        runtime.active.armed_captures.insert(key, id);
         let _ = runtime.emit_control_action(
             tree,
             id,
@@ -901,11 +914,13 @@ impl InputCapture {
     }
 
     pub(crate) fn advance(runtime: &mut BaseRuntime, tree: &mut UiTree) {
-        runtime.captured_presses.retain(|press| {
-            tree.is_seat_stamp_live(press.seat) && tree.window_has_focus(press.surface)
-        });
+        runtime
+            .active
+            .captured_presses
+            .retain(|press| press.is_live(tree) && tree.window_has_focus(press.surface));
         let now = runtime.timed.now(tree);
         let retired: SmallVec<[_; 4]> = runtime
+            .active
             .armed_captures
             .values()
             .filter_map(|&id| {
@@ -1063,7 +1078,7 @@ mod tests {
         let second = InputDeviceId(2);
         let physical = Some(PhysicalKey(30));
         for device in [first, second] {
-            runtime.captured_presses.push(CapturedPress {
+            runtime.active.captured_presses.push(CapturedPress {
                 surface,
                 seat,
                 button: CapturedButton::Key(device, KeyCode::Character("1".into()), physical),
@@ -1074,7 +1089,7 @@ mod tests {
             ..KeyStroke::logical(KeyCode::Character("!".into()), Default::default())
         };
         runtime.cancel_captured_key_release_for_cleanup(surface, seat, first, &stroke);
-        let [remaining] = runtime.captured_presses.as_slice() else {
+        let [remaining] = runtime.active.captured_presses.as_slice() else {
             panic!("only the other keyboard should remain");
         };
         assert_eq!(
@@ -1094,7 +1109,7 @@ mod tests {
         let sequence = PhysicalSequenceId(1);
         let event = InputEvent::PointerCancel { id: pointer };
         for button in [PointerButton::Primary, PointerButton::Secondary] {
-            runtime.captured_presses.push(CapturedPress {
+            runtime.active.captured_presses.push(CapturedPress {
                 surface,
                 seat: tree.seat_stamp(SeatId::PRIMARY),
                 button: CapturedButton::Pointer(device, pointer, button, Some(sequence)),
@@ -1117,7 +1132,7 @@ mod tests {
                 sequence,
             );
             if sequence.is_some() {
-                let [remaining] = runtime.captured_presses.as_slice() else {
+                let [remaining] = runtime.active.captured_presses.as_slice() else {
                     panic!("only the other pointer button should remain");
                 };
                 assert_eq!(
@@ -1130,7 +1145,7 @@ mod tests {
                     )
                 );
             } else {
-                assert!(runtime.captured_presses.is_empty());
+                assert!(runtime.active.captured_presses.is_empty());
             }
         }
     }

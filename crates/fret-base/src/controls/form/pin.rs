@@ -3,6 +3,7 @@
 use super::FormBehavior;
 use super::spec::{CARET, COMPLETE, MAX_PIN_LENGTH, PIN_BULLET, SLOT};
 use crate::controls::Behavior;
+use crate::controls::ControlAdmission;
 use crate::pending_intent::PendingIntent;
 use crate::projector::Projection;
 use crate::registry::INPUT;
@@ -742,7 +743,7 @@ impl BaseRuntime {
         if !tree.is_text_editing(node)
             || !tree.window_has_focus(surface)
             || tree.input_route_policy_for_seat(surface, seat, node) == InputRoutePolicy::EngineOnly
-            || !tree.can_interact_for_seat(surface, seat, node, Interaction::Edit)
+            || !ControlAdmission::Routed(surface, seat).allows(tree, node, Interaction::Edit)
         {
             return None;
         }

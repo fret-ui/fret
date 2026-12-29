@@ -753,7 +753,8 @@ impl BaseRuntime {
                 }
                 collection.open.retire();
                 collection.remote.failure_pending = false;
-                self.pending_ime_announcements
+                self.active
+                    .pending_ime_announcements
                     .retain(|(pending, _)| *pending != id);
                 collection.end_exit(tree, &mut self.owners);
                 if !collection.embedded
@@ -771,7 +772,8 @@ impl BaseRuntime {
         if suspended {
             collection.open.retire();
             collection.remote.failure_pending = false;
-            self.pending_ime_announcements
+            self.active
+                .pending_ime_announcements
                 .retain(|(pending, _)| *pending != id);
         } else if !collection.embedded
             && collection.open.requested_open
@@ -894,6 +896,7 @@ impl BaseRuntime {
                 .or_else(|| collection.initial_active(tree));
         }
         let defer_announcement = self
+            .active
             .pending_ime_announcements
             .iter()
             .any(|(pending_id, _)| *pending_id == id);

@@ -239,7 +239,8 @@ impl BaseRuntime {
         {
             return false;
         }
-        self.form_validation
+        self.index
+            .form_validation
             .entry(form)
             .or_default()
             .dependencies
@@ -255,7 +256,8 @@ impl BaseRuntime {
         source_field: ControlId,
         dependent_field: ControlId,
     ) -> bool {
-        self.form_validation
+        self.index
+            .form_validation
             .get_mut(&form)
             .and_then(|validation| validation.dependencies.get_mut(&source_field))
             .is_some_and(|edges| edges.remove(&dependent_field))
@@ -263,7 +265,7 @@ impl BaseRuntime {
 
     /// Removes all directed validation dependencies for this form.
     pub fn clear_field_validation_dependencies(&mut self, form: ControlId) {
-        if let Some(validation) = self.form_validation.get_mut(&form) {
+        if let Some(validation) = self.index.form_validation.get_mut(&form) {
             validation.dependencies.clear();
         }
     }
@@ -298,7 +300,7 @@ impl BaseRuntime {
             evaluate: Box::new(move |context| rule(context).into_iter().collect()),
             violations: Vec::new(),
         };
-        let rules = &mut self.form_validation.entry(form).or_default().rules;
+        let rules = &mut self.index.form_validation.entry(form).or_default().rules;
         if let Some(existing) = rules.iter_mut().find(|old| old.id == next.id) {
             let old = std::mem::replace(existing, next);
             self.refresh_violations(tree, old.violations);
@@ -318,7 +320,7 @@ impl BaseRuntime {
         if self.owner.is_none_or(|owner| owner.0 != tree.id()) {
             return false;
         }
-        let Some(validation) = self.form_validation.get_mut(&form) else {
+        let Some(validation) = self.index.form_validation.get_mut(&form) else {
             return false;
         };
         let Some(index) = validation.rules.iter().position(|rule| rule.id == rule_id) else {
@@ -332,7 +334,7 @@ impl BaseRuntime {
     /// Removes all rules and their feedback from this form.
     pub fn clear_cross_field_rules(&mut self, tree: &mut UiTree, form: ControlId) {
         if self.owner.is_some_and(|owner| owner.0 == tree.id())
-            && let Some(validation) = self.form_validation.get_mut(&form)
+            && let Some(validation) = self.index.form_validation.get_mut(&form)
         {
             let rules = std::mem::take(&mut validation.rules);
             self.refresh_violations(tree, rules.into_iter().flat_map(|rule| rule.violations));
@@ -367,6 +369,7 @@ impl BaseRuntime {
         fields: &[ControlId],
     ) {
         let Some(validation) = self
+            .index
             .form_validation
             .get(&form)
             .filter(|state| !state.rules.is_empty())
@@ -394,7 +397,11 @@ impl BaseRuntime {
             })
             .collect();
         let mut changed = FxHashSet::default();
-        let validation = self.form_validation.get_mut(&form).expect("evaluated form");
+        let validation = self
+            .index
+            .form_validation
+            .get_mut(&form)
+            .expect("evaluated form");
         for (rule, next) in validation.rules.iter_mut().zip(results) {
             if rule.violations != next {
                 changed.extend(
@@ -520,7 +527,7 @@ impl BaseRuntime {
     }
 
     pub(super) fn clear_form_violations(&mut self, form: ControlId) {
-        if let Some(validation) = self.form_validation.get_mut(&form) {
+        if let Some(validation) = self.index.form_validation.get_mut(&form) {
             for rule in &mut validation.rules {
                 rule.violations.clear();
             }
@@ -535,7 +542,7 @@ impl BaseRuntime {
         retiring: bool,
         targets: &mut FieldTargets,
     ) {
-        let Some(validation) = self.form_validation.get_mut(&form) else {
+        let Some(validation) = self.index.form_validation.get_mut(&form) else {
             return;
         };
         let mut dependents = FxHashSet::default();
