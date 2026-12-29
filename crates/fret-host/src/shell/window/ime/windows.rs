@@ -221,6 +221,7 @@ pub(in crate::session) struct WindowsEdit {
     text: Vec<u16>,
     selection: [usize; 2],
     mark: Option<std::ops::Range<usize>>,
+    commit: Option<super::desktop::ExpectedCommit>,
 }
 impl ImeSessionStamp {
     pub(in crate::session) fn expected_windows_edit(
@@ -257,6 +258,15 @@ impl ImeSessionStamp {
             text,
             selection: [span.start + anchor, span.start + focus],
             mark: marking.then_some(span.start..span.start + n),
+            commit: if let Some(s) = custom.filter(|s| {
+                !marking && (s.expects_receipt || s.last_receipt.is_some() || s.linked_targets)
+            }) {
+                Some(super::desktop::ExpectedCommit::capture(
+                    s, value, range, false,
+                )?)
+            } else {
+                None
+            },
         })
     }
 }
@@ -276,7 +286,7 @@ impl WindowsEdit {
             selection: self.selection,
             mark: self.mark.clone(),
         };
-        expected.agrees(&super::desktop::Window {
+        let actual = super::desktop::Window {
             origin: custom.map_or(0, |s| s.origin_utf16),
             text: &text,
             selection,
@@ -288,7 +298,12 @@ impl WindowsEdit {
                 },
                 |s| s.marked_utf16.clone(),
             ),
-        })
+        };
+        if let Some(commit) = &self.commit {
+            return custom.is_some_and(|s| commit.verify(s))
+                && (commit.parallel || expected.agrees(&actual));
+        }
+        expected.agrees(&actual)
     }
 }
 
@@ -816,16 +831,10 @@ impl NativeWindow {
             if !self.ime.accepts_phase(ImeWindowEvent::Commit) {
                 break;
             }
-            let Some(request) = ui.custom_ime().and_then(|s| {
-                crate::text_surface::ime_request(s, &InputEvent::TextCommit(value.into()))
-            }) else {
-                break;
-            };
-            if !app.custom_text_input(owner.surface, ui, owner.occupant.node, request) {
+            if !self.ime.commit_custom_imm32(current, ui, app, text, value) {
+                self.reject_native_edit(ui);
                 break;
             }
-            app.sync_custom_ime(owner.surface, ui, text);
-            self.accept_imm32_revision(ui, current);
         }
     }
 
@@ -980,7 +989,8 @@ impl NativeWindow {
             },
         }
     }
-
+}
+impl ImeCache {
     fn custom_tsf_input(
         &mut self,
         ui: &mut HostedSurface,
@@ -988,11 +998,14 @@ impl NativeWindow {
         event: &InputEvent,
         app: &mut impl crate::session::HostApp,
         text: &mut fret_core::text::TextLayoutCache,
+        reconcile: impl FnOnce(
+            &crate::CustomImeSnapshot,
+        ) -> fret_platform_windows::store::Reconciliation,
     ) -> bool {
         use fret_core::text::TextInputRequest;
         let stamp = input.document.stamp;
         let node = stamp.occupant.node;
-        if !self.matches_ime_session(stamp, ui) {
+        if self.stamp(stamp.surface, ui) != Some(stamp) {
             return false;
         }
         let Some(snapshot) = ui.custom_ime() else {
@@ -1032,9 +1045,8 @@ impl NativeWindow {
                     }
                     app.sync_custom_ime(stamp.surface, ui, text);
                     let Some(next) = self
-                        .ime
                         .stamp(stamp.surface, ui)
-                        .filter(|_| self.matches_ime_owner(stamp, ui))
+                        .filter(|_| self.matches_owner(stamp, ui))
                     else {
                         return false;
                     };
@@ -1075,6 +1087,7 @@ impl NativeWindow {
         } else {
             None
         };
+        // Only an active mark above can consume an explicit ACP range.
         let expected_edit = current.expected_windows_edit(ui, event, range);
         if expected_edit.is_none() && matches!(event, InputEvent::TextCommit(_)) {
             return false;
@@ -1105,18 +1118,29 @@ impl NativeWindow {
         {
             return false;
         }
+        let linked_commit = expected_edit
+            .as_ref()
+            .is_some_and(|e| e.commit.as_ref().is_some_and(|c| c.parallel));
+        let receipt = if linked_commit {
+            s.last_receipt.as_ref()
+        } else {
+            None
+        };
         let selection = match input.edit {
-            TsfEdit::Select(selection) | TsfEdit::Replace(_, selection) => Some(selection),
+            TsfEdit::Select(selection) | TsfEdit::Replace(_, selection) => {
+                let Some(desired) = super::desktop::post_selection(s, origin, selection, receipt)
+                else {
+                    return false;
+                };
+                Some(desired)
+            }
             _ => None,
         };
-        if let Some(selection) = selection
+        if let Some([a, b]) = selection
             && s.surrounding_selection_utf16()
                 .map(|i| s.origin_utf16.checked_add(i))
-                != selection.map(|i| origin.checked_add(i))
+                != [Some(a), Some(b)]
         {
-            let [Some(a), Some(b)] = selection.map(|i| origin.checked_add(i)) else {
-                return false;
-            };
             let request = TextInputRequest::SetSelection {
                 expected_target: next.target,
                 expected_content: next.content,
@@ -1136,20 +1160,20 @@ impl NativeWindow {
             return false;
         };
         if selection.is_some_and(|sel| {
-            sel.map(|i| origin.checked_add(i))
+            sel.map(Some)
                 != s.surrounding_selection_utf16()
                     .map(|i| s.origin_utf16.checked_add(i))
-        }) || !self.matches_ime_owner(stamp, ui)
+        }) || !self.matches_owner(stamp, ui)
         {
             return false;
         }
-        let Some(accepted) = self.ime.stamp(stamp.surface, ui) else {
+        let Some(accepted) = self.stamp(stamp.surface, ui) else {
             return false;
         };
         document.stamp = accepted;
         if !s.is_composing() {
             document.preedit = None;
-            if let InputEvent::TextCommit(value) = event {
+            if !linked_commit && let InputEvent::TextCommit(value) = event {
                 let replaced = match input.edit {
                     TsfEdit::Replace(r, _) => r.end - r.start,
                     TsfEdit::Commit => {
@@ -1164,32 +1188,15 @@ impl NativeWindow {
                     document.committed_utf16_len - replaced + value.encode_utf16().count();
             }
         }
-        use fret_platform_windows::store::Reconciliation;
-        let Some(platform) = &self.windows_ime else {
+        let result = reconcile(s);
+        if !document.reconcile_custom(s, linked_commit, result) {
             return false;
-        };
-        match platform.reconcile(
-            s.surrounding_text(),
-            s.surrounding_selection_utf16(),
-            s.marked_utf16.clone(),
-        ) {
-            Reconciliation::Rejected => return false,
-            Reconciliation::Deferred => (),
-            Reconciliation::Published => {
-                document.native_origin = s.origin_utf16;
-                document.committed_utf16_len = s.surrounding_text().encode_utf16().count();
-                if let (Some(pre), Some(mark)) = (&mut document.preedit, &s.marked_utf16) {
-                    let replaced = pre.range.end - pre.range.start;
-                    pre.range = Utf16Range::new(mark.start, mark.start + replaced);
-                    document.committed_utf16_len =
-                        document.committed_utf16_len - mark.len() + replaced;
-                }
-            }
         }
-        self.ime.tsf_document = Some(document);
+        self.tsf_document = Some(document);
         true
     }
-
+}
+impl NativeWindow {
     pub(in crate::session) fn apply_windows_ime_input(
         &mut self,
         ui: &mut HostedSurface,
@@ -1199,7 +1206,18 @@ impl NativeWindow {
         app: &mut impl crate::session::HostApp,
         text: &mut fret_core::text::TextLayoutCache,
     ) -> InputResponse {
-        if input.document.stamp.typed() && !self.custom_tsf_input(ui, input, event, app, text) {
+        if input.document.stamp.typed()
+            && (self.active != Some(input.document.stamp.surface)
+                || self.windows_ime.as_ref().is_none_or(|platform| {
+                    !self.ime.custom_tsf_input(ui, input, event, app, text, |s| {
+                        platform.reconcile(
+                            s.surrounding_text(),
+                            s.surrounding_selection_utf16(),
+                            s.marked_utf16.clone(),
+                        )
+                    })
+                }))
+        {
             return InputResponse::default().with(|r| r.suppressed = true);
         }
         let response = if input.document.stamp.typed() {
@@ -1284,5 +1302,343 @@ impl NativeWindow {
     }
 }
 
+impl TsfDocument {
+    fn reconcile_custom(
+        &mut self,
+        s: &crate::CustomImeSnapshot,
+        linked_commit: bool,
+        result: fret_platform_windows::store::Reconciliation,
+    ) -> bool {
+        use fret_platform_windows::store::Reconciliation;
+        match result {
+            Reconciliation::Rejected => return false,
+            Reconciliation::Deferred if linked_commit => return false,
+            Reconciliation::Deferred => (),
+            Reconciliation::Published => {
+                self.native_origin = s.origin_utf16;
+                self.committed_utf16_len = s.surrounding_text().encode_utf16().count();
+                if let (Some(pre), Some(mark)) = (&mut self.preedit, &s.marked_utf16) {
+                    let replaced = pre.range.end - pre.range.start;
+                    pre.range = Utf16Range::new(mark.start, mark.start + replaced);
+                    self.committed_utf16_len = self.committed_utf16_len - mark.len() + replaced;
+                }
+            }
+        }
+        true
+    }
+}
+
+impl ImeCache {
+    // Synchronous CPS_COMPLETE must use the same receipt check as normal IMM32 dispatch.
+    fn commit_custom_imm32(
+        &mut self,
+        owner: ImeSessionStamp,
+        ui: &mut HostedSurface,
+        app: &mut impl crate::session::HostApp,
+        text: &mut fret_core::text::TextLayoutCache,
+        value: String,
+    ) -> bool {
+        let event = InputEvent::TextCommit(value.into());
+        let Some(expected) = owner.expected_windows_edit(ui, &event, None) else {
+            return false;
+        };
+        let Some(request) = ui
+            .custom_ime()
+            .and_then(|s| crate::text_surface::ime_request(s, &event))
+        else {
+            return false;
+        };
+        if !app.custom_text_input(owner.surface, ui, owner.occupant.node, request) {
+            return false;
+        }
+        app.sync_custom_ime(owner.surface, ui, text);
+        let Some(next) = self.stamp(owner.surface, ui) else {
+            return false;
+        };
+        if next.occupant != owner.occupant
+            || next.ime_session_epoch != owner.ime_session_epoch
+            || !owner.same_document(next)
+            || !expected.agrees(ui)
+        {
+            return false;
+        }
+        self.imm_document = Some(next);
+        true
+    }
+}
+
+#[test]
+fn linked_imm32_completion_advances_the_same_document() {
+    use crate::session::HostApp;
+    let id = SurfaceId::ROOT;
+    for primary in [Some(0), Some(1), None] {
+        let (mut ui, mut text, mut app, node) = primary.map_or_else(
+            super::ime_session_tests::hosted_linked_editor,
+            super::ime_session_tests::linked_editor,
+        );
+        let event = InputEvent::ImePreedit {
+            text: "拼".into(),
+            selection_utf16: None,
+        };
+        let req = crate::text_surface::ime_request(ui.custom_ime().unwrap(), &event).unwrap();
+        assert!(app.custom_text_input(id, &mut ui, node, req));
+        app.sync_custom_ime(id, &mut ui, &mut text);
+        let mut cache = ImeCache {
+            target: ImeTarget::current(id, &ui),
+            occupant: ui.tree.occupant_id(node),
+            ..Default::default()
+        };
+        cache.handoff.enabled_for(cache.target);
+        let stamp = cache.admit_event(id, &ui, &Ime::Enabled).unwrap();
+        cache.imm_document = Some(stamp);
+        assert!(cache.commit_custom_imm32(stamp, &mut ui, &mut app, &mut text, "值🚀".into()));
+        let next = cache.imm_document.unwrap();
+        assert_ne!(stamp.doc_revision, next.doc_revision);
+        assert_eq!(cache.stamp(id, &ui), Some(next));
+        assert_eq!(next.ime_session_epoch, stamp.ime_session_epoch);
+        assert_eq!(app.0.rope(), "值🚀|值🚀");
+    }
+}
+
+#[test]
+fn linked_tsf_reconciles_live_acp_origin_length_and_rejects_dependent_packets() {
+    use fret_platform_windows::store::{LockAccess, LockRequest, Reconciliation, TextStore};
+    for second in [false, true] {
+        for value in ["值🚀", ""] {
+            let (mut ui, _, _) = super::ime_session_tests::editors_with_text("");
+            let node = ui.root;
+            let stamp = ImeSessionStamp {
+                surface: SurfaceId::ROOT,
+                occupant: ui.tree.occupant_id(node).unwrap(),
+                ime_session_epoch: 9,
+                doc_revision: super::SessionDocRevision::Custom(1, None),
+            };
+            let mut document = TsfDocument {
+                stamp,
+                preedit: None,
+                committed_utf16_len: 3,
+                native_origin: 10,
+                geometry: None,
+            };
+            let pos = if second { 2 } else { 0 };
+            let mut before = crate::CustomImeSnapshot::new(node, 1, 1, Default::default())
+                .with_surrounding("x|x", pos, pos + 1);
+            before.origin_utf16 = 10;
+            before.linked_targets = true;
+            let mut source = fret_core::TextInputStamp::default();
+            source.content.doc_rev = 1;
+            let target = Utf16Range::new(10 + pos, 11 + pos);
+            before.committed_target = Some(target);
+            before.stamp = Some(source);
+            ui.set_custom_ime(Some(before));
+            let mut expected = stamp
+                .expected_windows_edit(&ui, &InputEvent::TextCommit(value.into()), None)
+                .unwrap();
+            let draft = format!("{value}|{value}");
+            let caret = if second { draft.len() } else { value.len() };
+            let mut live = crate::CustomImeSnapshot::new(node, 2, 1, Default::default())
+                .with_surrounding(&draft, caret, caret);
+            live.origin_utf16 = 14;
+            live.linked_targets = true;
+            let mut next = source;
+            next.content.doc_rev = 2;
+            live.stamp = Some(next);
+            live.last_receipt = Some(fret_core::text::TextInputCommitReceipt::new(
+                source,
+                2,
+                target,
+                value.into(),
+                live.surrounding_selection_utf16().map(|i| i + 14),
+                if second {
+                    value.encode_utf16().count() as isize - 1
+                } else {
+                    0
+                },
+                true,
+            ));
+            ui.set_custom_ime(Some(live));
+            let live = ui.custom_ime().unwrap();
+            assert!(expected.agrees(&ui));
+            expected.commit = None;
+            assert!(!expected.agrees(&ui));
+            assert!(!document.reconcile_custom(live, true, Reconciliation::Deferred));
+            let mut shadow = TextStore::default();
+            shadow.enable();
+            assert_eq!(shadow.pop_event(), Some(Win32ImeEvent::Enabled));
+            shadow.publish("x|x", [pos, pos + 1]).unwrap();
+            for cancel in [true, false] {
+                assert_eq!(
+                    shadow.request_lock(LockAccess::ReadWrite, true, false),
+                    LockRequest::Granted
+                );
+                assert!(shadow.start_composition(pos..pos + 1));
+                shadow
+                    .replace(pos..pos + 1, &"拼🚀".encode_utf16().collect::<Vec<_>>())
+                    .unwrap();
+                shadow.finish_lock();
+                assert!(
+                    matches!(shadow.pop_event(),Some(Win32ImeEvent::Preedit{text,..}) if text=="拼🚀")
+                );
+                assert_eq!(
+                    shadow.request_lock(LockAccess::ReadWrite, true, false),
+                    LockRequest::Granted
+                );
+                let terminal = if cancel { "x" } else { value };
+                shadow
+                    .replace(pos..pos + 3, &terminal.encode_utf16().collect::<Vec<_>>())
+                    .unwrap();
+                if cancel {
+                    shadow.set_selection([pos, pos + 1]).unwrap();
+                }
+                shadow.end_composition();
+                shadow.finish_lock();
+                if cancel {
+                    assert_eq!(shadow.pop_event(), Some(Win32ImeEvent::Cancel));
+                } else if value.is_empty() {
+                    assert!(
+                        matches!(shadow.pop_event(), Some(Win32ImeEvent::ReplaceRange {text,..}) if text.is_empty())
+                    );
+                } else {
+                    assert_eq!(
+                        shadow.pop_event(),
+                        Some(Win32ImeEvent::Commit(value.into()))
+                    );
+                }
+            }
+            shadow
+                .reconcile(&draft, live.surrounding_selection_utf16(), None)
+                .unwrap();
+            assert!(document.reconcile_custom(live, true, Reconciliation::Published));
+            assert_eq!(document.native_origin, 14);
+            assert_eq!(document.committed_utf16_len, draft.encode_utf16().count());
+            assert_eq!(
+                shadow.request_lock(LockAccess::Read, true, false),
+                LockRequest::Granted
+            );
+            assert_eq!(
+                shadow.selection().unwrap(),
+                live.surrounding_selection_utf16()
+            );
+            assert_eq!(
+                shadow.text().unwrap(),
+                draft.encode_utf16().collect::<Vec<_>>()
+            );
+            shadow.finish_lock();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn explicit_acp_replace_matching_primary_never_grants_mirrors() {
+    use crate::session::HostApp;
+    use fret_core::text::TextInputTarget;
+    use fret_editor::{CompletionItem, CompletionSession, EditorView};
+    use fret_platform_windows::store::{LockAccess, LockRequest, Reconciliation, TextStore};
+    let id = SurfaceId::ROOT;
+    let (mut ui, mut text, mut app, node) = super::ime_session_tests::linked_editor(0);
+    let target = app.0.input_status().stamp().target;
+    app.0 = EditorView::default();
+    app.0.attach_input(target);
+    app.0.start_completion(CompletionSession::new(
+        vec![CompletionItem::snippet("x", "${1:x}|$1$0")],
+        "",
+    ));
+    app.0.commit_completion_with_outcome(1).unwrap();
+    app.sync_custom_ime(id, &mut ui, &mut text);
+    assert_eq!(app.0.selection().primary().range(), 0..1);
+    assert!(ui.custom_ime().unwrap().linked_targets);
+    let mut cache = ImeCache {
+        target: ImeTarget::current(id, &ui),
+        occupant: ui.tree.occupant_id(node),
+        ..Default::default()
+    };
+    cache.handoff.enabled_for(cache.target);
+    let stamp = cache.admit_event(id, &ui, &Ime::Enabled).unwrap();
+    cache.tsf_document = Some(TsfDocument {
+        stamp,
+        preedit: None,
+        committed_utf16_len: 3,
+        native_origin: 0,
+        geometry: None,
+    });
+    let mut shadow = TextStore::default();
+    shadow.enable();
+    assert_eq!(shadow.pop_event(), Some(Win32ImeEvent::Enabled));
+    shadow.publish("x|x", [0, 1]).unwrap();
+    assert_eq!(
+        shadow.request_lock(LockAccess::ReadWrite, true, false),
+        LockRequest::Granted
+    );
+    shadow.replace(0..1, &[u16::from(b'q')]).unwrap();
+    shadow.finish_lock();
+    let packet = shadow.pop_event().unwrap();
+    assert!(matches!(&packet,Win32ImeEvent::ReplaceRange{range,..} if *range==(0..1)));
+    let (event, input) = cache.admit_tsf_input(stamp, packet).unwrap();
+    assert!(
+        cache.custom_tsf_input(&mut ui, &input, &event, &mut app, &mut text, |s| {
+            shadow
+                .reconcile(
+                    s.surrounding_text(),
+                    s.surrounding_selection_utf16(),
+                    s.marked_utf16.clone(),
+                )
+                .unwrap();
+            Reconciliation::Published
+        })
+    );
+    assert_eq!(app.0.rope(), "q|x");
+    assert!(!app.0.last_commit_receipt().unwrap().linked_mirrors());
+    assert!(cache.tsf_document.unwrap().preedit.is_none());
+}
+
+#[test]
+fn approved_tsf_composition_reconciles_both_mirrors() {
+    use fret_platform_windows::store::{Reconciliation, TextStore};
+    let id = SurfaceId::ROOT;
+    let (mut ui, mut text, mut app, node) = super::ime_session_tests::hosted_linked_editor();
+    let mut cache = ImeCache {
+        target: ImeTarget::current(id, &ui),
+        occupant: ui.tree.occupant_id(node),
+        ..Default::default()
+    };
+    cache.handoff.enabled_for(cache.target);
+    let stamp = cache.admit_event(id, &ui, &Ime::Enabled).unwrap();
+    cache.tsf_document = Some(TsfDocument {
+        stamp,
+        preedit: None,
+        committed_utf16_len: 3,
+        native_origin: 0,
+        geometry: None,
+    });
+    let mut shadow = TextStore::default();
+    shadow.enable();
+    shadow.pop_event();
+    shadow.publish("x|x", [0, 1]).unwrap();
+    for packet in [
+        Win32ImeEvent::Preedit {
+            text: "拼".into(),
+            selection_utf8: None,
+            replacement_utf16: Some(0..1),
+            clauses: vec![],
+        },
+        Win32ImeEvent::Commit("值🚀".into()),
+    ] {
+        let stamp = cache.tsf_document.unwrap().stamp;
+        let (event, input) = cache.admit_tsf_input(stamp, packet).unwrap();
+        assert!(
+            cache.custom_tsf_input(&mut ui, &input, &event, &mut app, &mut text, |s| {
+                if !s.is_composing() {
+                    shadow
+                        .reconcile(s.surrounding_text(), s.surrounding_selection_utf16(), None)
+                        .unwrap();
+                }
+                Reconciliation::Published
+            })
+        );
+    }
+    assert_eq!(app.0.rope(), "值🚀|值🚀");
+    assert_eq!(cache.tsf_document.unwrap().committed_utf16_len, 7);
+}

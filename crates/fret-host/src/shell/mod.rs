@@ -368,8 +368,11 @@ pub struct CustomImeSnapshot {
     pub(crate) stamp: Option<fret_core::TextInputStamp>,
     pub(crate) origin_utf16: usize,
     pub(crate) marked_utf16: Option<std::ops::Range<usize>>,
-    #[cfg(target_os = "macos")]
+    pub(crate) linked_targets: bool,
     pub(crate) multi_cursor: bool,
+    pub(crate) expects_receipt: bool,
+    pub(crate) last_receipt: Option<fret_core::text::TextInputCommitReceipt>,
+    pub(crate) committed_target: Option<fret_core::Utf16Range>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(crate) geometry: Vec<window::ImeSegment>,
     surrounding_text: String,
@@ -399,8 +402,11 @@ impl CustomImeSnapshot {
             stamp: None,
             origin_utf16: 0,
             marked_utf16: None,
-            #[cfg(target_os = "macos")]
+            linked_targets: false,
             multi_cursor: false,
+            expects_receipt: false,
+            last_receipt: None,
+            committed_target: None,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             geometry: Vec::new(),
             surrounding_text: String::new(),

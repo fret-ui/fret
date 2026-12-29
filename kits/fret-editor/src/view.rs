@@ -221,6 +221,9 @@ impl EditorView {
                 last_blink_ns: 0,
             },
             input: target::InputSession {
+                receipt: None,
+                recording: None,
+                write: None,
                 ime_preedit: None,
                 ime_saved_folds: None,
                 generation: None,
@@ -414,6 +417,7 @@ impl EditorView {
         self.clamp_scroll_to_extents();
     }
     fn publish_folds(&mut self) {
+        self.work.folds_dirty = true;
         if let Some(folds) = self.store.borrow_mut().folds_mut(self.key) {
             *folds = self.viewport.folds().clone();
         }
@@ -752,6 +756,43 @@ impl EditorView {
         self.compensate_to(next);
     }
 
+    /// Align a logical line with a viewport-relative Y, preserving the input session.
+    pub fn scroll_line_to_viewport_y(&mut self, line: usize, offset_y: f64) {
+        if line < self.rope.line_count() {
+            self.set_scroll(self.scroll_x, self.anchor_origin(line) - offset_y);
+        }
+    }
+    /// Set hover feedback for a currently published sticky action.
+    pub fn set_sticky_hover(&mut self, action: Option<OverlayActionId>) {
+        self.frame.sticky_hover = action.and_then(|id| {
+            self.frame
+                .hits
+                .iter()
+                .find(|r| r.action() == id)
+                .and_then(|r| r.sticky)
+        });
+    }
+    /// Reveal a pinned header directly below the remaining parent rows.
+    pub fn jump_to_sticky_header(
+        &mut self,
+        hit: StickyScrollHit,
+        cache: &mut TextLayoutCache,
+    ) -> bool {
+        self.ensure_frame(cache);
+        if !self.frame.hits.iter().any(|r| r.sticky == Some(hit))
+            || self
+                .try_document()
+                .is_none_or(|d| d.revision() != hit.revision)
+        {
+            return false;
+        }
+        self.scroll_line_to_viewport_y(
+            hit.header_line,
+            hit.stack_index as f64 * f64::from(self.default_line_height),
+        );
+        self.ensure_frame(cache);
+        true
+    }
     /// Set a clamped document-space origin.
     pub fn set_scroll(&mut self, scroll_x: f64, scroll_y: f64) {
         self.needs_layout = true;
@@ -777,19 +818,25 @@ impl EditorView {
 
     /// Scrolls smoothly just enough to bring the primary caret into the visible code viewport.
     pub fn ensure_primary_caret_visible(&mut self, text_cache: &mut TextLayoutCache) {
+        for _ in 0..2 {
+            let Some(caret) = self.primary_caret_rect(text_cache) else {
+                return;
+            };
+            let code = self.frame.regions.code_rect;
+            let top = code.y + self.frame.top_occlusion_px();
+            let delta = if caret.y < top {
+                caret.y - top
+            } else if caret.y + caret.height > code.y + code.height {
+                caret.y + caret.height - code.y - code.height
+            } else {
+                break;
+            };
+            self.set_scroll(self.scroll_x, self.scroll_y + f64::from(delta));
+        }
         let Some(caret) = self.primary_caret_rect(text_cache) else {
             return;
         };
         let regions = self.layout_regions();
-        if caret.y < regions.code_rect.y {
-            let delta = f64::from(caret.y - regions.code_rect.y);
-            self.set_scroll(self.scroll_x, self.scroll_y + delta);
-        } else if caret.y + caret.height > regions.code_rect.y + regions.code_rect.height {
-            let delta = f64::from(
-                (caret.y + caret.height) - (regions.code_rect.y + regions.code_rect.height),
-            );
-            self.set_scroll(self.scroll_x, self.scroll_y + delta);
-        }
         let code_left = regions.code_rect.x + self.config.code_padding_left;
         let code_right = regions.code_rect.x + regions.code_rect.width - 8.0;
         if !self.config.word_wrap && code_right > code_left {

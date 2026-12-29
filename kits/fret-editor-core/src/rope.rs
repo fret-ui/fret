@@ -21,6 +21,9 @@ use crate::{
 /// even under exponential shared-`Arc` doubling).
 pub const MAX_ROPE_BYTES: usize = isize::MAX as usize;
 
+#[cfg(test)]
+thread_local! { pub(crate) static LEAF_LOOKUPS:std::cell::Cell<usize>=const {std::cell::Cell::new(0)}; }
+
 /// Maximum UTF-8 byte length of a single B-tree leaf chunk.
 pub(crate) const MAX_LEAF_BYTES: usize = 1024;
 /// Target UTF-8 byte length when splitting newly ingested text into leaves.
@@ -1177,6 +1180,8 @@ impl Rope {
     }
 
     pub(crate) fn leaf_with_base_at_byte(&self, byte: usize) -> Option<(&str, usize, usize)> {
+        #[cfg(test)]
+        LEAF_LOOKUPS.with(|v| v.set(v.get() + 1));
         let mut cur = self.root.as_deref()?;
         if byte >= cur.summary().bytes {
             return None;

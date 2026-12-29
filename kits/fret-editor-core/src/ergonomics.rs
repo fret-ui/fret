@@ -126,7 +126,7 @@ fn type_at_cursors<'a>(
     selection: &SelectionSet,
     budget: usize,
     mut build: impl FnMut(&Rope, usize, usize) -> Insert<'a>,
-) -> Result<MultiCursorEdit, ChangeError> {
+) -> Result<(MultiCursorEdit, Vec<String>), ChangeError> {
     let selection = selection.normalize(rope);
     let mut plans = Vec::new();
     let mut carets = Vec::new();
@@ -224,7 +224,7 @@ fn type_at_cursors<'a>(
         .collect();
     let changes = ChangeSet::from_edits(rope.len_bytes(), edits)?;
     let selection = finalize_post_edit_carets(rope, &changes, &carets, selection.primary_index())?;
-    Ok(MultiCursorEdit { changes, selection })
+    Ok((MultiCursorEdit { changes, selection }, inserts))
 }
 
 /// Wraps selections, pairs openers and skips matching closers without a text edit.
@@ -242,6 +242,15 @@ pub fn plan_insert_pair_or_skip_bounded(
     c: char,
     budget: usize,
 ) -> Result<MultiCursorEdit, ChangeError> {
+    plan_insert_pair_or_skip_with_inserts(rope, selection, c, budget).map(|(edit, _)| edit)
+}
+/// Also return each normalized cursor's insertion before adjacent edits coalesce.
+pub fn plan_insert_pair_or_skip_with_inserts(
+    rope: &Rope,
+    selection: &SelectionSet,
+    c: char,
+    budget: usize,
+) -> Result<(MultiCursorEdit, Vec<String>), ChangeError> {
     type_at_cursors(rope, selection, budget, |rope, a, b| {
         let next = rope.char_at(b);
         let quote = matches!(c, '"' | '\'');
@@ -284,6 +293,15 @@ pub fn plan_smart_newline_bounded(
     unit: &str,
     budget: usize,
 ) -> Result<MultiCursorEdit, ChangeError> {
+    plan_smart_newline_with_inserts(rope, selection, unit, budget).map(|(edit, _)| edit)
+}
+/// Also return each normalized cursor's insertion before adjacent edits coalesce.
+pub fn plan_smart_newline_with_inserts(
+    rope: &Rope,
+    selection: &SelectionSet,
+    unit: &str,
+    budget: usize,
+) -> Result<(MultiCursorEdit, Vec<String>), ChangeError> {
     type_at_cursors(rope, selection, budget, |rope, a, b| {
         let line = rope.byte_to_line(a);
         let mut eol = rope.line_ending(line).unwrap_or_default().as_str();

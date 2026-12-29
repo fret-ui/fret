@@ -50,14 +50,14 @@ impl EditorView {
         self.background.session = self.grammar.create_session();
         self.publish_syntax(None);
     }
-    pub(super) fn remap_language(&mut self, old: &Rope, changes: &ChangeDesc) {
+    pub(super) fn remap_language(&mut self, old: &Rope, changes: &ChangeDesc, endings: bool) {
         self.background.revision = self.revision;
         if let Some(session) = &mut self.background.session {
             session.notify_edit(old, &self.rope, changes);
             // A changed ancestor may invalidate captures far from the edit.
             self.background.pass = None;
         } else if let Some(pass) = &mut self.background.pass {
-            pass.map(&self.rope, changes);
+            pass.map_with_endings(&self.rope, changes, endings);
         }
         if self.background.search.is_some() {
             self.schedule_search();

@@ -38,9 +38,23 @@ fn insert<T>(slots: &mut Vec<Slot<T>>, value: T) -> (usize, u64) {
     (slots.len() - 1, 1)
 }
 type Observer = Box<dyn Fn(&EditorStore, &StoreDelta)>;
+/// Process-unique owner of a document key namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StoreId(u64);
+impl Default for StoreId {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(
+            NEXT.try_update(Relaxed, Relaxed, |n| n.checked_add(1))
+                .expect("store identity exhausted"),
+        )
+    }
+}
 /// All mutation requires exclusive access. Callbacks receive shared access only.
 #[derive(Default)]
 pub struct EditorStore {
+    id: StoreId,
     docs: Vec<Slot<Document>>,
     views: Vec<Slot<View>>,
     proposal_seq: u64,
@@ -60,9 +74,10 @@ impl std::fmt::Debug for EditorStore {
             .finish_non_exhaustive()
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Preparation {
     Proposal,
+    Batch(batch::BatchBudget),
     Authority,
     Replay,
 }
@@ -73,6 +88,10 @@ struct Candidate {
     selection: SelectionSet,
 }
 impl EditorStore {
+    /// Identity shared by all documents in this store.
+    pub fn id(&self) -> StoreId {
+        self.id
+    }
     /// Empty store.
     pub fn new() -> Self {
         Self::default()
@@ -315,7 +334,7 @@ impl EditorStore {
             None => SelectionSet::default(),
         };
         match mode {
-            Preparation::Proposal => self.validate(&TransactionView {
+            Preparation::Proposal | Preparation::Batch(_) => self.validate(&TransactionView {
                 before,
                 doc,
                 source,
@@ -326,7 +345,7 @@ impl EditorStore {
             }
             Preparation::Replay => {} // Raw rope application validates exact scalar inverses.
         }
-        if mode == Preparation::Proposal {
+        if matches!(mode, Preparation::Proposal | Preparation::Batch(_)) {
             for rewriter in &self.rewriters {
                 if let Some(update) = rewriter.rewrite(&TransactionView {
                     before,
@@ -345,13 +364,30 @@ impl EditorStore {
                 }
             }
         }
+        // Charge canonical payloads before materializing deleted text, including
+        // intermediate inverses needed to compose amendments.
+        let mut remaining = match mode {
+            Preparation::Batch(n) => Some(n),
+            _ => None,
+        };
+        let mut charge = |changes: &ChangeSet| -> Result<(), TransactionError> {
+            if let Some(left) = &mut remaining {
+                let inserted = changes.inserted_text().len();
+                let deleted = changes.length() - (changes.new_length() - inserted);
+                left.charge(inserted, deleted)?;
+            }
+            Ok(())
+        };
+        charge(&tx.changes)?;
         let mut rope = before.clone();
         let mut inverse = rope.apply_change_set(&tx.changes)?;
         let mut selection = tx.selection.as_ref().map_or_else(
             || initial.map_owned(tx.changes.desc(), &rope),
             |s| s.normalize(&rope),
         );
-        if mode == Preparation::Proposal && !self.amenders.is_empty() {
+        if matches!(mode, Preparation::Proposal | Preparation::Batch(_))
+            && !self.amenders.is_empty()
+        {
             let mut amendments = Vec::new();
             let mut final_selection = None;
             for amender in &self.amenders {
@@ -364,6 +400,7 @@ impl EditorStore {
                     {
                         return Err(TransactionError::ConflictingSelection);
                     }
+                    charge(&spec.changes)?;
                     amendments.push(spec.changes);
                 }
             }
@@ -853,6 +890,20 @@ impl EditorStore {
         text: &str,
         time: u64,
     ) -> Result<TransactionOutcome, TransactionError> {
+        self.commit_composition_with_sites(key, g, text, time, &[])
+            .map(|(outcome, _)| outcome)
+    }
+    /// Commit the active composition and return its original normalized plan for
+    /// verification. Optional logical sites may repeat an empty physical target,
+    /// but cannot introduce, omit or reorder any of the generation's targets.
+    pub fn commit_composition_with_sites(
+        &mut self,
+        key: ViewKey,
+        g: CompositionGeneration,
+        text: &str,
+        time: u64,
+        sites: &[Range<usize>],
+    ) -> Result<(TransactionOutcome, MultiCursorEdit), TransactionError> {
         let v = self.view(key).ok_or(TransactionError::InvalidHandle)?;
         let c = v
             .composition
@@ -869,7 +920,37 @@ impl EditorStore {
         let (left, right) = c.linked.split_at(split);
         let ranges = left.iter().chain(std::iter::once(&target)).chain(right);
         // Preserve the raw caret boundaries before adjacent edits are coalesced.
-        let (changes, selection) = if !c.linked.is_empty()
+        let (changes, selection) = if !sites.is_empty() {
+            let mut physical = ranges;
+            let mut carets = Vec::with_capacity(sites.len());
+            let mut shift = 0isize;
+            for (i, r) in sites.iter().enumerate() {
+                if !(i > 0 && r.is_empty() && sites[i - 1] == *r)
+                    && physical.next().map(|p| p.start.0..p.end.0).as_ref() != Some(r)
+                {
+                    return Err(TransactionError::InvalidComposition);
+                }
+                let end = r.start.saturating_add_signed(shift) + text.len();
+                carets.push(end);
+                shift = end as isize - r.end as isize;
+            }
+            if physical.next().is_some() {
+                return Err(TransactionError::InvalidComposition);
+            }
+            let changes = ChangeSet::from_edits(
+                rope.len_bytes(),
+                sites
+                    .iter()
+                    .map(|r| TextEdit::replace(r.start, r.end, text)),
+            )?;
+            let selection = selection::finalize_post_edit_carets(
+                rope,
+                &changes,
+                &carets,
+                sites.partition_point(|r| r.start < target.start.0),
+            )?;
+            (changes, selection)
+        } else if !c.linked.is_empty()
             && ranges
                 .clone()
                 .map(|r| r.start.0..r.end.0)
@@ -886,14 +967,17 @@ impl EditorStore {
             let mut selection = v.selection.clone();
             selection.map_owned_in_place(changes.desc());
             selection.set_primary_caret(caret);
-            (changes, selection)
+            let mut candidate = rope.clone();
+            candidate.apply_change_set(&changes)?;
+            (changes, selection.normalize(&candidate))
         };
-        let tx = Transaction::new(changes, EditOrigin::ImeCommit, time).with_selection(selection);
+        let tx = Transaction::new(changes.clone(), EditOrigin::ImeCommit, time)
+            .with_selection(selection.clone());
         let outcome = self.dispatch_transaction(v.doc, Some(key), tx)?;
         // Retire this session as part of submission. A later preedit always
         // advances the view epoch, even if cancelled before settlement.
         self.view_mut(key).unwrap().composition = None;
-        Ok(outcome)
+        Ok((outcome, MultiCursorEdit { changes, selection }))
     }
 }
 impl EditorStore {

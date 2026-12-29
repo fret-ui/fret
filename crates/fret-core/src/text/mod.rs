@@ -27,7 +27,7 @@ pub use settlement::{
     PendingTextEdit, TextEditReceipt, TextEditSeq, TextReadSource, TextSettlementStatus,
     TextValueOrigin,
 };
-pub use target::TextInputStamp;
+pub use target::{TextInputCommitReceipt, TextInputStamp};
 mod style;
 pub mod target;
 pub use target::{

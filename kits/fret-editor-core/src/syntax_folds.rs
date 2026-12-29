@@ -30,13 +30,23 @@ pub trait FoldScanner: Send {
 
 /// Structural ranges ordered by header. The widest interval wins ties.
 #[derive(Default, Debug)]
-pub struct FoldOutput(pub(super) BTreeMap<usize, StructuralFold>);
+pub struct FoldOutput(pub(super) BTreeMap<usize, (StructuralFold, ScopeHeaderKind)>);
 impl FoldOutput {
     /// Records a completed range, ignoring empty and inverted spans.
     pub fn push(&mut self, fold: StructuralFold) {
+        self.push_scoped(
+            fold,
+            if fold.kind == FoldKind::Function {
+                ScopeHeaderKind::Function
+            } else {
+                ScopeHeaderKind::Block
+            },
+        );
+    }
+    pub(super) fn push_scoped(&mut self, fold: StructuralFold, scope: ScopeHeaderKind) {
         let r = fold.range;
         if r.start_line < r.end_line {
-            let entry = self.0.entry(r.start_line).or_insert(fold);
+            let entry = self.0.entry(r.start_line).or_insert((fold, scope));
             // Prefer a specific semantic kind over a generic block on equal ranges.
             let priority = |kind| match kind {
                 FoldKind::Function => 0,
@@ -45,11 +55,11 @@ impl FoldOutput {
                 FoldKind::Array => 3,
                 FoldKind::Block => 4,
             };
-            if r.end_line > entry.range.end_line
-                || (r.end_line == entry.range.end_line
-                    && priority(fold.kind) < priority(entry.kind))
+            if r.end_line > entry.0.range.end_line
+                || (r.end_line == entry.0.range.end_line
+                    && priority(fold.kind) < priority(entry.0.kind))
             {
-                *entry = fold;
+                *entry = (fold, scope);
             }
         }
     }
@@ -59,6 +69,7 @@ struct Opener {
     line: usize,
     kind: FoldKind,
     previous: [Option<usize>; 2],
+    scope: ScopeHeaderKind,
 }
 /// Persistent lexical and structural state across logical lines of a syntax pass.
 #[derive(Debug, Default)]
@@ -68,6 +79,7 @@ pub struct LineGrammar {
     stack: Vec<Opener>,
     tops: [Option<usize>; 2],
     header: FoldKind,
+    scope: ScopeHeaderKind,
     saw_comment: bool,
     block_comment_start: Option<usize>,
     line_comment_run: Option<(usize, usize)>,
@@ -102,6 +114,7 @@ impl LineGrammar {
         FoldScanner::finish(Box::new(self))
             .0
             .into_values()
+            .map(|(fold, _)| fold)
             .collect()
     }
     fn flush_comments(&mut self) {
@@ -137,6 +150,7 @@ impl FoldScanner for LineGrammar {
         self.state = state;
         self.saw_comment = false;
         self.header = classify_block_header(header);
+        self.scope = ScopeHeaderKind::classify(header, self.header);
         if state == 0 && comment.is_some_and(|prefix| header.starts_with(prefix)) {
             self.line_comment_run.get_or_insert((line, line)).1 = line;
         } else {
@@ -171,6 +185,7 @@ impl FoldScanner for LineGrammar {
                     line,
                     kind,
                     previous: self.tops,
+                    scope: self.scope,
                 });
                 self.tops[slot] = Some(self.stack.len() - 1);
             }
@@ -179,8 +194,10 @@ impl FoldScanner for LineGrammar {
                     // Restore both top links, discarding crossing inner structures in O(1).
                     let opener = &self.stack[i];
                     self.tops = opener.previous;
-                    self.folds
-                        .push(StructuralFold::new(opener.line, line, opener.kind));
+                    self.folds.push_scoped(
+                        StructuralFold::new(opener.line, line, opener.kind),
+                        opener.scope,
+                    );
                     self.stack.truncate(i);
                 }
             }
@@ -204,4 +221,319 @@ impl FoldScanner for LineGrammar {
         self.flush_imports();
         self.folds
     }
+}
+
+/// Semantic kind of a multiline declaration, in tie-breaking order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[non_exhaustive]
+pub enum ScopeHeaderKind {
+    /// Module or namespace.
+    Module,
+    /// Type or implementation.
+    Type,
+    /// Function or method.
+    Function,
+    /// Component or design system declaration.
+    Component,
+    /// Other structural block.
+    #[default]
+    Block,
+}
+/// Inclusive line interval in a syntax snapshot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ScopeHeader {
+    /// Line to pin.
+    pub header_line: usize,
+    /// Last line belonging to the scope.
+    pub end_line: usize,
+    /// Declaration category.
+    pub kind: ScopeHeaderKind,
+}
+impl ScopeHeader {
+    /// Constructs an inclusive line interval.
+    pub const fn new(header_line: usize, end_line: usize, kind: ScopeHeaderKind) -> Self {
+        Self {
+            header_line,
+            end_line,
+            kind,
+        }
+    }
+    pub(super) fn from_fold(fold: StructuralFold, kind: ScopeHeaderKind) -> Option<Self> {
+        (!matches!(fold.kind, FoldKind::Comment | FoldKind::Imports)).then_some(Self::new(
+            fold.range.start_line,
+            fold.range.end_line,
+            kind,
+        ))
+    }
+}
+impl ScopeHeaderKind {
+    fn classify(text: &str, fold: FoldKind) -> Self {
+        let keyword = text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .find(|s| {
+                !matches!(
+                    *s,
+                    "" | "pub"
+                        | "public"
+                        | "private"
+                        | "export"
+                        | "async"
+                        | "unsafe"
+                        | "crate"
+                        | "static"
+                        | "final"
+                )
+            });
+        use ScopeHeaderKind::*;
+        match keyword {
+            Some("mod" | "namespace") => Module,
+            Some("struct" | "enum" | "trait" | "impl" | "class" | "interface") => Type,
+            Some("fn" | "def" | "func" | "function") => Function,
+            Some("component" | "skin" | "theme" | "tokens") => Component,
+            _ if fold == FoldKind::Function => Function,
+            _ => Block,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ScopeEntry {
+    header: ScopeHeader,
+    parent: Option<u32>,
+    depth: u16,
+    line_depth: u16,
+}
+/// Immutable preorder index shared by all views of one syntax publication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeHeaderIndex {
+    rope_id: crate::RopeId,
+    entries: std::sync::Arc<Vec<ScopeEntry>>,
+}
+impl ScopeHeaderIndex {
+    /// Canonicalize arbitrary provider order, dropping duplicates and crossings.
+    pub fn from_headers(
+        rope_id: crate::RopeId,
+        headers: impl IntoIterator<Item = ScopeHeader>,
+    ) -> Self {
+        let mut headers: Vec<_> = headers
+            .into_iter()
+            .filter(|h| h.header_line < h.end_line)
+            .collect();
+        headers.sort_unstable_by_key(|h| (h.header_line, std::cmp::Reverse(h.end_line), h.kind));
+        headers.dedup_by_key(|h| (h.header_line, h.end_line));
+        let mut stack = ScopeStack::default();
+        for header in headers {
+            stack.push(header);
+        }
+        stack.finish(rope_id)
+    }
+    /// Snapshot identity.
+    pub fn rope_id(&self) -> crate::RopeId {
+        self.rope_id
+    }
+    /// Canonical preorder.
+    pub fn headers(&self) -> impl ExactSizeIterator<Item = ScopeHeader> + '_ {
+        self.entries.iter().map(|e| e.header)
+    }
+    /// Return the outermost `max_depth` scopes containing the given line.
+    pub fn enclosing_scopes(&self, line: usize, max_depth: usize, out: &mut Vec<ScopeHeader>) {
+        out.clear();
+        let mut at = self
+            .entries
+            .partition_point(|s| s.header.header_line <= line)
+            .checked_sub(1);
+        while let Some(i) = at {
+            let e = &self.entries[i];
+            if line <= e.header.end_line && usize::from(e.depth) < max_depth {
+                out.push(e.header);
+            }
+            at = e.parent.map(|i| i as usize);
+        }
+        out.reverse();
+    }
+    /// Collect distinct header lines in outermost-first order. Repeated
+    /// declarations on one line consume just one projection slot.
+    pub fn enclosing_header_lines(&self, line: usize, limit: usize, out: &mut Vec<ScopeHeader>) {
+        out.clear();
+        let mut at = self
+            .entries
+            .partition_point(|e| e.header.header_line <= line)
+            .checked_sub(1);
+        while let Some(i) = at {
+            let e = &self.entries[i];
+            if line <= e.header.end_line && usize::from(e.line_depth) < limit {
+                if out
+                    .last()
+                    .is_some_and(|s| s.header_line == e.header.header_line)
+                {
+                    out.pop();
+                }
+                out.push(e.header);
+            }
+            at = e.parent.map(|j| j as usize);
+        }
+        out.reverse();
+    }
+    /// Rebase line anchors and discard deleted declarations and collapsed intervals.
+    pub fn map(&self, old: &crate::Rope, new: &crate::Rope, desc: &crate::ChangeDesc) -> Self {
+        use crate::MapAssoc::{After, Before};
+        if self.rope_id != old.id()
+            || desc.length() != old.len_bytes()
+            || desc.new_length() != new.len_bytes()
+        {
+            return Self::from_headers(new.id(), []);
+        }
+        let mut changes = desc.iter_changed_ranges().peekable();
+        let mut starts = desc.map_cursor();
+        let mut ends = desc.map_cursor();
+        let mut closing_changes = desc.iter_changed_ranges().peekable();
+        // Canonical intervals never cross. Popping in postorder sorts closing
+        // anchors in linear time even for deeply nested declarations.
+        let mut mapped = Vec::with_capacity(self.entries.len());
+        let mut open: Vec<(usize, usize)> = Vec::new();
+        let mut close = |(line, index): (usize, usize), headers: &mut Vec<ScopeHeader>| {
+            let Some(content) = old.line_content_range(line) else {
+                return;
+            };
+            let before = ends.map_pos(content.end, Before);
+            let after = ends.map_pos(content.end, After);
+            let last = new.byte_to_line(after);
+            // A replacement ending in a line break may include the closing
+            // content too. Keep the inclusive anchor on its last replaced line.
+            while closing_changes
+                .peek()
+                .is_some_and(|c| c.old_to <= content.end)
+            {
+                closing_changes.next();
+            }
+            let ending = before < after
+                && new.line_start_byte(last) == Some(after)
+                && closing_changes.peek().is_some_and(|c| {
+                    c.old_from <= content.end && old.line_start_byte(line + 1) == Some(c.old_to)
+                });
+            headers[index].end_line = last - usize::from(ending);
+        };
+        for h in self.headers() {
+            while open.last().is_some_and(|&(end, _)| end < h.header_line) {
+                close(open.pop().unwrap(), &mut mapped);
+            }
+            let Some(header) = old.line_range(h.header_line) else {
+                continue;
+            };
+            while changes.peek().is_some_and(|c| c.old_to <= header.start) {
+                changes.next();
+            }
+            let first = if let Some(c) = changes
+                .peek()
+                .filter(|c| c.old_from <= header.start && c.old_to >= header.end)
+            {
+                // Adjacent replacements may coalesce a preceding terminator
+                // into the same section. Preserve the declaration's relative line.
+                let line =
+                    new.byte_to_line(c.new_from) + (h.header_line - old.byte_to_line(c.old_from));
+                let Some(content) = new.line_content_range(line) else {
+                    continue;
+                };
+                if content.start.max(c.new_from) >= content.end.min(c.new_to) {
+                    continue;
+                }
+                line
+            } else {
+                new.byte_to_line(starts.map_pos(header.start, After))
+            };
+            open.push((h.end_line, mapped.len()));
+            mapped.push(ScopeHeader::new(first, 0, h.kind));
+        }
+        for entry in open.into_iter().rev() {
+            close(entry, &mut mapped);
+        }
+        // Monotone rebasing preserves preorder for surviving intervals. Resolve
+        // ties created by collapsed lines without sorting all headers again.
+        let mut stack = ScopeStack::default();
+        for header in mapped.into_iter().filter(|h| h.header_line < h.end_line) {
+            if let Some(last) = stack.entries.last_mut()
+                && last.header.header_line == header.header_line
+                && last.header.end_line == header.end_line
+            {
+                last.header.kind = last.header.kind.min(header.kind);
+            } else {
+                stack.push(header);
+            }
+        }
+        stack.finish(new.id())
+    }
+    pub(super) fn with_endings(&self, new: &crate::Rope) -> Self {
+        Self {
+            rope_id: new.id(),
+            entries: self.entries.clone(),
+        }
+    }
+}
+
+// The parent chain itself is the stack. Sorted grammar output can be consumed
+// one charged interval at a time, without sorting at publication.
+#[derive(Default)]
+pub(super) struct ScopeStack {
+    entries: Vec<ScopeEntry>,
+    parent: Option<u32>,
+}
+impl ScopeStack {
+    pub(super) fn push(&mut self, header: ScopeHeader) {
+        let mut depth = 0;
+        let mut line_depth = 0;
+        while let Some(i) = self.parent {
+            let p = &self.entries[i as usize];
+            if p.header.end_line >= header.header_line {
+                if header.end_line > p.header.end_line || p.depth == u16::MAX {
+                    return;
+                }
+                depth = p.depth + 1;
+                line_depth = p.line_depth + u16::from(p.header.header_line != header.header_line);
+                break;
+            }
+            self.parent = p.parent;
+        }
+        if let Ok(id) = u32::try_from(self.entries.len()) {
+            self.entries.push(ScopeEntry {
+                header,
+                parent: self.parent,
+                depth,
+                line_depth,
+            });
+            self.parent = Some(id);
+        }
+    }
+    pub(super) fn finish(self, rope_id: crate::RopeId) -> ScopeHeaderIndex {
+        ScopeHeaderIndex {
+            rope_id,
+            entries: std::sync::Arc::new(self.entries),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn nested_scope_mapping_sweeps_sections_once_per_endpoint_stream() {
+    use crate::{ChangeSet, Rope, TextEdit, change::SECTION_VISITS};
+    let n = 2048;
+    let old = Rope::from_text(&"x\n".repeat(n * 2));
+    let index = ScopeHeaderIndex::from_headers(
+        old.id(),
+        (0..n).map(|i| ScopeHeader::new(i, 2 * n - 1 - i, ScopeHeaderKind::Block)),
+    );
+    let changes = ChangeSet::from_edits(
+        old.len_bytes(),
+        (0..n).map(|i| TextEdit::insert(i * 2, "y")),
+    )
+    .unwrap();
+    let mut new = old.clone();
+    new.apply_change_set(&changes).unwrap();
+    SECTION_VISITS.with(|v| v.set(0));
+    assert!(
+        index
+            .map(&old, &new, changes.desc())
+            .headers()
+            .eq(index.headers())
+    );
+    assert!(SECTION_VISITS.with(|v| v.get()) <= 8 * n);
 }

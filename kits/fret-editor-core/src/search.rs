@@ -5,8 +5,8 @@
 //! stream bounded chunks or individual logical lines, with cached tables and reusable scratch
 //! buffers so steady-state scrolling with an active search incurs `0 B` heap allocations.
 
-use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
+use std::{ops::Range, sync::Arc};
+use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete, UnicodeSegmentation};
 
 use crate::{
     ChangeError, ChangeSet, EditorDocument, HistoryGroupKind, MultiCursorEdit, Rope,
@@ -27,6 +27,8 @@ pub const DEFAULT_MAX_WINDOW_MATCHES: usize = 4_096;
 pub const DEFAULT_MAX_REPLACE_MATCHES: usize = 100_000;
 /// Maximum cumulative inserted UTF-8 bytes in a default replacement plan (16 MiB).
 pub const DEFAULT_MAX_REPLACE_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+// Bound capture-template parsing independently of the expanded output quota.
+pub(crate) const MAX_TEMPLATE_INSPECTION_BYTES: usize = 16 * 1024 * 1024;
 
 /// Literal or regex search policy. Case-insensitive matching uses Unicode lowercase folding.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -435,6 +437,66 @@ impl SearchQuery {
     }
 }
 
+/// Upper bound for both original and case-folded literal programs (64 KiB).
+pub const DEFAULT_MAX_LITERAL_PATTERN_BYTES: usize = 64 * 1024;
+
+/// An immutable search program. Clones share the query and all compiled tables.
+#[derive(Debug, Clone)]
+pub struct CompiledSearchQuery {
+    query: Arc<SearchQuery>,
+    regex: Option<Arc<LinearRegex>>,
+    folded: Arc<str>,
+    kmp: Arc<[usize]>,
+}
+impl CompiledSearchQuery {
+    /// Validate and compile once for any number of snapshots.
+    pub fn compile(query: SearchQuery) -> Result<Self, RegexError> {
+        Self::build(Arc::new(query))
+    }
+    fn build(query: Arc<SearchQuery>) -> Result<Self, RegexError> {
+        let mut folded = String::new();
+        let mut regex = None;
+        if !query.is_empty() {
+            match query.as_ref() {
+                SearchQuery::Literal { needle, options } => {
+                    if needle.len() > DEFAULT_MAX_LITERAL_PATTERN_BYTES {
+                        return Err(RegexError::PatternTooLarge);
+                    }
+                    folded = if options.case_sensitive {
+                        needle.clone()
+                    } else {
+                        needle.chars().flat_map(char::to_lowercase).collect()
+                    };
+                }
+                SearchQuery::Regex { pattern, options } => {
+                    regex = Some(Arc::new(LinearRegex::compile(
+                        pattern,
+                        RegexOptions::new(options.case_sensitive, options.whole_word),
+                    )?));
+                }
+            }
+        }
+        if folded.len() > DEFAULT_MAX_LITERAL_PATTERN_BYTES {
+            return Err(RegexError::PatternTooLarge);
+        }
+        let kmp = build_kmp_table(folded.as_bytes()).into();
+        Ok(Self {
+            query,
+            regex,
+            folded: folded.into(),
+            kmp,
+        })
+    }
+    /// Original validated query.
+    pub fn query(&self) -> &SearchQuery {
+        &self.query
+    }
+    /// Empty programs never produce matches.
+    pub fn is_empty(&self) -> bool {
+        self.query.is_empty()
+    }
+}
+
 /// Failure to build or apply an atomic document replacement.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -529,11 +591,11 @@ fn push_match(out: &mut Vec<SearchMatch>, cap: usize, m: SearchMatch) -> bool {
 /// buffers keep steady-state window synchronization at `0 B` heap allocations once warmed.
 #[derive(Debug, Clone)]
 pub struct SearchSession {
-    query: Option<SearchQuery>,
-    compiled_regex: Option<LinearRegex>,
+    query: Option<Arc<SearchQuery>>,
+    compiled_regex: Option<Arc<LinearRegex>>,
     regex_error: Option<RegexError>,
-    literal_folded: String,
-    literal_kmp: Vec<usize>,
+    literal_folded: Arc<str>,
+    literal_kmp: Arc<[usize]>,
     literal_scratch: LiteralScratch,
 
     window_ranges: Vec<Range<usize>>,
@@ -578,8 +640,8 @@ impl SearchSession {
             query: None,
             compiled_regex: None,
             regex_error: None,
-            literal_folded: String::new(),
-            literal_kmp: Vec::new(),
+            literal_folded: Arc::default(),
+            literal_kmp: Arc::default(),
             literal_scratch: LiteralScratch::default(),
             window_ranges: Vec::new(),
             query_gen: 0,
@@ -661,61 +723,44 @@ impl SearchSession {
     ///
     /// Invalid regex patterns record [`Self::regex_error`] and return `Err` without panicking.
     pub fn set_query(&mut self, query: SearchQuery) -> Result<(), RegexError> {
-        self.invalidate_caches();
-        self.active_match = None;
-        self.active_rope = None;
-        self.regex_error = None;
-        self.compiled_regex = None;
-        self.literal_folded.clear();
-        self.literal_kmp.clear();
-
-        if query.is_empty() {
-            self.query = None;
-            self.scan_complete = true;
-            return Ok(());
-        }
-
-        match &query {
-            SearchQuery::Literal { needle, options } => {
-                if options.case_sensitive {
-                    self.literal_folded.push_str(needle);
-                } else {
-                    self.literal_folded
-                        .extend(needle.chars().flat_map(char::to_lowercase));
-                }
-                self.literal_kmp = build_kmp_table(self.literal_folded.as_bytes());
-                self.literal_scratch
-                    .prewarm(self.literal_kmp.len().max(16), 2048);
+        self.clear();
+        let query = Arc::new(query);
+        match CompiledSearchQuery::build(query.clone()) {
+            Ok(program) => {
+                self.install(program);
+                Ok(())
             }
-            SearchQuery::Regex { pattern, options } => {
-                match LinearRegex::compile(
-                    pattern,
-                    RegexOptions::new(options.case_sensitive, options.whole_word),
-                ) {
-                    Ok(compiled) => {
-                        self.regex_scratch.prewarm(compiled.state_count());
-                        self.compiled_regex = Some(compiled);
-                    }
-                    Err(err) => {
-                        self.regex_error = Some(err.clone());
-                        self.query = Some(query);
-                        self.scan_complete = true;
-                        return Err(err);
-                    }
-                }
+            Err(err) => {
+                self.regex_error = Some(err.clone());
+                self.query = Some(query);
+                Err(err)
             }
         }
-        self.query = Some(query);
-        Ok(())
+    }
+    pub(crate) fn install(&mut self, program: CompiledSearchQuery) {
+        self.bind_program(program);
+        if let Some(regex) = &self.compiled_regex {
+            self.regex_scratch.prewarm(regex.state_count());
+        } else if self.query.is_some() {
+            self.literal_scratch
+                .prewarm(self.literal_kmp.len().max(16), 2048);
+        }
     }
 
+    pub(crate) fn bind_program(&mut self, program: CompiledSearchQuery) {
+        self.scan_complete = program.is_empty();
+        self.query = (!program.is_empty()).then_some(program.query);
+        self.compiled_regex = program.regex;
+        self.literal_folded = program.folded;
+        self.literal_kmp = program.kmp;
+    }
     /// Clears the active query and all cached matches while retaining backing capacities.
     pub fn clear(&mut self) {
         self.query = None;
         self.compiled_regex = None;
         self.regex_error = None;
-        self.literal_folded.clear();
-        self.literal_kmp.clear();
+        self.literal_folded = Arc::default();
+        self.literal_kmp = Arc::default();
         self.invalidate_caches();
         self.active_match = None;
         self.active_rope = None;
@@ -757,11 +802,11 @@ impl SearchSession {
     #[inline]
     #[must_use]
     pub fn is_multiline_query(&self) -> bool {
-        match self.query.as_ref() {
+        match self.query.as_deref() {
             Some(SearchQuery::Literal { needle, .. }) => needle.contains(['\n', '\r']),
             Some(SearchQuery::Regex { .. }) => self
                 .compiled_regex
-                .as_ref()
+                .as_deref()
                 .is_some_and(LinearRegex::can_match_newline),
             None => false,
         }
@@ -771,7 +816,7 @@ impl SearchSession {
     #[inline]
     #[must_use]
     pub fn query(&self) -> Option<&SearchQuery> {
-        self.query.as_ref()
+        self.query.as_deref()
     }
 
     /// Borrows the last regex compilation error, if any.
@@ -785,7 +830,7 @@ impl SearchSession {
     #[inline]
     #[must_use]
     pub fn compiled_regex(&self) -> Option<&LinearRegex> {
-        self.compiled_regex.as_ref()
+        self.compiled_regex.as_deref()
     }
 
     /// Matches cached inside the last synced visible line window.
@@ -928,7 +973,7 @@ impl SearchSession {
         let indexed = self.complete_index_for(rope)
             && self
                 .compiled_regex
-                .as_ref()
+                .as_deref()
                 .is_some_and(LinearRegex::can_match_newline);
         let mut remaining = self.step_budget;
         for Range { start, end } in ranges {
@@ -964,7 +1009,7 @@ impl SearchSession {
                     |caps| visit(caps.full_match().into()),
                 );
                 remaining -= self.regex_scratch.last_step_count();
-            } else if let Some(SearchQuery::Literal { options, .. }) = &self.query {
+            } else if let Some(SearchQuery::Literal { options, .. }) = self.query.as_deref() {
                 self.last_outcome = scan_literal_precompiled(
                     *options,
                     rope,
@@ -1030,7 +1075,7 @@ impl SearchSession {
             regex.resume_rope(rope, &mut self.index_regex, pause, |caps| {
                 visit(caps.full_match().into())
             })
-        } else if let Some(SearchQuery::Literal { options, .. }) = &self.query {
+        } else if let Some(SearchQuery::Literal { options, .. }) = self.query.as_deref() {
             let start = rope.line_start_byte(self.scan_cursor_line).unwrap_or(0);
             scan_literal_precompiled(
                 *options,
@@ -1151,7 +1196,7 @@ impl SearchSession {
                 self.step_budget,
                 |caps| visit(caps.full_match().into()),
             )
-        } else if let Some(SearchQuery::Literal { options, .. }) = &self.query {
+        } else if let Some(SearchQuery::Literal { options, .. }) = self.query.as_deref() {
             scan_literal_precompiled(
                 *options,
                 rope,
@@ -1207,7 +1252,7 @@ impl SearchSession {
         }
 
         self.replace_scratch.clear();
-        let text_to_insert: &str = match self.query.as_ref() {
+        let text_to_insert: &str = match self.query.as_deref() {
             Some(SearchQuery::Literal { needle, options }) => {
                 // Verify the matched range still satisfies the literal query.
                 let mut verified = false;
@@ -1227,7 +1272,7 @@ impl SearchSession {
                 replacement
             }
             Some(SearchQuery::Regex { .. }) => {
-                let Some(regex) = self.compiled_regex.as_ref() else {
+                let Some(regex) = self.compiled_regex.as_deref() else {
                     self.active_match = None;
                     self.active_rope = None;
                     return Ok(false);
@@ -1249,6 +1294,13 @@ impl SearchSession {
                     self.set_active_match(None);
                     return Ok(false);
                 };
+                if replacement.len() > MAX_TEMPLATE_INSPECTION_BYTES
+                    || caps
+                        .replacement_len(replacement, self.max_replace_output_bytes)
+                        .is_none()
+                {
+                    return Err(ChangeError::ExpansionLimit);
+                }
                 caps.expand_rope_replacement(doc.rope(), replacement, &mut self.replace_scratch);
                 &self.replace_scratch
             }
@@ -1302,6 +1354,32 @@ impl SearchSession {
         rope: &Rope,
         replacement: &str,
     ) -> Result<Option<(usize, MultiCursorEdit)>, ReplaceError> {
+        let Some((count, changes)) =
+            self.plan_replace_changes_with_scratch(rope, replacement, &mut RegexScratch::new())?
+        else {
+            return Ok(None);
+        };
+        let mut removed = 0;
+        let mut added = 0;
+        let carets: Vec<_> = changes
+            .edits()
+            .map(|edit| {
+                added += edit.insert.len();
+                let caret = edit.from - removed + added;
+                removed += edit.to - edit.from;
+                caret
+            })
+            .collect();
+        let selection =
+            crate::selection::finalize_post_edit_carets(rope, &changes, &carets, count - 1)?;
+        Ok(Some((count, MultiCursorEdit { changes, selection })))
+    }
+    pub(crate) fn plan_replace_changes_with_scratch(
+        &self,
+        rope: &Rope,
+        replacement: &str,
+        scratch: &mut RegexScratch,
+    ) -> Result<Option<(usize, ChangeSet)>, ReplaceError> {
         if !self.is_active() {
             return Ok(None);
         }
@@ -1311,16 +1389,25 @@ impl SearchSession {
         let limit = self.max_replace_output_bytes.min(crate::MAX_ROPE_BYTES);
         let max_matches = self.max_replace_matches;
         let outcome = if let Some(regex) = &self.compiled_regex {
+            // Template inspection costs work even when captures expand to nothing.
+            let mut template_budget = MAX_TEMPLATE_INSPECTION_BYTES;
+            if replacement.len() > template_budget {
+                return Err(ReplaceError::OutputBudgetExceeded);
+            }
             regex.scan_rope(
                 rope,
                 0..rope.len_bytes(),
-                &mut RegexScratch::new(),
+                scratch,
                 self.step_budget,
                 |caps| {
                     let start = inserted.len();
                     if spans.len() >= max_matches {
                         return false;
                     }
+                    let Some(left) = template_budget.checked_sub(replacement.len()) else {
+                        return false;
+                    };
+                    template_budget = left;
                     let Some(len) = caps.replacement_len(replacement, limit - start) else {
                         return false;
                     };
@@ -1332,7 +1419,7 @@ impl SearchSession {
                     true
                 },
             )
-        } else if let Some(SearchQuery::Literal { options, .. }) = &self.query {
+        } else if let Some(SearchQuery::Literal { options, .. }) = self.query.as_deref() {
             let mut end = 0;
             scan_literal_precompiled(
                 *options,
@@ -1379,20 +1466,7 @@ impl SearchSession {
             .iter()
             .map(|(range, text)| TextEdit::replace(range.start, range.end, &output[text.clone()]));
         let changes = ChangeSet::from_edits(rope.len_bytes(), edits)?;
-        let mut removed = 0;
-        let mut added = 0;
-        let carets: Vec<_> = spans
-            .iter()
-            .map(|(range, text)| {
-                added += text.len();
-                let caret = range.start - removed + added;
-                removed += range.len();
-                caret
-            })
-            .collect();
-        let selection =
-            crate::selection::finalize_post_edit_carets(rope, &changes, &carets, count - 1)?;
-        Ok(Some((count, MultiCursorEdit { changes, selection })))
+        Ok(Some((count, changes)))
     }
     /// Returns the slice of cached window matches intersecting `line_bytes` in `O(log W)` with `0 B`.
     #[must_use]
@@ -1414,6 +1488,97 @@ impl SearchSession {
     }
 }
 
+// A scalar-sized chunk bounds next_boundary even on an unbounded combining
+// run. The cursor carries regional-indicator parity. GB9c and GB11 are the
+// two rules that can additionally request arbitrarily distant pre-context.
+#[derive(Debug)]
+struct LiteralBoundaries {
+    cursor: GraphemeCursor,
+    context: GraphemeContext,
+    start: bool,
+    end: bool,
+}
+
+// Unicode 18 GB11 and GB9c track independent suffixes. A virama can
+// continue EP Extend* and also start Linker InCB_Extend* at the same time.
+// Probe the library's Unicode tables using equivalent short prefixes.
+#[derive(Debug, Default, Clone, Copy)]
+struct GraphemeContext {
+    pictographic: bool,
+    linker: bool,
+}
+impl GraphemeContext {
+    fn breaks_before(self, suffix: &[char], next: char) -> bool {
+        let prefix = match (self.pictographic, self.linker) {
+            (false, false) => "",
+            (true, false) => "🚀",
+            (false, true) => "\u{094d}",
+            (true, true) => "🚀\u{094d}",
+        };
+        let mut bytes = [0; 20];
+        bytes[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        let mut at = prefix.len();
+        for ch in suffix {
+            at += ch.encode_utf8(&mut bytes[at..]).len();
+        }
+        let len = at + next.encode_utf8(&mut bytes[at..]).len();
+        let text = std::str::from_utf8(&bytes[..len]).unwrap();
+        GraphemeCursor::new(at, len, true)
+            .is_boundary(text, 0)
+            .unwrap()
+    }
+    fn push(self, ch: char) -> Self {
+        Self {
+            pictographic: !self.breaks_before(&[ch, '\u{200d}'], '🚀'),
+            linker: !self.breaks_before(&[ch, '\u{301}'], 'क'),
+        }
+    }
+}
+impl LiteralBoundaries {
+    fn new(len: usize) -> Self {
+        Self {
+            cursor: GraphemeCursor::new(0, len, true),
+            context: Default::default(),
+            start: true,
+            end: true,
+        }
+    }
+    fn advance(&mut self, rope: &Rope, at: usize, ch: char) {
+        let mut buf = [0; 8];
+        let width = ch.len_utf8();
+        let scalar = ch.encode_utf8(&mut buf);
+        let end = at + width;
+        self.start = self.end;
+        // Consume a previously confirmed break before advancing again.
+        if self.cursor.next_boundary(scalar, at) == Ok(Some(at)) {
+            let _ = self.cursor.next_boundary(scalar, at);
+        }
+        debug_assert_eq!(self.cursor.cur_cursor(), end);
+        let Some(next) = rope.char_at(end) else {
+            self.end = true;
+            return;
+        };
+        let len = width + next.encode_utf8(&mut buf[width..]).len();
+        let pair = std::str::from_utf8(&buf[..len]).unwrap();
+        self.end = match self.cursor.is_boundary(pair, at) {
+            Ok(boundary) => boundary,
+            Err(GraphemeIncomplete::PreContext(_)) => {
+                // Neither a consonant nor a pictograph continues an RI run.
+                // Resolve the pending pair from the forward summary and resume
+                // at the next scalar without reading any previous rope leaf.
+                self.cursor = GraphemeCursor::new(end, rope.len_bytes(), true);
+                self.context.breaks_before(&[ch], next)
+            }
+            Err(other) => unreachable!("invalid forward grapheme cursor: {other:?}"),
+        };
+        self.context = if self.end || ch.is_ascii() {
+            GraphemeContext::default()
+        } else {
+            self.context.push(ch)
+        };
+    }
+}
+
 /// Cooperative scan over a frozen snapshot. The same Pike frontier and literal
 /// KMP ring survive each yield, including tentative matches spanning lines.
 #[derive(Debug)]
@@ -1421,7 +1586,10 @@ pub struct SearchStepper {
     rope: Rope,
     session: SearchSession,
     offset: usize,
+    boundaries: LiteralBoundaries,
     scalar_credit: usize,
+    folded_offset: usize,
+    retry: bool,
     high_water: usize,
     used: crate::StepBudget,
     done: Option<ScanOutcome>,
@@ -1429,8 +1597,15 @@ pub struct SearchStepper {
 impl SearchStepper {
     /// Compiles the query once and binds it to a persistent snapshot.
     pub fn new(rope: &Rope, query: SearchQuery) -> Result<Self, RegexError> {
+        Ok(Self::with_compiled(
+            rope,
+            CompiledSearchQuery::compile(query)?,
+        ))
+    }
+    /// Start an independent scan sharing an existing compiled program.
+    pub fn with_compiled(rope: &Rope, compiled: CompiledSearchQuery) -> Self {
         let mut session = SearchSession::new();
-        session.set_query(query)?;
+        session.bind_program(compiled);
         if let Some(regex) = &session.compiled_regex {
             regex.begin(
                 &mut session.index_regex,
@@ -1438,15 +1613,72 @@ impl SearchStepper {
                 session.step_budget,
             );
         }
-        Ok(Self {
+        Self {
             rope: rope.clone(),
             session,
             offset: 0,
+            boundaries: LiteralBoundaries::new(rope.len_bytes()),
             scalar_credit: 0,
+            folded_offset: 0,
+            retry: false,
             high_water: 0,
             used: crate::StepBudget::new(0, 0, 0),
             done: None,
-        })
+        }
+    }
+    /// Change the match cap, restarting the scan if needed.
+    pub fn set_max_indexed_matches(&mut self, cap: usize) {
+        if self.session.max_indexed_matches != cap {
+            self.session.set_max_indexed_matches(cap);
+            self.restart();
+        }
+    }
+    /// Change the regex safety budget, restarting the scan if needed.
+    pub fn set_step_budget(&mut self, steps: usize) {
+        if self.session.step_budget != steps {
+            self.session.set_step_budget(steps);
+            self.restart();
+        }
+    }
+    fn restart(&mut self) {
+        self.done = None;
+        self.offset = 0;
+        self.boundaries = LiteralBoundaries::new(self.rope.len_bytes());
+        self.scalar_credit = 0;
+        self.folded_offset = 0;
+        self.retry = false;
+        self.high_water = 0;
+        self.session.indexed_matches.clear();
+        self.session.index_literal.continuation = None;
+        if let Some(regex) = &self.session.compiled_regex {
+            regex.begin(
+                &mut self.session.index_regex,
+                0..self.rope.len_bytes(),
+                self.session.step_budget,
+            );
+        }
+    }
+    pub(crate) fn finished(&self) -> bool {
+        self.done.is_some()
+    }
+    pub(crate) fn rebind(&mut self, rope: &Rope) {
+        self.rope = rope.clone();
+        self.restart();
+    }
+    pub(crate) fn scanned_bytes(&self) -> usize {
+        self.high_water
+    }
+    pub(crate) fn processed_lines(&self) -> usize {
+        // A capped scan may have admitted a separator as lookahead. Only a
+        // completed enumeration owns the final (possibly empty) line.
+        if self.done.is_some_and(|outcome| outcome.is_complete()) {
+            self.rope.line_count()
+        } else {
+            self.rope.byte_to_line(self.high_water)
+        }
+    }
+    pub(crate) fn take_matches(&mut self) -> Vec<SearchMatch> {
+        std::mem::take(&mut self.session.indexed_matches)
     }
     /// Finalized matches only, in document order.
     pub fn matches(&self) -> &[SearchMatch] {
@@ -1483,11 +1715,11 @@ impl SearchStepper {
                     budget.max_bytes - remaining.max_bytes,
                     budget.max_steps - remaining.max_steps,
                 );
-                self.offset = s.index_regex.position();
+                self.offset = s.index_regex.high_water();
                 status
-            } else if let Some(SearchQuery::Literal { options, .. }) = &s.query {
+            } else if let Some(SearchQuery::Literal { options, .. }) = s.query.as_deref() {
                 // Feed one scalar at a time, retaining the KMP ring across calls.
-                // Only full matches need a grapheme boundary check. A cluster
+                // Record verified starts in the ring as we go. A cluster
                 // may span any number of slices without a scratch copy.
                 let state = &mut s.index_literal;
                 let pat = s.literal_folded.as_bytes();
@@ -1496,52 +1728,77 @@ impl SearchStepper {
                 'scalars: while self.offset < rope.len_bytes()
                     && self.used.max_lines < budget.max_lines
                 {
-                    let remaining = (budget.max_bytes - self.used.max_bytes)
-                        .min(budget.max_steps - self.used.max_steps);
-                    if remaining == 0 {
-                        break;
-                    }
                     let at = self.offset;
                     let ch = rope.char_at(at).unwrap();
-                    let take = (ch.len_utf8() - self.scalar_credit).min(remaining);
-                    self.scalar_credit += take;
-                    self.used.max_bytes += take;
-                    self.used.max_steps += take;
-                    if self.scalar_credit < ch.len_utf8() {
-                        break;
+                    let width = ch.len_utf8();
+                    if self.scalar_credit < width {
+                        let take = (width - self.scalar_credit)
+                            .min(budget.max_bytes - self.used.max_bytes)
+                            .min(budget.max_steps - self.used.max_steps);
+                        self.scalar_credit += take;
+                        self.used.max_bytes += take;
+                        self.used.max_steps += take;
+                        self.high_water = self.high_water.max(at + self.scalar_credit);
+                        if self.scalar_credit < width {
+                            break;
+                        }
+                        self.boundaries.advance(rope, at, ch);
+                        state.lower.clear();
+                        if options.case_sensitive {
+                            state.lower.push(ch);
+                        } else {
+                            state.lower.extend(ch.to_lowercase());
+                        }
                     }
-                    self.scalar_credit = 0;
-                    self.offset += ch.len_utf8();
-                    if ch == '\n' || ch == '\r' && rope.byte_at(self.offset) != Some(b'\n') {
-                        self.used.max_lines += 1;
-                    }
-                    state.lower.clear();
-                    if options.case_sensitive {
-                        state.lower.push(ch);
-                    } else {
-                        state.lower.extend(ch.to_lowercase());
-                    }
-                    for (i, byte) in state.lower.bytes().enumerate() {
+                    let end = at + width;
+                    while self.folded_offset < state.lower.len() {
+                        let i = self.folded_offset;
+                        let byte = state.lower.as_bytes()[i];
+                        // Source credit covers the bounded lowercase expansion of one
+                        // scalar. Each KMP fallback needs another dispatch.
+                        if self.retry {
+                            if self.used.max_steps == budget.max_steps {
+                                break 'scalars;
+                            }
+                            self.used.max_steps += 1;
+                        }
+                        self.retry = cursor.matched > 0 && pat[cursor.matched] != byte;
+                        if self.retry {
+                            cursor.matched = s.literal_kmp[cursor.matched - 1];
+                            continue;
+                        }
+                        self.folded_offset += 1;
                         if let Some(start) = cursor.feed(
                             byte,
-                            (i == 0).then_some(at),
+                            (i == 0
+                                && self.boundaries.start
+                                && !(options.whole_word
+                                    && cursor.before.is_some_and(is_word_char)))
+                            .then_some(at),
                             pat,
                             &s.literal_kmp,
                             &mut state.starts,
                         ) && i + 1 == state.lower.len()
-                            && snap_grapheme_floor_rope(rope, start) == start
-                            && snap_grapheme_floor_rope(rope, self.offset) == self.offset
-                            && !(options.whole_word
-                                && (rope.char_before(start).is_some_and(is_word_char)
-                                    || rope.char_at(self.offset).is_some_and(is_word_char)))
-                            && !visit(SearchMatch::new(start, self.offset))
+                            && self.boundaries.end
+                            && !(options.whole_word && rope.char_at(end).is_some_and(is_word_char))
+                            && !visit(SearchMatch::new(start, end))
                         {
                             break 'scalars;
                         }
                     }
+                    cursor.before = Some(ch);
+                    self.folded_offset = 0;
+                    self.scalar_credit = 0;
+                    self.offset = end;
+                    if ch == '\n' || ch == '\r' && rope.byte_at(end) != Some(b'\n') {
+                        self.used.max_lines += 1;
+                    }
                 }
                 state.continuation = Some(cursor);
-                if capped || self.offset < rope.len_bytes() {
+                if capped
+                    || self.offset < rope.len_bytes()
+                    || self.used.max_lines == budget.max_lines
+                {
                     ScanOutcome::Stopped
                 } else {
                     ScanOutcome::Complete
@@ -1551,12 +1808,15 @@ impl SearchStepper {
             };
             self.high_water = self.high_water.max(self.offset);
             if capped || status != ScanOutcome::Stopped {
+                // Even an empty file or inactive program consumes one dispatch.
+                self.used.max_steps = self.used.max_steps.max(1);
+                self.used.max_lines += 1;
                 self.done = Some(status);
                 return StepResult::Done(status);
             }
         }
         StepResult::Yielded {
-            processed_lines: rope.byte_to_line(self.high_water),
+            processed_lines: self.processed_lines(),
             total_lines,
             scanned_bytes: self.high_water,
         }
@@ -1585,4 +1845,53 @@ impl crate::EditorStore {
                 .map_err(ReplaceError::Transaction)?,
         ))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn literal_slices_bound_leaf_lookups_even_inside_one_cluster() {
+    use crate::{StepBudget, StepResult, rope::LEAF_LOOKUPS};
+    let rope = Rope::from_text(&format!("a{}", "\u{301}".repeat(40000)));
+    let mut stepper =
+        SearchStepper::new(&rope, SearchQuery::literal("\u{301}", Default::default())).unwrap();
+    for _ in 0..=rope.len_bytes() {
+        LEAF_LOOKUPS.with(|n| n.set(0));
+        let result = stepper.step(StepBudget::new(1, 1, 1));
+        assert!(LEAF_LOOKUPS.with(|v| v.get()) <= 6);
+        if let StepResult::Done(outcome) = result {
+            assert!(outcome.is_complete() && stepper.matches().is_empty());
+            return;
+        }
+    }
+    panic!("scanner exceeded linear work");
+}
+
+#[cfg(test)]
+#[test]
+fn streamed_boundaries_match_contiguous_unicode_rules() {
+    // Cover pair rules, linker chains, emoji and RI parity in mixed contexts.
+    let alphabet = [
+        'a', '\r', '\n', '\u{600}', '\u{301}', '\u{200d}', '🚀', '🇦', 'क', '\u{94d}', '\u{93e}',
+        '\u{200c}', '\u{1100}', '\u{1161}', '\u{11a8}',
+    ];
+    let mut text = String::new();
+    for a in alphabet {
+        for b in alphabet {
+            for c in alphabet {
+                text.extend([a, b, c]);
+            }
+        }
+    }
+    let rope = Rope::from_text(&text);
+    let mut stream = LiteralBoundaries::new(text.len());
+    let mut expected = text.grapheme_indices(true).map(|(i, _)| i).peekable();
+    for (at, ch) in text.char_indices() {
+        stream.advance(&rope, at, ch);
+        assert_eq!(
+            stream.start,
+            expected.next_if_eq(&at).is_some(),
+            "at {at} {ch:?}"
+        );
+    }
+    assert!(stream.end && expected.next().is_none());
 }

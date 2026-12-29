@@ -94,6 +94,7 @@ pub struct TreeSitterLanguageConfig {
     highlights: Query,
     styles: Vec<Option<TreeSitterCaptureStyle>>,
     folds: Option<Query>,
+    scopes: Option<Query>,
     brackets: Option<Query>,
     locals: Option<Query>,
     line: Option<&'static str>,
@@ -132,12 +133,20 @@ impl TreeSitterLanguageConfig {
             highlights,
             styles,
             folds: None,
+            scopes: None,
             brackets: None,
             locals: None,
             line: None,
             block: None,
             pairs: &[('(', ')'), ('[', ']'), ('{', '}')],
         })
+    }
+    /// Capture multiline declarations with `@scope` or a semantic `@scope.*` tag.
+    pub fn with_scopes_query(mut self, source: &str) -> Result<Self, TreeSitterError> {
+        self.scopes = Some(
+            Query::new(&self.language, source).map_err(|e| TreeSitterError::Query("scopes", e))?,
+        );
+        Ok(self)
     }
     /// Compile `@fold` or `@fold.*` captures.
     pub fn with_folds_query(mut self, source: &str) -> Result<Self, TreeSitterError> {
@@ -220,6 +229,12 @@ impl TreeSitterGrammar {
                         fret::HIGHLIGHTS_QUERY,
                     )
                     .and_then(|c| c.with_folds_query(fret::FOLDS_QUERY))
+                    .and_then(|c| c.with_scopes_query("
+                        [(component_declaration) (skin_declaration) (theme_declaration) (tokens_declaration)] @scope.component
+                        (function_declaration) @scope.function
+                        [(struct_declaration) (enum_declaration)] @scope.type
+                        (mod_override) @scope.module
+                        [(keymap_declaration) (choreography) (keyframes_declaration) (node_body) (handler_body)] @scope.block"))
                     .and_then(|c| c.with_brackets_query(fret::BRACKETS_QUERY))
                     .and_then(|c| c.with_locals_query(fret::LOCALS_QUERY))
                     .expect("bundled Fret grammar and queries must agree");

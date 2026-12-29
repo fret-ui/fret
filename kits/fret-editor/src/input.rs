@@ -294,9 +294,30 @@ impl EditorView {
         text_cache: &mut TextLayoutCache,
     ) -> EditorInputOutcome {
         self.last_commit_result = None;
+        // A press can refer to the last painted menu while preedit is starting.
+        if self.active_preedit().is_some() && self.frame.completion.hit(pos).is_some() {
+            return EditorInputOutcome {
+                press_owner: PointerPressOwner::Completion,
+                handled: true,
+                ..Default::default()
+            };
+        }
+        let painted = (self.frame.layout_generation() != 0)
+            .then(|| self.frame.hit_test_overlay(pos))
+            .flatten();
         self.ensure_frame(text_cache);
         self.pointer.drag_mode = DragMode::None;
         self.pointer.minimap_interaction.pointer_up();
+        let identity = |h: OverlayHitRegion| (h.layer(), h.id(), h.action());
+        if let Some(hit) = painted
+            && self.frame.hit_test_overlay(pos).map(identity) != Some(identity(hit))
+        {
+            return EditorInputOutcome {
+                handled: true,
+                needs_repaint: true,
+                ..Default::default()
+            };
+        }
         if let Some(row) = self.frame.completion.hit(pos)
             && let Some(session) = &mut self.ide.completion
             && session.item(row).is_some()

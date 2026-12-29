@@ -24,6 +24,8 @@ mod regex_nfa;
 pub use regex_nfa::*;
 mod search;
 pub use search::*;
+mod search_workspace;
+pub use search_workspace::*;
 mod ergonomics;
 pub use ergonomics::*;
 mod transaction;

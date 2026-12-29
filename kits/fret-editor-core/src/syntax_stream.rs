@@ -25,6 +25,8 @@ pub(super) struct Meter {
     steps: AtomicUsize,
     lines: AtomicUsize,
     pub(super) offset: AtomicUsize,
+    // Header lookahead reserves input bytes without advancing the lexer cursor.
+    visited: AtomicUsize,
     pub(super) processed: AtomicUsize,
 }
 impl Meter {
@@ -144,7 +146,7 @@ impl<'a> Bytes<'a> {
             // A failed lookahead may rewind (raw fences, attributes, JSON
             // keys). Revisiting a byte still consumes a scanner step.
             let end = self.start + (i + 1).min(self.len());
-            if end < meter.offset.load(Relaxed) {
+            if end < meter.visited.fetch_max(end, Relaxed) {
                 meter.work().await;
             } else {
                 meter.through(end).await;

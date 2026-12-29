@@ -20,6 +20,8 @@ mod theme;
 pub use theme::*;
 mod display_map;
 pub use display_map::*;
+mod sticky_scroll;
+pub use sticky_scroll::*;
 mod layers;
 pub use layers::*;
 mod keymap;

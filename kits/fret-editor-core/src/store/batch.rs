@@ -3,6 +3,33 @@
 use super::*;
 use std::{collections::BTreeSet, sync::Arc};
 
+/// Hard limit on combined forward and inverse payloads in an atomic batch.
+pub(crate) const MAX_BATCH_EDIT_BYTES: usize = 2 * DEFAULT_MAX_REPLACE_OUTPUT_BYTES;
+
+#[derive(Clone, Copy)]
+pub(super) struct BatchBudget {
+    inserted: usize,
+    deleted: usize,
+    combined: usize,
+}
+impl BatchBudget {
+    pub(super) fn charge(
+        &mut self,
+        inserted: usize,
+        deleted: usize,
+    ) -> Result<(), TransactionError> {
+        let error = TransactionError::BatchBudgetExceeded;
+        self.inserted = self.inserted.checked_sub(inserted).ok_or(error.clone())?;
+        self.deleted = self.deleted.checked_sub(deleted).ok_or(error.clone())?;
+        self.combined = self
+            .combined
+            .checked_sub(inserted)
+            .and_then(|n| n.checked_sub(deleted))
+            .ok_or(error)?;
+        Ok(())
+    }
+}
+
 /// Store-local identifier shared by the participating history entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BatchGroupId(u64);
@@ -137,10 +164,23 @@ impl EditorStore {
         &mut self,
         edits: Vec<BatchEdit>,
     ) -> Result<BatchCommitReceipt, BatchCommitError> {
+        self.commit_batch_limited(edits, MAX_BATCH_EDIT_BYTES, MAX_BATCH_EDIT_BYTES)
+    }
+    pub(crate) fn commit_batch_limited(
+        &mut self,
+        edits: Vec<BatchEdit>,
+        inserted: usize,
+        deleted: usize,
+    ) -> Result<BatchCommitReceipt, BatchCommitError> {
         use BatchCommitError::*;
         if edits.is_empty() {
             return Err(EmptyBatch);
         }
+        let mut remaining = BatchBudget {
+            inserted,
+            deleted,
+            combined: MAX_BATCH_EDIT_BYTES,
+        };
         let mut seen = BTreeSet::new();
         let mut prepared = Vec::with_capacity(edits.len());
         for (
@@ -179,7 +219,13 @@ impl EditorStore {
                     source,
                     tx.at_revision(expected_revision)
                         .with_history(HistoryPolicy::RecordSeparate),
-                    Preparation::Proposal,
+                    Preparation::Batch(remaining),
+                )
+                .map_err(|e| Rejected(i, e))?;
+            remaining
+                .charge(
+                    candidate.tx.changes.inserted_text().len(),
+                    candidate.inverse.inserted_text().len(),
                 )
                 .map_err(|e| Rejected(i, e))?;
             prepared.push(PreparedEdit {

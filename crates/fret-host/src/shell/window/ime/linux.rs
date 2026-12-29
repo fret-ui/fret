@@ -125,14 +125,7 @@ impl NativeWindow {
         stamp: ImeSessionStamp,
         ui: &HostedSurface,
     ) {
-        if let Some(next) = self.ime.stamp(stamp.surface, ui)
-            && stamp.same_document(next)
-            && self.ime.linux.advance(stamp, next)
-            && self.ime.linux.composing()
-            && let Some(snapshot) = self.ime.surrounding.as_mut().filter(|p| p.stamp == stamp)
-        {
-            snapshot.stamp = next;
-        }
+        self.ime.accept_linux_revision(stamp, ui);
     }
     pub(in crate::session) fn reject_linux_delete(&mut self) {
         self.ime.linux.reject_delete();
@@ -146,23 +139,42 @@ impl NativeWindow {
         before_bytes: usize,
         after_bytes: usize,
     ) -> bool {
-        let Some(stamp) = self.ime.stamp(surface, ui) else {
+        self.ime
+            .linux_delete(surface, ui, app, text, before_bytes, after_bytes)
+    }
+}
+impl ImeCache {
+    fn accept_linux_revision(&mut self, stamp: ImeSessionStamp, ui: &HostedSurface) {
+        if let Some(next) = self.stamp(stamp.surface, ui)
+            && stamp.same_document(next)
+            && self.linux.advance(stamp, next)
+            && self.linux.composing()
+            && let Some(snapshot) = self.surrounding.as_mut().filter(|p| p.stamp == stamp)
+        {
+            snapshot.stamp = next;
+        }
+    }
+    fn linux_delete(
+        &mut self,
+        surface: SurfaceId,
+        ui: &mut HostedSurface,
+        app: &mut impl crate::session::HostApp,
+        text: &mut fret_core::text::TextLayoutCache,
+        before_bytes: usize,
+        after_bytes: usize,
+    ) -> bool {
+        let Some(stamp) = self.stamp(surface, ui) else {
             return false;
         };
-        let composing = self.ime.linux.composing();
+        let composing = self.linux.composing();
         let committed = self
-            .ime
             .linux
             .committed_surrounding()
             .map(|(text, _)| text.to_owned());
-        if !self.ime.handoff.is_active()
-            || self
-                .ime
-                .surrounding
-                .as_ref()
-                .is_none_or(|s| s.stamp != stamp)
+        if !self.handoff.is_active()
+            || self.surrounding.as_ref().is_none_or(|s| s.stamp != stamp)
             || !matches!(
-                self.ime.linux.handle(
+                self.linux.handle(
                     stamp,
                     E::DeleteSurrounding {
                         before_bytes,
@@ -194,7 +206,7 @@ impl NativeWindow {
         let Some(target) = ImeTarget::current(surface, ui) else {
             return false;
         };
-        if self.ime.target.is_none_or(|old| {
+        if self.target.is_none_or(|old| {
             old != ImeTarget {
                 epoch: old.epoch,
                 ..target
@@ -202,9 +214,9 @@ impl NativeWindow {
         }) {
             return false;
         }
-        self.ime.target = Some(target);
-        self.ime.handoff.refresh_owner(Some(target));
-        let Some(next) = self.ime.stamp(surface, ui) else {
+        self.target = Some(target);
+        self.handoff.refresh_owner(Some(target));
+        let Some(next) = self.stamp(surface, ui) else {
             return false;
         };
         let Some(restored) = SurroundingSnapshot::new(next, ui) else {
@@ -220,10 +232,90 @@ impl NativeWindow {
         {
             return false;
         }
-        let Some(baseline) = &mut self.ime.surrounding else {
+        let Some(baseline) = &mut self.surrounding else {
             return false;
         };
         baseline.stamp = next;
-        self.ime.linux.advance(stamp, next) && *baseline == restored
+        self.linux.advance(stamp, next) && *baseline == restored
+    }
+}
+
+#[test]
+fn wayland_republishes_linked_commits_and_cancels_before_surrounding_delete() {
+    use super::super::window_seam::tests::FakeWindow;
+    use crate::session::HostApp;
+    let id = SurfaceId::ROOT;
+    for primary in [0, 1] {
+        let (mut ui, mut text, mut app, node) = super::ime_session_tests::linked_editor(primary);
+        let platform = FakeWindow::default();
+        let mut cache = ImeCache::default();
+        let mapping = SurfaceCoordinates::new([240, 80], 1., 1.).mapping();
+        cache.settle_target(
+            Some((id, &ui)),
+            ime_query_for(&ui, &mut text),
+            mapping,
+            &platform,
+        );
+        let initial = cache.admit_event(id, &ui, &Ime::Enabled).unwrap();
+        for event in [
+            Ime::Preedit("拼".into(), None),
+            Ime::Commit("值🚀".into()),
+            Ime::Preedit("再".into(), None),
+        ] {
+            let stamp = cache.stamp(id, &ui).unwrap();
+            let packet = cache.linux_input(stamp, event).unwrap();
+            let req = crate::text_surface::ime_request(ui.custom_ime().unwrap(), &packet).unwrap();
+            assert!(app.custom_text_input(id, &mut ui, node, req));
+            app.sync_custom_ime(id, &mut ui, &mut text);
+            cache.accept_linux_revision(stamp, &ui);
+            cache.settle_target(
+                Some((id, &ui)),
+                ime_query_for(&ui, &mut text),
+                mapping,
+                &platform,
+            );
+            assert_eq!(
+                cache.stamp(id, &ui).unwrap().ime_session_epoch,
+                initial.ime_session_epoch
+            );
+        }
+        assert_eq!(
+            cache.linux.committed_surrounding(),
+            Some(("值🚀|值🚀", [[7; 2], [15; 2]][primary]))
+        );
+        assert!(cache.linux_delete(id, &mut ui, &mut app, &mut text, 4, 0));
+        assert!(!cache.linux.composing());
+        assert!(app.0.active_preedit().is_none());
+        assert!(cache.surrounding.as_ref().unwrap().contains_delete(4, 0));
+        let owner = cache.stamp(id, &ui).unwrap();
+        let expected = ui.custom_ime().unwrap().input_stamp().unwrap();
+        assert!(app.custom_text_input(
+            id,
+            &mut ui,
+            node,
+            fret_core::text::TextInputRequest::DeleteSurrounding {
+                expected_target: expected.target,
+                expected_content: expected.content,
+                expected_composition: expected.composition,
+                before_bytes: 4,
+                after_bytes: 0,
+            }
+        ));
+        app.sync_custom_ime(id, &mut ui, &mut text);
+        cache.accept_linux_revision(owner, &ui);
+        cache.settle_target(
+            Some((id, &ui)),
+            ime_query_for(&ui, &mut text),
+            mapping,
+            &platform,
+        );
+        assert_eq!(
+            cache.linux.committed_surrounding(),
+            Some([("值|值🚀", [3; 2]), ("值🚀|值", [11; 2])][primary])
+        );
+        assert_eq!(
+            cache.stamp(id, &ui).unwrap().ime_session_epoch,
+            initial.ime_session_epoch
+        );
     }
 }

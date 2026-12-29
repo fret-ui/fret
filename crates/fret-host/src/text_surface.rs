@@ -152,6 +152,7 @@ pub enum TextGesture<'a> {
     Delete,
     Newline,
     Tab,
+    BackTab,
     Escape,
     Horizontal(bool),
     Vertical(isize),
@@ -235,9 +236,13 @@ impl TextSurfaceHostBridge {
         self
     }
     /// Delegate unmarked keyboard typing when a view must distribute it across cursors.
-    /// Composition commits always go to the primary input target.
+    /// The recipient should use `TextInputTarget::type_text` for delegated typing.
+    /// Only the projection can authorize linked composition commits.
     pub fn set_multi_cursor(&mut self, active: bool) {
-        self.multi_cursor = active;
+        if self.multi_cursor != active {
+            self.ime = None;
+            self.multi_cursor = active;
+        }
     }
     pub fn node(&self) -> NodeId {
         self.node
@@ -541,6 +546,8 @@ impl TextSurfaceHostBridge {
             && ui.custom_ime().is_some_and(|s| {
                 s.node() == self.node
                     && s.stamp == Some(status.stamp())
+                    && s.expects_receipt == target.supports_commit_receipts()
+                    && s.last_receipt.is_some() == target.has_commit_receipt()
                     && s.ime_epoch() == self.epoch
             })
         {
@@ -575,10 +582,11 @@ impl TextSurfaceHostBridge {
         .with_clipped(clipped)
         .with_surrounding(p.text(), anchor, cursor);
         snapshot.stamp = Some(p.stamp());
-        #[cfg(target_os = "macos")]
-        {
-            snapshot.multi_cursor = self.multi_cursor;
-        }
+        snapshot.multi_cursor = self.multi_cursor;
+        snapshot.linked_targets = p.has_linked_targets();
+        snapshot.committed_target = Some(p.committed_target());
+        snapshot.expects_receipt = target.supports_commit_receipts();
+        snapshot.last_receipt = target.last_commit_receipt();
         snapshot.origin_utf16 = p.window_origin_utf16();
         snapshot.marked_utf16 = p.marked().map(|m| {
             let r = m.range();
@@ -793,6 +801,7 @@ impl TextSurfaceHostBridge {
                             | Delete
                             | Newline
                             | Tab
+                            | BackTab
                     ) && !rights.can_edit())
                 {
                     response.consumed = true;
@@ -859,7 +868,11 @@ pub(crate) fn ime_request(
     use TextInputRequest::*;
     let expected = snapshot.stamp?;
     Some(match event {
-        InputEvent::TextCommit(text) if text.is_empty() && !snapshot.is_composing() => return None,
+        InputEvent::TextCommit(text)
+            if text.is_empty() && !snapshot.is_composing() && !snapshot.linked_targets =>
+        {
+            return None;
+        }
         InputEvent::TextCommit(text) if snapshot.is_composing() => CommitComposition {
             expected,
             text: text.as_str().into(),
@@ -921,6 +934,7 @@ fn key(stroke: &KeyStroke, platform: ShortcutPlatform) -> Option<TextGesture<'st
     Some(match stroke.key {
         KeyCode::Backspace => Backspace,
         KeyCode::Delete => Delete,
+        KeyCode::Tab if stroke.modifiers.shift => BackTab,
         KeyCode::Tab => Tab,
         KeyCode::Escape => Escape,
         KeyCode::Enter | KeyCode::NumpadEnter => Newline,

@@ -42,6 +42,7 @@ impl EditorView {
             return;
         }
         self.detached = true;
+        self.input.receipt = None;
         self.pointer.drag_mode = DragMode::None;
         self.ide.pending.clear();
         self.ide.transition = None;
@@ -75,6 +76,7 @@ impl EditorView {
         }
         let anchor = self.reading_anchor();
         let old = std::mem::replace(&mut self.rope, rope);
+        self.input.receipt = None;
         self.revision = revision;
         self.invalidate_overview_cache();
         self.pending_selection = false;
@@ -103,7 +105,7 @@ impl EditorView {
         self.max_content_width = 0.;
         self.needs_layout = true;
         self.sync_ide_after_edit(&old, desc, mapping);
-        self.remap_language(&old, desc);
+        self.remap_language(&old, desc, endings);
     }
     pub(super) fn synchronize(&mut self) {
         let shared = Rc::clone(&self.store);
@@ -114,13 +116,15 @@ impl EditorView {
             self.detach();
             return;
         };
+        let mut approved_write = None;
         let changed = self.revision != d.revision();
         if changed {
             self.pending_selection = false;
         }
         if !self.pending_selection && self.selection != *view.selection() {
+            self.input.receipt = None;
             if !changed {
-                self.ide.snippet.detach_mirrors();
+                self.ide.snippet.move_selection(view.selection());
             }
             self.selection.clone_from(view.selection());
             self.input.selection_gen += 1;
@@ -136,10 +140,13 @@ impl EditorView {
                 self.set_ghost_text("");
             }
             let approved = pending.filter(|p| {
-                view.approved_proposal(d.revision()).is_some() && self.selection == p.selection
+                view.approved_proposal(d.revision()) == settled && self.selection == p.selection
             });
             let (mapping, transition) = match approved {
-                Some(p) => (p.mapping, p.transition.map(|t| (t, p.generations))),
+                Some(p) => {
+                    approved_write = p.write;
+                    (p.mapping, p.transition.map(|t| (t, p.generations)))
+                }
                 None => (EditMapping::Ordinary, None),
             };
             let rebase = d.revision_log().rebase_since(self.revision);
@@ -162,6 +169,9 @@ impl EditorView {
         });
         let composition = view.composition();
         let import = changed || !self.matches_composition(composition);
+        if import {
+            self.input.receipt = None;
+        }
         let clauses = if import
             && composition.is_some_and(|c| {
                 self.input.generation == Some(c.generation())
@@ -185,6 +195,7 @@ impl EditorView {
                 .all_collapsed_ranges_including_nested()
                 .eq(view.folds().all_collapsed_ranges_including_nested())
         {
+            self.work.folds_dirty = true;
             self.change_folds(|f| *f = view.folds().clone());
             self.needs_layout = true;
         }
@@ -199,6 +210,12 @@ impl EditorView {
             pre.reversed = c.reversed();
             self.install_preedit(pre, c.generation(), c.linked().to_vec());
             self.input.clauses = clauses;
+        }
+        if let Some(write) = approved_write
+            && composition.is_none()
+        {
+            self.publish_input(write);
+            self.refresh_input();
         }
         drop(store);
         if self.background.revision != self.revision {
@@ -232,15 +249,15 @@ impl EditorView {
     }
     /// Replace cursors and retire any current composition.
     pub fn set_selection(&mut self, s: SelectionSet) {
+        self.input.receipt = None;
         self.last_commit_result = None;
         self.cancel_preedit();
         self.selection = s.normalize(&self.rope);
         self.selection_changed();
     }
     pub(super) fn selection_changed(&mut self) {
-        if !self.ide.snippet.linked(&self.selection) {
-            self.ide.snippet.detach_mirrors();
-        }
+        self.input.receipt = None;
+        self.ide.snippet.move_selection(&self.selection);
         self.input.selection_gen += 1;
         self.needs_layout = true;
         self.pending_selection = true;
@@ -262,6 +279,7 @@ impl EditorView {
         &mut self,
         op: impl FnOnce(&mut Self) -> Result<bool, TransactionError>,
     ) -> Result<bool, TransactionError> {
+        self.input.receipt = None;
         self.last_commit_result = None;
         let result = op(self);
         self.ide.transition = None;
@@ -318,6 +336,14 @@ impl EditorView {
     /// Redo and report the exact transaction receipt.
     pub fn redo_with_outcome(&mut self) -> EditorCommitResult {
         self.execute_command_with_outcome(CommandId::Redo, 0)
+    }
+    /// Select an alternative and return its exact transaction receipt.
+    pub fn select_snippet_choice_with_outcome(
+        &mut self,
+        choice_index: usize,
+        time_ms: u64,
+    ) -> EditorCommitResult {
+        self.outcome_of(|v| v.select_snippet_choice(choice_index, time_ms))
     }
     /// Accept the selected completion and report the exact transaction receipt.
     pub fn commit_completion_with_outcome(&mut self, time: u64) -> EditorCommitResult {
@@ -420,6 +446,7 @@ impl EditorView {
         origin: EditOrigin,
         policy: HistoryPolicy,
     ) -> EditorCommitResult {
+        self.input.receipt = None;
         self.last_commit_result = None;
         if !changes.is_empty() {
             if changes.inserted_text().len() > self.config.max_paste_expanded_bytes {
@@ -448,6 +475,7 @@ impl EditorView {
         id: ProposalId,
         decision: HostSettlementDecision,
     ) -> EditorCommitResult {
+        self.input.receipt = None;
         self.last_commit_result = None;
         if !self
             .try_document()
@@ -483,16 +511,22 @@ impl EditorView {
     }
     fn parallel_mapping(&self, ranges: &[Range<usize>], texts: &[String]) -> EditMapping {
         if !self.ide.snippet.can_map_parallel(&self.selection)
-            || !self
-                .selection
-                .iter()
-                .map(|r| r.range())
-                .eq(ranges.iter().cloned())
+            || ranges.len() != self.ide.snippet.ranges().count()
+            || !texts.windows(2).all(|w| w[0] == w[1])
         {
             return EditMapping::Ordinary;
         }
+        let mut relative = None;
         let mut boundaries = ide::Boundaries::default();
-        for (range, text) in ranges.iter().zip(texts) {
+        for ((range, text), owner) in ranges.iter().zip(texts).zip(self.ide.snippet.ranges()) {
+            if range.start < owner.start || range.end > owner.end {
+                return EditMapping::Ordinary;
+            }
+            let local = range.start - owner.start..range.end - owner.start;
+            if relative.as_ref().is_some_and(|r| *r != local) {
+                return EditMapping::Ordinary;
+            }
+            relative = Some(local);
             boundaries.push(range.start, range.end, text.len());
         }
         EditMapping::Parallel(boundaries)
@@ -522,6 +556,10 @@ impl EditorView {
             TransactionOutcome::Unchanged => expected.is_empty(),
             _ => false,
         };
+        // The store binds approval to this immutable proposal's canonical
+        // changes, selection generation and base revision. Retain evidence
+        // only if those proposed changes and selection equal our own plan.
+        let write = self.input.write.take().filter(|_| exact);
         let mapping = if exact {
             mapping
         } else {
@@ -537,7 +575,7 @@ impl EditorView {
         if let TransactionOutcome::Proposed(p) = outcome {
             self.synchronize();
             let transition = self.ide.transition.take();
-            if transition.is_none() && matches!(mapping, EditMapping::Ordinary) {
+            if write.is_none() && transition.is_none() && matches!(mapping, EditMapping::Ordinary) {
                 return Ok(());
             }
             // Bound both halves of the continuation. Supersede the oldest live proposal.
@@ -552,6 +590,7 @@ impl EditorView {
             self.ide.pending.insert(
                 p.proposal_id(),
                 Pending {
+                    write,
                     attachment: self.input.session,
                     transition: transition.filter(|_| compatible),
                     generations,
@@ -561,6 +600,15 @@ impl EditorView {
             );
         } else {
             self.reflect_outcome(outcome, mapping)?;
+            if let Some(write) = write
+                && matches!(
+                    outcome,
+                    TransactionOutcome::Committed(_)
+                        | TransactionOutcome::CommittedWithFollowUpError { .. }
+                )
+            {
+                self.publish_input(write);
+            }
             if let Some(t) = self.ide.transition.take()
                 && compatible
                 && selection.as_ref() == Some(&self.selection)
@@ -607,6 +655,16 @@ impl EditorView {
         self.edit_operation(|view| {
             view.synchronize();
             view.require_attachment()?;
+            if view.ide.snippet.linked(&view.selection) {
+                let insert = match command {
+                    CommandId::InsertNewline => Some(("\n", BeforeInputKind::InsertLineBreak)),
+                    CommandId::InsertTab => Some(("\t", BeforeInputKind::InsertText)),
+                    _ => None,
+                };
+                if let Some((text, kind)) = insert {
+                    return view.insert_batch(text, kind, HistoryGroupKind::Isolated, time_ms);
+                }
+            }
             let plan = plan_command_edit(
                 &view.rope,
                 &view.selection,
@@ -670,6 +728,16 @@ impl EditorView {
         group: HistoryGroupKind,
         time: u64,
     ) -> Result<bool, TransactionError> {
+        self.planned_with_inserts(edit, None, kind, group, time)
+    }
+    fn planned_with_inserts(
+        &mut self,
+        edit: MultiCursorEdit,
+        inserts: Option<Vec<String>>,
+        kind: BeforeInputKind,
+        group: HistoryGroupKind,
+        time: u64,
+    ) -> Result<bool, TransactionError> {
         self.require_attachment()?;
         let (changes, selection) = edit.into_parts();
         if changes.inserted_text().len() > self.config.max_paste_expanded_bytes {
@@ -678,8 +746,45 @@ impl EditorView {
         if changes.is_empty() {
             return self.apply_change_set(&changes, selection, time, group);
         }
-        let ranges: Vec<_> = changes.edits().map(|e| e.from..e.to).collect();
-        let mut texts: Vec<_> = changes.edits().map(|e| e.insert.to_owned()).collect();
+        // Generated commands retain per-cursor strings and their own caret placement.
+        // Never try to split the canonical inserted text at guessed byte offsets.
+        let logical = inserts.filter(|_| self.ide.snippet.linked(&self.selection));
+        // Adjacent deletes have already coalesced in the kernel. Recover
+        // their logical boundaries only if they reproduce the canonical edit.
+        let mut ranges: Vec<_> = if logical.is_some() {
+            self.selection.iter().map(|s| s.range()).collect()
+        } else {
+            changes.edits().map(|e| e.from..e.to).collect()
+        };
+        if self.ide.snippet.linked(&self.selection)
+            && changes.inserted_text().is_empty()
+            && ranges.len() < self.selection.len()
+        {
+            let raw: Vec<_> = self
+                .selection
+                .iter()
+                .map(|s| match kind {
+                    BeforeInputKind::DeleteContentBackward if s.is_collapsed() => {
+                        prev_grapheme_boundary_rope(&self.rope, s.head)..s.head
+                    }
+                    BeforeInputKind::DeleteContentForward if s.is_collapsed() => {
+                        s.head..next_grapheme_boundary_rope(&self.rope, s.head)
+                    }
+                    _ => s.range(),
+                })
+                .collect();
+            if ChangeSet::from_edits(
+                self.rope.len_bytes(),
+                raw.iter().map(|r| TextEdit::replace(r.start, r.end, "")),
+            )
+            .is_ok_and(|c| c.desc() == changes.desc())
+            {
+                ranges = raw;
+            }
+        }
+        let mut texts =
+            logical.unwrap_or_else(|| changes.edits().map(|e| e.insert.to_owned()).collect());
+        texts.resize(ranges.len(), String::new());
         let mut rewritten = false;
         match self.evaluate_hook_decision(kind, changes.inserted_text(), &ranges, &texts) {
             BeforeInputDecision::Reject => return self.reject_edit(),
@@ -696,10 +801,10 @@ impl EditorView {
             return self.reject_edit();
         };
         if rewritten
-            || !changes
-                .edits()
-                .map(|e| e.insert)
-                .eq(final_texts.iter().map(String::as_str))
+            || !final_texts
+                .iter()
+                .flat_map(|s| s.bytes())
+                .eq(changes.inserted_text().bytes())
         {
             return self.replace_many(&ranges, &final_texts, time, group);
         }
@@ -746,21 +851,27 @@ impl EditorView {
     }
     fn generated(
         &mut self,
-        plan: Result<MultiCursorEdit, ChangeError>,
+        plan: Result<(MultiCursorEdit, Vec<String>), ChangeError>,
         kind: BeforeInputKind,
         time: u64,
     ) -> Result<bool, TransactionError> {
         match plan {
             Err(ChangeError::ExpansionLimit) => self.reject_edit(),
             Err(error) => Err(error.into()),
-            Ok(edit) => self.planned(edit, kind, HistoryGroupKind::Isolated, time),
+            Ok((edit, inserts)) => self.planned_with_inserts(
+                edit,
+                Some(inserts),
+                kind,
+                HistoryGroupKind::Isolated,
+                time,
+            ),
         }
     }
     /// Insert a language-aware pair or step past a closer.
     pub fn insert_pair_or_skip(&mut self, ch: char, time: u64) -> Result<bool, TransactionError> {
         self.edit_operation(|view| {
             view.generated(
-                plan_insert_pair_or_skip_bounded(
+                plan_insert_pair_or_skip_with_inserts(
                     &view.rope,
                     &view.selection,
                     ch,
@@ -782,7 +893,7 @@ impl EditorView {
                 );
             }
             view.generated(
-                plan_smart_newline_bounded(
+                plan_smart_newline_with_inserts(
                     &view.rope,
                     &view.selection,
                     unit,
@@ -799,16 +910,20 @@ impl EditorView {
             let Some(prefix) = view.grammar.line_comment() else {
                 return Ok(false);
             };
-            view.generated(
-                plan_toggle_line_comment_bounded(
-                    &view.rope,
-                    &view.selection,
-                    prefix,
-                    view.config.max_paste_expanded_bytes,
+            match plan_toggle_line_comment_bounded(
+                &view.rope,
+                &view.selection,
+                prefix,
+                view.config.max_paste_expanded_bytes,
+            ) {
+                Err(ChangeError::ExpansionLimit) => view.reject_edit(),
+                result => view.planned(
+                    result?,
+                    BeforeInputKind::InsertReplacement,
+                    HistoryGroupKind::Isolated,
+                    time,
                 ),
-                BeforeInputKind::InsertReplacement,
-                time,
-            )
+            }
         })
     }
     /// Insert at every cursor with batch policy validation and a checked expansion budget.
@@ -863,7 +978,8 @@ impl EditorView {
         time: u64,
     ) -> Result<bool, TransactionError> {
         let count = self.selection.len();
-        if self.before_input_hook.is_none()
+        if self.input.recording.is_none()
+            && self.before_input_hook.is_none()
             && self.within_expanded_byte_budget(count.checked_mul(text.len()))
             && !self.ide.snippet.active()
         {
@@ -874,7 +990,8 @@ impl EditorView {
             };
             return self.planned(plan, kind, group, time);
         }
-        let ranges: Vec<_> = self.selection.iter().map(|r| r.range()).collect();
+        let ranges = self.ide.snippet.targets(&self.selection);
+        let count = ranges.len();
         let distribute = |s: &str| -> Option<Vec<String>> {
             if kind == BeforeInputKind::InsertPaste
                 && let Some(rows) = distribute_paste_lines(s, count)
@@ -907,7 +1024,7 @@ impl EditorView {
         };
         self.replace_many(&ranges, &texts, time, group)
     }
-    fn replace_many(
+    pub(super) fn replace_many(
         &mut self,
         ranges: &[Range<usize>],
         texts: &[String],
@@ -931,16 +1048,26 @@ impl EditorView {
         let carets = ranges.iter().zip(texts).map(|(r, s)| {
             let at = r.start.saturating_add_signed(shift) + s.len();
             shift = at as isize - r.end as isize;
-            SelectionRange::caret(next.snap_boundary_ceil(at))
+            SelectionRange::caret(snap_grapheme_ceil_rope(&next, at))
         });
-        let selection = SelectionSet::from_ranges(carets, self.selection.primary_index(), &next);
-        self.submit(
+        let primary = if ranges.len() == self.selection.len() {
+            self.selection.primary_index()
+        } else {
+            ranges
+                .iter()
+                .position(|r| r == &self.selection.primary().range())
+                .unwrap_or(0)
+        };
+        let selection = SelectionSet::from_ranges(carets, primary, &next);
+        self.input.write = self.plan_input(ranges, texts, primary);
+        let handled = self.submit(
             &changes,
             selection,
             time,
             group,
             self.parallel_mapping(ranges, texts),
-        )
+        )?;
+        Ok(handled)
     }
     pub(super) fn after(&self, changes: &ChangeSet) -> Result<Rope, ChangeError> {
         let mut next = self.rope.clone();
@@ -963,6 +1090,7 @@ impl EditorView {
         self.input.composition_gen += 1;
         self.needs_layout = true;
         if let Some(f) = self.input.ime_saved_folds.take() {
+            self.work.folds_dirty = true;
             self.change_folds(|folds| *folds = f);
         }
     }
@@ -972,6 +1100,7 @@ impl EditorView {
         &mut self,
         preedit: Option<ActivePreedit>,
     ) -> Result<(), TransactionError> {
+        self.input.receipt = None;
         self.last_commit_result = None;
         self.require_attachment()?;
         let Some(pre) = preedit else {
@@ -1000,6 +1129,7 @@ impl EditorView {
     /// Starts or updates a composition, returning the token for its asynchronous commit.
     /// Empty preedit text keeps the composition live. Use `ime_set_preedit(None)` to cancel.
     pub fn ime_begin_or_update(&mut self, mut pre: ActivePreedit) -> Result<u64, TransactionError> {
+        self.input.receipt = None;
         self.last_commit_result = None;
         self.synchronize();
         self.flush_selection()?;
@@ -1092,6 +1222,7 @@ impl EditorView {
             .is_none_or(|old| old.joins_base_break(&self.rope) != pre.joins_base_break(&self.rope))
         {
             if let Some(folds) = self.input.ime_saved_folds.take() {
+                self.work.folds_dirty = true;
                 self.change_folds(|f| *f = folds);
             }
             let range = pre.replace_range();
@@ -1100,6 +1231,7 @@ impl EditorView {
             let end = self.rope.byte_to_line(range.end);
             if start < end || self.viewport.folds().is_line_hidden(start) {
                 let original = self.viewport.folds().clone();
+                self.work.folds_dirty = true;
                 self.change_folds(|folds| {
                     folds.fold_all(
                         original
@@ -1170,14 +1302,21 @@ impl EditorView {
                 .as_ref()
                 .ok_or(TransactionError::InvalidComposition)?
                 .replace_range();
-            let linked = !view.input.linked.is_empty();
+            let linked = view.ide.snippet.linked(&view.selection)
+                && target == view.selection.primary().range();
             let mut ranges: Vec<_> = view
                 .input
                 .linked
                 .iter()
                 .map(|r| r.start.0..r.end.0)
                 .collect();
-            ranges.insert(ranges.partition_point(|r| r.start < target.start), target);
+            ranges.insert(
+                ranges.partition_point(|r| r.start < target.start),
+                target.clone(),
+            );
+            if linked {
+                ranges = view.ide.snippet.targets(&view.selection);
+            }
             if !view.within_expanded_byte_budget(text.len().checked_mul(ranges.len())) {
                 return view.reject_edit();
             }
@@ -1209,12 +1348,11 @@ impl EditorView {
             ) else {
                 return view.reject_edit();
             };
-            if linked {
-                // A shared scalar limit may strip only the last mirror. Never split a linked edit.
-                if !final_texts.windows(2).all(|w| w[0] == w[1]) {
-                    return view.reject_edit();
-                }
-            }
+            let primary = ranges
+                .iter()
+                .position(|r| r == &target)
+                .ok_or(TransactionError::InvalidComposition)?;
+            view.input.write = view.plan_input(&ranges, &final_texts, primary);
             let mut store = view.store.borrow_mut();
             if !view.matches_composition(
                 store
@@ -1229,24 +1367,23 @@ impl EditorView {
                 .generation
                 .ok_or(TransactionError::InvalidComposition)?;
             let mapping = view.parallel_mapping(&ranges, &final_texts);
-            let expected = if linked && matches!(mapping, EditMapping::Parallel(_)) {
-                Some(
-                    view.selection
-                        .build_insert_text(&view.rope, &final_texts[0])?
-                        .into_parts(),
-                )
+            let sites = if linked && ranges.len() > view.selection.len() {
+                ranges.as_slice()
             } else {
-                None
+                &[]
             };
-            let outcome = store.commit_composition(view.key, g, &final_texts[0], time_ms)?;
+            let (outcome, plan) = store.commit_composition_with_sites(
+                view.key,
+                g,
+                &final_texts[0],
+                time_ms,
+                sites,
+            )?;
             drop(store);
             view.restore_preedit();
-            if let Some((changes, selection)) = expected {
-                view.reflect_submission(&outcome, &changes, Some(selection), mapping)?;
-                view.record_handled(outcome)
-            } else {
-                view.finish(outcome, EditMapping::Ordinary)
-            }
+            let (changes, selection) = plan.into_parts();
+            view.reflect_submission(&outcome, &changes, Some(selection), mapping)?;
+            view.record_handled(outcome)
         })
     }
     pub(super) fn within_expanded_byte_budget(&self, expanded_bytes: Option<usize>) -> bool {
@@ -1292,6 +1429,17 @@ impl EditorView {
     }
 
     pub(super) fn enforce_policy_on_edits(
+        &self,
+        kind: BeforeInputKind,
+        ranges: &[Range<usize>],
+        proposed: Vec<String>,
+    ) -> Option<Vec<String>> {
+        let uniform = (self.ide.snippet.linked(&self.selection) || !self.input.linked.is_empty())
+            && ranges.len() > 1;
+        let texts = self.rewrite_edits(kind, ranges, proposed)?;
+        (!uniform || texts.windows(2).all(|w| w[0] == w[1])).then_some(texts)
+    }
+    fn rewrite_edits(
         &self,
         kind: BeforeInputKind,
         ranges: &[Range<usize>],

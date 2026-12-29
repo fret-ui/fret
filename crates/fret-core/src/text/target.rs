@@ -316,9 +316,33 @@ pub struct PublicTextInputProjection {
     clipped: bool,
     multiline: bool,
     readonly: bool,
+    linked_targets: bool,
+    committed_target: Option<Utf16Range>,
 }
 
 impl PublicTextInputProjection {
+    /// Record the source interval hidden by a projected preedit.
+    #[must_use]
+    pub fn with_committed_target(mut self, range: Utf16Range) -> Self {
+        self.committed_target = Some(range);
+        self
+    }
+    /// Absolute source interval for a selection or composition commit.
+    pub fn committed_target(&self) -> Utf16Range {
+        let [a, b] = self.selection_utf16;
+        self.committed_target
+            .unwrap_or(Utf16Range::new(a.min(b), a.max(b)))
+    }
+    /// Indicate that one input may also edit ranges outside the primary selection.
+    #[must_use]
+    pub fn with_linked_targets(mut self, linked: bool) -> Self {
+        self.linked_targets = linked;
+        self
+    }
+    /// Whether secondary ranges participate in the input transaction.
+    pub fn has_linked_targets(&self) -> bool {
+        self.linked_targets
+    }
     /// Verifies a bounded UTF-8 excerpt and derives directed absolute UTF-16 endpoints
     /// from absolute anchor and focus bytes, preventing inconsistent offset pairs.
     pub fn new(
@@ -357,6 +381,8 @@ impl PublicTextInputProjection {
             clipped: false,
             multiline: false,
             readonly: false,
+            linked_targets: false,
+            committed_target: None,
         })
     }
 
@@ -720,8 +746,69 @@ impl TextInputStatus {
     }
 }
 
+/// Immutable evidence of one published input transaction. All offsets are absolute.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextInputCommitReceipt {
+    source_stamp: TextInputStamp,
+    result_revision: u64,
+    primary_replaced_utf16: Utf16Range,
+    inserted_text: std::sync::Arc<str>,
+    post_primary_selection_utf16: [usize; 2],
+    prefix_delta_utf16: isize,
+    linked_mirrors: bool,
+}
+impl TextInputCommitReceipt {
+    /// Record a completed transaction using pre-edit coordinates for its target.
+    pub fn new(
+        source_stamp: TextInputStamp,
+        result_revision: u64,
+        primary_replaced_utf16: Utf16Range,
+        inserted_text: String,
+        post_primary_selection_utf16: [usize; 2],
+        prefix_delta_utf16: isize,
+        linked_mirrors: bool,
+    ) -> Self {
+        Self {
+            source_stamp,
+            result_revision,
+            primary_replaced_utf16,
+            inserted_text: inserted_text.into(),
+            post_primary_selection_utf16,
+            prefix_delta_utf16,
+            linked_mirrors,
+        }
+    }
+    accessors! {
+    /// Accepted request credentials.
+    pub fn source_stamp(&self)->TextInputStamp = self.source_stamp;
+    /// Published document revision.
+    pub fn result_revision(&self)->u64 = self.result_revision;
+    /// Replaced interval in the committed source document.
+    pub fn primary_replaced_utf16(&self)->Utf16Range = self.primary_replaced_utf16;
+    /// Exact primary insertion after input policy.
+    pub fn inserted_text(&self)->&str = &self.inserted_text;
+    /// Directed primary selection after publication.
+    pub fn post_primary_selection_utf16(&self)->[usize;2] = self.post_primary_selection_utf16;
+    /// Signed displacement from earlier edits.
+    pub fn prefix_delta_utf16(&self)->isize = self.prefix_delta_utf16;
+    /// Whether the transaction also wrote secondary sites.
+    pub fn linked_mirrors(&self)->bool = self.linked_mirrors;
+    }
+}
 /// Editor-owned bidirectional input. Protected targets must refuse text queries.
 pub trait TextInputTarget {
+    /// Whether native clients must require exact evidence for every public commit.
+    fn supports_commit_receipts(&self) -> bool {
+        false
+    }
+    /// Evidence for the last public committed input, if still current.
+    fn last_commit_receipt(&self) -> Option<TextInputCommitReceipt> {
+        None
+    }
+    /// Check publication validity without copying the accepted text on warm frames.
+    fn has_commit_receipt(&self) -> bool {
+        self.last_commit_receipt().is_some()
+    }
     /// Revoke local composition and invalidate any callbacks for a retired surface.
     fn retire_surface(&mut self) {}
     /// Freezes the current public or protected view.

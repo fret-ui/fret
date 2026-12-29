@@ -755,12 +755,13 @@ fn sequential_native_input_without_layout() {
                 after_bytes: 0,
             })
             .unwrap();
-            assert_eq!(public(&v).text(), "文");
+            assert_eq!(public(&v).text(), "字文");
+            assert_eq!(public(&v).selection_utf16(), [1, 0]);
             let s = stamp(&v);
             v.apply_input(ReplaceRange {
                 expected_target: s.target,
                 expected_content: s.content,
-                range_utf16: Utf16Range::new(0, 1),
+                range_utf16: Utf16Range::new(0, 2),
                 text: "new".into(),
             })
             .unwrap();

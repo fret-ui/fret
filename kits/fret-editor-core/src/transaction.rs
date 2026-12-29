@@ -176,6 +176,8 @@ pub enum TransactionError {
     InvalidComposition,
     /// A reaction would exceed the depth cap.
     FollowUpDepthExceeded,
+    /// Cumulative candidate and inverse payloads exceeded the atomic batch limit.
+    BatchBudgetExceeded,
     /// This step requires store-wide grouped traversal.
     BatchRequired(crate::BatchGroupId),
 }

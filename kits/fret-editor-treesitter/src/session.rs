@@ -60,6 +60,7 @@ enum Stage {
     Parse,
     Highlights,
     Folds,
+    Scopes,
     Brackets,
     Publish,
 }
@@ -227,11 +228,15 @@ impl Job {
         )?;
         meter.borrow_mut().progress.high_water = rope.len_bytes();
         let mut builder = DocumentSyntaxBuilder::new(rope.clone(), self.config.id);
+        if self.config.scopes.is_some() {
+            builder.use_explicit_scopes();
+        }
         let mut pairs = BTreeMap::new();
         let mut cursor = QueryCursor::new();
         for (stage, query) in [
             (Stage::Highlights, Some(&self.config.highlights)),
             (Stage::Folds, self.config.folds.as_ref()),
+            (Stage::Scopes, self.config.scopes.as_ref()),
             (Stage::Brackets, self.config.brackets.as_ref()),
         ] {
             let Some(query) = query else { continue };
@@ -282,7 +287,48 @@ impl Job {
                         }
                         Stage::Folds if name == "fold" || name.starts_with("fold.") => {
                             let last = rope.byte_to_line(node.end_byte() - 1);
-                            builder.fold(StructuralFold::new(first, last, fold_kind(name, node)));
+                            use fret_editor_core::ScopeHeaderKind as K;
+                            let fold = fold_kind(name, node);
+                            let kind = match name.strip_prefix("fold.").unwrap_or(node.kind()) {
+                                "module"
+                                | "mod_item"
+                                | "module_declaration"
+                                | "mod_override"
+                                | "namespace_definition" => K::Module,
+                                "type" | "struct_item" | "enum_item" | "impl_item"
+                                | "class_declaration" | "struct_declaration"
+                                | "enum_declaration" | "struct_body" | "enum_body" => K::Type,
+                                "component"
+                                | "component_declaration"
+                                | "skin_declaration"
+                                | "theme_declaration"
+                                | "tokens_declaration"
+                                | "component_body"
+                                | "skin_body" => K::Component,
+                                "function_item"
+                                | "function_definition"
+                                | "function_declaration"
+                                | "method_declaration" => K::Function,
+                                _ if fold == FoldKind::Function => K::Function,
+                                _ => K::Block,
+                            };
+                            builder.scoped_fold(StructuralFold::new(first, last, fold), kind);
+                        }
+                        Stage::Scopes => {
+                            use fret_editor_core::{ScopeHeader, ScopeHeaderKind as K};
+                            let kind = match name {
+                                "scope.module" => K::Module,
+                                "scope.type" => K::Type,
+                                "scope.function" => K::Function,
+                                "scope.component" => K::Component,
+                                "scope" | "scope.block" => K::Block,
+                                _ => continue,
+                            };
+                            builder.scope_header(ScopeHeader::new(
+                                first,
+                                rope.byte_to_line(node.end_byte() - 1),
+                                kind,
+                            ));
                         }
                         Stage::Brackets
                             if rope

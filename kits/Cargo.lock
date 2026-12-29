@@ -783,6 +783,7 @@ dependencies = [
  "fret-cpu",
  "fret-editor-core",
  "fret-render",
+ "fret-test",
  "png",
 ]
 

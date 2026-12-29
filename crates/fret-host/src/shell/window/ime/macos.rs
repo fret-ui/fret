@@ -7,7 +7,7 @@ use fret_core::{
     InputResponse,
     text::{PreeditClause, TextInputRequest, TextLayoutCache},
 };
-#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_platform_macos::LogicalRect;
 use fret_platform_macos::{InsertKind, MacOsImeEvent as E};
 
@@ -28,8 +28,21 @@ pub(in crate::session) struct AppKitInput {
     unmark: bool,
     pub(in crate::session) direct: bool,
     consumed_key: bool,
-    inserted_units: usize,
+    commit: Option<desktop::ExpectedCommit>,
     marking: bool,
+}
+
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+fn cache_visible_segments(
+    shadow: &mut fret_platform_macos::MacOsShadowState,
+    snapshot: &crate::CustomImeSnapshot,
+    logical: impl Fn(fret_render::Rect) -> Option<LogicalRect>,
+) {
+    for segment in snapshot.segments().filter(|g| !g.clipped) {
+        if let Some(rect) = logical(segment.rect) {
+            shadow.cache_segment(segment.range.clone(), rect, segment.hits);
+        }
+    }
 }
 
 impl NativeWindow {
@@ -120,11 +133,7 @@ impl NativeWindow {
                     return;
                 }
                 if let Some(snap) = ui.custom_ime().filter(|c| c.node() == target.node) {
-                    for g in snap.segments() {
-                        if let Some(r) = logical(g.rect) {
-                            s.cache_segment(g.range.clone(), r, g.hits);
-                        }
-                    }
+                    cache_visible_segments(s, snap, logical);
                 } else {
                     for r in [
                         ui.tree.selected_range_utf16(target.node),
@@ -238,7 +247,7 @@ impl NativeWindow {
                 } => {
                     edit.consumed_key = consumed_key;
                     edit.direct = kind == InsertKind::DirectTyping;
-                    edit.inserted_units = text.encode_utf16().count();
+
                     if let Some(r) = replacement_range {
                         let Some(r) = local(r) else {
                             self.retire_ime_session(Some(ui));
@@ -267,6 +276,30 @@ impl NativeWindow {
                 }
                 _ => continue,
             };
+            if let InputEvent::TextCommit(value) = &event
+                && let Some(s) = ui.custom_ime().filter(|s| {
+                    s.node() == node
+                        && (s.expects_receipt
+                            || s.last_receipt.is_some()
+                            || s.linked_targets
+                            || edit.direct && s.multi_cursor)
+                })
+            {
+                let unmarked;
+                let text = if edit.unmark {
+                    let units: Vec<_> = s.surrounding_text().encode_utf16().collect();
+                    unmarked = String::from_utf16(units.get(s.marked_utf16.clone()?)?).ok()?;
+                    unmarked.as_str()
+                } else {
+                    value.as_str()
+                };
+                edit.commit = Some(desktop::ExpectedCommit::capture(
+                    s,
+                    text,
+                    edit.replacement,
+                    edit.direct,
+                )?);
+            }
             return Some((stamp, event, edit));
         }
     }
@@ -298,7 +331,12 @@ impl NativeWindow {
         }
         let response = if let SessionDocRevision::Custom(_, Some(expected)) = stamp.doc_revision {
             let request = if edit.unmark {
-                Some(TextInputRequest::UnmarkText { expected })
+                Some(TextInputRequest::UnmarkText {
+                    expected: ui
+                        .custom_ime()
+                        .and_then(|c| c.input_stamp())
+                        .unwrap_or(expected),
+                })
             } else {
                 custom_request(ui, stamp, event, edit.replacement, &edit.clauses)
             };
@@ -430,11 +468,12 @@ impl Publication {
         // Parallel typing can also splice text before the primary cursor.
         // Only the primary insertion is predicted by AppKit. Never carry a
         // dependent native range across a non-identical projection.
-        let parallel = edit.direct
-            && !s.has_edits()
-            && custom.is_some_and(|c| c.multi_cursor)
-            && next.doc_revision != self.stamp.doc_revision
-            && expected.primary_matches(&actual, edit.inserted_units);
+        let parallel = edit.commit.as_ref().is_some_and(|c| c.parallel);
+        if let Some(commit) = &edit.commit
+            && (parallel && s.has_edits() || !custom.is_some_and(|c| commit.verify(c)))
+        {
+            return false;
+        }
         if (!parallel && !expected.agrees(&actual))
             || (custom.is_none() && units.len() != r.units().len())
         {
@@ -557,4 +596,225 @@ mod tests {
             assert!(!ui.tree.ime_owns_input(ui.root, &down));
         }
     }
+}
+
+#[test]
+fn linked_appkit_receipts_republish_the_live_window_on_commit_unmark_and_cancel() {
+    use fret_platform_macos::MacOsShadowState;
+    for second in [false, true] {
+        for mode in 0..5 {
+            let (mut ui, _, _) = super::ime_session_tests::editors_with_text("");
+            let node = ui.root;
+            let stamp = ImeSessionStamp {
+                surface: SurfaceId::ROOT,
+                occupant: ui.tree.occupant_id(node).unwrap(),
+                ime_session_epoch: 9,
+                doc_revision: SessionDocRevision::Custom(1, None),
+            };
+            let a = if second { 2 } else { 0 };
+            let sel = [a, a + 1];
+            let mut p = Publication {
+                stamp,
+                token: stamp.token(),
+                selection: sel,
+                origin: 10,
+                native_origin: 10,
+                before_mark: None,
+            };
+            let mut shadow = MacOsShadowState::default();
+            assert!(shadow.publish(stamp.token(), "x|x", sel));
+            let snapshot = |rev, text: &str, anchor, cursor, origin, mark: Option<Range<usize>>| {
+                let mut s = crate::CustomImeSnapshot::new(node, rev, 1, Default::default())
+                    .with_surrounding(text, anchor, cursor)
+                    .with_composition(mark.is_some(), None);
+                s.origin_utf16 = origin;
+                s.linked_targets = mode != 4;
+                s.marked_utf16 = mark;
+                s
+            };
+            assert!(shadow.set_marked_text("值🚀".into(), 3..3, None, vec![]));
+            shadow.pop_event().unwrap();
+            ui.set_custom_ime(Some(snapshot(
+                1,
+                if second { "x|值🚀" } else { "值🚀|x" },
+                a + 7,
+                a + 7,
+                10,
+                Some(a..a + 3),
+            )));
+            assert!(p.settle(
+                &mut shadow,
+                stamp,
+                &AppKitInput {
+                    marking: true,
+                    ..Default::default()
+                },
+                &ui
+            ));
+            let mut edit = AppKitInput::default();
+            let (value, origin, rev) = match mode {
+                0 => {
+                    assert!(shadow.cancel());
+                    ("x|x", 10, 1)
+                }
+                1 => {
+                    assert!(shadow.unmark());
+                    edit.unmark = true;
+
+                    ("值🚀|值🚀", 14, 2)
+                }
+                2 => {
+                    assert!(shadow.insert_text(String::new(), None));
+
+                    ("|", 14, 2)
+                }
+                _ => {
+                    assert!(shadow.insert_text("字🚀".into(), None));
+
+                    ("字🚀|字🚀", 14, 2)
+                }
+            };
+            let caret = if second {
+                value.len()
+            } else {
+                value.find('|').unwrap()
+            };
+            let mut live = snapshot(
+                rev,
+                value,
+                if mode == 0 { a } else { caret },
+                caret,
+                origin,
+                None,
+            );
+            if mode != 0 {
+                let mut source = fret_core::TextInputStamp::default();
+                source.content.doc_rev = 1;
+                let range = Utf16Range::new(10 + a, 11 + a);
+                let mut before = ui.custom_ime().unwrap().clone();
+                before.stamp = Some(source);
+                before.committed_target = Some(range);
+                let text = value.split('|').next().unwrap();
+                edit.commit = desktop::ExpectedCommit::capture(&before, text, None, false);
+                let mut result = source;
+                result.content.doc_rev = rev;
+                live.stamp = Some(result);
+                if mode != 4 {
+                    live.last_receipt = Some(fret_core::text::TextInputCommitReceipt::new(
+                        source,
+                        rev,
+                        range,
+                        text.into(),
+                        live.surrounding_selection_utf16().map(|i| i + origin),
+                        if second {
+                            text.encode_utf16().count() as isize - 1
+                        } else {
+                            0
+                        },
+                        true,
+                    ));
+                }
+            }
+            ui.set_custom_ime(Some(live));
+            shadow.pop_event().unwrap();
+            let next = ImeSessionStamp {
+                doc_revision: SessionDocRevision::Custom(rev, None),
+                ..stamp
+            };
+            assert_eq!(p.settle(&mut shadow, next, &edit, &ui), mode != 4);
+            if mode != 4 {
+                assert_eq!(p.native_origin, origin);
+                assert_eq!(shadow.stamp(), Some(next.token()));
+                assert_eq!(
+                    shadow.substring(0..value.encode_utf16().count()).as_deref(),
+                    Some(value)
+                );
+                assert_eq!(
+                    shadow.selection(),
+                    Some(ui.custom_ime().unwrap().surrounding_selection_utf16())
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn clipped_segments_are_absent_from_appkit_rect_and_point_queries() {
+    let (ui, _, _) = super::ime_session_tests::editors_with_text("");
+    let mut snap = crate::CustomImeSnapshot::new(ui.root, 1, 1, Default::default());
+    snap.stamp = Some(Default::default());
+    let mut shadow = fret_platform_macos::MacOsShadowState::default();
+    assert!(shadow.publish([1; 4], "ab", [0, 1]));
+    for i in 0..2 {
+        snap.geometry.push(desktop::ImeSegment {
+            stamp: Default::default(),
+            range: i..i + 1,
+            rect: fret_render::Rect::new(0., i as f32 * 20., 10., 15.),
+            hits: [Some(i), Some(i + 1)],
+            clipped: i == 0,
+        });
+    }
+    cache_visible_segments(&mut shadow, &snap, |r| {
+        Some(LogicalRect {
+            x: 0.,
+            y: r.y.into(),
+            width: 10.,
+            height: 15.,
+        })
+    });
+    assert!(shadow.first_rect(0..1).is_none());
+    assert_eq!(shadow.index_at([2., 4.]), None);
+    assert!(shadow.first_rect(1..2).is_some());
+    assert_eq!(shadow.index_at([2., 24.]), Some(1));
+}
+
+#[test]
+fn synchronous_approval_reconciles_the_appkit_shadow() {
+    let (mut ui, mut cache, mut app, node) = super::ime_session_tests::hosted_linked_editor();
+    let surface = SurfaceId::ROOT;
+    let stamp = ImeSessionStamp {
+        surface,
+        occupant: ui.tree.occupant_id(node).unwrap(),
+        ime_session_epoch: 9,
+        doc_revision: SessionDocRevision::Custom(1, ui.custom_ime().unwrap().stamp),
+    };
+    let mut publication = Publication {
+        stamp,
+        token: stamp.token(),
+        selection: [0, 1],
+        origin: 0,
+        native_origin: 0,
+        before_mark: None,
+    };
+    let mut shadow = fret_platform_macos::MacOsShadowState::default();
+    assert!(shadow.publish(stamp.token(), "x|x", [0, 1]));
+    assert!(shadow.set_marked_text("拼".into(), 1..1, None, vec![]));
+    for marking in [true, false] {
+        let before = ui.custom_ime().unwrap();
+        let mut edit = AppKitInput {
+            marking,
+            ..Default::default()
+        };
+        let event = if marking {
+            InputEvent::ImePreedit {
+                text: "拼".into(),
+                selection_utf16: None,
+            }
+        } else {
+            assert!(shadow.insert_text("q".into(), None));
+            edit.commit = desktop::ExpectedCommit::capture(before, "q", None, false);
+            InputEvent::TextCommit("q".into())
+        };
+        shadow.pop_event().unwrap();
+        let request = crate::text_surface::ime_request(before, &event).unwrap();
+        assert!(app.custom_text_input(surface, &mut ui, node, request));
+        app.sync_custom_ime(surface, &mut ui, &mut cache);
+        let after = ui.custom_ime().unwrap();
+        let next = ImeSessionStamp {
+            doc_revision: SessionDocRevision::Custom(after.doc_revision(), after.stamp),
+            ..stamp
+        };
+        assert!(publication.settle(&mut shadow, next, &edit, &ui));
+    }
+    assert_eq!(shadow.substring(0..3).as_deref(), Some("q|q"));
 }

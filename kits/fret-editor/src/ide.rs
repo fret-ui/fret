@@ -13,6 +13,7 @@ pub(super) struct Generations {
     pub eol_gen: u64,
 }
 pub(super) struct Pending {
+    pub write: Option<target::InputWrite>,
     pub mapping: EditMapping,
     pub generations: Generations,
     pub selection: SelectionSet,
@@ -51,19 +52,19 @@ pub(super) enum EditMapping {
 /// Keep individual ends before ChangeDesc coalesces adjacent replacements. Each entry
 /// stores the cumulative shift immediately after that edit, including empty lines.
 #[derive(Default)]
-pub(super) struct Boundaries(Vec<(usize, isize)>);
+pub(super) struct Boundaries(Vec<(usize, usize, isize)>);
 impl Boundaries {
     pub(super) fn push(&mut self, from: usize, to: usize, inserted: usize) {
-        let delta = self.0.last().map_or(0, |v| v.1);
+        let delta = self.0.last().map_or(0, |v| v.2);
         self.0
-            .push((to, delta + inserted as isize - (to - from) as isize));
+            .push((from, to, delta + inserted as isize - (to - from) as isize));
     }
     fn map(&self, pos: usize) -> usize {
-        let count = self.0.partition_point(|&(end, _)| end <= pos);
+        let count = self.0.partition_point(|&(_, end, _)| end <= pos);
         if count == 0 {
             pos
         } else {
-            pos.saturating_add_signed(self.0[count - 1].1)
+            pos.saturating_add_signed(self.0[count - 1].2)
         }
     }
     // History retains the canonical descriptor. Recover the individual terminators only
@@ -380,6 +381,39 @@ impl EditorView {
         self.ide.snippet.active()
     }
 
+    /// Alternatives for the current numbered placeholder.
+    pub fn active_snippet_choices(&self) -> Option<&[String]> {
+        self.ide.snippet.choices(&self.selection)
+    }
+    /// Replaces the entire current group, including previously typed text.
+    pub fn select_snippet_choice(
+        &mut self,
+        choice_index: usize,
+        time_ms: u64,
+    ) -> Result<bool, TransactionError> {
+        self.edit_operation(|view| {
+            if view.active_preedit().is_some() {
+                return Ok(false);
+            }
+            let Some(text) = view
+                .active_snippet_choices()
+                .and_then(|c| c.get(choice_index))
+                .cloned()
+            else {
+                return Ok(false);
+            };
+            let ranges: Vec<_> = view.ide.snippet.ranges().collect();
+            if !view.allow_exact_insert(&ranges, &text) {
+                return view.reject_edit();
+            }
+            view.replace_many(
+                &ranges,
+                &vec![text; ranges.len()],
+                time_ms,
+                HistoryGroupKind::Isolated,
+            )
+        })
+    }
     /// Dispatches a semantic IDE key. False leaves the key to the host (including IME).
     pub fn handle_ide_key(
         &mut self,
@@ -407,8 +441,13 @@ impl EditorView {
             }
         }
         match key {
-            IdeKey::Tab if self.ide.snippet.active() => {
-                if let Some(selection) = self.ide.snippet.advance(&self.rope) {
+            IdeKey::Tab | IdeKey::BackTab if self.ide.snippet.active() => {
+                let next = if key == IdeKey::Tab {
+                    self.ide.snippet.advance(&self.rope)
+                } else {
+                    self.ide.snippet.retreat(&self.rope)
+                };
+                if let Some(selection) = next {
                     self.isolate = true;
                     self.set_selection(selection);
                     self.blink.caret_blink_visible = true;
@@ -424,6 +463,8 @@ impl EditorView {
             }
             IdeKey::Escape if self.ide.snippet.active() => {
                 self.ide.snippet = SnippetSession::default();
+                self.input.selection_gen += 1;
+                self.needs_layout = true;
                 Ok(true)
             }
             _ => Ok(false),
@@ -432,11 +473,17 @@ impl EditorView {
 
     pub(super) fn commit_completion(&mut self, time_ms: u64) -> Result<bool, TransactionError> {
         self.edit_operation(|view| {
+            if view.active_preedit().is_some() {
+                return Ok(false);
+            }
             let Some(session) = view.ide.completion.as_ref() else {
                 return Ok(false);
             };
             let Some(item) = session.selected() else {
                 return Ok(false);
+            };
+            let Some(instances) = item.instance_count(view.selection.len()) else {
+                return view.reject_edit();
             };
             let mut ranges = Vec::new();
             let mut previous_end = 0;
@@ -463,7 +510,7 @@ impl EditorView {
             if !view.allow_exact_insert(&ranges, text) {
                 return view.reject_edit();
             }
-            let mut snippet = SnippetSession::default();
+            let mut snippet = SnippetSession::with_capacity(instances);
             let mut edits = Vec::new();
             let mut removed = 0;
             for (i, r) in ranges.iter().enumerate() {
@@ -476,11 +523,24 @@ impl EditorView {
                 edits.push(TextEdit::replace(r.start, r.end, text));
             }
             let changes = ChangeSet::from_edits(view.rope().len_bytes(), edits)?;
-            let Some(selection) = snippet.advance(&view.after(&changes)?) else {
+            let candidate = view.after(&changes)?;
+            if !snippet.valid_on(&candidate) {
+                return view.reject_edit();
+            }
+            let Some(selection) = snippet.advance(&candidate) else {
                 return Ok(false);
             };
 
-            view.cancel_preedit();
+            if changes.is_empty()
+                && view
+                    .document()
+                    .is_some_and(|doc| doc.settlement_mode() == SettlementMode::Standalone)
+            {
+                view.ide.snippet = snippet;
+                view.ide.completion = None;
+                view.set_selection(selection);
+                return Ok(true);
+            }
             view.flush_selection()?;
             view.ide.transition = Some(Transition::Completion(snippet));
             let outcome = view.dispatch_edit(
@@ -625,6 +685,7 @@ impl EditorView {
             self.ide
                 .snippet
                 .map_boundaries(|p| map.map(p), &self.selection);
+            self.ide.snippet.revalidate(&self.rope, &self.selection);
             for hint in &mut self.ide.hints {
                 hint.anchor = map.map(hint.anchor);
             }
@@ -643,10 +704,11 @@ impl EditorView {
             EditMapping::Parallel(boundaries) => {
                 self.ide
                     .snippet
-                    .map_boundaries(|p| boundaries.map(p), &self.selection);
+                    .map_parallel(&boundaries.0, &self.selection);
             }
             _ => self.ide.snippet.map(desc),
         }
+        self.ide.snippet.revalidate(&self.rope, &self.selection);
         let mut cursor = desc.map_cursor();
         for hint in &mut self.ide.hints {
             hint.anchor =

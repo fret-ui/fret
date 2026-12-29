@@ -8,6 +8,9 @@ pub(super) struct PendingInput {
     clauses: Vec<fret_core::text::PreeditClause>,
 }
 pub(super) struct InputSession {
+    pub(super) receipt: Option<TextInputCommitReceipt>,
+    pub(super) write: Option<InputWrite>,
+    pub(super) recording: Option<TextInputStamp>,
     pub(super) ime_preedit: Option<ActivePreedit>,
     pub(super) ime_saved_folds: Option<FoldTree>,
     pub(super) generation: Option<CompositionGeneration>,
@@ -150,7 +153,7 @@ impl EditorView {
             None => std::borrow::Cow::Owned(self.frame.ime()),
         }
     }
-    fn refresh_input(&mut self) {
+    pub(super) fn refresh_input(&mut self) {
         let window = (!self.input.protected).then(|| {
             let mut config = self.config.projection;
             config.max_window_bytes = config.max_window_bytes.min(DEFAULT_MAX_WINDOW_BYTES);
@@ -223,6 +226,7 @@ impl EditorView {
         if self.input.session == target {
             return;
         }
+        self.input.receipt = None;
         self.ide.pending.clear();
         self.input.session = target;
         self.frame.stamp.target = target;
@@ -245,6 +249,7 @@ impl EditorView {
             return;
         }
         self.cancel_preedit();
+        self.input.receipt = None;
         self.ide.pending.clear();
         self.input.protected = value;
         self.input.session.session_gen += 1;
@@ -300,7 +305,12 @@ impl EditorView {
         self.ensure_frame(cache);
         self.frame.ime()
     }
-    fn replace_primary(&mut self, r: Range<usize>, text: &str) -> Result<(), Error> {
+    fn replace_absolute(
+        &mut self,
+        r: Range<usize>,
+        text: &str,
+        preserve: Option<bool>,
+    ) -> Result<bool, Error> {
         if text.len() > self.config.max_paste_expanded_bytes {
             return Err(Error::Rejected);
         }
@@ -328,6 +338,9 @@ impl EditorView {
             .enforce_policy_on_edits(BeforeInputKind::InsertReplacement, &ranges, vec![value])
             .ok_or(Error::Rejected)?;
         let value = &values[0];
+        if preserve.is_some() && value != text {
+            return Err(Error::Rejected);
+        }
         let cs = ChangeSet::from_edits(
             self.rope.len_bytes(),
             [TextEdit::replace(r.start, r.end, value)],
@@ -338,7 +351,12 @@ impl EditorView {
         let selection = SelectionSet::from_ranges(
             self.selection.iter().enumerate().map(|(i, s)| {
                 if i == primary {
-                    SelectionRange::caret(next.snap_boundary_ceil(r.start + value.len()))
+                    let end = next.snap_boundary_ceil(r.start + value.len());
+                    match preserve {
+                        None => SelectionRange::caret(end),
+                        Some(false) => SelectionRange::new(r.start, end),
+                        Some(true) => SelectionRange::new(end, r.start),
+                    }
                 } else {
                     SelectionRange::new(
                         cs.desc().map_pos(s.anchor, MapAssoc::After),
@@ -349,15 +367,17 @@ impl EditorView {
             primary,
             &next,
         );
-        self.submit(
-            &cs,
-            selection,
-            0,
-            HistoryGroupKind::Isolated,
-            ide::EditMapping::Ordinary,
-        )
-        .map_err(|_| Error::Rejected)?;
-        Ok(())
+        self.input.write = self.plan_input(&ranges, &values, 0);
+        let handled = self
+            .submit(
+                &cs,
+                selection,
+                0,
+                HistoryGroupKind::Isolated,
+                ide::EditMapping::Ordinary,
+            )
+            .map_err(|_| Error::Rejected)?;
+        Ok(handled)
     }
     fn select_primary(&mut self, a: usize, b: usize) {
         let primary = self.selection.primary_index();
@@ -375,21 +395,30 @@ impl EditorView {
         self.set_selection(set);
     }
     fn check_current(&self) -> Result<(), Error> {
+        self.check_input_state(true)
+    }
+    fn check_input_state(&self, require_selection: bool) -> Result<(), Error> {
+        let stamp = self.live_stamp();
         let store = self.store.try_borrow().map_err(|_| Error::Unavailable)?;
         let view = store.view(self.key).ok_or(Error::Unavailable)?;
-        if self.revision != self.live_stamp().content.doc_rev
-            || store
-                .document(self.doc)
-                .ok_or(Error::Unavailable)?
-                .revision()
-                != self.live_stamp().content.doc_rev
+        if view.document() != self.doc {
+            return Err(Error::Unavailable);
+        }
+        let doc = store.document(self.doc).ok_or(Error::Unavailable)?;
+        if self.revision != stamp.content.doc_rev
+            || doc.revision() != self.revision
+            || stamp.content.window_rev != self.input.composition_gen
         {
             return Err(Error::StaleContent);
         }
         if !self.matches_composition(view.composition())
-            || self.live_stamp().composition
-                != TextCompositionStamp::new(self.input.selection_gen, self.input.composition_gen)
-            || !self.pending_selection && view.selection() != &self.selection
+            || require_selection
+                && (stamp.composition
+                    != TextCompositionStamp::new(
+                        self.input.selection_gen,
+                        self.input.composition_gen,
+                    )
+                    || !self.pending_selection && view.selection() != &self.selection)
         {
             return Err(Error::StaleComposition);
         }
@@ -410,6 +439,7 @@ impl TextInputTarget for EditorView {
             }
         }
         self.cancel_preedit();
+        self.input.receipt = None;
         self.ide.pending.clear();
         self.ide.transition = None;
         self.ide.completion = None;
@@ -426,6 +456,30 @@ impl TextInputTarget for EditorView {
         self.needs_layout = true;
     }
 
+    fn supports_commit_receipts(&self) -> bool {
+        true
+    }
+    fn last_commit_receipt(&self) -> Option<TextInputCommitReceipt> {
+        self.input
+            .receipt
+            .as_ref()
+            .filter(|_| self.has_commit_receipt())
+            .cloned()
+    }
+    fn has_commit_receipt(&self) -> bool {
+        self.input.receipt.as_ref().is_some_and(|r| {
+            !self.input.protected
+                && r.source_stamp().target == self.input.session
+                && self.store.try_borrow().is_ok_and(|store| {
+                    store
+                        .document(self.doc)
+                        .is_some_and(|doc| doc.revision() == r.result_revision())
+                        && store.view(self.key).is_some_and(|view| {
+                            view.selection() == &self.selection && view.composition().is_none()
+                        })
+                })
+        })
+    }
     fn input_status(&self) -> TextInputStatus {
         if !self.is_attached() {
             return TextInputStatus::new(Default::default(), true, true);
@@ -467,6 +521,10 @@ impl TextInputTarget for EditorView {
             ime.selection_focus_window_byte(),
         ]
         .map(|b| first + b.unwrap_or(ime.selection_window_bytes().start));
+        let target = self.input.ime_preedit.as_ref().map_or_else(
+            || self.selection.primary().range(),
+            ActivePreedit::replace_range,
+        );
         let mut p = PublicTextInputProjection::new(
             stamp,
             ime.window_text().to_owned(),
@@ -476,10 +534,22 @@ impl TextInputTarget for EditorView {
         )
         .expect("bounded UTF-8 window")
         .with_capabilities(true, false)
+        .with_committed_target(Utf16Range::new(
+            self.rope.byte_to_utf16(target.start).unwrap(),
+            self.rope.byte_to_utf16(target.end).unwrap(),
+        ))
+        .with_linked_targets(
+            !self.input.linked.is_empty()
+                || target == self.selection.primary().range()
+                    && self.ide.snippet.linked(&self.selection),
+        )
         .with_geometry(
             caret,
             ime.composition_rect(),
-            !ready || ime.is_preedit_clipped() || f.caret.is_none(),
+            !ready
+                || ime.is_preedit_clipped()
+                || f.caret.is_none()
+                || caret.y < f.regions.code_rect.y + f.top_occlusion_px(),
         );
         if let Some(r) = ime.marked_range_utf16() {
             let mark = MarkedRange::new(
@@ -530,6 +600,13 @@ impl TextInputTarget for EditorView {
             .ok_or(Error::InvalidBoundary)?;
         ime.window_byte_to_rope_byte(b)
             .ok_or(Error::InvalidBoundary)?;
+        let precision = |rect: Rect| {
+            if rect.y < f.regions.code_rect.y + f.top_occlusion_px() {
+                TextGeometryPrecision::Clipped
+            } else {
+                TextGeometryPrecision::Exact
+            }
+        };
         if a == b && f.preedit.is_none() {
             let affinity = if start == f.primary.head {
                 f.primary.affinity
@@ -537,11 +614,7 @@ impl TextInputTarget for EditorView {
                 VisualAffinity::Downstream
             };
             let caret = f.byte_rect(start, affinity).ok_or(Error::PendingLayout)?;
-            return Ok(TextRangeBounds::new(
-                caret,
-                range,
-                TextGeometryPrecision::Exact,
-            ));
+            return Ok(TextRangeBounds::new(caret, range, precision(caret)));
         }
         for s in f
             .map
@@ -561,11 +634,7 @@ impl TextInputTarget for EditorView {
             };
             if a == b || joined == Some(VisualAffinity::Upstream) {
                 let actual = Utf16Range::new(range.start, range.end.min(range.start + 2));
-                return Ok(TextRangeBounds::new(
-                    caret,
-                    actual,
-                    TextGeometryPrecision::Exact,
-                ));
+                return Ok(TextRangeBounds::new(caret, actual, precision(caret)));
             }
             let Some(line) = s
                 .paragraph
@@ -589,7 +658,7 @@ impl TextInputTarget for EditorView {
                 return Ok(TextRangeBounds::new(
                     bounds.translated(s.origin),
                     Utf16Range::new(range.start, range.start + covered),
-                    TextGeometryPrecision::Exact,
+                    precision(bounds.translated(s.origin)),
                 ));
             }
         }
@@ -642,37 +711,47 @@ impl TextInputTarget for EditorView {
         text: &str,
         time_ns: u64,
     ) -> Result<TextInputOutcome, Error> {
+        self.input.receipt = None;
         self.last_commit_result = None;
         self.check_current()?;
         self.live_stamp().validate_selection(expected)?;
         if self.input.ime_preedit.is_some() {
             return Err(Error::StaleComposition);
         }
-        if !self
-            .insert_text(text, BeforeInputKind::InsertText, time_ns / 1_000_000)
-            .map_err(|_| Error::Rejected)?
-        {
-            return Ok(TextInputOutcome::Unchanged);
-        }
-        self.refresh_input();
-        Ok(TextInputOutcome::Applied)
+        self.stamped_write(expected, |view| {
+            view.insert_text(text, BeforeInputKind::InsertText, time_ns / 1_000_000)
+                .map_err(|_| Error::Rejected)
+        })
     }
     fn apply_input(&mut self, request: TextInputRequest) -> Result<TextInputOutcome, Error> {
+        self.input.receipt = None;
         self.last_commit_result = None;
-        self.check_current()?;
-        request.validate_stamp(self.live_stamp())?;
         use TextInputRequest::*;
+        // Absolute ranges survive selection motion, but still name the published preedit window.
+        self.check_input_state(!matches!(request, ReplaceRange { .. }))?;
+        request.validate_stamp(self.live_stamp())?;
         match request {
-            InsertText { text, .. } => {
-                let r = self.input.ime_preedit.as_ref().map_or(
-                    self.selection.primary().range(),
-                    ActivePreedit::replace_range,
-                );
-                self.replace_primary(r, text.as_str())?;
+            InsertText { expected, text } => {
+                return self.stamped_write(expected, |view| {
+                    if view.input.ime_preedit.is_some() {
+                        view.ime_commit(text.as_str(), 0)
+                            .map_err(|_| Error::Rejected)
+                    } else if view.ide.snippet.linked(&view.selection) {
+                        view.insert_text(text.as_str(), BeforeInputKind::InsertReplacement, 0)
+                            .map_err(|_| Error::Rejected)
+                    } else {
+                        view.replace_absolute(view.selection.primary().range(), text.as_str(), None)
+                    }
+                });
             }
             ReplaceRange {
                 range_utf16, text, ..
-            } => self.replace_primary(self.original(range_utf16)?, text.as_str())?,
+            } => {
+                let range = self.original(range_utf16)?;
+                return self.stamped_write(self.live_stamp(), |view| {
+                    view.replace_absolute(range, text.as_str(), None)
+                });
+            }
             SetSelection {
                 selection_utf16: [a, b],
                 ..
@@ -718,34 +797,25 @@ impl TextInputTarget for EditorView {
                 self.ime_begin_or_update(pre).map_err(|_| Error::Rejected)?;
                 self.input.clauses = clauses;
             }
-            CommitComposition { text, .. } => {
+            CommitComposition { expected, text } => {
                 if self.input.ime_preedit.is_none() {
                     return Err(Error::StaleComposition);
                 }
-                if !self
-                    .ime_commit(text.as_str(), 0)
-                    .map_err(|_| Error::Rejected)?
-                {
-                    return Err(Error::Rejected);
-                }
+                return self.stamped_write(expected, |v| {
+                    v.ime_commit(text.as_str(), 0).map_err(|_| Error::Rejected)
+                });
             }
-            UnmarkText { .. } => {
+            UnmarkText { expected } => {
                 let text = self
                     .input
                     .ime_preedit
                     .as_ref()
                     .ok_or(Error::StaleComposition)?
                     .text
-                    .as_str();
-                if !self.within_expanded_byte_budget(
-                    text.len().checked_mul(1 + self.input.linked.len()),
-                ) {
-                    return Err(Error::Rejected);
-                }
-                let text = text.to_owned();
-                if !self.ime_commit(&text, 0).map_err(|_| Error::Rejected)? {
-                    return Err(Error::Rejected);
-                }
+                    .clone();
+                return self.stamped_write(expected, |v| {
+                    v.ime_commit(&text, 0).map_err(|_| Error::Rejected)
+                });
             }
             CancelComposition { .. } => {
                 if self.input.ime_preedit.is_none() {
@@ -778,12 +848,125 @@ impl TextInputTarget for EditorView {
                 let range = ime
                     .translate_window_edit(a..b)
                     .ok_or(Error::InvalidBoundary)?;
-                self.replace_primary(range, "")?;
+                let selected = ime
+                    .window_text()
+                    .get(anchor.min(focus)..anchor.max(focus))
+                    .ok_or(Error::InvalidBoundary)?
+                    .to_owned();
+                drop(ime);
+                if before_bytes == 0 && after_bytes == 0 {
+                    return Ok(TextInputOutcome::Unchanged);
+                }
+                return self.stamped_write(self.live_stamp(), |v| {
+                    v.replace_absolute(range, &selected, Some(anchor > focus))
+                });
             }
             _ => return Err(Error::Rejected),
         }
         self.refresh_input();
         Ok(TextInputOutcome::Applied)
+    }
+}
+// Preserve the logical replacement before ChangeSet coalesces adjacent sites.
+// Publish only after verifying the complete submitted edit against the store.
+pub(super) struct InputWrite {
+    source: TextInputStamp,
+    range: Utf16Range,
+    inserted: String,
+    prefix: isize,
+    parallel: bool,
+}
+impl EditorView {
+    fn stamped_write(
+        &mut self,
+        source: TextInputStamp,
+        op: impl FnOnce(&mut Self) -> Result<bool, Error>,
+    ) -> Result<TextInputOutcome, Error> {
+        self.input.recording = (!self.input.protected).then_some(source);
+        let result = op(self);
+        self.input.recording = None;
+        self.input.write = None;
+        let handled = result?;
+        if !handled
+            && matches!(
+                self.last_commit_result,
+                Some(Ok(TransactionOutcome::Rejected))
+            )
+        {
+            return Err(Error::Rejected);
+        }
+        self.refresh_input();
+        Ok(
+            if handled
+                && !matches!(
+                    self.last_commit_result,
+                    Some(Ok(
+                        TransactionOutcome::Proposed(_) | TransactionOutcome::Unchanged
+                    ))
+                )
+            {
+                TextInputOutcome::Applied
+            } else {
+                TextInputOutcome::Unchanged
+            },
+        )
+    }
+    pub(super) fn plan_input(
+        &self,
+        sites: &[Range<usize>],
+        texts: &[String],
+        primary: usize,
+    ) -> Option<InputWrite> {
+        let source = self.input.recording?;
+        let mut prefix = 0isize;
+        let mut parallel = false;
+        for (i, (r, value)) in sites.iter().zip(texts).enumerate() {
+            if i != primary && (!r.is_empty() || !value.is_empty()) {
+                parallel = true;
+            }
+            if i < primary {
+                let removed =
+                    self.rope.byte_to_utf16(r.end).ok()? - self.rope.byte_to_utf16(r.start).ok()?;
+                prefix = prefix
+                    .checked_sub(removed as isize)?
+                    .checked_add(value.encode_utf16().count() as isize)?;
+            }
+        }
+        let r = sites.get(primary)?;
+        let range = Utf16Range::new(
+            self.rope.byte_to_utf16(r.start).ok()?,
+            self.rope.byte_to_utf16(r.end).ok()?,
+        );
+        Some(InputWrite {
+            source,
+            range,
+            inserted: texts.get(primary)?.clone(),
+            prefix,
+            parallel,
+        })
+    }
+    pub(super) fn publish_input(&mut self, w: InputWrite) {
+        if self.input.protected
+            || self.input.session != w.source.target
+            || self.revision == w.source.content.doc_rev
+        {
+            return;
+        }
+        let post = self.selection.primary();
+        let selection = [post.anchor, post.head].map(|p| {
+            self.rope
+                .byte_to_utf16(p)
+                .expect("valid committed selection")
+        });
+        self.input.receipt = Some(TextInputCommitReceipt::new(
+            w.source,
+            self.revision,
+            w.range,
+            w.inserted,
+            selection,
+            w.prefix,
+            w.parallel,
+        ));
     }
 }
 struct AccessibleRun {
@@ -1160,7 +1343,7 @@ impl TextA11ySource for EditorView {
                 self.select_primary(p.byte(selection.anchor)?, p.byte(selection.focus)?);
             }
             TextA11yAction::ReplaceSelectedText { text, .. } => {
-                self.replace_primary(self.selection.primary().range(), text.as_str())?
+                self.replace_absolute(self.selection.primary().range(), text.as_str(), None)?;
             }
             _ => return Err(Error::Rejected),
         }

@@ -15,6 +15,7 @@ use transform::{leading_indent_columns, paint_spans, transform};
 pub(super) struct LayoutWork {
     column_widths: Vec<f32>,
     pub pending_sizing: bool,
+    pub folds_dirty: bool,
     style: Option<TextStyle>,
     navigation: ShapedParagraphCache,
     bracket_scratch: BracketScratch,
@@ -149,7 +150,16 @@ impl EditorView {
         }
     }
     fn finish_projection(&mut self, cache: &mut TextLayoutCache) {
+        self.frame.top_occlusion = 0.;
         self.prepare_layers(cache, true);
+        self.frame.top_occlusion = self
+            .extensions
+            .layers
+            .iter()
+            .filter(|(_, rank, _)| *rank == EditorLayerPass::ForegroundOverlay)
+            .map(|(_, _, l)| l.top_occlusion(&self.frame))
+            .fold(0., f32::max)
+            .min(self.frame.regions.code_rect.height);
         // Pending sizing schedules the next publication. Input still targets this one.
         self.freeze_hits();
     }
@@ -255,6 +265,17 @@ impl EditorView {
         self.frame.scope = Some(cache.font_scope());
         self.frame.theme = self.theme;
         self.frame.rope = self.rope.clone();
+        self.frame.syntax = self.background.pass.clone();
+        if self.work.folds_dirty
+            || self.frame.revision != self.revision
+            || self.frame.telemetry.layout_generation == 0
+        {
+            self.frame.collapsed.clear();
+            self.frame
+                .collapsed
+                .extend(self.viewport.folds().collapsed_ranges());
+            self.work.folds_dirty = false;
+        }
         self.frame.revision = self.revision;
         self.frame.primary = self.selection.primary();
         self.frame.active_line = self.rope.byte_to_line(self.frame.primary.head);
@@ -338,6 +359,7 @@ impl EditorView {
             let rows = self.viewport.window_lines();
             self.frame.map.visible.clear();
             self.frame.heights.clear();
+            self.frame.line_bounds.clear();
             let old_y = self.scroll_y;
             let old_x = self.scroll_x;
             self.work
@@ -352,6 +374,7 @@ impl EditorView {
                 let y = (slot.y_offset() + shift + self.frame.heights[i].leading() - self.scroll_y
                     + f64::from(code.y)) as f32;
                 let (natural, measured) = self.prepare_line(y, line, &style, cache);
+                self.frame.line_bounds.push(y..y + natural);
                 let h = &mut self.frame.heights[i];
                 h.natural_content = natural.into();
                 h.measured = measured;

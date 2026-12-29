@@ -5,6 +5,14 @@ use std::sync::{Arc, LazyLock};
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct EditorTheme {
+    /// Pinned scope background.
+    pub sticky_scroll_bg: Color,
+    /// Hovered header background.
+    pub sticky_scroll_hover_bg: Color,
+    /// Hairline under the final header.
+    pub sticky_scroll_border: Color,
+    /// Leading edge of the soft shadow.
+    pub sticky_scroll_shadow: Color,
     /// Main code viewport background.
     pub background: Color,
     /// Default code foreground color.
@@ -102,6 +110,10 @@ impl EditorTheme {
     #[must_use]
     pub fn dark() -> Self {
         Self {
+            sticky_scroll_bg: Color::from_srgb8(35, 37, 42, 255),
+            sticky_scroll_hover_bg: Color::from_srgb8(46, 48, 54, 255),
+            sticky_scroll_border: Color::from_srgb8(57, 59, 64, 255),
+            sticky_scroll_shadow: Color::from_linear(0., 0., 0., 0.28),
             background: Color::from_srgb8(16, 19, 26, 255),
             foreground: Color::from_srgb8(226, 232, 242, 255),
             gutter_background: Color::from_srgb8(20, 24, 32, 255),
@@ -151,6 +163,13 @@ impl EditorTheme {
     #[must_use]
     pub fn light() -> Self {
         Self {
+            sticky_scroll_bg: Color::from_srgb8(247, 248, 250, 255),
+            sticky_scroll_hover_bg: Color::from_srgb8(233, 236, 242, 255),
+            sticky_scroll_border: Color::from_srgb8(211, 213, 219, 255),
+            sticky_scroll_shadow: Color {
+                a: 0.10,
+                ..Color::from_srgb8(15, 23, 42, 255)
+            },
             background: Color::from_srgb8(252, 253, 255, 255),
             foreground: Color::from_srgb8(28, 34, 46, 255),
             gutter_background: Color::from_srgb8(245, 247, 251, 255),

@@ -283,6 +283,7 @@ impl RowHeightBreakdown {
 /// Frozen pointer target. Later painted regions win ties.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OverlayHitRegion {
+    pub(crate) sticky: Option<crate::StickyScrollHit>,
     pub(crate) attachment: fret_core::text::TextTargetStamp,
     pub(crate) layer: Option<LayerHandle>,
     pub(crate) generation: u64,
@@ -300,6 +301,7 @@ impl OverlayHitRegion {
             bounds,
             action,
             z_order,
+            sticky: None,
             attachment: Default::default(),
             layer: None,
             generation: 0,
@@ -857,8 +859,13 @@ impl HighlightBox {
 /// native callbacks, uses the same pinned paragraphs and presentation coordinates.
 #[derive(Default)]
 pub struct PreparedViewportSnapshot {
+    pub(crate) top_occlusion: f32,
+    pub(crate) sticky_hover: Option<crate::StickyScrollHit>,
+    pub(crate) syntax: Option<SyntaxPassResult>,
+    pub(crate) collapsed: Vec<FoldRange>,
     pub(crate) bands: Vec<PreparedBand>,
     pub(crate) heights: Vec<RowHeightBreakdown>,
+    pub(crate) line_bounds: Vec<Range<f32>>,
     pub(crate) hits: Vec<OverlayHitRegion>,
     pub(crate) telemetry: EditorFrameTelemetry,
     pub(crate) map: DisplayMap,
@@ -905,6 +912,56 @@ impl std::fmt::Debug for PreparedViewportSnapshot {
     }
 }
 impl PreparedViewportSnapshot {
+    /// Syntax for this exact frozen document, withheld for protected surfaces.
+    pub fn syntax_pass(&self) -> Option<&SyntaxPassResult> {
+        self.syntax.as_ref().filter(|_| !self.protected)
+    }
+    /// Structural declarations for this publication.
+    pub fn scope_headers(&self) -> Option<&ScopeHeaderIndex> {
+        self.syntax_pass().map(SyntaxPassResult::scope_headers)
+    }
+    /// True for collapsed headers and lines hidden by them.
+    pub fn is_line_folded(&self, line: usize) -> bool {
+        let i = self.collapsed.partition_point(|f| f.end_line < line);
+        self.collapsed.get(i).is_some_and(|f| f.start_line <= line)
+    }
+    /// Projected text bounds, combining all resident chunks of a logical line.
+    pub fn line_screen_y_range(&self, line: usize) -> Option<Range<f32>> {
+        let i = self.heights.binary_search_by_key(&line, |r| r.line).ok()?;
+        Some(self.line_bounds[i].clone())
+    }
+    /// Opaque foreground height at the top of the code viewport in logical pixels.
+    pub fn top_occlusion_px(&self) -> f32 {
+        self.top_occlusion
+    }
+    /// Resolve an anchor even when no text row intersects a tall reservation.
+    pub fn top_scope_anchor_line(&self, y: f32) -> Option<usize> {
+        let rect = self.regions.code_rect;
+        if !(rect.y..rect.y + rect.height).contains(&y) {
+            return None;
+        }
+        if let Some(b) = self
+            .bands
+            .iter()
+            .find(|b| (b.rect.y..b.rect.y + b.rect.height).contains(&y))
+        {
+            return Some(match b.band.placement() {
+                BlockPlacement::BeforeLine(line) | BlockPlacement::AfterLine(line) => line,
+                BlockPlacement::DocumentStart => 0,
+                BlockPlacement::DocumentEnd => self.rope.line_count() - 1,
+            });
+        }
+        self.line_at_y(y)
+    }
+    /// First logical line intersecting the code viewport, excluding overscan.
+    pub fn first_visible_line(&self) -> Option<usize> {
+        self.line_at_y(self.regions.code_rect.y)
+    }
+    pub(crate) fn line_at_y(&self, y: f32) -> Option<usize> {
+        let code = self.regions.code_rect;
+        let i = self.line_bounds.partition_point(|r| r.end <= y);
+        (self.line_bounds.get(i)?.start < code.y + code.height).then(|| self.heights[i].line)
+    }
     /// Current frozen paint palette.
     pub fn theme(&self) -> &EditorTheme {
         &self.theme

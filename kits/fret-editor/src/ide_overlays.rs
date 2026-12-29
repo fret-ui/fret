@@ -36,12 +36,26 @@ pub struct SnippetTabstop {
     pub index: usize,
     /// Byte range in the plain insertion text.
     pub range: Range<usize>,
+    /// Alternatives in provider order.
+    pub choices: Vec<String>,
+    descendants: usize,
 }
 
 impl SnippetTabstop {
     /// Defines an explicit placeholder in expanded text.
     pub fn new(index: usize, range: Range<usize>) -> Self {
-        Self { index, range }
+        Self {
+            index,
+            range,
+            choices: Vec::new(),
+            descendants: 0,
+        }
+    }
+    /// Attaches the provider's alternatives.
+    #[must_use]
+    pub fn with_choices(mut self, choices: Vec<String>) -> Self {
+        self.choices = choices;
+        self
     }
 }
 
@@ -65,7 +79,54 @@ pub struct CompletionItem {
     pub snippet_tabstops: Vec<SnippetTabstop>,
 }
 
+const MAX_STOPS: usize = 65536;
+const MAX_EXPANSION: usize = 16 * 1024 * 1024;
 impl CompletionItem {
+    // Validate preorder before allocating any per-cursor state. Only parser-owned
+    // subtrees may enclose another stop. Explicit ranges must be disjoint.
+    pub(crate) fn instance_count(&self, cursors: usize) -> Option<usize> {
+        let stops = &self.snippet_tabstops;
+        if stops.len() > MAX_STOPS {
+            return None;
+        }
+        let exit = usize::from(!stops.iter().any(|s| s.index == 0));
+        let count = stops.len().checked_add(exit)?.checked_mul(cursors)?;
+        if count > MAX_STOPS {
+            return None;
+        }
+        let mut bytes = 0usize;
+        let mut ancestors = Vec::<usize>::new();
+        let mut edge = 0;
+        for (i, stop) in stops.iter().enumerate() {
+            while let Some(&parent) = ancestors.last() {
+                if parent + stops[parent].descendants >= i {
+                    break;
+                }
+                edge = stops[parent].range.end;
+                ancestors.pop();
+            }
+            self.insertion().get(stop.range.clone())?;
+            if stop.range.start < edge
+                || i + stop.descendants >= stops.len()
+                || ancestors.iter().any(|&j| {
+                    let p = &stops[j];
+                    p.index == stop.index
+                        || stop.range.end > p.range.end
+                        || i + stop.descendants > j + p.descendants
+                })
+            {
+                return None;
+            }
+            if stop.descendants > 0 {
+                ancestors.push(i);
+                edge = stop.range.start;
+            } else {
+                edge = stop.range.end;
+            }
+            bytes = choice_bytes(bytes, &stop.choices)?;
+        }
+        (bytes.checked_mul(cursors)? <= MAX_EXPANSION).then_some(count)
+    }
     /// Creates a plain completion.
     pub fn new(label: impl Into<String>, kind: CompletionKind) -> Self {
         Self {
@@ -75,43 +136,34 @@ impl CompletionItem {
         }
     }
 
-    /// Expands $1, ${1:default} and $0. Repeated indices inherit their first default.
+    /// Expands numbered placeholders, nested defaults, linked mirrors and choices.
     pub fn snippet(label: impl Into<String>, template: &str) -> Self {
         let mut item = Self::new(label, CompletionKind::Snippet);
-        let mut rest = template;
-        let mut defaults = std::collections::BTreeMap::new();
-        let mut segments = Vec::new();
-        while !rest.is_empty() {
-            if let Some(after) = rest.strip_prefix(r"\$") {
-                segments.push((None, "$"));
-                rest = after;
-            } else if let Some((index, default, after)) = placeholder(rest) {
-                if let Some(text) = default {
-                    defaults.entry(index).or_insert(text);
-                }
-                segments.push((Some(index), ""));
-                rest = after;
-            } else {
-                let end = rest
-                    .char_indices()
-                    .skip(1)
-                    .find(|(_, c)| matches!(c, '$' | '\\'))
-                    .map_or(rest.len(), |(i, _)| i);
-                segments.push((None, &rest[..end]));
-                rest = &rest[end..];
-            }
+        if template.len() > MAX_EXPANSION {
+            item.insert_text = template.into();
+            return item;
         }
-        for (index, literal) in segments {
-            if let Some(index) = index {
-                let start = item.insert_text.len();
-                item.insert_text
-                    .push_str(defaults.get(&index).map_or("", String::as_str));
-                item.snippet_tabstops
-                    .push(SnippetTabstop::new(index, start..item.insert_text.len()));
-            } else {
-                item.insert_text.push_str(literal);
-            }
+        let mut parser = Parser {
+            rest: template,
+            stops: MAX_STOPS,
+            choices_left: MAX_EXPANSION,
+        };
+        let Some(parts) = parser.parts(0) else {
+            item.insert_text = template.into();
+            return item;
+        };
+        let mut defaults = Defaults::new();
+        collect_defaults(&parts, &mut defaults);
+        let mut size = ExpansionSize::default();
+        if size.measure(&parts, &defaults, &mut Vec::new()).is_none()
+            || size.stops + usize::from(!size.exit) > MAX_STOPS
+        {
+            item.insert_text = template.into();
+            return item;
         }
+        item.insert_text.reserve_exact(size.bytes);
+        item.snippet_tabstops.reserve_exact(size.stops);
+        expand(&parts, &defaults, &mut item);
         item
     }
     pub(crate) fn insertion(&self) -> &str {
@@ -123,37 +175,205 @@ impl CompletionItem {
     }
 }
 
-fn placeholder(input: &str) -> Option<(usize, Option<String>, &str)> {
-    let tail = input.strip_prefix('$')?;
-    let digits = tail.strip_prefix('{').unwrap_or(tail);
-    let end = digits.bytes().take_while(u8::is_ascii_digit).count();
-    let index = digits[..end].parse().ok()?;
-    let rest = &digits[end..];
-    if tail.starts_with('{') {
-        if let Some(after) = rest.strip_prefix('}') {
-            return Some((index, None, after));
+enum Part {
+    Text(String),
+    Stop(usize, Option<DefaultValue>),
+}
+enum DefaultValue {
+    Parts(Vec<Part>),
+    Choices(Vec<String>),
+}
+struct Parser<'a> {
+    rest: &'a str,
+    stops: usize,
+    choices_left: usize,
+}
+impl Parser<'_> {
+    fn eat(&mut self, c: char) -> bool {
+        if let Some(rest) = self.rest.strip_prefix(c) {
+            self.rest = rest;
+            true
+        } else {
+            false
         }
-        let body = rest.strip_prefix(':')?;
-        let mut decoded = String::new();
-        let mut chars = body.char_indices().peekable();
-        while let Some((byte, c)) = chars.next() {
-            match c {
-                '}' => return Some((index, Some(decoded), &body[byte + 1..])),
-                '\\' => {
-                    if let Some((_, escaped)) =
-                        chars.next_if(|(_, ch)| matches!(ch, '}' | '$' | '\\'))
-                    {
-                        decoded.push(escaped);
-                    } else {
-                        decoded.push(c);
+    }
+    fn take(&mut self) -> Option<char> {
+        let ch = self.rest.chars().next()?;
+        self.rest = &self.rest[ch.len_utf8()..];
+        Some(ch)
+    }
+    fn parts(&mut self, depth: usize) -> Option<Vec<Part>> {
+        if depth > 32 {
+            return None;
+        }
+        let mut parts = Vec::new();
+        let mut text = String::new();
+        while let Some(ch) = self.take() {
+            match ch {
+                '}' if depth > 0 => {
+                    if !text.is_empty() {
+                        parts.push(Part::Text(text));
                     }
+                    return Some(parts);
                 }
-                _ => decoded.push(c),
+                '\\' if self.rest.starts_with(['$', '}', '\\']) => text.push(self.take()?),
+                '$' => {
+                    let braced = self.eat('{');
+                    let digits = self.rest.bytes().take_while(u8::is_ascii_digit).count();
+                    if digits == 0 && !braced {
+                        text.push('$');
+                        continue;
+                    }
+                    self.stops = self.stops.checked_sub(1)?;
+                    let index = self.rest[..digits].parse().ok()?;
+                    self.rest = &self.rest[digits..];
+                    let default = if !braced || self.eat('}') {
+                        None
+                    } else if self.eat(':') {
+                        Some(DefaultValue::Parts(self.parts(depth + 1)?))
+                    } else if self.eat('|') {
+                        Some(DefaultValue::Choices(self.choices()?))
+                    } else {
+                        return None;
+                    };
+                    if !text.is_empty() {
+                        parts.push(Part::Text(std::mem::take(&mut text)));
+                    }
+                    parts.push(Part::Stop(index, default));
+                }
+                _ => text.push(ch),
             }
         }
-        None
-    } else {
-        Some((index, None, rest))
+        if !text.is_empty() {
+            parts.push(Part::Text(text));
+        }
+        (depth == 0).then_some(parts)
+    }
+    // Scan escaped separators before reserving the table. A comma-only list
+    // is small on the wire but can otherwise allocate millions of Strings.
+    fn choices(&mut self) -> Option<Vec<String>> {
+        let source = self.rest;
+        let mut count = 0;
+        let mut left = self.choices_left;
+        self.visit_choices(|c| {
+            if c.is_none() {
+                count += 1;
+            }
+            left = left.checked_sub(c.map_or(size_of::<String>(), char::len_utf8))?;
+            Some(())
+        })?;
+        self.choices_left = left;
+        self.rest = source;
+        let mut choices = Vec::with_capacity(count);
+        let mut text = String::new();
+        self.visit_choices(|c| {
+            if let Some(c) = c {
+                text.push(c);
+            } else {
+                choices.push(std::mem::take(&mut text));
+            }
+            Some(())
+        })?;
+        Some(choices)
+    }
+    fn visit_choices(&mut self, mut visit: impl FnMut(Option<char>) -> Option<()>) -> Option<()> {
+        loop {
+            match self.take()? {
+                '|' if self.eat('}') => return visit(None),
+                ',' => visit(None)?,
+                '\\' if self.rest.starts_with([',', '|', '\\']) => visit(Some(self.take()?))?,
+                c => visit(Some(c))?,
+            }
+        }
+    }
+}
+type Defaults<'a> = std::collections::BTreeMap<usize, &'a DefaultValue>;
+fn collect_defaults<'a>(parts: &'a [Part], defaults: &mut Defaults<'a>) {
+    for part in parts {
+        if let Part::Stop(id, Some(value)) = part {
+            defaults.entry(*id).or_insert(value);
+            if let DefaultValue::Parts(children) = value {
+                collect_defaults(children, defaults);
+            }
+        }
+    }
+}
+// Walk the resolved defaults before materializing any mirror. Measuring the
+// source alone misses both recursive references and exponential fan-out.
+#[derive(Default)]
+struct ExpansionSize {
+    stops: usize,
+    bytes: usize,
+    choices: usize,
+    exit: bool,
+}
+impl ExpansionSize {
+    fn measure(
+        &mut self,
+        parts: &[Part],
+        defaults: &Defaults<'_>,
+        path: &mut Vec<usize>,
+    ) -> Option<()> {
+        for part in parts {
+            let bytes = match part {
+                Part::Text(text) => text.len(),
+                Part::Stop(id, _) => {
+                    self.stops = self.stops.checked_add(1)?;
+                    self.exit |= *id == 0;
+                    if self.stops > MAX_STOPS || path.len() > 32 || path.contains(id) {
+                        return None;
+                    }
+                    match defaults.get(id) {
+                        Some(DefaultValue::Parts(children)) => {
+                            path.push(*id);
+                            self.measure(children, defaults, path)?;
+                            path.pop();
+                            0
+                        }
+                        Some(DefaultValue::Choices(choices)) => {
+                            self.choices = choice_bytes(self.choices, choices)?;
+                            choices[0].len()
+                        }
+                        None => 0,
+                    }
+                }
+            };
+            self.bytes = self.bytes.checked_add(bytes)?;
+            if self.bytes > MAX_EXPANSION {
+                return None;
+            }
+        }
+        Some(())
+    }
+}
+fn choice_bytes(current: usize, choices: &[String]) -> Option<usize> {
+    let bytes = current.checked_add(choices.len().checked_mul(size_of::<String>())?)?;
+    let bytes = choices
+        .iter()
+        .try_fold(bytes, |n, c| n.checked_add(c.len()))?;
+    (bytes <= MAX_EXPANSION).then_some(bytes)
+}
+fn expand(parts: &[Part], defaults: &Defaults<'_>, item: &mut CompletionItem) {
+    for part in parts {
+        match part {
+            Part::Text(text) => item.insert_text.push_str(text),
+            Part::Stop(id, _) => {
+                let pos = item.snippet_tabstops.len();
+                let start = item.insert_text.len();
+                item.snippet_tabstops
+                    .push(SnippetTabstop::new(*id, start..start));
+                match defaults.get(id) {
+                    Some(DefaultValue::Parts(children)) => expand(children, defaults, item),
+                    Some(DefaultValue::Choices(choices)) => {
+                        item.insert_text.push_str(&choices[0]);
+                        item.snippet_tabstops[pos].choices.clone_from(choices);
+                    }
+                    None => {}
+                }
+                item.snippet_tabstops[pos].range.end = item.insert_text.len();
+                item.snippet_tabstops[pos].descendants = item.snippet_tabstops.len() - pos - 1;
+            }
+        }
     }
 }
 /// One ranked candidate. Highlights always index the visible label, even for aliases.
@@ -278,6 +498,8 @@ pub enum IdeKey {
     PageDown,
     /// Commit, jump to the next stop, or accept inline text.
     Tab,
+    /// Return to the previous live placeholder.
+    BackTab,
     /// Commit the selected completion.
     Enter,
     /// Dismiss the top interaction.
@@ -504,82 +726,312 @@ impl InlayHint {
     }
 }
 
+#[derive(Debug)]
+struct LiveStop {
+    id: usize,
+    subtree_end: usize,
+    index: usize,
+    range: Range<usize>,
+    primary: bool,
+    choices: Vec<String>,
+}
 #[derive(Debug, Default)]
 pub(crate) struct SnippetSession {
-    stops: Vec<(SnippetTabstop, bool)>,
-    // Only the selection created by a positive tab stop participates in linked IME edits.
+    // Source preorder disambiguates adjacent empty stops and equal nested ranges.
+    stops: Vec<LiveStop>,
+    current: Option<usize>,
     linked: Option<SelectionSet>,
 }
 impl SnippetSession {
+    pub fn with_capacity(n: usize) -> Self {
+        Self {
+            stops: Vec::with_capacity(n),
+            ..Self::default()
+        }
+    }
+    pub fn valid_on(&self, rope: &crate::Rope) -> bool {
+        self.stops.iter().all(|s| {
+            [s.range.start, s.range.end]
+                .into_iter()
+                .all(|p| rope.is_valid_cursor_boundary(p) && rope.snap_grapheme_floor(p) == p)
+        })
+    }
     pub fn add(&mut self, item: &CompletionItem, start: usize, primary: bool) {
         let mut exit = false;
         for stop in &item.snippet_tabstops {
-            if item.insertion().get(stop.range.clone()).is_none() {
-                continue;
-            }
             exit |= stop.index == 0;
-            self.stops.push((
-                SnippetTabstop::new(stop.index, start + stop.range.start..start + stop.range.end),
+            let id = self.stops.len();
+            self.stops.push(LiveStop {
+                id,
+                subtree_end: id + stop.descendants,
+                index: stop.index,
+                choices: stop.choices.clone(),
+                range: start + stop.range.start..start + stop.range.end,
                 primary,
-            ));
+            });
         }
         if !exit {
             let end = start + item.insertion().len();
-            self.stops.push((SnippetTabstop::new(0, end..end), primary));
+            self.stops.push(LiveStop {
+                id: self.stops.len(),
+                subtree_end: self.stops.len(),
+                index: 0,
+                choices: Vec::new(),
+                range: end..end,
+                primary,
+            });
         }
     }
     pub fn active(&self) -> bool {
-        !self.stops.is_empty()
+        self.current.is_some()
     }
-    pub fn advance(&mut self, rope: &crate::Rope) -> Option<SelectionSet> {
-        let index = self
+    fn select(&mut self, index: usize, rope: &crate::Rope) -> Option<SelectionSet> {
+        let selected: Vec<_> = self
             .stops
             .iter()
-            .map(|(s, _)| s.index)
-            .min_by_key(|&i| (i == 0, i))?;
-        let mut selected = Vec::new();
-        self.stops.retain(|(s, primary)| {
-            if s.index != index {
-                return true;
-            }
-            selected.push((SelectionRange::new(s.range.start, s.range.end), *primary));
-            false
-        });
+            .filter(|s| s.index == index)
+            .map(|s| (SelectionRange::new(s.range.start, s.range.end), s.primary))
+            .collect();
+        if index == 0 {
+            *self = Self::default();
+        } else {
+            self.current = Some(index);
+        }
+        if selected.is_empty() {
+            return None;
+        }
+        let mirrors = selected.len() > 1;
         let selection = crate::tagged_selection(rope, selected);
-        self.linked = (index != 0 && !selection.is_single()).then(|| selection.clone());
+        self.linked = (index != 0 && mirrors).then(|| selection.clone());
         Some(selection)
+    }
+    pub fn advance(&mut self, rope: &crate::Rope) -> Option<SelectionSet> {
+        let next = self
+            .stops
+            .iter()
+            .map(|s| s.index)
+            .filter(|&i| i > self.current.unwrap_or(0))
+            .min()
+            .unwrap_or(0);
+        self.select(next, rope)
+    }
+    pub fn retreat(&mut self, rope: &crate::Rope) -> Option<SelectionSet> {
+        let current = self.current?;
+        let prev = self
+            .stops
+            .iter()
+            .map(|s| s.index)
+            .filter(|&i| i > 0 && i < current)
+            .max()?;
+        self.select(prev, rope)
+    }
+    pub fn choices(&self, selection: &SelectionSet) -> Option<&[String]> {
+        let index = self.current?;
+        let mut group = self.stops.iter().filter(|s| s.index == index);
+        let choices = &group.next()?.choices;
+        if choices.is_empty() || group.any(|s| s.choices != *choices) {
+            return None;
+        }
+        if !self.linked(selection) {
+            let mut ranges = self.ranges();
+            let range = ranges.next()?;
+            let cursor = selection.primary();
+            if !selection.is_single()
+                || ranges.next().is_some()
+                || cursor.from() < range.start
+                || cursor.to() > range.end
+            {
+                return None;
+            }
+        }
+        Some(choices)
+    }
+    pub fn ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.stops
+            .iter()
+            .filter(|s| Some(s.index) == self.current)
+            .map(|s| s.range.clone())
     }
     pub fn linked(&self, selection: &SelectionSet) -> bool {
         self.linked.as_ref() == Some(selection)
     }
-    pub fn can_map_parallel(&self, before: &SelectionSet) -> bool {
-        self.active() && self.linked.as_ref().is_none_or(|linked| linked == before)
+    // Physical carets may coincide. Project a single relative edit through
+    // every live occurrence, preserving preorder even at a shared seam.
+    pub fn targets(&self, selection: &SelectionSet) -> Vec<Range<usize>> {
+        if self.linked(selection) {
+            let mut physical = selection.iter().map(|s| s.range()).peekable();
+            let mut last: Option<Range<usize>> = None;
+            let mut result = Vec::new();
+            for stop in self.ranges() {
+                let Some(target) = physical
+                    .peek()
+                    .filter(|r| r.start >= stop.start && r.end <= stop.end)
+                    .cloned()
+                    .or_else(|| last.as_ref().filter(|r| r.is_empty()).cloned())
+                else {
+                    break;
+                };
+                if target.start < stop.start || target.end > stop.end {
+                    break;
+                }
+                if physical.peek() == Some(&target) {
+                    physical.next();
+                }
+                last = Some(target.clone());
+                result.push(target);
+            }
+            if physical.next().is_none() && result.len() == self.ranges().count() {
+                return result;
+            }
+        }
+        selection.iter().map(|s| s.range()).collect()
     }
-    pub fn detach_mirrors(&mut self) {
-        self.linked = None;
+    pub fn can_map_parallel(&self, before: &SelectionSet) -> bool {
+        self.active() && (self.linked(before) || before.is_single() && self.ranges().count() == 1)
+    }
+    // A selection move may narrow every occurrence identically. A detached
+    // group can only regain authority through explicit snippet navigation.
+    pub fn move_selection(&mut self, selection: &SelectionSet) {
+        if self.linked.is_none() || self.linked(selection) {
+            return;
+        }
+        self.linked = self.symmetric(selection).map(|()| selection.clone());
+    }
+    fn symmetric(&self, selection: &SelectionSet) -> Option<()> {
+        let first = self.ranges().next()?;
+        let first_cursor = selection.iter().next()?;
+        let anchor = first_cursor.anchor.checked_sub(first.start)?;
+        let head = first_cursor.head.checked_sub(first.start)?;
+        let mut cursors = selection.iter();
+        let mut last = None;
+        for stop in self.ranges() {
+            if anchor.max(head) > stop.len() {
+                return None;
+            }
+            let expected = (stop.start + anchor, stop.start + head);
+            if last != Some(expected) {
+                let cursor = cursors.next()?;
+                if (cursor.anchor, cursor.head) != expected {
+                    return None;
+                }
+                last = Some(expected);
+            }
+        }
+        cursors.next().is_none().then_some(())
+    }
+    // A splice can join two previously valid sites into one grapheme or CRLF.
+    // Revoke all navigation and choice authority if even a future stop is unsafe.
+    pub fn revalidate(&mut self, rope: &crate::Rope, selection: &SelectionSet) {
+        if !self.valid_on(rope) || self.linked.is_some() && self.symmetric(selection).is_none() {
+            *self = Self::default();
+        }
     }
     pub fn map_boundaries(&mut self, map: impl Fn(usize) -> usize, after: &SelectionSet) {
-        for (stop, _) in &mut self.stops {
-            stop.range = map(stop.range.start)..map(stop.range.end);
+        for s in &mut self.stops {
+            s.range = map(s.range.start)..map(s.range.end);
         }
+        if self.linked.is_some() {
+            self.linked = Some(after.clone());
+        }
+    }
+    pub fn map_parallel(&mut self, edits: &[(usize, usize, isize)], after: &SelectionSet) {
+        let owners: Vec<_> = self
+            .stops
+            .iter()
+            .filter(|s| Some(s.index) == self.current)
+            .map(|s| (s.id, s.subtree_end))
+            .collect();
+        let delta = |n: usize| if n == 0 { 0 } else { edits[n - 1].2 };
+        self.stops.retain_mut(|s| {
+            let r = &mut s.range;
+            let before = edits.partition_point(|&(_, to, _)| to < r.start);
+            if r.start == r.end {
+                let left = edits
+                    .partition_point(|&(from, to, _)| to < r.start || to == r.start && from < to);
+                if left < edits.len() && edits[left].0 < r.start {
+                    return false;
+                }
+                let end = edits.partition_point(|&(_, to, _)| to <= r.start);
+                // At either endpoint only descendants belong to the overwritten
+                // placeholder. Independent siblings can occupy the same byte.
+                let descendant = |i: usize| owners[i].0 < s.id && s.id <= owners[i].1;
+                if before < left && descendant(before)
+                    || edits.get(end).is_some_and(|&(from, to, _)| {
+                        from == r.start && from < to && descendant(end)
+                    })
+                {
+                    return false;
+                }
+                let a = left + owners[left..end].partition_point(|&(id, _)| id < s.id);
+                let b = left + owners[left..end].partition_point(|&(id, _)| id <= s.subtree_end);
+                *r = r.start.saturating_add_signed(delta(a))..r.end.saturating_add_signed(delta(b));
+                return true;
+            }
+            let mut left = before;
+            let mut right = before;
+            for (i, &(from, to, _)) in edits.iter().enumerate().skip(before) {
+                if from > r.end {
+                    break;
+                }
+                let (owner, last) = owners.get(i).copied().unwrap_or((usize::MAX, usize::MAX));
+                let contains_owner = (s.id..=s.subtree_end).contains(&owner);
+                // An overwritten subtree dies even when a child shares a parent endpoint.
+                if owner < s.id && s.id <= last && from <= r.start && to >= r.end && from < to {
+                    return false;
+                }
+                if to == r.start && (from < to || owner < s.id) {
+                    left = i + 1;
+                    right = i + 1;
+                    continue;
+                }
+                if from == r.end && (from < to || !contains_owner) {
+                    break;
+                }
+                if from < r.start || to > r.end {
+                    return false;
+                }
+                right = i + 1;
+            }
+            *r = r.start.saturating_add_signed(delta(left))
+                ..r.end.saturating_add_signed(delta(right));
+            true
+        });
         if self.linked.is_some() {
             self.linked = Some(after.clone());
         }
     }
     pub fn map(&mut self, desc: &ChangeDesc) {
         self.linked = None;
-        for (s, _) in &mut self.stops {
-            let start = desc.map_pos(s.range.start, MapAssoc::After);
-            let end = desc.map_pos(s.range.end, MapAssoc::Before);
-            if !s.range.is_empty() && end <= start {
-                *self = Self::default();
-                return;
+        self.stops.retain_mut(|s| {
+            let r = &mut s.range;
+            let active = Some(s.index) == self.current;
+            if active || !s.choices.is_empty() && desc.touches_range(r.start, r.end) {
+                s.choices.clear();
             }
-            s.range = start..end.max(start);
-        }
+            let start = desc.map_pos(
+                r.start,
+                if active {
+                    MapAssoc::Before
+                } else {
+                    MapAssoc::After
+                },
+            );
+            let end = desc.map_pos(
+                r.end,
+                if active {
+                    MapAssoc::After
+                } else {
+                    MapAssoc::Before
+                },
+            );
+            if r.start != r.end && end <= start {
+                return false;
+            }
+            *r = start..end.max(start);
+            true
+        });
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

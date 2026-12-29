@@ -2331,6 +2331,7 @@ pub struct DocumentSyntaxBuilder {
     language: &'static str,
     input: std::collections::BTreeMap<(usize, std::cmp::Reverse<usize>), (usize, HighlightSpan)>,
     folds: FoldOutput,
+    scopes: Option<std::collections::BTreeMap<(usize, std::cmp::Reverse<usize>), ScopeHeaderKind>>,
 }
 impl DocumentSyntaxBuilder {
     /// Start a publication bound to a single snapshot.
@@ -2340,6 +2341,7 @@ impl DocumentSyntaxBuilder {
             language,
             input: Default::default(),
             folds: Default::default(),
+            scopes: None,
         }
     }
     /// Insert a document capture, snapping outwards to whole scalars.
@@ -2362,6 +2364,26 @@ impl DocumentSyntaxBuilder {
                     }
                 })
                 .or_insert((priority, span));
+        }
+    }
+    /// Disable fold inference even when the provider finds no declarations.
+    pub fn use_explicit_scopes(&mut self) {
+        self.scopes.get_or_insert_default();
+    }
+    /// Supply an explicit declaration. Otherwise structural folds provide headers.
+    pub fn scope_header(&mut self, header: ScopeHeader) {
+        if header.header_line < header.end_line && header.end_line < self.snapshot.line_count() {
+            self.scopes
+                .get_or_insert_default()
+                .entry((header.header_line, std::cmp::Reverse(header.end_line)))
+                .and_modify(|k| *k = (*k).min(header.kind))
+                .or_insert(header.kind);
+        }
+    }
+    /// Supply the declaration category already classified by a token or node scan.
+    pub fn scoped_fold(&mut self, fold: StructuralFold, kind: ScopeHeaderKind) {
+        if fold.range.end_line < self.snapshot.line_count() {
+            self.folds.push_scoped(fold, kind);
         }
     }
     /// Keep the widest valid interval for this header.
@@ -2401,14 +2423,29 @@ impl DocumentSyntaxBuilder {
                 at = end;
             }
         }
+        let mut scopes = folds::ScopeStack::default();
         let mut folds = Vec::with_capacity(self.folds.0.len());
-        for fold in self.folds.0.into_values() {
+        for (fold, kind) in self.folds.0.into_values() {
             if !checkpoint() {
                 return None;
             }
+            if self.scopes.is_none()
+                && let Some(header) = ScopeHeader::from_fold(fold, kind)
+            {
+                scopes.push(header);
+            }
             folds.push(fold);
         }
+        if let Some(explicit) = self.scopes {
+            for ((line, std::cmp::Reverse(end)), kind) in explicit {
+                if !checkpoint() {
+                    return None;
+                }
+                scopes.push(ScopeHeader::new(line, end, kind));
+            }
+        }
         Some(SyntaxPassResult {
+            scope_headers: scopes.finish(self.snapshot.id()),
             snapshot: self.snapshot,
             language: self.language,
             spans: Arc::new(spans),
@@ -2426,6 +2463,7 @@ pub struct SyntaxPassResult {
     checkpoints: Arc<Vec<Option<LexicalCheckpoint>>>,
     spans: Arc<Tokens>,
     folds: Arc<Vec<StructuralFold>>,
+    scope_headers: ScopeHeaderIndex,
 }
 impl SyntaxPassResult {
     /// Publishes absolute spans. Later starts win, then shorter ranges, then
@@ -2459,6 +2497,14 @@ impl SyntaxPassResult {
     pub fn affects_metrics(&self) -> bool {
         self.spans.affects_metrics
     }
+    /// Constant-time identity check for caches of a completed or rebased publication.
+    pub fn same_publication(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.spans, &other.spans)
+    }
+    /// Versioned declaration index for this publication.
+    pub fn scope_headers(&self) -> &ScopeHeaderIndex {
+        &self.scope_headers
+    }
     /// Structural line ranges.
     pub fn folds(&self) -> &[StructuralFold] {
         &self.folds
@@ -2470,6 +2516,16 @@ impl SyntaxPassResult {
     /// Rebase the publication and invalidate lexical checkpoints on touched rows.
     /// Supply the descriptor from this result's snapshot to `rope`.
     pub fn map(&mut self, rope: &Rope, desc: &ChangeDesc) {
+        self.map_with_endings(rope, desc, false);
+    }
+    /// Rebase with known line-ending conversions preserving every logical line.
+    pub fn map_with_endings(&mut self, rope: &Rope, desc: &ChangeDesc, endings: bool) {
+        if endings && self.snapshot.line_count() == rope.line_count() {
+            self.scope_headers = self.scope_headers.with_endings(rope);
+            self.spans = Arc::new(self.spans.map(desc));
+            self.snapshot = rope.clone();
+            return;
+        }
         if !self.checkpoints.is_empty() {
             let mut next = vec![None; rope.line_count()];
             if let Some(runs) = desc.line_runs(&self.snapshot, rope, false) {
@@ -2482,6 +2538,7 @@ impl SyntaxPassResult {
             }
             self.checkpoints = Arc::new(next);
         }
+        self.scope_headers = self.scope_headers.map(&self.snapshot, rope, desc);
         self.spans = Arc::new(self.spans.map(desc));
         crate::fold::remap_folds(
             Arc::make_mut(&mut self.folds),
@@ -2583,6 +2640,7 @@ async fn scan_pass<G: SyntaxProvider + ?Sized>(
         while !bytes.is_char_boundary(limit) {
             limit -= 1;
         }
+        meter.through(range.start + limit).await;
         scanner.begin(
             line,
             state,
@@ -2650,7 +2708,7 @@ async fn scan_pass<G: SyntaxProvider + ?Sized>(
                     while !bytes.is_char_boundary(end) {
                         end -= 1;
                     }
-                    if range.start + end <= meter.offset.load(Relaxed) && end > start {
+                    if start > 0 && range.start + end <= meter.offset.load(Relaxed) && end > start {
                         meter.work().await;
                     } else {
                         meter.through(range.start + end).await;
@@ -2694,11 +2752,16 @@ async fn scan_pass<G: SyntaxProvider + ?Sized>(
     }
     let ordered = scanner.finish();
     let mut folds = Vec::with_capacity(ordered.0.len());
-    for fold in ordered.0.into_values() {
+    let mut scopes = folds::ScopeStack::default();
+    for (fold, kind) in ordered.0.into_values() {
         meter.work().await;
+        if let Some(header) = ScopeHeader::from_fold(fold, kind) {
+            scopes.push(header);
+        }
         folds.push(fold);
     }
     SyntaxPassResult {
+        scope_headers: scopes.finish(rope.id()),
         language: provider.id(),
         checkpoints: Arc::new(checkpoints),
         snapshot: rope.clone(),

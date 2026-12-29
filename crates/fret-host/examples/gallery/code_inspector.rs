@@ -319,6 +319,8 @@ impl Inspector {
         self.sync_focus(&mut ui.tree, ui.root);
         self.prepare_projection(text);
         let scroll = self.surface.scroll_offset();
+        self.bridge
+            .set_multi_cursor(!self.surface.selection().is_single());
         self.bridge.sync_ime(ui, &mut self.surface, scroll);
     }
     pub(super) fn tick_drag(&mut self, runtime: &mut UiSurfaceRuntime<'_>, root: NodeId) {

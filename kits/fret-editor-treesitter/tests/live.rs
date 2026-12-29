@@ -619,3 +619,97 @@ fn scheduling_a_static_provider_retires_the_previous_session_across_edits() {
         assert_eq!(view.selection().primary().range().len(), 1);
     }
 }
+
+#[test]
+fn scope_queries_are_budgeted_rebased_and_pinned_in_a_live_view() {
+    use fret_editor::{ScopeHeaderKind as K, StickyScrollLayer};
+    let source = format!(
+        "@fret(1)\ncomponent Demo() {{\n col() {{\n{} }}\n}}\n",
+        "  text(\"scope\")\n".repeat(40)
+    );
+    let rope = Rope::from_text(&source);
+    let mut parser = session();
+    let mut pass = finish(&mut parser, &rope);
+    let first = pass.scope_headers().headers().next().unwrap();
+    assert_eq!(
+        (first.header_line, first.end_line, first.kind),
+        (1, 44, K::Component)
+    );
+    let mut next = rope.clone();
+    let cs = ChangeSet::from_edits(rope.len_bytes(), [TextEdit::insert(0, "\n")]).unwrap();
+    next.apply_change_set(&cs).unwrap();
+    pass.map(&next, cs.desc());
+    parser.notify_edit(&rope, &next, cs.desc());
+    assert_eq!(
+        pass.scope_headers(),
+        finish(&mut parser, &next).scope_headers()
+    );
+    let config = || {
+        TreeSitterLanguageConfig::new("fret", "Fret", tree_sitter_fret::LANGUAGE.into(), "")
+            .unwrap()
+    };
+    assert!(matches!(
+        config().with_scopes_query("("),
+        Err(TreeSitterError::Query("scopes", _))
+    ));
+    for explicit in [false, true] {
+        let cfg = config()
+            .with_folds_query("(component_declaration) @fold")
+            .unwrap();
+        let cfg = if explicit {
+            cfg.with_scopes_query("(enum_declaration) @scope.type")
+                .unwrap()
+        } else {
+            cfg
+        };
+        let mut parser = TreeSitterSession::new(cfg.into());
+        let inferred = finish(&mut parser, &rope);
+        assert_eq!(
+            inferred.scope_headers().headers().next(),
+            (!explicit).then_some(first)
+        );
+    }
+    let custom = config()
+        .with_scopes_query("(component_declaration) @scope.type\n(node_body) @scope")
+        .unwrap();
+    let mut parser = TreeSitterSession::new(custom.into());
+    let mut slices = 0;
+    let pass = loop {
+        match parser.step(&rope, StepBudget::new(4, 80, 32)) {
+            StepResult::Done(pass) => break pass,
+            StepResult::Yielded { .. } => {
+                slices += 1;
+                assert!(slices < 20000);
+            }
+        }
+    };
+    assert!(slices > 1);
+    assert!(
+        pass.scope_headers()
+            .headers()
+            .map(|s| s.kind)
+            .eq([K::Type, K::Block])
+    );
+    let mut view = EditorView::with_grammar(
+        &source,
+        Box::new(TreeSitterGrammar::fret()),
+        Default::default(),
+        Default::default(),
+    );
+    let layer = StickyScrollLayer::default();
+    let observer = layer.handle();
+    view.add_layer(layer);
+    let layer = observer;
+    let bounds = Rect::new(0., 0., 460., 200.);
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    view.prepare_frame(bounds, &mut cache);
+    view.scroll_line_to_viewport_y(12, 0.);
+    let frame = view.prepare_frame(bounds, &mut cache);
+    assert!(
+        frame
+            .overlay_hits()
+            .iter()
+            .map(|r| layer.decode_hit_action(r.action()).unwrap().header_line)
+            .eq([1, 2])
+    );
+}

@@ -96,6 +96,10 @@ pub trait EditorLayer {
     fn sizing_result(&mut self, _request: LayerSizing, _accepted: bool) {}
     /// Stable position within the sandwich.
     fn pass(&self) -> EditorLayerPass;
+    /// Height of opaque foreground content covering the top of the code viewport.
+    fn top_occlusion(&self, _snapshot: &PreparedViewportSnapshot) -> f32 {
+        0.
+    }
     /// Emit surface-local pointer targets once when freezing the presentation.
     fn hit_regions(&self, _snapshot: &PreparedViewportSnapshot, _out: &mut Vec<OverlayHitRegion>) {}
     /// Offer wheel input to a frozen hit. Return the unconsumed delta per axis.

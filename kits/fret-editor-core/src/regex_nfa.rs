@@ -506,6 +506,7 @@ pub struct RegexScratch {
     trial_entries: Vec<u32>,
     last_steps: usize,
     slice: StepBudget,
+    high_water: usize,
     scalar_credit: usize,
     commit_index: Option<usize>,
     skip_empty: bool,
@@ -521,8 +522,8 @@ struct Thread {
 }
 
 impl RegexScratch {
-    pub(crate) fn position(&self) -> usize {
-        self.pos
+    pub(crate) fn high_water(&self) -> usize {
+        self.high_water
     }
     pub(crate) fn set_slice(&mut self, budget: StepBudget) {
         self.slice = budget;
@@ -544,6 +545,7 @@ impl RegexScratch {
         let take = (width - self.scalar_credit).min(self.slice.max_bytes);
         self.scalar_credit += take;
         self.slice.max_bytes -= take;
+        self.high_water = self.high_water.max(self.pos + self.scalar_credit);
         if self.scalar_credit < width {
             return false;
         }
@@ -854,6 +856,7 @@ impl LinearRegex {
         s.trial_entries.clear();
         s.best = None;
         s.pos = range.start;
+        s.high_water = s.pos;
         s.last_steps = 0;
         s.slice = StepBudget::UNLIMITED;
         s.scalar_credit = 0;

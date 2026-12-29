@@ -146,7 +146,12 @@ impl Inspector {
                 }
             }
             Type(s) if !s.is_empty() => {
-                let _ = view.insert_text(&normalize_lf(s), BeforeInputKind::InsertText, now);
+                use fret_core::text::TextInputTarget;
+                let _ = view.type_text(
+                    view.input_status().stamp(),
+                    &normalize_lf(s),
+                    tree.frame_monotonic_ns(),
+                );
             }
             InputApplied => view.ensure_primary_caret_visible(text),
             ToggleComment => {
@@ -155,9 +160,25 @@ impl Inspector {
             Newline => {
                 let _ = view.smart_newline(&" ".repeat(width), now);
             }
-            Tab => {
+            Tab | BackTab => {
+                if view.active_preedit().is_some() {
+                    return false;
+                }
+                let backwards = shift || matches!(gesture, BackTab);
+                let key = if backwards {
+                    fret_editor::IdeKey::BackTab
+                } else {
+                    fret_editor::IdeKey::Tab
+                };
+                let previous = view.selection().primary();
+                if view.handle_ide_key(key, 8, now).unwrap_or(false) {
+                    if view.selection().primary() != previous {
+                        view.ensure_primary_caret_visible(text);
+                    }
+                    return true;
+                }
                 let spaces = " ".repeat(width);
-                let edit = if shift {
+                let edit = if backwards {
                     view.selection().build_outdent(view.rope(), width)
                 } else if view.selection().iter().any(|r| !r.is_collapsed()) {
                     view.selection().build_indent(view.rope(), &spaces)
@@ -294,6 +315,119 @@ mod tests {
             assert_eq!(inspector.surface.rope(), "ok\n\n\n\n");
             assert!(inspector.surface.snippet_active());
             assert_eq!(inspector.surface.selection().primary().range(), 0..2);
+        }
+    }
+
+    #[test]
+    fn shift_tab_routes_snippet_then_outdent_and_preserves_preedit() {
+        use fret_core::{KeyCode, KeyStroke};
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.focus_mode = FocusMode::All;
+                s.width = Length::Px(600.);
+                s.height = Length::Px(300.);
+            }),
+        );
+        let mut i = Inspector::mount(&mut tree, root, "    code", GalleryTheme::Dark);
+        tree.layout(LayoutPass::new(ViewportMetrics::new([600., 300.])));
+        tree.set_focus(Some(root));
+        let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let mut cache = TextLayoutCache::default();
+        let mut tab = |i: &mut Inspector, shift| {
+            let mut stroke = KeyStroke::logical(KeyCode::Tab, Default::default());
+            stroke.modifiers.shift = shift;
+            let e = InputEvent::KeyDown {
+                stroke,
+                repeat: false,
+            };
+            i.bridge.observe_pre_dispatch(&ui.tree, &e);
+            let mut response = ui.tree.dispatch(root, e.clone(), Default::default());
+            i.input(
+                &mut ui,
+                &e,
+                &mut response,
+                &mut MockClipboard::default(),
+                &mut cache,
+            );
+        };
+        i.surface.set_selection(SelectionSet::caret(4));
+        tab(&mut i, true);
+        let n = i.surface.config().tab_width.clamp(1, 4);
+        assert_eq!(i.surface.rope(), &"    code"[n..]);
+        i.surface.set_selection(SelectionSet::caret(0));
+        i.surface.start_completion(CompletionSession::new(
+            vec![CompletionItem::snippet("demo", "${1:a}-${2:b}$0")],
+            "",
+        ));
+        tab(&mut i, false);
+        tab(&mut i, false);
+        assert_eq!(i.surface.selection().primary().range(), 2..3);
+        tab(&mut i, true);
+        assert_eq!(i.surface.selection().primary().range(), 0..1);
+        i.surface
+            .ime_set_preedit(Some(fret_editor::ActivePreedit::new(0, "拼", 3..3)))
+            .unwrap();
+        tab(&mut i, false);
+        tab(&mut i, true);
+        assert_eq!(i.surface.active_preedit().unwrap().text, "拼");
+        assert_eq!(i.surface.selection().primary().range(), 0..1);
+    }
+    #[test]
+    fn snippet_navigation_reveals_both_distant_stops_without_an_edit() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| s.focus_mode = FocusMode::All),
+        );
+        let mut inspector = Inspector::mount(&mut tree, root, "", GalleryTheme::Dark);
+        let mut cache = TextLayoutCache::default();
+        inspector
+            .surface
+            .set_grammar(Box::new(fret_editor::RustGrammar));
+        inspector
+            .surface
+            .add_layer(fret_editor::StickyScrollLayer::default());
+        let bounds = fret_render::Rect::new(0., 0., 440., 140.);
+        inspector.surface.prepare_frame(bounds, &mut cache);
+        let template = format!(
+            "fn example() {{\n${{1:top}}\n{}${{2:bottom}}\n}}$0",
+            "work();\n".repeat(100)
+        );
+        inspector.surface.start_completion(CompletionSession::new(
+            vec![CompletionItem::snippet("demo", &template)],
+            "",
+        ));
+        inspector.surface.commit_completion_with_outcome(1).unwrap();
+        inspector.surface.prepare_frame(bounds, &mut cache);
+        let revision = inspector.surface.revision();
+        for (gesture, word) in [(TextGesture::Tab, "bottom"), (TextGesture::BackTab, "top")] {
+            assert!(inspector.command(
+                gesture,
+                false,
+                &mut tree,
+                &mut MockClipboard::default(),
+                &mut cache
+            ));
+            let view = &mut inspector.surface;
+            assert_eq!(
+                view.rope()
+                    .slice(view.selection().primary().range())
+                    .unwrap()
+                    .to_cow(),
+                word
+            );
+            assert_eq!(view.revision(), revision);
+            let frame = view.prepare_frame(bounds, &mut cache);
+            if word == "bottom" {
+                assert!(frame.top_occlusion_px() > 0.);
+            }
+            let caret = frame.primary_caret().unwrap();
+            assert!(
+                caret.y >= bounds.y + frame.top_occlusion_px()
+                    && caret.y + caret.height <= bounds.height + 0.1
+            );
         }
     }
 }

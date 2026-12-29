@@ -39,7 +39,7 @@ use crate::{HostSessionDriver, PlatformEffect};
 mod macos;
 #[cfg(target_os = "macos")]
 pub(in crate::session) use macos::AppKitInput;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
 mod desktop;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) use desktop::ImeSegment;
@@ -765,6 +765,13 @@ impl ImeCache {
         self.invalidate_cursor_area();
     }
 
+    fn matches_owner(&self, stamp: ImeSessionStamp, ui: &HostedSurface) -> bool {
+        self.stamp(stamp.surface, ui).is_some_and(|current| {
+            current.occupant == stamp.occupant
+                && current.same_document(stamp)
+                && current.ime_session_epoch == stamp.ime_session_epoch
+        })
+    }
     fn stamp(&self, surface: SurfaceId, ui: &HostedSurface) -> Option<ImeSessionStamp> {
         self.handoff.owns(Some(self.target)).then_some(())?;
         self.editor_stamp(surface, ui)
@@ -966,6 +973,59 @@ impl ImeCache {
     }
 }
 
+fn verify_custom_delete_receipt(
+    snapshot: &crate::CustomImeSnapshot,
+    expected: fret_core::TextInputStamp,
+    next: fret_core::TextInputStamp,
+    before: usize,
+    after: usize,
+) -> bool {
+    let text = snapshot.surrounding_text();
+    let anchor = snapshot.surrounding_anchor_utf8();
+    let cursor = snapshot.surrounding_cursor_utf8();
+    let low = anchor.min(cursor);
+    let high = anchor.max(cursor);
+    let Some(start) = low.checked_sub(before) else {
+        return false;
+    };
+    let Some(end) = high.checked_add(after) else {
+        return false;
+    };
+    let Some(selected) = text.get(low..high) else {
+        return false;
+    };
+    let Some(start_text) = text.get(..start) else {
+        return false;
+    };
+    let Some(end_text) = text.get(..end) else {
+        return false;
+    };
+    let replaced = fret_core::Utf16Range::new(
+        start_text.encode_utf16().count(),
+        end_text.encode_utf16().count(),
+    );
+    let selection_start = start_text.encode_utf16().count();
+    let selected_len = selected.encode_utf16().count();
+    let post = if cursor == low {
+        [selection_start + selected_len, selection_start]
+    } else {
+        [selection_start, selection_start + selected_len]
+    };
+    let receipt = snapshot.last_receipt.as_ref();
+    snapshot.expects_receipt
+        && next.target == expected.target
+        && next.content.doc_id == expected.content.doc_id
+        && next.content.doc_rev != expected.content.doc_rev
+        && receipt.is_some_and(|r| {
+            r.source_stamp() == expected
+                && r.result_revision() == next.content.doc_rev
+                && r.primary_replaced_utf16() == replaced
+                && r.inserted_text() == selected
+                && r.post_primary_selection_utf16() == post
+                && !r.linked_mirrors()
+        })
+}
+
 impl NativeWindow {
     pub(in crate::session) fn delete_ime_surrounding(
         &mut self,
@@ -994,76 +1054,26 @@ impl NativeWindow {
             }
             use fret_core::text::TextInputRequest;
             let node = snapshot.stamp.occupant.node;
-            let mut restore = None;
-            let request = if snapshot.selection.is_empty() {
-                TextInputRequest::DeleteSurrounding {
-                    expected_target: expected.target,
-                    expected_content: expected.content,
-                    expected_composition: expected.composition,
-                    before_bytes: before,
-                    after_bytes: after,
-                }
-            } else {
-                // Wayland deletes on either side of the selection, excluding
-                // its contents. Preserve both the text and anchor direction.
-                let Some(s) = ui.custom_ime() else {
-                    return false;
-                };
-                let draft = s.surrounding_text();
-                let offset = |i| {
-                    s.origin_utf16
-                        .checked_add(draft.get(..i)?.encode_utf16().count())
-                };
-                let (Some(start), Some(end), Some(selected)) = (
-                    offset(snapshot.selection.start - before),
-                    offset(snapshot.selection.end + after),
-                    draft.get(snapshot.selection.clone()),
-                ) else {
-                    return false;
-                };
-                let focus = start + selected.encode_utf16().count();
-                restore = Some(if snapshot.caret == snapshot.selection.start {
-                    [focus, start]
-                } else {
-                    [start, focus]
-                });
-                TextInputRequest::ReplaceRange {
-                    expected_target: expected.target,
-                    expected_content: expected.content,
-                    range_utf16: Utf16Range::new(start, end),
-                    text: selected.into(),
-                }
+            let request = TextInputRequest::DeleteSurrounding {
+                expected_target: expected.target,
+                expected_content: expected.content,
+                expected_composition: expected.composition,
+                before_bytes: before,
+                after_bytes: after,
             };
             self.ime.surrounding = None;
             if !app.custom_text_input(surface, ui, node, request) {
                 return false;
             }
             app.sync_custom_ime(surface, ui, text);
-            if let Some(selection_utf16) = restore {
-                let Some(next) = ui
-                    .custom_ime()
-                    .filter(|s| s.node() == node)
-                    .and_then(|s| s.input_stamp())
-                    .filter(|s| s.target == expected.target)
-                else {
-                    return false;
-                };
-                if !app.custom_text_input(
-                    surface,
-                    ui,
-                    node,
-                    TextInputRequest::SetSelection {
-                        expected_target: next.target,
-                        expected_content: next.content,
-                        selection_utf16,
-                    },
-                ) {
-                    self.retire_ime_session(Some(ui));
-                    return false;
-                }
-                app.sync_custom_ime(surface, ui, text);
-            }
-            true
+            ui.custom_ime()
+                .and_then(|snapshot| {
+                    let next = snapshot.input_stamp()?;
+                    Some(verify_custom_delete_receipt(
+                        snapshot, expected, next, before, after,
+                    ))
+                })
+                .unwrap_or(false)
         } else {
             self.ime.delete_surrounding(surface, ui, before, after)
         };
@@ -1287,12 +1297,7 @@ impl NativeWindow {
         stamp: ImeSessionStamp,
         ui: &HostedSurface,
     ) -> bool {
-        self.active == Some(stamp.surface)
-            && self.ime.stamp(stamp.surface, ui).is_some_and(|current| {
-                current.occupant == stamp.occupant
-                    && current.same_document(stamp)
-                    && current.ime_session_epoch == stamp.ime_session_epoch
-            })
+        self.active == Some(stamp.surface) && self.ime.matches_owner(stamp, ui)
     }
 
     pub(in crate::session) fn ime_event(
@@ -1376,6 +1381,128 @@ mod ime_session_tests {
     use crate::session::input::surface_input;
 
     const SURFACE: SurfaceId = SurfaceId::ROOT;
+
+    mod linked {
+        use super::*;
+        use crate::TextSurfaceHostBridge;
+        use crate::session::HostApp;
+        use fret_editor::{
+            CompletionItem, CompletionSession, EditorView, SelectionRange, SelectionSet,
+        };
+        pub(in crate::session::window::ime) struct LinkedApp(
+            pub(in crate::session::window::ime) EditorView,
+            TextSurfaceHostBridge,
+        );
+        impl crate::session::HostApp for LinkedApp {
+            fn custom_text_input(
+                &mut self,
+                _: SurfaceId,
+                _: &mut HostedSurface,
+                _: NodeId,
+                req: fret_core::text::TextInputRequest,
+            ) -> bool {
+                if self.1.apply_input(&mut self.0, req).is_err() {
+                    return false;
+                }
+                if let Some(Ok(fret_editor::TransactionOutcome::Proposed(p))) =
+                    self.0.last_commit_result()
+                {
+                    let decision = fret_editor::HostSettlementDecision::Applied {
+                        canonical: p.changes().clone(),
+                        revision: p.base_revision() + 1,
+                    };
+                    return self
+                        .0
+                        .settle_host_proposal(p.proposal_id(), decision)
+                        .is_ok();
+                }
+                true
+            }
+            fn sync_custom_ime(
+                &mut self,
+                _: SurfaceId,
+                ui: &mut HostedSurface,
+                text: &mut fret_core::text::TextLayoutCache,
+            ) {
+                self.0
+                    .prepare_frame(fret_render::Rect::new(0., 0., 240., 80.), text);
+                self.1.sync_ime(ui, &mut self.0, (0., 0.));
+            }
+        }
+        pub(in crate::session::window::ime) fn linked_editor(
+            primary: usize,
+        ) -> (HostedSurface, TextLayoutCache, LinkedApp, NodeId) {
+            let (mut ui, mut text, _) = editors_with_text("");
+            let node = ui
+                .tree
+                .spawn_child(
+                    ui.root,
+                    NodeKind::Box,
+                    NodeStyle::default().with(|s| s.focus_mode = FocusMode::All),
+                )
+                .unwrap();
+            ui.tree.set_focus(Some(node));
+            let mut v = EditorView::from_text("|");
+            v.attach_input(TextTargetStamp::new(
+                9,
+                1,
+                ui.tree.seat_stamp(SeatId::PRIMARY),
+            ));
+            v.set_selection(SelectionSet::from_ranges(
+                [SelectionRange::caret(0), SelectionRange::caret(1)],
+                primary,
+                v.rope(),
+            ));
+            v.start_completion(CompletionSession::new(
+                vec![CompletionItem::snippet("demo", "${1:x}$0")],
+                "",
+            ));
+            v.commit_completion_with_outcome(1).unwrap();
+            let mut bridge = TextSurfaceHostBridge::new(node);
+            bridge.mount(&mut ui.tree);
+            bridge.sync_focus(&mut ui.tree, ui.root, &mut v);
+            let mut app = LinkedApp(v, bridge);
+            app.sync_custom_ime(SURFACE, &mut ui, &mut text);
+            (ui, text, app, node)
+        }
+        pub(in crate::session::window::ime) fn hosted_linked_editor()
+        -> (HostedSurface, TextLayoutCache, LinkedApp, NodeId) {
+            use fret_core::text::TextInputTarget;
+            use fret_editor::{
+                CompletionItem, CompletionSession, EditorStore, EditorView, HostSettlementDecision,
+                SettlementMode, TransactionOutcome,
+            };
+            let (mut ui, mut cache, mut app, node) = linked_editor(0);
+            let surface = crate::SurfaceId::ROOT;
+            let mut store = EditorStore::new();
+            let d = store.open_document("", SettlementMode::HostSettled);
+            let key = store.open_view(d).unwrap();
+            let mut view =
+                EditorView::from_store(std::rc::Rc::new(std::cell::RefCell::new(store)), key)
+                    .unwrap();
+            view.attach_input(app.0.input_status().stamp().target);
+            view.start_completion(CompletionSession::new(
+                vec![CompletionItem::snippet("x", "${1:x}|$1$0")],
+                "",
+            ));
+            let TransactionOutcome::Proposed(p) = view.commit_completion_with_outcome(1).unwrap()
+            else {
+                panic!()
+            };
+            view.settle_host_proposal(
+                p.proposal_id(),
+                HostSettlementDecision::Applied {
+                    canonical: p.changes().clone(),
+                    revision: 1,
+                },
+            )
+            .unwrap();
+            app.0 = view;
+            app.sync_custom_ime(surface, &mut ui, &mut cache);
+            (ui, cache, app, node)
+        }
+    }
+    pub(super) use linked::{hosted_linked_editor, linked_editor};
 
     fn editors() -> (HostedSurface, TextLayoutCache, [NodeId; 2]) {
         editors_with_text("first")
@@ -1545,6 +1672,61 @@ mod ime_session_tests {
             cache
                 .admit_event(SURFACE, &ui, &Ime::Commit("next".into()))
                 .is_some()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_delete_receipt_rejects_selection_rewrite_before_same_batch_commit() {
+        use fret_core::TextContentStamp;
+        use fret_platform_linux::{LinuxImeAdapter, LinuxImeCapabilities, LinuxImeEvent};
+
+        let (ui, _, _, _) = super::ime_session_tests::linked_editor(0);
+        let source = ui.custom_ime().unwrap().input_stamp().unwrap();
+        let mut next = source;
+        next.content = TextContentStamp {
+            doc_id: source.content.doc_id,
+            doc_rev: source.content.doc_rev + 1,
+            window_origin_byte: source.content.window_origin_byte,
+            window_rev: source.content.window_rev,
+        };
+        let mut snapshot = ui
+            .custom_ime()
+            .unwrap()
+            .clone()
+            .with_surrounding("abcd", 1, 2);
+        snapshot.stamp = Some(next);
+        snapshot.expects_receipt = true;
+        snapshot.last_receipt = Some(fret_core::text::TextInputCommitReceipt::new(
+            source,
+            next.content.doc_rev,
+            fret_core::Utf16Range::new(0, 2),
+            "b".into(),
+            [0, 0],
+            0,
+            false,
+        ));
+        assert!(!verify_custom_delete_receipt(&snapshot, source, next, 1, 0,));
+
+        let mut adapter = LinuxImeAdapter::default();
+        adapter.enable(1, LinuxImeCapabilities::negotiate(true, false));
+        adapter.publish(1, "abcd".into(), [1, 2]);
+        assert!(
+            adapter
+                .handle(
+                    1,
+                    LinuxImeEvent::DeleteSurrounding {
+                        before_bytes: 1,
+                        after_bytes: 0,
+                    },
+                )
+                .is_some()
+        );
+        adapter.reject_delete();
+        assert!(
+            adapter
+                .handle(1, LinuxImeEvent::Commit("X".into()))
+                .is_none()
         );
     }
 
