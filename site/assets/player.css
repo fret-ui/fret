@@ -85,7 +85,8 @@
 #editor-canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; cursor: text; touch-action: pinch-zoom; view-transition-name: playground-editor; }
 ::view-transition-group(playground-editor), ::view-transition-new(playground-editor) { animation: none; }
 ::view-transition-old(playground-editor) { display: none; }
-.editing:has(#editor-input:focus-visible)::after { content: ""; position: absolute; inset: 0; border-inline: 2px solid var(--focus); pointer-events: none; }
+.ime-surface { position: absolute; inset: 0; pointer-events: none; outline: none; }
+.editing:has(#editor-input:focus-visible, #editor-surface:focus-visible)::after { content: ""; position: absolute; inset: 0; border-inline: 2px solid var(--focus); pointer-events: none; }
 .editor-status {
   margin: 0;
   display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; flex: none; height: 27px;
@@ -117,7 +118,10 @@ button.diagnostic:hover { text-decoration: underline; }
 .player-surface { position: absolute; left: var(--left,0); top: var(--top,0); transform: scale(var(--scale,1)); transform-origin: top left; width: 100%; height: 100%; background: var(--bg-elevated); touch-action: none; border-radius: 10px; overflow: hidden; box-shadow: 0 0 0 1px var(--border-strong); }
 .player-surface:focus-within { outline: 1px solid var(--accent); outline-offset: -1px; }
 .player-surface canvas { width: 100%; height: 100%; display: block; }
-.ime-input { position: absolute; top: 0; left: 0; width: 1px; height: 1px; border: none; padding: 0; opacity: 0; pointer-events: none; font-size: 16px; resize: none; }
+#editor-input, .editor-proxy-mirror { font: 16px/20px var(--font-mono); tab-size: 4; font-variant-ligatures: none; white-space: pre; padding: 0; border: 0; }
+.editor-proxy-mirror { visibility: hidden; pointer-events: none; position: absolute; left: 0; top: 0; overflow: hidden; width: 1px; height: 1px; }
+.editor-proxy-mirror span { display: inline-block; }
+.ime-input { position: absolute; overflow: hidden; top: 0; left: 0; width: 1px; height: 1px; border: none; padding: 0; opacity: 0; pointer-events: none; font-size: 16px; resize: none; }
 .player-placeholder { position: absolute; inset: 0; display: grid; place-items: center; }
 .player-placeholder p { margin: 24px; color: var(--text-muted); text-align: center; }
 .player-surface:has(.player-placeholder:not([hidden]) img:not([hidden])) { background: none; box-shadow: none; }

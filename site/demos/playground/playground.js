@@ -308,7 +308,7 @@ async function main() {
     if (auto.checked) debounce = setTimeout(update, 200);
   });
   document.addEventListener('keydown', (event) => {
-    const editing = event.target === source || event.target.id === 'editor-input';
+    const editing = event.target === source || event.target.id === 'editor-input' || event.target.id === 'editor-surface';
     const shortcut = event.code === 'KeyS' || event.key.toLowerCase() === 's' || (editing && event.key === 'Enter');
     if (shortcut && primaryModifier(event) && !event.altKey && !event.getModifierState('AltGraph') && !event.isComposing) {
       event.preventDefault();

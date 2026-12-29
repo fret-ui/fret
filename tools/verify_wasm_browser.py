@@ -33,16 +33,24 @@ HARNESS_HTML = r"""<!doctype html>
 <head>
   <meta charset="utf-8" />
   <title>Fret WASM Browser E2E</title>
+  <link rel="stylesheet" href="./assets/player.css" />
+  <style>.source-wrap [hidden] { display: none !important; }</style>
 </head>
 <body>
   <div id="surface" tabindex="-1">
     <canvas id="stage" width="400" height="260"></canvas>
     <textarea id="ime-proxy" aria-label="IME Proxy"></textarea>
   </div>
-  <div class="source-wrap" style="width:420px;height:260px">
-    <textarea id="source"></textarea><div id="gutter"></div>
-    <canvas id="editor-canvas"></canvas><textarea id="editor-input"></textarea>
+  <div class="source-wrap" style="width:420px;height:260px;--font-mono:monospace">
+    <div id="gutter"></div>
+    <div class="editing">
+      <textarea id="source"></textarea>
+      <canvas id="editor-canvas" hidden></canvas>
+      <div id="editor-surface" class="ime-surface" tabindex="0" role="textbox" aria-multiline="true" aria-label="demo.fret" hidden></div>
+      <textarea id="editor-input" class="ime-input" wrap="off" hidden></textarea>
+    </div>
   </div>
+  <div id="preview-wheel-target" aria-hidden="true"></div>
   <pre id="source-code" hidden></pre>
   <span id="editor-cursor"></span><span id="editor-mode"></span><span id="source-status"></span>
   <button id="copy-source"></button><button id="drawer-toggle"></button><div id="splitter"></div>
@@ -375,8 +383,26 @@ export component Demo() {
 
       await runCheck('wasm_playground_editor_dom', async () => {
         const { replay } = await import('./test_playground_editor_dom.mjs');
+        const fixture = document.querySelector('.source-wrap');
+        const fresh = fixture.cloneNode(true);
+        const descriptor = Object.getOwnPropertyDescriptor(window, 'EditContext');
+        try {
+          Object.defineProperty(window, 'EditContext', {configurable: true, value: undefined});
+          const editor = await import('./demos/playground/editor.js?textarea');
+          return await replay(editor, { PlaygroundEditor, CpuPresenter }, new Uint8Array(monoFontBuf));
+        } finally {
+          if (descriptor) Object.defineProperty(window, 'EditContext', descriptor);
+          else delete window.EditContext;
+          fixture.replaceWith(fresh);
+        }
+      });
+
+      await runCheck('editcontext_selection_bounds_and_input', async () => {
+        assert(typeof window.EditContext === 'function', 'Chromium EditContext is required');
+        const { replayEditContext } = await import('./test_playground_editor_dom.mjs');
         const editor = await import('./demos/playground/editor.js');
-        return replay(editor, { PlaygroundEditor, CpuPresenter }, new Uint8Array(monoFontBuf));
+        assert(document.querySelector('#editor-surface').editContext instanceof EditContext, 'missing EditContext');
+        return replayEditContext(editor, { PlaygroundEditor, CpuPresenter }, new Uint8Array(monoFontBuf));
       });
 
       function presentEditor(editor, presenter) {
@@ -828,6 +854,9 @@ def run_browser_e2e(
             if path in ("/", "/index.html"):
                 body = HARNESS_HTML.encode("utf-8")
                 self._send(200, "text/html; charset=utf-8", body)
+                return
+            if path == "/assets/player.css":
+                self._send(200, "text/css; charset=utf-8", (ROOT / "site/assets/player.css").read_bytes())
                 return
             if path in ("/assets/player.js", "/assets/stories.js", "/demos/playground/editor.js", "/test_playground_editor_dom.mjs"):
                 base = "tools" if path.endswith(".mjs") else "site"

@@ -463,7 +463,7 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
         "demos/playground/index.html": {"preset", "gallery-presets", "source", "apply", "diagnostics",
                                         "gutter", "splitter", "auto-apply", "drawer-toggle", "drawer-body",
                                         "source-tabs", "copy-source", "explorer-toggle", "story-search", "story-groups",
-                                        "editor-canvas", "editor-input", "editor-mode", "editor-cursor", "source-code",
+                                        "editor-canvas", "editor-surface", "editor-input", "editor-mode", "editor-cursor", "source-code",
                                         "viewport", "rtl", "backend-toggle", "patch", "game-checks"},
         "demos/index.html": {"demo-grid", *SHOWCASES, "demo-filter", "filter-count", "filter-empty",
                              "reset-filters", "starters", "capabilities", "copy-status"},

@@ -4,21 +4,27 @@ use std::{borrow::Cow, fmt::Display, ops::Range};
 use crate::frame::{PresentableFrame, Size, next_frame_source_id};
 use fret_core::paint::PaintBoundsCache;
 use fret_core::text::{
-    BeforeInputKind, TextA11ySource, TextInputError, TextInputProjection, TextInputRequest,
-    TextInputStamp, TextInputTarget, TextLayoutCache, Utf16Range,
+    Affinity, BeforeInputKind, PreeditClause, PreeditClauseStyle, SemanticTextRun, ShapedParagraph,
+    ShapedVisualLineMetrics, TextA11ySource, TextDecorationStyle, TextInputError,
+    TextInputProjection, TextInputRequest, TextInputStamp, TextInputTarget, TextLayoutCache,
+    Utf16Range,
 };
 use fret_editor::{
-    ChangeSet, CommandId, Decoration, DiagnosticSeverity, EditorModifiers, EditorTheme, EditorView,
-    EditorViewConfig, FretGrammar, HighlightSpan, HighlightTokenKind, OverviewMarker,
-    RangeSetBuilder, SelectionRange, SelectionSet, SyntaxProvider, palette_color,
+    ActivePreedit, ChangeSet, CommandId, Decoration, DiagnosticSeverity, EditorModifiers,
+    EditorTheme, EditorView, EditorViewConfig, FretGrammar, HighlightSpan, HighlightTokenKind,
+    MapAssoc, OverviewMarker, PreparedViewportSnapshot, RangeSetBuilder, SelectionRange,
+    SelectionSet, SyntaxProvider, TextEdit, TransformKind, TransformMap, VisualAffinity,
+    grapheme_indices, next_grapheme_boundary_rope, palette_color, prev_grapheme_boundary_rope,
 };
-use fret_render::{Color, DamageRegion, DrawCmd, DrawList, Rect};
+use fret_render::{Color, DamageRegion, DrawCmd, DrawList, FontScope, Rect};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 #[cfg(target_arch = "wasm32")]
 use web_sys::Performance;
 
 pub(crate) const MAX_SOURCE_BYTES: usize = 256 * 1024;
+const MAX_PREEDIT_CLAUSES: usize = 64;
+const CHAR_BOUNDS_CHUNK: usize = 128;
 const SIZE_LIMIT: &str = "Source exceeds the 256 KiB editor limit.";
 
 #[derive(Debug)]
@@ -101,13 +107,203 @@ impl SyntaxProvider for PlaygroundGrammar {
     }
 }
 
+// Semantic runs are in logical byte order, with advances measured from
+// their leading edge. A single grapheme can span several shaped clusters.
+fn shaped_clusters<'a>(
+    runs: &'a [SemanticTextRun],
+    lines: &'a [ShapedVisualLineMetrics],
+) -> impl Iterator<Item = (Range<usize>, Rect)> + 'a {
+    runs.iter().flat_map(move |run| {
+        let mut start = run.bytes.start;
+        let y = &lines[run.line].y_range;
+        run.lengths.iter().enumerate().map(move |(i, &len)| {
+            let end = start + usize::from(len);
+            let width = run.widths[i];
+            let offset = run.positions[i];
+            let x = if run.direction == fret_core::text::TextDirection::Rtl {
+                run.bounds.x + run.bounds.width - offset - width
+            } else {
+                run.bounds.x + offset
+            };
+            let range = start..end;
+            start = end;
+            (range, Rect::new(x, y.start, width, y.end - y.start))
+        })
+    })
+}
+
+// Full committed and displayed coordinates outlive the bounded OS excerpt.
+// Paragraph coordinates survive scrolling. Only the clipped projection changes.
+#[derive(Default)]
+struct ActiveMarkMeta {
+    stamp: TextInputStamp,
+    doc: Range<usize>,
+    len: usize,
+    text: String,
+    selection: [usize; 2],
+    clauses: Vec<PreeditClause>,
+    layout: Option<u64>,
+    long_suffix_line: bool,
+    ordered_row: bool,
+    shape: Option<MarkShapeKey>,
+    local: Vec<(Range<usize>, Rect)>,
+    visible: Vec<(Range<usize>, Rect)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct MarkShapeKey {
+    ticket: u32,
+    revision: u64,
+    fonts: FontScope,
+    wrap_width: Option<f32>,
+    scale: f32,
+    dark: bool,
+    tab_width: usize,
+}
+
+impl ActiveMarkMeta {
+    fn refresh(&mut self, frame: &PreparedViewportSnapshot, key: MarkShapeKey) {
+        if self.layout == Some(frame.layout_generation()) && self.shape == Some(key) {
+            return;
+        }
+        self.layout = Some(frame.layout_generation());
+        self.visible.clear();
+        if self.text.is_empty() {
+            return;
+        }
+        let code = frame.regions().code_rect;
+        for (_, map, paragraph, origin) in frame.display_map().paragraphs() {
+            let Some(run) = map
+                .runs()
+                .iter()
+                .find(|r| r.kind() == TransformKind::Preedit)
+            else {
+                continue;
+            };
+            if self.shape != Some(key) {
+                self.cache_clusters(map, paragraph, run.display(), key.tab_width);
+                self.shape = Some(key);
+            }
+            // The paragraph origin includes both scroll axes. Always translate
+            // from the original ink so successive clips cannot lose pixels.
+            let first = if self.ordered_row {
+                self.local
+                    .partition_point(|(_, r)| r.x + r.width + origin[0] <= code.x)
+            } else {
+                self.local
+                    .partition_point(|(_, r)| r.y + r.height + origin[1] <= code.y)
+            };
+            for (units, rect) in &self.local[first..] {
+                if rect.y + origin[1] >= code.y + code.height
+                    || (self.ordered_row && rect.x + origin[0] >= code.x + code.width)
+                {
+                    break;
+                }
+                if let Some(r) = rect.translated(origin).intersection(code) {
+                    self.visible.push((units.clone(), r));
+                }
+            }
+            break;
+        }
+    }
+
+    fn cache_clusters(
+        &mut self,
+        map: &TransformMap,
+        paragraph: &ShapedParagraph,
+        display: Range<usize>,
+        tab_width: usize,
+    ) {
+        self.local.clear();
+        let lines = paragraph.visual_lines();
+        let mut byte = display.start;
+        let mut units = self.doc.start;
+        let tabs = self.text.contains('\t');
+        let mut col = if tabs {
+            TransformMap::advance_columns(
+                map.text().and_then(|s| s.get(..byte)).unwrap_or_default(),
+                0,
+                tab_width,
+            )
+        } else {
+            0
+        };
+        // For long rows use the same shaped advances and pen precision as paint.
+        let mut runs = Vec::new();
+        let mut long_lines = lines
+            .iter()
+            .filter(|line| line.bytes.len() > 512)
+            .peekable();
+        self.long_suffix_line = false;
+        if long_lines.peek().is_some() {
+            self.long_suffix_line = long_lines.any(|line| line.bytes.contains(&display.end));
+            paragraph.collect_semantic_runs([0.; 2], &mut runs);
+        }
+        let mut spans = shaped_clusters(&runs, lines).peekable();
+        for (_, cluster) in grapheme_indices(&self.text) {
+            let next_col = if tabs {
+                TransformMap::advance_columns(cluster, col, tab_width)
+            } else {
+                0
+            };
+            let next = byte
+                + if cluster == "\t" {
+                    next_col - col
+                } else {
+                    cluster.len()
+                };
+            col = next_col;
+            let bytes = byte..next;
+            let end = units + cluster.encode_utf16().count();
+            let range = units..end;
+            byte = next;
+            units = end;
+            let ink = if cluster == "\n" {
+                paragraph.caret_rect(bytes.start, Affinity::Downstream)
+            } else if runs.is_empty() {
+                paragraph.selection_bounds(bytes)
+            } else {
+                let mut ink: Option<Rect> = None;
+                while spans.next_if(|(r, _)| r.end <= bytes.start).is_some() {}
+                while let Some((r, rect)) = spans.peek() {
+                    if r.start >= bytes.end {
+                        break;
+                    }
+                    ink = Some(
+                        ink.and_then(|old| old.bounding_union(*rect))
+                            .unwrap_or(*rect),
+                    );
+                    if r.end > bytes.end {
+                        break;
+                    }
+                    spans.next();
+                }
+                ink
+            };
+            if let Some(r) = ink {
+                self.local.push((range, r));
+            }
+        }
+        // Binary-search long horizontal runs only when logical and visual
+        // order agree. Mixed-direction rows still need per-cluster clipping.
+        self.ordered_row = lines.len() == 1
+            && self.local.windows(2).all(|pair| {
+                let (a, b) = (pair[0].1, pair[1].1);
+                a.x <= b.x && a.x + a.width <= b.x + b.width
+            });
+        // Even a scroll from a sparse row to a dense one must not grow storage.
+        self.visible.reserve(self.local.len());
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct PlaygroundEditor {
     source_id: u64,
     surface: EditorView,
     // A DOM event can only advance the publication that issued its ticket.
     ticket: u32,
-    composition: Option<TextInputStamp>,
+    composition: Option<ActiveMarkMeta>,
+    character_buffer: [f32; CHAR_BOUNDS_CHUNK * 4],
     bounds: Rect,
     size: Size,
     text: TextLayoutCache,
@@ -126,6 +322,12 @@ pub struct PlaygroundEditor {
     #[cfg(target_arch = "wasm32")]
     caret_buffer: js_sys::Float32Array,
     #[cfg(target_arch = "wasm32")]
+    selection_buffer: js_sys::Float32Array,
+    #[cfg(target_arch = "wasm32")]
+    char_bounds_buffer: js_sys::Float32Array,
+    #[cfg(target_arch = "wasm32")]
+    char_bounds_views: [Option<js_sys::Float32Array>; CHAR_BOUNDS_CHUNK + 1],
+    #[cfg(target_arch = "wasm32")]
     scroll_buffer: js_sys::Float64Array,
     #[cfg(target_arch = "wasm32")]
     cursor_buffer: js_sys::Uint32Array,
@@ -142,7 +344,7 @@ impl PlaygroundEditor {
             config.scale_factor = size.scale;
             config.show_fold_column = false;
             config.show_minimap = false;
-            config.caret_width = 1.0;
+            config.caret_width = 2.0;
             config.caret_blink_interval_ms = 0;
             config.max_paste_expanded_bytes = MAX_SOURCE_BYTES;
         });
@@ -150,6 +352,7 @@ impl PlaygroundEditor {
             source_id: next_frame_source_id(),
             ticket: 0,
             composition: None,
+            character_buffer: [0.; CHAR_BOUNDS_CHUNK * 4],
             surface: EditorView::with_grammar(
                 "",
                 Box::new(PlaygroundGrammar),
@@ -173,6 +376,14 @@ impl PlaygroundEditor {
             performance: web_sys::window().and_then(|window| window.performance()),
             #[cfg(target_arch = "wasm32")]
             caret_buffer: js_sys::Float32Array::new_with_length(3),
+            #[cfg(target_arch = "wasm32")]
+            selection_buffer: js_sys::Float32Array::new_with_length(4),
+            #[cfg(target_arch = "wasm32")]
+            char_bounds_buffer: js_sys::Float32Array::new_with_length(
+                (CHAR_BOUNDS_CHUNK * 4) as u32,
+            ),
+            #[cfg(target_arch = "wasm32")]
+            char_bounds_views: std::array::from_fn(|_| None),
             #[cfg(target_arch = "wasm32")]
             scroll_buffer: js_sys::Float64Array::new_with_length(4),
             #[cfg(target_arch = "wasm32")]
@@ -463,7 +674,7 @@ impl PlaygroundEditor {
             return Ok(0);
         }
         self.cancel_composition();
-        self.set_composition("")?;
+        self.set_composition("", None, &[], None)?;
         Ok(self.ticket)
     }
 
@@ -471,8 +682,27 @@ impl PlaygroundEditor {
         if !self.accepts(ticket) {
             return Ok(0);
         }
-        self.set_composition(text)?;
+        self.set_composition(text, None, &[], None)?;
         Ok(self.ticket)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen(js_name = composition_update_formatted, variadic)]
+    pub fn js_composition_update_formatted(
+        &mut self,
+        ticket: u32,
+        text: &str,
+        start: usize,
+        end: usize,
+        clauses: &[u32],
+        replace_range: &[u32],
+    ) -> Result<u32, EditorError> {
+        let range = match replace_range {
+            &[a, b] => Some([a as usize, b as usize]),
+            [] => None,
+            _ => return Err(editor_error(TextInputError::InvalidBoundary)),
+        };
+        self.composition_update_formatted(ticket, text, start, end, clauses, range)
     }
 
     pub fn composition_end(&mut self, ticket: u32, text: &str) -> Result<bool, EditorError> {
@@ -543,7 +773,7 @@ impl PlaygroundEditor {
         DomMirror(self.projection(), self.absolute_selection())
     }
 
-    /// Refresh the textarea when its excerpt slides, even without an edit.
+    /// Refresh the input host when its excerpt slides, even without an edit.
     pub fn mirror_is_current(&mut self, mirror: &DomMirror) -> bool {
         self.mirror_matches(mirror, true)
     }
@@ -566,7 +796,7 @@ impl PlaygroundEditor {
             && self.absolute_selection() == mirror.1
     }
 
-    /// Apply a browser edit only to the publication the textarea was displaying.
+    /// Apply a browser edit only to the publication the host was displaying.
     pub fn mirror_input(
         &mut self,
         mirror: &DomMirror,
@@ -581,20 +811,136 @@ impl PlaygroundEditor {
         }
         let origin = mirror.origin_utf16();
         let limit = mirror.end_utf16();
-        let [a, b] = [mirror.1[0] as usize, mirror.1[1] as usize];
+        if start > end || start < origin || end > limit {
+            return Ok(false);
+        }
+        let [a, b] = mirror.1.map(|v| v as usize);
         let covered = a.min(b) >= origin && a.max(b) <= limit;
-        if !covered || (start == a.min(b) && end == a.max(b)) {
-            if kind == "insertReplacementText" {
-                return self.insert(data, BeforeInputKind::InsertReplacement);
+        let [pub_a, pub_b] = mirror.published();
+        // Autocorrection names a literal splice even if it coincides with a
+        // collapsed placeholder for a much larger selection.
+        if kind == "insertReplacementText" {
+            let range = self.utf16_range(start, end)?.range();
+            if self.surface.rope().slice(range).map_err(editor_error)? == data {
+                return Ok(false);
             }
+        }
+        if start == pub_a.min(pub_b) && end == pub_a.max(pub_b) && kind != "insertReplacementText" {
             if self.before_input(kind, data, 0)? {
                 return Ok(true);
             }
+            if !covered {
+                let text = normalized_source(data)?;
+                let caret = a.min(b) + text.encode_utf16().count();
+                return self.replace_and_select(a.min(b)..a.max(b), &text, [caret; 2], false);
+            }
         }
-        if !covered || start < origin || end > limit || start > end {
+        if kind != "insertReplacementText"
+            && data.is_empty()
+            && covered
+            && self.adjacent_deletion(start, end)?
+        {
+            return Ok(true);
+        }
+        if covered
+            && let TextInputProjection::Public(p) = &mirror.0
+            && self.surface.input_status().stamp().content == p.stamp().content
+        {
+            return self.replace_utf16(start, end, data);
+        }
+        // A scroll can move the current publication away from this validated excerpt.
+        let text = normalized_source(data)?;
+        let caret = start + text.encode_utf16().count();
+        self.replace_and_select(start..end, &text, [caret; 2], covered)
+    }
+
+    /// Apply the splice and the directed post-edit selection as one undoable change.
+    pub fn edit_context_update(
+        &mut self,
+        mirror: &DomMirror,
+        from_local: usize,
+        to_local: usize,
+        text: &str,
+        sel_start_local: usize,
+        sel_end_local: usize,
+    ) -> Result<bool, EditorError> {
+        if !self.mirror_matches(mirror, false) {
             return Ok(false);
         }
-        self.replace_utf16(start, end, data)
+        let origin = mirror.origin_utf16();
+        let limit = mirror.end_utf16();
+        if from_local > to_local || to_local > limit - origin {
+            return Ok(false);
+        }
+        let from = origin + from_local;
+        let to = origin + to_local;
+        self.utf16_range(from, to)?;
+        let (norm, offsets) = normalize_with_utf16_map(text)?;
+        let raw_end = from_local + offsets.len() - 1;
+        let caret = from_local + normalized_offset(&offsets, offsets.len() - 1)?;
+        let mut post = [sel_start_local, sel_end_local];
+        for pos in &mut post {
+            if *pos > raw_end + (limit - to) {
+                return Ok(false);
+            }
+            if (from_local..=raw_end).contains(pos) {
+                *pos = from_local + normalized_offset(&offsets, *pos - from_local)?;
+            } else {
+                let old = if *pos < from_local {
+                    origin + *pos
+                } else {
+                    let suffix = *pos - raw_end;
+                    *pos = caret + suffix;
+                    to + suffix
+                };
+                self.surface
+                    .rope()
+                    .utf16_to_byte(old)
+                    .map_err(editor_error)?;
+            }
+        }
+        let [a, b] = mirror.1.map(|v| v as usize);
+        let covered = a.min(b) >= origin && a.max(b) <= limit;
+        let published = mirror.published().map(|pos| pos - origin);
+        if from == to && norm.is_empty() {
+            if !covered && post == published {
+                return Ok(false);
+            }
+            self.select_utf16(origin + post[0], origin + post[1])?;
+            return Ok(true);
+        }
+        let [p, q] = published;
+        let at_selection = from_local == p.min(q) && to_local == p.max(q);
+        if post == [caret; 2] {
+            if at_selection && !norm.is_empty() && (covered || p == q) {
+                return self.insert(&norm, BeforeInputKind::InsertText);
+            }
+            if at_selection && norm.is_empty() && a != b {
+                return self.cut();
+            }
+            if covered && norm.is_empty() && self.adjacent_deletion(from, to)? {
+                return Ok(true);
+            }
+        }
+        if !covered && at_selection {
+            let start = a.min(b);
+            let end = a.max(b);
+            let inserted_end = start + (caret - from_local);
+            // The excerpt still includes deleted text on the hidden side of
+            // the placeholder. Only retained prefix/suffix units add distance.
+            let post = post.map(|pos| {
+                if pos < from_local {
+                    (origin + pos).min(start)
+                } else if pos <= caret {
+                    start + (pos - from_local)
+                } else {
+                    inserted_end + (to + (pos - caret)).saturating_sub(end)
+                }
+            });
+            self.replace_and_select(start..end, &norm, post, false)
+        } else {
+            self.replace_and_select(from..to, &norm, post.map(|pos| origin + pos), covered)
+        }
     }
 
     /// Reject delayed selectionchange events from an older excerpt.
@@ -707,7 +1053,21 @@ impl PlaygroundEditor {
         let range = self.utf16_range(start, end)?;
         let text = normalized_source(text)?;
         self.check_replacement(range.to() - range.from(), text.len())?;
-        let expected = self.stamp()?;
+        let TextInputProjection::Public(window) = self.projection() else {
+            return Err(editor_error(TextInputError::Protected));
+        };
+        let origin = window.window_origin_utf16();
+        // A drag can slide the current publication away from the frozen
+        // absolute correction. ReplaceRange accepts only the current window.
+        if start <= end
+            && self.composition.is_none()
+            && !self.surface.input_status().is_readonly()
+            && (start < origin || end > origin + window.text().encode_utf16().count())
+        {
+            let caret = start + text.encode_utf16().count();
+            return self.replace_and_select(start..end, &text, [caret; 2], true);
+        }
+        let expected = window.stamp();
         let before = self.surface.revision();
         self.surface
             .apply_input(TextInputRequest::ReplaceRange {
@@ -721,9 +1081,42 @@ impl PlaygroundEditor {
     }
     #[cfg(target_arch = "wasm32")]
     #[wasm_bindgen(js_name = caret_position)]
-    pub fn js_caret_position(&self) -> js_sys::Float32Array {
-        self.caret_buffer.copy_from(&self.caret_position());
+    pub fn js_caret_position(&mut self) -> js_sys::Float32Array {
+        let bounds = self.caret_position();
+        self.caret_buffer.copy_from(&bounds);
         self.caret_buffer.clone()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen(js_name = selection_bounds)]
+    pub fn js_selection_bounds(&mut self) -> js_sys::Float32Array {
+        for (i, value) in self.selection_bounds().into_iter().enumerate() {
+            self.selection_buffer.set_index(i as u32, value);
+        }
+        self.selection_buffer.clone()
+    }
+
+    /// The returned view shares storage with the next query. Consume it immediately.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen(js_name = character_bounds)]
+    pub fn js_character_bounds(
+        &mut self,
+        start_utf16: usize,
+        end_utf16: usize,
+    ) -> js_sys::Float32Array {
+        let len = self.character_bounds(start_utf16, end_utf16).len();
+        let buffer = &self.char_bounds_buffer;
+        // Bulk slice copies create a temporary WASM typed-array view per
+        // chunk. Clear once, then transfer only visible ink in sparse ranges.
+        buffer.fill(0., 0, len as u32);
+        for (i, &value) in self.character_buffer[..len].iter().enumerate() {
+            if value != 0. {
+                buffer.set_index(i as u32, value);
+            }
+        }
+        self.char_bounds_views[len / 4]
+            .get_or_insert_with(|| buffer.subarray(0, len as u32))
+            .clone()
     }
 
     pub fn prepare(&mut self) -> Result<bool, EditorError> {
@@ -820,6 +1213,14 @@ impl DomMirror {
         vec![r.x, r.y, r.width, r.height]
     }
 }
+impl DomMirror {
+    fn published(&self) -> [usize; 2] {
+        match &self.0 {
+            TextInputProjection::Public(p) => p.selection_utf16(),
+            _ => [0, 0],
+        }
+    }
+}
 // DOM tickets identify a transaction. Geometry and the origin of the bounded
 // native window can change while the same selection and mark remain active.
 fn same_transaction(a: TextInputStamp, b: TextInputStamp) -> bool {
@@ -854,21 +1255,22 @@ impl PlaygroundEditor {
             _ => Err(editor_error(TextInputError::Protected)),
         }
     }
-    fn refresh_composition(&mut self) -> Option<TextInputStamp> {
-        let expected = self.composition?;
-        let current = self
-            .stamp()
-            .ok()
-            .filter(|&stamp| same_transaction(expected, stamp));
-        // A diverged ticket must never cancel a newer mark.
-        self.composition = current;
-        current
+    fn current_composition(&mut self) -> Option<TextInputStamp> {
+        let expected = self.composition.as_ref()?.stamp;
+        self.ensure_layout();
+        let status = self.surface.input_status();
+        if !status.is_protected() && same_transaction(expected, status.stamp()) {
+            return Some(status.stamp());
+        }
+        // Retire a diverged ticket without canceling a newer mark.
+        self.composition = None;
+        None
     }
     fn accepts(&mut self, ticket: u32) -> bool {
-        ticket == self.ticket && self.surface.is_focused() && self.refresh_composition().is_some()
+        ticket == self.ticket && self.surface.is_focused() && self.current_composition().is_some()
     }
     fn cancel_composition(&mut self) {
-        if let Some(expected) = self.refresh_composition() {
+        if let Some(expected) = self.current_composition() {
             self.composition = None;
             let _ = self
                 .surface
@@ -876,36 +1278,158 @@ impl PlaygroundEditor {
             self.invalidate();
         }
     }
-    fn composition_text<'a>(&self, text: &'a str) -> Result<Cow<'a, str>, EditorError> {
-        let value = normalized_source(text)?;
-        self.check_replacement(
-            self.surface.selection().primary().range().len(),
-            value.len(),
-        )?;
-        Ok(value)
+    /// Each clause contains raw relative UTF-16 endpoints, underline pattern and a thick flag.
+    fn composition_update_formatted(
+        &mut self,
+        ticket: u32,
+        text: &str,
+        start: usize,
+        end: usize,
+        clauses: &[u32],
+        replace_range: Option<[usize; 2]>,
+    ) -> Result<u32, EditorError> {
+        if !self.accepts(ticket) {
+            return Ok(0);
+        }
+        self.set_composition(text, Some([start, end]), clauses, replace_range)?;
+        Ok(self.ticket)
     }
-    fn set_composition(&mut self, text: &str) -> Result<(), EditorError> {
-        let text = self.composition_text(text)?;
-        let expected = match self.composition {
-            Some(stamp) => stamp,
-            None => self.stamp()?,
+
+    fn composition_range(&self) -> Range<usize> {
+        self.surface.active_preedit().map_or_else(
+            || self.surface.selection().primary().range(),
+            ActivePreedit::replace_range,
+        )
+    }
+
+    fn set_composition(
+        &mut self,
+        raw: &str,
+        selection: Option<[usize; 2]>,
+        flat: &[u32],
+        replace: Option<[usize; 2]>,
+    ) -> Result<(), EditorError> {
+        let invalid = || editor_error(TextInputError::InvalidBoundary);
+        let (segments, rest) = flat.as_chunks::<4>();
+        if !rest.is_empty() || segments.len() > MAX_PREEDIT_CLAUSES {
+            return Err(invalid());
+        }
+        let current = self.composition_range();
+        let replacement = match replace {
+            Some([a, b]) if a <= b => self.utf16_range(a, b)?.range(),
+            Some(_) => return Err(invalid()),
+            None => current.clone(),
         };
-        let end = text.encode_utf16().count();
+        let rope = self.surface.rope();
+        if replace.is_some()
+            && [replacement.start, replacement.end]
+                .into_iter()
+                .any(|byte| rope.snap_grapheme_floor(byte) != byte)
+        {
+            return Err(invalid());
+        }
+        let (text, offsets) = normalize_with_utf16_map(raw)?;
+        self.check_replacement(replacement.len(), text.len())?;
+        let remap = |pos| normalized_offset(&offsets, pos);
+        let [start, end] = selection.unwrap_or([offsets.len() - 1; 2]).map(remap);
+        let relative_selection_utf16 = [start?, end?];
+        let mut clauses = Vec::with_capacity(segments.len());
+        for &[from, to, pattern, thick] in segments {
+            if from >= to || thick > 1 {
+                return Err(invalid());
+            }
+            let underline = match pattern {
+                0 => TextDecorationStyle::Solid,
+                1 => TextDecorationStyle::Dotted,
+                2 => TextDecorationStyle::Dashed,
+                3 => TextDecorationStyle::Wavy,
+                _ => return Err(invalid()),
+            };
+            let style = if thick == 1 {
+                PreeditClauseStyle::TargetSelected
+            } else {
+                PreeditClauseStyle::Raw
+            };
+            clauses.push(PreeditClause::new(
+                Utf16Range::new(remap(from as usize)?, remap(to as usize)?),
+                style,
+                underline,
+            ));
+        }
+        let doc_start = rope
+            .byte_to_utf16(replacement.start)
+            .map_err(editor_error)?;
+        let doc_end = rope.byte_to_utf16(replacement.end).map_err(editor_error)?;
+        let mark = ActiveMarkMeta {
+            doc: doc_start..doc_end,
+            len: remap(offsets.len() - 1)?,
+            text,
+            selection: relative_selection_utf16,
+            clauses,
+            ..Default::default()
+        };
+        // The target interprets explicit ranges in the *displayed* window.
+        // Rebind a changed splice in committed coordinates (also across an
+        // empty mark), retaining the original selection for cancel and undo.
+        let reanchor = replacement != current;
+        if self.surface.input_status().is_protected() {
+            return Err(editor_error(TextInputError::Protected));
+        }
+        if reanchor {
+            self.anchor_mark(replacement)?;
+        }
+        if let Err(error) = self.publish_mark(&mark) {
+            if reanchor {
+                self.anchor_mark(current)?;
+                if let Some(previous) = self.composition.take() {
+                    self.publish_mark(&previous)?;
+                    self.composition = Some(ActiveMarkMeta {
+                        stamp: self.surface.input_status().stamp(),
+                        ..previous
+                    });
+                }
+            }
+            return Err(error);
+        }
+        let previous = self.composition.take().unwrap_or_default();
+        self.composition = Some(ActiveMarkMeta {
+            stamp: self.surface.input_status().stamp(),
+            local: previous.local,
+            visible: previous.visible,
+            ..mark
+        });
+        self.ticket = self.ticket.wrapping_add(1).max(1);
+        self.refresh_mark_geometry();
+        Ok(())
+    }
+
+    fn anchor_mark(&mut self, bytes: Range<usize>) -> Result<(), EditorError> {
+        self.surface
+            .ime_begin_or_update(
+                ActivePreedit::new(bytes.start, "", 0..0).with_replace_range(bytes),
+            )
+            .map_err(editor_error)?;
+        self.ensure_layout();
+        Ok(())
+    }
+
+    fn publish_mark(&mut self, mark: &ActiveMarkMeta) -> Result<(), EditorError> {
+        self.ensure_layout();
+        let expected = self.surface.input_status().stamp();
         self.surface
             .apply_input(TextInputRequest::SetMarkedText {
                 expected_target: expected.target,
                 expected_content: expected.content,
                 expected_composition: expected.composition,
                 replace_range_utf16: None,
-                text: text.as_ref().into(),
-                relative_selection_utf16: [end, end],
-                clauses: Vec::new(),
+                text: mark.text.as_str().into(),
+                relative_selection_utf16: mark.selection,
+                clauses: mark.clauses.clone(),
             })
             .map_err(editor_error)?;
         self.reveal_caret();
         self.invalidate();
-        self.composition = Some(self.stamp()?);
-        self.ticket = self.ticket.wrapping_add(1).max(1);
+        self.ensure_layout();
         Ok(())
     }
     fn commit_composition(&mut self, text: &str) -> Result<bool, EditorError> {
@@ -913,11 +1437,14 @@ impl PlaygroundEditor {
             self.cancel_composition();
             return Ok(false);
         }
-        let text = self
-            .composition_text(text)
+        let text = normalized_source(text)
+            .and_then(|text| {
+                self.check_replacement(self.composition_range().len(), text.len())?;
+                Ok(text)
+            })
             .inspect_err(|_| self.cancel_composition())?;
         let expected = self
-            .composition
+            .current_composition()
             .ok_or_else(|| editor_error(TextInputError::StaleComposition))?;
         let before = self.surface.revision();
         self.surface
@@ -976,15 +1503,132 @@ impl PlaygroundEditor {
         [x, y, mx, my]
     }
 
-    pub fn caret_position(&self) -> [f32; 3] {
+    pub fn caret_position(&mut self) -> [f32; 3] {
+        self.ensure_layout();
         if self.surface.a11y_meta().is_protected() {
             return [0.; 3];
         }
         let frame = self.surface.snapshot();
         frame
             .primary_caret()
-            .filter(|r| r.intersection(frame.regions().code_rect).is_some())
+            .and_then(|r| r.intersection(frame.regions().code_rect))
             .map_or([0.; 3], |r| [r.x, r.y, r.height])
+    }
+
+    /// EditContext indexes the displayed text, including uncommitted marked text.
+    fn character_bounds(&mut self, start_utf16: usize, end_utf16: usize) -> &[f32] {
+        let end = end_utf16.min(start_utf16.saturating_add(CHAR_BOUNDS_CHUNK));
+        if end <= start_utf16 || self.surface.a11y_meta().is_protected() {
+            return &[];
+        }
+        self.ensure_layout();
+        // Count projection and output writes together on cache hits. A cold
+        // shape may allocate, but the query after it must still allocate zero.
+        #[cfg(all(target_arch = "wasm32", debug_assertions))]
+        let before = self
+            .composition
+            .as_ref()
+            .is_none_or(|mark| mark.shape == Some(self.mark_shape_key()))
+            .then(allocated_bytes);
+        self.refresh_mark_geometry();
+        #[cfg(all(target_arch = "wasm32", debug_assertions))]
+        let before = before.unwrap_or_else(allocated_bytes);
+        let out = &mut self.character_buffer[..(end - start_utf16) * 4];
+        out.fill(0.);
+        let rope = self.surface.rope();
+        let frame = self.surface.snapshot();
+        if let Some(mark) = &self.composition {
+            let prefix = mark.doc.start.clamp(start_utf16, end) - start_utf16;
+            rope_bounds(rope, frame, start_utf16, &mut out[..prefix * 4], false);
+            let first = mark
+                .visible
+                .partition_point(|(units, _)| units.end <= start_utf16);
+            for (units, r) in &mark.visible[first..] {
+                if units.start >= end {
+                    break;
+                }
+                write_glyph(out, start_utf16, units.clone(), *r);
+            }
+            let after = mark.doc.start + mark.len;
+            let suffix = after.max(start_utf16);
+            if suffix < end {
+                let offset = (suffix - start_utf16) * 4;
+                rope_bounds(
+                    rope,
+                    frame,
+                    mark.doc.end.saturating_add(suffix - after),
+                    &mut out[offset..],
+                    mark.long_suffix_line,
+                );
+            }
+        } else {
+            rope_bounds(rope, frame, start_utf16, out, false);
+        }
+        #[cfg(all(target_arch = "wasm32", debug_assertions))]
+        debug_assert_eq!(allocated_bytes(), before);
+        out
+    }
+
+    fn mark_shape_key(&self) -> MarkShapeKey {
+        let frame = self.surface.snapshot();
+        let config = self.surface.config();
+        MarkShapeKey {
+            ticket: self.ticket,
+            revision: self.surface.revision(),
+            fonts: frame.font_scope(),
+            wrap_width: config.word_wrap.then_some(frame.regions().code_rect.width),
+            scale: config.scale_factor,
+            dark: self.dark,
+            tab_width: config.tab_width,
+        }
+    }
+
+    fn refresh_mark_geometry(&mut self) {
+        let key = self.mark_shape_key();
+        if let Some(mark) = &mut self.composition {
+            mark.refresh(self.surface.snapshot(), key);
+        }
+    }
+
+    pub fn selection_bounds(&mut self) -> [f32; 4] {
+        self.ensure_layout();
+        if self.surface.a11y_meta().is_protected() {
+            return [0.; 4];
+        }
+        self.refresh_mark_geometry();
+        let frame = self.surface.snapshot();
+        let code = frame.regions().code_rect;
+        let primary = self.surface.selection().primary();
+        if let Some(mark) = &self.composition {
+            let [a, b] = mark.selection.map(|v| mark.doc.start + v);
+            if a != b {
+                let mut union = None;
+                for (units, r) in &mark.visible {
+                    if units.start < a.max(b) && units.end > a.min(b) {
+                        include_rect(&mut union, *r, code);
+                    }
+                }
+                return rect_values(union);
+            }
+        } else if !primary.is_collapsed() {
+            let bytes = primary.range();
+            let mut union = selection_ink(frame, bytes.clone());
+            // Hard breaks sit between shaped paragraphs. Visit only resident
+            // lines, even when the entire document is selected.
+            for (line, ..) in frame.display_map().paragraphs() {
+                if let Some(next) = self.surface.rope().line_start_byte(line + 1)
+                    && bytes.contains(&(next - 1))
+                    && let Some(rect) = newline_ink(frame, next - 1)
+                {
+                    include_rect(&mut union, rect, code);
+                }
+            }
+            return rect_values(union);
+        }
+        rect_values(frame.primary_caret().and_then(|mut r| {
+            r.width = r.width.max(2.);
+            r.intersection(code)
+        }))
     }
 
     fn track_damage(&mut self, scrolling: Option<ScrollInk>) {
@@ -1048,6 +1692,78 @@ impl PlaygroundEditor {
         }
         self.surface.set_diagnostics(decorations.build(), markers);
         self.invalidate();
+    }
+
+    // Broadcast a native deletion only when it names exactly one adjacent grapheme.
+    fn adjacent_deletion(&mut self, start: usize, end: usize) -> Result<bool, EditorError> {
+        let primary = self.surface.selection().primary();
+        if !primary.is_collapsed() || self.surface.selection().len() < 2 || start >= end {
+            return Ok(false);
+        }
+        let range = self.utf16_range(start, end)?;
+        let rope = self.surface.rope();
+        let pos = primary.head;
+        if range.to() == pos && range.from() == prev_grapheme_boundary_rope(rope, pos) {
+            return self.before_input("deleteContentBackward", "", 0);
+        }
+        if range.from() == pos && range.to() == next_grapheme_boundary_rope(rope, pos) {
+            return self.before_input("deleteContentForward", "", 0);
+        }
+        Ok(false)
+    }
+
+    fn replace_and_select(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        post: [usize; 2],
+        keep_secondary: bool,
+    ) -> Result<bool, EditorError> {
+        let range = self.utf16_range(range.start, range.end)?.range();
+        self.check_replacement(range.len(), text.len())?;
+        let mut next = self.surface.rope().clone();
+        let changes = ChangeSet::from_edits(
+            next.len_bytes(),
+            [TextEdit::replace(range.start, range.end, text)],
+        )
+        .map_err(editor_error)?;
+        next.apply_change_set(&changes).map_err(editor_error)?;
+        let [anchor, head] = post.map(|pos| {
+            next.utf16_to_byte(pos.min(next.len_utf16()))
+                .map_err(editor_error)
+        });
+        let selected = SelectionRange::new(anchor?, head?);
+        let selection = if keep_secondary && self.surface.selection().len() > 1 {
+            let primary = self.surface.selection().primary_index();
+            let mapped = self
+                .surface
+                .selection()
+                .iter()
+                .enumerate()
+                .map(|(i, cursor)| {
+                    if i == primary {
+                        selected
+                    } else {
+                        SelectionRange::new(
+                            changes.desc().map_pos(cursor.anchor, MapAssoc::After),
+                            changes.desc().map_pos(cursor.head, MapAssoc::After),
+                        )
+                    }
+                });
+            SelectionSet::from_ranges(mapped, primary, &next)
+        } else {
+            SelectionSet::single(selected)
+        };
+        let before = self.surface.revision();
+        self.surface
+            .apply_change_set(
+                &changes,
+                selection,
+                0,
+                fret_editor::HistoryGroupKind::Isolated,
+            )
+            .map_err(editor_error)?;
+        Ok(self.finish_edit(before))
     }
 
     fn utf16_range(&self, anchor: usize, head: usize) -> Result<SelectionRange, EditorError> {
@@ -1132,6 +1848,98 @@ impl PlaygroundEditor {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", debug_assertions))]
+fn allocated_bytes() -> usize {
+    crate::allocations::BYTES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn rect_values(rect: Option<Rect>) -> [f32; 4] {
+    rect.map_or([0.; 4], |r| [r.x, r.y, r.width, r.height])
+}
+
+fn include_rect(union: &mut Option<Rect>, fragment: Rect, code: Rect) {
+    if let Some(r) = fragment.intersection(code) {
+        *union = Some(union.and_then(|old| old.bounding_union(r)).unwrap_or(r));
+    }
+}
+
+fn selection_ink(frame: &PreparedViewportSnapshot, bytes: Range<usize>) -> Option<Rect> {
+    let mut union = None;
+    let code = frame.regions().code_rect;
+    frame.selection_rects(bytes, |fragment| include_rect(&mut union, fragment, code));
+    union
+}
+
+fn newline_ink(frame: &PreparedViewportSnapshot, byte: usize) -> Option<Rect> {
+    let mut caret = frame.byte_rect(byte, VisualAffinity::Downstream)?;
+    caret.width = caret.width.max(2.);
+    caret.intersection(frame.regions().code_rect)
+}
+
+// After a very long mark, selection geometry can drift several pixels from
+// the painted pen. The two affinities bracket this exact committed cluster
+// even at a bidi seam. Keep the normal selection path for line breaks.
+fn suffix_ink(frame: &PreparedViewportSnapshot, bytes: Range<usize>) -> Option<Rect> {
+    if let Some(a) = frame.byte_rect(bytes.start, VisualAffinity::Downstream)
+        && let Some(b) = frame.byte_rect(bytes.end, VisualAffinity::Upstream)
+        && a.y == b.y
+        && a.x != b.x
+    {
+        return Rect::new(a.x.min(b.x), a.y, (a.x - b.x).abs(), a.height)
+            .intersection(frame.regions().code_rect);
+    }
+    selection_ink(frame, bytes)
+}
+
+fn write_glyph(out: &mut [f32], start: usize, units: Range<usize>, r: Rect) {
+    let end = start + out.len() / 4;
+    for unit in units.start.max(start)..units.end.min(end) {
+        let i = (unit - start) * 4;
+        out[i..i + 4].copy_from_slice(&[r.x, r.y, r.width, r.height]);
+    }
+}
+
+fn rope_bounds(
+    rope: &fret_editor::Rope,
+    frame: &PreparedViewportSnapshot,
+    start: usize,
+    out: &mut [f32],
+    long_suffix_line: bool,
+) {
+    if start >= rope.len_utf16() || out.is_empty() {
+        return;
+    }
+    let end = (start + out.len() / 4).min(rope.len_utf16());
+    let scalar = rope.utf16_to_byte(start).unwrap_or_else(|_| {
+        rope.utf16_to_byte(start - 1)
+            .expect("start of surrogate pair")
+    });
+    let mut byte = rope.snap_grapheme_floor(scalar);
+    let mut pos = rope.byte_to_utf16(byte).expect("cluster boundary");
+    while pos < end {
+        let next = next_grapheme_boundary_rope(rope, byte);
+        let limit = pos
+            + rope
+                .chunks_in(byte..next)
+                .expect("cluster slice")
+                .map(|s| s.encode_utf16().count())
+                .sum::<usize>();
+        let bytes = byte..next;
+        let ink = if rope.byte_at(byte) == Some(b'\n') {
+            newline_ink(frame, byte)
+        } else if long_suffix_line {
+            suffix_ink(frame, bytes)
+        } else {
+            selection_ink(frame, bytes)
+        };
+        if let Some(r) = ink {
+            write_glyph(out, start, pos..limit, r);
+        }
+        byte = next;
+        pos = limit;
+    }
+}
+
 // CPU dithering is anchored to framebuffer coordinates. Even integral scrolls
 // must replay ink at its destination. Bound the union of old and new ink with
 // three disjoint rectangles: ordinary lines, wide rows and the right scrollbar.
@@ -1210,6 +2018,37 @@ impl ScrollInk {
     }
 }
 
+fn normalized_offset(offsets: &[u32], pos: usize) -> Result<usize, EditorError> {
+    offsets
+        .get(pos)
+        .copied()
+        .filter(|&n| n != u32::MAX)
+        .map(|n| n as usize)
+        .ok_or_else(|| editor_error(TextInputError::InvalidBoundary))
+}
+
+// One entry per raw UTF-16 boundary. Neither half of a surrogate pair or
+// CRLF may be addressed separately by the selection or a format run.
+fn normalize_with_utf16_map(raw: &str) -> Result<(String, Vec<u32>), EditorError> {
+    if raw.len() > MAX_SOURCE_BYTES {
+        return Err(editor_error(SIZE_LIMIT));
+    }
+    let mut text = String::with_capacity(raw.len());
+    let mut offsets = Vec::with_capacity(raw.len() + 1);
+    offsets.push(0);
+    let mut units = 0;
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch.len_utf16() == 2 || (ch == '\r' && chars.next_if_eq(&'\n').is_some()) {
+            offsets.push(u32::MAX);
+        }
+        text.push(if ch == '\r' { '\n' } else { ch });
+        units += ch.len_utf16() as u32;
+        offsets.push(units);
+    }
+    Ok((text, offsets))
+}
+
 fn normalized_source(text: &str) -> Result<Cow<'_, str>, EditorError> {
     if text.len() > MAX_SOURCE_BYTES {
         return Err(editor_error(SIZE_LIMIT));
@@ -1259,7 +2098,6 @@ fn editor_theme(dark: bool) -> EditorTheme {
 
 #[cfg(test)]
 mod tests {
-    use fret_editor::VisualAffinity;
     use fret_render::{DrawCmd, QuadPattern};
 
     use super::*;
@@ -1555,7 +2393,7 @@ mod tests {
     }
 
     #[test]
-    fn held_wheel_resolves_on_paint_or_release_without_a_caret_query_layout() {
+    fn held_wheel_defers_layout_until_a_query_paint_or_release() {
         let mut e = editor(&"alpha beta\n".repeat(100));
         e.prepare().unwrap();
         assert!(!e.can_scroll(0., -1.) && e.can_scroll(0., 1.));
@@ -1568,8 +2406,25 @@ mod tests {
         let previous = e.caret_position();
         let generation = e.surface.snapshot().layout_generation();
         assert!(e.wheel(0., 60.));
-        assert_eq!(e.caret_position(), previous);
+        let old = e
+            .surface
+            .snapshot()
+            .primary_caret()
+            .unwrap()
+            .intersection(e.surface.snapshot().regions().code_rect)
+            .unwrap();
+        assert_eq!([old.x, old.y, old.height], previous);
         assert_eq!(e.surface.snapshot().layout_generation(), generation);
+        let refreshed = e.caret_position();
+        assert!(e.surface.snapshot().layout_generation() > generation);
+        let fresh = e
+            .surface
+            .snapshot()
+            .primary_caret()
+            .unwrap()
+            .intersection(e.surface.snapshot().regions().code_rect)
+            .unwrap();
+        assert_eq!(refreshed, [fresh.x, fresh.y, fresh.height]);
         assert!(e.prepare().unwrap());
         let moved = e.surface.selection().primary().head;
         assert!(moved > before);
@@ -1688,7 +2543,7 @@ mod tests {
             e.select_utf16(at, at).unwrap();
             let ticket = e.composition_start().unwrap();
             let ticket = e.composition_update(ticket, "ni").unwrap();
-            let initial = e.composition.unwrap();
+            let initial = e.composition.as_ref().unwrap().stamp;
             assert!(e.wheel(0., 2400.));
             assert!(e.prepare().unwrap());
             assert_ne!(
@@ -1938,6 +2793,775 @@ mod tests {
     }
 
     #[test]
+    fn clipped_publication_only_broadcasts_the_published_range() {
+        let source = "abcd\n".repeat(16_000);
+        let mut e = editor(&source);
+        e.set_focused(true);
+        for native in [false, true] {
+            e.set_source(&source).unwrap();
+            key(&mut e, "a", true, false);
+            let m = e.dom_mirror();
+            let origin = m.origin_utf16();
+            let [p, q] = m.published().map(|v| v - origin);
+            assert!(origin > 0 && p == q);
+            for (a, b) in [(u32::MAX as usize, 1), (2, 1), (0, m.text().len() + 1)] {
+                assert!(
+                    !e.mirror_input(&m, "insertReplacementText", "!", a, b)
+                        .unwrap()
+                );
+                assert!(!e.edit_context_update(&m, a, b, "!", 1, 1).unwrap());
+            }
+            assert!(
+                !e.mirror_input(&m, "insertText", "!", 0, source.len())
+                    .unwrap()
+            );
+            assert!(!e.edit_context_update(&m, p, p, "", p, q).unwrap());
+            assert_eq!(e.selection_utf16(), [0, 80000]);
+            assert_eq!(e.source(), source);
+            if native {
+                assert!(
+                    e.mirror_input(&m, "insertReplacementText", "!", origin + 2, origin + 4)
+                        .unwrap()
+                );
+            } else {
+                assert!(e.edit_context_update(&m, 2, 4, "!", 3, 3).unwrap());
+            }
+            assert_eq!(
+                e.source(),
+                format!("{}!{}", &source[..origin + 2], &source[origin + 4..])
+            );
+            assert_eq!(e.selection_utf16(), [(origin + 3) as u32; 2]);
+            key(&mut e, "z", true, false);
+            let m = e.dom_mirror();
+            assert_eq!(e.selection_utf16(), [0, 80000]);
+            if native {
+                assert!(
+                    e.mirror_input(&m, "insertText", "all", origin + p, origin + q)
+                        .unwrap()
+                );
+            } else {
+                assert!(
+                    e.edit_context_update(&m, p, q, "all", p + 3, p + 1)
+                        .unwrap()
+                );
+                assert_eq!(e.selection_utf16(), [3, 1]);
+            }
+            assert_eq!(e.source(), "all");
+        }
+    }
+
+    #[test]
+    fn edit_context_validates_both_sides_and_restores_direction_on_redo() {
+        let mut e = editor("a🌏b");
+        e.set_focused(true);
+        for [a, b] in [[1, 3], [3, 1]] {
+            let m = e.dom_mirror();
+            let rev = e.revision();
+            for (from, to, start, end) in [
+                (2, 3, 1, 1),
+                (1, 2, 1, 1),
+                (1, 3, 2, 3),
+                (1, 3, 1, 2),
+                (0, 0, 4, 4),
+            ] {
+                assert!(
+                    e.edit_context_update(&m, from, to, "🛶", start, end)
+                        .is_err()
+                );
+            }
+            assert!(!e.edit_context_update(&m, 1, 3, "🛶", 5, 5).unwrap());
+            assert_eq!(e.revision(), rev);
+            assert!(e.edit_context_update(&m, 1, 3, "🛶", a, b).unwrap());
+            assert_eq!(e.source(), "a🛶b");
+            assert_eq!(e.selection_utf16(), [a as u32, b as u32]);
+            assert!(!e.edit_context_update(&m, 0, 0, "stale", 5, 5).unwrap());
+            key(&mut e, "z", true, false);
+            assert_eq!(e.source(), "a🌏b");
+            key(&mut e, "z", true, true);
+            assert_eq!(e.selection_utf16(), [a as u32, b as u32]);
+            let m = e.dom_mirror();
+            let rev = e.revision();
+            assert!(e.edit_context_update(&m, 1, 1, "", 0, 0).unwrap());
+            assert_eq!(e.selection_utf16(), [0, 0]);
+            assert_eq!(e.revision(), rev);
+            e.set_source("a🌏b").unwrap();
+        }
+    }
+
+    #[test]
+    fn edit_context_typing_coalesces_and_maps_secondary_cursors() {
+        let mut e = editor("");
+        e.set_focused(true);
+        for multi in [false, true] {
+            if multi {
+                e.set_source("a\nb").unwrap();
+                e.select_ranges(SelectionSet::from_ranges(
+                    [SelectionRange::caret(0), SelectionRange::caret(2)],
+                    0,
+                    e.surface.rope(),
+                ))
+                .unwrap();
+            }
+            for (at, text) in ["x", "y"].into_iter().enumerate() {
+                let m = e.dom_mirror();
+                assert!(
+                    e.edit_context_update(&m, at, at, text, at + 1, at + 1)
+                        .unwrap()
+                );
+            }
+            assert_eq!(e.source(), if multi { "xya\nxyb" } else { "xy" });
+            key(&mut e, "z", true, false);
+            assert_eq!(e.source(), if multi { "a\nb" } else { "" });
+        }
+        let m = e.dom_mirror();
+        assert!(e.edit_context_update(&m, 0, 1, "abc", 3, 1).unwrap());
+        assert_eq!(e.selection_utf16(), [3, 1]);
+        assert_eq!(
+            e.surface
+                .selection()
+                .iter()
+                .map(|s| s.head)
+                .collect::<Vec<_>>(),
+            [1, 4]
+        );
+    }
+
+    #[test]
+    fn reconversion_retargets_expands_and_cancels_without_touching_the_document() {
+        let mut e = editor("abc");
+        e.set_focused(true);
+        for expand in [false, true] {
+            for cancel in [true, false] {
+                e.set_source("abc").unwrap();
+                e.select_utf16(3, 3).unwrap();
+                let mut t = e.composition_start().unwrap();
+                if expand {
+                    t = e
+                        .composition_update_formatted(t, "字", 1, 1, &[], Some([1, 2]))
+                        .unwrap();
+                    assert_eq!(e.composition_range(), 1..2);
+                }
+                t = e
+                    .composition_update_formatted(t, "甲", 1, 1, &[], Some([0, 3]))
+                    .unwrap();
+                assert_eq!(e.composition_range(), 0..3);
+                assert_eq!(e.source(), "abc");
+                for range in [[3, 0], [0, 4]] {
+                    assert!(
+                        e.composition_update_formatted(t, "乙", 1, 1, &[], Some(range))
+                            .is_err()
+                    );
+                    assert_eq!(e.composition_ticket(), t);
+                    assert_eq!(e.surface.active_preedit().unwrap().text, "甲");
+                }
+                assert_eq!(
+                    e.composition_end(t, if cancel { "" } else { "甲" })
+                        .unwrap(),
+                    !cancel
+                );
+                assert_eq!(e.source(), if cancel { "abc" } else { "甲" });
+            }
+        }
+    }
+
+    #[test]
+    fn first_reconversion_uses_committed_coordinates_across_the_empty_mark() {
+        let mut e = editor("abc");
+        e.set_focused(true);
+        for (caret, range, expected) in [
+            (0, [0, 3], "甲"),
+            (1, [0, 3], "甲"),
+            (2, [0, 3], "甲"),
+            (3, [0, 3], "甲"),
+            (0, [1, 3], "a甲"),
+            (3, [0, 2], "甲c"),
+        ] {
+            for cancel in [true, false] {
+                e.set_source("abc").unwrap();
+                e.select_utf16(caret, caret).unwrap();
+                let t = e.composition_start().unwrap();
+                let t = e
+                    .composition_update_formatted(t, "甲", 1, 1, &[], Some(range))
+                    .unwrap();
+                assert_eq!(e.composition_range(), range[0]..range[1]);
+                assert_eq!(
+                    e.composition_end(t, if cancel { "" } else { "甲" })
+                        .unwrap(),
+                    !cancel
+                );
+                assert!(e.composition.is_none());
+                if !cancel {
+                    assert_eq!(e.source(), expected);
+                    key(&mut e, "z", true, false);
+                }
+                assert_eq!(e.source(), "abc");
+                assert_eq!(e.selection_utf16(), [caret as u32; 2]);
+            }
+        }
+    }
+
+    #[test]
+    fn partial_grapheme_reconversion_never_widens_the_committed_range() {
+        for (text, ranges) in [
+            ("a\u{301}b", [[1, 2], [0, 1], [1, 1]]),
+            ("👩‍💻t", [[2, 3], [0, 3], [2, 2]]),
+        ] {
+            let mut e = editor(text);
+            e.set_focused(true);
+            let t = e.composition_start().unwrap();
+            let t = e.composition_update(t, "old").unwrap();
+            let stamp = e.composition.as_ref().unwrap().stamp;
+            for range in ranges {
+                assert!(
+                    e.composition_update_formatted(t, "甲", 1, 1, &[], Some(range))
+                        .is_err()
+                );
+                assert_eq!(e.composition_ticket(), t);
+                assert_eq!(e.composition.as_ref().unwrap().stamp, stamp);
+                assert_eq!(e.surface.active_preedit().unwrap().text, "old");
+                assert_eq!(e.composition_range(), 0..0);
+            }
+            assert!(!e.composition_end(t, "").unwrap());
+            assert_eq!(e.source(), text);
+        }
+    }
+
+    #[test]
+    fn truncated_replacement_snaps_hidden_endpoints_and_keeps_visible_offsets() {
+        let source = "abcd\n".repeat(16_000);
+        let mut e = editor(&source);
+        e.set_focused(true);
+        let (lo, hi) = (5001, 50003);
+        for (anchor, head, text, left, right, expected) in [
+            (lo, hi, "!", -1, 1, [5001, 5002]),
+            (hi, lo, "!", 0, 2, [5001, 5002]),
+            (lo, hi, "a\r\nb", 6, -1, [5006, 5001]),
+            (hi, lo, "a\r\nb", 5, -2, [5004, 4999]),
+        ] {
+            e.set_source(&source).unwrap();
+            e.select_utf16(anchor, head).unwrap();
+            let mirror = e.dom_mirror();
+            let [p, q] = mirror.published().map(|v| v - mirror.origin_utf16());
+            assert_eq!(p, q);
+            assert!(
+                e.edit_context_update(
+                    &mirror,
+                    p,
+                    q,
+                    text,
+                    p.checked_add_signed(left).unwrap(),
+                    p.checked_add_signed(right).unwrap()
+                )
+                .unwrap()
+            );
+            assert_eq!(e.selection_utf16(), expected);
+            assert_eq!(
+                e.source(),
+                format!(
+                    "{}{}{}",
+                    &source[..lo],
+                    text.replace("\r\n", "\n"),
+                    &source[hi..]
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn edit_context_post_selection_maps_raw_crlf_and_unchanged_suffix() {
+        let mut e = editor("");
+        e.set_focused(true);
+        for (source, at, raw, expected) in [
+            ("", 0, [4, 4], [3, 3]),
+            ("abc", 0, [4, 4], [3, 3]),
+            ("abc", 0, [4, 1], [3, 1]),
+            ("abc", 1, [7, 0], [6, 0]),
+        ] {
+            e.set_source(source).unwrap();
+            let m = e.dom_mirror();
+            for [a, b] in [[at + 2, at], [at, at + 2]] {
+                assert!(e.edit_context_update(&m, at, at, "a\r\nb", a, b).is_err());
+                assert_eq!(e.source(), source);
+            }
+            assert!(
+                e.edit_context_update(&m, at, at, "a\r\nb", raw[0], raw[1])
+                    .unwrap()
+            );
+            assert_eq!(
+                e.source(),
+                format!("{}a\nb{}", &source[..at], &source[at..])
+            );
+            assert_eq!(e.selection_utf16(), expected);
+        }
+    }
+
+    #[test]
+    fn literal_autocorrection_at_a_truncated_placeholder_preserves_hidden_text() {
+        let source = "abcd\n".repeat(15_999) + "hello";
+        let mut e = editor(&source);
+        e.set_focused(true);
+        key(&mut e, "a", true, false);
+        let m = e.dom_mirror();
+        assert_eq!(m.published(), [80000; 2]);
+        assert!(
+            !e.mirror_input(&m, "insertReplacementText", "hello", 79995, 80000)
+                .unwrap()
+        );
+        assert!(
+            !e.mirror_input(&m, "insertReplacementText", "", 80000, 80000)
+                .unwrap()
+        );
+        assert_eq!(e.selection_utf16(), [0, 80000]);
+        assert!(
+            e.mirror_input(&m, "insertReplacementText", "!", 80000, 80000)
+                .unwrap()
+        );
+        assert_eq!(e.source(), source + "!");
+    }
+
+    #[test]
+    fn every_utf16_unit_shares_its_cluster_even_across_chunk_boundaries() {
+        for cluster in ["e\u{301}", "👩‍💻"] {
+            let text = "x\n".repeat(63) + "a" + cluster;
+            let end = text.encode_utf16().count();
+            for marked in [false, true] {
+                let mut e = editor(if marked { "" } else { &text });
+                e.set_focused(true);
+                if marked {
+                    let t = e.composition_start().unwrap();
+                    e.composition_update_formatted(t, &text, 127, end, &[], None)
+                        .unwrap();
+                } else {
+                    e.select_utf16(127, end).unwrap();
+                }
+                let bounds = e.selection_bounds();
+                assert!(
+                    bounds[2] > 0. && bounds[3] > 0.,
+                    "{cluster} {marked} {bounds:?}"
+                );
+                assert_eq!(&e.character_bounds(0, 128)[127 * 4..], bounds);
+                for unit in 128..end {
+                    assert_eq!(&e.character_bounds(unit, end)[..4], bounds);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn committed_newlines_share_line_end_ink_with_the_selection() {
+        for (text, a, b) in [
+            ("a\nb", 1, 2),
+            ("\n", 0, 1),
+            ("\n\n", 0, 2),
+            ("abc\n", 3, 4),
+            ("ab\nc", 0, 4),
+            ("ab\n\nc", 1, 5),
+        ] {
+            let mut e = editor(text);
+            e.set_focused(true);
+            e.select_utf16(a, b).unwrap();
+            let mut union = None;
+            for i in a..b {
+                let r = e.character_bounds(i, i + 1);
+                assert!(r[2] > 0. && r[3] > 0., "{text:?} {i} {r:?}");
+                let rect = Rect::new(r[0], r[1], r[2], r[3]);
+                let frame = e.surface.snapshot();
+                if text.as_bytes()[i] == b'\n' {
+                    let caret = frame.byte_rect(i, VisualAffinity::Downstream).unwrap();
+                    assert_eq!((rect.x, rect.y), (caret.x, caret.y));
+                    assert!(rect.width >= 2.);
+                }
+                include_rect(&mut union, rect, frame.regions().code_rect);
+            }
+            assert_eq!(e.selection_bounds(), rect_values(union), "{text:?}");
+            e.select_utf16(b, a).unwrap();
+            assert_eq!(e.selection_bounds(), rect_values(union), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn preedit_newlines_contribute_exact_line_end_bounds_to_selection() {
+        let mut e = editor("");
+        e.set_focused(true);
+        for (text, a, b, normalized_end) in [
+            ("a\nbc", 1, 2, 2),
+            ("a\nbc", 1, 3, 3),
+            ("\n\n", 0, 2, 2),
+            ("a\r\nbc", 1, 3, 2),
+        ] {
+            let t = e.composition_start().unwrap();
+            let t = e
+                .composition_update_formatted(t, text, a, b, &[], None)
+                .unwrap();
+            let glyphs = e.character_bounds(a, normalized_end).to_vec();
+            let union = glyphs
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|r| {
+                    assert!(r[2] > 0. && r[3] > 0., "{text:?} {r:?}");
+                    Rect::new(r[0], r[1], r[2], r[3])
+                })
+                .reduce(|a, b| a.bounding_union(b).unwrap());
+            assert_eq!(e.selection_bounds(), rect_values(union));
+            if normalized_end - a > 1 {
+                assert!(e.selection_bounds()[3] > glyphs[3]);
+            }
+            e.composition_end(t, "").unwrap();
+        }
+    }
+
+    #[test]
+    fn horizontal_scroll_reuses_preedit_shape_and_query_storage() {
+        let mut e = editor("");
+        e.set_focused(true);
+        let ticket = e.composition_start().unwrap();
+        let text = "x".repeat(4096);
+        e.composition_update(ticket, &text).unwrap();
+        let at = text.len() - 16;
+        let initial = e.character_bounds(at, at + 1);
+        let (x, output) = (initial[0], initial.as_ptr());
+        let mark = e.composition.as_ref().unwrap();
+        assert!(mark.ordered_row && mark.local.len() == text.len());
+        let (shape, local, visible) = (mark.shape, mark.local.as_ptr(), mark.visible.as_ptr());
+        for step in 1..=32 {
+            assert!(e.wheel(-3., 0.));
+            let r = e.character_bounds(at, at + 1);
+            assert_eq!(r.as_ptr(), output);
+            assert_eq!(r[0], x + 3. * step as f32);
+            assert!(r[2] > 0. && r[3] > 0.);
+            let mark = e.composition.as_ref().unwrap();
+            assert!(mark.shape == shape && shape == Some(e.mark_shape_key()));
+            assert_eq!(mark.local.as_ptr(), local);
+            assert_eq!(mark.visible.as_ptr(), visible);
+        }
+        e.resize(280., 120., 2.).unwrap();
+        e.character_bounds(at, at + 1);
+        assert!(e.composition.as_ref().unwrap().shape != shape);
+    }
+
+    #[test]
+    fn full_preedit_geometry_survives_window_clipping_and_reuses_visible_clusters() {
+        let mut e = editor("z");
+        e.resize(420., 260., 1.).unwrap();
+        e.set_focused(true);
+        for text in [
+            "x".repeat(4096),
+            "你".repeat(5500),
+            "x".repeat(16500),
+            "x\n".repeat(8250),
+        ] {
+            let len = text.encode_utf16().count();
+            let t = e.composition_start().unwrap();
+            let t = e
+                .composition_update_formatted(t, &text, len - 1, len, &[], Some([0, 0]))
+                .unwrap();
+            let mark = e.composition.as_ref().unwrap();
+            let cached = (mark.layout, mark.visible.as_ptr(), mark.visible.len());
+            assert!(cached.2 < 256);
+            #[cfg(not(target_arch = "wasm32"))]
+            let start = std::time::Instant::now();
+            for from in (0..len).step_by(128) {
+                let to = (from + 128).min(len);
+                assert_eq!(e.character_bounds(from, to).len(), 4 * (to - from));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            eprintln!("{len} preedit UTF-16 units in {:?}", start.elapsed());
+            let mark = e.composition.as_ref().unwrap();
+            assert_eq!(
+                (mark.layout, mark.visible.as_ptr(), mark.visible.len()),
+                cached
+            );
+            let last = e.character_bounds(len - 1, len + 1).to_vec();
+            assert!(last[2] > 0. && last[3] > 0., "{len} {last:?}");
+            assert_eq!(e.selection_bounds(), last[..4]);
+            assert!(last[6] > 0. && last[7] > 0., "{len} {last:?}");
+            let frame = e.surface.snapshot();
+            if text.ends_with('\n') {
+                assert_eq!(&last[4..], rect_values(selection_ink(frame, 0..1)));
+            } else {
+                assert_eq!(last[4], last[0] + last[2]);
+                assert_eq!(
+                    last[4],
+                    frame.byte_rect(0, VisualAffinity::Downstream).unwrap().x
+                );
+                assert_eq!(
+                    last[4] + last[6],
+                    frame.byte_rect(1, VisualAffinity::Upstream).unwrap().x
+                );
+            }
+            if text.ends_with('\n') {
+                assert!(e.wheel(0., -1000.));
+                assert_eq!(e.character_bounds(len - 1, len), [0.; 4]);
+                assert_eq!(e.selection_bounds(), [0.; 4]);
+                assert!(e.character_bounds(len - 101, len - 100)[2] > 0.);
+            }
+            assert!(!e.composition_end(t, "").unwrap());
+            assert!(e.composition.is_none());
+        }
+    }
+
+    #[test]
+    fn reconversion_budget_counts_the_replacement_and_not_the_primary_selection() {
+        let mut e = editor(&"a".repeat(MAX_SOURCE_BYTES));
+        e.set_focused(true);
+        let t = e.composition_start().unwrap();
+        let t = e
+            .composition_update_formatted(t, "甲", 1, 1, &[], Some([0, 3]))
+            .unwrap();
+        assert!(
+            e.composition_update_formatted(t, "甲", 1, 1, &[], Some([0, 2]))
+                .is_err()
+        );
+        assert_eq!(e.composition_range(), 0..3);
+        assert!(e.composition_end(t, "甲").unwrap());
+        assert_eq!(e.source().len(), MAX_SOURCE_BYTES);
+    }
+
+    #[test]
+    fn preedit_normalizes_crlf_and_rejects_split_and_unknown_formats_atomically() {
+        let mut e = editor("");
+        e.set_focused(true);
+        let t = e.composition_start().unwrap();
+        let t = e
+            .composition_update_formatted(t, "a\r\nb", 4, 4, &[0, 4, 1, 0, 3, 4, 2, 1], None)
+            .unwrap();
+        let TextInputProjection::Public(p) = e.projection() else {
+            panic!()
+        };
+        assert_eq!(p.text(), "a\nb");
+        assert_eq!(p.selection_utf16(), [3, 3]);
+        let clauses = p.marked().unwrap().clauses();
+        assert_eq!(clauses[0].range(), Utf16Range::new(0, 3));
+        assert_eq!(clauses[1].range(), Utf16Range::new(2, 3));
+        for raw in ["a\r\nb", "a🌏b"] {
+            for (a, b) in [(2, 4), (1, 2), (5, 5)] {
+                assert!(
+                    e.composition_update_formatted(t, raw, a, b, &[], None)
+                        .is_err()
+                );
+            }
+            for bad in [
+                &[0, 2, 0, 0][..],
+                &[2, 4, 0, 1],
+                &[1, 1, 0, 1],
+                &[0, 5, 0, 1],
+                &[0, 1, 4, 0],
+                &[0, 1, 0, 2],
+                &[0, 1, 0],
+            ] {
+                assert!(
+                    e.composition_update_formatted(t, raw, 4, 4, bad, None)
+                        .is_err()
+                );
+            }
+        }
+        let mark = "x".repeat(4096);
+        let flat = [4095, 4096, 3, 1].repeat(65);
+        assert!(
+            e.composition_update_formatted(t, &mark, 4096, 4096, &flat, None)
+                .is_err()
+        );
+        assert_eq!(e.composition_ticket(), t);
+        assert_eq!(e.surface.active_preedit().unwrap().text, "a\nb");
+        let next = e
+            .composition_update_formatted(t, &mark, 4096, 4096, &flat[..256], None)
+            .unwrap();
+        assert_ne!(next, t);
+        assert_eq!(e.surface.active_preedit().unwrap().text, mark);
+    }
+
+    #[test]
+    fn preedit_bounds_follow_mark_selection_and_clipped_select_all() {
+        let mut e = editor(&"abc\n".repeat(20_000));
+        e.set_focused(true);
+        key(&mut e, "a", true, false);
+        let t = e.composition_start().unwrap();
+        let t = e
+            .composition_update_formatted(t, "你🌏好", 1, 3, &[], Some([0, 80000]))
+            .unwrap();
+        let glyphs = e.character_bounds(0, 4).to_vec();
+        assert!(glyphs[2] > 0. && glyphs[3] > 0., "{glyphs:?}");
+        assert_eq!(e.selection_bounds(), glyphs[4..8]);
+        assert_eq!(glyphs[4..8], glyphs[8..12]);
+        let t = e
+            .composition_update_formatted(t, "你🌏好", 3, 3, &[], Some([0, 80000]))
+            .unwrap();
+        let [x, _, w, h] = e.selection_bounds();
+        assert_eq!((x, w, h), (glyphs[12], 2., glyphs[15]));
+        assert!(e.composition_end(t, "你🌏好").unwrap());
+        assert_eq!(e.source(), "你🌏好");
+    }
+
+    #[test]
+    fn fresh_geometry_clips_scrolled_ink_and_right_edge_without_paint() {
+        let mut e =
+            editor(&"a long enough line to scroll horizontally and vertically\n".repeat(100));
+        e.set_focused(true);
+        e.select_utf16(0, 3).unwrap();
+        let before = e.selection_bounds();
+        assert!(e.wheel(0., 7.));
+        let after = e.selection_bounds();
+        assert!(after[3] < before[3] && after[3] > 0.);
+        assert!(e.wheel(0., 400.));
+        assert_eq!(e.selection_bounds(), [0.; 4]);
+        assert_eq!(e.character_bounds(0, 2), [0.; 8]);
+        e.select_utf16(20, 20).unwrap();
+        let x = e.caret_position()[0];
+        let code = e.surface.snapshot().regions().code_rect;
+        let width = e.bounds.width - (code.x + code.width - x) + 1.;
+        e.resize(width, 120., 1.5).unwrap();
+        let [left, _, w, _] = e.selection_bounds();
+        let code = e.surface.snapshot().regions().code_rect;
+        assert!(
+            w > 0. && w < 2. && left + w <= code.x + code.width,
+            "{left} {w} {code:?}"
+        );
+    }
+
+    #[test]
+    fn committed_bounds_use_only_the_frozen_rope_slice_on_long_documents() {
+        let mut e = editor(&"ab🌏\n".repeat(16_000));
+        e.set_focused(true);
+        e.select_utf16(40_000, 40_000).unwrap();
+        e.ensure_layout();
+        let generation = e.surface.snapshot().layout_generation();
+        let mut expected = vec![0.; 128 * 4];
+        rope_bounds(
+            e.surface.rope(),
+            e.surface.snapshot(),
+            40_000,
+            &mut expected,
+            false,
+        );
+        assert!(expected[2] > 0.);
+        assert_eq!(e.character_bounds(40_000, 80_000), expected);
+        assert_eq!(e.character_bounds(40_002, 40_003), &expected[8..12]);
+        assert_eq!(e.character_bounds(40_003, 40_004), &expected[8..12]);
+        assert_eq!(e.character_bounds(79_999, 80_001), [0.; 8]);
+        assert_eq!(e.surface.snapshot().layout_generation(), generation);
+    }
+
+    #[test]
+    fn selection_bounds_follow_the_clipped_primary_ink() {
+        let mut e = editor(&"alpha beta\n".repeat(80));
+        e.set_focused(true);
+        e.prepare().unwrap();
+        let [x, y, h] = e.caret_position();
+        assert_eq!(e.selection_bounds(), [x, y, 2., h]);
+        e.select_utf16(3, 25).unwrap();
+        e.prepare().unwrap();
+        for scroll in [0., 7.] {
+            if scroll != 0. {
+                assert!(e.wheel(0., scroll));
+                e.prepare().unwrap();
+            }
+            let frame = e.surface.snapshot();
+            let code = frame.regions().code_rect;
+            let mut rows = Vec::new();
+            frame.selection_rects(3..25, |r| rows.push(r));
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0].y < code.y, scroll != 0.);
+            let full = rows[0]
+                .bounding_union(rows[1])
+                .unwrap()
+                .bounding_union(rows[2])
+                .unwrap();
+            let mut expected = full.intersection(code);
+            for byte in [10, 21] {
+                let mut caret = frame.byte_rect(byte, VisualAffinity::Downstream).unwrap();
+                caret.width = 2.;
+                include_rect(&mut expected, caret, code);
+            }
+            let r = expected.unwrap();
+            assert_eq!(e.selection_bounds(), [r.x, r.y, r.width, r.height]);
+        }
+        assert!(e.wheel(0., 600.));
+        e.prepare().unwrap();
+        assert_eq!(e.selection_bounds(), [0.; 4]);
+        e.select_utf16(0, 0).unwrap();
+        e.prepare().unwrap();
+        assert!(e.wheel(0., 600.));
+        e.prepare().unwrap();
+        assert_eq!(e.selection_bounds(), [0.; 4]);
+    }
+
+    #[test]
+    fn formatted_mark_and_committed_characters_share_utf16_geometry() {
+        let mut e = editor("abXYz");
+        e.set_focused(true);
+        e.select_utf16(2, 4).unwrap();
+        let ticket = e.composition_start().unwrap();
+        let ticket = e
+            .composition_update_formatted(ticket, "你🌏好", 1, 3, &[0, 1, 1, 0, 1, 3, 3, 1], None)
+            .unwrap();
+        let TextInputProjection::Public(p) = e.projection() else {
+            panic!()
+        };
+        assert_eq!(p.selection_utf16(), [3, 5]);
+        let clauses = p.marked().unwrap().clauses();
+        assert_eq!(clauses.len(), 2);
+        assert_eq!(clauses[0].underline(), TextDecorationStyle::Dotted);
+        assert_eq!(clauses[1].range(), Utf16Range::new(1, 3));
+        assert_eq!(clauses[1].style(), PreeditClauseStyle::TargetSelected);
+        assert_eq!(clauses[1].underline(), TextDecorationStyle::Wavy);
+        assert_eq!(e.source(), "abXYz");
+        let rects = e.character_bounds(0, 7).to_vec();
+        assert_eq!(rects.len(), 28);
+        assert_eq!(&rects[12..16], &rects[16..20]);
+        assert_eq!(e.character_bounds(4, 5), &rects[16..20]);
+        for i in [0, 1, 2, 4, 5] {
+            assert!(rects[i * 4] < rects[i * 4 + 4], "{rects:?}");
+            assert!(rects[i * 4 + 2] > 0. && rects[i * 4 + 3] > 0.);
+        }
+        assert!(e.composition_end(ticket, "你🌏好").unwrap());
+        assert_eq!(e.source(), "ab你🌏好z");
+        assert_eq!(e.character_bounds(0, 7), rects);
+        assert_eq!(e.character_bounds(0, usize::MAX).len(), 128 * 4);
+        assert!(e.character_bounds(usize::MAX, 1).is_empty());
+    }
+
+    #[test]
+    fn exact_mirror_splices_survive_window_motion_and_reject_retired_input() {
+        let text = "abcdefg\n".repeat(8000);
+        let mut e = editor(&text);
+        e.set_focused(true);
+        e.select_utf16(32000, 32000).unwrap();
+        let old = e.dom_mirror();
+        assert!(e.wheel(0., 2400.));
+        let new = e.dom_mirror();
+        let at = if new.origin_utf16() > old.origin_utf16() {
+            old.origin_utf16()
+        } else {
+            old.end_utf16() - 3
+        };
+        assert!(at < new.origin_utf16() || at >= new.end_utf16());
+        assert!(
+            e.mirror_input(&old, "insertReplacementText", "rewrite", at, at + 3)
+                .unwrap()
+        );
+        assert_eq!(
+            e.source(),
+            format!("{}rewrite{}", &text[..at], &text[at + 3..])
+        );
+        e.select_utf16(at, at + 7).unwrap();
+        let selected = e.dom_mirror();
+        assert!(
+            e.mirror_input(&selected, "insertReplacementText", "", at, at + 7)
+                .unwrap()
+        );
+        assert_eq!(e.source(), format!("{}{}", &text[..at], &text[at + 3..]));
+        let current = e.dom_mirror();
+        let revision = e.revision();
+        e.surface.set_protected(true);
+        assert!(
+            !e.mirror_input(&current, "insertReplacementText", "!", at, at)
+                .unwrap()
+        );
+        assert_eq!(revision, e.revision());
+    }
+
+    #[test]
     fn dom_mirror_is_bounded_directed_and_redacted() {
         let prefix = "x\n".repeat(12000);
         let mut e = editor(&format!("{prefix}🌏z"));
@@ -1957,6 +3581,8 @@ mod tests {
         assert_eq!(hidden.text(), "");
         assert_eq!(hidden.selection(), [0, 0]);
         assert_eq!(e.caret_position(), [0.; 3]);
+        assert_eq!(e.selection_bounds(), [0.; 4]);
+        assert!(e.character_bounds(0, 10).is_empty());
         assert_eq!(hidden.origin_utf16(), 0);
         assert_eq!(e.selected_text(), "");
         assert_eq!(e.source(), "");
@@ -1970,7 +3596,7 @@ mod tests {
         let mut editor = editor("a🌿b");
         editor.select_utf16(1, 3).unwrap();
         let revision = editor.revision();
-        editor.set_composition("に").unwrap();
+        editor.set_composition("に", None, &[], None).unwrap();
         assert_eq!(editor.source(), "a🌿b");
         assert_eq!(editor.revision(), revision);
         assert_eq!(editor.surface.active_preedit().unwrap().text, "に");
