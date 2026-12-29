@@ -256,7 +256,7 @@ impl MountedBundle {
     }
     /// Returns the most recent bundle projection failure, if any.
     pub fn bundle_projection_error(&self) -> Option<&BundleError> {
-        self.source_mount.as_ref()?.bundle_projection_error.as_ref()
+        self.source_mount()?.bundle_projection_error.as_ref()
     }
 
     /// Looks up an entry port by its authored name and direction.
@@ -960,7 +960,7 @@ impl SourceMount {
         store: &mut DataStore,
     ) -> MountedBundle {
         let token = self.registration.token;
-        mount.source_mount = Some(self);
+        mount.attach_source(self);
         for (node, host) in mount.tracked_nodes() {
             store.track_mount_node(token, node, host);
         }
@@ -1042,7 +1042,7 @@ impl SourceMount {
             }
             mounted.bind_event_input(tree, store, self.registration.token);
             mounted.clear_initial_properties();
-            tree.set_command_scope_owner(root, Arc::downgrade(&mounted.lifetime));
+            tree.set_command_scope_owner(root, mounted.lifetime_token());
             mounted.take_presence_changes();
             Ok(self.attach(mounted, store))
         });
@@ -1104,7 +1104,7 @@ impl MountedBundle {
         program: Option<&Arc<CompiledModule>>,
         error: BundleError,
     ) -> ValidationIssue {
-        if let Some(metadata) = &self.source_mount {
+        if let Some(metadata) = self.source_mount() {
             metadata.bundle_runtime_issue(&program.unwrap_or(&metadata.program).source, &error)
         } else {
             publication::bundle_issue(error)
@@ -1162,7 +1162,7 @@ impl MountedBundle {
             None => None,
         };
         if let (Some(replacement), Some(metadata), Some(input)) =
-            (replacement, self.source_mount.as_deref(), input)
+            (replacement, self.source_mount(), input)
             && self.requires_replacement(&metadata.program, replacement, sandbox.as_ref())
         {
             if let Some(sandbox) = &sandbox {
@@ -1208,7 +1208,8 @@ impl MountedBundle {
                 .prepare_bundle_structure(
                     tree,
                     store,
-                    self.virtual_dirty.then_some(self.requested_adapters()),
+                    self.has_staged_adapters()
+                        .then_some(self.requested_adapters()),
                     environment,
                     reconcile,
                 )
@@ -1237,7 +1238,7 @@ impl MountedBundle {
     }
 
     pub(crate) fn finish_control_update(&mut self, store: &DataStore) {
-        if self.source_mount.is_some() && !self.tracks_changes(store) {
+        if self.source_mount().is_some() && !self.tracks_changes(store) {
             self.discard_control_changes();
         }
     }
@@ -1261,10 +1262,7 @@ impl MountedBundle {
                 |key| next.source.compiled_node_span(key),
             )
         });
-        let token = self
-            .source_mount
-            .as_ref()
-            .map(|source| source.registration.token);
+        let token = self.source_mount().map(|source| source.registration.token);
         let surface = if let Some(token) = token {
             self.update_input_seats(
                 tree,
@@ -1285,7 +1283,7 @@ impl MountedBundle {
         let result = self.publish_update(tree, store, prepared);
         tree.end_style_reconciliation();
         if let Err(error) = result {
-            let Some(source) = self.source_mount.as_mut() else {
+            let Some(source) = self.source_mount_mut() else {
                 return Err(publication::bundle_issue(error));
             };
             let program = replacement.as_ref().unwrap_or(&source.program);
@@ -1293,7 +1291,7 @@ impl MountedBundle {
             source.bundle_projection_error = Some(error);
             return Err(issue);
         }
-        if let Some(source) = self.source_mount.as_mut() {
+        if let Some(source) = self.source_mount_mut() {
             source.bundle_projection_error = None;
         }
         self.publish_sandbox_surface(store, tree, surface);
@@ -1301,13 +1299,13 @@ impl MountedBundle {
             if let Some(bundle) = program.bundle() {
                 self.refresh_source_metadata(bundle, tree);
             }
-            if let Some(source) = self.source_mount.as_mut() {
+            if let Some(source) = self.source_mount_mut() {
                 source.program = program;
             }
         }
         let presence = self.take_presence_changes();
         if let Some(impact) = impact {
-            self.reload_impact = Some(Box::new(impact.finish(self, tree, store)));
+            self.record_reload_impact(impact.finish(self, tree, store));
         }
         Ok(presence)
     }
@@ -1362,7 +1360,7 @@ pub(super) fn apply_bundle(
             store,
             None,
             BundleReconcile {
-                force: reconcile.force || mount.children_dirty,
+                force: reconcile.force || mount.children_dirty(),
                 admission: ReconcileAdmission::Deferred,
                 ..reconcile
             },

@@ -145,23 +145,23 @@ impl LowerFaults {
 impl MountedBundle {
     /// The first 64 style lowering failures since the last clear.
     pub fn lower_faults(&self) -> &[LowerFault] {
-        &self.lower_faults.samples
+        &self.host.lower_faults.samples
     }
 
     /// Total failures since the last clear, including those beyond the sample limit.
     pub fn lower_fault_count(&self) -> u64 {
-        self.lower_faults.count
+        self.host.lower_faults.count
     }
 
     /// Discards all samples and resets the total failure count.
     pub fn clear_lower_faults(&mut self) {
-        self.lower_faults.samples.clear();
-        self.lower_faults.count = 0;
+        self.host.lower_faults.samples.clear();
+        self.host.lower_faults.count = 0;
     }
 
     pub(super) fn nearest_theme_index(&self, start: Option<usize>) -> Option<usize> {
-        std::iter::successors(start, |&index| self.nodes[index].theme_parent)
-            .find(|&index| self.nodes[index].theme_scope.is_some())
+        std::iter::successors(start, |&index| self.bundle.nodes[index].theme_parent)
+            .find(|&index| self.bundle.nodes[index].theme_scope.is_some())
     }
 }
 
@@ -235,9 +235,9 @@ impl<'a> Inputs<'a> {
         node: Option<usize>,
         tree: Option<&UiTree>,
     ) -> Self {
-        let retained = node.and_then(|index| mount.nodes.get(index));
+        let retained = node.and_then(|index| mount.bundle.nodes.get(index));
         let rtl = tree.is_some_and(|tree| {
-            layout_direction(tree, retained.map_or(mount.root, |node| node.node)).is_rtl()
+            layout_direction(tree, retained.map_or(mount.bundle.root, |node| node.node)).is_rtl()
         });
         let pseudo = tree
             .zip(retained)
@@ -254,7 +254,7 @@ impl<'a> Inputs<'a> {
             layer: None,
             pseudo,
             rtl,
-            environment: mount.environment,
+            environment: mount.host.environment,
             reduced_motion,
             probe: None,
             propagate_computed_faults: false,
@@ -378,7 +378,7 @@ impl<'a> Inputs<'a> {
                 default
             }
         };
-        self.mount.environment.map_or((1.0, 16.0), |env| {
+        self.mount.host.environment.map_or((1.0, 16.0), |env| {
             (
                 env.effective_hud_scale(),
                 positive(env.viewport.root_font_size, 16.0),
@@ -416,9 +416,9 @@ impl MountedBundle {
         mut schema: u16,
         mut slot: u16,
     ) -> Option<(pools::Token, &'a FretBundle, &'a pools::Pools)> {
-        while let Some(node) = index.and_then(|index| self.nodes.get(index)) {
+        while let Some(node) = index.and_then(|index| self.bundle.nodes.get(index)) {
             for &name in node.themes.iter().rev() {
-                for layer in self.mods.iter().rev().filter(|layer| layer.active) {
+                for layer in self.host.mods.iter().rev().filter(|layer| layer.active) {
                     if let Some(theme) = layer.pools.themes.get(&name)
                         && let Some(value) = theme.values.iter().find_map(|(local, token)| {
                             (theme.schema == 2 && layer.imports.get(local) == Some(&(schema, slot)))
@@ -446,7 +446,7 @@ impl MountedBundle {
         }
         if let Some(value) = image
             .pools
-            .theme_override(&self.inherited_row_themes, (schema, slot))
+            .theme_override(&self.bundle.inherited_row_themes, (schema, slot))
         {
             return Some((value, image.bundle, image.pools));
         }
@@ -465,8 +465,14 @@ impl Inputs<'_> {
     }
 
     pub(super) fn flip_namespace(&self, node: &Retained) -> Option<u64> {
-        let own_scope = self.mount.instances.get(self.instance?)?.state_scope;
-        let own_id = self.mount.instances.get(own_scope)?.identity.streaming;
+        let own_scope = self.mount.bundle.instances.get(self.instance?)?.state_scope;
+        let own_id = self
+            .mount
+            .bundle
+            .instances
+            .get(own_scope)?
+            .identity
+            .streaming;
         // A component that wraps its own controller always owns its FLIP namespace.
         if node.wrapped_symbol.is_some() {
             return Some(own_id);
@@ -474,8 +480,13 @@ impl Inputs<'_> {
         let mut has_own_part = node.part_name.is_some();
         let mut cursor = node.parent;
         while let Some(parent_idx) = cursor {
-            let parent = self.mount.nodes.get(parent_idx)?;
-            let parent_scope = self.mount.instances.get(parent.instance)?.state_scope;
+            let parent = self.mount.bundle.nodes.get(parent_idx)?;
+            let parent_scope = self
+                .mount
+                .bundle
+                .instances
+                .get(parent.instance)?
+                .state_scope;
             if parent_scope == own_scope {
                 if parent.wrapped_symbol.is_some() {
                     return Some(own_id);
@@ -491,8 +502,8 @@ impl Inputs<'_> {
         }
         let mut boundary = None;
         while let Some(parent_idx) = cursor {
-            let parent = self.mount.nodes.get(parent_idx)?;
-            if let Some(spec) = crate::schema::registered_tag(&self.mount.tags, &parent.tag)
+            let parent = self.mount.bundle.nodes.get(parent_idx)?;
+            if let Some(spec) = crate::schema::registered_tag(&self.mount.bundle.tags, &parent.tag)
                 .filter(|spec| spec.is_part_boundary())
             {
                 boundary = Some((parent, spec));
@@ -523,8 +534,13 @@ impl Inputs<'_> {
             let mut scan = node.parent;
             while !matched {
                 let Some(parent_idx) = scan else { break };
-                let ancestor = self.mount.nodes.get(parent_idx)?;
-                let ancestor_scope = self.mount.instances.get(ancestor.instance)?.state_scope;
+                let ancestor = self.mount.bundle.nodes.get(parent_idx)?;
+                let ancestor_scope = self
+                    .mount
+                    .bundle
+                    .instances
+                    .get(ancestor.instance)?
+                    .state_scope;
                 if ancestor_scope != own_scope {
                     break;
                 }
@@ -535,8 +551,20 @@ impl Inputs<'_> {
                 scan = ancestor.parent;
             }
             if matched {
-                let ctrl_scope = self.mount.instances.get(parent.instance)?.state_scope;
-                return Some(self.mount.instances.get(ctrl_scope)?.identity.streaming);
+                let ctrl_scope = self
+                    .mount
+                    .bundle
+                    .instances
+                    .get(parent.instance)?
+                    .state_scope;
+                return Some(
+                    self.mount
+                        .bundle
+                        .instances
+                        .get(ctrl_scope)?
+                        .identity
+                        .streaming,
+                );
             }
         }
         Some(own_id)
@@ -550,13 +578,13 @@ impl vm::VmInputs for Inputs<'_> {
         key: crate::store::keyed::KeyRef<'_>,
     ) -> Option<&UiValue> {
         self.store.keyed_entry(table, key, |revision, bucket| {
-            self.mount.keyed_capture.record(table, revision, bucket)
+            super::dirty::KeyedCapture::record(self.mount, table, revision, bucket)
         })
     }
 
     fn source_fault(&self, source: vm::Source) -> Option<vm::VmFault> {
         if self.propagate_computed_faults && source.opcode == OP_LOAD_STATE {
-            return self.mount.computed_faults.get(&source.a).copied();
+            return self.mount.scratch.computed_faults.get(&source.a).copied();
         }
         None
     }
@@ -586,8 +614,13 @@ impl vm::VmInputs for Inputs<'_> {
         }
         let value = match opcode {
             OP_LOAD_EXTERN => {
-                if let Some(adapter) = self.mount.virtual_sources.get(&a) {
-                    let value = if self.mount.virtual_adapters.get(&adapter.name).is_none()
+                if let Some(adapter) = self.mount.bundle.virtual_sources.get(&a) {
+                    let value = if self
+                        .mount
+                        .host
+                        .virtual_adapters
+                        .get(&adapter.name)
+                        .is_none()
                         && ty & fret_loader::NULLABLE_TYPE_BIT != 0
                     {
                         &UiValue::Null
@@ -599,7 +632,7 @@ impl vm::VmInputs for Inputs<'_> {
                         value: vm::Input::Stored(value),
                     });
                 }
-                let Some(external) = self.mount.bus.externs.get(&a) else {
+                let Some(external) = self.mount.bundle.bus.externs.get(&a) else {
                     return (ty & fret_loader::NULLABLE_TYPE_BIT != 0
                         && self.image.bundle.taint(ty) == Some(TAINT_PUBLIC))
                     .then_some(vm::InputValue {
@@ -646,7 +679,7 @@ impl vm::VmInputs for Inputs<'_> {
                         .map(|(_, value)| value)?;
                     vm::Input::Stored(value)
                 } else {
-                    let instance = &self.mount.instances[slot.0.or(self.instance)?];
+                    let instance = &self.mount.bundle.instances[slot.0.or(self.instance)?];
                     let value = self
                         .instance
                         .and_then(|index| self.mount.backing_value(self.store, index, a))
@@ -682,17 +715,19 @@ impl vm::VmInputs for Inputs<'_> {
                     .and_then(|index| {
                         self.mount.event_state(
                             self.store,
-                            self.mount.instances[index].state_scope,
+                            self.mount.bundle.instances[index].state_scope,
                             a,
                         )
                     })
                     .or_else(|| {
                         slot.0
-                            .and_then(|frame| self.mount.instances[frame].values.get(&a))
+                            .and_then(|frame| self.mount.bundle.instances[frame].values.get(&a))
                             .or_else(|| self.mount.global_value(self.store, a))
                     })?,
             ),
-            OP_LOAD_CONTEXT => vm::Input::Stored(self.mount.instances[slot.0?].contexts.get(&a)?),
+            OP_LOAD_CONTEXT => {
+                vm::Input::Stored(self.mount.bundle.instances[slot.0?].contexts.get(&a)?)
+            }
             OP_IS_PROVIDED => vm::Input::Bits(u64::from(
                 self.instance
                     .is_some_and(|instance| self.mount.provided(instance, a)),
@@ -711,7 +746,12 @@ impl vm::VmInputs for Inputs<'_> {
                         .is_some_and(|layer| layer.table_imports.contains_key(&b)) =>
             {
                 let layer = self.layer?;
-                let external = self.mount.bus.externs.get(layer.table_imports.get(&b)?)?;
+                let external = self
+                    .mount
+                    .bundle
+                    .bus
+                    .externs
+                    .get(layer.table_imports.get(&b)?)?;
                 if layer.pools.imports.get(&b)?.local_type_id != ty
                     || self.store.privacy(external.path) != Some(PathPrivacy::Public)
                 {
@@ -767,7 +807,7 @@ impl vm::VmInputs for Inputs<'_> {
             Some(layer) => *layer.mod_to_host_types.get(&local)?,
             None => local,
         };
-        let key = self.mount.record_fields.get(&host)?.get(ordinal)?;
+        let key = self.mount.bundle.record_fields.get(&host)?.get(ordinal)?;
         let UiValue::Object(record) = value else {
             return None;
         };
@@ -799,8 +839,8 @@ impl vm::VmInputs for Inputs<'_> {
         super::localize::format(
             self.image.bundle,
             self.store,
-            &self.mount.input_roles,
-            self.mount.presentation_seat,
+            &self.mount.host.inputs.input_roles,
+            self.mount.host.inputs.presentation_seat,
             request,
             writer,
         )
@@ -813,13 +853,14 @@ impl vm::VmInputs for Inputs<'_> {
 
     fn sandbox_limits(&self) -> Option<&crate::SandboxLimits> {
         self.mount
+            .bundle
             .sandbox
             .as_ref()
             .map(|sandbox| &sandbox.policy.limits)
     }
 
     fn allow_mod_hdr_headroom(&self) -> bool {
-        self.mount.profile.allow_mod_hdr_headroom
+        self.mount.host.inputs.profile.allow_mod_hdr_headroom
     }
 }
 
@@ -1151,14 +1192,19 @@ impl MountedBundle {
             propagate_computed_faults: true,
             ..Inputs::app(self, store, None, None, Some(tree)).with_default_root_font_size()
         };
-        match owned_result(&self.bundle, dag, &input, &mut vm::Scratch::Live(tree)) {
+        match owned_result(
+            &self.bundle.program,
+            dag,
+            &input,
+            &mut vm::Scratch::Live(tree),
+        ) {
             Ok(value) => {
-                self.globals.insert(slot, value);
-                self.computed_faults.remove(&slot);
+                self.bundle.globals.insert(slot, value);
+                self.scratch.computed_faults.remove(&slot);
             }
             Err(fault) => {
-                self.computed_faults.insert(slot, fault);
-                self.globals.entry(slot).or_insert(UiValue::Null);
+                self.scratch.computed_faults.insert(slot, fault);
+                self.bundle.globals.entry(slot).or_insert(UiValue::Null);
             }
         }
     }
@@ -1428,6 +1474,7 @@ struct Projection<'a> {
     max_lines: Option<std::num::NonZeroU16>,
     truncate: bool,
     projected_text_hash: Option<u64>,
+    staged_text_hash: Option<u64>,
     text_reveal: TextReveal,
     selectable: bool,
     hit: Option<fret_core::PointerFilter>,

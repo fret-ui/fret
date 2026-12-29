@@ -23,13 +23,19 @@ impl MountedBundle {
         store: &DataStore,
     ) -> Result<Vec<KeyBinding>, BundleError> {
         let mut shortcuts = Vec::new();
-        for owner in self.rom.globals.iter().map(|id| &self.rom.owners[id]) {
+        for owner in self
+            .bundle
+            .rom
+            .globals
+            .iter()
+            .map(|id| &self.bundle.rom.owners[id])
+        {
             if owner.records[0].tag != rom::KEYMAP {
                 continue;
             }
             'shortcut: for record in owner.records.iter().filter(|record| {
                 record.tag == rom::DIRECTIVE_ATTACHMENT
-                    && self.bundle.string(record.symbol) == Some("shortcut")
+                    && self.bundle.program.string(record.symbol) == Some("shortcut")
             }) {
                 let mut values = BTreeMap::new();
                 let mut fields = BTreeMap::new();
@@ -37,26 +43,33 @@ impl MountedBundle {
                     if binding.taint != TAINT_PUBLIC {
                         return Err(rom::INVALID.into());
                     }
-                    let name = self.bundle.string(binding.name).ok_or(rom::INVALID)?;
+                    let name = self
+                        .bundle
+                        .program
+                        .string(binding.name)
+                        .ok_or(rom::INVALID)?;
                     let field = name.strip_prefix("argument:");
                     let payload = field.is_some() || name == "positional";
                     let input = style::Inputs::app(self, store, None, None, None);
                     let value = vm::evaluate_with(
-                        &self.bundle,
+                        &self.bundle.program,
                         binding.dag,
                         &input,
                         tree,
                         |result, tree| match payload {
                             true => events::host_action_value(
                                 result.value(),
-                                &self.record_fields,
+                                &self.bundle.record_fields,
                                 tree,
                                 false,
                             ),
-                            false => {
-                                events::host_value(result.value(), &self.record_fields, tree, 0)
-                                    .ok_or(vm::VmFault::Type)
-                            }
+                            false => events::host_value(
+                                result.value(),
+                                &self.bundle.record_fields,
+                                tree,
+                                0,
+                            )
+                            .ok_or(vm::VmFault::Type),
                         },
                     );
                     let value = match value {
@@ -75,6 +88,7 @@ impl MountedBundle {
                     .and_then(UiValue::as_str)
                     .ok_or(rom::INVALID)?;
                 let Some(action) = self
+                    .bundle
                     .bus
                     .actions
                     .values()
@@ -111,7 +125,11 @@ impl MountedBundle {
     }
 
     pub(super) fn publish_shortcuts(&self, tree: &mut UiTree, shortcuts: Vec<KeyBinding>) {
-        tree.install_owned_keymap(self.root, shortcuts, Arc::downgrade(&self.lifetime));
+        tree.install_owned_keymap(
+            self.bundle.root,
+            shortcuts,
+            Arc::downgrade(&self.host.lifetime),
+        );
     }
 
     pub(super) fn refresh_command_context(
@@ -121,11 +139,11 @@ impl MountedBundle {
         store: &DataStore,
         present: bool,
     ) {
-        let node = &self.nodes[index];
+        let node = &self.bundle.nodes[index];
         let mut context = smallvec::SmallVec::<[_; 2]>::new();
         if present {
             for prop in &node.props {
-                let Some(name) = self.bundle.string(prop.binding.name) else {
+                let Some(name) = self.bundle.program.string(prop.binding.name) else {
                     continue;
                 };
                 if prop.binding.taint != TAINT_PUBLIC {
@@ -140,7 +158,8 @@ impl MountedBundle {
                             Some(index),
                             Some(tree),
                         );
-                        if let Some(value) = style::owned(&self.bundle, prop.binding, &input, tree)
+                        if let Some(value) =
+                            style::owned(&self.bundle.program, prop.binding, &input, tree)
                         {
                             context.push((key.into(), ContextSlotValue::Value(value)));
                         }
@@ -152,6 +171,10 @@ impl MountedBundle {
                 }
             }
         }
-        tree.set_owned_command_context_slots(node.node, context, Arc::downgrade(&self.lifetime));
+        tree.set_owned_command_context_slots(
+            node.node,
+            context,
+            Arc::downgrade(&self.host.lifetime),
+        );
     }
 }

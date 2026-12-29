@@ -75,20 +75,18 @@ impl ReloadImpact {
 
         let structure = update.and_then(PreparedBundleUpdate::structure);
         let recycled: FxHashSet<_> = match update {
-            Some(PreparedBundleUpdate::Window(_)) => mount
-                .prepared_virtual_recycled_nodes()
-                .into_iter()
-                .collect(),
+            Some(PreparedBundleUpdate::Window(plan)) => plan.recycled_nodes().collect(),
             _ => FxHashSet::default(),
         };
         let route_reset = ReloadDecision::Reset(ReloadResetReason::RouteChanged);
         let occupant_reset = ReloadDecision::Reset(ReloadResetReason::OccupantChanged);
         let mut sibling_ordinals = rustc_hash::FxHashMap::default();
         let mut entries: Vec<_> = mount
+            .bundle
             .nodes
             .indexed()
             .map(|(index, node)| {
-                let old_site = (mount.instances[node.instance].owner, node.record);
+                let old_site = (mount.bundle.instances[node.instance].owner, node.record);
                 let next_site = match structure {
                     Some(super::PreparedReload {
                         payload: super::ReloadPayload::KeyedLoops(plan),
@@ -103,8 +101,8 @@ impl ReloadImpact {
                         .plan
                         .next_by_old
                         .get(&index)
-                        .and_then(|&next| candidate.nodes.get(next))
-                        .map(|next| (candidate.instances[next.instance].owner, next.record))
+                        .and_then(|&next| candidate.bundle.nodes.get(next))
+                        .map(|next| (candidate.bundle.instances[next.instance].owner, next.record))
                         .or_else(|| {
                             prepared
                                 .plan
@@ -172,7 +170,7 @@ impl ReloadImpact {
                 };
                 (
                     survivor,
-                    store.bundle_route_generations(mount.tree, node.node),
+                    store.bundle_route_generations(mount.host.tree, node.node),
                 )
             })
             .collect();
@@ -201,7 +199,7 @@ impl ReloadImpact {
             if let Some(node) = entry.current {
                 retained.insert(node);
                 if entry.resources.event_route == ReloadDecision::Preserve
-                    && store.bundle_route_generations(mount.tree, node) != previous
+                    && store.bundle_route_generations(mount.host.tree, node) != previous
                 {
                     entry.resources.event_route =
                         ReloadDecision::Reset(ReloadResetReason::RouteChanged);
@@ -234,11 +232,11 @@ impl MountedBundle {
         let Some(index) = self.live_node_index(node) else {
             return false;
         };
-        let identity = self.nodes[index].identity.reload;
+        let identity = self.bundle.nodes[index].identity.reload;
         if mounted {
-            self.dormant_children.remove(&identity)
+            self.bundle.dormant_children.remove(&identity)
         } else {
-            self.dormant_children.insert(identity)
+            self.bundle.dormant_children.insert(identity)
         }
     }
 }
@@ -251,11 +249,11 @@ impl MountedBundle {
         root_instance: Option<crate::InstanceId>,
         ordinals: &mut rustc_hash::FxHashMap<NodeId, usize>,
     ) -> crate::patch::ReloadEvidence {
-        let instance = &self.instances[node.instance];
-        let handle = self.rom.owners[&instance.owner]
+        let instance = &self.bundle.instances[node.instance];
+        let handle = self.bundle.rom.owners[&instance.owner]
             .records
             .get(node.record as usize)
-            .and_then(|record| self.bundle.string(record.handle));
+            .and_then(|record| self.bundle.program.string(record.handle));
         let key = tree.key(node.node);
         let ordinal = if key.is_none() && handle.is_none() {
             if !ordinals.contains_key(&node.node)
@@ -315,25 +313,30 @@ impl MountedBundle {
             selected_scopes
                 .into_iter()
                 .flat_map(|scopes| scopes.indices)
-                .flat_map(|&i| self.scopes[i].expansion.nodes.clone())
+                .flat_map(|&i| self.bundle.scopes[i].expansion.nodes.clone())
                 .chain(
                     selected_scopes
                         .is_none()
-                        .then_some(0..self.nodes.len())
+                        .then_some(0..self.bundle.nodes.len())
                         .into_iter()
                         .flatten(),
                 )
-                .filter(|&i| self.nodes.get(i).is_some())
+                .filter(|&i| self.bundle.nodes.get(i).is_some())
         };
-        let indices = candidate.prior_indices.take().ok_or(rom::INVALID)?;
+        let indices = candidate.bundle.prior_indices.take().ok_or(rom::INVALID)?;
         let prior_state = PriorState::borrow(self, &indices);
         let old_indices = &prior_state.indices.nodes;
         let mut next_by_old = FxHashMap::default();
-        let new_indices =
-            unique_indices(candidate.nodes.iter().map(|node| node.identity.key(mode)));
+        let new_indices = unique_indices(
+            candidate
+                .bundle
+                .nodes
+                .iter()
+                .map(|node| node.identity.key(mode)),
+        );
         let same_schemas = theme_schemas(self) == theme_schemas(candidate);
-        let mut previous = Vec::with_capacity(candidate.nodes.len());
-        let mut key_changed = Vec::with_capacity(candidate.nodes.len());
+        let mut previous = Vec::with_capacity(candidate.bundle.nodes.len());
+        let mut key_changed = Vec::with_capacity(candidate.bundle.nodes.len());
         let mut retained = FxHashSet::default();
         let mut retiring_scopes = BTreeSet::new();
         let mut reopening = BTreeMap::new();
@@ -341,8 +344,8 @@ impl MountedBundle {
         let mut retired_exit_nodes = Vec::new();
         let mut reversing_exits = SmallVec::new();
         let mut entering_exits = SmallVec::new();
-        for exit in &self.row_exits {
-            let running = exit.is_running(tree, store, (self.tree, self.root));
+        for exit in &self.scratch.row_exits {
+            let running = exit.is_running(tree, store, (self.host.tree, self.bundle.root));
             let returns = new_indices
                 .get(&exit.identity.key(mode))
                 .is_some_and(Option::is_some);
@@ -372,7 +375,7 @@ impl MountedBundle {
             }
         }
         let mut scopes = 0;
-        for (next, node) in candidate.nodes.indexed() {
+        for (next, node) in candidate.bundle.nodes.indexed() {
             let kind = staging.kind(node.node).ok_or(rom::INVALID)?;
             let parent_key_changed = node.parent.is_some_and(|parent| key_changed[parent]);
             let key = node.identity.key(mode);
@@ -382,13 +385,13 @@ impl MountedBundle {
                 .flatten()
                 .filter(|_| new_indices.get(&key).is_some_and(Option::is_some));
             let self_key_changed = identity_match.is_some_and(|index| {
-                let old_key = tree.key(self.nodes[index].node);
+                let old_key = tree.key(self.bundle.nodes[index].node);
                 (mode != ReconcileMode::Streaming || old_key.is_some())
                     && old_key != staging.key(node.node)
             });
             let node_key_changed = parent_key_changed || self_key_changed;
             let prior = identity_match.filter(|&index| {
-                let old = &self.nodes[index];
+                let old = &self.bundle.nodes[index];
                 !node_key_changed
                     && self.compatible_attachments(index, candidate, next, &previous)
                     && old.tag == node.tag
@@ -410,11 +413,12 @@ impl MountedBundle {
                     })
             });
             key_changed.push(node_key_changed);
-            let retained_scope = prior.filter(|&index| self.nodes[index].theme_scope.is_some());
+            let retained_scope =
+                prior.filter(|&index| self.bundle.nodes[index].theme_scope.is_some());
             let keep_scope = retained_scope.is_some() && node.theme_scope.is_some() && same_schemas;
             if let Some(index) = prior {
                 reopening.remove(&next);
-                let old = &self.nodes[index];
+                let old = &self.bundle.nodes[index];
                 retained.insert(old.node);
                 if node.part_name.is_some()
                     && self.part_owner_index(old.parent).map(Some)
@@ -448,7 +452,7 @@ impl MountedBundle {
                     unregistering_layers.insert(old.node);
                 }
                 if retained_scope.is_some() && !keep_scope {
-                    retiring_scopes.insert(self.nodes[index].node);
+                    retiring_scopes.insert(self.bundle.nodes[index].node);
                 }
                 if tree.is_exit_snapshot_root(old.node)
                     && !self.foreign_portal_opening(old.node, tree)
@@ -468,7 +472,7 @@ impl MountedBundle {
             if node.theme_scope.is_some() && !keep_scope {
                 let live = prior
                     .map(|index| {
-                        let old = &self.nodes[index];
+                        let old = &self.bundle.nodes[index];
                         (old.node, old.theme_scope)
                     })
                     .or_else(|| {
@@ -494,22 +498,23 @@ impl MountedBundle {
 
         let retiring_host_attachments = prior_state.ownership().host_attachments(
             tree,
-            affected().filter(|&index| !retained.contains(&self.nodes[index].node)),
+            affected().filter(|&index| !retained.contains(&self.bundle.nodes[index].node)),
         );
         let mut closing_layers = SmallVec::new();
         // An authored close can freeze a retained portal in this commit,
         // before any of its removed descendants are eligible for retirement.
-        for &index in &candidate.lifecycle.structure.portal_sites {
+        for &index in &candidate.bundle.lifecycle.structure.portal_sites {
             if matches!(
                 candidate
+                    .bundle
                     .lifecycle
                     .tables
                     .portal_bindings
-                    .get(&candidate.nodes[index].node),
+                    .get(&candidate.bundle.nodes[index].node),
                 Some(super::super::portal_binding::PortalBinding::Closed)
             ) && let Some(prior) = previous[index]
             {
-                let root = self.nodes[prior].node;
+                let root = self.bundle.nodes[prior].node;
                 if tree.layer_open_generation(root).is_some()
                     && tree.can_retain_exit(root)
                     && !self.foreign_portal_opening(root, tree)
@@ -525,7 +530,7 @@ impl MountedBundle {
                         .candidate_property(
                             Some(&prior_state),
                             store,
-                            candidate.nodes[index].node,
+                            candidate.bundle.nodes[index].node,
                             property,
                         )
                         .and_then(UiValue::as_bool)
@@ -542,12 +547,12 @@ impl MountedBundle {
         let choreography_targets: FxHashSet<_> = self.choreography_targets().collect();
         let indices_by_id: FxHashMap<_, _> = affected()
             .map(|index| {
-                let node = &self.nodes[index];
+                let node = &self.bundle.nodes[index];
                 (node.node, node)
             })
             .collect();
         for id in affected()
-            .map(|index| self.nodes[index].node)
+            .map(|index| self.bundle.nodes[index].node)
             .chain(retired_exit_nodes)
         {
             if retained.contains(&id)
@@ -647,9 +652,9 @@ impl MountedBundle {
                 .into_iter()
                 .flat_map(|selection| selection.indices)
                 .map(|&index| {
-                    self.scopes[index]
+                    self.bundle.scopes[index]
                         .parent
-                        .map_or(self.root, |parent| self.nodes[parent].node)
+                        .map_or(self.bundle.root, |parent| self.bundle.nodes[parent].node)
                 })
                 .collect(),
             window_nodes: (window_only && !candidate.virtual_rows_touch_ports())
@@ -689,8 +694,8 @@ impl MountedBundle {
         &self,
         parent: Option<usize>,
     ) -> Option<usize> {
-        std::iter::successors(parent, |&index| self.nodes[index].parent).find(|&index| {
-            crate::schema::registered_tag(&self.tags, &self.nodes[index].tag)
+        std::iter::successors(parent, |&index| self.bundle.nodes[index].parent).find(|&index| {
+            crate::schema::registered_tag(&self.bundle.tags, &self.bundle.nodes[index].tag)
                 .is_some_and(crate::patch::TagSpec::is_part_boundary)
         })
     }
@@ -745,8 +750,8 @@ impl PriorOwnershipSnapshot<'_> {
             _ => return false,
         };
         let mount = self.mount();
-        let left = mount.instances.get(old_instance);
-        let right = next.instances.get(new_instance);
+        let left = mount.bundle.instances.get(old_instance);
+        let right = next.bundle.instances.get(new_instance);
         let same_instance = left
             .zip(right)
             .filter(|(left, right)| left.identity.key(self.mode) == right.identity.key(self.mode));
@@ -754,27 +759,35 @@ impl PriorOwnershipSnapshot<'_> {
             WriteTarget::State { .. } => {
                 let old_local = left.filter(|left| {
                     mount
+                        .bundle
                         .rom
                         .survivor_keys
                         .contains_key(&(left.owner, old_slot))
                 });
                 let new_local = right.filter(|right| {
-                    next.rom
+                    next.bundle
+                        .rom
                         .survivor_keys
                         .contains_key(&(right.owner, new_slot))
                 });
                 match (old_local, new_local) {
                     (None, None) => {
-                        mount.rom.global_owners.contains_key(&old_slot)
-                            && next.rom.global_owners.get(&new_slot).is_some_and(|&owner| {
-                                self.global_slot(next, owner, new_slot) == Some(old_slot)
-                            })
+                        mount.bundle.rom.global_owners.contains_key(&old_slot)
+                            && next
+                                .bundle
+                                .rom
+                                .global_owners
+                                .get(&new_slot)
+                                .is_some_and(|&owner| {
+                                    mount.bundle.global_slot(next, owner, new_slot)
+                                        == Some(old_slot)
+                                })
                     }
                     (Some(_), Some(_)) => same_instance.is_some_and(|(left, right)| {
                         compatible_slot(
-                            mount,
-                            &next.bundle,
-                            &next.rom,
+                            &mount.bundle,
+                            &next.bundle.program,
+                            &next.bundle.rom,
                             left.owner,
                             right.owner,
                             old_slot,
@@ -785,7 +798,13 @@ impl PriorOwnershipSnapshot<'_> {
                 }
             }
             WriteTarget::Backing { .. } => same_instance.is_some_and(|(left, right)| {
-                compatible_backing(mount, left.owner, next, right.owner, new_slot) == Some(old_slot)
+                compatible_backing(
+                    &mount.bundle,
+                    left.owner,
+                    &next.bundle,
+                    right.owner,
+                    new_slot,
+                ) == Some(old_slot)
             }),
             WriteTarget::Extern(_) => false,
         }
@@ -793,19 +812,19 @@ impl PriorOwnershipSnapshot<'_> {
 }
 
 pub(super) fn compatible_backing(
-    old: &MountedBundle,
+    old: &super::super::MountedImage,
     old_owner: u16,
-    new: &MountedBundle,
+    new: &super::super::MountedImage,
     new_owner: u16,
     new_slot: u16,
 ) -> Option<u16> {
     let (_, name, default, mode) =
-        super::super::build::parameters(&new.bundle, new.rom.owners.get(&new_owner)?)
+        super::super::build::parameters(&new.program, new.rom.owners.get(&new_owner)?)
             .ok()?
             .into_iter()
             .find(|&(slot, ..)| slot == new_slot)?;
     let (slot, _, previous, old_mode) =
-        super::super::build::parameters(&old.bundle, old.rom.owners.get(&old_owner)?)
+        super::super::build::parameters(&old.program, old.rom.owners.get(&old_owner)?)
             .ok()?
             .into_iter()
             .find(|&(_, old_name, ..)| old_name == name)?;
@@ -816,12 +835,13 @@ pub(super) fn compatible_backing(
     // the declared port layouts, which also distinguish nominal records.
     if previous.is_none() || default.is_none() {
         let hash = fret_loader::blake3_64(name.as_bytes());
-        let layout = |mount: &MountedBundle, owner| {
+        let layout = |mount: &super::super::MountedImage, owner| {
             if mount.instances.first()?.owner != owner {
                 return None;
             }
             mount
-                .entry_ports()
+                .bus
+                .ports
                 .iter()
                 .find(|port| {
                     port.port_kind == fret_loader::EntryPortKind::CompParam
@@ -832,23 +852,23 @@ pub(super) fn compatible_backing(
         };
         return (layout(old, old_owner)? == layout(new, new_owner)?).then_some(slot);
     }
-    let backing_ty = |mount: &MountedBundle, owner, slot: u16, dag| {
+    let backing_ty = |mount: &super::super::MountedImage, owner, slot: u16, dag| {
         let owner = mount.rom.owners.get(&owner)?;
         let (_, record) = super::super::build::parameter_records(owner)
             .find(|(_, r)| owner.payload(r).first() == Some(&u32::from(slot)))?;
         match owner.payload(record) {
             &[_, ty] => u16::try_from(ty).ok(),
-            _ => Some(mount.bundle.dag(dag)?.result_ty),
+            _ => Some(mount.program.dag(dag)?.result_ty),
         }
     };
     let old_ty = backing_ty(old, old_owner, slot, previous?.dag)?;
     let new_ty = backing_ty(new, new_owner, new_slot, default?.dag)?;
-    same_type(&old.bundle, old_ty, &new.bundle, new_ty).then_some(slot)
+    same_type(&old.program, old_ty, &new.program, new_ty).then_some(slot)
 }
 
 pub(in crate::runtime::mount) fn theme_schemas(mount: &MountedBundle) -> [u64; 4] {
     let mut mask = [0; 4];
-    for theme in mount.pools.themes.values() {
+    for theme in mount.bundle.pools.themes.values() {
         let schema = usize::from(theme.schema);
         mask[schema / 64] |= 1 << (schema % 64);
     }
@@ -856,7 +876,7 @@ pub(in crate::runtime::mount) fn theme_schemas(mount: &MountedBundle) -> [u64; 4
 }
 
 pub(super) fn compatible_slot(
-    prior: &MountedBundle,
+    prior: &super::super::MountedImage,
     next: &FretBundle,
     rom: &rom::Templates,
     old_owner: u16,
@@ -872,5 +892,5 @@ pub(super) fn compatible_slot(
     };
     #[cfg(test)]
     SLOT_COMPARISONS.with(|count| count.set(count.get() + 1));
-    old.key == new.key && same_type(&prior.bundle, old.slot_type, next, new.slot_type)
+    old.key == new.key && same_type(&prior.program, old.slot_type, next, new.slot_type)
 }

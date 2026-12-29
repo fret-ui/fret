@@ -297,12 +297,12 @@ impl IconInputs {
         let mounts = registry.trees.entry(tree.id()).or_default();
         mounts.retain(|mount| mount.strong_count() != 0);
         mounts.push(Arc::downgrade(&inputs.work));
-        for (&node, sample) in &mount.lifecycle.tables.published_icons {
+        for (&node, sample) in &mount.bundle.lifecycle.tables.published_icons {
             if let Some(index) = mount.node_index(node) {
                 inputs.update(mount, tree, index, Some(sample));
             }
         }
-        if let Some(previous) = &mount.lifecycle.resources.icon_inputs {
+        if let Some(previous) = &mount.bundle.lifecycle.resources.icon_inputs {
             let mut work = lock(&inputs.work);
             for node in &lock(&previous.work).pending {
                 if work.bindings.contains_key(node) {
@@ -343,7 +343,7 @@ impl IconInputs {
         index: usize,
         sample: Option<&IconSample>,
     ) {
-        let node = mount.nodes[index].node;
+        let node = mount.bundle.nodes[index].node;
         let mut readers = lock(&self.readers);
         let mut work = lock(&self.work);
         let id = work.id;
@@ -374,7 +374,7 @@ impl IconInputs {
                     index,
                     occupant,
                     sample: sample.clone(),
-                    fallback: mount.named_icons.get(&sample.name).cloned(),
+                    fallback: mount.host.inputs.named_icons.get(&sample.name).cloned(),
                 },
             );
             let capacity = work.bindings.len();
@@ -397,17 +397,28 @@ impl MountedBundle {
         tree: &UiTree,
         sample: Option<IconSample>,
     ) {
-        let node = self.nodes[index].node;
-        if sample.is_none() && !self.lifecycle.tables.published_icons.contains_key(&node) {
+        let node = self.bundle.nodes[index].node;
+        if sample.is_none()
+            && !self
+                .bundle
+                .lifecycle
+                .tables
+                .published_icons
+                .contains_key(&node)
+        {
             return;
         }
-        if let Some(inputs) = &self.lifecycle.resources.icon_inputs {
+        if let Some(inputs) = &self.bundle.lifecycle.resources.icon_inputs {
             inputs.update(self, tree, index, sample.as_ref());
         }
         if let Some(sample) = sample {
-            self.lifecycle.tables.published_icons.insert(node, sample);
+            self.bundle
+                .lifecycle
+                .tables
+                .published_icons
+                .insert(node, sample);
         } else {
-            self.lifecycle.tables.published_icons.remove(&node);
+            self.bundle.lifecycle.tables.published_icons.remove(&node);
         }
     }
 }

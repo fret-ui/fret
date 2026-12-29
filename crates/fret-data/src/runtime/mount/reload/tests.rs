@@ -4,6 +4,43 @@ use super::prior::{GLOBAL_PROBES, INDEX_BUILDS, SLOT_COMPARISONS};
 use super::*;
 
 #[test]
+fn admission_buffers_survive_reentry_cancellation_and_unwinding() {
+    #[derive(Default)]
+    struct Buffer(Vec<u32>);
+    impl super::super::ScratchBuffer for Buffer {
+        fn clear_on_return(&mut self) {
+            self.0.clear();
+        }
+    }
+    let pool = super::super::ScratchPool::<Buffer>::default();
+    let mut outer = pool.checkout();
+    outer.buffer.as_deref_mut().unwrap().0.push(1);
+    let failed = std::panic::catch_unwind(|| {
+        let mut nested = pool.checkout();
+        nested.buffer.as_deref_mut().unwrap().0.push(2);
+        panic!("interrupted admission");
+    });
+    assert!(failed.is_err());
+    assert_eq!(outer.buffer.as_deref().unwrap().0, [1]);
+    let buffer = outer.buffer.as_deref().unwrap().0.as_ptr();
+    let mut nested = pool.checkout();
+    nested.buffer.as_deref_mut().unwrap().0.push(3);
+    drop(nested);
+    drop(outer);
+    let measured = allocation_counter::measure(|| {
+        for _ in 0..16 {
+            let lease = pool.checkout();
+            assert_eq!(lease.buffer.as_deref().unwrap().0.as_ptr(), buffer);
+            let nested = pool.checkout();
+            assert!(nested.buffer.as_deref().unwrap().0.is_empty());
+        }
+    });
+    assert_eq!(measured.bytes_total, 0, "{measured:?}");
+    drop([pool.checkout(), pool.checkout(), pool.checkout()]);
+    assert_eq!(pool.buffers.get().unwrap().lock().unwrap().len(), 2);
+}
+
+#[test]
 fn split_let_chain_reuses_scratch_across_changing_inputs() {
     use std::fmt::Write as _;
     let mut source = String::from(
@@ -29,7 +66,7 @@ fn split_let_chain_reuses_scratch_across_changing_inputs() {
     assert!(
         (0..)
             .map_while(|id| bundle.dag(id).map(|_| id))
-            .any(|id| mount.rom.split_lets(&bundle, id).len() >= 6)
+            .any(|id| mount.bundle.rom.split_lets(&bundle, id).len() >= 6)
     );
     let mut update = |n: i64| {
         assert!(store.set(seed, n.into()));
@@ -166,7 +203,12 @@ export component Main() {
         assert_eq!(mount.part(target), Some("trigger"));
         assert!(store.bundle_route_fingerprints(tree.id(), target).is_some());
         assert_eq!(
-            mount.lifecycle.tables.focus_observations.get(&target),
+            mount
+                .bundle
+                .lifecycle
+                .tables
+                .focus_observations
+                .get(&target),
             Some(&UiValue::I64(0))
         );
         tree.layout(fret_core::layout::LayoutPass::new(
@@ -181,6 +223,7 @@ export component Main() {
         assert!(store.bundle_route_fingerprints(tree.id(), target).is_none());
         assert!(
             !mount
+                .bundle
                 .lifecycle
                 .tables
                 .focus_observations
@@ -381,7 +424,7 @@ fn global_survivors_build_one_index_and_probe_linearly() {
         let mut mount = image()
             .mount("Main", &mut tree, &mut store, options)
             .unwrap();
-        assert_eq!(mount.rom.global_owners.len(), count);
+        assert_eq!(mount.bundle.rom.global_owners.len(), count);
         INDEX_BUILDS.set(0);
         GLOBAL_PROBES.set(0);
         SLOT_COMPARISONS.set(0);
@@ -478,10 +521,11 @@ export component Main() { col &panel {
         if mode != "cold" {
             change(&mut mount, &mut tree, &mut store, true);
         }
-        assert_eq!(mount.structure_direction, Direction::Rtl, "{mode}");
+        assert_eq!(mount.bundle.structure_direction, Direction::Rtl, "{mode}");
         let target = mount.named_node("target").unwrap();
         assert!(
             mount
+                .bundle
                 .lifecycle
                 .tables
                 .focus_observations
@@ -502,12 +546,12 @@ export component Main() { col &panel {
             "{mode}"
         );
         let drag = mount.named_node("drag").unwrap();
-        assert!(mount.lifecycle.tables.drag.contains_key(&drag));
+        assert!(mount.bundle.lifecycle.tables.drag.contains_key(&drag));
         let slot = mount.named_node("tools").unwrap();
         let exiting = tree.spawn(NodeKind::Box, Default::default());
         let empty = mount.named_node("empty").unwrap();
         tree.append_child(empty, exiting).unwrap();
-        mount.exit_removals.push(exiting);
+        mount.scratch.exit_removals.push(exiting);
         let host = tree.spawn(NodeKind::Box, Default::default());
         tree.append_child(slot, host).unwrap();
         let attachments = PriorOwnershipSnapshot::new(&mount).host_attachments(
@@ -518,9 +562,9 @@ export component Main() { col &panel {
         );
         assert_eq!(attachments, BTreeSet::from([slot]));
         change(&mut mount, &mut tree, &mut store, false);
-        assert!(!mount.lifecycle.tables.drag.contains_key(&drag));
+        assert!(!mount.bundle.lifecycle.tables.drag.contains_key(&drag));
         assert!(tree.kind(exiting).is_none());
-        assert!(!mount.exit_removals.contains(&exiting));
+        assert!(!mount.scratch.exit_removals.contains(&exiting));
         let removed = mount.take_delta(&mut store).removed;
         assert!(removed.contains(&slot));
         assert!(!removed.contains(&empty));
@@ -590,7 +634,7 @@ export component Main() {
                 .mount("Main", &mut tree, &mut store, options)
                 .unwrap();
             assert_eq!(mount.sandbox_policy().is_some(), sandboxed);
-            assert_eq!(mount.structure_direction, Direction::Rtl);
+            assert_eq!(mount.bundle.structure_direction, Direction::Rtl);
             assert!(
                 mount.named_node("rtl").is_some(),
                 "sandboxed={sandboxed}, parent={use_parent}"
@@ -635,7 +679,7 @@ export component Main() {
     let kept = mount.named_node("kept").unwrap();
     let outgoing = mount.named_node("outgoing").unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 100.0])));
-    assert_eq!(mount.lifecycle.tables.scroll_reveals.len(), 2);
+    assert_eq!(mount.bundle.lifecycle.tables.scroll_reveals.len(), 2);
 
     assert!(store.set(shown, false.into()));
     let prepared = mount
@@ -658,12 +702,20 @@ export component Main() {
     assert!(tree.is_exiting_snapshot(outgoing));
     assert!(
         !mount
+            .bundle
             .lifecycle
             .tables
             .scroll_reveals
             .contains_key(&outgoing)
     );
-    assert!(mount.lifecycle.tables.scroll_reveals.contains_key(&kept));
+    assert!(
+        mount
+            .bundle
+            .lifecycle
+            .tables
+            .scroll_reveals
+            .contains_key(&kept)
+    );
 }
 
 #[test]
@@ -848,7 +900,7 @@ export component Main() {
         let occupant = tree.occupant_id(outgoing).unwrap();
 
         // Seed the projections whose authored features require different node kinds.
-        let tables = &mut mount.lifecycle.tables;
+        let tables = &mut mount.bundle.lifecycle.tables;
         tables.control_properties.entry(outgoing).or_default();
         tables.preview_properties.entry(outgoing).or_default();
         tables.published_textures.entry(outgoing).or_default();
@@ -865,18 +917,21 @@ export component Main() {
             tables.focus_observations.insert(id, 9_i64.into());
             tables.transition_values.entry(id).or_default();
             mount
+                .bundle
                 .lifecycle
                 .control_changes
                 .pending()
                 .changed_parts
                 .insert(id);
             mount
+                .bundle
                 .lifecycle
                 .control_changes
                 .pending()
                 .changed_properties
                 .insert(id);
             mount
+                .bundle
                 .lifecycle
                 .control_changes
                 .pending()
@@ -907,10 +962,16 @@ export component Main() {
 
         assert_eq!(mount.named_node("kept"), Some(kept));
         assert!(tree.kind(outgoing).is_none());
-        let leaked: Vec<_> = mount.lifecycle.tables.entries_for(outgoing).collect();
+        let leaked: Vec<_> = mount
+            .bundle
+            .lifecycle
+            .tables
+            .entries_for(outgoing)
+            .collect();
         assert!(leaked.is_empty(), "force={force}, leaked={leaked:?}");
         assert!(
             !mount
+                .bundle
                 .lifecycle
                 .control_changes
                 .pending()
@@ -919,6 +980,7 @@ export component Main() {
         );
         assert!(
             !mount
+                .bundle
                 .lifecycle
                 .control_changes
                 .pending()
@@ -927,17 +989,32 @@ export component Main() {
         );
         assert!(
             !mount
+                .bundle
                 .lifecycle
                 .control_changes
                 .pending()
                 .reset_sessions
                 .contains(&outgoing)
         );
-        assert!(mount.lifecycle.tables.properties.contains_key(&kept));
-        assert!(mount.lifecycle.tables.scroll_reveals.contains_key(&kept));
-        assert!(mount.lifecycle.tables.transition_values.contains_key(&kept));
+        assert!(mount.bundle.lifecycle.tables.properties.contains_key(&kept));
+        assert!(
+            mount
+                .bundle
+                .lifecycle
+                .tables
+                .scroll_reveals
+                .contains_key(&kept)
+        );
+        assert!(
+            mount
+                .bundle
+                .lifecycle
+                .tables
+                .transition_values
+                .contains_key(&kept)
+        );
         assert_eq!(
-            mount.lifecycle.tables.focus_observations.get(&kept),
+            mount.bundle.lifecycle.tables.focus_observations.get(&kept),
             Some(&9_i64.into())
         );
     }
@@ -986,7 +1063,7 @@ export component Main() {{ col &panel {{ {} {} }} }}"#,
             )
             .unwrap();
         assert_eq!(
-            mount.rom.owners[&mount.instances[0].owner]
+            mount.bundle.rom.owners[&mount.bundle.instances[0].owner]
                 .records
                 .iter()
                 .filter(|record| record.tag == rom::FOR)
@@ -1239,10 +1316,10 @@ export component Main() {
     let old = tree.children(parent).to_vec();
     assert_eq!(old.len(), 3000);
     let owner = mount.publication_owner();
-    assert_eq!(mount.loop_dags.len(), 2);
-    assert_eq!(mount.nodes.live_len(), 21_003);
+    assert_eq!(mount.bundle.loop_dags.len(), 2);
+    assert_eq!(mount.bundle.nodes.live_len(), 21_003);
     let survivor = mount.node_index(old[102]).unwrap();
-    let survivor_address = std::ptr::from_ref(&mount.nodes[survivor]);
+    let survivor_address = std::ptr::from_ref(&mount.bundle.nodes[survivor]);
     let _ = mount.take_delta(&mut store);
     for (i, next) in [reverse.clone(), all.clone(), reverse, all.clone()]
         .into_iter()
@@ -1304,7 +1381,10 @@ export component Main() {
         }
         assert_eq!(mount.publication_owner(), owner);
         assert_eq!(mount.node_index(old[102]), Some(survivor));
-        assert_eq!(std::ptr::from_ref(&mount.nodes[survivor]), survivor_address);
+        assert_eq!(
+            std::ptr::from_ref(&mount.bundle.nodes[survivor]),
+            survivor_address
+        );
         assert!(mount.has_authored_event(sorter, "click"));
         assert!(tree.trigger(
             sorter,
@@ -1464,7 +1544,7 @@ export component Main() {
         for &row in tree.children(right) {
             let label = tree.children(row)[0];
             assert_eq!(
-                mount.nodes[mount.node_index(label).unwrap()].visible,
+                mount.bundle.nodes[mount.node_index(label).unwrap()].visible,
                 visible
             );
         }
@@ -1509,7 +1589,7 @@ export component Main() {
             [2, 1]
         } else {
             // Force the enclosing loop to own the inner loops' invalidation.
-            for scope in &mut mount.scopes[1..] {
+            for scope in &mut mount.bundle.scopes[1..] {
                 scope.local = false;
             }
             [1, 2]
@@ -1716,7 +1796,7 @@ export component Main() {
             .unwrap();
         assert!(matches!(plan.payload, ReloadPayload::KeyedLoops(_)));
         let events = if disable_events {
-            mount.lifecycle.events.event_scope.take()
+            mount.bundle.lifecycle.events.event_scope.take()
         } else {
             tree.reorder_children(parent, &[before[1], before[0]])
                 .unwrap();
@@ -1730,12 +1810,14 @@ export component Main() {
         );
         assert_eq!(tree.children(parent), expected);
         assert_eq!(mount.structure_generation(), generation);
-        assert!(mount.scopes[0].keyed.is_some() && mount.lifecycle.invalidation.is_some());
-        assert_eq!(mount.nodes.live_len(), 3);
-        assert_eq!(mount.instances.live_len(), 3);
+        assert!(
+            mount.bundle.scopes[0].keyed.is_some() && mount.bundle.lifecycle.invalidation.is_some()
+        );
+        assert_eq!(mount.bundle.nodes.live_len(), 3);
+        assert_eq!(mount.bundle.instances.live_len(), 3);
         assert!(mount.take_delta(&mut store).removed.is_empty());
         if disable_events {
-            mount.lifecycle.events.event_scope = events;
+            mount.bundle.lifecycle.events.event_scope = events;
         } else {
             tree.reorder_children(parent, &before).unwrap();
         }
@@ -1918,10 +2000,38 @@ export component Main() { col { if shown { row &entry } text("stable") } }"#
                     Some(PreparedBundleUpdate::Structure(plan)),
                 )
                 .unwrap();
-            assert_eq!(mount.virtual_adapters.get("inactive").is_some(), attach);
-            assert!(!mount.virtual_dirty);
+            assert_eq!(
+                mount.host.virtual_adapters.get("inactive").is_some(),
+                attach
+            );
+            assert!(!mount.host.staged_virtual.dirty);
         }
     }
+}
+
+#[test]
+fn presentation_releases_outstanding_preview_leases() {
+    use fret_core::behaviors::MotionProperty;
+    let image =
+        FretBundle::compile_single_module("@fret(1)\nexport component Main() { row &panel }")
+            .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = image
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let panel = mount.named_node("panel").unwrap();
+    let generation = mount.structure_generation();
+    mount.scratch.preview_paint.push(
+        tree.lease_motion_sample(panel, MotionProperty::Opacity)
+            .unwrap(),
+    );
+    assert!(tree.motion_sample_leased(panel, MotionProperty::Opacity));
+    mount
+        .reload(&image, "Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    assert_eq!(mount.structure_generation(), generation);
+    assert!(!tree.motion_sample_leased(panel, MotionProperty::Opacity));
+    assert!(mount.scratch.preview_paint.is_empty());
 }
 
 #[test]
@@ -1957,7 +2067,7 @@ fn presentation_updates_commit_staging_but_raw_replacements_supersede_it() {
     mount
         .stage_virtual_adapter("inactive", inactive_rows(2))
         .unwrap();
-    mount.children_dirty = true;
+    mount.scratch.children_dirty = true;
     let mut replacement = crate::patch::VirtualAdapters::default();
     replacement.insert("inactive", inactive_rows(3)).unwrap();
     let generation = mount.structure_generation();
@@ -1971,12 +2081,112 @@ fn presentation_updates_commit_staging_but_raw_replacements_supersede_it() {
         )
         .unwrap();
     assert_eq!(mount.structure_generation(), generation);
-    assert!(!mount.virtual_dirty && !mount.children_dirty);
+    assert!(!mount.host.staged_virtual.dirty && !mount.scratch.children_dirty);
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(
         mount.virtual_adapter_revision("inactive").unwrap().revision,
         3
     );
+}
+
+#[test]
+fn full_and_presentation_reload_keep_host_assets_and_observations() {
+    use fret_core::{CursorIcon, SeatId, layout::ViewportMetrics};
+    use fret_render::{Icon, TextureId};
+    let compile = |body: &str| {
+        FretBundle::compile_single_module(&format!(
+            "@fret(1)\nexport component Main() {{ {body} }}"
+        ))
+        .unwrap()
+    };
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let environment = crate::SurfaceEnvironment::new(ViewportMetrics::new([320., 240.]), 2., 1.5);
+    let icon =
+        Icon::from_svg_bytes(br#"<svg viewBox="0 0 12 12"><path d="M0 0H10V10Z"/></svg>"#).unwrap();
+    let icons = [([4; 16], icon.clone())];
+    let named = [("logo", icon)];
+    let textures = [([7; 16], TextureId(42))];
+    let cursors = [([9; 16], CursorIcon::Crosshair)];
+    let roles = [("player".into(), SeatId(2))];
+    let options = BundleMountOptions::default()
+        .with_input_roles(&roles)
+        .with_named_icons(&named)
+        .with_textures(&textures)
+        .with_cursors(&cursors)
+        .with_environment(environment)
+        .with(|options| {
+            options.icons = &icons;
+            options.presentation_seat = SeatId(3);
+            options.capture_properties = true;
+        });
+    let mut mount = compile("row")
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let lifetime = Arc::downgrade(&mount.host.lifetime);
+    let generation = mount.structure_generation();
+    let role_generations = mount.host.inputs.role_generations.clone();
+    let seats = mount.host.inputs.seat_generations.clone();
+    let presentation = mount.host.inputs.presentation_seat_generation;
+    let current = std::ptr::from_ref(mount.bundle.as_ref());
+    mount
+        .stage_virtual_adapter("inactive", inactive_rows(1))
+        .unwrap();
+    let invalid = compile("row @input_seat(.unbound)");
+    assert!(matches!(
+        mount.reload(&invalid, "Main", &mut tree, &mut store, Default::default()),
+        Err(BundleError::UnknownInputSeatRole)
+    ));
+    assert!(std::ptr::eq(current, mount.bundle.as_ref()));
+    assert!(lifetime.ptr_eq(&Arc::downgrade(&mount.host.lifetime)));
+    assert_eq!(mount.host.environment, Some(environment));
+    assert_eq!(mount.host.host_environment, Some(environment));
+    assert_eq!(mount.host.inputs.textures[&textures[0].0], textures[0].1);
+    assert_eq!(mount.host.inputs.icons[&icons[0].0], icons[0].1);
+    assert_eq!(mount.host.inputs.named_icons["logo"], named[0].1);
+    assert_eq!(mount.host.inputs.cursors[&cursors[0].0], cursors[0].1);
+    assert_eq!(mount.host.inputs.role_generations, role_generations);
+    assert_eq!(mount.host.inputs.seat_generations, seats);
+    assert_eq!(mount.host.inputs.presentation_seat_generation, presentation);
+    assert!(mount.host.inputs.capture_properties && mount.has_staged_adapters());
+    assert!(mount.host.virtual_adapters.get("inactive").is_none());
+    for (revision, body) in [
+        (1, "col { row(bg: #000000) }"),
+        (2, "col { row(bg: #ffffff) }"),
+    ] {
+        if revision > 1 {
+            mount
+                .stage_virtual_adapter("inactive", inactive_rows(revision))
+                .unwrap();
+        }
+        mount
+            .reload(&compile(body), "Main", &mut tree, &mut store, options)
+            .unwrap();
+        assert_eq!(mount.structure_generation(), generation + 1);
+        assert!(lifetime.ptr_eq(&Arc::downgrade(&mount.host.lifetime)));
+        assert_eq!(mount.host.environment, Some(environment));
+        assert_eq!(mount.host.host_environment, Some(environment));
+        assert!(mount.host.inputs.capture_properties);
+        assert!(!mount.host.staged_virtual.dirty && !mount.scratch.children_dirty);
+        assert_eq!(
+            mount
+                .host
+                .virtual_adapters
+                .last_revision("inactive")
+                .unwrap()
+                .revision,
+            revision
+        );
+        let inputs = &mount.host.inputs;
+        assert_eq!(inputs.input_roles, roles);
+        assert_eq!(inputs.role_generations, role_generations);
+        assert_eq!(inputs.seat_generations, seats);
+        assert_eq!(inputs.presentation_seat, SeatId(3));
+        assert_eq!(inputs.presentation_seat_generation, presentation);
+        assert_eq!(inputs.icons[&icons[0].0], icons[0].1);
+        assert_eq!(inputs.named_icons["logo"], named[0].1);
+        assert_eq!(inputs.textures[&textures[0].0], textures[0].1);
+        assert_eq!(inputs.cursors[&cursors[0].0], cursors[0].1);
+    }
 }
 
 #[test]
@@ -2024,4 +2234,6 @@ fn controller_reload_admits_paths_watched_by_the_binding_owner() {
         )
         .unwrap();
     assert!(mount.named_node("entry").is_some());
+    assert_eq!(mount.host.binding_mount, Some(token));
+    assert!(store.mount_reads_for_admission(tree.id(), token, paths[0]));
 }

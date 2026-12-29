@@ -96,7 +96,8 @@ fn scalar_patches_allocate_nothing_in_wide_owned_containers() {
         for value in 1..=64 {
             assert!(store.set_object_field(record, "4095", I64(value)));
             assert!(store.set_list_item(list, 4095, I64(value)));
-            assert!(store.update_in_place(rows, &[Index(4095), Field("score")], I64(value)));
+            assert!(store.update_in_place(rows, &[Index(4095), Field("score")], I64(-value)));
+            assert!(store.set(score, I64(value)));
         }
     });
     assert_eq!(allocations.bytes_total, 0);
@@ -254,4 +255,81 @@ fn float_and_color_columns_preserve_signed_zero_and_reject_nan() {
         assert_eq!(store.revision(number.id()), Some(3));
         assert_eq!(store.revision(color.id()), Some(3));
     }
+}
+
+#[cfg(feature = "source")]
+#[test]
+fn projected_row_rejects_invalid_extern_edits_without_publishing() {
+    use fret_data::{parse_blueprint, patch::mount_blueprint};
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let rows = store.path("rows");
+    assert!(store.set(rows, UiValue::from(vec![row(1, 10)])));
+    let source = parse_blueprint(
+        r#"@fret(1)
+struct Row { id: Int; score: Int }
+extern rows: List<Row>
+export component Main() { for item in rows key item.id { text(f"{item.score}") } }"#,
+    )
+    .unwrap();
+    let _mount = mount_blueprint(&mut tree, &mut store, source, "Main", None).unwrap();
+    let score = store
+        .project_row(rows, "id", &ValueKey::I64(1), 0, "score")
+        .unwrap();
+    let before = (
+        store.value_revision(),
+        store.revision(rows),
+        store.revision(score),
+    );
+    assert!(store.try_set(score, "invalid".into()).is_err());
+    assert!(!store.try_set(score, I64(10)).unwrap());
+    assert_eq!(store.get(score), Some(&I64(10)));
+    assert_eq!(store.get(rows), Some(&UiValue::from(vec![row(1, 10)])));
+    assert_eq!(
+        before,
+        (
+            store.value_revision(),
+            store.revision(rows),
+            store.revision(score)
+        )
+    );
+    assert!(store.set(score, I64(11)));
+    assert_eq!(store.get(rows), Some(&UiValue::from(vec![row(1, 11)])));
+}
+
+#[test]
+fn nested_projected_edits_detach_only_the_modified_branch() {
+    let mut store = DataStore::new();
+    let root = store.path("groups");
+    let group = UiValue::from(BTreeMap::from([
+        ("id".into(), I64(1)),
+        ("items".into(), UiValue::from(vec![row(2, 10), row(3, 30)])),
+    ]));
+    let original = UiValue::from(vec![group]);
+    assert!(store.set(root, original.clone()));
+    let items = store
+        .project_row(root, "id", &ValueKey::I64(1), 0, "items")
+        .unwrap();
+    let score = store
+        .project_row(items, "id", &ValueKey::I64(2), 0, "score")
+        .unwrap();
+    let sibling = store
+        .project_row(items, "id", &ValueKey::I64(3), 1, "score")
+        .unwrap();
+    let before = store.revision(root);
+    assert!(!store.set(score, I64(10)));
+    assert!(!store.set(score, UiValue::F64(f64::NAN)));
+    assert_eq!(store.revision(root), before);
+    assert!(store.set(score, I64(20)));
+    assert_eq!(store.get(score), Some(&I64(20)));
+    assert_eq!(store.revision(sibling), Some(0));
+    let old = original.as_list().unwrap()[0].as_object().unwrap()["items"]
+        .as_list()
+        .unwrap();
+    let new = store.get(items).unwrap().as_list().unwrap();
+    assert_eq!(old[0], row(2, 10));
+    assert_eq!(new[0], row(2, 20));
+    let (UiValue::Object(a), UiValue::Object(b)) = (&old[1], &new[1]) else {
+        panic!("expected records")
+    };
+    assert!(Arc::ptr_eq(a, b));
 }

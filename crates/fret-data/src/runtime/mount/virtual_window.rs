@@ -130,7 +130,8 @@ pub(crate) type EditPins = FxHashMap<u64, SmallVec<[EditPin; 1]>>;
 
 impl MountedBundle {
     pub(super) fn edit_pins_expired(&self, tree: &UiTree) -> bool {
-        self.virtual_windows
+        self.bundle
+            .virtual_windows
             .values()
             .flatten()
             .any(|window| window.edit_pins.iter().any(|pin| !pin.active(tree)))
@@ -144,8 +145,12 @@ impl MountedBundle {
         mode: super::reload::ReconcileMode,
         result: &mut EditPins,
     ) -> Result<(), BundleError> {
-        if let Some(windows) = self.virtual_windows.get(id) {
-            let Some((old, next)) = self.virtual_adapters.get(id).zip(adapters.get(id).cloned())
+        if let Some(windows) = self.bundle.virtual_windows.get(id) {
+            let Some((old, next)) = self
+                .host
+                .virtual_adapters
+                .get(id)
+                .zip(adapters.get(id).cloned())
             else {
                 return Ok(());
             };
@@ -695,7 +700,7 @@ fn resolve_extent(
                     style::Inputs::app(mount, store, Some(instance), theme_parent, Some(tree))
                         .with_default_root_font_size()
                         .with_viewport(viewport);
-                vm::evaluate_with(&mount.bundle, dag, &input, tree, |value, _| {
+                vm::evaluate_with(&mount.bundle.program, dag, &input, tree, |value, _| {
                     value.value().as_length()?.linear()
                 })
                 .ok()
@@ -1366,8 +1371,8 @@ impl MountedBundle {
         key: &ValueKey,
     ) -> Option<RowReveal> {
         let parent = self.node_index(viewport)?;
-        for (adapter, windows) in &mut self.virtual_windows {
-            let Some(snapshot) = self.virtual_adapters.get(adapter) else {
+        for (adapter, windows) in &mut self.bundle.virtual_windows {
+            let Some(snapshot) = self.host.virtual_adapters.get(adapter) else {
                 continue;
             };
             for window in windows
@@ -1375,7 +1380,7 @@ impl MountedBundle {
                 .filter(|window| window.parent == Some(parent))
             {
                 let Some(axis) = window
-                    .scroll_axes(&self.nodes, tree)
+                    .scroll_axes(&self.bundle.nodes, tree)
                     .mapping
                     .iter()
                     .position(|axis| *axis == Some(VirtualAxis::Row))
@@ -1383,11 +1388,11 @@ impl MountedBundle {
                     continue;
                 };
                 if let Some(offset) =
-                    window.reveal_offset(&self.nodes, tree, viewport, snapshot, key)
+                    window.reveal_offset(&self.bundle.nodes, tree, viewport, snapshot, key)
                 {
                     let id = window.geometry.reveal_id.get_or_insert(RevealWindowId {
                         site: window.identity.reload,
-                        structure_generation: self.structure_generation,
+                        structure_generation: self.bundle.structure_generation,
                     });
                     return Some(RowReveal {
                         adapter: adapter.clone(),
@@ -1409,13 +1414,14 @@ impl MountedBundle {
     ) -> Option<(&VirtualWindow, &VirtualAdapterSnapshot)> {
         let parent = self.node_index(viewport)?;
         let window = self
+            .bundle
             .virtual_windows
             .get(&reveal.adapter)?
             .iter()
             .find(|window| {
                 window.parent == Some(parent) && window.geometry.reveal_id == Some(reveal.window)
             })?;
-        let snapshot = self.virtual_adapters.get(&reveal.adapter)?;
+        let snapshot = self.host.virtual_adapters.get(&reveal.adapter)?;
         Some((window, snapshot))
     }
 
@@ -1432,7 +1438,7 @@ impl MountedBundle {
             .filter(|row| match &row.occupant.key {
                 VirtualItemKey::Row(row) | VirtualItemKey::Cell { row, .. } => row == key,
             })
-            .flat_map(|row| self.nodes.range(row.nodes.clone()))
+            .flat_map(|row| self.bundle.nodes.range(row.nodes.clone()))
             .find_map(|retained| {
                 let node = retained.node;
                 (retained.parent == window.parent
@@ -1539,7 +1545,7 @@ impl MountedBundle {
         retained_parent: impl Fn(usize) -> Option<NodeId>,
     ) -> Result<(), BundleError> {
         let mut admitted = smallvec::SmallVec::<[Option<[Option<f32>; 2]>; 4]>::new();
-        for window in self.virtual_windows.values().flatten() {
+        for window in self.bundle.virtual_windows.values().flatten() {
             let estimate = match window.parent {
                 Some(parent) => {
                     let size = retained_parent(parent)
@@ -1549,7 +1555,7 @@ impl MountedBundle {
                         store,
                         staging,
                         window.extents,
-                        self.environment,
+                        self.host.environment,
                         size,
                     )?)
                 }
@@ -1557,7 +1563,13 @@ impl MountedBundle {
             };
             admitted.push(estimate);
         }
-        for (window, estimate) in self.virtual_windows.values_mut().flatten().zip(admitted) {
+        for (window, estimate) in self
+            .bundle
+            .virtual_windows
+            .values_mut()
+            .flatten()
+            .zip(admitted)
+        {
             if let Some(estimate) = estimate {
                 // Reuse the admitted estimate on publication, even if the viewport's
                 // scroll configuration changes before its next layout.
@@ -1568,7 +1580,7 @@ impl MountedBundle {
     }
 
     pub(crate) fn reset_virtual_feedback_budget(&mut self) {
-        for windows in self.virtual_windows.values_mut() {
+        for windows in self.bundle.virtual_windows.values_mut() {
             for window in windows {
                 window.geometry.reset_feedback_budget();
             }
@@ -1576,21 +1588,21 @@ impl MountedBundle {
     }
 
     pub(super) fn has_pending_virtual_feedback(&self, tree: &UiTree, surface: NodeId) -> bool {
-        if self.root == NodeId::default()
-            || self.tree != tree.id()
-            || self.virtual_windows.is_empty()
+        if self.bundle.root == NodeId::default()
+            || self.host.tree != tree.id()
+            || self.bundle.virtual_windows.is_empty()
         {
             return false;
         }
-        for (adapter, windows) in &self.virtual_windows {
-            let Some(snapshot) = self.virtual_adapters.get(adapter) else {
+        for (adapter, windows) in &self.bundle.virtual_windows {
+            let Some(snapshot) = self.host.virtual_adapters.get(adapter) else {
                 continue;
             };
             for window in windows {
                 let Some(parent_index) = window.parent else {
                     continue;
                 };
-                let parent = self.nodes[parent_index].node;
+                let parent = self.bundle.nodes[parent_index].node;
                 if tree.kind(parent).is_none() {
                     continue;
                 }
@@ -1604,7 +1616,7 @@ impl MountedBundle {
                     tree,
                     parent,
                     window,
-                    &self.nodes,
+                    &self.bundle.nodes,
                     snapshot,
                 ) {
                     return true;
@@ -1636,13 +1648,13 @@ impl MountedBundle {
     }
 
     pub(super) fn rebind_virtual_geometry(&mut self, live: impl Fn(NodeId) -> NodeId) {
-        self.lifecycle.tables.virtual_placements =
-            std::mem::take(&mut self.lifecycle.tables.virtual_placements)
+        self.bundle.lifecycle.tables.virtual_placements =
+            std::mem::take(&mut self.bundle.lifecycle.tables.virtual_placements)
                 .into_iter()
                 .map(|(node, placement)| (live(node), placement))
                 .collect();
-        self.lifecycle.tables.virtual_scrolls =
-            std::mem::take(&mut self.lifecycle.tables.virtual_scrolls)
+        self.bundle.lifecycle.tables.virtual_scrolls =
+            std::mem::take(&mut self.bundle.lifecycle.tables.virtual_scrolls)
                 .into_iter()
                 .map(|(node, extent)| (live(node), extent))
                 .collect();
@@ -1655,15 +1667,15 @@ impl MountedBundle {
         retained_viewport: impl Fn(usize) -> Option<(&'a UiTree, NodeId)>,
     ) -> Result<bool, BundleError> {
         let mut released = false;
-        for scroll in self.lifecycle.tables.virtual_scrolls.values_mut() {
+        for scroll in self.bundle.lifecycle.tables.virtual_scrolls.values_mut() {
             *scroll = ScrollGeometry::default();
         }
         let mut resolved_estimates = smallvec::SmallVec::<[Option<[Option<f32>; 2]>; 4]>::new();
-        for window in self.virtual_windows.values().flatten() {
+        for window in self.bundle.virtual_windows.values().flatten() {
             let estimate = if window.geometry.admitted_estimate.is_some() {
                 None
             } else if let Some(parent_index) = window.parent {
-                let parent = self.nodes[parent_index].node;
+                let parent = self.bundle.nodes[parent_index].node;
                 let (viewport, viewport_node) =
                     retained_viewport(parent_index).unwrap_or((&*tree, parent));
                 let size = viewport_size(viewport, viewport_node);
@@ -1672,7 +1684,7 @@ impl MountedBundle {
                     store,
                     tree,
                     window.extents,
-                    self.environment,
+                    self.host.environment,
                     size,
                 )?)
             } else {
@@ -1681,18 +1693,22 @@ impl MountedBundle {
             resolved_estimates.push(estimate);
         }
         let mut resolved_estimates = resolved_estimates.into_iter();
-        for (adapter, windows) in &mut self.virtual_windows {
-            let snapshot = self.virtual_adapters.get(adapter).ok_or(rom::INVALID)?;
+        for (adapter, windows) in &mut self.bundle.virtual_windows {
+            let snapshot = self
+                .host
+                .virtual_adapters
+                .get(adapter)
+                .ok_or(rom::INVALID)?;
             for window in windows {
                 let resolved_estimate = resolved_estimates.next().flatten();
                 let WindowScroll {
                     mapping: axes,
                     offset,
-                } = window.scroll_axes(&self.nodes, tree);
+                } = window.scroll_axes(&self.bundle.nodes, tree);
                 let Some(parent_index) = window.parent else {
                     continue;
                 };
-                let parent = self.nodes[parent_index].node;
+                let parent = self.bundle.nodes[parent_index].node;
                 let retained = retained_viewport(parent_index);
                 let (viewport, viewport_node) = retained.unwrap_or((&*tree, parent));
                 let scroll = if retained.is_some() {
@@ -1720,7 +1736,7 @@ impl MountedBundle {
                 };
                 let geometry = &mut window.geometry;
                 geometry.sync_feedback_frame(tree);
-                let environment = self.environment;
+                let environment = self.host.environment;
                 let cross = if axes[0] == Some(VirtualAxis::Row) {
                     size[1]
                 } else {
@@ -1751,7 +1767,9 @@ impl MountedBundle {
                 let revision = super::adapter_revision(snapshot);
                 let revision_changed = geometry.projected_revision != Some(revision);
                 if geometry.revision != Some(revision) {
-                    if let Some(reveal) = self.lifecycle.tables.scroll_reveals.get_mut(&parent) {
+                    if let Some(reveal) =
+                        self.bundle.lifecycle.tables.scroll_reveals.get_mut(&parent)
+                    {
                         reveal.adapter_changed();
                     }
                     let preserve_measured = geometry.revision.is_some_and(|prior| {
@@ -1808,6 +1826,7 @@ impl MountedBundle {
                 // A retained viewport applies scroll compensation after the next
                 // live layout. Sampling its geometry here leaves its scroll state intact.
                 let reveal_owns_scroll = self
+                    .bundle
                     .lifecycle
                     .tables
                     .scroll_reveals
@@ -1837,6 +1856,7 @@ impl MountedBundle {
                     for row in rows {
                         if row.public_geometry && geometry.intrinsic(snapshot, row.occupant.row) {
                             let size = self
+                                .bundle
                                 .nodes
                                 .range(row.nodes.clone())
                                 .filter(|node| node.parent == window.parent && !node.secret)
@@ -1868,6 +1888,8 @@ impl MountedBundle {
                         }
                     }
                     let capacity = self
+                        .host
+                        .inputs
                         .virtual_measured_capacity
                         .unwrap_or(DEFAULT_MEASURED_CAPACITY);
                     if changed || geometry.measured.len() > capacity {
@@ -1991,7 +2013,9 @@ impl MountedBundle {
                     }
                 }
                 let origin = sample.rebase();
-                if origin != [0.0; 2] && window.owns_viewport_children(&self.nodes, tree, parent) {
+                if origin != [0.0; 2]
+                    && window.owns_viewport_children(&self.bundle.nodes, tree, parent)
+                {
                     sample.origin = origin;
                 }
                 let geometry = &mut window.geometry;
@@ -2004,7 +2028,7 @@ impl MountedBundle {
                     geometry.reading_scroll = Some(view.scroll);
                     if axes != [None; 2]
                         && let Entry::Vacant(entry) =
-                            self.lifecycle.tables.virtual_scrolls.entry(parent)
+                            self.bundle.lifecycle.tables.virtual_scrolls.entry(parent)
                     {
                         tree.node_mut(parent)
                             .map_err(tree_error)?
@@ -2014,15 +2038,15 @@ impl MountedBundle {
                     }
                     window.geometry.scroll_extent = WindowProjection {
                         snapshot,
-                        nodes: &self.nodes,
-                        placements: &mut self.lifecycle.tables.virtual_placements,
-                        computed: &mut self.lifecycle.tables.computed_styles,
+                        nodes: &self.bundle.nodes,
+                        placements: &mut self.bundle.lifecycle.tables.virtual_placements,
+                        computed: &mut self.bundle.lifecycle.tables.computed_styles,
                         sample,
                         tree,
                     }
                     .project(window, |index| {
                         released = true;
-                        if let Some(dirty) = &mut self.lifecycle.invalidation {
+                        if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
                             dirty.mark_node(index);
                         }
                     })?;
@@ -2035,7 +2059,13 @@ impl MountedBundle {
                             window.geometry.feedback_passes_this_frame.saturating_add(1);
                     }
                 }
-                if let Some(scroll) = self.lifecycle.tables.virtual_scrolls.get_mut(&parent) {
+                if let Some(scroll) = self
+                    .bundle
+                    .lifecycle
+                    .tables
+                    .virtual_scrolls
+                    .get_mut(&parent)
+                {
                     if sample.origin != [0.0; 2] {
                         scroll.origin = sample.origin;
                     }
@@ -2051,7 +2081,7 @@ impl MountedBundle {
     }
 
     pub(super) fn publish_virtual_extents(&self, tree: &mut UiTree) -> Result<(), BundleError> {
-        for (&parent, scroll) in &self.lifecycle.tables.virtual_scrolls {
+        for (&parent, scroll) in &self.bundle.lifecycle.tables.virtual_scrolls {
             tree.set_scroll_scene_origin(parent, scroll.origin);
             tree.node_mut(parent)
                 .map_err(tree_error)?

@@ -188,7 +188,7 @@ impl Projection {
                 } else {
                     let namespace = input.flip_namespace(node).ok_or(rom::INVALID)?;
                     let mut hash = fret_loader::Blake3Hasher::new();
-                    hash.update(&input.mount.root.data().as_ffi().to_le_bytes());
+                    hash.update(&input.mount.bundle.root.data().as_ffi().to_le_bytes());
                     hash.update(&namespace.to_le_bytes());
                     hash.update(&track.key.to_le_bytes());
                     let prefix = hash.finalize()[..8].try_into().map_err(|_| rom::INVALID)?;
@@ -252,7 +252,7 @@ impl Projection {
             bundle: bundle.header().content_blake3_128,
             owner: owner.id,
             record: index,
-            generation: input.mount.motion_generation,
+            generation: input.mount.bundle.motion_generation,
             density,
             font,
             viewport: vm::VmInputs::viewport(input).map_or([0.0; 2], |view| view.size),
@@ -606,7 +606,7 @@ fn animation(
                 && !is_mod
                 && let Some(id) = bundle
                     .string(record.symbol)
-                    .and_then(|name| input.mount.bus.marker_action(name))
+                    .and_then(|name| input.mount.bundle.bus.marker_action(name))
             {
                 markers.push(AnimationMarker {
                     offset: point.position,
@@ -1076,6 +1076,7 @@ fn transform_field<'a>(
         .then(|| {
             input
                 .mount
+                .bundle
                 .record_fields
                 .get(&(value.ty() & !fret_loader::NULLABLE_TYPE_BIT))
         })

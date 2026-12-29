@@ -16,44 +16,58 @@ pub(super) struct Readbacks {
     pub(super) dirty: bool,
 }
 
+impl Readbacks {
+    pub(super) fn reset(&mut self) {
+        self.app.clear();
+        self.mods.clear();
+        self.dirty = false;
+    }
+}
+
 impl MountedBundle {
     pub(super) fn has_token_readbacks(&self) -> bool {
-        !self.pools.token_names.is_empty()
+        !self.bundle.pools.token_names.is_empty()
     }
 
     pub(crate) fn token_path(&self, store: &DataStore, node: NodeId, name: &str) -> Option<PathId> {
-        let index = if node == self.root {
+        let index = if node == self.bundle.root {
             None
         } else {
             Some(self.live_node_index(node)?)
         };
-        let address = *self.pools.token_names.get(name.trim_start_matches('$'))?;
+        let address = *self
+            .bundle
+            .pools
+            .token_names
+            .get(name.trim_start_matches('$'))?;
         let inputs = Inputs::app(self, store, None, index, None);
         let (value, _, pools) = inputs.token(address.0, address.1)?;
-        let samples = if std::ptr::eq(pools, self.pools.as_ref()) {
-            &self.token_readbacks.app
+        let samples = if std::ptr::eq(pools, self.bundle.pools.as_ref()) {
+            &self.scratch.token_readbacks.app
         } else {
             let id = self
+                .host
                 .mods
                 .iter()
                 .find(|layer| std::ptr::eq(pools, &layer.pools))?
                 .id;
-            self.token_readbacks.mods.get(&id)?
+            self.scratch.token_readbacks.mods.get(&id)?
         };
         samples.get(&(address, value)).copied()
     }
 
     pub(super) fn refresh_token_readbacks(&mut self, store: &mut DataStore, owner: MountToken) {
-        self.token_readbacks.dirty = false;
+        self.scratch.token_readbacks.dirty = false;
         if !self.has_token_readbacks() {
             return;
         }
         let values = self
+            .bundle
             .pools
             .tokens
             .iter()
             .map(|(&address, &value)| (address, value))
-            .chain(self.pools.themes.values().flat_map(|theme| {
+            .chain(self.bundle.pools.themes.values().flat_map(|theme| {
                 let schema = theme.schema;
                 theme
                     .values
@@ -61,13 +75,13 @@ impl MountedBundle {
                     .map(move |(&slot, &value)| ((schema, slot), value))
             }));
         refresh_samples(
-            &mut self.token_readbacks.app,
+            &mut self.scratch.token_readbacks.app,
             store,
             owner,
-            &self.bundle,
+            &self.bundle.program,
             values,
         );
-        for layer in self.mods.iter().filter(|layer| layer.active) {
+        for layer in self.host.mods.iter().filter(|layer| layer.active) {
             let values = layer
                 .pools
                 .themes
@@ -76,15 +90,20 @@ impl MountedBundle {
                 .flat_map(|theme| &theme.values)
                 .filter_map(|(slot, &value)| Some((*layer.imports.get(slot)?, value)));
             refresh_samples(
-                self.token_readbacks.mods.entry(layer.id).or_default(),
+                self.scratch
+                    .token_readbacks
+                    .mods
+                    .entry(layer.id)
+                    .or_default(),
                 store,
                 owner,
                 &layer.bundle,
                 values,
             );
         }
-        self.token_readbacks.mods.retain(|id, paths| {
+        self.scratch.token_readbacks.mods.retain(|id, paths| {
             if self
+                .host
                 .mods
                 .iter()
                 .any(|layer| layer.active && layer.id == *id)

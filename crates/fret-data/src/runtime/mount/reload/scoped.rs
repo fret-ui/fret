@@ -46,17 +46,18 @@ impl Staging {
         }
     }
 
-    pub(super) fn borrow(scratch: &ScopeScratch) -> Option<Self> {
+    pub(super) fn borrow(scratch: &ScopeScratch) -> Self {
         let tree = scratch
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()?;
-        Some(Self {
+            .take();
+        let tree = tree.unwrap_or_else(|| Arc::new(UiTree::new()));
+        Self {
             tree,
             scratch: Some(Arc::clone(&scratch.0)),
             root: NodeId::default(),
-        })
+        }
     }
 
     pub(super) fn tree_mut(&mut self) -> Result<&mut UiTree, BundleError> {
@@ -74,12 +75,17 @@ impl Deref for Staging {
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        if let Some(scratch) = &self.scratch {
-            if let Some(tree) = Arc::get_mut(&mut self.tree) {
-                let _ = tree.remove_subtree(self.root);
-                tree.clear_dirty();
+        if !std::thread::panicking()
+            && let Some(scratch) = &self.scratch
+            && self.root != NodeId::default()
+            && let Some(tree) = Arc::get_mut(&mut self.tree)
+            && tree.remove_subtree(self.root)
+        {
+            tree.clear_dirty();
+            let mut available = scratch.lock().unwrap_or_else(PoisonError::into_inner);
+            if available.is_none() {
+                *available = Some(Arc::clone(&self.tree));
             }
-            *scratch.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&self.tree));
         }
     }
 }
@@ -114,20 +120,21 @@ impl ScopedPlan {
         let nodes = Ordinals::new(
             &edits,
             |e| &e.nodes,
-            current.nodes.len(),
-            next.nodes.len(),
+            current.bundle.nodes.len(),
+            next.bundle.nodes.len(),
             &[],
         );
         let frames = Ordinals::new(
             &edits,
             |e| &e.frames,
-            current.instances.len(),
-            next.instances.len(),
+            current.bundle.instances.len(),
+            next.bundle.instances.len(),
             selection.frames,
         );
 
         let new_identities = unique_indices(
-            next.instances
+            next.bundle
+                .instances
                 .iter()
                 .map(|instance| instance.identity.reload),
         );
@@ -137,10 +144,10 @@ impl ScopedPlan {
                 prior_frames[index] = Some(old);
             }
         }
-        for (index, frame) in next.instances.indexed().skip(selection.frames.len()) {
+        for (index, frame) in next.bundle.instances.indexed().skip(selection.frames.len()) {
             if new_identities.get(&frame.identity.reload) == Some(&Some(index))
                 && let Some(&Some(old)) = indices.instances.get(&frame.identity.reload)
-                && current.instances[old].owner == frame.owner
+                && current.bundle.instances[old].owner == frame.owner
             {
                 prior_frames[frames.next[index]] = Some(old);
             }
@@ -175,8 +182,10 @@ impl ScopedPlan {
                 self.edits
                     .partition_point(|edit| edit.next.nodes.end <= index),
             )
-            .and_then(|edit| current.scopes[edit.scope].parent)
-            .map_or(current.root, |parent| current.nodes[parent].node)
+            .and_then(|edit| current.bundle.scopes[edit.scope].parent)
+            .map_or(current.bundle.root, |parent| {
+                current.bundle.nodes[parent].node
+            })
     }
 }
 
@@ -325,17 +334,21 @@ fn merge_ranges<T, C: Default + IntoIterator<Item = T> + Extend<T>>(
 
 impl MountedBundle {
     pub(in crate::runtime::mount) fn supports_scoped_structure(&self) -> bool {
-        self.scopes.iter().any(|scope| scope.local)
+        self.bundle.scopes.iter().any(|scope| scope.local)
     }
 
     fn scoped_linkage(&self) -> bool {
-        self.rom.attachments.is_empty()
-            && self.sandbox.is_none()
-            && self.port_schedule.is_empty()
-            && self.virtual_windows.is_empty()
-            && self.choreography.is_empty()
-            && self.dormant_children.is_empty()
-            && self.nodes.iter().all(|node| node.visual_sources.is_empty())
+        self.bundle.rom.attachments.is_empty()
+            && self.bundle.sandbox.is_none()
+            && self.bundle.port_schedule.is_empty()
+            && self.bundle.virtual_windows.is_empty()
+            && self.bundle.choreography.is_empty()
+            && self.bundle.dormant_children.is_empty()
+            && self
+                .bundle
+                .nodes
+                .iter()
+                .all(|node| node.visual_sources.is_empty())
     }
 
     #[inline(never)]
@@ -350,26 +363,29 @@ impl MountedBundle {
             return Ok(Some(plan));
         }
         // Preorder ranges are meaningful only on a dense build.
-        if self.sparse_scopes {
+        if self.bundle.sparse_scopes {
             return Ok(None);
         }
         let affected = |index| {
             selection
                 .indices
                 .iter()
-                .any(|&scope| self.scopes[scope].expansion.nodes.contains(&index))
+                .any(|&scope| self.bundle.scopes[scope].expansion.nodes.contains(&index))
         };
         let affected_node = |node| self.node_index(node).is_some_and(affected);
         if self
+            .bundle
             .lifecycle
             .queries
             .crosses_scope(affected, |host| self.node_index(host))
             || self
+                .bundle
                 .lifecycle
                 .invalidation
                 .as_ref()
                 .is_some_and(|dirty| dirty.portal_dependencies().any(affected_node))
             || self
+                .bundle
                 .lifecycle
                 .structure
                 .decorator_sites
@@ -377,6 +393,7 @@ impl MountedBundle {
                 .copied()
                 .any(affected)
             || self
+                .bundle
                 .lifecycle
                 .structure
                 .decorators
@@ -385,10 +402,11 @@ impl MountedBundle {
                     affected_node(attachment.primary) || affected_node(attachment.decorator)
                 })
             || selection.indices.iter().any(|&scope| {
-                let scope = &self.scopes[scope];
+                let scope = &self.bundle.scopes[scope];
                 self.nearest_theme_index(scope.parent).is_some()
                     || self.structure_reads_external_container(&scope.expansion)
                     || self
+                        .bundle
                         .nodes
                         .range(scope.expansion.nodes.clone())
                         .any(needs_full_projection)
@@ -397,17 +415,18 @@ impl MountedBundle {
             return Ok(None);
         }
         let Some(mut staging) = self
+            .scratch
             .scoped_tree
             .as_ref()
             .filter(|_| self.scoped_linkage())
-            .and_then(Staging::borrow)
+            .map(Staging::borrow)
         else {
             return Ok(None);
         };
         let staged = staging.tree_mut()?;
-        MountCommitPipeline::stage_for_root(tree, store, self.root, staged);
-        let mut candidate = self.bundle.mount_candidate(
-            &self.entry.name,
+        MountCommitPipeline::stage_for_root(tree, store, self.bundle.root, staged);
+        let mut candidate = self.bundle.program.mount_candidate(
+            &self.host.inputs.entry.name,
             staged,
             store,
             options,
@@ -419,7 +438,7 @@ impl MountedBundle {
                 },
             )),
         )?;
-        staging.root = candidate.root;
+        staging.root = candidate.bundle.root;
         if candidate.has_container_readers() {
             match candidate.install_queries(staging.tree_mut()?, store) {
                 // Resolve a reader of an external lexical host with its full ancestry.
@@ -430,6 +449,7 @@ impl MountedBundle {
         let scopes = selection.indices;
         let roots = || {
             candidate
+                .bundle
                 .scopes
                 .iter()
                 .filter(|scope| scope.enclosing().is_none())
@@ -437,9 +457,14 @@ impl MountedBundle {
         if scopes.len() != roots().count()
             || roots().any(|scope| candidate.structure_reads_external_container(&scope.expansion))
             || !candidate.scoped_linkage()
-            || !candidate.lifecycle.structure.portal_sites.is_empty()
-            || !candidate.lifecycle.structure.decorator_sites.is_empty()
-            || candidate.nodes.iter().any(needs_full_projection)
+            || !candidate.bundle.lifecycle.structure.portal_sites.is_empty()
+            || !candidate
+                .bundle
+                .lifecycle
+                .structure
+                .decorator_sites
+                .is_empty()
+            || candidate.bundle.nodes.iter().any(needs_full_projection)
         {
             return Ok(None);
         }
@@ -448,7 +473,7 @@ impl MountedBundle {
             .zip(roots())
             .map(|(&scope, next)| Edit {
                 scope,
-                old: self.scopes[scope].expansion.clone(),
+                old: self.bundle.scopes[scope].expansion.clone(),
                 next: next.expansion.clone(),
             })
             .collect();
@@ -457,14 +482,15 @@ impl MountedBundle {
             .map(|edit| edit.next.nodes.len())
             .sum::<usize>();
         let removed = edits.iter().map(|edit| edit.old.nodes.len()).sum::<usize>();
-        let saved_frames = self.instances.len()
+        let saved_frames = self.bundle.instances.len()
             - edits
                 .iter()
                 .map(|edit| edit.old.frames.len())
                 .sum::<usize>();
-        let staged_frames = candidate.instances.len() - selection.frames.len();
+        let staged_frames = candidate.bundle.instances.len() - selection.frames.len();
         let quota = super::super::build::MAX_MOUNT_NODES;
-        if self.nodes.len() - removed + added > quota || saved_frames + staged_frames > quota {
+        if self.bundle.nodes.len() - removed + added > quota || saved_frames + staged_frames > quota
+        {
             return Err(rom::QUOTA.into());
         }
         let mut plan = self.plan_reload(&mut candidate, &staging, tree, store, reconcile)?;
@@ -507,11 +533,14 @@ impl MountedBundle {
         else {
             return Err(rom::INVALID.into());
         };
-        if let Some(mut dirty) = self.lifecycle.invalidation.take() {
+        if let Some(mut dirty) = self.bundle.lifecycle.invalidation.take() {
             dirty.collect(self, store, tree);
             dirty.collect_effects(self, tree);
-            self.lifecycle.queries.collect_matches(tree, &mut dirty);
-            self.lifecycle.invalidation = Some(dirty);
+            self.bundle
+                .lifecycle
+                .queries
+                .collect_matches(tree, &mut dirty);
+            self.bundle.lifecycle.invalidation = Some(dirty);
         }
         plan.reverse_exits(self, tree);
         MountCommitPipeline::begin(self, tree, store);
@@ -522,22 +551,22 @@ impl MountedBundle {
         let branches = Ordinals::new(
             edits,
             |e| &e.branches,
-            self.branches.len(),
-            candidate.branches.len(),
+            self.bundle.branches.len(),
+            candidate.bundle.branches.len(),
             &[],
         );
         let loops = Ordinals::new(
             edits,
             |e| &e.loops,
-            self.loop_dags.len(),
-            candidate.loop_dags.len(),
+            self.bundle.loop_dags.len(),
+            candidate.bundle.loop_dags.len(),
             &[],
         );
         let scopes = Ordinals::new(
             edits,
             |e| &e.scopes,
-            self.scopes.len(),
-            candidate.scopes.len(),
+            self.bundle.scopes.len(),
+            candidate.bundle.scopes.len(),
             &[],
         );
         let (old_node, next_node) = (
@@ -550,24 +579,25 @@ impl MountedBundle {
         );
         let old_scope = |index: usize| scopes.old[index].unwrap_or(index);
         let next_scope = |index: usize| scopes.next[index];
-        let previous_queries = self.lifecycle.rebase_scope(&nodes.old);
+        let previous_queries = self.bundle.lifecycle.rebase_scope(&nodes.old);
         let mut structure = StructureChanges::default();
         let routes = MountCommitPipeline::preserve_routes(
             tree,
             store,
-            self.lifecycle
+            self.bundle
+                .lifecycle
                 .events
                 .event_sites
                 .iter()
-                .map(|site| self.nodes[site.node].node),
+                .map(|site| self.bundle.nodes[site.node].node),
         );
         self.clear_event_routes(tree, store);
-        let mut previous_events = self.lifecycle.events.event_scope.take();
+        let previous_events = self.bundle.lifecycle.events.event_scope.take();
         let mut orders = FxHashMap::<NodeId, (Vec<NodeId>, Vec<NodeId>)>::default();
         let ids = MountCommitPipeline::bind(self, &mut candidate, &plan, &staging, tree, anchors)?;
         let saved: FxHashSet<_> = ids.values().copied().collect();
         let mut reopened_motion = BTreeMap::new();
-        let mut exits = std::mem::take(&mut self.row_exits);
+        let mut exits = std::mem::take(&mut self.scratch.row_exits);
         exits.retain_mut(|exit| {
             if plan.reopened_roots.contains(&exit.root) {
                 reopened_motion.append(&mut exit.motion);
@@ -577,7 +607,7 @@ impl MountedBundle {
                 true
             }
         });
-        self.row_exits = exits;
+        self.scratch.row_exits = exits;
         MountCommitPipeline::restore_projections(
             self,
             &mut candidate,
@@ -590,16 +620,17 @@ impl MountedBundle {
             tree,
             &ids,
             &previous_queries,
-            &mut self.lower_faults,
+            &mut self.host.lower_faults,
             Some(&nodes.next),
         )?;
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .queries
-            .merge_scope(candidate.lifecycle.queries);
+            .merge_scope(candidate.bundle.lifecycle.queries);
         let removed: FxHashSet<_> = edits
             .iter()
             .flat_map(|edit| edit.old.nodes.clone())
-            .map(|index| self.nodes[index].node)
+            .map(|index| self.bundle.nodes[index].node)
             .filter(|node| !saved.contains(node))
             .collect();
         let mut record_order = |tree: &UiTree, parent| {
@@ -614,13 +645,13 @@ impl MountedBundle {
             });
         };
         let mut modes = SmallVec::<[AttachMode; 32]>::new();
-        for (index, node) in candidate.nodes.indexed() {
+        for (index, node) in candidate.bundle.nodes.indexed() {
             let parent = node.parent.map_or_else(
                 || scoped.parent(self, index),
-                |parent| candidate.nodes[parent].node,
+                |parent| candidate.bundle.nodes[parent].node,
             );
             let previous =
-                plan.previous[index].and_then(|prior| tree.parent(self.nodes[prior].node));
+                plan.previous[index].and_then(|prior| tree.parent(self.bundle.nodes[prior].node));
             modes.push(AttachMode::reconcile(
                 previous,
                 parent,
@@ -653,59 +684,59 @@ impl MountedBundle {
         for root in plan.retiring_roots {
             retire_subtree(tree, store, root);
         }
-        self.exit_removals.extend(plan.exit_removals);
+        self.scratch.exit_removals.extend(plan.exit_removals);
         let old_by_id: FxHashMap<_, _> = edits
             .iter()
             .flat_map(|edit| edit.old.nodes.clone())
-            .map(|index| (self.nodes[index].node, index))
+            .map(|index| (self.bundle.nodes[index].node, index))
             .collect();
         for mut exit in plan.closing {
             for node in &exit.nodes {
                 if let Some(&index) = old_by_id.get(&node.node)
-                    && let Some(motion) = self.nodes[index].motion.take()
+                    && let Some(motion) = self.bundle.nodes[index].motion.take()
                 {
                     exit.motion.insert(node.node, motion);
                 }
             }
             if exit.start(tree, false) {
-                self.row_exits.push(exit);
+                self.scratch.row_exits.push(exit);
             } else {
                 self.finish_exit(tree, store, &exit);
             }
         }
 
-        for (index, node) in self.nodes.iter_mut().enumerate() {
+        for (index, node) in self.bundle.nodes.iter_mut().enumerate() {
             if nodes.old[index].is_some() {
                 set_node_indices(node, old_frame, old_node);
             }
         }
         for edit in edits {
-            let parent = self.scopes[edit.scope].parent.map(old_node);
+            let parent = self.bundle.scopes[edit.scope].parent.map(old_node);
             for index in edit.next.nodes.clone() {
-                let node = &mut candidate.nodes[index];
+                let node = &mut candidate.bundle.nodes[index];
                 set_node_indices(node, next_frame, next_node);
                 node.parent = node.parent.or(parent);
                 node.theme_parent = node.theme_parent.or(parent);
             }
             for index in edit.next.branches.clone() {
-                let branch = &mut candidate.branches[index];
+                let branch = &mut candidate.bundle.branches[index];
                 branch.instance = next_frame(branch.instance);
                 branch.parent = branch.parent.map(next_node).or(parent);
                 branch.theme_parent = branch.theme_parent.map(next_node).or(parent);
                 branch.scope = branch.scope.map(next_scope);
             }
-            for read in &mut candidate.loop_dags[edit.next.loops.clone()] {
+            for read in &mut candidate.bundle.loop_dags[edit.next.loops.clone()] {
                 read.instance = next_frame(read.instance);
                 read.theme_parent = read.theme_parent.map(next_node).or(parent);
                 read.scope = read.scope.map(next_scope);
             }
             for id in edit.next.frames.clone() {
-                let instance = &mut candidate.instances[id];
+                let instance = &mut candidate.bundle.instances[id];
                 instance.rebase_indices(next_frame, |index| Some(next_node(index)));
                 instance.theme_parent = instance.theme_parent.or(parent);
             }
         }
-        for (index, frame) in self.instances.iter_mut().enumerate() {
+        for (index, frame) in self.bundle.instances.iter_mut().enumerate() {
             if frames.old[index].is_some() {
                 frame.rebase_indices(old_frame, |index| Some(old_node(index)));
                 frame
@@ -716,13 +747,13 @@ impl MountedBundle {
         for (&old, staged) in scoped
             .context_frames
             .iter()
-            .zip(candidate.instances.iter_mut())
+            .zip(candidate.bundle.instances.iter_mut())
         {
-            self.instances[old]
+            self.bundle.instances[old]
                 .handles
                 .extend(std::mem::take(&mut staged.handles));
         }
-        for (index, branch) in self.branches.iter_mut().enumerate() {
+        for (index, branch) in self.bundle.branches.iter_mut().enumerate() {
             if branches.old[index].is_some() {
                 branch.instance = old_frame(branch.instance);
                 branch.parent = branch.parent.map(old_node);
@@ -730,22 +761,22 @@ impl MountedBundle {
                 branch.scope = branch.scope.map(old_scope);
             }
         }
-        for (index, read) in self.loop_dags.iter_mut().enumerate() {
+        for (index, read) in self.bundle.loop_dags.iter_mut().enumerate() {
             if loops.old[index].is_some() {
                 read.instance = old_frame(read.instance);
                 read.theme_parent = read.theme_parent.map(old_node);
                 read.scope = read.scope.map(old_scope);
             }
         }
-        self.lifecycle.events.merge_scope(
-            candidate.lifecycle.events,
+        self.bundle.lifecycle.events.merge_scope(
+            candidate.bundle.lifecycle.events,
             &nodes.old,
             &nodes.next,
             &frames.old,
             &frames.next,
         );
-        self.lifecycle.structure.caller_styles =
-            std::mem::take(&mut self.lifecycle.structure.caller_styles)
+        self.bundle.lifecycle.structure.caller_styles =
+            std::mem::take(&mut self.bundle.lifecycle.structure.caller_styles)
                 .into_iter()
                 .filter_map(|(index, mut styles)| {
                     let index = nodes.old[index]?;
@@ -756,13 +787,14 @@ impl MountedBundle {
                     Some((index, styles))
                 })
                 .collect();
-        for (index, mut styles) in candidate.lifecycle.structure.caller_styles {
+        for (index, mut styles) in candidate.bundle.lifecycle.structure.caller_styles {
             let parent = self.node_index(scoped.parent(self, index)).map(old_node);
             for caller in &mut styles {
                 caller.instance = next_frame(caller.instance);
                 caller.theme_parent = caller.theme_parent.map(next_node).or(parent);
             }
-            self.lifecycle
+            self.bundle
+                .lifecycle
                 .structure
                 .caller_styles
                 .insert(next_node(index), styles);
@@ -771,14 +803,14 @@ impl MountedBundle {
         let mut offset = [0; 5];
         offsets.push(offset);
         for edit in edits {
-            let parent = self.scopes[edit.scope].parent.map(old_node);
-            let enclosing = self.scopes[edit.scope].enclosing().map(old_scope);
+            let parent = self.bundle.scopes[edit.scope].parent.map(old_node);
+            let enclosing = self.bundle.scopes[edit.scope].enclosing().map(old_scope);
             let old = edit.old.ranges();
             let next = edit.next.ranges();
             let shift = std::array::from_fn(|axis| {
                 offset[axis] + old[axis].start as isize - next[axis].start as isize
             });
-            for scope in &mut candidate.scopes[edit.next.scopes.clone()] {
+            for scope in &mut candidate.bundle.scopes[edit.next.scopes.clone()] {
                 scope.rebase(next_frame, next_node);
                 scope.rebase_scope(next_scope);
                 scope.attach(parent, enclosing);
@@ -789,7 +821,7 @@ impl MountedBundle {
             }
             offsets.push(offset);
         }
-        for (index, scope) in self.scopes.iter_mut().enumerate() {
+        for (index, scope) in self.bundle.scopes.iter_mut().enumerate() {
             if scopes.old[index].is_some() {
                 // A rewritten nested branch may have changed this row's roots.
                 let start = edits.partition_point(|edit| edit.scope < index);
@@ -802,65 +834,83 @@ impl MountedBundle {
                 shift_expansion(&mut scope.expansion, offsets[start], offsets[end]);
             }
         }
-        merge_ranges(&mut self.nodes, candidate.nodes, edits, |e| &e.nodes);
-        merge_ranges(&mut self.instances, candidate.instances, edits, |e| {
-            &e.frames
+        merge_ranges(&mut self.bundle.nodes, candidate.bundle.nodes, edits, |e| {
+            &e.nodes
         });
-        merge_ranges(&mut self.branches, candidate.branches, edits, |e| {
-            &e.branches
-        });
-        merge_ranges(&mut self.loop_dags, candidate.loop_dags, edits, |e| {
-            &e.loops
-        });
-        merge_ranges(&mut self.scopes, candidate.scopes, edits, |e| &e.scopes);
+        merge_ranges(
+            &mut self.bundle.instances,
+            candidate.bundle.instances,
+            edits,
+            |e| &e.frames,
+        );
+        merge_ranges(
+            &mut self.bundle.branches,
+            candidate.bundle.branches,
+            edits,
+            |e| &e.branches,
+        );
+        merge_ranges(
+            &mut self.bundle.loop_dags,
+            candidate.bundle.loop_dags,
+            edits,
+            |e| &e.loops,
+        );
+        merge_ranges(
+            &mut self.bundle.scopes,
+            candidate.bundle.scopes,
+            edits,
+            |e| &e.scopes,
+        );
         self.reindex_nodes();
         for (&index, mode) in nodes.next.iter().zip(modes) {
             self.attach_node(tree, store, index, mode);
         }
-        for node in self.nodes.iter() {
+        for node in self.bundle.nodes.iter() {
             if let Some((_, ordered)) = orders.get_mut(
                 &node
                     .parent
-                    .map_or(self.root, |parent| self.nodes[parent].node),
+                    .map_or(self.bundle.root, |parent| self.bundle.nodes[parent].node),
             ) {
                 ordered.push(node.node);
             }
         }
         for (parent, (original, ordered)) in orders {
-            self.lifecycle
+            self.bundle
+                .lifecycle
                 .control_changes
                 .pending()
                 .structure
                 .record_order(parent, original.iter().copied(), ordered.iter().copied());
             let host_container = self
                 .node_index(parent)
-                .is_some_and(|index| self.nodes[index].host_container);
+                .is_some_and(|index| self.bundle.nodes[index].host_container);
             order_children(tree, parent, ordered, host_container, |id| {
                 self.node_index(id).is_some()
             })?;
         }
-        for scope in &mut self.scopes {
+        for scope in &mut self.bundle.scopes {
             if let Some(keyed) = &mut scope.keyed {
-                let parent = scope.parent.map_or(self.root, |i| self.nodes[i].node);
+                let parent = scope
+                    .parent
+                    .map_or(self.bundle.root, |i| self.bundle.nodes[i].node);
                 keyed.reanchor(
                     parent,
                     tree.children(parent),
-                    &self.nodes,
+                    &self.bundle.nodes,
                     scope.expansion.nodes.start,
                     scope.parent,
                 );
             }
         }
-        self.structure_environment = candidate.structure_environment;
-        self.structure_direction = candidate.structure_direction;
-        self.structure_generation = self.structure_generation.wrapping_add(1);
+        self.bundle.structure_environment = candidate.bundle.structure_environment;
+        self.bundle.structure_direction = candidate.bundle.structure_direction;
         MountCommitPipeline::publish(
             self,
             tree,
             store,
-            events,
-            pipeline::Publication::Scoped {
-                previous: &mut previous_events,
+            pipeline::MountCommitEnvelope::Scoped {
+                events,
+                previous: previous_events,
                 prior_frames: &scoped.prior_frames,
                 old_nodes: &nodes.old,
                 old_frames: &frames.old,
@@ -887,6 +937,46 @@ fn shift_expansion(expansion: &mut Expansion, start: [isize; 5], end: [isize; 5]
         range.start = range.start.wrapping_add_signed(start[axis]);
         range.end = range.end.wrapping_add_signed(end[axis]);
     }
+}
+
+#[test]
+fn interrupted_staging_never_reuses_a_partial_tree() {
+    let pool = ScopeScratch::default();
+    let original = {
+        let mut staging = Staging::borrow(&pool);
+        staging.root = staging
+            .tree_mut()
+            .unwrap()
+            .spawn(fret_core::NodeKind::Box, Default::default());
+        staging.id()
+    };
+    let interrupted = std::panic::catch_unwind(|| {
+        let mut staging = Staging::borrow(&pool);
+        assert_eq!(staging.id(), original);
+        staging.root = staging
+            .tree_mut()
+            .unwrap()
+            .spawn(fret_core::NodeKind::Box, Default::default());
+        staging
+            .tree_mut()
+            .unwrap()
+            .spawn(fret_core::NodeKind::Box, Default::default());
+        panic!("interrupted candidate expansion");
+    });
+    assert!(interrupted.is_err());
+    assert!(pool.0.lock().unwrap().is_none());
+    let incomplete = Staging::borrow(&pool);
+    assert_ne!(incomplete.id(), original);
+    drop(incomplete);
+    assert!(pool.0.lock().unwrap().is_none());
+    let mut recovered = Staging::borrow(&pool);
+    recovered.root = recovered
+        .tree_mut()
+        .unwrap()
+        .spawn(fret_core::NodeKind::Box, Default::default());
+    let id = recovered.id();
+    drop(recovered);
+    assert_eq!(Staging::borrow(&pool).id(), id);
 }
 
 #[test]

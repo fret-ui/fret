@@ -318,10 +318,10 @@ impl MountedBundle {
         let Some(index) = self.live_node_index(node) else {
             return false;
         };
-        if tree.is_exiting_snapshot(node) || self.nodes[index].secret {
+        if tree.is_exiting_snapshot(node) || self.bundle.nodes[index].secret {
             return false;
         }
-        let property = crate::schema::canonical_property(&self.nodes[index].tag, property);
+        let property = crate::schema::canonical_property(&self.bundle.nodes[index].tag, property);
         let property = match property {
             "background" => "bg",
             "text-color" | "text_color" => "color",
@@ -349,15 +349,23 @@ impl MountedBundle {
                     TY_LENGTH_ID
                 }
                 AnimProp::Transform | AnimProp::Pivot | AnimProp::BoxShadow => {
-                    let Some(ty) = self.nodes[index].props.iter().rev().find_map(|property| {
-                        (self.bundle.string(property.binding.name) == Some(prop.as_str()))
-                            .then(|| {
-                                self.bundle
-                                    .dag(property.binding.dag)
-                                    .map(|dag| dag.result_ty)
+                    let Some(ty) =
+                        self.bundle.nodes[index]
+                            .props
+                            .iter()
+                            .rev()
+                            .find_map(|property| {
+                                (self.bundle.program.string(property.binding.name)
+                                    == Some(prop.as_str()))
+                                .then(|| {
+                                    self.bundle
+                                        .program
+                                        .dag(property.binding.dag)
+                                        .map(|dag| dag.result_ty)
+                                })
+                                .flatten()
                             })
-                            .flatten()
-                    }) else {
+                    else {
                         return false;
                     };
                     ty
@@ -370,8 +378,8 @@ impl MountedBundle {
                 value = UiValue::F64(number);
             }
             if !super::vm::accepts_ui(
-                &self.bundle,
-                &super::events::RecordFields(&self.record_fields),
+                &self.bundle.program,
+                &super::events::RecordFields(&self.bundle.record_fields),
                 ty,
                 &value,
             ) {
@@ -384,6 +392,7 @@ impl MountedBundle {
         match next {
             Some(next) => {
                 let values = self
+                    .bundle
                     .lifecycle
                     .tables
                     .transition_values
@@ -401,7 +410,7 @@ impl MountedBundle {
             None => {
                 use std::collections::hash_map::Entry;
                 let Entry::Occupied(mut entry) =
-                    self.lifecycle.tables.transition_values.entry(node)
+                    self.bundle.lifecycle.tables.transition_values.entry(node)
                 else {
                     return false;
                 };
@@ -424,8 +433,8 @@ impl MountedBundle {
         include: impl FnMut(NodeId, &str) -> bool,
         visit: impl FnMut(NodeId),
     ) {
-        if self.store == store.id()
-            && let Some(dirty) = &self.lifecycle.invalidation
+        if self.host.store == store.id()
+            && let Some(dirty) = &self.bundle.lifecycle.invalidation
         {
             dirty.pending_controls(store, include, visit);
         }
@@ -435,7 +444,7 @@ impl MountedBundle {
         &self,
     ) -> rustc_hash::FxHashMap<PathId, Vec<(NodeId, SmolStr)>> {
         let mut readers = rustc_hash::FxHashMap::<_, Vec<_>>::default();
-        for node in self.nodes.iter() {
+        for node in self.bundle.nodes.iter() {
             let controller = node.captures_control_properties();
             let mut register = |key: SmolStr, reads: PropertyReads| {
                 for path in self.property_reads(&reads).1 {
@@ -449,7 +458,7 @@ impl MountedBundle {
                 if prop.directive.is_some() {
                     continue;
                 }
-                let Some(name) = self.bundle.string(prop.binding.name) else {
+                let Some(name) = self.bundle.program.string(prop.binding.name) else {
                     continue;
                 };
                 // Ordinary ancestors can also invalidate a descendant controller's target.
@@ -466,6 +475,7 @@ impl MountedBundle {
                 register(style::property_key(&node.tag, name), reads);
             }
             for property in self
+                .bundle
                 .lifecycle
                 .tables
                 .control_properties
@@ -485,23 +495,29 @@ impl MountedBundle {
 
     pub(crate) fn property_is_bound(&self, id: NodeId, name: &str) -> bool {
         self.node_index(id).is_some_and(|index| {
-            let node = &self.nodes[index];
+            let node = &self.bundle.nodes[index];
             node.props
                 .iter()
                 .rev()
                 .find(|prop| {
-                    self.bundle.string(prop.binding.name).is_some_and(|key| {
-                        style::property_matches(&node.tag, key, name)
-                            || style::property_matches(&node.tag, name, key)
-                    })
+                    self.bundle
+                        .program
+                        .string(prop.binding.name)
+                        .is_some_and(|key| {
+                            style::property_matches(&node.tag, key, name)
+                                || style::property_matches(&node.tag, name, key)
+                        })
                 })
-                .is_some_and(|prop| super::rom::literal(&self.bundle, prop.binding.dag).is_none())
+                .is_some_and(|prop| {
+                    super::rom::literal(&self.bundle.program, prop.binding.dag).is_none()
+                })
         })
     }
 
     pub(crate) fn control_property_names(&self, id: NodeId) -> impl Iterator<Item = &str> + '_ {
-        let captured = self.lifecycle.tables.properties.get(&id);
+        let captured = self.bundle.lifecycle.tables.properties.get(&id);
         let control = self
+            .bundle
             .lifecycle
             .tables
             .control_properties
@@ -534,11 +550,11 @@ impl MountedBundle {
         node: NodeId,
     ) -> Option<&super::build::VirtualRowRoot> {
         let index = self.live_node_index(node)?;
-        let parent = self.nodes[index]
+        let parent = self.bundle.nodes[index]
             .parent
-            .map_or(self.root, |index| self.nodes[index].node);
-        (self.tree == tree.id() && tree.parent(node) == Some(parent)).then_some(())?;
-        self.virtual_row_roots.get(&index)
+            .map_or(self.bundle.root, |index| self.bundle.nodes[index].node);
+        (self.host.tree == tree.id() && tree.parent(node) == Some(parent)).then_some(())?;
+        self.bundle.virtual_row_roots.get(&index)
     }
 
     /// Returns the region occupied by a live virtual cell in its owning tree.
@@ -556,7 +572,7 @@ impl MountedBundle {
     ) -> impl Iterator<Item = fret_core::WriteBinding> + '_ {
         self.live_node_index(node)
             .into_iter()
-            .flat_map(|index| &self.nodes[index].writebacks)
+            .flat_map(|index| &self.bundle.nodes[index].writebacks)
             .filter_map(|(_, channel)| self.resolve_channel(channel))
     }
 
@@ -568,13 +584,13 @@ impl MountedBundle {
         lease: crate::patch::VirtualRowLease,
         path: PathId,
     ) -> Option<crate::patch::VirtualWriteScope> {
-        (store.id() == self.store
+        (store.id() == self.host.store
             && self
                 .node_write_bindings(source)
                 .any(|binding| binding.path == path))
         .then_some(())?;
         let row = self.virtual_row_root(tree, lease.occupant().node)?;
-        let snapshot = self.virtual_adapters.get(&row.adapter)?.as_window()?;
+        let snapshot = self.host.virtual_adapters.get(&row.adapter)?.as_window()?;
         let fields = &snapshot.item(row.occupant.row, row.occupant.column)?.fields;
         crate::patch::VirtualWriteScope::capture(
             store,
@@ -591,12 +607,12 @@ impl MountedBundle {
         node: NodeId,
     ) -> Option<&super::VirtualAdapterSnapshot> {
         let index = self.live_node_index(node)?;
-        let mut adapters = self.virtual_budgets.get(&index)?.keys();
+        let mut adapters = self.bundle.virtual_budgets.get(&index)?.keys();
         let adapter = adapters.next()?;
         if adapters.next().is_some() {
             return None;
         }
-        self.virtual_adapters.get(adapter)
+        self.host.virtual_adapters.get(adapter)
     }
 
     /// Visits every live `@virtual` viewport in this mount without allocating.
@@ -605,29 +621,29 @@ impl MountedBundle {
         tree: &UiTree,
         mut visit: impl FnMut(VirtualViewportSummary<'_>),
     ) {
-        if self.root == NodeId::default()
-            || self.tree != tree.id()
-            || self.virtual_windows.is_empty()
+        if self.bundle.root == NodeId::default()
+            || self.host.tree != tree.id()
+            || self.bundle.virtual_windows.is_empty()
         {
             return;
         }
-        for (adapter, windows) in &self.virtual_windows {
-            let Some(snapshot) = self.virtual_adapters.get(adapter) else {
+        for (adapter, windows) in &self.bundle.virtual_windows {
+            let Some(snapshot) = self.host.virtual_adapters.get(adapter) else {
                 continue;
             };
             for window in windows {
                 let Some(parent_index) = window.parent else {
                     continue;
                 };
-                let container = self.nodes[parent_index].node;
-                if tree.kind(container).is_none() || self.nodes[parent_index].exiting {
+                let container = self.bundle.nodes[parent_index].node;
+                if tree.kind(container).is_none() || self.bundle.nodes[parent_index].exiting {
                     continue;
                 }
                 let viewport_size = tree
                     .scroll_viewport_rect(container)
                     .or_else(|| tree.local_bounds(container))
                     .map_or([0.0; 2], |rect| [rect.width, rect.height]);
-                let mapping = window.scroll_axes(&self.nodes, tree);
+                let mapping = window.scroll_axes(&self.bundle.nodes, tree);
                 let row_axis = mapping
                     .mapping_axes()
                     .iter()
@@ -637,7 +653,7 @@ impl MountedBundle {
                     adapter: adapter.as_str(),
                     window,
                     snapshot,
-                    nodes: &self.nodes,
+                    nodes: &self.bundle.nodes,
                     tree,
                     viewport_size,
                     row_axis,
@@ -649,9 +665,9 @@ impl MountedBundle {
     /// Returns the public row key of the nearest enclosing authored loop.
     pub fn authored_row_key(&self, store: &DataStore, node: NodeId) -> Option<u64> {
         self.ensure_mounted(store).ok()?;
-        let mut instance = self.nodes[self.live_node_index(node)?].instance;
+        let mut instance = self.bundle.nodes[self.live_node_index(node)?].instance;
         loop {
-            let frame = self.instances.get(instance)?;
+            let frame = self.bundle.instances.get(instance)?;
             if let Some(inputs) = &frame.loop_inputs {
                 let (dag, key) = inputs.row_key?;
                 let (known, paths) =
@@ -678,14 +694,19 @@ impl MountedBundle {
         let occupant = node
             .filter(|&id| self.tag(id).is_some())
             .and_then(|id| tree.occupant_id(id));
-        if self.lifecycle.tables.inspected_node == occupant {
+        if self.bundle.lifecycle.tables.inspected_node == occupant {
             return Ok(());
         }
-        let previous = std::mem::replace(&mut self.lifecycle.tables.inspected_node, occupant);
-        if !self.capture_properties
+        let previous =
+            std::mem::replace(&mut self.bundle.lifecycle.tables.inspected_node, occupant);
+        if !self.host.inputs.capture_properties
             && let Some(previous) = previous
         {
-            self.lifecycle.tables.properties.remove(&previous.node);
+            self.bundle
+                .lifecycle
+                .tables
+                .properties
+                .remove(&previous.node);
         }
         if let Some(occupant) = occupant {
             self.capture_inspected_node(tree, store, occupant.node)?;
@@ -696,7 +717,7 @@ impl MountedBundle {
 
     /// Returns the last published public value for a property on a tracked node or host control.
     pub fn active_property(&self, store: &DataStore, id: NodeId, name: &str) -> Option<&UiValue> {
-        if self.store != store.id() {
+        if self.host.store != store.id() {
             return None;
         }
         let published = self.active_sample(id, name)?;
@@ -711,13 +732,13 @@ impl MountedBundle {
         node: NodeId,
         name: &str,
     ) -> Option<fret_core::OccupantId> {
-        if self.tree != tree.id() || !self.is_live_node(node) {
+        if self.host.tree != tree.id() || !self.is_live_node(node) {
             return None;
         }
         let [(instance, dag)] = self.active_sample(node, name)?.reads.as_slice() else {
             return None;
         };
-        let dag = self.bundle.dag(*dag)?;
+        let dag = self.bundle.program.dag(*dag)?;
         let mut sources = dag.sources();
         let source = sources.next()?;
         if source.opcode != OP_LOAD_CONTEXT || sources.next().is_some() || dag.taint != TAINT_PUBLIC
@@ -725,7 +746,7 @@ impl MountedBundle {
             return None;
         }
         let slot = source.a;
-        let frame = &self.instances[self.value_slot(*instance, OP_LOAD_CONTEXT, slot).0?];
+        let frame = &self.bundle.instances[self.value_slot(*instance, OP_LOAD_CONTEXT, slot).0?];
         if !frame.provided.contains(&slot) {
             return None;
         }
@@ -740,7 +761,7 @@ impl MountedBundle {
                 } if *target == slot => *theme_parent,
                 _ => None,
             })?;
-        let provider = self.nodes.get(provider)?;
+        let provider = self.bundle.nodes.get(provider)?;
         (!provider.exiting)
             .then(|| tree.occupant_id(provider.node))
             .flatten()
@@ -749,7 +770,10 @@ impl MountedBundle {
     pub(super) fn published_presence(&self, index: usize) -> Option<bool> {
         // The verified property sample is already projected when the replacement's
         // Store paths are still being assigned. Compare those two published samples.
-        let sample = self.active_sample(self.nodes[index].node, self.presence_property(index)?)?;
+        let sample = self.active_sample(
+            self.bundle.nodes[index].node,
+            self.presence_property(index)?,
+        )?;
         sample
             .known
             .then_some(sample.value.as_ref()?.as_bool())
@@ -779,7 +803,8 @@ impl MountedBundle {
     }
 
     pub(crate) fn a11y_wins_hidden(&self, id: NodeId) -> bool {
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .tables
             .properties
             .get(&id)
@@ -794,7 +819,8 @@ impl MountedBundle {
 
     fn active_sample(&self, id: NodeId, name: &str) -> Option<&PublishedValue> {
         let tag = self.tag(id)?;
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .tables
             .properties
             .get(&id)
@@ -805,7 +831,8 @@ impl MountedBundle {
             })
             .map(|sample| &sample.published)
             .or_else(|| {
-                self.lifecycle
+                self.bundle
+                    .lifecycle
                     .tables
                     .control_properties
                     .get(&id)?
@@ -822,7 +849,8 @@ impl MountedBundle {
         let Some(tag) = self.tag(id) else {
             return false;
         };
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .tables
             .properties
             .get(&id)
@@ -832,6 +860,7 @@ impl MountedBundle {
                     .any(|sample| style::property_matches(tag, name, &sample.key))
             })
             || self
+                .bundle
                 .lifecycle
                 .tables
                 .control_properties
@@ -860,11 +889,12 @@ impl MountedBundle {
             return None;
         }
         let samples = self
+            .bundle
             .lifecycle
             .tables
             .preview_properties
             .get(&node)
-            .or_else(|| self.lifecycle.tables.properties.get(&node))?;
+            .or_else(|| self.bundle.lifecycle.tables.properties.get(&node))?;
         Some(samples.iter().map(|sample| {
             let (known, dependencies) = self.property_reads(&sample.published.reads);
             let value = sample.published.public(store, known, &dependencies);
@@ -930,7 +960,7 @@ impl MountedBundle {
                     continue;
                 }
             }
-            let Some(dag) = self.bundle.dag(id) else {
+            let Some(dag) = self.bundle.program.dag(id) else {
                 origins.known = false;
                 continue;
             };
@@ -958,14 +988,18 @@ impl MountedBundle {
                 .map(|(instance, dag)| (Some(instance), dag))
                 .collect(),
         );
-        self.port_schedule.watch_native(origins.native_outputs);
-        self.structural_virtual_rows.extend(origins.virtual_rows);
+        self.bundle
+            .port_schedule
+            .watch_native(origins.native_outputs);
+        self.bundle
+            .structural_virtual_rows
+            .extend(origins.virtual_rows);
         self.extend_structural_theme_schemas(origins.theme_schemas);
         origins.targets.into_iter().collect()
     }
 
     pub(super) fn extend_structural_theme_schemas(&mut self, schemas: [u64; 4]) {
-        for (mask, schemas) in self.structural_theme_schemas.iter_mut().zip(schemas) {
+        for (mask, schemas) in self.bundle.structural_theme_schemas.iter_mut().zip(schemas) {
             *mask |= schemas;
         }
     }
@@ -998,11 +1032,11 @@ impl MountedBundle {
         }
         instance = self.value_slot(instance, opcode, slot).0;
         while let Some(index) = instance {
-            let Some(frame) = self.instances.get(index) else {
+            let Some(frame) = self.bundle.instances.get(index) else {
                 return false;
             };
             if opcode == OP_LOAD_PARAM {
-                if let Some(read) = self.port_schedule.read(index, slot) {
+                if let Some(read) = self.bundle.port_schedule.read(index, slot) {
                     match &read.output {
                         ports::Output::Component(binding) => {
                             pending.push((Some(read.instance), binding.dag))
@@ -1047,9 +1081,9 @@ impl MountedBundle {
                     } = channel.target
                 {
                     origins.targets.push(channel.target);
-                    let owner = &self.rom.owners[&self.instances[backing].owner];
+                    let owner = &self.bundle.rom.owners[&self.bundle.instances[backing].owner];
                     let Some((_, _, Some(default), _)) =
-                        super::build::parameters(&self.bundle, owner)
+                        super::build::parameters(&self.bundle.program, owner)
                             .ok()
                             .and_then(|parameters| {
                                 parameters.into_iter().find(|&(key, ..)| key == slot)
@@ -1081,7 +1115,7 @@ impl MountedBundle {
                 return self.absent_output(index, slot).is_some();
             }
             if opcode == OP_LOAD_STATE {
-                let owner = &self.rom.owners[&frame.owner];
+                let owner = &self.bundle.rom.owners[&frame.owner];
                 if let Some(binding) = owner
                     .records
                     .iter()
@@ -1100,7 +1134,13 @@ impl MountedBundle {
             break;
         }
         if opcode == OP_LOAD_STATE {
-            for owner in self.rom.globals.iter().map(|id| &self.rom.owners[id]) {
+            for owner in self
+                .bundle
+                .rom
+                .globals
+                .iter()
+                .map(|id| &self.bundle.rom.owners[id])
+            {
                 let record = &owner.records[0];
                 if matches!(record.tag, rom::STATE | rom::COMPUTED)
                     && let Some(binding) = owner
@@ -1141,16 +1181,18 @@ impl MountedBundle {
         let next = mask
             .filter(|mask| !mask.is_empty())
             .map(|mask| (occupant, mask));
-        let previous = self.lifecycle.tables.pseudo_previews.remove(&node);
-        self.lifecycle
+        let previous = self.bundle.lifecycle.tables.pseudo_previews.remove(&node);
+        self.bundle
+            .lifecycle
             .tables
             .pseudo_previews
             .extend(next.map(|preview| (node, preview)));
         if previous != next
             && let Err(error) = self.refresh_pseudo_preview(tree, store)
         {
-            self.lifecycle.tables.pseudo_previews.remove(&node);
-            self.lifecycle
+            self.bundle.lifecycle.tables.pseudo_previews.remove(&node);
+            self.bundle
+                .lifecycle
                 .tables
                 .pseudo_previews
                 .extend(previous.map(|preview| (node, preview)));
@@ -1161,7 +1203,8 @@ impl MountedBundle {
     }
 
     pub(super) fn preview_pseudo(&self, tree: &UiTree, node: NodeId) -> PseudoState {
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .tables
             .pseudo_previews
             .get(&node)
@@ -1247,6 +1290,7 @@ export component App() @max_depth({depth}, remaining as rem) {{
             .unwrap();
         let survivor_hashes = |mount: &super::MountedBundle| {
             mount
+                .bundle
                 .rom
                 .survivors
                 .keys()

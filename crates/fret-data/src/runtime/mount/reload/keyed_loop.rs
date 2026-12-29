@@ -7,7 +7,7 @@ use super::*;
 use fret_loader::schema::BuiltinProp;
 use fret_loader::{OP_LOAD_PARAM, blake3_64};
 use rustc_hash::FxHashMap;
-use std::{ops::Range, sync::PoisonError};
+use std::ops::Range;
 
 type Key = (u64, u32);
 #[derive(Clone, Default)]
@@ -120,16 +120,16 @@ impl RetainedKeyedLoop {
         row.frame = frames.start;
         self.flat &= frames.len() == 1;
         for i in nodes {
-            let node = &mount.nodes[i];
+            let node = &mount.bundle.nodes[i];
             if node.parent == parent {
                 row.roots.push(i);
             }
             row.nodes.push(i);
             self.node_keys |= node.props.iter().any(|prop| {
                 prop.binding.key == PropKey::Builtin(BuiltinProp::Key)
-                    || mount.bundle.string(prop.binding.name) == Some("key")
+                    || mount.bundle.program.string(prop.binding.name) == Some("key")
             });
-            let no_scroll = |dag| scroll_queries::fields(&mount.bundle, dag) == 0;
+            let no_scroll = |dag| scroll_queries::fields(&mount.bundle.program, dag) == 0;
             self.flat &= !self.node_keys
                 && !node.host_container
                 && !scoped::needs_full_projection(node)
@@ -138,7 +138,7 @@ impl RetainedKeyedLoop {
                 && node.props.iter().all(|prop| {
                     let binding = prop.binding;
                     !matches!(
-                        mount.bundle.string(binding.name),
+                        mount.bundle.program.string(binding.name),
                         Some("@scroll_scope:" | "bg_image" | "icon")
                     ) && !matches!(
                         binding.key,
@@ -155,7 +155,12 @@ impl RetainedKeyedLoop {
                     .has(Features::PORTAL | Features::FOCUS_REQUEST | Features::FOCUS_POLICY)
                 && !resources::is_texture_primitive(&node.tag)
                 && !matches!(node.tag.as_str(), "spacer" | "icon")
-                && !mount.lifecycle.structure.caller_styles.contains_key(&i);
+                && !mount
+                    .bundle
+                    .lifecycle
+                    .structure
+                    .caller_styles
+                    .contains_key(&i);
         }
     }
 }
@@ -173,6 +178,12 @@ pub(in crate::runtime::mount) struct KeyedLoopScratch {
     after: Vec<NodeId>,
     retiring: Vec<NodeId>,
     removed: Vec<usize>,
+}
+
+impl super::super::ScratchBuffer for KeyedLoopScratch {
+    fn clear_on_return(&mut self) {
+        self.rows.clear();
+    }
 }
 
 impl KeyedLoopScratch {
@@ -213,14 +224,16 @@ pub(super) struct KeyedLoopPlan {
     scope: usize,
     generation: u64,
     items: Arc<[UiValue]>,
-    scratch: Box<KeyedLoopScratch>,
+    scratch: super::super::ScratchLease<KeyedLoopScratch>,
     first: usize,
-    context: Vec<usize>,
-    additions: Option<(Box<MountedBundle>, scoped::Staging)>,
+    insertion: Option<Box<RowInsertion>>,
 }
 impl KeyedLoopPlan {
     pub(super) fn removes(&self, index: usize) -> bool {
-        self.scratch.removed.binary_search(&index).is_ok()
+        self.scratch
+            .buffer
+            .as_ref()
+            .is_some_and(|scratch| scratch.removed.binary_search(&index).is_ok())
     }
 }
 
@@ -246,25 +259,28 @@ impl MountedBundle {
         let &[scope] = selection.indices else {
             return Ok(None);
         };
-        let anchor = &self.scopes[scope];
+        let anchor = &self.bundle.scopes[scope];
         let Some(live) = anchor.keyed.as_deref() else {
             return Ok(None);
         };
-        let parent = anchor.parent.map_or(self.root, |id| self.nodes[id].node);
+        let parent = anchor
+            .parent
+            .map_or(self.bundle.root, |id| self.bundle.nodes[id].node);
         if live.parent != parent
             || anchor.enclosing().is_some()
-            || !self.virtual_windows.is_empty()
-            || self.sandbox.is_some()
-            || !self.dormant_children.is_empty()
-            || !self.choreography.is_empty()
-            || !self.row_exits.is_empty()
-            || !self.exit_removals.is_empty()
-            || !self.rom.attachments.is_empty()
-            || self.environment != options.environment
-            || !self.port_schedule.is_empty()
-            || !self.lifecycle.structure.portal_sites.is_empty()
+            || !self.bundle.virtual_windows.is_empty()
+            || self.bundle.sandbox.is_some()
+            || !self.bundle.dormant_children.is_empty()
+            || !self.bundle.choreography.is_empty()
+            || !self.scratch.row_exits.is_empty()
+            || !self.scratch.exit_removals.is_empty()
+            || !self.bundle.rom.attachments.is_empty()
+            || self.host.environment != options.environment
+            || !self.bundle.port_schedule.is_empty()
+            || !self.bundle.lifecycle.structure.portal_sites.is_empty()
             || live.node_keys
             || self
+                .bundle
                 .lifecycle
                 .invalidation
                 .as_ref()
@@ -274,16 +290,20 @@ impl MountedBundle {
         }
         let [source, key] = live.dags;
         let [item_slot, index_slot] = live.slots;
-        let Some(dag) = self.bundle.dag(key) else {
+        let Some(dag) = self.bundle.program.dag(key) else {
             return Ok(None);
         };
         // A computed list can depend on values awaiting the staged value pass.
         if [source, key].into_iter().any(|root| {
-            self.rom.reads_keyed_table(&self.bundle, root)
-                || self
-                    .rom
-                    .contains_opcode(&self.bundle, root, fret_loader::OP_LOAD_PSEUDO_STATE)
-        }) || !self.bundle.dag(source).is_some_and(|dag| {
+            self.bundle
+                .rom
+                .reads_keyed_table(&self.bundle.program, root)
+                || self.bundle.rom.contains_opcode(
+                    &self.bundle.program,
+                    root,
+                    fret_loader::OP_LOAD_PSEUDO_STATE,
+                )
+        }) || !self.bundle.program.dag(source).is_some_and(|dag| {
             dag.sources()
                 .all(|s| s.opcode == fret_loader::OP_LOAD_EXTERN)
         }) || dag
@@ -293,7 +313,7 @@ impl MountedBundle {
             return Ok(None);
         }
         let input = style::Inputs::app(self, store, Some(live.outer), anchor.parent, Some(tree));
-        let Some(items) = style::loop_items(&self.bundle, source, &input, tree) else {
+        let Some(items) = style::loop_items(&self.bundle.program, source, &input, tree) else {
             return Ok(None);
         };
         if items.len() as u64 > live.max {
@@ -305,12 +325,8 @@ impl MountedBundle {
         if items.len() > MAX_MOUNT_NODES {
             return Err(rom::QUOTA.into());
         }
-        // Borrow reusable storage through every fallback. Only an accepted plan owns it.
-        let mut buffer = self
-            .keyed_scratch
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let scratch = &mut *buffer;
+        let mut lease = self.scratch.keyed.checkout();
+        let scratch = lease.buffer.as_deref_mut().ok_or(rom::INVALID)?;
         scratch.before.clear();
         scratch.after.clear();
         scratch.keys.clear();
@@ -334,7 +350,7 @@ impl MountedBundle {
                     style::Inputs::app(self, store, Some(live.outer), anchor.parent, Some(tree))
                         .with_loop_params(&params);
                 key_hash(
-                    &style::owned_dag(&self.bundle, key, &input, tree).unwrap_or_default(),
+                    &style::owned_dag(&self.bundle.program, key, &input, tree).unwrap_or_default(),
                     i,
                 )
             };
@@ -348,6 +364,7 @@ impl MountedBundle {
         // admitted together until the sibling boundaries are unambiguous.
         if membership
             && self
+                .bundle
                 .scopes
                 .iter()
                 .enumerate()
@@ -359,8 +376,8 @@ impl MountedBundle {
         if membership
             && (!live.flat
                 || nested
-                || self.lifecycle.queries.has_subscribers()
-                || !self.lifecycle.structure.decorator_sites.is_empty()
+                || self.bundle.lifecycle.queries.has_subscribers()
+                || !self.bundle.lifecycle.structure.decorator_sites.is_empty()
                 || self.nearest_theme_index(anchor.parent).is_some())
         {
             return Ok(None);
@@ -368,7 +385,7 @@ impl MountedBundle {
         if nested || !live.flat {
             for (i, old) in scratch.prior.iter().enumerate() {
                 let Some(old) = *old else { return Ok(None) };
-                let frame = &self.instances[live.rows[old].frame];
+                let frame = &self.bundle.instances[live.rows[old].frame];
                 if index_slot.is_some() && i != old
                     || item_slot.is_some_and(|s| frame.parameters.get(&s) != Some(&items[i]))
                 {
@@ -382,7 +399,7 @@ impl MountedBundle {
         let first = if live.rows.is_empty() {
             RetainedKeyedLoop::empty_loop_position(
                 children,
-                &self.nodes,
+                &self.bundle.nodes,
                 anchor.expansion.nodes.end,
                 anchor.parent,
             )
@@ -392,7 +409,7 @@ impl MountedBundle {
         let mut end = first;
         for row in &live.rows {
             for &id in &row.roots {
-                if children.get(end) != Some(&self.nodes[id].node) {
+                if children.get(end) != Some(&self.bundle.nodes[id].node) {
                     return Ok(None);
                 }
                 end += 1;
@@ -414,22 +431,26 @@ impl MountedBundle {
         // A host may also append a foreign subtree directly. Let normal
         // reconciliation discover and retire any nested mount registrations.
         if removed.iter().any(|&index| {
-            tree.children(self.nodes[index].node)
+            tree.children(self.bundle.nodes[index].node)
                 .iter()
                 .any(|&child| self.node_index(child).is_none())
         }) {
             return Ok(None);
         }
-        let additions = if scratch.entering.is_empty() {
+        let insertion = if scratch.entering.is_empty() {
             None
         } else {
-            let Some(mut staging) = self.scoped_tree.as_ref().and_then(scoped::Staging::borrow)
+            let Some(mut staging) = self
+                .scratch
+                .scoped_tree
+                .as_ref()
+                .map(scoped::Staging::borrow)
             else {
                 return Ok(None);
             };
-            MountCommitPipeline::stage_for_root(tree, store, self.root, staging.tree_mut()?);
-            let candidate = self.bundle.mount_candidate(
-                &self.entry.name,
+            MountCommitPipeline::stage_for_root(tree, store, self.bundle.root, staging.tree_mut()?);
+            let candidate = self.bundle.program.mount_candidate(
+                &self.host.inputs.entry.name,
                 staging.tree_mut()?,
                 store,
                 options,
@@ -445,50 +466,58 @@ impl MountedBundle {
                     },
                 )),
             )?;
-            staging.root = candidate.root;
-            if candidate.scopes.len() != 1
-                || !candidate.scopes[0]
+            staging.root = candidate.bundle.root;
+            if candidate.bundle.scopes.len() != 1
+                || !candidate.bundle.scopes[0]
                     .keyed
                     .as_ref()
                     .is_some_and(|k| k.flat && k.rows.len() == scratch.entering.len())
                 || candidate.has_container_readers()
-                || !candidate.lifecycle.structure.decorator_sites.is_empty()
-                || !candidate.lifecycle.structure.portal_sites.is_empty()
-                || !candidate.port_schedule.is_empty()
-                || !candidate.lifecycle.events.event_sites.is_empty() && !self.has_event_handlers()
+                || !candidate
+                    .bundle
+                    .lifecycle
+                    .structure
+                    .decorator_sites
+                    .is_empty()
+                || !candidate.bundle.lifecycle.structure.portal_sites.is_empty()
+                || !candidate.bundle.port_schedule.is_empty()
+                || !candidate.bundle.lifecycle.events.event_sites.is_empty()
+                    && !self.has_event_handlers()
             {
                 return Ok(None);
             }
-            if self.nodes.live_len() - removed.len() + candidate.nodes.len() > MAX_MOUNT_NODES
-                || self.instances.live_len() - scratch.leaving.len() + scratch.entering.len()
+            if self.bundle.nodes.live_len() - removed.len() + candidate.bundle.nodes.len()
+                > MAX_MOUNT_NODES
+                || self.bundle.instances.live_len() - scratch.leaving.len() + scratch.entering.len()
                     > MAX_MOUNT_NODES
             {
                 return Err(rom::QUOTA.into());
             }
             // Compact through normal reconciliation if different loops have
             // traded enough capacity to exhaust the bounded ordinal space.
-            if self.nodes.len() + candidate.nodes.len()
+            if self.bundle.nodes.len() + candidate.bundle.nodes.len()
                 > MAX_MOUNT_NODES + removed.len() + live.vacant_nodes.len()
-                || self.instances.len() + scratch.entering.len()
+                || self.bundle.instances.len() + scratch.entering.len()
                     > MAX_MOUNT_NODES + scratch.leaving.len() + live.vacant_frames.len()
             {
                 return Ok(None);
             }
-            Some((candidate, staging))
+            Some(Box::new(self.prepare_row_insertion(
+                tree,
+                live,
+                scratch,
+                selection.frames.to_vec(),
+                (candidate, staging),
+            )?))
         };
         Ok(Some(Box::new(PreparedReload {
             payload: ReloadPayload::KeyedLoops(KeyedLoopPlan {
                 scope,
-                generation: self.structure_generation,
+                generation: self.bundle.structure_generation,
                 items,
-                scratch: Box::new(std::mem::take(scratch)),
+                scratch: lease,
                 first,
-                context: if additions.is_some() {
-                    selection.frames.to_vec()
-                } else {
-                    Vec::new()
-                },
-                additions,
+                insertion,
             }),
             plan: Default::default(),
             events: None,
@@ -501,10 +530,13 @@ impl MountedBundle {
     fn patch_row(&mut self, frame: usize, slots: [Option<u16>; 2], item: &UiValue, ordinal: usize) {
         for (slot, value) in slots.into_iter().zip([item, &UiValue::I64(ordinal as i64)]) {
             let Some(slot) = slot else { continue };
-            let sample = self.instances[frame].parameters.entry(slot).or_default();
+            let sample = self.bundle.instances[frame]
+                .parameters
+                .entry(slot)
+                .or_default();
             if sample != value {
                 sample.clone_from(value);
-                if let Some(dirty) = &mut self.lifecycle.invalidation {
+                if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
                     dirty.parameter_changed(frame, slot);
                 }
                 self.refresh_event_value(Some(frame), OP_LOAD_PARAM, slot);
@@ -514,8 +546,8 @@ impl MountedBundle {
 
     fn start_row_exit(&mut self, tree: &mut UiTree, root: usize) -> bool {
         use super::commit::{ExitingNode, ProjectionOwnership, RowExit};
-        let id = self.nodes[root].node;
-        if self.nodes[root].visible && tree.bounds(id).is_some() {
+        let id = self.bundle.nodes[root].node;
+        if self.bundle.nodes[root].visible && tree.bounds(id).is_some() {
             let mut branch = SmallVec::<[_; 8]>::from_slice(&[id]);
             let mut cursor = 0;
             while let Some(&node) = branch.get(cursor) {
@@ -534,14 +566,14 @@ impl MountedBundle {
             if !participants.is_empty() {
                 let mut exit = RowExit {
                     root: id,
-                    identity: self.nodes[root].identity,
+                    identity: self.bundle.nodes[root].identity,
                     nodes: Vec::new(),
                     participants,
                     motion: Default::default(),
                 };
                 for node in branch {
                     if let Some(i) = self.node_index(node) {
-                        let old = &mut self.nodes[i];
+                        let old = &mut self.bundle.nodes[i];
                         exit.nodes.push(ExitingNode {
                             identity: old.identity,
                             node,
@@ -554,7 +586,7 @@ impl MountedBundle {
                     }
                 }
                 if exit.start(tree, false) {
-                    self.row_exits.push(exit);
+                    self.scratch.row_exits.push(exit);
                     return true;
                 }
             }
@@ -564,7 +596,7 @@ impl MountedBundle {
 }
 
 struct RowInsertion {
-    candidate: Box<MountedBundle>,
+    image: Box<super::super::MountedImage>,
     staging: scoped::Staging,
     frames: Vec<usize>,
     nodes: Vec<usize>,
@@ -584,17 +616,22 @@ impl MountedBundle {
         mut frames: Vec<usize>,
         (mut candidate, staging): (Box<Self>, scoped::Staging),
     ) -> Result<RowInsertion, BundleError> {
-        let rows = candidate.scopes[0].keyed.take().ok_or(rom::INVALID)?.rows;
+        let rows = candidate.bundle.scopes[0]
+            .keyed
+            .take()
+            .ok_or(rom::INVALID)?
+            .rows;
         let prefix = frames.len();
         if rows.len() != scratch.entering.len()
-            || candidate.instances.len() != prefix + rows.len()
-            || !candidate.lifecycle.events.event_sites.is_empty() && !self.has_event_handlers()
+            || candidate.bundle.instances.len() != prefix + rows.len()
+            || !candidate.bundle.lifecycle.events.event_sites.is_empty()
+                && !self.has_event_handlers()
         {
             return Err(rom::INVALID.into());
         }
         let leaving = scratch.leaving.iter().rev().map(|&old| &live.rows[old]);
         frames.extend(
-            self.instances.upcoming(
+            self.bundle.instances.upcoming(
                 leaving
                     .clone()
                     .map(|row| row.frame)
@@ -602,13 +639,14 @@ impl MountedBundle {
                 rows.len(),
             ),
         );
-        let nodes = self.nodes.upcoming(
+        let nodes = self.bundle.nodes.upcoming(
             leaving
                 .flat_map(|row| row.nodes.iter().copied())
                 .chain(live.vacant_nodes.iter().rev().copied()),
-            candidate.nodes.len(),
+            candidate.bundle.nodes.len(),
         );
         let edits: Vec<_> = candidate
+            .bundle
             .nodes
             .iter()
             .map(|node| (None, node.parent))
@@ -616,7 +654,7 @@ impl MountedBundle {
         tree.check_mount_reparenting(live.parent, &edits, |_| false)
             .map_err(tree_error)?;
         let parent = self.node_index(live.parent);
-        for (i, node) in candidate.nodes.indexed() {
+        for (i, node) in candidate.bundle.nodes.indexed() {
             if staging.kind(node.node).is_none()
                 || node
                     .parent
@@ -629,7 +667,7 @@ impl MountedBundle {
         }
         let events = candidate.prepare_row_events(&nodes, &frames)?;
         Ok(RowInsertion {
-            candidate,
+            image: candidate.bundle,
             staging,
             frames,
             nodes,
@@ -648,7 +686,7 @@ impl MountedBundle {
         store: &mut DataStore,
     ) -> Result<Vec<Row>, BundleError> {
         let RowInsertion {
-            mut candidate,
+            mut image,
             staging,
             frames,
             nodes,
@@ -657,14 +695,16 @@ impl MountedBundle {
             prefix,
         } = insertion;
         let parent = self.node_index(live.parent);
-        self.extend_structural_theme_schemas(candidate.structural_theme_schemas);
+        self.extend_structural_theme_schemas(image.structural_theme_schemas);
         let mut ids = FxHashMap::default();
-        for (index, mut node) in candidate.nodes.into_iter().enumerate() {
+        for (index, mut node) in image.nodes.into_iter().enumerate() {
             let staged = node.node;
             scoped::set_node_indices(&mut node, |i| frames[i], |i| nodes[i]);
             node.parent = node.parent.or(parent);
             node.theme_parent = node.theme_parent.or(parent);
-            let parent = node.parent.map_or(self.root, |i| self.nodes[i].node);
+            let parent = node
+                .parent
+                .map_or(self.bundle.root, |i| self.bundle.nodes[i].node);
             node.node = node.defaults.admit_node(
                 tree,
                 None,
@@ -678,18 +718,21 @@ impl MountedBundle {
             ids.insert(staged, node.node);
             let slot = nodes[index];
             debug_assert!(node.parent.is_none_or(|p| p < slot));
-            let slot = self.nodes.insert(&mut live.vacant_nodes, node);
+            let slot = self.bundle.nodes.insert(&mut live.vacant_nodes, node);
             debug_assert_eq!(slot, nodes[index]);
         }
         super::remap_handles(
-            candidate.instances.iter_mut(),
+            image.instances.iter_mut(),
             &ids,
             super::MissingHandle::Remove,
         )?;
-        for (index, mut instance) in candidate.instances.into_iter().enumerate().skip(prefix) {
+        for (index, mut instance) in image.instances.into_iter().enumerate().skip(prefix) {
             instance.rebase_indices(|i| frames[i], |i| Some(nodes[i]));
             instance.theme_parent = instance.theme_parent.or(parent);
-            let slot = self.instances.insert(&mut live.vacant_frames, instance);
+            let slot = self
+                .bundle
+                .instances
+                .insert(&mut live.vacant_frames, instance);
             debug_assert_eq!(slot, frames[index]);
         }
         for row in &mut rows {
@@ -713,12 +756,13 @@ impl MountedBundle {
             scope,
             generation,
             items,
-            mut scratch,
+            scratch: mut lease,
             first,
-            context,
-            additions,
+            insertion,
         } = plan;
+        let scratch = lease.buffer.as_deref_mut().ok_or(rom::INVALID)?;
         let live = self
+            .bundle
             .scopes
             .get(scope)
             .and_then(|anchor| anchor.keyed.as_deref())
@@ -727,22 +771,19 @@ impl MountedBundle {
         // leaving rows. A generation and sibling check preserves that permutation
         // proof across the gap between preparation and publication.
         self.check_owner(tree, store)?;
-        if generation != self.structure_generation
-            || !self.lifecycle.events.event_sites.is_empty() && !self.has_event_handlers()
-            || self.lifecycle.invalidation.is_none()
+        if generation != self.bundle.structure_generation
+            || !self.bundle.lifecycle.events.event_sites.is_empty() && !self.has_event_handlers()
+            || self.bundle.lifecycle.invalidation.is_none()
             || tree.kind(live.parent).is_none()
             || tree.children(live.parent) != scratch.before
-            || !self.row_exits.is_empty()
-            || !self.exit_removals.is_empty()
-            || self.scopes[scope].parent != self.node_index(live.parent)
+            || !self.scratch.row_exits.is_empty()
+            || !self.scratch.exit_removals.is_empty()
+            || self.bundle.scopes[scope].parent != self.node_index(live.parent)
         {
             return Err(rom::INVALID.into());
         }
-        let insertion = additions
-            .map(|additions| self.prepare_row_insertion(tree, live, &scratch, context, additions))
-            .transpose()?;
         let end = first + live.rows.iter().map(|r| r.roots.len()).sum::<usize>();
-        let mut live = self.scopes[scope].keyed.take().ok_or(rom::INVALID)?;
+        let mut live = self.bundle.scopes[scope].keyed.take().ok_or(rom::INVALID)?;
         // Restore the anchor before propagating any failure, including a
         // defensive error from the tree after admission.
         let result = (|| -> Result<(), BundleError> {
@@ -756,12 +797,12 @@ impl MountedBundle {
                     let row = &live.rows[old];
                     // A descendant may own the exit even if the root has no motion.
                     let motion = row.nodes.iter().any(|&i| {
-                        let node = &self.nodes[i];
+                        let node = &self.bundle.nodes[i];
                         node.features.has(Features::MOTION) || node.motion.is_some()
                     });
                     for &index in &row.roots {
                         if !motion || !self.start_row_exit(tree, index) {
-                            scratch.retiring.push(self.nodes[index].node);
+                            scratch.retiring.push(self.bundle.nodes[index].node);
                         }
                     }
                 }
@@ -771,13 +812,15 @@ impl MountedBundle {
                 for &old in &scratch.leaving {
                     let row = &live.rows[old];
                     for &index in row.nodes.iter().rev() {
-                        self.nodes.remove(&mut live.vacant_nodes, index);
+                        self.bundle.nodes.remove(&mut live.vacant_nodes, index);
                     }
-                    self.instances.remove(&mut live.vacant_frames, row.frame);
+                    self.bundle
+                        .instances
+                        .remove(&mut live.vacant_frames, row.frame);
                 }
             }
             let mut added = insertion
-                .map(|insert| self.insert_rows(insert, &mut live, tree, store))
+                .map(|insert| self.insert_rows(*insert, &mut live, tree, store))
                 .transpose()?
                 .unwrap_or_default()
                 .into_iter();
@@ -794,12 +837,13 @@ impl MountedBundle {
                 };
                 scratch
                     .after
-                    .extend(row.roots.iter().map(|&i| self.nodes[i].node));
+                    .extend(row.roots.iter().map(|&i| self.bundle.nodes[i].node));
                 scratch.rows.push(row);
             }
             scratch.after.extend_from_slice(&scratch.before[end..]);
             scratch.after.extend(
-                self.row_exits
+                self.scratch
+                    .row_exits
                     .iter()
                     .filter(|e| tree.parent(e.root) == Some(live.parent))
                     .map(|e| e.root),
@@ -807,41 +851,43 @@ impl MountedBundle {
             if scratch.before != scratch.after {
                 tree.reorder_children(live.parent, &scratch.after)
                     .map_err(tree_error)?;
-                self.lifecycle
+                self.bundle
+                    .lifecycle
                     .reorder(live.parent, &scratch.before, &scratch.after);
             }
             std::mem::swap(&mut live.rows, &mut scratch.rows);
             scratch.rows.clear();
-            let key_read = self.scopes[scope].expansion.loops.start + 1;
-            if key_read < self.scopes[scope].expansion.loops.end {
-                self.loop_dags[key_read].instance =
+            let key_read = self.bundle.scopes[scope].expansion.loops.start + 1;
+            if key_read < self.bundle.scopes[scope].expansion.loops.end {
+                self.bundle.loop_dags[key_read].instance =
                     live.rows.first().map_or(live.outer, |row| row.frame);
             }
             Ok(())
         })();
         let emptied = live.rows.is_empty() && !scratch.leaving.is_empty();
-        self.scopes[scope].keyed = Some(live);
+        self.bundle.scopes[scope].keyed = Some(live);
         result?;
         // Flat rows share one selector template. Its last reader disappeared.
-        if emptied && self.structural_theme_schemas != [0; 4] {
+        if emptied && self.bundle.structural_theme_schemas != [0; 4] {
             self.link_structure()?;
         }
-        self.sparse_scopes |= !scratch.leaving.is_empty()
+        self.bundle.sparse_scopes |= !scratch.leaving.is_empty()
             || !scratch.entering.is_empty()
             || scratch
                 .prior
                 .iter()
                 .enumerate()
                 .any(|(i, old)| *old != Some(i));
-        *self
-            .keyed_scratch
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner) = *scratch;
-        self.structure_generation = self.structure_generation.wrapping_add(1);
-        let dirty = self.lifecycle.invalidation.as_ref().ok_or(rom::INVALID)?;
+        drop(lease);
+        self.bundle.structure_generation = self.bundle.structure_generation.wrapping_add(1);
+        let dirty = self
+            .bundle
+            .lifecycle
+            .invalidation
+            .as_ref()
+            .ok_or(rom::INVALID)?;
         dirty.accept_loop_changes(self, scope);
         self.flush_projection(tree, store)?;
-        MountCommitPipeline::finish(self, tree, store);
         Ok(())
     }
 }

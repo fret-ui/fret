@@ -18,6 +18,25 @@ use super::{
 };
 
 impl MountedBundle {
+    pub(crate) fn discard_staged_text_hashes(&mut self) {
+        self.scratch.staged_text_hashes.clear();
+    }
+
+    pub(crate) fn commit_staged_text_hashes(&mut self, tree: &UiTree) {
+        let image = &mut self.bundle;
+        for (id, hash) in self.scratch.staged_text_hashes.drain(..) {
+            let Some(index) = image.lifecycle.control_changes.node_index(id) else {
+                continue;
+            };
+            let Some(edit) = tree.text_edit(id) else {
+                continue;
+            };
+            if edit.config().is_none() || fret_loader::blake3_64(edit.draft().as_bytes()) == hash {
+                image.nodes[index].projected_text_hash = Some(hash);
+            }
+        }
+    }
+
     /// Applies a host-provided structured `@rich-text` value to a live node of this mount.
     /// Each box is `[index, width, height]` with an optional numeric baseline and alignment
     /// keyword. Use `null` for the default baseline when providing only the alignment.
@@ -36,7 +55,7 @@ impl MountedBundle {
         catalog: &RichInlineCatalog,
         bindings: &[Option<&str>],
     ) -> Result<bool, BundleError> {
-        if tree.id() != self.tree {
+        if tree.id() != self.host.tree {
             return Err(owner_error());
         }
         if !self.is_live_node(node) {
@@ -337,7 +356,7 @@ pub(super) fn set_text(
     bundle: &FretBundle,
     value: vm::ValueRef<'_>,
     (is_editor, origin): (bool, Option<fret_core::TextValueOrigin>),
-    (previous_hash, projected_hash): (Option<u64>, &mut Option<u64>),
+    (previous_hash, projected_hash, staged_hash): (Option<u64>, &mut Option<u64>, &mut Option<u64>),
     units: PixelUnits,
 ) -> Result<(), BundleError> {
     if let Some(text) = value.as_text() {
@@ -372,6 +391,8 @@ pub(super) fn set_text(
                 };
                 if accepted {
                     *projected_hash = hash;
+                } else if origin.is_none() {
+                    *staged_hash = hash;
                 }
             }
             return Ok(());
@@ -582,10 +603,7 @@ pub(super) fn secret_editor_text_changed(
     previous_hash: Option<u64>,
 ) -> (u64, bool) {
     let hash = fret_loader::blake3_64(text.as_bytes());
-    // Selectable labels share editor storage. A staged readback can replace the
-    // draft after publication without advancing the last accepted hash. Compare
-    // the live display bytes so an A -> B -> A sequence also restores A.
-    if previous_hash == Some(hash) && !tree.is_text_selectable(node) {
+    if previous_hash == Some(hash) {
         return (hash, false);
     }
     let current = tree

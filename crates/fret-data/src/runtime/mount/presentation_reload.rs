@@ -87,16 +87,16 @@ pub(super) struct Sites {
 
 impl Sites {
     pub(super) fn build(mount: &MountedBundle) -> Self {
-        if mount.sandbox.is_some() || mount.nodes.len() >= usize::from(KEYFRAME) {
+        if mount.bundle.sandbox.is_some() || mount.bundle.nodes.len() >= usize::from(KEYFRAME) {
             return Self::default();
         }
-        let bundle = &mount.bundle;
+        let bundle = &mount.bundle.program;
         let mut sites = Self {
             slots: vec![BLOCKED; bundle.dag_count()],
             template_inks: template_inks(bundle),
             ..Self::default()
         };
-        for owner in mount.rom.owners.values() {
+        for owner in mount.bundle.rom.owners.values() {
             for binding in &owner.bindings {
                 if binding.slot.is_none()
                     && binding.taint == TAINT_PUBLIC
@@ -122,7 +122,7 @@ impl Sites {
                 }
             }
         }
-        for owner in mount.rom.owners.values() {
+        for owner in mount.bundle.rom.owners.values() {
             let skin = owner.records[0].tag == rom::SKIN;
             for binding in &owner.bindings {
                 if binding.slot.is_some()
@@ -165,7 +165,7 @@ impl Sites {
                 }
             }
         }
-        sites.add_nodes(mount, mount.nodes.indexed().map(|(index, _)| index));
+        sites.add_nodes(mount, mount.bundle.nodes.indexed().map(|(index, _)| index));
         for id in 0..bundle.dag_count() as u32 {
             if let Some(dag) = bundle.dag(id) {
                 for source in dag
@@ -191,13 +191,13 @@ impl Sites {
         if self.slots.is_empty() {
             return;
         }
-        if mount.nodes.len() >= usize::from(KEYFRAME) {
+        if mount.bundle.nodes.len() >= usize::from(KEYFRAME) {
             *self = Self::default();
             return;
         }
-        let bundle = &mount.bundle;
+        let bundle = &mount.bundle.program;
         for index in indices {
-            let node = &mount.nodes[index];
+            let node = &mount.bundle.nodes[index];
             let index = index as u16;
             use super::dirty::Features;
             if node.features.has(Features::SKIN) {
@@ -218,6 +218,7 @@ impl Sites {
                 }
             }
             for caller in mount
+                .bundle
                 .lifecycle
                 .structure
                 .caller_styles
@@ -225,7 +226,8 @@ impl Sites {
                 .into_iter()
                 .flatten()
             {
-                let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
+                let owner =
+                    &mount.bundle.rom.owners[&mount.bundle.instances[caller.instance].owner];
                 for record in &owner.records[caller.record..owner.records[caller.record].end] {
                     for binding in owner.refs(record) {
                         self.add(binding.dag, index);
@@ -243,7 +245,7 @@ impl Sites {
             let index = i as u16;
             self.skins.remove(&index);
             self.motion.remove(&index);
-            for prop in &mount.nodes[i].props {
+            for prop in &mount.bundle.nodes[i].props {
                 let dag = prop.binding.dag;
                 let slot = &mut self.slots[dag as usize];
                 if *slot == index {
@@ -377,16 +379,19 @@ impl MountedBundle {
         store: &DataStore,
         options: BundleMountOptions<'_>,
     ) -> Option<PresentationReload> {
-        let dirty = self.lifecycle.invalidation.as_ref()?;
-        if entry != self.entry.name
+        let dirty = self.bundle.lifecycle.invalidation.as_ref()?;
+        if self.host.mods.iter().any(|layer| {
+            layer.active
+                && tree.mod_runtime_state(layer.id) == Some(super::ModRuntimeState::RolledBack)
+        }) || entry != self.host.inputs.entry.name
             || !self.same_mount_options(options)
             || !self.same_linkage(bundle)
             || !self.same_global_provenance(bundle)
             || dirty.keyed_pending(store)
             || dirty.paths_changed(self, store)
-            || self.has_structure && dirty.structure_inputs_changed(self, tree)
-            || !self.lifecycle.tables.pseudo_previews.is_empty()
-            || self.bus.externs.values().any(|external| {
+            || self.bundle.has_structure && dirty.structure_inputs_changed(self, tree)
+            || !self.bundle.lifecycle.tables.pseudo_previews.is_empty()
+            || self.bundle.bus.externs.values().any(|external| {
                 store.privacy(external.path)
                     != Some(if external.contract.secret {
                         crate::PathPrivacy::Secret
@@ -398,13 +403,14 @@ impl MountedBundle {
         {
             return None;
         }
-        let old = &self.bundle;
-        let exclusive_rom = Arc::strong_count(&self.rom) == 1 && Arc::weak_count(&self.rom) == 0;
+        let old = &self.bundle.program;
+        let exclusive_rom =
+            Arc::strong_count(&self.bundle.rom) == 1 && Arc::weak_count(&self.bundle.rom) == 0;
         let (expressions_changed, styles_changed, mut changed, ink_edits) = if let Some(reverse) =
-            &self.lifecycle.presentation_sites.reverse_ink_edit
+            &self.bundle.lifecycle.presentation_sites.reverse_ink_edit
             && reverse.previous.matches(bundle)
         {
-            if reverse.edits.bases.is_some() && !self.mods.is_empty() {
+            if reverse.edits.bases.is_some() && !self.host.mods.is_empty() {
                 return None;
             }
             (false, false, reverse.dags.clone(), reverse.edits.clone())
@@ -419,11 +425,11 @@ impl MountedBundle {
             (expressions_changed, styles_changed, changed, ink_edits)
         };
         let rom = if styles_changed {
-            if !self.choreography.is_empty() {
+            if !self.bundle.choreography.is_empty() {
                 return None;
             }
             let rom = rom::Templates::read(bundle).ok()?;
-            if !self.rom.same_style_sites(&rom) {
+            if !self.bundle.rom.same_style_sites(&rom) {
                 return None;
             }
             Some(Arc::new(rom))
@@ -434,17 +440,23 @@ impl MountedBundle {
         } else {
             None
         };
-        let rom_view = rom.as_deref().unwrap_or(&self.rom);
+        let rom_view = rom.as_deref().unwrap_or(&self.bundle.rom);
         let pools = if old.section(SectionKind::RawTokenTables)
             != bundle.section(SectionKind::RawTokenTables)
         {
             // Active Mods keep their existing pool relocation and import admission.
-            if !self.mods.is_empty() {
+            if !self.host.mods.is_empty() {
                 return None;
             }
             let pools = pools::Pools::read(bundle, rom_view, options.schema_names, true).ok()?;
-            for address in self.pools.changed_tokens(&pools)? {
-                if let Some(readers) = self.lifecycle.presentation_sites.tokens.get(&address) {
+            for address in self.bundle.pools.changed_tokens(&pools)? {
+                if let Some(readers) = self
+                    .bundle
+                    .lifecycle
+                    .presentation_sites
+                    .tokens
+                    .get(&address)
+                {
                     changed.extend_from_slice(readers);
                 }
             }
@@ -472,6 +484,7 @@ impl MountedBundle {
             for (index, (prior, next)) in before.iter().zip(after).enumerate() {
                 if prior != next
                     && let Some(readers) = self
+                        .bundle
                         .lifecycle
                         .presentation_sites
                         .metrics
@@ -484,15 +497,16 @@ impl MountedBundle {
         let image = style::Image {
             bundle,
             rom: rom_view,
-            pools: pools.as_deref().unwrap_or(&self.pools),
+            pools: pools.as_deref().unwrap_or(&self.bundle.pools),
         };
         let mut scratch = FrameScratchBytes::default();
-        let affected = self.lifecycle.presentation_sites.affected(
+        let affected = self.bundle.lifecycle.presentation_sites.affected(
             &changed,
             styles_changed,
-            !self.choreography.is_empty(),
+            !self.bundle.choreography.is_empty(),
         )?;
         let event_nodes: FxHashSet<_> = self
+            .bundle
             .lifecycle
             .events
             .event_sites
@@ -502,7 +516,7 @@ impl MountedBundle {
         // Reject ineligible nodes before reserving the PreparedNode staging buffer.
         for &index in &affected {
             let index = usize::from(index);
-            let node = self.nodes.get(index)?;
+            let node = self.bundle.nodes.get(index)?;
             if !matches!(
                 tree.kind(node.node),
                 Some(NodeKind::Box | NodeKind::Text(_))
@@ -516,9 +530,14 @@ impl MountedBundle {
                 || node.self_part.is_some()
                 || node.host_container
                 || node.material
-                || self.lifecycle.structure.caller_styles.contains_key(&index)
+                || self
+                    .bundle
+                    .lifecycle
+                    .structure
+                    .caller_styles
+                    .contains_key(&index)
                 || event_nodes.contains(&index)
-                || (!self.mods.is_empty() && !node.parts.is_empty())
+                || (!self.host.mods.is_empty() && !node.parts.is_empty())
             {
                 return None;
             }
@@ -564,9 +583,9 @@ impl MountedBundle {
         bundle: &FretBundle,
         changed: &mut SmallVec<[u32; 4]>,
     ) -> Option<InkEdits> {
-        let old_rom = self.bundle.section(SectionKind::TemplateRom);
+        let old_rom = self.bundle.program.section(SectionKind::TemplateRom);
         let new_rom = bundle.section(SectionKind::TemplateRom);
-        let old_ink = self.bundle.section(SectionKind::InkAndGradient);
+        let old_ink = self.bundle.program.section(SectionKind::InkAndGradient);
         let new_ink = bundle.section(SectionKind::InkAndGradient);
         let inks_changed = old_ink != new_ink;
         if !inks_changed && old_rom == new_rom {
@@ -579,10 +598,11 @@ impl MountedBundle {
         }
         let resized = before.rgba.len() != after.rgba.len();
         // Active Mods were relocated against the old static pool size.
-        if resized && !self.mods.is_empty() {
+        if resized && !self.host.mods.is_empty() {
             return None;
         }
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .presentation_sites
             .check_ink_templates(before, after)?;
         let mut edits = InkEdits {
@@ -593,13 +613,14 @@ impl MountedBundle {
             ..InkEdits::default()
         };
         if inks_changed && old_rom == new_rom {
-            Sites::extend_ink_changes(&self.rom, before, after, changed)?;
+            Sites::extend_ink_changes(&self.bundle.rom, before, after, changed)?;
             return Some(edits);
         }
         diff_template_rom_solid_inks(self, old_rom?, new_rom?, before, after, changed, &mut edits)?;
         if inks_changed {
             // Skins and keyframes are outside TemplateRom and still use the original slots.
             for owner in self
+                .bundle
                 .rom
                 .owners
                 .values()
@@ -653,39 +674,40 @@ impl MountedBundle {
             let mut seen = FxHashSet::default();
             keys.into_iter().all(|key| seen.insert(key))
         }
-        self.sandbox.is_none()
+        self.bundle.sandbox.is_none()
             && sandbox.is_none()
             && namespace.is_none()
-            && self.tags.len() == tags.len()
+            && self.bundle.tags.len() == tags.len()
             && self
+                .bundle
                 .tags
                 .iter()
                 .zip(tags)
                 .all(|(old, new)| old.is_compatible_with(new))
-            && self.textures.len() == textures.len()
+            && self.host.inputs.textures.len() == textures.len()
             && unique(textures.iter().map(|(k, _)| k))
             && textures
                 .iter()
-                .all(|(digest, texture)| self.textures.get(digest) == Some(texture))
-            && self.icons.len() == icons.len()
+                .all(|(digest, texture)| self.host.inputs.textures.get(digest) == Some(texture))
+            && self.host.inputs.icons.len() == icons.len()
             && unique(icons.iter().map(|(k, _)| k))
             && icons
                 .iter()
-                .all(|(digest, icon)| self.icons.get(digest) == Some(icon))
-            && self.named_icons.len() == named_icons.len()
+                .all(|(digest, icon)| self.host.inputs.icons.get(digest) == Some(icon))
+            && self.host.inputs.named_icons.len() == named_icons.len()
             && unique(named_icons.iter().map(|(name, _)| name))
             && named_icons
                 .iter()
-                .all(|(name, icon)| self.named_icons.get(*name) == Some(icon))
-            && self.cursors.len() == cursors.len()
+                .all(|(name, icon)| self.host.inputs.named_icons.get(*name) == Some(icon))
+            && self.host.inputs.cursors.len() == cursors.len()
             && unique(cursors.iter().map(|(k, _)| k))
             && cursors
                 .iter()
-                .all(|(digest, icon)| self.cursors.get(digest) == Some(icon))
-            && self.bus.material_bindings.is_empty()
+                .all(|(digest, icon)| self.host.inputs.cursors.get(digest) == Some(icon))
+            && self.bundle.bus.material_bindings.is_empty()
             && materials.is_empty()
-            && self.virtual_revisions.keys().all(|adapter| {
-                let old = self.virtual_adapters.get(adapter);
+            && self.bundle.virtual_revisions.keys().all(|adapter| {
+                let old = self.host.virtual_adapters.get(adapter);
                 let next = virtual_adapters.and_then(|adapters| adapters.get(adapter));
                 match (old, next) {
                     (Some(old), Some(next)) => old.same_admitted_snapshot(next),
@@ -693,48 +715,53 @@ impl MountedBundle {
                     _ => false,
                 }
             })
-            && self.virtual_measured_capacity == virtual_measured_capacity
-            && self.profile == profile
-            && self.environment == environment
-            && self.input_roles == input_roles
-            && self.presentation_seat == presentation_seat
-            && self.capture_properties == capture_properties
+            && self.host.inputs.virtual_measured_capacity == virtual_measured_capacity
+            && self.host.inputs.profile == profile
+            && self.host.environment == environment
+            && self.host.inputs.input_roles == input_roles
+            && self.host.inputs.presentation_seat == presentation_seat
+            && self.host.inputs.capture_properties == capture_properties
             && super::reload::PriorOwnershipSnapshot::new(self).matches_package(package)
-            && self.entry.allow_incomplete_parameters == allow_incomplete_parameters
-            && self.inherited_row_themes.as_slice() == inherited_row_themes
+            && self.host.inputs.entry.allow_incomplete_parameters == allow_incomplete_parameters
+            && self.bundle.inherited_row_themes.as_slice() == inherited_row_themes
             && self
+                .host
+                .inputs
                 .entry
                 .schema_names
                 .iter()
                 .map(smol_str::SmolStr::as_str)
                 .eq(schema_names.iter().copied())
             && self
+                .host
+                .inputs
                 .entry
                 .parameters
                 .iter()
                 .map(|(name, value)| (name.as_str(), value))
                 .eq(parameters.iter().map(|(name, value)| (*name, value)))
-            && self.record_fields.len() == record_fields.len()
+            && self.bundle.record_fields.len() == record_fields.len()
             && unique(record_fields.iter().map(|(k, _)| k))
             && record_fields.iter().all(|(ty, names)| {
-                self.record_fields.get(ty).is_some_and(|fields| {
+                self.bundle.record_fields.get(ty).is_some_and(|fields| {
                     fields
                         .iter()
                         .map(smol_str::SmolStr::as_str)
                         .eq(names.iter().copied())
                 })
             })
-            && self.bus.externs.len() == extern_paths.len()
+            && self.bundle.bus.externs.len() == extern_paths.len()
             && self
+                .bundle
                 .bus
                 .externs
                 .values()
                 .all(|external| extern_paths.contains(&external.path))
-            && self.bus.action_keys.len() == actions.len()
+            && self.bundle.bus.action_keys.len() == actions.len()
             && unique(actions.iter())
             && actions
                 .iter()
-                .all(|name| self.bus.action_keys.contains_key(*name))
+                .all(|name| self.bundle.bus.action_keys.contains_key(*name))
     }
 
     pub(crate) fn same_global_provenance(&self, bundle: &FretBundle) -> bool {
@@ -744,7 +771,7 @@ impl MountedBundle {
     fn same_linkage(&self, bundle: &FretBundle) -> bool {
         use SectionKind::*;
 
-        let old = &self.bundle;
+        let old = &self.bundle.program;
         if old.header().binding_hash != bundle.header().binding_hash
             || old.admission() != bundle.admission()
             || old.header().uses_hdr_color != bundle.header().uses_hdr_color
@@ -768,13 +795,13 @@ impl MountedBundle {
         }
         let symbols = if old.asset_count() != 0
             || old.font_count() != 0
-            || self.schema_count != 0
+            || self.bundle.schema_count != 0
             || old.section(I18nCatalog).is_some()
-            || self.pools.counts.text_metrics_base != 0
+            || self.bundle.pools.counts.text_metrics_base != 0
         {
             old.symbol_count()
         } else {
-            self.rom.symbol_limit
+            self.bundle.rom.symbol_limit
         };
         old.same_symbol_prefix(bundle, symbols) && old.same_locales(bundle)
     }
@@ -798,11 +825,16 @@ impl MountedBundle {
         } = prepared;
         // Preflight every fallible target before mutating mount or tree state.
         if rom.is_none() && !ink_edits.patches.is_empty() {
-            if Arc::strong_count(&self.rom) != 1 || Arc::weak_count(&self.rom) != 0 {
+            if Arc::strong_count(&self.bundle.rom) != 1 || Arc::weak_count(&self.bundle.rom) != 0 {
                 return Err(rom::INVALID.into());
             }
             for patch in &ink_edits.patches {
-                let owner = self.rom.owners.get(&patch.owner).ok_or(rom::INVALID)?;
+                let owner = self
+                    .bundle
+                    .rom
+                    .owners
+                    .get(&patch.owner)
+                    .ok_or(rom::INVALID)?;
                 if patch.bindings.start > patch.bindings.end
                     || patch.bindings.end as usize > owner.bindings.len()
                 {
@@ -811,7 +843,11 @@ impl MountedBundle {
             }
         }
         for prepared_node in &nodes {
-            let node = self.nodes.get(prepared_node.index).ok_or(rom::INVALID)?;
+            let node = self
+                .bundle
+                .nodes
+                .get(prepared_node.index)
+                .ok_or(rom::INVALID)?;
             if tree.kind(node.node).is_none() {
                 return Err(super::tree_error(fret_core::TreeError::MissingNode));
             }
@@ -821,9 +857,9 @@ impl MountedBundle {
             }
         }
         if let Some(rom) = rom {
-            self.rom = rom;
+            self.bundle.rom = rom;
         } else if !ink_edits.patches.is_empty() {
-            let rom = Arc::get_mut(&mut self.rom).ok_or(rom::INVALID)?;
+            let rom = Arc::get_mut(&mut self.bundle.rom).ok_or(rom::INVALID)?;
             let mut cursor = 0;
             while cursor < ink_edits.patches.len() {
                 let owner_id = ink_edits.patches[cursor].owner;
@@ -866,39 +902,44 @@ impl MountedBundle {
         let static_ink_base = ink_edits.bases.map(|[_, next]| next);
         // The reverse of this exact image pair has the same changed DAGs. The weak
         // identity keeps the proof tied to the verified bytes without retaining them.
-        self.lifecycle.presentation_sites.reverse_ink_edit =
+        self.bundle.lifecycle.presentation_sites.reverse_ink_edit =
             reverse_dags.map(|dags| ReverseInkEdit {
-                previous: self.bundle.image_ref(),
+                previous: self.bundle.program.image_ref(),
                 edits: ink_edits.reverse(),
                 dags,
             });
-        self.bundle = bundle;
+        self.bundle.program = bundle;
         #[cfg(feature = "source")]
         self.refresh_node_sources(tree);
         self.refresh_event_source_metadata();
         if let Some(pools) = pools {
-            self.pools = pools;
+            self.bundle.pools = pools;
             if let Some(owner) = self.publication_owner() {
                 self.refresh_token_readbacks(store, owner);
             }
         } else if let Some(base) = static_ink_base {
-            Arc::make_mut(&mut self.pools).counts.static_ink_base = base;
+            Arc::make_mut(&mut self.bundle.pools).counts.static_ink_base = base;
         }
         if let Some(base) = static_ink_base {
-            self.end.static_ink_base = base;
+            self.bundle.end.static_ink_base = base;
         }
         self.publish_presentation_nodes(tree, store, nodes, preserve_entrances)?;
         self.publish_motion_faults(store);
         if relink {
-            let previous = self.lifecycle.invalidation.take();
+            let previous = self.bundle.lifecycle.invalidation.take();
             self.bind_invalidation(tree, store);
-            if let (Some(next), Some(previous)) = (&mut self.lifecycle.invalidation, previous) {
+            if let (Some(next), Some(previous)) =
+                (&mut self.bundle.lifecycle.invalidation, previous)
+            {
                 next.inherit_pending(store, previous);
             }
         } else {
-            self.lifecycle.scroll_queries.invalidate_style_values();
+            self.bundle
+                .lifecycle
+                .scroll_queries
+                .invalidate_style_values();
         }
-        self.host_schema_pin = self.host_schema_pin.or(host_schema_pin);
+        self.host.inputs.host_schema_pin = self.host.inputs.host_schema_pin.or(host_schema_pin);
         Ok(())
     }
 }
@@ -1096,7 +1137,7 @@ fn diff_owner_solid_inks(
         return None;
     }
     let owner = header.short(0).ok()?;
-    let records = mount.rom.owners.get(&owner)?.record_bytes;
+    let records = mount.bundle.rom.owners.get(&owner)?.record_bytes;
     if old.record(records).ok()?.0 != new.record(records).ok()?.0 {
         return None;
     }

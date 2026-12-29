@@ -183,7 +183,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) {
-        let environment = store.surface_environment(self.tree, self.source_info().surface);
+        let environment = store.surface_environment(self.tree_id(), self.source_info().surface);
         self.source_info_mut().bundle_projection_error =
             self.update_row(tree, store, None, environment).err();
         self.finish_control_update(store);
@@ -266,7 +266,7 @@ impl MountedBundle {
         if self.root() == NodeId::default() {
             return Err(VirtualRowPoolError::Detached);
         }
-        let environment = store.surface_environment(self.tree, self.source_info().surface);
+        let environment = store.surface_environment(self.tree_id(), self.source_info().surface);
         let admission = match update {
             PoolSlotUpdate::Reload => Some(ReconcileAdmission::Standalone),
             PoolSlotUpdate::Rebind => Some(ReconcileAdmission::RowWindow),
@@ -418,7 +418,7 @@ impl MountedBundle {
                 .ok_or(VirtualRowPoolError::IncompatibleTemplate)?;
             let inherited_row_themes = theme_hashes(&self.source_info().row_themes);
             let options = BundleMountOptions {
-                environment: store.surface_environment(self.tree, self.source_info().surface),
+                environment: store.surface_environment(self.tree_id(), self.source_info().surface),
                 inherited_row_themes: &inherited_row_themes,
                 ..Default::default()
             };
@@ -451,7 +451,7 @@ impl MountedBundle {
         self.row_has_pending_projection(
             tree,
             store,
-            store.surface_environment(self.tree, self.source_info().surface),
+            store.surface_environment(self.tree_id(), self.source_info().surface),
         )
     }
 

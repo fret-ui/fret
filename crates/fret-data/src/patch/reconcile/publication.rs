@@ -509,7 +509,7 @@ impl DataStore {
                     "mount belongs to a different UI tree",
                 )?;
                 Span::default().ensure(
-                    mount.store == self.id(),
+                    mount.store_id() == self.id(),
                     "mount belongs to a different DataStore",
                 )?;
             }
@@ -558,6 +558,9 @@ impl DataStore {
             }
         }
         for group in &mut *groups {
+            for mount in &mut group.mounts {
+                mount.discard_staged_text_hashes();
+            }
             group.tree.begin_editor_publication();
             group.tree.begin_style_reconciliation();
         }
@@ -610,6 +613,9 @@ impl DataStore {
         if let Err(error) = projection {
             for group in &mut *groups {
                 group.tree.finish_editor_publication(false);
+                for mount in &mut group.mounts {
+                    mount.discard_staged_text_hashes();
+                }
                 if let Some(input) = group.input.take() {
                     group.tree.restore_published_input(input);
                 }
@@ -638,6 +644,9 @@ impl DataStore {
                     }
                 }
                 tree.finish_editor_publication(true);
+                for mount in &mut group.mounts {
+                    mount.commit_staged_text_hashes(tree);
+                }
                 store.flush(tree);
                 if batch.frame.metrics.is_none() && !batch.layout_feedback {
                     store.settle_focus_requests(tree, None);
@@ -1049,7 +1058,7 @@ fn prepare_bundle_candidate(
                 store,
                 BundleReconcile {
                     force: force
-                        || mount.children_dirty
+                        || mount.children_dirty()
                         || dormant.is_some()
                         || !outputs.is_empty()
                         || controllers.pending(tree, store, mount),

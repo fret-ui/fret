@@ -167,9 +167,9 @@ enum Refresh<'a> {
 impl MountedBundle {
     pub(in crate::runtime::mount) fn style_image(&self) -> Image<'_> {
         Image {
-            bundle: &self.bundle,
-            rom: &self.rom,
-            pools: &self.pools,
+            bundle: &self.bundle.program,
+            rom: &self.bundle.rom,
+            pools: &self.bundle.pools,
         }
     }
 
@@ -178,8 +178,8 @@ impl MountedBundle {
         instance: usize,
         hash: u64,
     ) -> Option<NodeId> {
-        std::iter::successors(self.instances.get(instance), |frame| {
-            self.instances.get(frame.lexical_parent?)
+        std::iter::successors(self.bundle.instances.get(instance), |frame| {
+            self.bundle.instances.get(frame.lexical_parent?)
         })
         .find_map(|frame| frame.handles.get(&hash).map(|&(_, node)| node))
     }
@@ -190,7 +190,7 @@ impl MountedBundle {
         store: &DataStore,
         initial: bool,
     ) {
-        let rom = std::sync::Arc::clone(&self.rom);
+        let rom = std::sync::Arc::clone(&self.bundle.rom);
         for &id in &rom.globals {
             let owner = &rom.owners[&id];
             let declaration = &owner.records[0];
@@ -201,12 +201,13 @@ impl MountedBundle {
             }
             for binding in owner.refs(declaration) {
                 if let Some(slot) = binding.slot
-                    && (declaration.tag != rom::STATE || !self.globals.contains_key(&slot))
+                    && (declaration.tag != rom::STATE || !self.bundle.globals.contains_key(&slot))
                 {
                     if declaration.tag == rom::STATE {
                         let inputs = Inputs::app(self, store, None, None, Some(tree));
-                        let value = owned(&self.bundle, binding, &inputs, tree).unwrap_or_default();
-                        self.globals.insert(slot, value);
+                        let value =
+                            owned(&self.bundle.program, binding, &inputs, tree).unwrap_or_default();
+                        self.bundle.globals.insert(slot, value);
                     } else {
                         self.global_sample(slot, binding.dag, tree, store);
                     }
@@ -225,8 +226,9 @@ impl MountedBundle {
         // Before subscriptions are installed, component arguments and live bindings
         // can only see their lexical direction and theme after the first projection.
         // Settle both cold and staged trees before installing portals and queries.
-        if self.lifecycle.invalidation.is_none()
+        if self.bundle.lifecycle.invalidation.is_none()
             && self
+                .bundle
                 .instances
                 .iter()
                 .any(|frame| !frame.actuals.is_empty() || !frame.live_bindings.is_empty())
@@ -243,9 +245,9 @@ impl MountedBundle {
         store: &DataStore,
     ) -> Result<(), BundleError> {
         self.refresh_globals(tree, store, false);
-        if self.port_schedule.is_empty() {
-            for index in 0..self.instances.len() {
-                if self.instances.get(index).is_some() {
+        if self.bundle.port_schedule.is_empty() {
+            for index in 0..self.bundle.instances.len() {
+                if self.bundle.instances.get(index).is_some() {
                     self.refresh_instance(index, store, tree)?;
                 }
             }
@@ -284,10 +286,11 @@ impl MountedBundle {
         store: &DataStore,
         scratch: &mut fret_core::runtime::FrameScratchBytes,
     ) -> Result<PreparedNode, BundleError> {
-        let node = &self.nodes[index];
+        let node = &self.bundle.nodes[index];
         let mut reads = PropertyReads::new();
-        let capture = self.capture_properties
+        let capture = self.host.inputs.capture_properties
             || self
+                .bundle
                 .lifecycle
                 .tables
                 .inspected_node
@@ -354,7 +357,7 @@ impl MountedBundle {
         nodes: Vec<PreparedNode>,
         preserve_entrances: bool,
     ) -> Result<(), BundleError> {
-        self.last_flush_nodes = nodes.len();
+        self.scratch.last_flush_nodes = nodes.len();
         for PreparedNode {
             faults,
             index,
@@ -378,10 +381,11 @@ impl MountedBundle {
             typography_reset,
         } in nodes
         {
-            let node = &mut self.nodes[index];
+            let node = &mut self.bundle.nodes[index];
             let id = node.node;
-            self.lower_faults.append(faults);
-            self.lifecycle
+            self.host.lower_faults.append(faults);
+            self.bundle
+                .lifecycle
                 .tables
                 .publish_scroll_bounce(tree, id, scroll_bounce);
             let split_lead = style.w == Some(fret_core::layout::AxisSizing::SplitLead);
@@ -405,7 +409,8 @@ impl MountedBundle {
             }
             let computed = computed.map(|boxed| *boxed).unwrap_or_default();
             if node.host_slot.is_some() {
-                let resolved = computed.resolve_style(style, density, id, &mut self.lower_faults);
+                let resolved =
+                    computed.resolve_style(style, density, id, &mut self.host.lower_faults);
                 if node.host_slot_style.as_deref() != Some(&resolved) {
                     tree.node_mut(id)
                         .map_err(tree_error)?
@@ -413,22 +418,23 @@ impl MountedBundle {
                         .map_err(tree_error)?;
                     node.host_slot_style = Some(Box::new(resolved));
                 }
-                self.lifecycle.tables.computed_styles.remove(&id);
+                self.bundle.lifecycle.tables.computed_styles.remove(&id);
             } else {
                 let authored_display = style.display_mode;
                 computed.publish(
                     style,
                     density,
                     &mut tree.node_mut(id).map_err(tree_error)?,
-                    &mut self.lifecycle.tables.computed_styles,
-                    &mut self.lower_faults,
+                    &mut self.bundle.lifecycle.tables.computed_styles,
+                    &mut self.host.lower_faults,
                 )?;
                 // Plain layout ancestors can gate a controller's exported descendants.
                 if node
                     .authored_display
                     .is_some_and(|old| old != authored_display)
                 {
-                    self.lifecycle
+                    self.bundle
+                        .lifecycle
                         .control_changes
                         .pending()
                         .changed_properties
@@ -450,37 +456,34 @@ impl MountedBundle {
             tree.set_node_typography_reset(id, typography_reset);
             tree.project_node_typography(id, typography.metrics, typography.overrides);
             typography.publish_paints(tree, id);
-            match text {
-                Some(StagedEditorText::Public(text)) => {
-                    let reference = fret_core::runtime::StrRef::from_rom(0, text.len() as u32)
+            if let Some(text) = text {
+                let value: &str = match &text {
+                    StagedEditorText::Public(value) => value,
+                    StagedEditorText::Secret(value) => value,
+                };
+                if let Some(origin) = store.mounted_text_origin(tree, id) {
+                    tree.apply_bound_editor_text(id, value, origin);
+                    node.projected_text_hash = None;
+                } else if matches!(text, StagedEditorText::Secret(_))
+                    || tree.text_edit(id).is_some()
+                {
+                    let (hash, changed) = paint::secret_editor_text_changed(
+                        tree,
+                        id,
+                        value,
+                        node.projected_text_hash,
+                    );
+                    if !changed || paint::set_secret_editor_text(tree, id, value)? {
+                        node.projected_text_hash = Some(hash);
+                    } else {
+                        self.scratch.staged_text_hashes.push((id, hash));
+                    }
+                } else {
+                    let reference = fret_core::runtime::StrRef::from_rom(0, value.len() as u32)
                         .ok_or(rom::INVALID)?;
-                    if let Some(origin) = store.mounted_text_origin(tree, id) {
-                        tree.apply_bound_editor_text(id, &text, origin);
-                    } else {
-                        if tree.text_edit(id).is_some() {
-                            paint::set_secret_editor_text(tree, id, &text)?;
-                        } else {
-                            tree.set_node_text_from_str_ref(id, text.as_bytes(), reference);
-                        }
-                    }
+                    tree.set_node_text_from_str_ref(id, value.as_bytes(), reference);
+                    node.projected_text_hash = Some(fret_loader::blake3_64(value.as_bytes()));
                 }
-                Some(StagedEditorText::Secret(text)) => {
-                    if let Some(origin) = store.mounted_text_origin(tree, id) {
-                        tree.apply_bound_editor_text(id, &text, origin);
-                        node.projected_text_hash = None;
-                    } else {
-                        let (hash, changed) = paint::secret_editor_text_changed(
-                            tree,
-                            id,
-                            &text,
-                            node.projected_text_hash,
-                        );
-                        if !changed || paint::set_secret_editor_text(tree, id, &text)? {
-                            node.projected_text_hash = Some(hash);
-                        }
-                    }
-                }
-                None => {}
             }
             if max_lines.is_some() || truncate {
                 tree.set_node_text_leaf_options(
@@ -507,9 +510,9 @@ impl MountedBundle {
                 None => 0,
             };
             if let Some(digest) = cursor_asset {
-                self.lifecycle.tables.node_cursors.insert(id, digest);
+                self.bundle.lifecycle.tables.node_cursors.insert(id, digest);
             } else {
-                self.lifecycle.tables.node_cursors.remove(&id);
+                self.bundle.lifecycle.tables.node_cursors.remove(&id);
             }
             if let Some(motion) = motion {
                 let empty = Effects::default();
@@ -527,26 +530,32 @@ impl MountedBundle {
                     origin,
                     preserve_entrances,
                 );
-                settle_motion(node, motion, &mut self.motion_faults);
+                settle_motion(node, motion, &mut self.host.motion_faults);
             }
-            if !properties.is_empty() || self.lifecycle.tables.properties.contains_key(&id) {
+            if !properties.is_empty() || self.bundle.lifecycle.tables.properties.contains_key(&id) {
                 let previous = self
+                    .bundle
                     .lifecycle
                     .tables
                     .properties
                     .remove(&id)
                     .unwrap_or_default();
-                if self.capture_properties
+                if self.host.inputs.capture_properties
                     && !PropertySample::active_values_match(&previous, &properties)
                 {
-                    self.lifecycle
+                    self.bundle
+                        .lifecycle
                         .control_changes
                         .pending()
                         .changed_properties
                         .insert(id);
                 }
                 if !properties.is_empty() {
-                    self.lifecycle.tables.properties.insert(id, properties);
+                    self.bundle
+                        .lifecycle
+                        .tables
+                        .properties
+                        .insert(id, properties);
                 }
             }
             self.publish_texture_sample(index, tree, store, textures);
@@ -562,7 +571,7 @@ impl MountedBundle {
         store: &DataStore,
         scratch: &mut fret_core::runtime::FrameScratchBytes,
     ) -> Result<StagedEditorText, BundleError> {
-        let node = &self.nodes[index];
+        let node = &self.bundle.nodes[index];
         let mut reads = PropertyReads::new();
         let mut projection = Projection::new(node, self, tree, None, None, &mut reads, false);
         projection.staged_text = Some(None);
@@ -587,8 +596,8 @@ impl MountedBundle {
         let mut has_icons = false;
         // Resolve a single nested editor at structural binding time. A group keeps its
         // own focus-within state and only borrows the editor's visual field flags.
-        let instances = &self.instances;
-        for node in self.nodes.iter_mut() {
+        let instances = &self.bundle.instances;
+        for node in self.bundle.nodes.iter_mut() {
             if tree.kind(node.node).is_none() {
                 continue;
             }
@@ -664,8 +673,8 @@ impl MountedBundle {
         store: &DataStore,
         index: usize,
     ) -> Result<(), BundleError> {
-        let mut usage = std::mem::take(&mut self.mod_frame_usage);
-        let mut computed = std::mem::take(&mut self.lifecycle.tables.computed_styles);
+        let mut usage = std::mem::take(&mut self.host.mod_frame_usage);
+        let mut computed = std::mem::take(&mut self.bundle.lifecycle.tables.computed_styles);
         let result = self.refresh_one_node(
             index,
             tree,
@@ -673,8 +682,8 @@ impl MountedBundle {
             (&mut usage, &mut computed, &mut PropertyReads::new()),
             Refresh::Bindings,
         );
-        self.mod_frame_usage = usage;
-        self.lifecycle.tables.computed_styles = computed;
+        self.host.mod_frame_usage = usage;
+        self.bundle.lifecycle.tables.computed_styles = computed;
         result
     }
 
@@ -684,7 +693,7 @@ impl MountedBundle {
         store: &mut DataStore,
         refresh: Refresh<'_>,
     ) -> Result<(), BundleError> {
-        let Some(mut dirty) = self.lifecycle.invalidation.take() else {
+        let Some(mut dirty) = self.bundle.lifecycle.invalidation.take() else {
             self.refresh_values(tree, store)?;
             self.publish_computed_readbacks(store, true);
             if refresh == Refresh::Frame {
@@ -695,17 +704,21 @@ impl MountedBundle {
             self.refresh_event_inputs();
             return Ok(());
         };
-        let nodes = &self.lifecycle.control_changes;
-        self.lifecycle.tables.frozen_bindings.retain(|&node| {
-            if tree.is_exiting_snapshot(node) {
-                true
-            } else {
-                if let Some(index) = nodes.node_index(node) {
-                    dirty.mark_node(index);
+        let nodes = &self.bundle.lifecycle.control_changes;
+        self.bundle
+            .lifecycle
+            .tables
+            .frozen_bindings
+            .retain(|&node| {
+                if tree.is_exiting_snapshot(node) {
+                    true
+                } else {
+                    if let Some(index) = nodes.node_index(node) {
+                        dirty.mark_node(index);
+                    }
+                    false
                 }
-                false
-            }
-        });
+            });
         if let Some(owner) = self.binding_owner()
             && let Some(changes) = store.mount_changes_mut(owner)
             && !changes.resumed_bindings.is_empty()
@@ -720,7 +733,10 @@ impl MountedBundle {
         }
         dirty.relink_mods(self, tree, store);
         dirty.collect(self, store, tree);
-        self.lifecycle.queries.collect_matches(tree, &mut dirty);
+        self.bundle
+            .lifecycle
+            .queries
+            .collect_matches(tree, &mut dirty);
         dirty.update_values(self, store, tree);
         let result = (|| {
             if refresh == Refresh::Frame {
@@ -729,12 +745,12 @@ impl MountedBundle {
             dirty.collect_pseudo(self, tree);
             self.publish_projection(tree, store, Some(&mut dirty), refresh)?;
             if refresh == Refresh::Frame {
-                dirty.collect_query_definitions(&mut self.lifecycle.queries);
+                dirty.collect_query_definitions(&mut self.bundle.lifecycle.queries);
                 self.refresh_query_scopes(tree, store, Some(&mut dirty))?;
             }
             Ok(())
         })();
-        self.lifecycle.invalidation = Some(dirty);
+        self.bundle.lifecycle.invalidation = Some(dirty);
         if result.is_ok() {
             self.publish_computed_readbacks(store, false);
         }
@@ -748,7 +764,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<(), crate::BlueprintError> {
-        if !self.lifecycle.scroll_queries.needs_sync(tree) {
+        if !self.bundle.lifecycle.scroll_queries.needs_sync(tree) {
             return Ok(());
         }
         self.check_owner_identity(tree, store)
@@ -762,49 +778,45 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<(), BundleError> {
-        if !self.lifecycle.scroll_queries.needs_sync(tree) {
+        if !self.bundle.lifecycle.scroll_queries.needs_sync(tree) {
             return Ok(());
         }
-        self.lifecycle.scroll_queries.collect(tree);
-        let mut pending = std::mem::take(&mut self.lifecycle.scroll_queries.pending);
+        self.bundle.lifecycle.scroll_queries.collect(tree);
+        let mut pending = std::mem::take(&mut self.bundle.lifecycle.scroll_queries.pending);
         if pending.is_empty() {
-            self.lifecycle.scroll_queries.pending = pending;
+            self.bundle.lifecycle.scroll_queries.pending = pending;
             return Ok(());
         }
-        let mut usage = std::mem::take(&mut self.mod_frame_usage);
-        let mut computed = std::mem::take(&mut self.lifecycle.tables.computed_styles);
+        let mut usage = std::mem::take(&mut self.host.mod_frame_usage);
+        let mut computed = std::mem::take(&mut self.bundle.lifecycle.tables.computed_styles);
         let mut reads = PropertyReads::new();
         pending.sort_unstable();
         pending.dedup();
-        let mut dirty = self.lifecycle.invalidation.take();
+        let mut dirty = self.bundle.lifecycle.invalidation.take();
         let result = pending.iter().try_for_each(|&index| {
-            self.last_flush_nodes += 1;
+            self.scratch.last_flush_nodes += 1;
             // Cached samples contain values but no key dependencies. Re-read
             // all bindings on keyed nodes to replace the entire watch set.
-            let capturing = dirty.as_mut().is_some_and(|d| d.begin_node(self, index));
-            let result = self.refresh_one_node(
+            let capture = dirty.as_mut().and_then(|d| d.node_capture(self, index));
+            self.refresh_one_node(
                 index,
                 tree,
                 store,
                 (&mut usage, &mut computed, &mut reads),
-                if capturing {
+                if capture.is_some() {
                     Refresh::Bindings
                 } else {
                     Refresh::Scroll
                 },
-            );
-            if let Some(d) = &mut dirty {
-                d.finish_node(self, index);
-            }
-            result
+            )
         });
-        self.lifecycle.invalidation = dirty;
+        self.bundle.lifecycle.invalidation = dirty;
         if result.is_ok() {
             pending.clear();
         }
-        self.lifecycle.scroll_queries.pending = pending;
-        self.mod_frame_usage = usage;
-        self.lifecycle.tables.computed_styles = computed;
+        self.bundle.lifecycle.scroll_queries.pending = pending;
+        self.host.mod_frame_usage = usage;
+        self.bundle.lifecycle.tables.computed_styles = computed;
         result
     }
 
@@ -815,15 +827,15 @@ impl MountedBundle {
         dirty: Option<&mut Invalidation>,
         refresh: Refresh<'_>,
     ) -> Result<(), BundleError> {
-        let mut usage = std::mem::take(&mut self.mod_frame_usage);
-        let mut computed = std::mem::take(&mut self.lifecycle.tables.computed_styles);
+        let mut usage = std::mem::take(&mut self.host.mod_frame_usage);
+        let mut computed = std::mem::take(&mut self.bundle.lifecycle.tables.computed_styles);
         let result = self.refresh_nodes(tree, store, &mut usage, &mut computed, dirty, refresh);
-        self.closing_layers.clear();
-        self.mod_frame_usage = usage;
-        self.lifecycle.tables.computed_styles = computed;
+        self.scratch.closing_layers.clear();
+        self.host.mod_frame_usage = usage;
+        self.bundle.lifecycle.tables.computed_styles = computed;
         result?;
         self.refresh_scroll_reveals(tree, store);
-        if !self.lifecycle.tables.pseudo_previews.is_empty() {
+        if !self.bundle.lifecycle.tables.pseudo_previews.is_empty() {
             self.refresh_pseudo_preview(tree, store)?;
         }
         Ok(())
@@ -852,30 +864,26 @@ impl MountedBundle {
         self.prune_mod_usage(tree);
         let mut reads = PropertyReads::new();
         let mut next = 0;
-        self.last_flush_nodes = 0;
-        self.motion_faults = [0; 2];
+        self.scratch.last_flush_nodes = 0;
+        self.host.motion_faults = [0; 2];
         while let Some(index) = match &mut dirty {
             Some(dirty) => dirty.next_node(next),
-            None => (next..self.nodes.len()).find(|&index| self.nodes.get(index).is_some()),
+            None => (next..self.bundle.nodes.len())
+                .find(|&index| self.bundle.nodes.get(index).is_some()),
         } {
             next = index + 1;
-            self.last_flush_nodes += 1;
-            let previous = &self.nodes[index];
+            self.scratch.last_flush_nodes += 1;
+            let previous = &self.bundle.nodes[index];
             let (visible, context) = (previous.visible, previous.theme_context);
             let previous_direction = tree.authored_layout_direction(previous.node);
             let exiting =
                 previous.features.has(Features::PORTAL) && tree.is_exiting_snapshot(previous.node);
-            if let Some(dirty) = &mut dirty {
-                dirty.begin_node(self, index);
+            {
+                let _capture = dirty.as_mut().and_then(|d| d.node_capture(self, index));
+                self.refresh_one_node(index, tree, store, (usage, computed, &mut reads), refresh)?;
             }
-            let result =
-                self.refresh_one_node(index, tree, store, (usage, computed, &mut reads), refresh);
             if let Some(dirty) = &mut dirty {
-                dirty.finish_node(self, index);
-            }
-            result?;
-            if let Some(dirty) = &mut dirty {
-                let node = &self.nodes[index];
+                let node = &self.bundle.nodes[index];
                 dirty.mark_effects(node, index);
                 if node.visible != visible || exiting && !tree.is_exiting_snapshot(node.node) {
                     self.mark_descendants(tree, node.node, dirty);
@@ -894,7 +902,7 @@ impl MountedBundle {
                 dirty.collect_pseudo(self, tree);
                 dirty.update_values(self, store, tree);
                 for reader in dirty.take_editor_readers(updated, index) {
-                    dirty.begin_node(self, reader);
+                    let capture = dirty.node_capture(self, reader);
                     let result = self.refresh_one_node(
                         reader,
                         tree,
@@ -902,14 +910,14 @@ impl MountedBundle {
                         (usage, computed, &mut reads),
                         refresh,
                     );
-                    dirty.finish_node(self, reader);
+                    drop(capture);
                     result?;
-                    self.last_flush_nodes += 1;
-                    dirty.mark_effects(&self.nodes[reader], reader);
+                    self.scratch.last_flush_nodes += 1;
+                    dirty.mark_effects(&self.bundle.nodes[reader], reader);
                 }
             }
         }
-        for layer in self.mods.iter_mut().filter(|layer| layer.active) {
+        for layer in self.host.mods.iter_mut().filter(|layer| layer.active) {
             let sample = *layer.usage.get_or_insert_with(|| {
                 let mut sample = ModFrameUsage::default();
                 sample.resources.font_atlas_bytes = u64::from(layer.summary.font_atlas_bytes);
@@ -925,17 +933,18 @@ impl MountedBundle {
     }
 
     fn prune_mod_usage(&mut self, tree: &UiTree) {
-        if self.mods.is_empty() {
-            self.mod_removals = None;
+        if self.host.mods.is_empty() {
+            self.host.mod_removals = None;
             return;
         }
         let cursor = self
+            .host
             .mod_removals
             .get_or_insert_with(|| tree.removal_cursor());
         match tree.drain_removals(cursor) {
             Ok(removed) => {
                 for node in removed {
-                    for layer in &mut self.mods {
+                    for layer in &mut self.host.mods {
                         if layer.node_usage.remove(&node).is_some() {
                             layer.usage = None;
                         }
@@ -943,7 +952,7 @@ impl MountedBundle {
                 }
             }
             Err(_) => {
-                for layer in &mut self.mods {
+                for layer in &mut self.host.mods {
                     layer
                         .node_usage
                         .retain(|&node, _| tree.kind(node).is_some());
@@ -954,7 +963,7 @@ impl MountedBundle {
     }
 
     fn publish_mod_node_usage(&mut self, node: NodeId, usage: &[ModFrameUsage]) {
-        for (layer, &sample) in self.mods.iter_mut().zip(usage) {
+        for (layer, &sample) in self.host.mods.iter_mut().zip(usage) {
             let changed = if sample == ModFrameUsage::default() {
                 layer.node_usage.remove(&node).is_some()
             } else {
@@ -978,14 +987,14 @@ impl MountedBundle {
         ),
         refresh: Refresh<'_>,
     ) -> Result<(), BundleError> {
-        let node = self.nodes.get(index).ok_or(rom::INVALID)?.node;
+        let node = self.bundle.nodes.get(index).ok_or(rom::INVALID)?.node;
         usage.fill(ModFrameUsage::default());
         if let Some(changes) = self
             .binding_owner()
             .and_then(|owner| store.mount_changes(owner))
             && changes.has_subtree_bindings()
-            && std::iter::successors(Some(index), |&index| self.nodes[index].parent)
-                .any(|index| changes.suspends_bindings(self.nodes[index].node))
+            && std::iter::successors(Some(index), |&index| self.bundle.nodes[index].parent)
+                .any(|index| changes.suspends_bindings(self.bundle.nodes[index].node))
         {
             return Ok(());
         }
@@ -993,65 +1002,68 @@ impl MountedBundle {
             self.publish_mod_node_usage(node, usage);
             self.publish_texture_sample(index, tree, store, Default::default());
             self.publish_icon_sample(index, tree, None);
-            self.lifecycle.tables.node_cursors.remove(&node);
+            self.bundle.lifecycle.tables.node_cursors.remove(&node);
             self.record_control_node(node, index, false);
             return Ok(());
         }
         if matches!(refresh, Refresh::Frame | Refresh::Streaming(_))
-            && self.nodes[index].features.has(Features::PORTAL)
+            && self.bundle.nodes[index].features.has(Features::PORTAL)
         {
             self.settle_portal_presence(index, tree, store)?;
         }
-        if !self.nodes[index].exiting && tree.is_exiting_snapshot(node)
-            || crate::store::in_closing_layer(tree, node, &self.closing_layers)
-            || (self.tree == tree.id()
+        if !self.bundle.nodes[index].exiting && tree.is_exiting_snapshot(node)
+            || crate::store::in_closing_layer(tree, node, &self.scratch.closing_layers)
+            || (self.host.tree == tree.id()
                 && crate::store::in_closing_layer(tree, node, store.closing_layers()))
         {
-            self.lifecycle.tables.node_cursors.remove(&node);
-            self.lifecycle.tables.frozen_bindings.insert(node);
-            if std::iter::successors(self.nodes[index].parent, |&parent| {
-                self.nodes[parent].parent
+            self.bundle.lifecycle.tables.node_cursors.remove(&node);
+            self.bundle.lifecycle.tables.frozen_bindings.insert(node);
+            if std::iter::successors(self.bundle.nodes[index].parent, |&parent| {
+                self.bundle.nodes[parent].parent
             })
-            .any(|parent| self.nodes[parent].exiting)
+            .any(|parent| self.bundle.nodes[parent].exiting)
             {
                 self.record_control_node(node, index, false);
             }
             return Ok(());
         }
-        let retained = &self.nodes[index];
+        let retained = &self.bundle.nodes[index];
         let hidden_by_parent = retained
             .parent
-            .is_some_and(|parent| !self.nodes[parent].visible);
+            .is_some_and(|parent| !self.bundle.nodes[parent].visible);
         if hidden_by_parent
             && (retained.exiting || !super::super::resources::is_texture_primitive(&retained.tag))
         {
             if !tree.is_exiting_snapshot(node) {
                 self.publish_mod_node_usage(node, usage);
             }
-            self.nodes[index].visible = false;
-            self.lifecycle.tables.node_cursors.remove(&node);
+            self.bundle.nodes[index].visible = false;
+            self.bundle.lifecycle.tables.node_cursors.remove(&node);
             self.record_control_node(node, index, true);
             return Ok(());
         }
         // Texture samples stay current in a hidden subtree. Run the same cascade
         // as for a visible texture node with its presentation suppressed.
         let present = !hidden_by_parent && gates_pass(self, &retained.gates, store, tree, index);
-        if self.nodes[index].features.has(Features::COMMAND_CONTEXT) {
+        if self.bundle.nodes[index]
+            .features
+            .has(Features::COMMAND_CONTEXT)
+        {
             self.refresh_command_context(index, tree, store, present);
         }
-        if self.nodes[index].exiting {
+        if self.bundle.nodes[index].exiting {
             if present {
                 self.cancel_portal_exit(tree, node);
-                self.nodes[index].visible = true;
+                self.bundle.nodes[index].visible = true;
             } else if tree.animation_running(node) {
                 self.record_control_node(node, index, false);
                 return Ok(());
             } else {
                 tree.clear_completed_exit(node);
             }
-            self.nodes[index].exiting = false;
+            self.bundle.nodes[index].exiting = false;
         }
-        let retained = &mut self.nodes[index];
+        let retained = &mut self.bundle.nodes[index];
         if tree.is_exiting_snapshot(node) {
             self.record_control_node(node, index, false);
             return Ok(());
@@ -1061,7 +1073,7 @@ impl MountedBundle {
             retained.visible = false;
             if tree.start_branch_exit(node) {
                 retained.exiting = true;
-                self.lifecycle.tables.node_cursors.remove(&node);
+                self.bundle.lifecycle.tables.node_cursors.remove(&node);
                 self.record_control_node(node, index, false);
                 return Ok(());
             }
@@ -1070,23 +1082,25 @@ impl MountedBundle {
         self.record_control_node(node, index, true);
         self.refresh_theme(index, store, tree)?;
         let previous_presence = self.published_presence(index);
-        let retained = &self.nodes[index];
+        let retained = &self.bundle.nodes[index];
         let mut controller_properties = retained.captures_control_properties().then(|| {
             std::mem::take(
-                self.lifecycle
+                self.bundle
+                    .lifecycle
                     .tables
                     .control_properties
                     .entry(node)
                     .or_default(),
             )
         });
-        let capture = self.capture_properties
+        let capture = self.host.inputs.capture_properties
             || self
+                .bundle
                 .lifecycle
                 .tables
                 .inspected_node
                 .is_some_and(|id| id.node == node && id.is_live_in(tree));
-        let samples = capture.then(|| std::mem::take(&mut self.property_scratch));
+        let samples = capture.then(|| std::mem::take(&mut self.scratch.property_scratch));
         let result = self.refresh_node(
             index,
             store,
@@ -1110,13 +1124,15 @@ impl MountedBundle {
             if properties.iter().any(|property| {
                 property.previous.as_ref() != property.active.then_some(&property.published.value)
             }) {
-                self.lifecycle
+                self.bundle
+                    .lifecycle
                     .control_changes
                     .pending()
                     .changed_properties
                     .insert(node);
             }
             *self
+                .bundle
                 .lifecycle
                 .tables
                 .control_properties
@@ -1139,83 +1155,105 @@ impl MountedBundle {
             authored_semantics_mask,
             authored_display,
             projected_text_hash,
+            staged_text_hash,
             motion,
             drag,
             properties,
             host_slot_style,
             scroll_bounce,
         } = result?;
-        self.lower_faults.append(faults);
-        self.lifecycle
+        self.host.lower_faults.append(faults);
+        self.bundle
+            .lifecycle
             .tables
             .publish_scroll_bounce(tree, node, scroll_bounce);
         self.publish_mod_node_usage(node, usage);
         self.publish_icon_sample(index, tree, icon);
         self.publish_texture_sample(index, tree, store, textures);
-        if ensure_visible.is_some() || self.lifecycle.tables.scroll_reveals.contains_key(&node) {
+        if ensure_visible.is_some()
+            || self
+                .bundle
+                .lifecycle
+                .tables
+                .scroll_reveals
+                .contains_key(&node)
+        {
             self.update_scroll_reveal(tree, node, ensure_visible);
         }
         if let Some(digest) = cursor_asset.filter(|_| visible) {
-            self.lifecycle.tables.node_cursors.insert(node, digest);
+            self.bundle
+                .lifecycle
+                .tables
+                .node_cursors
+                .insert(node, digest);
         } else {
-            self.lifecycle.tables.node_cursors.remove(&node);
+            self.bundle.lifecycle.tables.node_cursors.remove(&node);
         }
         if capture {
             let mut previous = self
+                .bundle
                 .lifecycle
                 .tables
                 .properties
                 .insert(node, properties)
                 .unwrap_or_default();
             // Read references use frame ordinals, which can change when keyed rows move.
-            if self.capture_properties
+            if self.host.inputs.capture_properties
                 && !PropertySample::active_values_match(
                     &previous,
-                    &self.lifecycle.tables.properties[&node],
+                    &self.bundle.lifecycle.tables.properties[&node],
                 )
             {
-                self.lifecycle
+                self.bundle
+                    .lifecycle
                     .control_changes
                     .pending()
                     .changed_properties
                     .insert(node);
             }
             previous.clear();
-            if previous.capacity() > self.property_scratch.capacity() {
-                self.property_scratch = previous;
+            if previous.capacity() > self.scratch.property_scratch.capacity() {
+                self.scratch.property_scratch = previous;
             }
         }
         let next_presence = self.published_presence(index);
         if previous_presence != next_presence {
             let closing = previous_presence == Some(true) && next_presence == Some(false);
-            self.presence_changes.push(node);
+            self.scratch.presence_changes.push(node);
             if closing {
                 self.freeze_closing_layers(tree, index);
             }
         }
-        if drag != DragConfig::default() || self.lifecycle.tables.drag.contains_key(&node) {
-            let previous = self.lifecycle.tables.drag.remove(&node).unwrap_or_default();
+        if drag != DragConfig::default() || self.bundle.lifecycle.tables.drag.contains_key(&node) {
+            let previous = self
+                .bundle
+                .lifecycle
+                .tables
+                .drag
+                .remove(&node)
+                .unwrap_or_default();
             drag.apply(
                 tree,
                 node,
                 &previous,
-                std::sync::Arc::downgrade(&self.lifetime),
+                std::sync::Arc::downgrade(&self.host.lifetime),
             );
             if drag != DragConfig::default() {
-                self.lifecycle.tables.drag.insert(node, drag);
+                self.bundle.lifecycle.tables.drag.insert(node, drag);
             }
         }
-        if self.nodes[index]
+        if self.bundle.nodes[index]
             .authored_display
             .is_some_and(|old| old != authored_display)
         {
-            self.lifecycle
+            self.bundle
+                .lifecycle
                 .control_changes
                 .pending()
                 .changed_properties
                 .insert(node);
         }
-        let node = &mut self.nodes[index];
+        let node = &mut self.bundle.nodes[index];
         node.visible = visible;
         node.transform = transform;
         node.gradient = gradient;
@@ -1226,10 +1264,13 @@ impl MountedBundle {
         node.authored_semantics_mask = authored_semantics_mask;
         node.authored_display = Some(authored_display);
         node.projected_text_hash = projected_text_hash;
+        if let Some(hash) = staged_text_hash {
+            self.scratch.staged_text_hashes.push((node.node, hash));
+        }
         if let Some(style) = host_slot_style {
             node.host_slot_style = Some(style);
         }
-        settle_motion(node, motion, &mut self.motion_faults);
+        settle_motion(node, motion, &mut self.host.motion_faults);
         Ok(())
     }
 
@@ -1239,9 +1280,10 @@ impl MountedBundle {
         store: &DataStore,
         tree: &mut UiTree,
     ) -> Result<(), BundleError> {
-        let instance = self.instances.get(index).ok_or(rom::INVALID)?;
+        let instance = self.bundle.instances.get(index).ok_or(rom::INVALID)?;
         for ordinal in 0..instance.actuals.len() {
             let actual = *self
+                .bundle
                 .instances
                 .get(index)
                 .and_then(|i| i.actuals.get(ordinal))
@@ -1253,16 +1295,19 @@ impl MountedBundle {
                 actual.theme_parent,
                 Some(tree),
             );
-            let value = owned(&self.bundle, actual.binding, &inputs, tree).unwrap_or_default();
-            self.instances
+            let value =
+                owned(&self.bundle.program, actual.binding, &inputs, tree).unwrap_or_default();
+            self.bundle
+                .instances
                 .get_mut(index)
                 .ok_or(rom::INVALID)?
                 .parameters
                 .insert(actual.slot, value);
         }
-        let instance = self.instances.get(index).ok_or(rom::INVALID)?;
+        let instance = self.bundle.instances.get(index).ok_or(rom::INVALID)?;
         for ordinal in 0..instance.live_bindings.len() {
             let live = *self
+                .bundle
                 .instances
                 .get(index)
                 .and_then(|i| i.live_bindings.get(ordinal))
@@ -1285,8 +1330,8 @@ impl MountedBundle {
         let (source, theme_parent, binding) = live.input(Some(target));
         let inputs = Inputs::app(self, store, source, theme_parent, Some(tree))
             .with_default_root_font_size();
-        let value = owned(&self.bundle, binding, &inputs, tree).unwrap_or_default();
-        let instance = &mut self.instances[target];
+        let value = owned(&self.bundle.program, binding, &inputs, tree).unwrap_or_default();
+        let instance = &mut self.bundle.instances[target];
         if opcode == fret_loader::OP_LOAD_CONTEXT {
             instance.contexts.insert(slot, value);
         } else {
@@ -1300,7 +1345,7 @@ impl MountedBundle {
         store: &DataStore,
         tree: &mut UiTree,
     ) -> Result<(), BundleError> {
-        let node = self.nodes.get(index).ok_or(rom::INVALID)?;
+        let node = self.bundle.nodes.get(index).ok_or(rom::INVALID)?;
         if node.theme_scope.is_none() {
             return Ok(());
         }
@@ -1318,8 +1363,12 @@ impl MountedBundle {
                 node.theme_parent,
                 Some(tree),
             );
-            let result =
-                vm::evaluate_with(&self.bundle, prop.binding.dag, &input, tree, |result, _| {
+            let result = vm::evaluate_with(
+                &self.bundle.program,
+                prop.binding.dag,
+                &input,
+                tree,
+                |result, _| {
                     let value = result.value();
                     let mut next = smallvec::SmallVec::<[u64; 4]>::new();
                     if let Some(name) = value.as_u64() {
@@ -1332,14 +1381,16 @@ impl MountedBundle {
                         next.extend((0..n).filter_map(|i| value.field(i)?.as_u64()));
                     }
                     Ok::<_, BundleError>(next)
-                });
-            if let Some(result) = self.lower_faults.vm(node.node, "theme", result) {
+                },
+            );
+            if let Some(result) = self.host.lower_faults.vm(node.node, "theme", result) {
                 themes = result?;
             }
         }
-        for id in self.lifecycle.attachments.patches(index) {
+        for id in self.bundle.lifecycle.attachments.patches(index) {
             let ctx = self
                 .bundle
+                .program
                 .theme_patches()
                 .get(id.patch_index().ok_or(rom::INVALID)?)
                 .ok_or(rom::INVALID)?;
@@ -1347,14 +1398,19 @@ impl MountedBundle {
         }
         if themes == node.themes
             && node.theme_scope.is_some_and(|scope| {
-                tree.theme_contrast_sources(scope) == self.pools.theme_contrast(&themes)
+                tree.theme_contrast_sources(scope) == self.bundle.pools.theme_contrast(&themes)
             })
         {
             return Ok(());
         }
-        let previous_coverage = self.pools.theme_coverage(&node.themes);
-        self.nodes[index].publish_theme_selection(themes, &self.pools, previous_coverage, tree)?;
-        self.motion_generation = self.motion_generation.wrapping_add(1);
+        let previous_coverage = self.bundle.pools.theme_coverage(&node.themes);
+        self.bundle.nodes[index].publish_theme_selection(
+            themes,
+            &self.bundle.pools,
+            previous_coverage,
+            tree,
+        )?;
+        self.bundle.motion_generation = self.bundle.motion_generation.wrapping_add(1);
         self.refresh_event_theme(index);
         Ok(())
     }
@@ -1374,7 +1430,7 @@ impl MountedBundle {
             preserve_entrances,
         }: ProjectionOutput<'_>,
     ) -> Result<Published, BundleError> {
-        let node = self.nodes.get(index).ok_or(rom::INVALID)?;
+        let node = self.bundle.nodes.get(index).ok_or(rom::INVALID)?;
         let mut projection = Projection::new(node, self, tree, samples, control, reads, false);
         tree.prepare_style_projection(&mut projection.style);
         let visible = self.project_node(
@@ -1415,9 +1471,14 @@ impl MountedBundle {
             scroll_values,
         }: NodePass<'_>,
     ) -> Result<bool, BundleError> {
-        let node = &self.nodes[index];
+        let node = &self.bundle.nodes[index];
         let mut scope = Inputs::app(self, store, None, Some(index), Some(tree.tree()));
-        if let Some((sample, values)) = self.lifecycle.scroll_queries.inputs(index, tree.tree()) {
+        if let Some((sample, values)) = self
+            .bundle
+            .lifecycle
+            .scroll_queries
+            .inputs(index, tree.tree())
+        {
             scope.scroll = sample;
             if let Some(reuse) = scroll_values {
                 scope.scroll_values = Some((values, values.begin(reuse)));
@@ -1509,6 +1570,7 @@ impl MountedBundle {
         projection.property_origin = StyleOrigin::Caller;
         for cascade in super::LAYERS {
             for caller in self
+                .bundle
                 .lifecycle
                 .structure
                 .caller_styles
@@ -1516,7 +1578,7 @@ impl MountedBundle {
                 .into_iter()
                 .flatten()
             {
-                let owner = &image.rom.owners[&self.instances[caller.instance].owner];
+                let owner = &image.rom.owners[&self.bundle.instances[caller.instance].owner];
                 let mut input = Inputs::app(
                     self,
                     store,
@@ -1538,7 +1600,7 @@ impl MountedBundle {
         let present_for_mods =
             present && !projection.hidden && projection.style.display_mode != DisplayMode::None;
         if !node.parts.is_empty() && (present_for_mods || projection.inspect_only) {
-            for (layer_index, layer) in self.mods.iter().enumerate() {
+            for (layer_index, layer) in self.host.mods.iter().enumerate() {
                 if !layer.active
                     || tree.tree().mod_runtime_state(layer.id)
                         != Some(super::super::ModRuntimeState::Active)
@@ -1565,7 +1627,12 @@ impl MountedBundle {
             }
         }
         if !projection.inspect_only
-            && let Some(values) = self.lifecycle.tables.transition_values.get(&node.node)
+            && let Some(values) = self
+                .bundle
+                .lifecycle
+                .tables
+                .transition_values
+                .get(&node.node)
         {
             for (prop, ty, value) in values {
                 let builtin = BuiltinProp::from_name(prop.as_str()).ok_or(rom::INVALID)?;
@@ -1583,10 +1650,17 @@ impl MountedBundle {
             projection.motion.hide();
             projection.material = None;
         }
-        if let Some(placement) = self.lifecycle.tables.virtual_placements.get(&node.node) {
+        if let Some(placement) = self
+            .bundle
+            .lifecycle
+            .tables
+            .virtual_placements
+            .get(&node.node)
+        {
             placement.apply(&mut projection.style);
         }
         if self
+            .bundle
             .lifecycle
             .tables
             .virtual_scrolls
@@ -1604,7 +1678,7 @@ impl MountedBundle {
         tree: &mut vm::Scratch<'_>,
         projection: &mut Projection<'_>,
     ) -> Result<(), BundleError> {
-        let node = &self.nodes[index];
+        let node = &self.bundle.nodes[index];
         let image = scope.image;
         let bundle = image.bundle;
         let phase = |prop: &super::super::Property| {
@@ -1624,10 +1698,11 @@ impl MountedBundle {
                 {
                     continue;
                 }
-                let (_, matched) = self
-                    .lifecycle
-                    .queries
-                    .projection(index, property, tree.tree());
+                let (_, matched) =
+                    self.bundle
+                        .lifecycle
+                        .queries
+                        .projection(index, property, tree.tree());
                 let mut input = projection.projected_inputs(scope, node, tree.tree());
                 input.inherited_tier = layer;
                 if !projection
@@ -1664,7 +1739,8 @@ impl MountedBundle {
         projection.property_origin = StyleOrigin::Inline;
         for (property, prop) in node.props.iter().enumerate() {
             let (native_layout, matched) =
-                self.lifecycle
+                self.bundle
+                    .lifecycle
                     .queries
                     .projection(index, property, tree.tree());
             let mut input = projection.projected_inputs(scope, node, tree.tree());
@@ -1691,6 +1767,7 @@ impl MountedBundle {
                 )
             {
                 let owner = self
+                    .bundle
                     .instances
                     .get(prop.instance)
                     .and_then(|instance| image.rom.owners.get(&instance.owner))
@@ -1712,7 +1789,11 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         if let Some(index) = self.node_index(node) {
             let samples = self.sample_node(index, tree, store, false)?;
-            self.lifecycle.tables.properties.insert(node, samples);
+            self.bundle
+                .lifecycle
+                .tables
+                .properties
+                .insert(node, samples);
         }
         Ok(())
     }
@@ -1725,11 +1806,12 @@ impl MountedBundle {
         node: NodeId,
         name: &str,
     ) -> Option<UiValue> {
-        if self.store != store.id() || self.tree != tree.id() {
+        if self.host.store != store.id() || self.host.tree != tree.id() {
             return None;
         }
         let index = self.live_node_index(node)?;
         if !self
+            .bundle
             .lifecycle
             .invalidation
             .as_ref()
@@ -1737,12 +1819,17 @@ impl MountedBundle {
         {
             return self.active_property(store, node, name).cloned();
         }
-        let retained = &self.nodes[index];
+        let retained = &self.bundle.nodes[index];
         // A direct Boolean control input needs no speculative VM or cascade pass
         // when the node has no other source of declarations for that property.
         if retained.gates.is_empty()
-            && self.mods.is_empty()
-            && !self.lifecycle.structure.caller_styles.contains_key(&index)
+            && self.host.mods.is_empty()
+            && !self
+                .bundle
+                .lifecycle
+                .structure
+                .caller_styles
+                .contains_key(&index)
             && retained.props.iter().all(|prop| {
                 prop.guards.is_empty() && prop.binding.key != PropKey::Builtin(BuiltinProp::Skin)
             })
@@ -1769,6 +1856,7 @@ impl MountedBundle {
                 .map(|guard| (guard.instance, guard.dag)),
         );
         for caller in self
+            .bundle
             .lifecycle
             .structure
             .caller_styles
@@ -1776,7 +1864,7 @@ impl MountedBundle {
             .into_iter()
             .flatten()
         {
-            let owner = &self.rom.owners[&self.instances[caller.instance].owner];
+            let owner = &self.bundle.rom.owners[&self.bundle.instances[caller.instance].owner];
             for record in &owner.records[caller.record..owner.records[caller.record].end] {
                 dags.extend(
                     owner
@@ -1796,7 +1884,7 @@ impl MountedBundle {
             self,
             store,
             &mut vm::Scratch::Detached(tree, &mut bytes),
-            self.environment,
+            self.host.environment,
             |scratch, values| {
                 let mut reads = PropertyReads::new();
                 let mut projection = Projection::new(
@@ -1840,8 +1928,8 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         let mut samples = rustc_hash::FxHashMap::default();
         let mut paint = Vec::new();
-        if !self.lifecycle.tables.pseudo_previews.is_empty() {
-            for (index, node) in self.nodes.indexed() {
+        if !self.bundle.lifecycle.tables.pseudo_previews.is_empty() {
+            for (index, node) in self.bundle.nodes.indexed() {
                 if tree.kind(node.node).is_none() || tree.is_exiting_snapshot(node.node) {
                     continue;
                 }
@@ -1888,18 +1976,18 @@ impl MountedBundle {
             // Preview shares the paint compositor with motion. Active live writers keep ownership.
             if let Some(lease) = tree.lease_motion_sample(node, channel) {
                 if tree.write_leased_motion_sample(lease, Some(value)) {
-                    self.preview_paint.push(lease);
+                    self.scratch.preview_paint.push(lease);
                 } else {
                     tree.release_motion_sample(lease);
                 }
             }
         }
-        self.lifecycle.tables.preview_properties = samples;
+        self.bundle.lifecycle.tables.preview_properties = samples;
         Ok(())
     }
 
     pub(in crate::runtime::mount) fn release_preview_paint(&mut self, tree: &mut UiTree) {
-        for lease in self.preview_paint.drain(..) {
+        for lease in self.scratch.preview_paint.drain(..) {
             tree.release_motion_sample(lease);
         }
     }
@@ -1911,7 +1999,7 @@ impl MountedBundle {
         store: &DataStore,
         preview: bool,
     ) -> Result<Vec<PropertySample>, BundleError> {
-        let node = &self.nodes[index];
+        let node = &self.bundle.nodes[index];
         let mut reads = PropertyReads::new();
         let mut projection =
             Projection::new(node, self, tree, Some(Vec::new()), None, &mut reads, true);
@@ -2015,6 +2103,7 @@ struct Published {
     authored_semantics_mask: u32,
     authored_display: DisplayMode,
     projected_text_hash: Option<u64>,
+    staged_text_hash: Option<u64>,
     motion: motion::Projection,
     drag: DragConfig,
     properties: Vec<PropertySample>,
@@ -2041,23 +2130,22 @@ impl<'a> Projection<'a> {
         use fret_core::{ChangeSource, SeatId, behaviors::FocusCause};
         let mut origin = tree.motion_origin();
         if origin == (ChangeSource::Programmatic, SeatId::PRIMARY) {
-            let focused = tree
-                .focused_seats()
-                .filter(|(_, target)| {
-                    *target == node.node
-                        || node.visual_sources.iter().any(|source| {
-                            mount
-                                .instances
-                                .get(source.instance)
-                                .is_some_and(|instance| {
-                                    instance
-                                        .handles
-                                        .get(&source.target)
-                                        .is_some_and(|&(_, id)| id == *target)
-                                })
-                        })
-                })
-                .max_by_key(|(seat, _)| tree.focus_revision_for_seat(*seat));
+            let focused =
+                tree.focused_seats()
+                    .filter(|(_, target)| {
+                        *target == node.node
+                            || node.visual_sources.iter().any(|source| {
+                                mount.bundle.instances.get(source.instance).is_some_and(
+                                    |instance| {
+                                        instance
+                                            .handles
+                                            .get(&source.target)
+                                            .is_some_and(|&(_, id)| id == *target)
+                                    },
+                                )
+                            })
+                    })
+                    .max_by_key(|(seat, _)| tree.focus_revision_for_seat(*seat));
             if let Some((seat, _)) = focused {
                 let source = match tree.focus_cause_for_seat(seat) {
                     Some(FocusCause::Navigated | FocusCause::Pointer) => {
@@ -2072,11 +2160,13 @@ impl<'a> Projection<'a> {
                     .as_ref()
                     .and_then(|role| {
                         mount
+                            .host
+                            .inputs
                             .input_roles
                             .iter()
                             .find_map(|(name, seat)| (name == role).then_some(*seat))
                     })
-                    .unwrap_or(mount.presentation_seat);
+                    .unwrap_or(mount.host.inputs.presentation_seat);
             }
         }
         let mut style = node.defaults.style.clone();
@@ -2092,7 +2182,7 @@ impl<'a> Projection<'a> {
         }
         Self {
             style,
-            faults: mount.lower_faults.pending(inspect_only),
+            faults: mount.host.lower_faults.pending(inspect_only),
             computed: ComputedLengths::default(),
             key: None,
             typography: Default::default(),
@@ -2100,9 +2190,10 @@ impl<'a> Projection<'a> {
             typography_reset: tree.portal_host(node.node).is_some(),
             units: PixelUnits {
                 density: mount
+                    .host
                     .environment
                     .map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale),
-                view: mount.environment.map_or_else(
+                view: mount.host.environment.map_or_else(
                     || {
                         let size = tree
                             .local_bounds(tree.interaction_root(node.node))
@@ -2125,6 +2216,7 @@ impl<'a> Projection<'a> {
             ensure_visible: None,
             cursor_asset: None,
             reduced_transparency: mount
+                .host
                 .environment
                 .is_some_and(|env| env.reduced_transparency),
             split: None,
@@ -2133,6 +2225,7 @@ impl<'a> Projection<'a> {
             max_lines: None,
             truncate: false,
             projected_text_hash: node.projected_text_hash,
+            staged_text_hash: None,
             text_reveal: TextReveal::default(),
             selectable: false,
             hit: None,
@@ -2234,6 +2327,8 @@ impl<'a> Projection<'a> {
                                     &owned,
                                 )? {
                                     next_hash = Some(hash);
+                                } else {
+                                    self.staged_text_hash = Some(hash);
                                 }
                             } else {
                                 next_hash = Some(hash);
@@ -2411,7 +2506,11 @@ impl<'a> Projection<'a> {
                 bundle,
                 value,
                 (self.editor.is_some(), origin),
-                (node.projected_text_hash, &mut self.projected_text_hash),
+                (
+                    node.projected_text_hash,
+                    &mut self.projected_text_hash,
+                    &mut self.staged_text_hash,
+                ),
                 self.units,
             );
         }
@@ -2449,7 +2548,7 @@ impl<'a> Projection<'a> {
                         Some(UiValue::F64(0.0))
                     } else {
                         let expect_vec2 =
-                            crate::schema::registered_tag(&input.mount.tags, &node.tag)
+                            crate::schema::registered_tag(&input.mount.bundle.tags, &node.tag)
                                 .and_then(|spec| {
                                     let key = property_key(&node.tag, name);
                                     spec.properties()
@@ -2465,7 +2564,7 @@ impl<'a> Projection<'a> {
                         control_keyword_value(binding.key, value).or_else(|| {
                             super::super::events::controller_value(
                                 value,
-                                &input.mount.record_fields,
+                                &input.mount.bundle.record_fields,
                                 tree,
                                 input.image().0,
                                 previous,
@@ -3025,6 +3124,7 @@ impl<'a> Projection<'a> {
             authored_semantics_mask,
             authored_display,
             projected_text_hash: self.projected_text_hash,
+            staged_text_hash: self.staged_text_hash,
             motion: self.motion,
             drag: if visible {
                 DragConfig::from_properties(&self.drag_properties, |_| self.drag_preview)

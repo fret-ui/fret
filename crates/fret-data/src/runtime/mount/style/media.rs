@@ -174,14 +174,14 @@ impl MediaProjection {
             .and_then(|id| bundle.asset(id))
             .filter(|asset| asset.kind == 1);
         if let Some(texture) =
-            asset.and_then(|asset| input.mount.textures.get(&asset.digest).copied())
+            asset.and_then(|asset| input.mount.host.inputs.textures.get(&asset.digest).copied())
         {
             self.sprite.get_or_insert_default().texture = texture;
             self.inline_icon.asset = None;
         } else {
             self.sprite = None;
             self.inline_icon.asset = asset
-                .and_then(|asset| input.mount.icons.get(&asset.digest))
+                .and_then(|asset| input.mount.host.inputs.icons.get(&asset.digest))
                 .cloned();
         }
     }
@@ -211,6 +211,7 @@ impl MediaProjection {
                     self.inline_icon.name = Some(
                         input
                             .mount
+                            .bundle
                             .lifecycle
                             .tables
                             .published_icons
@@ -221,7 +222,7 @@ impl MediaProjection {
                     self.inline_icon.asset = input
                         .store()
                         .icon(name)
-                        .or_else(|| input.mount.named_icons.get(name))
+                        .or_else(|| input.mount.host.inputs.named_icons.get(name))
                         .cloned();
                 } else {
                     if self.inline_icon.name.is_some() {

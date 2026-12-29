@@ -104,14 +104,14 @@ impl TextureInputs {
         tree: &UiTree,
         store: &mut DataStore,
     ) -> Option<Arc<Self>> {
-        let mut paths = mount.pools.texture_paths.bind(store);
+        let mut paths = mount.bundle.pools.texture_paths.bind(store);
         paths.sort_unstable();
         let mut work = TextureWork {
             owner: mount.binding_owner(),
             ..Default::default()
         };
-        for (&node, textures) in &mount.lifecycle.tables.published_textures {
-            let binding_paths = textures.paths(&mount.pools.texture_paths, store);
+        for (&node, textures) in &mount.bundle.lifecycle.tables.published_textures {
+            let binding_paths = textures.paths(&mount.bundle.pools.texture_paths, store);
             if let (Some(index), Some(occupant)) = (mount.node_index(node), tree.occupant_id(node))
                 && binding_paths.iter().any(Option::is_some)
             {
@@ -485,6 +485,8 @@ impl MountedBundle {
     ) -> Option<TextureSample> {
         let asset = bundle.asset(id).filter(|asset| asset.kind == 2)?;
         let direct = self
+            .host
+            .inputs
             .textures
             .get(&asset.digest)
             .copied()
@@ -513,9 +515,9 @@ impl MountedBundle {
         store: &DataStore,
         textures: NodeTextures,
     ) {
-        let node = self.nodes[index].node;
-        if let Some(inputs) = &self.lifecycle.resources.texture_inputs {
-            let paths = textures.paths(&self.pools.texture_paths, store);
+        let node = self.bundle.nodes[index].node;
+        if let Some(inputs) = &self.bundle.lifecycle.resources.texture_inputs {
+            let paths = textures.paths(&self.bundle.pools.texture_paths, store);
             let binding = tree
                 .occupant_id(node)
                 .filter(|_| paths.iter().any(Option::is_some))
@@ -525,24 +527,36 @@ impl MountedBundle {
                     textures,
                     paths,
                 });
-            if binding.is_some() || self.lifecycle.tables.published_textures.contains_key(&node) {
+            if binding.is_some()
+                || self
+                    .bundle
+                    .lifecycle
+                    .tables
+                    .published_textures
+                    .contains_key(&node)
+            {
                 inputs.update(store, node, binding);
             }
         }
         if !textures.is_empty() {
-            self.lifecycle
+            self.bundle
+                .lifecycle
                 .tables
                 .published_textures
                 .insert(node, textures);
         } else {
-            self.lifecycle.tables.published_textures.remove(&node);
+            self.bundle
+                .lifecycle
+                .tables
+                .published_textures
+                .remove(&node);
         }
     }
 
     /// Returns the canonical asset URI for the winning declaration.
     pub fn asset_uri<'a>(&self, store: &'a DataStore, node: NodeId, name: &str) -> Option<&'a str> {
         self.ensure_mounted(store).ok()?;
-        let textures = self.lifecycle.tables.published_textures.get(&node)?;
+        let textures = self.bundle.lifecycle.tables.published_textures.get(&node)?;
         let tag = self.tag(node)?;
         let name = super::style::property_key(tag, name);
         let sample = if name == "fallback-texture" {
@@ -554,19 +568,20 @@ impl MountedBundle {
             super::style::property_matches(tag, prop.as_str(), &name).then_some(sample)?
         };
         crate::asset::binding_uri(
-            store.resolve_path(self.pools.texture_paths.path(store, sample.asset)?)?,
+            store.resolve_path(self.bundle.pools.texture_paths.path(store, sample.asset)?)?,
         )
     }
 
     pub(crate) fn node_resource_status(&self, node: NodeId) -> Option<fret_core::ResourceStatus> {
         self.node_index(node)?;
-        if let Some(inputs) = &self.lifecycle.resources.texture_inputs
+        if let Some(inputs) = &self.bundle.lifecycle.resources.texture_inputs
             && let Some(binding) = inputs.work().bindings.get(&node)
         {
             return Some(binding.textures.primary?.1.resolution.status());
         }
         Some(
-            self.lifecycle
+            self.bundle
+                .lifecycle
                 .tables
                 .published_textures
                 .get(&node)?

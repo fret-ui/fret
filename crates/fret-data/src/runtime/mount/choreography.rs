@@ -127,11 +127,15 @@ impl MountedBundle {
         store: &DataStore,
         environment: Option<crate::SurfaceEnvironment>,
     ) -> Result<(), BundleError> {
-        let Some(playback) = store.bundle_choreography.0.get(&(self.tree, self.root)) else {
+        let Some(playback) = store
+            .bundle_choreography
+            .0
+            .get(&(self.host.tree, self.bundle.root))
+        else {
             return Ok(());
         };
-        let environment = environment.or(self.host_environment);
-        for declaration in &self.choreography {
+        let environment = environment.or(self.host.host_environment);
+        for declaration in &self.bundle.choreography {
             let Some(player) = playback.players.get(&declaration.site) else {
                 continue;
             };
@@ -169,24 +173,26 @@ impl MountedBundle {
         let playback = store
             .bundle_choreography
             .0
-            .get(&(previous.tree, previous.root));
+            .get(&(previous.host.tree, previous.bundle.root));
         let mut prepared = PreparedChoreography {
             streaming_sites: streaming_instances.map(|_| BTreeMap::new()),
             ..Default::default()
         };
         let initial = Runtime::default();
-        for declaration in &self.choreography {
+        for declaration in &self.bundle.choreography {
             let prior = if let Some((instances, sites)) =
                 streaming_instances.zip(prepared.streaming_sites.as_mut())
             {
-                let identity = self.instances[declaration.instance].identity.streaming;
+                let identity = self.bundle.instances[declaration.instance]
+                    .identity
+                    .streaming;
                 instances
                     .get(&identity)
                     .copied()
                     .flatten()
                     .and_then(|index| {
                         let site = (
-                            previous.instances[index].identity.reload,
+                            previous.bundle.instances[index].identity.reload,
                             declaration.site.1.clone(),
                         );
                         let player = playback?.players.get(&site)?;
@@ -204,7 +210,7 @@ impl MountedBundle {
                     !replacement
                         || player.survives_reload(declaration, |target| {
                             playback.is_some_and(|playback| playback.exits.contains(&target))
-                                || self.choreography.iter().any(|declaration| {
+                                || self.bundle.choreography.iter().any(|declaration| {
                                     declaration.targets.values().any(|&index| {
                                         retained(index)
                                             .is_some_and(|node| generation(node) == target)
@@ -213,19 +219,20 @@ impl MountedBundle {
                         })
                 })
                 .map_or(&initial, |player| &player.runtime);
-            let view = (self.environment, None);
+            let view = (self.host.environment, None);
             let Some(observed) = declaration.observe(self, staging, store, view) else {
                 continue;
             };
             let mut targets = Targets::new(tree);
             if !replacement
                 && let Some(prior) = previous
+                    .bundle
                     .choreography
                     .iter()
                     .find(|prior| prior.site == declaration.site)
             {
                 for (name, &index) in &prior.targets {
-                    let node = &previous.nodes[index];
+                    let node = &previous.bundle.nodes[index];
                     if !declaration.targets.contains_key(name) && exits(node.node) {
                         targets.insert(name, Some(node.node), None, false, node.visible);
                     }
@@ -236,7 +243,7 @@ impl MountedBundle {
                 let was_visible = node.is_some_and(|node| {
                     previous
                         .node_index(node)
-                        .is_some_and(|old| previous.nodes[old].visible)
+                        .is_some_and(|old| previous.bundle.nodes[old].visible)
                 });
                 targets.insert(
                     name,
@@ -266,11 +273,11 @@ impl MountedBundle {
         if self.check_owner(tree, store).is_err() {
             return false;
         }
-        let Some(declaration) = self.choreography.iter().find(|declaration| {
+        let Some(declaration) = self.bundle.choreography.iter().find(|declaration| {
             declaration.site.1 == name
                 && self.scoped_instance_id(
                     root_instance,
-                    self.instances[declaration.instance].state_scope,
+                    self.bundle.instances[declaration.instance].state_scope,
                 ) == Some(instance)
         }) else {
             return false;
@@ -278,7 +285,7 @@ impl MountedBundle {
         let Some(player) = store
             .bundle_choreography
             .0
-            .get_mut(&(self.tree, self.root))
+            .get_mut(&(self.host.tree, self.bundle.root))
             .and_then(|playback| playback.players.get_mut(&declaration.site))
         else {
             return false;
@@ -293,8 +300,8 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         let mut declarations = Vec::new();
         let mut channels = BTreeSet::new();
-        for (instance, frame) in self.instances.indexed() {
-            let owner = &self.rom.owners[&frame.owner];
+        for (instance, frame) in self.bundle.instances.indexed() {
+            let owner = &self.bundle.rom.owners[&frame.owner];
             for (index, record) in owner
                 .children(0)
                 .filter(|(_, r)| r.tag == rom::COMPONENT_BODY)
@@ -306,6 +313,7 @@ impl MountedBundle {
                 };
                 let dag = self
                     .bundle
+                    .program
                     .dag(observer)
                     .filter(|dag| dag.owner == owner.id && dag.taint == TAINT_PUBLIC)
                     .ok_or(rom::INVALID)?;
@@ -313,10 +321,10 @@ impl MountedBundle {
                 let count = if ty == TY_BOOL_ID {
                     2
                 } else {
-                    let count = self.bundle.child_count(ty).ok_or(rom::INVALID)?;
-                    if self.bundle.nominal_kind(ty) != Some(NominalTypeKind::Enum)
+                    let count = self.bundle.program.child_count(ty).ok_or(rom::INVALID)?;
+                    if self.bundle.program.nominal_kind(ty) != Some(NominalTypeKind::Enum)
                         || ty & fret_loader::NULLABLE_TYPE_BIT != 0
-                        || (0..count).any(|slot| self.bundle.child_type(ty, slot).is_some())
+                        || (0..count).any(|slot| self.bundle.program.child_type(ty, slot).is_some())
                     {
                         return Err(rom::INVALID.into());
                     }
@@ -382,7 +390,11 @@ impl MountedBundle {
                                 ));
                             }
                             rom::MOTION_TARGET => {
-                                let name = self.bundle.string(item.handle).ok_or(rom::INVALID)?;
+                                let name = self
+                                    .bundle
+                                    .program
+                                    .string(item.handle)
+                                    .ok_or(rom::INVALID)?;
                                 let target =
                                     frame.named_handle(name).and_then(|id| self.node_index(id));
                                 if let Some(target) = target {
@@ -489,13 +501,19 @@ impl MountedBundle {
                         return Err(rom::INVALID.into());
                     }
                 }
-                let name = self.bundle.string(record.symbol).ok_or(rom::INVALID)?;
+                let name = self
+                    .bundle
+                    .program
+                    .string(record.symbol)
+                    .ok_or(rom::INVALID)?;
                 let mut inputs = SmallVec::<[_; 8]>::from_slice(&[(instance, observer)]);
                 for &target in targets.values() {
                     inputs.extend(
-                        std::iter::successors(Some(target), |&index| self.nodes[index].parent)
-                            .flat_map(|index| self.nodes[index].gates.iter())
-                            .map(|gate| (gate.instance, gate.dag)),
+                        std::iter::successors(Some(target), |&index| {
+                            self.bundle.nodes[index].parent
+                        })
+                        .flat_map(|index| self.bundle.nodes[index].gates.iter())
+                        .map(|gate| (gate.instance, gate.dag)),
                     );
                 }
                 let probe = BranchProbe::new(self, &inputs)?;
@@ -510,7 +528,7 @@ impl MountedBundle {
                 });
             }
         }
-        self.choreography = declarations;
+        self.bundle.choreography = declarations;
         Ok(())
     }
 
@@ -522,7 +540,7 @@ impl MountedBundle {
         tree: &mut UiTree,
     ) -> Result<CueSpec, BundleError> {
         let verify = |id, accepted: &[u16]| {
-            self.bundle.dag(id).is_some_and(|dag| {
+            self.bundle.program.dag(id).is_some_and(|dag| {
                 dag.owner == owner && dag.taint == TAINT_PUBLIC && accepted.contains(&dag.result_ty)
             })
         };
@@ -532,8 +550,8 @@ impl MountedBundle {
         {
             return Err(rom::INVALID.into());
         }
-        let cue = vm::evaluate_with(&self.bundle, cue, input, tree, |result, _| {
-            self.bundle.cue_id(result.value().as_asset()?)
+        let cue = vm::evaluate_with(&self.bundle.program, cue, input, tree, |result, _| {
+            self.bundle.program.cue_id(result.value().as_asset()?)
         })
         .ok()
         .flatten()
@@ -542,7 +560,7 @@ impl MountedBundle {
             HapticKind::None
         } else {
             use HapticKind as H;
-            vm::evaluate_with(&self.bundle, haptic, input, tree, |value, _| {
+            vm::evaluate_with(&self.bundle.program, haptic, input, tree, |value, _| {
                 style::enum_value(
                     value.value(),
                     &[
@@ -564,7 +582,7 @@ impl MountedBundle {
             None
         } else {
             Some(
-                vm::evaluate_with(&self.bundle, param, input, tree, |result, _| {
+                vm::evaluate_with(&self.bundle.program, param, input, tree, |result, _| {
                     style::number(result.value())
                 })
                 .ok()
@@ -586,12 +604,13 @@ impl MountedBundle {
             return Ok(Duration::ZERO);
         }
         self.bundle
+            .program
             .dag(dag)
             .filter(|dag| {
                 dag.owner == owner && dag.result_ty == TY_DURATION_ID && dag.taint == TAINT_PUBLIC
             })
             .ok_or(rom::INVALID)?;
-        let ms = vm::evaluate_with(&self.bundle, dag, input, tree, |value, _| {
+        let ms = vm::evaluate_with(&self.bundle.program, dag, input, tree, |value, _| {
             value.value().as_f64()
         })
         .ok()
@@ -607,7 +626,7 @@ impl MountedBundle {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        previous: Option<(&MountedBundle, bool)>,
+        previous: Option<(&super::MountedImage, bool)>,
     ) -> Result<(), BundleError> {
         self.update_choreography_with(tree, store, previous, None)
     }
@@ -616,15 +635,15 @@ impl MountedBundle {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        previous: Option<(&MountedBundle, bool)>,
+        previous: Option<(&super::MountedImage, bool)>,
         prepared: Option<PreparedChoreography>,
     ) -> Result<(), BundleError> {
-        let key = (tree.id(), self.root);
-        if self.choreography.is_empty() && !store.bundle_choreography.0.contains_key(&key) {
+        let key = (tree.id(), self.bundle.root);
+        if self.bundle.choreography.is_empty() && !store.bundle_choreography.0.contains_key(&key) {
             return Ok(());
         }
         let mut playback = std::mem::take(store.bundle_choreography.0.entry(key).or_default());
-        playback.lifetime = Arc::downgrade(&self.lifetime);
+        playback.lifetime = Arc::downgrade(&self.host.lifetime);
         let result = playback.update(self, tree, store, previous, prepared);
         if playback.players.is_empty() {
             store.bundle_choreography.0.remove(&key);
@@ -635,21 +654,24 @@ impl MountedBundle {
     }
 
     pub(super) fn forget_choreography(&self, store: &mut DataStore) {
-        store.bundle_choreography.0.remove(&(self.tree, self.root));
+        store
+            .bundle_choreography
+            .0
+            .remove(&(self.host.tree, self.bundle.root));
     }
 
     pub(super) fn holds_choreography_exit(&self, store: &DataStore, node: NodeId) -> bool {
         store
             .bundle_choreography
-            .holds_exit(self.tree, self.root, node)
+            .holds_exit(self.host.tree, self.bundle.root, node)
     }
 
     pub(super) fn choreography_targets(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.choreography.iter().flat_map(|declaration| {
+        self.bundle.choreography.iter().flat_map(|declaration| {
             declaration
                 .targets
                 .values()
-                .map(|&index| self.nodes[index].node)
+                .map(|&index| self.bundle.nodes[index].node)
         })
     }
 }
@@ -674,7 +696,7 @@ impl Declaration {
         store: &DataStore,
         (environment, probe): (Option<crate::SurfaceEnvironment>, Option<&ProbeValues>),
     ) -> Option<UiValue> {
-        let frame = &mount.instances[self.instance];
+        let frame = &mount.bundle.instances[self.instance];
         let input = Inputs::app(
             mount,
             store,
@@ -683,15 +705,20 @@ impl Declaration {
             Some(tree),
         )
         .with_structure_inputs(environment, probe);
-        let ordinal =
-            vm::evaluate_with(&mount.bundle, self.observer, &input, tree, |value, tree| {
+        let ordinal = vm::evaluate_with(
+            &mount.bundle.program,
+            self.observer,
+            &input,
+            tree,
+            |value, tree| {
                 let value = value.value();
                 value
                     .as_bool()
                     .map(u64::from)
                     .or_else(|| value.to_owned_value(tree, false).ok()?.as_u64())
-            })
-            .ok()??;
+            },
+        )
+        .ok()??;
         ordinal_value(ordinal)
     }
 }
@@ -711,8 +738,8 @@ fn target_visible(
     index: usize,
     (environment, probe): (Option<crate::SurfaceEnvironment>, Option<&ProbeValues>),
 ) -> bool {
-    std::iter::successors(Some(index), |&index| mount.nodes[index].parent).all(|index| {
-        let gates = &mount.nodes[index].gates;
+    std::iter::successors(Some(index), |&index| mount.bundle.nodes[index].parent).all(|index| {
+        let gates = &mount.bundle.nodes[index].gates;
         gates.is_empty() || {
             let inputs = Inputs::app(mount, store, None, Some(index), Some(tree))
                 .with_structure_inputs(environment, probe);
@@ -761,25 +788,25 @@ impl Playback {
         mount: &mut MountedBundle,
         tree: &mut UiTree,
         store: &DataStore,
-        previous: Option<(&MountedBundle, bool)>,
+        previous: Option<(&super::MountedImage, bool)>,
         mut prepared: Option<PreparedChoreography>,
     ) -> Result<(), BundleError> {
         let reduced = tree.reduced_motion();
         let privacy = store.privacy_generation();
         let (source, seat) = tree.motion_origin();
         let origin = Origin {
-            node: mount.root,
+            node: mount.bundle.root,
             source,
             seat,
             privacy_generation: privacy,
         };
-        if let Some(occupant) = tree.occupant_id(mount.root) {
-            self.nodes.insert(generation(mount.root), occupant);
+        if let Some(occupant) = tree.occupant_id(mount.bundle.root) {
+            self.nodes.insert(generation(mount.bundle.root), occupant);
         }
         let mut targets = SmallVec::<[Generation; 8]>::new();
-        for declaration in &mount.choreography {
+        for declaration in &mount.bundle.choreography {
             for &index in declaration.targets.values() {
-                let id = mount.nodes[index].node;
+                let id = mount.bundle.nodes[index].node;
                 if let Some(occupant) = tree.occupant_id(id) {
                     let target = generation(id);
                     self.nodes.insert(target, occupant);
@@ -806,7 +833,13 @@ impl Playback {
                     None => Some(site),
                 };
                 let reuse = next_site
-                    .and_then(|site| mount.choreography.iter().find(|decl| &decl.site == site))
+                    .and_then(|site| {
+                        mount
+                            .bundle
+                            .choreography
+                            .iter()
+                            .find(|decl| &decl.site == site)
+                    })
                     .is_some_and(|decl| {
                         player.survives_reload(decl, |generation| {
                             targets.contains(&generation) || output.exits.contains(&generation)
@@ -826,15 +859,15 @@ impl Playback {
                     .collect();
             }
         }
-        for declaration in &mount.choreography {
+        for declaration in &mount.bundle.choreography {
             let next = if let Some(prepared) = &mut prepared {
                 let Some(mut next) = prepared.updates.remove(&declaration.site) else {
                     continue;
                 };
-                next.rebind(|index| generation(mount.nodes[index].node));
+                next.rebind(|index| generation(mount.bundle.nodes[index].node));
                 next
             } else {
-                let view = (mount.environment, None);
+                let view = (mount.host.environment, None);
                 let Some(observed) = declaration.observe(mount, tree, store, view) else {
                     continue;
                 };
@@ -926,13 +959,13 @@ impl Playback {
         }
         self.nodes.retain(|id, _| {
             targets.contains(id)
-                || *id == generation(mount.root)
+                || *id == generation(mount.bundle.root)
                 || self
                     .players
                     .values()
                     .any(|p| p.runtime.generations().any(|target| target == *id))
         });
-        self.update_wake(tree, mount.root);
+        self.update_wake(tree, mount.bundle.root);
         Ok(())
     }
 }
@@ -1004,7 +1037,7 @@ impl<'a> Targets<'a> {
         view: (Option<crate::SurfaceEnvironment>, Option<&ProbeValues>),
     ) {
         for (name, &index) in &declaration.targets {
-            let retained = &mount.nodes[index];
+            let retained = &mount.bundle.nodes[index];
             if self.tree.kind(retained.node).is_some() {
                 let visible = target_visible(mount, self.tree, store, index, view);
                 self.insert(name, Some(retained.node), None, visible, retained.visible);
@@ -1188,12 +1221,15 @@ export component Main() {
         let options = BundleMountOptions::default().with_extern_paths(&paths);
         let mut mount = FretBundle::compile_single_module(source)?
             .mount("Main", &mut tree, &mut store, options)?;
-        let owner = (mount.tree, mount.root);
+        let owner = (mount.host.tree, mount.bundle.root);
         let root = mount.root_instance();
-        let declaration = &mount.choreography[0];
+        let declaration = &mount.bundle.choreography[0];
         let site = declaration.site.clone();
         let instance = mount
-            .scoped_instance_id(root, mount.instances[declaration.instance].state_scope)
+            .scoped_instance_id(
+                root,
+                mount.bundle.instances[declaration.instance].state_scope,
+            )
             .ok_or(rom::INVALID)?;
         assert!(mount.set_instance_clock_domain(
             &tree,
@@ -1217,7 +1253,7 @@ export component Main() {
         let next = FretBundle::compile_single_module(&revised)?;
         mount.reload_streaming(&next, "Main", &mut tree, &mut store, options)?;
 
-        let next_site = &mount.choreography[0].site;
+        let next_site = &mount.bundle.choreography[0].site;
         assert_ne!(&site, next_site);
         let playback = &store.bundle_choreography.0[&owner];
         assert_eq!(playback.players.len(), 1);

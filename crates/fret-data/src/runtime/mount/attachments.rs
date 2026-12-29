@@ -296,13 +296,13 @@ impl Mounted {
 impl MountedBundle {
     /// Returns the nominal endpoint on this live node, independently of its visual part.
     pub fn wire_attachment(&self, node: NodeId) -> Option<WireAttachment> {
-        let wire = self.nodes[self.live_node_index(node)?].wire;
+        let wire = self.bundle.nodes[self.live_node_index(node)?].wire;
         wire.is_present().then_some(wire)
     }
     /// Nearest structural controller for a nominal endpoint, including a self role.
     pub fn wire_owner(&self, node: NodeId) -> Option<NodeId> {
         let index = self.live_node_index(node)?;
-        let owner = self.nodes[*self.lifecycle.attachments.owners.get(&index)?].node;
+        let owner = self.bundle.nodes[*self.bundle.lifecycle.attachments.owners.get(&index)?].node;
         self.is_live_node(owner).then_some(owner)
     }
     /// Behavioral role from a nominal wire or a custom tag part.
@@ -311,7 +311,8 @@ impl MountedBundle {
     }
     /// Static patch installed at this lexical boundary.
     pub fn theme_patch_id(&self, node: NodeId) -> Option<abi::ThemeContextId> {
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .attachments
             .patches(self.node_index(node)?)
             .first()
@@ -320,6 +321,7 @@ impl MountedBundle {
     /// Returns the retained anchor of a same-tree subscription.
     pub fn state_scope_anchor(&self, node: NodeId, scope: u16) -> Option<NodeId> {
         let watch = self
+            .bundle
             .lifecycle
             .attachments
             .sites
@@ -327,12 +329,12 @@ impl MountedBundle {
             .consumers
             .iter()
             .find(|w| w.scope == scope)?;
-        Some(self.nodes.get(watch.anchor)?.node)
+        Some(self.bundle.nodes.get(watch.anchor)?.node)
     }
     pub(super) fn bind_attachments(&mut self) -> Result<(), BundleError> {
-        if self.lifecycle.attachments.sites.is_empty()
-            && !self.rom.attachments.has_wires()
-            && !self.nodes.iter().any(|n| n.part_name.is_some())
+        if self.bundle.lifecycle.attachments.sites.is_empty()
+            && !self.bundle.rom.attachments.has_wires()
+            && !self.bundle.nodes.iter().any(|n| n.part_name.is_some())
         {
             return Ok(());
         }
@@ -340,6 +342,7 @@ impl MountedBundle {
         let key = |id: u16| -> Result<_, LoadError> {
             let desc = self
                 .bundle
+                .program
                 .state_scopes()
                 .get(usize::from(id))
                 .ok_or(INVALID)?;
@@ -349,6 +352,7 @@ impl MountedBundle {
                         true,
                         abi::blake3_64(
                             self.bundle
+                                .program
                                 .string(desc.name_sym_id)
                                 .ok_or(INVALID)?
                                 .as_bytes(),
@@ -362,9 +366,9 @@ impl MountedBundle {
         let mut active = FxHashMap::default();
         let mut undo = Vec::new();
         let mut portal = None;
-        let mut boundaries: Vec<[Option<usize>; 51]> = Vec::with_capacity(self.nodes.len());
-        let mut boundary_specs = Vec::with_capacity(self.nodes.len());
-        for (index, node) in self.nodes.indexed() {
+        let mut boundaries: Vec<[Option<usize>; 51]> = Vec::with_capacity(self.bundle.nodes.len());
+        let mut boundary_specs = Vec::with_capacity(self.bundle.nodes.len());
+        for (index, node) in self.bundle.nodes.indexed() {
             while stack.last().map(|&(i, _, _)| i) != node.parent {
                 let (_, mark, previous) = stack.pop().ok_or(INVALID)?;
                 portal = previous;
@@ -379,7 +383,7 @@ impl MountedBundle {
             }
             stack.push((index, undo.len(), portal));
             let mut active_boundaries = node.parent.map_or([None; 51], |p| boundaries[p]);
-            let spec = crate::schema::registered_tag(&self.tags, &node.tag)
+            let spec = crate::schema::registered_tag(&self.bundle.tags, &node.tag)
                 .filter(|s| s.is_part_boundary());
             boundary_specs.push(spec.copied());
             if let Some(spec) = spec {
@@ -389,9 +393,10 @@ impl MountedBundle {
                 }
             }
             boundaries.push(active_boundaries);
-            if let Some(site) = self.lifecycle.attachments.sites.get_mut(&index) {
+            if let Some(site) = self.bundle.lifecycle.attachments.sites.get_mut(&index) {
                 if site.portal
                     || self
+                        .bundle
                         .lifecycle
                         .structure
                         .portal_sites
@@ -412,6 +417,7 @@ impl MountedBundle {
                     watch.anchor = anchor;
                 }
             } else if self
+                .bundle
                 .lifecycle
                 .structure
                 .portal_sites
@@ -436,21 +442,26 @@ impl MountedBundle {
                     .and_then(|root| boundary_specs[root].map(|spec| (root, spec)));
                 if let Some((root, spec)) = owner {
                     spec.wire_role(node.wire).ok_or(INVALID)?;
-                    self.lifecycle.attachments.owners.insert(index, root);
+                    self.bundle.lifecycle.attachments.owners.insert(index, root);
                 } else if let Some(spec) = self
+                    .bundle
                     .tags
                     .iter()
                     .find(|spec| spec.wire_id() == node.wire.controller_id())
                 {
                     spec.wire_role(node.wire).ok_or(INVALID)?;
-                    self.lifecycle.attachments.owners.insert(index, index);
+                    self.bundle
+                        .lifecycle
+                        .attachments
+                        .owners
+                        .insert(index, index);
                 }
             }
         }
         // Visual names are behavioral only inside custom tag boundaries. A nested
         // custom tag keeps its own parts even when a built-in surrounds it.
-        for (i, node) in self.nodes.iter_mut().enumerate() {
-            let owner = self.lifecycle.attachments.owners.get(&i).copied();
+        for (i, node) in self.bundle.nodes.iter_mut().enumerate() {
+            let owner = self.bundle.lifecycle.attachments.owners.get(&i).copied();
             let role = owner.and_then(|root| boundary_specs[root]?.wire_role(node.wire));
             let builtin_parent = node.part_name.is_some()
                 && node.parent.is_some_and(|parent| {
@@ -465,7 +476,8 @@ impl MountedBundle {
             if builtin_parent || owner.is_some() {
                 let next = role.filter(|_| owner != Some(i)).map(SmolStr::new);
                 if node.part_name != next {
-                    self.lifecycle
+                    self.bundle
+                        .lifecycle
                         .attachments
                         .visual
                         .insert(i, std::mem::replace(&mut node.part_name, next));
@@ -475,13 +487,14 @@ impl MountedBundle {
                 node.self_part = role.map(SmolStr::new);
             }
             if let Some(wire) = self
+                .bundle
                 .lifecycle
                 .attachments
                 .sites
                 .get(&i)
                 .and_then(|site| site.multi_role)
             {
-                let spec = crate::schema::registered_tag(&self.tags, &node.tag)
+                let spec = crate::schema::registered_tag(&self.bundle.tags, &node.tag)
                     .filter(|spec| spec.wire_id() == wire.controller_id())
                     .ok_or(INVALID)?;
                 node.self_part = Some(SmolStr::new(spec.wire_role(wire).ok_or(INVALID)?));
@@ -499,28 +512,28 @@ impl MountedBundle {
         new: usize,
         previous: &[Option<usize>],
     ) -> bool {
-        let left = self.lifecycle.attachments.sites.get(&old);
-        let right = next.lifecycle.attachments.sites.get(&new);
+        let left = self.bundle.lifecycle.attachments.sites.get(&old);
+        let right = next.bundle.lifecycle.attachments.sites.get(&new);
         // A role added or removed can reuse the visual node. The reload plan
         // retires its session before rebinding. Distinct endpoints cannot share a node.
-        if self.nodes[old].wire.is_present()
-            && next.nodes[new].wire.is_present()
-            && self.nodes[old].wire != next.nodes[new].wire
+        if self.bundle.nodes[old].wire.is_present()
+            && next.bundle.nodes[new].wire.is_present()
+            && self.bundle.nodes[old].wire != next.bundle.nodes[new].wire
         {
             return false;
         }
-        if left.is_none() && right.is_none() && self.nodes[old].wire.is_absent() {
+        if left.is_none() && right.is_none() && self.bundle.nodes[old].wire.is_absent() {
             return true;
         }
-        if self.nodes[old].wire.is_present()
-            && let Some(&owner) = next.lifecycle.attachments.owners.get(&new)
+        if self.bundle.nodes[old].wire.is_present()
+            && let Some(&owner) = next.bundle.lifecycle.attachments.owners.get(&new)
         {
             let prior = if owner == new {
                 Some(old)
             } else {
                 previous[owner]
             };
-            if self.lifecycle.attachments.owners.get(&old).copied() != prior {
+            if self.bundle.lifecycle.attachments.owners.get(&old).copied() != prior {
                 return false;
             }
         }
@@ -530,9 +543,10 @@ impl MountedBundle {
             && a.iter().zip(b).all(|(a, b)| {
                 let name = |m: &Self, id: u16| {
                     m.bundle
+                        .program
                         .state_scopes()
                         .get(usize::from(id))
-                        .and_then(|scope| m.bundle.string(scope.name_sym_id))
+                        .and_then(|scope| m.bundle.program.string(scope.name_sym_id))
                         .map(|s| abi::blake3_64(s.as_bytes()))
                 };
                 (match (name(self, a.scope), name(next, b.scope)) {
@@ -552,6 +566,7 @@ impl MountedBundle {
         tree: &super::UiTree,
     ) -> Option<bool> {
         let watch = self
+            .bundle
             .lifecycle
             .attachments
             .sites
@@ -561,7 +576,7 @@ impl MountedBundle {
         if mask == 0 || mask & !watch.mask != 0 {
             return None;
         }
-        let anchor = self.nodes.get(watch.anchor)?.node;
+        let anchor = self.bundle.nodes.get(watch.anchor)?.node;
         let observed = tree.pseudo_state(anchor) | self.preview_pseudo(tree, anchor);
         Some((observed.bits() & mask == mask) != watch.negated)
     }

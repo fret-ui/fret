@@ -548,22 +548,22 @@ impl FretBundle {
 
 impl MountedBundle {
     pub(crate) fn allows_incomplete_parameters(&self) -> bool {
-        self.entry.allow_incomplete_parameters
+        self.host.inputs.entry.allow_incomplete_parameters
     }
 
     /// The current verified image, including its descriptor and type tables.
     pub fn bundle(&self) -> &FretBundle {
-        &self.bundle
+        &self.bundle.program
     }
 
     /// Name of the mounted entry.
     pub fn entry_name(&self) -> &str {
-        &self.entry.name
+        &self.host.inputs.entry.name
     }
 
     /// The App's host ABI fingerprint.
     pub fn host_schema_hash(&self) -> [u8; 16] {
-        self.bundle.header().binding_hash
+        self.bundle.program.header().binding_hash
     }
 
     /// Reports missing seeds in the mounted entry's static template closure, sorted by key.
@@ -572,28 +572,28 @@ impl MountedBundle {
         &self,
         store: &DataStore,
     ) -> Result<Vec<UnseededExtern<'_>>, BundleError> {
-        if self.store != store.id() {
+        if self.host.store != store.id() {
             return Err(owner_error());
         }
-        self.bundle.check_seeds(
-            &self.rom,
+        self.bundle.program.check_seeds(
+            &self.bundle.rom,
             self.entry_name(),
             store,
-            Some(&self.virtual_adapters),
+            Some(&self.host.virtual_adapters),
         )
     }
 
     /// All declared externs, regardless of whether the host bound their paths.
     pub fn externs(&self) -> Result<Vec<BundleExtern<'_>>, BundleError> {
-        self.bundle.reflect_externs(&self.rom)
+        self.bundle.program.reflect_externs(&self.bundle.rom)
     }
 
     /// All declared actions, regardless of whether the host registered them.
     pub fn actions(&self) -> Vec<BundleAction<'_>> {
-        let mut actions = self.bundle.actions();
+        let mut actions = self.bundle.program.actions();
         for action in &mut actions {
             if action.name.is_none() {
-                action.name = self.bus.action_keys.keys().find_map(|key| {
+                action.name = self.bundle.bus.action_keys.keys().find_map(|key| {
                     (blake3_64(key.as_bytes()) == action.descriptor.key_hash)
                         .then_some(key.as_str())
                 });
@@ -604,7 +604,9 @@ impl MountedBundle {
 
     /// Names and type information for the mounted entry's port descriptors.
     pub fn reflected_entry_ports(&self) -> Result<Vec<BundleEntryPort<'_>>, BundleError> {
-        self.bundle.reflect_ports(&self.rom, self.entry_name())
+        self.bundle
+            .program
+            .reflect_ports(&self.bundle.rom, self.entry_name())
     }
 }
 

@@ -207,6 +207,13 @@ pub(crate) struct AdmissionScratch {
     verified: VerifiedKeys,
 }
 
+impl AdmissionScratch {
+    pub(crate) fn clear_keys(&mut self) {
+        self.seen_keys.clear();
+        self.verified.clear();
+    }
+}
+
 fn select_axis(
     count: usize,
     visible: &Range<usize>,

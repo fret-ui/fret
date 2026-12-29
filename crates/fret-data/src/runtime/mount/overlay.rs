@@ -80,10 +80,11 @@ impl MountedBundle {
         key: Option<SmolStr>,
     ) {
         let Some((key, occupant)) = key.zip(tree.occupant_id(node)) else {
-            self.lifecycle.tables.scroll_reveals.remove(&node);
+            self.bundle.lifecycle.tables.scroll_reveals.remove(&node);
             return;
         };
         if self
+            .bundle
             .lifecycle
             .tables
             .scroll_reveals
@@ -93,10 +94,10 @@ impl MountedBundle {
             return;
         }
         let Some(decoded) = reveal_key(&key) else {
-            self.lifecycle.tables.scroll_reveals.remove(&node);
+            self.bundle.lifecycle.tables.scroll_reveals.remove(&node);
             return;
         };
-        self.lifecycle.tables.scroll_reveals.insert(
+        self.bundle.lifecycle.tables.scroll_reveals.insert(
             node,
             ScrollReveal {
                 key,
@@ -109,7 +110,7 @@ impl MountedBundle {
     }
 
     pub(super) fn refresh_scroll_reveals(&mut self, tree: &mut UiTree, store: &DataStore) {
-        let mut requests = std::mem::take(&mut self.lifecycle.tables.scroll_reveals);
+        let mut requests = std::mem::take(&mut self.bundle.lifecycle.tables.scroll_reveals);
         let revision = (tree.settled_layout_revision(), store.value_revision());
         requests.retain(|&node, request| {
             if !request.occupant.is_live_in(tree) {
@@ -159,6 +160,7 @@ impl MountedBundle {
                     layout_revision,
                 } => {
                     let Some(next_revision) = self
+                        .host
                         .virtual_adapters
                         .get(&reveal.adapter)
                         .map(super::adapter_revision)
@@ -187,7 +189,7 @@ impl MountedBundle {
                         return true;
                     } else if *remaining != 0
                         && let Some(offset) = window.reveal_offset(
-                            &self.nodes,
+                            &self.bundle.nodes,
                             tree,
                             node,
                             snapshot,
@@ -213,7 +215,7 @@ impl MountedBundle {
             };
             true
         });
-        self.lifecycle.tables.scroll_reveals = requests;
+        self.bundle.lifecycle.tables.scroll_reveals = requests;
     }
 
     fn scroll_reveal_target(
@@ -251,19 +253,19 @@ impl MountedBundle {
         let Some(index) = self.node_index(node) else {
             return false;
         };
-        let Some(prop) = self.nodes[index].props.iter().rev().find(|prop| {
-            self.bundle.string(prop.binding.name) == Some("item_key")
+        let Some(prop) = self.bundle.nodes[index].props.iter().rev().find(|prop| {
+            self.bundle.program.string(prop.binding.name) == Some("item_key")
                 && style::gates_pass(self, &prop.guards, store, tree, index)
         }) else {
             return false;
         };
         let inputs = style::Inputs::app(self, store, Some(prop.instance), Some(index), Some(tree));
         vm::evaluate_with(
-            &self.bundle,
+            &self.bundle.program,
             prop.binding.dag,
             &inputs,
             tree,
-            |output, tree| style::node_key(output.value(), &self.bundle, tree) == Some(key),
+            |output, tree| style::node_key(output.value(), &self.bundle.program, tree) == Some(key),
         )
         .unwrap_or(false)
     }
@@ -275,7 +277,7 @@ impl MountedBundle {
         closing: &mut SmallVec<[NodeId; 4]>,
     ) {
         self.collect_layer_closes(tree, store, closing, |owner, property| {
-            self.projected_property(tree, store, self.nodes[owner].node, property)
+            self.projected_property(tree, store, self.bundle.nodes[owner].node, property)
                 == Some(crate::UiValue::Bool(false))
         });
     }
@@ -301,7 +303,7 @@ impl MountedBundle {
             let Some(property) = self.presence_property(owner) else {
                 continue;
             };
-            let node = self.nodes[owner].node;
+            let node = self.bundle.nodes[owner].node;
             if self.active_property(store, node, property) == Some(&crate::UiValue::Bool(true))
                 && closes(owner, property)
             {
@@ -311,7 +313,8 @@ impl MountedBundle {
     }
 
     pub(super) fn presence_property(&self, index: usize) -> Option<&'static str> {
-        crate::schema::registered_tag(&self.tags, &self.nodes[index].tag)?.presence_property()
+        crate::schema::registered_tag(&self.bundle.tags, &self.bundle.nodes[index].tag)?
+            .presence_property()
     }
 
     /// Returns the last published value of a registered controller presence port.
@@ -321,10 +324,10 @@ impl MountedBundle {
     }
 
     pub(super) fn layer_part_owner(&self, index: usize) -> Option<usize> {
-        let node = &self.nodes[index];
+        let node = &self.bundle.nodes[index];
         let part = node.part_name.as_deref()?;
         let owner = self.part_owner_index(node.parent)?;
-        let spec = crate::schema::registered_tag(&self.tags, &self.nodes[owner].tag)?;
+        let spec = crate::schema::registered_tag(&self.bundle.tags, &self.bundle.nodes[owner].tag)?;
         spec.parts()
             .iter()
             .any(|entry| entry.name == part)
@@ -334,12 +337,12 @@ impl MountedBundle {
     pub(super) fn portal_controller(&self, index: usize) -> Option<(usize, TagSpec)> {
         // A presence port governs the controller's content part. Trigger and action
         // parts can still declare independent portals of their own.
-        let node = &self.nodes[index];
+        let node = &self.bundle.nodes[index];
         if node.part_name.as_deref() != Some("content") {
             return None;
         }
         let owner = self.layer_part_owner(index)?;
-        let spec = crate::schema::registered_tag(&self.tags, &self.nodes[owner].tag)?;
+        let spec = crate::schema::registered_tag(&self.bundle.tags, &self.bundle.nodes[owner].tag)?;
         spec.presence_property()?;
         Some((owner, *spec))
     }
@@ -356,21 +359,25 @@ impl MountedBundle {
                 .then_some(layer.root)
             })
             .collect();
-        self.closing_layers.extend(closing);
+        self.scratch.closing_layers.extend(closing);
     }
 
     pub(super) fn observe_focus_requests(&mut self, tree: &mut UiTree, store: &mut DataStore) {
-        for &index in &self.lifecycle.structure.focus_sites {
+        for &index in &self.bundle.lifecycle.structure.focus_sites {
             let index = index as usize;
-            let node = &self.nodes[index];
+            let node = &self.bundle.nodes[index];
             let Some(prop) = self.directive_property(node, "@focus:request") else {
                 continue;
             };
-            if self.environment.is_none()
-                && self.bundle.dag(prop.binding.dag).is_some_and(|dag| {
-                    dag.sources()
-                        .any(|source| source.opcode == OP_LOAD_TOKEN && source.a < 2)
-                })
+            if self.host.environment.is_none()
+                && self
+                    .bundle
+                    .program
+                    .dag(prop.binding.dag)
+                    .is_some_and(|dag| {
+                        dag.sources()
+                            .any(|source| source.opcode == OP_LOAD_TOKEN && source.a < 2)
+                    })
             {
                 continue;
             }
@@ -382,6 +389,7 @@ impl MountedBundle {
                 continue;
             };
             let previous = self
+                .bundle
                 .lifecycle
                 .tables
                 .focus_observations
@@ -390,13 +398,16 @@ impl MountedBundle {
                 .input_role
                 .as_ref()
                 .and_then(|role| {
-                    self.input_roles
+                    self.host
+                        .inputs
+                        .input_roles
                         .iter()
                         .find_map(|(name, seat)| (name == role).then_some(*seat))
                 })
-                .unwrap_or(self.presentation_seat);
+                .unwrap_or(self.host.inputs.presentation_seat);
             if crate::motion::impulse_fired(previous.as_ref(), Some(&next))
-                && self.seat_generations.get(&seat) == Some(&tree.input_seat_generation(seat))
+                && self.host.inputs.seat_generations.get(&seat)
+                    == Some(&tree.input_seat_generation(seat))
                 && let Some(request) = crate::patch::FocusRequest::capture(tree, node.node, seat)
             {
                 store.queue_focus_request(tree, node.node, request);
@@ -423,7 +434,7 @@ impl MountedBundle {
 
     /// Returns the admitted interaction attachments of the active projection.
     pub fn decorator_attachments(&self) -> &[DecoratorAttachment] {
-        &self.lifecycle.structure.decorators
+        &self.bundle.lifecycle.structure.decorators
     }
 
     fn install_decorators(
@@ -431,16 +442,16 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<(), BundleError> {
-        let mut edges = Vec::with_capacity(self.lifecycle.structure.decorator_sites.len());
+        let mut edges = Vec::with_capacity(self.bundle.lifecycle.structure.decorator_sites.len());
         let mut graph = Dependencies::new();
         let mut counts = BTreeMap::<usize, usize>::new();
         let mut claims = BTreeSet::new();
         let spec = |node: &Retained| {
-            crate::schema::registered_tag(&self.tags, &node.tag)
+            crate::schema::registered_tag(&self.bundle.tags, &node.tag)
                 .or_else(|| crate::schema::builtin_tag(&node.tag))
         };
-        for &index in &self.lifecycle.structure.decorator_sites {
-            let node = &self.nodes[index];
+        for &index in &self.bundle.lifecycle.structure.decorator_sites {
+            let node = &self.bundle.nodes[index];
             let target = self
                 .directive(node, index, "@attach_to:", tree, store)
                 .or_else(|| self.directive(node, index, "@attach_to:target", tree, store))
@@ -495,7 +506,7 @@ impl MountedBundle {
         if cyclic(&graph) {
             return Err(attachment_error());
         }
-        self.lifecycle.structure.decorators = edges;
+        self.bundle.lifecycle.structure.decorators = edges;
         Ok(())
     }
 
@@ -507,12 +518,13 @@ impl MountedBundle {
         &self,
         tree: &UiTree,
     ) -> BTreeMap<NodeId, fret_core::ScopePolicy> {
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .structure
             .focus_policy_sites
             .iter()
             .filter_map(|&index| {
-                let node = self.nodes.get(index as usize)?.node;
+                let node = self.bundle.nodes.get(index as usize)?.node;
                 let scope = tree
                     .scope_tree()
                     .scope_for(node, fret_core::ScopeKind::FocusScope)?;
@@ -541,13 +553,14 @@ impl MountedBundle {
         policies: &BTreeMap<NodeId, fret_core::ScopePolicy>,
     ) {
         let indices = self
+            .bundle
             .lifecycle
             .structure
             .focus_policy_sites
             .iter()
             .map(|&index| index as usize);
         for index in indices.clone().rev() {
-            let node = &self.nodes[index];
+            let node = &self.bundle.nodes[index];
             if !refresh_scope(node.node) {
                 continue;
             }
@@ -594,7 +607,7 @@ impl MountedBundle {
             }
         }
         for index in indices {
-            let node = &self.nodes[index];
+            let node = &self.bundle.nodes[index];
             let block = self
                 .directive(node, index, "@focus:unavailable", tree, store)
                 .is_some_and(|(_, hash)| hash == blake3_64(b"block"));
@@ -659,7 +672,7 @@ impl MountedBundle {
         node.props
             .iter()
             .rev()
-            .find(|prop| self.bundle.string(prop.binding.name) == Some(name))
+            .find(|prop| self.bundle.program.string(prop.binding.name) == Some(name))
     }
 
     pub(super) fn portal_bool(
@@ -669,8 +682,8 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Option<bool> {
-        let property = self.nodes[index].props.iter().rev().find(|prop| {
-            self.bundle.string(prop.binding.name) == Some(name)
+        let property = self.bundle.nodes[index].props.iter().rev().find(|prop| {
+            self.bundle.program.string(prop.binding.name) == Some(name)
                 && style::gates_pass(self, &prop.guards, store, tree, index)
         })?;
         self.evaluate_directive(property, index, tree, store, |value| value.as_bool())
@@ -685,9 +698,13 @@ impl MountedBundle {
         project: impl FnOnce(vm::ValueRef<'_>) -> Option<T>,
     ) -> Option<T> {
         let input = style::Inputs::app(self, store, Some(prop.instance), Some(index), Some(tree));
-        vm::evaluate_with(&self.bundle, prop.binding.dag, &input, tree, |result, _| {
-            project(result.value())
-        })
+        vm::evaluate_with(
+            &self.bundle.program,
+            prop.binding.dag,
+            &input,
+            tree,
+            |result, _| project(result.value()),
+        )
         .ok()
         .flatten()
     }
@@ -695,7 +712,7 @@ impl MountedBundle {
     pub(super) fn find_handle(&self, (instance, hash): (usize, u64)) -> Option<(usize, &Retained)> {
         let id = self.scoped_handle(instance, hash)?;
         let index = self.node_index(id)?;
-        Some((index, &self.nodes[index]))
+        Some((index, &self.bundle.nodes[index]))
     }
 }
 

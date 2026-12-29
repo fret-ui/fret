@@ -178,7 +178,7 @@ export component Main() {
 fn user_scroll_cancels_search_before_a_delayed_key_arrives() {
     let (mut tree, mut store, mut mount, list) = text_reveal(true);
     assert!(matches!(
-        mount.lifecycle.tables.scroll_reveals[&list].stage,
+        mount.bundle.lifecycle.tables.scroll_reveals[&list].stage,
         RevealStage::Search(Some(_))
     ));
     assert!(tree.set_scroll_offset(list, [0.0, 20.0]));
@@ -195,7 +195,7 @@ fn user_scroll_cancels_search_before_a_delayed_key_arrives() {
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.scroll_offset_f64(list), [0.0, 0.0]);
     assert!(matches!(
-        mount.lifecycle.tables.scroll_reveals[&list].stage,
+        mount.bundle.lifecycle.tables.scroll_reveals[&list].stage,
         RevealStage::Done
     ));
 }
@@ -204,20 +204,20 @@ fn user_scroll_cancels_search_before_a_delayed_key_arrives() {
 fn steady_text_key_wait_allocates_nothing_and_releases_scroll_without_provider_progress() {
     let (mut tree, store, mut mount, list) = text_reveal(false);
     assert_eq!(tree.scroll_offset_f64(list), [0.0, 1580.0]);
-    assert!(mount.lifecycle.tables.scroll_reveals[&list].owns_scroll(&tree));
+    assert!(mount.bundle.lifecycle.tables.scroll_reveals[&list].owns_scroll(&tree));
     let allocations = allocation_counter::measure(|| {
         for _ in 1..REVEAL_WAIT_REFRESHES {
             mount.refresh_scroll_reveals(&mut tree, &store);
-            assert!(mount.lifecycle.tables.scroll_reveals[&list].owns_scroll(&tree));
+            assert!(mount.bundle.lifecycle.tables.scroll_reveals[&list].owns_scroll(&tree));
         }
         mount.refresh_scroll_reveals(&mut tree, &store);
     });
     assert_eq!(allocations.count_total, 0);
     assert!(matches!(
-        mount.lifecycle.tables.scroll_reveals[&list].stage,
+        mount.bundle.lifecycle.tables.scroll_reveals[&list].stage,
         RevealStage::Done
     ));
-    assert!(!mount.lifecycle.tables.scroll_reveals[&list].owns_scroll(&tree));
+    assert!(!mount.bundle.lifecycle.tables.scroll_reveals[&list].owns_scroll(&tree));
     assert!(tree.compensate_prepend(list, [0.0, -20.0]));
     assert_eq!(tree.scroll_offset_f64(list), [0.0, 1560.0]);
 }
@@ -263,7 +263,7 @@ export component Main() {
             mount.flush(&mut tree, &mut store).unwrap();
             assert_eq!(tree.scroll_offset_f64(list), [0.0, 1580.0]);
             assert!(matches!(
-                mount.lifecycle.tables.scroll_reveals[&list].stage,
+                mount.bundle.lifecycle.tables.scroll_reveals[&list].stage,
                 RevealStage::Waiting { remaining: 1, .. }
             ));
         }
@@ -299,7 +299,7 @@ export component Main() {
         );
         if interruption == Some("request") {
             assert!(matches!(
-                mount.lifecycle.tables.scroll_reveals[&list].stage,
+                mount.bundle.lifecycle.tables.scroll_reveals[&list].stage,
                 RevealStage::Waiting { remaining: 0, .. }
             ));
             mount
@@ -309,7 +309,7 @@ export component Main() {
             mount.flush(&mut tree, &mut store).unwrap();
         }
         assert!(matches!(
-            mount.lifecycle.tables.scroll_reveals[&list].stage,
+            mount.bundle.lifecycle.tables.scroll_reveals[&list].stage,
             RevealStage::Done
         ));
         if interruption.is_none() {
@@ -385,6 +385,7 @@ export component Main() {
     update(&mut store, 0.25);
     mount.flush(&mut tree, &mut store).unwrap();
     let target = mount
+        .bundle
         .nodes
         .iter()
         .find(|n| tree.style(n.node).unwrap().opacity == 0.25)
@@ -451,6 +452,7 @@ export component Main() {
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(
         mount
+            .bundle
             .nodes
             .iter()
             .filter(|n| tree.style(n.node).unwrap().opacity == 0.375)
@@ -490,7 +492,7 @@ export component Main() { Group(levels: levels) }
             BundleMountOptions::default().with_extern_paths(&[path]),
         )
         .unwrap();
-    let node = mount.nodes.iter().next_back().unwrap().node;
+    let node = mount.bundle.nodes.iter().next_back().unwrap().node;
     assert_eq!(tree.style(node).unwrap().opacity, 0.75);
     let key = ValueKey::Str("volume".into());
     store
@@ -545,7 +547,7 @@ fn keyed_split_prefix_uses_all_prior_slots_on_first_insert() {
     assert_eq!(tree.text_content(display).unwrap().as_str(), "300");
     assert!(
         (0..)
-            .map_while(|i| mount.bundle.dag(i))
+            .map_while(|i| mount.bundle.program.dag(i))
             .map(|d| d.reg_types.len())
             .sum::<usize>()
             > 512

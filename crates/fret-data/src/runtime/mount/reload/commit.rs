@@ -5,7 +5,7 @@ use super::super::{
 };
 use super::{
     MountCommitPipeline, PreparedReload, ReconcileMode, ReloadPlan,
-    pipeline::{ControlUpdate, Publication},
+    pipeline::{AdmittedImage, ControlUpdate, MountCommitEnvelope},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -114,8 +114,8 @@ impl MountedBundle {
         anchors: super::StagedAnchors,
     ) -> Result<FxHashMap<NodeId, NodeId>, BundleError> {
         let mut ids = FxHashMap::default();
-        ids.reserve(self.nodes.len());
-        for (index, node) in self.nodes.iter_mut().enumerate() {
+        ids.reserve(self.bundle.nodes.len());
+        for (index, node) in self.bundle.nodes.iter_mut().enumerate() {
             let staged = node.node;
             let kind = if plan.scoped.is_some() {
                 &node.defaults.kind
@@ -131,17 +131,15 @@ impl MountedBundle {
             )?;
             tree.set_item_group(node.node, staging.is_item_group(staged));
             ids.insert(staged, node.node);
-        }
-        for (staged, anchor) in anchors
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
-            if let Some(&live) = ids.get(&staged) {
-                let _ = anchor.set(live);
+            if let Some(anchor) = anchors
+                .get()
+                .and_then(|slots| slots.get(index).and_then(std::sync::OnceLock::get))
+            {
+                let _ = anchor.set(node.node);
             }
         }
         super::remap_handles(
-            self.instances.iter_mut(),
+            self.bundle.instances.iter_mut(),
             &ids,
             super::MissingHandle::Remove,
         )?;
@@ -218,10 +216,15 @@ impl MountedBundle {
         store: &mut DataStore,
     ) -> Result<(), BundleError> {
         if let super::ReloadPayload::KeyedLoops(plan) = prepared.payload {
-            return self.commit_keyed(plan, tree, store);
+            return MountCommitPipeline::publish(
+                self,
+                tree,
+                store,
+                MountCommitEnvelope::KeyedLoops(plan),
+            );
         }
         let result = if prepared.plan.scoped.is_some() {
-            if let Some(dirty) = &mut self.lifecycle.invalidation {
+            if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
                 dirty.scoped_handles_changed();
             }
             self.commit_scoped(prepared, tree, store)
@@ -259,21 +262,19 @@ impl MountedBundle {
         if replacement {
             self.clear_ambiguous_loop_focus(&candidate, &plan, tree);
         }
-        candidate.root = self.root;
-        candidate.tree = self.tree;
-        candidate.binding_mount = self.binding_mount;
-        candidate.lifetime = self.lifetime.clone();
+        candidate.bundle.root = self.bundle.root;
+        candidate.host.tree = self.host.tree;
         for &node in &plan.unregistering_layers {
             tree.unregister_layer(node);
         }
         for node in plan.immediate_layer_closes.drain(..) {
             let _ = tree.retire_layer(node);
         }
-        if candidate.sandbox.is_some() {
+        if candidate.bundle.sandbox.is_some() {
             tree.close_layers_for_mount_replacement(&plan.removed_openings);
         }
         candidate.install_sandbox_scope(tree)?;
-        for &parent in self.lifecycle.tables.virtual_scrolls.keys() {
+        for &parent in self.bundle.lifecycle.tables.virtual_scrolls.keys() {
             if tree.kind(parent).is_none() {
                 continue;
             }
@@ -287,10 +288,10 @@ impl MountedBundle {
         // Reversals thaw existing snapshots here. This plan's pending removals
         // stay attached until its newly closing layers establish their snapshots.
         MountCommitPipeline::begin(self, tree, store);
-        candidate.closing_layers = std::mem::take(&mut plan.closing_layers);
+        candidate.scratch.closing_layers = std::mem::take(&mut plan.closing_layers);
         let reset_sessions = &plan.reset_sessions;
         if plan.reset {
-            for node in self.nodes.iter() {
+            for node in self.bundle.nodes.iter() {
                 tree.reset_interactive_state(node.node);
             }
         }
@@ -308,8 +309,8 @@ impl MountedBundle {
         }
         if plan.mode == ReconcileMode::Reload {
             self.retire_positional_drags(tree);
-            let owner = std::sync::Arc::downgrade(&self.lifetime);
-            for (&node, config) in &self.lifecycle.tables.drag {
+            let owner = std::sync::Arc::downgrade(&self.host.lifetime);
+            for (&node, config) in &self.bundle.lifecycle.tables.drag {
                 config.renew_source(tree, node, owner.clone());
             }
         }
@@ -318,13 +319,13 @@ impl MountedBundle {
         let managed: FxHashSet<_> = ids.values().copied().collect();
         let parent_of = |mount: &Self, node: &super::super::Retained| {
             node.parent
-                .map_or(mount.root, |index| mount.nodes[index].node)
+                .map_or(mount.bundle.root, |index| mount.bundle.nodes[index].node)
         };
         let mut order: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
         let mut structure = super::super::controls::StructureChanges::default();
-        for (node, &prior) in candidate.nodes.iter().zip(&plan.previous) {
+        for (node, &prior) in candidate.bundle.nodes.iter().zip(&plan.previous) {
             let parent = parent_of(&candidate, node);
-            let original = prior.map(|index| parent_of(self, &self.nodes[index]));
+            let original = prior.map(|index| parent_of(self, &self.bundle.nodes[index]));
             structure.record_parent(node.node, original, Some(parent));
             if let Some(original) = original.filter(|&id| id != parent) {
                 order.entry(original).or_default();
@@ -332,6 +333,7 @@ impl MountedBundle {
             order.entry(parent).or_default().push(node.node);
         }
         for node in self
+            .bundle
             .nodes
             .iter()
             .filter(|node| !managed.contains(&node.node))
@@ -340,7 +342,7 @@ impl MountedBundle {
             structure.record_parent(node.node, Some(parent), None);
             order.entry(parent).or_default();
         }
-        order.retain(|parent, _| *parent == self.root || managed.contains(parent));
+        order.retain(|parent, _| *parent == self.bundle.root || managed.contains(parent));
         for (&parent, children) in &order {
             structure.record_order(
                 parent,
@@ -351,7 +353,7 @@ impl MountedBundle {
                 children.iter().copied(),
             );
         }
-        for node in candidate.nodes.iter() {
+        for node in candidate.bundle.nodes.iter() {
             let parent = parent_of(&candidate, node);
             if tree.parent(node.node) != Some(parent) {
                 tree.append_child(parent, node.node).map_err(tree_error)?;
@@ -362,41 +364,46 @@ impl MountedBundle {
         for old in plan.retiring_roots.drain(..) {
             retire_subtree(tree, store, old);
         }
-        candidate.exit_removals = std::mem::take(&mut self.exit_removals);
-        candidate.exit_removals.append(&mut plan.exit_removals);
+        self.scratch.exit_removals.append(&mut plan.exit_removals);
         let mut reopened_motion = BTreeMap::new();
-        for mut exit in std::mem::take(&mut self.row_exits) {
+        let mut exits = std::mem::take(&mut self.scratch.row_exits);
+        exits.retain_mut(|exit| {
             if plan.reopened_roots.contains(&exit.root) {
                 reopened_motion.append(&mut exit.motion);
             } else if tree.kind(exit.root).is_some() {
-                candidate.row_exits.push(exit);
-                continue;
+                return true;
             }
-            self.retire_exit_nodes(tree, store, &exit, &managed);
-        }
+            self.retire_exit_nodes(tree, store, exit, &managed);
+            false
+        });
+        self.scratch.row_exits = exits;
         for id in &plan.retiring_scopes {
             tree.unmount_theme_scope(*id);
         }
         // Use the staged lexical themes before reevaluating component arguments
         // against the live tree. Retain the installed scope for unchanged masks.
-        for (node, &prior) in candidate.nodes.iter_mut().zip(&plan.previous) {
+        for (node, &prior) in candidate.bundle.nodes.iter_mut().zip(&plan.previous) {
             if node.theme_scope.is_none() {
                 continue;
             }
             if let Some(old) = prior
-                .map(|index| &self.nodes[index])
+                .map(|index| &self.bundle.nodes[index])
                 .filter(|old| plan.same_schemas && old.theme_scope.is_some())
             {
                 node.theme_scope = old.theme_scope;
                 node.theme_context = old.theme_context;
                 let themes = std::mem::replace(&mut node.themes, old.themes.clone());
                 if !tree.is_exiting_snapshot(node.node)
-                    && !crate::store::in_closing_layer(tree, node.node, &candidate.closing_layers)
+                    && !crate::store::in_closing_layer(
+                        tree,
+                        node.node,
+                        &candidate.scratch.closing_layers,
+                    )
                 {
                     node.publish_theme_selection(
                         themes,
-                        &candidate.pools,
-                        self.pools.theme_coverage(&old.themes),
+                        &candidate.bundle.pools,
+                        self.bundle.pools.theme_coverage(&old.themes),
                         tree,
                     )?;
                 }
@@ -405,13 +412,14 @@ impl MountedBundle {
                     tree.mount_theme_scope(
                         node.node,
                         super::super::ThemeContextId(node.theme_context),
-                        candidate.pools.theme_coverage(&node.themes),
+                        candidate.bundle.pools.theme_coverage(&node.themes),
                     )
                     .ok_or(rom::QUOTA)?,
                 );
             }
         }
         let containers: BTreeSet<_> = candidate
+            .bundle
             .nodes
             .iter()
             .filter(|node| node.host_container)
@@ -422,17 +430,18 @@ impl MountedBundle {
                 managed.contains(&id)
             })?;
         }
-        for attachment in &mut candidate.lifecycle.structure.decorators {
+        for attachment in &mut candidate.bundle.lifecycle.structure.decorators {
             attachment.decorator = ids[&attachment.decorator];
             attachment.primary = ids[&attachment.primary];
         }
-        for layer in &self.mods {
-            if !candidate.mods.iter().any(|next| next.id == layer.id) {
+        for layer in &self.host.mods {
+            if !candidate.host.mods.iter().any(|next| next.id == layer.id) {
                 tree.rollback_mod_runtime(layer.id);
             }
         }
-        for layer in &mut candidate.mods {
+        for layer in &mut candidate.host.mods {
             layer.node_usage = self
+                .host
                 .mods
                 .iter_mut()
                 .find(|old| old.id == layer.id)
@@ -442,11 +451,13 @@ impl MountedBundle {
                 .retain(|&node, _| tree.kind(node).is_some());
             layer.usage = None;
         }
-        candidate.mod_removals = None;
         // Staging validated the candidate but its playheads belong to a different tree.
         // Rebuild cached tracks with the newly bound action grants and token scopes.
-        candidate.motion_generation = self.motion_generation.wrapping_add(u64::from(replacement));
-        candidate.structure_generation = self.structure_generation.wrapping_add(1);
+        candidate.bundle.motion_generation = self
+            .bundle
+            .motion_generation
+            .wrapping_add(u64::from(replacement));
+        candidate.bundle.structure_generation = self.bundle.structure_generation.wrapping_add(1);
         MountCommitPipeline::restore_projections(
             self,
             &mut candidate,
@@ -454,27 +465,28 @@ impl MountedBundle {
             &plan,
             reopened_motion,
         );
-        candidate.lifecycle.tables.inherit_reload(
-            &mut self.lifecycle.tables,
+        candidate.bundle.lifecycle.tables.inherit_reload(
+            &mut self.bundle.lifecycle.tables,
             tree,
-            self.bundle.same_image(&candidate.bundle),
+            self.bundle.program.same_image(&candidate.bundle.program),
             plan.window_nodes.is_some(),
-            candidate.capture_properties,
+            candidate.host.inputs.capture_properties,
         );
-        candidate.property_scratch = std::mem::take(&mut self.property_scratch);
-        let exiting_portals: FxHashSet<_> = candidate
+        let exiting_portals: FxHashSet<_> = self
+            .scratch
             .row_exits
             .iter()
             .chain(&plan.closing)
             .flat_map(|exit| exit.nodes.iter().map(|node| node.node))
             .collect();
         candidate
+            .bundle
             .lifecycle
             .control_changes
             .pending()
             .changed_properties
             .clear();
-        candidate.presence_changes.clear();
+        candidate.scratch.presence_changes.clear();
         let prune_portals = replacement || !structure.is_empty();
         MountCommitPipeline::controls(
             &mut candidate,
@@ -492,14 +504,14 @@ impl MountedBundle {
 
         for (index, &prior) in plan.previous.iter().enumerate() {
             let Some(old_index) = prior else { continue };
-            let next = &candidate.nodes[index];
-            let old = &self.nodes[old_index];
+            let next = &candidate.bundle.nodes[index];
+            let old = &self.bundle.nodes[old_index];
             let next_parent_role = next
                 .parent
-                .and_then(|parent| candidate.nodes[parent].input_role.as_deref());
+                .and_then(|parent| candidate.bundle.nodes[parent].input_role.as_deref());
             let old_parent_role = old
                 .parent
-                .and_then(|parent| self.nodes[parent].input_role.as_deref());
+                .and_then(|parent| self.bundle.nodes[parent].input_role.as_deref());
             // A replacement can change subscriptions or action routes while its
             // evaluated properties stay equal.
             if replacement && next.host_container && next.host_slot.is_none()
@@ -507,6 +519,7 @@ impl MountedBundle {
                 || next_parent_role != old_parent_role
             {
                 candidate
+                    .bundle
                     .lifecycle
                     .control_changes
                     .pending()
@@ -531,50 +544,33 @@ impl MountedBundle {
             &mut candidate,
             tree,
             &ids,
-            &self.lifecycle.queries,
-            &mut self.lower_faults,
+            &self.bundle.lifecycle.queries,
+            &mut self.host.lower_faults,
             None,
         )?;
         self.clear_event_routes(tree, store);
-        let surface = self.sandbox_presentation_surface(tree);
-        candidate.publish_sandbox_gpu(Some(self), store, surface);
-        // Staging used temporary node IDs. Only live publication contributes
-        // new samples, and the history belongs to the mount across images.
-        for scope in &mut candidate.scopes {
+        for scope in &mut candidate.bundle.scopes {
             if let Some(keyed) = &mut scope.keyed {
                 let parent = scope
                     .parent
-                    .map_or(candidate.root, |i| candidate.nodes[i].node);
+                    .map_or(candidate.bundle.root, |i| candidate.bundle.nodes[i].node);
                 keyed.reanchor(
                     parent,
                     tree.children(parent),
-                    &candidate.nodes,
+                    &candidate.bundle.nodes,
                     scope.expansion.nodes.start,
                     scope.parent,
                 );
             }
         }
-        candidate.lower_faults = std::mem::take(&mut self.lower_faults);
-        candidate.source_mount = self.source_mount.take();
-        candidate.reload_impact = self.reload_impact.take();
-        candidate.staged_virtual = self.staged_virtual.take();
-        let mut previous = std::mem::replace(self, *candidate);
-        if prune_portals {
-            tree.retain_declarative_portals(self.root, |id| {
-                self.node_index(id).is_some_and(|index| {
-                    self.nodes[index]
-                        .features
-                        .has(super::super::dirty::Features::PORTAL)
-                })
-            });
-        }
         MountCommitPipeline::publish(
             self,
             tree,
             store,
-            events,
-            Publication::Full {
-                previous: &mut previous,
+            MountCommitEnvelope::Full {
+                admitted: AdmittedImage::from_staging(&mut candidate),
+                events,
+                prune_portals,
                 plan: &mut plan,
                 reset_focus,
                 query_hosts,
@@ -589,9 +585,9 @@ impl MountedBundle {
         plan: &ReloadPlan,
         tree: &mut UiTree,
     ) {
-        for (node, &prior) in candidate.nodes.iter().zip(&plan.previous) {
+        for (node, &prior) in candidate.bundle.nodes.iter().zip(&plan.previous) {
             if let Some(index) = prior {
-                let old = &self.nodes[index];
+                let old = &self.bundle.nodes[index];
                 if old
                     .features
                     .has(super::super::dirty::Features::COMMAND_CONTEXT)
@@ -602,16 +598,21 @@ impl MountedBundle {
                     tree.set_owned_command_context_slots(
                         node.node,
                         [],
-                        std::sync::Arc::downgrade(&self.lifetime),
+                        std::sync::Arc::downgrade(&self.host.lifetime),
                     );
                 }
                 if !plan.reset
                     && !plan.reset_sessions.contains(&old.node)
                     && old.input_role == node.input_role
-                    && let Some(observation) =
-                        self.lifecycle.tables.focus_observations.remove(&old.node)
+                    && let Some(observation) = self
+                        .bundle
+                        .lifecycle
+                        .tables
+                        .focus_observations
+                        .remove(&old.node)
                 {
                     candidate
+                        .bundle
                         .lifecycle
                         .tables
                         .focus_observations
@@ -620,8 +621,8 @@ impl MountedBundle {
                 if plan.rebind_parts.contains(&node.node)
                     || plan.mode.replaces_image()
                         && match (
-                            crate::schema::registered_tag(&self.tags, &old.tag),
-                            crate::schema::registered_tag(&candidate.tags, &node.tag),
+                            crate::schema::registered_tag(&self.bundle.tags, &old.tag),
+                            crate::schema::registered_tag(&candidate.bundle.tags, &node.tag),
                         ) {
                             (Some(old), Some(next)) => !old.is_compatible_with(next),
                             (None, None) => false,
@@ -633,6 +634,7 @@ impl MountedBundle {
                     || old.parts != node.parts
                 {
                     candidate
+                        .bundle
                         .lifecycle
                         .control_changes
                         .pending()
@@ -644,13 +646,15 @@ impl MountedBundle {
                     node,
                     plan.reset || plan.reset_sessions.contains(&old.node),
                 ) && self
+                    .bundle
                     .lifecycle
                     .tables
                     .portal_bindings
                     .remove(&old.node)
                     .is_some_and(|binding| binding.controlled_placement().is_some())
                 {
-                    self.lifecycle
+                    self.bundle
+                        .lifecycle
                         .control_changes
                         .pending()
                         .changed_properties
@@ -685,7 +689,7 @@ impl MountedBundle {
 
     pub(super) fn start_closing_rows(
         &mut self,
-        previous: &mut Self,
+        previous: &mut super::super::MountedImage,
         mut closing: Vec<RowExit>,
         tree: &mut UiTree,
         store: &mut DataStore,
@@ -708,7 +712,7 @@ impl MountedBundle {
                 .iter()
                 .any(|node| self.holds_choreography_exit(store, node.node));
             if exit.start(tree, held) {
-                self.row_exits.push(exit);
+                self.scratch.row_exits.push(exit);
             } else {
                 self.finish_exit(tree, store, &exit);
             }
@@ -723,6 +727,7 @@ impl MountedBundle {
     ) {
         let reset_sessions = std::mem::take(&mut plan.reset_sessions);
         let remaining_positional: BTreeSet<_> = self
+            .bundle
             .nodes
             .iter()
             .filter(|node| node.positional && !node.keyed_row)
@@ -735,13 +740,15 @@ impl MountedBundle {
             });
         }
         if plan.reset {
-            self.lifecycle
+            self.bundle
+                .lifecycle
                 .control_changes
                 .pending()
                 .reset_sessions
-                .extend(self.nodes.iter().map(|node| node.node));
+                .extend(self.bundle.nodes.iter().map(|node| node.node));
         } else {
-            self.lifecycle
+            self.bundle
+                .lifecycle
                 .control_changes
                 .pending()
                 .reset_sessions
@@ -759,16 +766,16 @@ impl MountedBundle {
                     return false;
                 };
                 !plan.next_by_old.contains_key(&index)
-                    && std::iter::successors(Some(self.nodes[index].instance), |&index| {
-                        let frame = &self.instances[index];
+                    && std::iter::successors(Some(self.bundle.nodes[index].instance), |&index| {
+                        let frame = &self.bundle.instances[index];
                         frame
                             .lexical_parent
                             .or(frame.caller.map(|(parent, _)| parent))
                     })
-                    .filter_map(|frame| self.instances[frame].loop_inputs)
+                    .filter_map(|frame| self.bundle.instances[frame].loop_inputs)
                     .any(|old| {
                         old.duplicate_group
-                            || candidate.instances.iter().any(|frame| {
+                            || candidate.bundle.instances.iter().any(|frame| {
                                 frame.loop_inputs.is_some_and(|new| {
                                     new.duplicate_group && new.group == old.group
                                 })
@@ -786,7 +793,7 @@ impl MountedBundle {
 
 impl MountedBundle {
     pub(crate) fn retire_positional_drags(&self, tree: &mut UiTree) {
-        for node in self.nodes.iter() {
+        for node in self.bundle.nodes.iter() {
             if node.positional
                 && !node.keyed_row
                 && tree.drag_source_active(node.node)

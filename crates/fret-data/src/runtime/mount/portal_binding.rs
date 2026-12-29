@@ -210,10 +210,12 @@ impl MountedBundle {
         scope: impl Fn(usize) -> PortalScope,
         keeps_host_opening: impl Fn(usize) -> bool,
     ) -> Result<(), BundleError> {
-        for &index in &self.lifecycle.structure.portal_sites {
+        for &index in &self.bundle.lifecycle.structure.portal_sites {
             let targets = self.portal_targets(index, staging, store)?;
             let portal = scope(index);
-            let opens = staging.layer_surface(self.nodes[index].node).is_some()
+            let opens = staging
+                .layer_surface(self.bundle.nodes[index].node)
+                .is_some()
                 && !keeps_host_opening(index);
             if targets
                 .host
@@ -246,7 +248,7 @@ impl MountedBundle {
     }
 
     pub(super) fn foreign_portal_opening(&self, node: NodeId, tree: &UiTree) -> bool {
-        let owned = self.lifecycle.tables.portal_bindings.get(&node);
+        let owned = self.bundle.lifecycle.tables.portal_bindings.get(&node);
         tree.layer_surface(node).is_some()
             && !matches!(owned, Some(PortalBinding::Open { opening, .. })
                 if tree.retained_opening_id(node) == Some(*opening))
@@ -258,6 +260,7 @@ impl MountedBundle {
         store: &DataStore,
     ) -> Result<(), BundleError> {
         let portals = self
+            .bundle
             .lifecycle
             .structure
             .portal_sites
@@ -265,12 +268,12 @@ impl MountedBundle {
             .copied()
             .collect::<BTreeSet<_>>();
         let mut dependencies = overlay::Dependencies::new();
-        for &index in &self.lifecycle.structure.portal_sites {
+        for &index in &self.bundle.lifecycle.structure.portal_sites {
             let targets = self.portal_targets(index, tree, store)?;
             let upstream = dependencies.entry(index).or_default();
             for target in targets.host.into_iter().chain(targets.anchor) {
                 upstream.extend(
-                    std::iter::successors(Some(target), |&node| self.nodes[node].parent)
+                    std::iter::successors(Some(target), |&node| self.bundle.nodes[node].parent)
                         .filter(|node| portals.contains(node)),
                 );
             }
@@ -286,8 +289,8 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<(), BundleError> {
-        for &index in &self.lifecycle.structure.portal_sites {
-            let node = &self.nodes[index];
+        for &index in &self.bundle.lifecycle.structure.portal_sites {
+            let node = &self.bundle.nodes[index];
             let id = node.node;
             if tree.kind(id).is_none() || tree.is_exiting_snapshot(id) || node.exiting {
                 continue;
@@ -305,7 +308,7 @@ impl MountedBundle {
             };
             let safe_corridor = self.portal_bool(index, "safe_corridor", tree, store);
             tree.publish_declarative_portal_with_corridor(
-                self.root,
+                self.bundle.root,
                 id,
                 controller.is_some(),
                 policy.clone(),
@@ -313,16 +316,23 @@ impl MountedBundle {
             );
             if controller.is_some() {
                 if let Some(PortalBinding::Open { opening, .. }) =
-                    self.lifecycle.tables.portal_bindings.get(&id)
+                    self.bundle.lifecycle.tables.portal_bindings.get(&id)
                 {
                     let _ = tree.close_presentation(*opening);
                 }
                 if tree.layer_surface(id).is_none() {
                     tree.park_layer(id).map_err(tree_error)?;
                 }
-                let state = self.lifecycle.tables.portal_bindings.entry(id).or_default();
+                let state = self
+                    .bundle
+                    .lifecycle
+                    .tables
+                    .portal_bindings
+                    .entry(id)
+                    .or_default();
                 if state.controlled_placement() != placement {
-                    self.lifecycle
+                    self.bundle
+                        .lifecycle
                         .control_changes
                         .pending()
                         .changed_properties
@@ -339,21 +349,22 @@ impl MountedBundle {
                 continue;
             }
             if self.controlled_portal_placement(id).is_some() {
-                self.lifecycle
+                self.bundle
+                    .lifecycle
                     .control_changes
                     .pending()
                     .changed_properties
                     .insert(id);
-                self.lifecycle.tables.portal_bindings.remove(&id);
+                self.bundle.lifecycle.tables.portal_bindings.remove(&id);
             }
             if self.foreign_portal_opening(id, tree) {
                 continue;
             }
             let authored_open = self.portal_bool(index, "open", tree, store).unwrap_or(true);
-            self.lifecycle.tables.modal_barriers.remove(&id);
+            self.bundle.lifecycle.tables.modal_barriers.remove(&id);
             if !node.visible || !authored_open {
                 if let Some(PortalBinding::Open { opening, .. }) =
-                    self.lifecycle.tables.portal_bindings.get(&id)
+                    self.bundle.lifecycle.tables.portal_bindings.get(&id)
                     && tree.opening_id(id) == Some(*opening)
                 {
                     if node.visible
@@ -362,14 +373,18 @@ impl MountedBundle {
                             .is_some_and(|spec| is_modal_barrier(tree, id, spec))
                         && has_exiting_content(tree, id)
                     {
-                        self.lifecycle.tables.modal_barriers.insert(id, *opening);
+                        self.bundle
+                            .lifecycle
+                            .tables
+                            .modal_barriers
+                            .insert(id, *opening);
                         continue;
                     }
                     let _ = tree.retire_presentation(*opening);
                     continue;
                 }
                 tree.park_layer(id).map_err(tree_error)?;
-                self.lifecycle.tables.portal_bindings.insert(
+                self.bundle.lifecycle.tables.portal_bindings.insert(
                     id,
                     if authored_open {
                         PortalBinding::Parked
@@ -379,13 +394,14 @@ impl MountedBundle {
                 );
                 continue;
             }
-            let prior = self.lifecycle.tables.portal_bindings.get(&id);
+            let prior = self.bundle.lifecycle.tables.portal_bindings.get(&id);
             let owned = match prior {
                 Some(PortalBinding::SeatRetired) => continue,
                 Some(PortalBinding::Open { opening, policy }) => {
                     if stamp != Some(policy.seat.stamp()) {
                         tree.park_layer(id).map_err(tree_error)?;
-                        self.lifecycle
+                        self.bundle
+                            .lifecycle
                             .tables
                             .portal_bindings
                             .insert(id, PortalBinding::SeatRetired);
@@ -397,7 +413,8 @@ impl MountedBundle {
             };
             let Some(policy) = policy else {
                 tree.park_layer(id).map_err(tree_error)?;
-                self.lifecycle
+                self.bundle
+                    .lifecycle
                     .tables
                     .portal_bindings
                     .insert(id, PortalBinding::Parked);
@@ -466,7 +483,14 @@ impl MountedBundle {
                 tree.open_presentation(request)
                     .map_err(sandbox_interaction_error)?
             };
-            match self.lifecycle.tables.portal_bindings.entry(id).or_default() {
+            match self
+                .bundle
+                .lifecycle
+                .tables
+                .portal_bindings
+                .entry(id)
+                .or_default()
+            {
                 PortalBinding::Open {
                     opening: recorded,
                     policy: previous,
@@ -487,7 +511,8 @@ impl MountedBundle {
 
     /// Explicit placement fields for a controller-owned portal root.
     pub fn controlled_portal_placement(&self, node: NodeId) -> Option<AnchorPlacementOverrides> {
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .tables
             .portal_bindings
             .get(&node)?
@@ -502,10 +527,10 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<(), BundleError> {
-        let node = &self.nodes[index];
+        let node = &self.bundle.nodes[index];
         let id = node.node;
         let Some(PortalBinding::Open { opening, policy }) =
-            self.lifecycle.tables.portal_bindings.get(&id)
+            self.bundle.lifecycle.tables.portal_bindings.get(&id)
         else {
             return Ok(());
         };
@@ -539,7 +564,7 @@ impl MountedBundle {
             }
             let reopened = tree.reopen_presentation(opening).map_err(tree_error)?;
             if let Some(PortalBinding::Open { opening, .. }) =
-                self.lifecycle.tables.portal_bindings.get_mut(&id)
+                self.bundle.lifecycle.tables.portal_bindings.get_mut(&id)
             {
                 *opening = reopened;
             }
@@ -549,21 +574,27 @@ impl MountedBundle {
 
     pub(super) fn cancel_portal_exit(&mut self, tree: &mut UiTree, node: NodeId) {
         PortalBinding::cancel_exit(
-            self.lifecycle.tables.portal_bindings.get_mut(&node),
+            self.bundle.lifecycle.tables.portal_bindings.get_mut(&node),
             tree,
             node,
         );
     }
 
     fn live_portal_seat_stamp(&self, tree: &UiTree, index: usize) -> Option<SeatStamp> {
-        let (seat, generation) = if let Some(role) = self.nodes[index].input_role.as_deref() {
+        let (seat, generation) = if let Some(role) = self.bundle.nodes[index].input_role.as_deref()
+        {
             let seat = self
+                .host
+                .inputs
                 .input_roles
                 .iter()
                 .find_map(|(name, seat)| (name == role).then_some(*seat))?;
-            (seat, *self.role_generations.get(role)?)
+            (seat, *self.host.inputs.role_generations.get(role)?)
         } else {
-            (self.presentation_seat, self.presentation_seat_generation)
+            (
+                self.host.inputs.presentation_seat,
+                self.host.inputs.presentation_seat_generation,
+            )
         };
         let stamp = tree.seat_stamp(seat);
         (tree.input_seat_generation(seat) == generation).then_some(stamp)
@@ -575,7 +606,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<PortalTargets, BundleError> {
-        let node = &self.nodes[index];
+        let node = &self.bundle.nodes[index];
         let host_ref = self
             .directive(node, index, "@portal:to", tree, store)
             .ok_or_else(portal_error)?;
@@ -617,10 +648,16 @@ impl MountedBundle {
         // The ROM still describes handles in currently unselected branches. Only a
         // declared endpoint may be absent, and a host must have a host directive.
         let (instance, hash) = reference;
-        let frame = self.instances.get(instance).ok_or(rom::INVALID)?;
-        let owner = self.rom.owners.get(&frame.owner).ok_or(rom::INVALID)?;
+        let frame = self.bundle.instances.get(instance).ok_or(rom::INVALID)?;
+        let owner = self
+            .bundle
+            .rom
+            .owners
+            .get(&frame.owner)
+            .ok_or(rom::INVALID)?;
         let declared = owner.records.iter().enumerate().any(|(index, record)| {
             self.bundle
+                .program
                 .string(record.handle)
                 .is_some_and(|name| blake3_64(name.as_bytes()) == hash)
                 && record.tag == rom::NODE
@@ -638,7 +675,7 @@ impl MountedBundle {
         for _ in 0..128 {
             let direct = |record: &rom::Record| {
                 record.tag == rom::DIRECTIVE_ATTACHMENT
-                    && self.bundle.string(record.symbol) == Some("portal_host")
+                    && self.bundle.program.string(record.symbol) == Some("portal_host")
             };
             if owner.children(node).any(|(index, record)| {
                 direct(record)
@@ -661,7 +698,7 @@ impl MountedBundle {
                 .payload(record)
                 .first()
                 .and_then(|&id| u16::try_from(id).ok())
-                .and_then(|id| self.rom.owners.get(&id))
+                .and_then(|id| self.bundle.rom.owners.get(&id))
             else {
                 break;
             };
@@ -691,7 +728,7 @@ impl MountedBundle {
         let Some(host_index) = targets.host else {
             return Ok(None);
         };
-        let host = &self.nodes[host_index];
+        let host = &self.bundle.nodes[host_index];
         let surface = tree.interaction_root(host.node);
         let clip = if self
             .directive(host, host_index, "@portal_host:clip", tree, store)
@@ -713,7 +750,7 @@ impl MountedBundle {
             return Ok(None);
         };
         let anchor = targets.anchor.and_then(|index| {
-            let node = self.nodes[index].node;
+            let node = self.bundle.nodes[index].node;
             tree.is_available(node)
                 .then(|| tree.occupant_id(node))
                 .flatten()
@@ -725,7 +762,7 @@ impl MountedBundle {
             .and_then(|anchor| tree.context_menu_command_context(surface, anchor.node))
             .filter(|context| context.seat() == stamp.seat);
         let (floating, placement) = if let Some(anchor) = anchor {
-            let node = &self.nodes[index];
+            let node = &self.bundle.nodes[index];
             let mut option = |key| {
                 self.directive(node, index, key, tree, store)
                     .map(|(_, hash)| hash)
@@ -751,7 +788,7 @@ impl MountedBundle {
                 .and_then(|prop| {
                     self.evaluate_directive(prop, index, tree, store, |value| value.as_bool())
                 });
-            let view = self.environment.map_or_else(
+            let view = self.host.environment.map_or_else(
                 || {
                     ViewportMetrics::new(
                         tree.placement_viewport(surface)
@@ -762,6 +799,7 @@ impl MountedBundle {
             );
             let units = PixelUnits {
                 density: self
+                    .host
                     .environment
                     .map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale),
                 view,
@@ -838,15 +876,20 @@ impl MountedBundle {
     }
 
     fn portal_arrow(&self, tree: &UiTree, root: usize) -> Option<NodeId> {
-        let portal = &self.nodes[root];
+        let portal = &self.bundle.nodes[root];
         let mut pending: SmallVec<[_; 8]> = tree.children(portal.node).iter().copied().collect();
         while let Some(child) = pending.pop() {
             let Some(index) = self.live_node_index(child) else {
                 continue;
             };
-            let part = &self.nodes[index];
+            let part = &self.bundle.nodes[index];
             if part.instance != portal.instance
-                || self.lifecycle.tables.portal_bindings.contains_key(&child)
+                || self
+                    .bundle
+                    .lifecycle
+                    .tables
+                    .portal_bindings
+                    .contains_key(&child)
             {
                 continue;
             }
@@ -866,7 +909,7 @@ impl MountedBundle {
     ) -> (Option<LayerKind>, Option<NodeId>) {
         use fret_core::semantics::SemanticsRole;
 
-        let node = &self.nodes[index];
+        let node = &self.bundle.nodes[index];
         let explicit = self
             .directive(node, index, "layer", tree, store)
             .map(|(_, hash)| layer_kind(hash));
@@ -907,7 +950,7 @@ impl MountedBundle {
                         ) || explicit.is_some())
                         .then_some("safe_action")
                     })?;
-                self.nodes.indexed().find_map(|(index, part)| {
+                self.bundle.nodes.indexed().find_map(|(index, part)| {
                     (part.visible
                         && part.part_name.as_deref() == Some(focus)
                         && controller.map_or(part.instance == node.instance, |(owner, _)| {
@@ -928,15 +971,16 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Option<bool> {
-        let instance = self.nodes[index].instance;
-        let root = std::iter::successors(Some(index), |&index| self.nodes[index].parent)
-            .take_while(|&index| self.nodes[index].instance == instance)
+        let instance = self.bundle.nodes[index].instance;
+        let root = std::iter::successors(Some(index), |&index| self.bundle.nodes[index].parent)
+            .take_while(|&index| self.bundle.nodes[index].instance == instance)
             .last()?;
         self.portal_bool(root, "modal", tree, store)
     }
 
     pub(super) fn has_portal_exit(&self, tree: &UiTree) -> bool {
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .tables
             .portal_bindings
             .keys()
@@ -1066,21 +1110,25 @@ fn has_exiting_content(tree: &UiTree, id: NodeId) -> bool {
 
 impl MountedBundle {
     pub(super) fn is_open_modal_barrier(&self, tree: &UiTree, id: NodeId) -> bool {
-        matches!(self.lifecycle.tables.portal_bindings.get(&id), Some(PortalBinding::Open { policy, .. })
+        matches!(self.bundle.lifecycle.tables.portal_bindings.get(&id), Some(PortalBinding::Open { policy, .. })
             if is_modal_barrier(tree, id, policy))
     }
 
     pub(super) fn settle_modal_barriers(&mut self, tree: &mut UiTree) {
-        self.lifecycle.tables.modal_barriers.retain(|&id, opening| {
-            if tree.opening_id(id) != Some(*opening) {
-                return false;
-            }
-            if has_exiting_content(tree, id) {
-                return true;
-            }
-            let _ = tree.retire_presentation(*opening);
-            false
-        });
+        self.bundle
+            .lifecycle
+            .tables
+            .modal_barriers
+            .retain(|&id, opening| {
+                if tree.opening_id(id) != Some(*opening) {
+                    return false;
+                }
+                if has_exiting_content(tree, id) {
+                    return true;
+                }
+                let _ = tree.retire_presentation(*opening);
+                false
+            });
     }
 }
 

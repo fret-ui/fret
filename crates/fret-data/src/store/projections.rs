@@ -434,67 +434,90 @@ impl DataStore {
     pub(super) fn set_row_field(
         &mut self,
         mut path: PathId,
-        mut value: UiValue,
+        value: UiValue,
         source: Option<(WriteSource, Option<TransactionId>)>,
     ) -> Option<bool> {
         if !self.is_writable(path) || !value_is_finite(&value) || !valid_host_value(&value) {
             return None;
         }
-        loop {
-            let projection = self.state.row(path)?;
-            let index = self.state.row_index(projection)?;
-            let UiValue::List(rows) = value_at(self.state.value_slots(), projection.list) else {
-                return None;
-            };
-            let row = rows.get(index)?;
-            let edited = edit_row_field(row, &projection.field, value).ok()?;
-            let Some(edited) = edited else {
-                return Some(false);
-            };
-            if self.state.row(projection.list).is_some() {
-                let mut rows = rows.clone();
-                Arc::make_mut(&mut rows)[index] = edited;
-                path = projection.list;
-                value = UiValue::List(rows);
-                continue;
-            }
-            let list = projection.list;
-            let rekeyed = self
-                .row_key_fields(list)
-                .any(|field| row_key(row, field) != row_key(&edited, field));
-            let slot = self.state.interner.index(list)?;
-            if !valid_host_value(&edited) {
-                return None;
-            }
-            let validated = if self.state.paths[slot].extern_refs.is_some() {
-                let mut candidate = rows.clone();
-                Arc::make_mut(&mut candidate)[index] = edited;
-                let candidate = UiValue::List(candidate);
-                if !self.accepts_value(list, &candidate) {
-                    return None;
-                }
-                Ok(candidate)
-            } else {
-                Err(edited)
-            };
-            self.touch(list);
-            match validated {
-                Ok(candidate) => {
-                    self.state.values.replace(slot, candidate);
-                }
-                Err(edited) => {
-                    let Some(UiValue::List(rows)) = self.state.values.dynamic_mut(slot) else {
+        // Resolve every keyed index before borrowing the backing list mutably.
+        // Projection slots are snapshots and must not be edited independently.
+        let mut edits = SmallVec::<[(usize, SmolStr); 2]>::new();
+        while let Some(projection) = self.state.row(path) {
+            edits.push((self.state.row_index(projection)?, projection.field.clone()));
+            path = projection.list;
+        }
+        let &(index, _) = edits.last()?;
+        let slot = self.state.interner.index(path)?;
+        let root = self.state.values.get(slot)?;
+        let row = root.as_list()?.get(index)?;
+        let mut parent = root;
+        for (index, field) in edits[1..].iter().rev() {
+            parent = row_field(parent.as_list()?.get(*index)?, field)?;
+        }
+        let (leaf, field) = &edits[0];
+        let leaf_row = parent.as_list()?.get(*leaf)?;
+        let (parent, key) = match field.rsplit_once('.') {
+            Some((prefix, key)) => (
+                prefix.split('.').try_fold(leaf_row, |value, part| {
+                    let UiValue::Object(fields) = value else {
                         return None;
                     };
-                    Arc::make_mut(rows)[index] = edited;
-                }
-            }
-            self.state.paths[slot].initialized = true;
-            self.state.paths[slot].revision = self.state.paths[slot].revision.wrapping_add(1);
-            let cause = self.source_write_attribution(list, source);
-            self.value_changed_from(list, None, (!rekeyed).then_some(index), cause);
-            return Some(true);
+                    fields.get(part)
+                })?,
+                key,
+            ),
+            None => (leaf_row, field.as_str()),
+        };
+        let UiValue::Object(fields) = parent else {
+            return None;
+        };
+        if fields.get(key).is_some_and(|old| values_equal(old, &value)) {
+            return Some(false);
         }
+        let keys: SmallVec<[_; 2]> = self
+            .row_key_fields(path)
+            .map(|key| row_key(row, key))
+            .collect();
+        let mut inherited = self.state.values.shared(slot).map(|v| v.as_ref().clone());
+        self.touch(path);
+        let root = match &mut inherited {
+            Some(root) => root,
+            None => self.state.values.dynamic_mut(slot)?,
+        };
+        let (object, key) = row_edit_target(root, &edits)?;
+        let previous = match object.get_mut(key) {
+            Some(field) => Some(std::mem::replace(field, value)),
+            None => object.insert(key.into(), value),
+        };
+        if !valid_host_value(root)
+            || self.state.paths[slot]
+                .extern_refs
+                .as_ref()
+                .is_some_and(|(contract, _)| !contract.accepts_value(root))
+        {
+            // The path to the parent is unchanged even if this inserted a new field.
+            let (object, key) = row_edit_target(root, &edits)?;
+            if let Some(old) = previous {
+                *object.get_mut(key)? = old;
+            } else {
+                object.remove(key);
+            }
+            return None;
+        }
+        if let Some(candidate) = inherited {
+            self.state.values.replace(slot, candidate);
+        }
+        let row = self.state.values.get(slot)?.as_list()?.get(index)?;
+        let stable = self
+            .row_key_fields(path)
+            .zip(keys)
+            .all(|(key, old)| row_key(row, key) == old);
+        self.state.paths[slot].initialized = true;
+        self.state.paths[slot].revision = self.state.paths[slot].revision.wrapping_add(1);
+        let cause = self.source_write_attribution(path, source);
+        self.value_changed_from(path, None, stable.then_some(index), cause);
+        Some(true)
     }
 
     pub(crate) fn allocate_value_lens(
@@ -598,40 +621,38 @@ impl StoreState {
         let mut projections = SmallVec::<[PathId; 8]>::new();
         loop {
             if let Some(value) = values.get(&path) {
-                return Some(
-                    projections
-                        .into_iter()
-                        .rev()
-                        .fold(value.clone(), |value, path| {
-                            self.project_staged_value(path, &value)
+                let mut current = value;
+                let mut paths = projections.into_iter().rev();
+                while let Some(path) = paths.next() {
+                    let projected = match &self.projections[&path] {
+                        Projection::Fields(lens) => {
+                            if let Some((vector, channel)) = lens.vector_input(current) {
+                                // A scalar channel has no further field or row projections.
+                                return Some(if paths.len() == 0 {
+                                    channel.project(vector).unwrap_or(Null)
+                                } else {
+                                    Null
+                                });
+                            }
+                            lens.fields
+                                .iter()
+                                .try_fold(current, |value, field| field.get(value))
+                        }
+                        Projection::Row(row) => current.as_list().and_then(|rows| {
+                            let index = unique_row_index(rows, &row.key_field, &row.key)?;
+                            row_field(&rows[index], &row.field)
                         }),
-                );
+                    };
+                    let Some(next) = projected else {
+                        return Some(Null);
+                    };
+                    current = next;
+                }
+                return Some(current.clone());
             }
             projections.push(path);
             path = self.projection_parent(path)?;
         }
-    }
-
-    pub(super) fn project_staged_value(&self, path: PathId, value: &UiValue) -> UiValue {
-        let projection = match &self.projections[&path] {
-            Projection::Fields(lens) => {
-                if let Some((value, channel)) = lens.vector_input(value) {
-                    return channel.project(value).unwrap_or(Null);
-                }
-                return lens
-                    .fields
-                    .iter()
-                    .try_fold(value, |value, field| field.get(value))
-                    .cloned()
-                    .unwrap_or(Null);
-            }
-            Projection::Row(row) => row,
-        };
-        let field = value.as_list().and_then(|rows| {
-            let index = unique_row_index(rows, &projection.key_field, &projection.key)?;
-            row_field(&rows[index], &projection.field)
-        });
-        field.cloned().unwrap_or(Null)
     }
 
     pub(super) fn row_index(&self, projection: &KeyedField) -> Option<usize> {
@@ -725,6 +746,33 @@ impl StoreState {
     }
 }
 
+fn row_edit_target<'a, 'b>(
+    mut root: &'a mut UiValue,
+    edits: &'b [(usize, SmolStr)],
+) -> Option<(
+    &'a mut std::collections::BTreeMap<SmolStr, UiValue>,
+    &'b str,
+)> {
+    for (depth, (index, field)) in edits.iter().enumerate().rev() {
+        let UiValue::List(rows) = root else {
+            return None;
+        };
+        root = Arc::make_mut(rows).get_mut(*index)?;
+        let mut parts = field.split('.').peekable();
+        while let Some(key) = parts.next() {
+            let UiValue::Object(fields) = root else {
+                return None;
+            };
+            let fields = Arc::make_mut(fields);
+            if depth == 0 && parts.peek().is_none() {
+                return Some((fields, key));
+            }
+            root = fields.get_mut(key)?;
+        }
+    }
+    None
+}
+
 pub(super) fn edit_row_field(
     row: &UiValue,
     field: &str,
@@ -794,6 +842,29 @@ mod tests {
 
     fn object(x: f32) -> UiValue {
         UiValue::from(BTreeMap::from([("pos".into(), UiValue::Vec2([x, 7.]))]))
+    }
+
+    #[test]
+    fn invalid_row_prefix_does_not_enter_the_publication_journal() {
+        let mut store = DataStore::new();
+        let mut tree = UiTree::new();
+        let list = store.path("rows");
+        let row = UiValue::from(BTreeMap::from([
+            ("id".into(), I64(1)),
+            ("scalar".into(), I64(2)),
+        ]));
+        assert!(store.set(list, UiValue::from(vec![row])));
+        for field in ["scalar.child", "absent.child"] {
+            let path = store
+                .project_row(list, "id", &ValueKey::I64(1), 0, field)
+                .unwrap();
+            store
+                .try_publish_projection(&mut tree, [], |store| {
+                    assert!(store.try_set(path, I64(3)).is_err());
+                    assert!(!store.journal.as_ref().unwrap().touched.contains_key(&list));
+                })
+                .unwrap();
+        }
     }
 
     #[test]

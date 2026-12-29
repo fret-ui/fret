@@ -4,7 +4,7 @@ impl MountedBundle {
     /// Includes privacy invalidations and retirements delivered by the owning store.
     pub fn take_delta_into(&self, store: &mut DataStore, delta: &mut MountDelta) {
         delta.clear();
-        if self.store != store.id() {
+        if self.store_id() != store.id() {
             return;
         }
         let Some((token, _)) = self.registered_source() else {
@@ -43,17 +43,6 @@ impl MountedBundle {
         self.requested_adapters().last_revision(id)
     }
 
-    /// Stages an adapter revision for the next reconcile.
-    pub fn stage_virtual_adapter(
-        &mut self,
-        id: impl Into<SmolStr>,
-        snapshot: impl Into<VirtualAdapterSnapshot>,
-    ) -> std::result::Result<(), VirtualAdapterError> {
-        self.stage_adapters().insert(id, snapshot)?;
-        self.virtual_dirty = true;
-        Ok(())
-    }
-
     /// Captures a provider key for a later persisted pin or reveal request.
     pub fn lease_virtual_key(
         &mut self,
@@ -70,13 +59,6 @@ impl MountedBundle {
         lease: &VirtualKeyLease,
     ) -> std::result::Result<Option<(usize, Option<usize>)>, VirtualAdapterError> {
         self.requested_adapters().resolve_key_lease(adapter, lease)
-    }
-
-    /// Stages detachment. An active site must select another owner before this can publish.
-    pub fn remove_virtual_adapter(&mut self, id: &str) -> bool {
-        let changed = self.stage_adapters().remove(id);
-        self.virtual_dirty |= changed;
-        changed
     }
 
     /// Captures the logical occupant of an authored virtual row before a deferred operation.
@@ -144,21 +126,19 @@ impl MountedBundle {
 
     accessors! {
         /// Returns the compiled module, if the mount has source metadata.
-        pub fn module(&self) -> Option<&Arc<CompiledModule>> = Some(&self.source_mount.as_ref()?.program);
+        pub fn module(&self) -> Option<&Arc<CompiledModule>> = Some(&self.source_mount()?.program);
         /// Returns the registered source namespace, if available.
-        pub fn namespace(&self) -> Option<&MountId> = Some(&self.source_mount.as_ref()?.namespace);
+        pub fn namespace(&self) -> Option<&MountId> = Some(&self.source_mount()?.namespace);
         /// Returns the effective authored input role on a live node.
         pub fn input_seat_role(&self, node: NodeId) -> Option<&str> = { self.is_live_node(node).then_some(())?; self.input_role(node) };
         /// Returns the active authored value as an owned sample.
         pub fn active_prop(&self, store: &DataStore, id: NodeId, prop: &str) -> Option<UiValue> = {self.ensure_mounted(store).ok()?;self.active_property(store,id,prop).cloned()};
         /// The latest admitted GPU reservation.
         pub fn gpu_admission_budget(&self) -> GpuAdmissionBudget = self.sandbox_gpu_budget();
-        /// Resolves an admitted host action by its public key.
-        pub fn host_action(&self, name: &str) -> Option<ActionId> = self.action(self.bundle.action_descriptor(name)?.action_id);
         /// Returns the store path for a named extern.
         pub fn host_extern_path(&self, name: &str) -> Option<PathId> = self.extern_path_by_name(name);
         /// Returns the surface root supplying presentation and input preferences.
-        pub fn presenting_surface(&self) -> NodeId = self.source_mount.as_ref().map_or(self.root(), |s| s.presentation_override.unwrap_or(s.surface));
+        pub fn presenting_surface(&self) -> NodeId = self.source_mount().map_or(self.root(), |s| s.presentation_override.unwrap_or(s.surface));
         /// Returns the stateful instance in scope at an authored node, including projected slots.
         pub fn instance(&self, node: NodeId) -> Option<InstanceId> = {
             self.is_live_node(node).then_some(())?; self.instance_id(self.root_instance(), node)
@@ -201,12 +181,10 @@ impl MountedBundle {
             if !self.accepts_row_write(path, &value) { return false; }
             store.set(path, value)
         };
-        /// Returns the identity of the tree that owns the mount.
-        pub fn tree_id(&self) -> TreeId = self.tree;
         /// Reports whether this mount tracks both structural and authored property changes.
         /// Direct bundles without property capture still report structural deltas.
         pub fn tracks_changes(&self, store: &DataStore) -> bool = {
-            self.ensure_mounted(store).is_ok() && self.source_mount.as_ref().map_or(self.capture_properties, |source| {
+            self.ensure_mounted(store).is_ok() && self.source_mount().map_or(self.captures_properties(), |source| {
                 store.mount_changes(source.registration.token).is_some_and(|changes| changes.track_changes)
             })
         };
@@ -241,7 +219,7 @@ impl MountedBundle {
         pub fn check_ownership(&self, tree: &UiTree) -> impl Iterator<Item = MountOwnership> = {
             let nodes = self.tracked_nodes().map(|(node, _)| node);
             std::iter::once(self.root()).chain(nodes)
-                .filter(move |&id| self.tree == tree.id() && !self.is_host_container(id))
+                .filter(move |&id| self.tree_id() == tree.id() && !self.is_host_container(id))
                 .flat_map(move |parent| tree.children(parent).iter().copied().filter_map(move |child|
                     (!self.owns_node(child)).then_some(MountOwnership { parent, child })))
         };
@@ -264,11 +242,6 @@ impl MountedBundle {
             return None;
         };
         Some(mode == fret_loader::blake3_64(b"decorative"))
-    }
-
-    /// The last successful reload's correspondence and session decisions.
-    pub fn reload_impact(&self) -> Option<&crate::patch::PatchImpactReport> {
-        self.reload_impact.as_deref()
     }
 
     pub(super) fn bundle_source_module(&self, node: Option<NodeId>) -> Option<&str> {

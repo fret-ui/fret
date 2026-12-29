@@ -71,9 +71,9 @@ impl<'a> RowSeed<'a> {
                 .row_field(instance, name)
                 .and_then(|(global, slot, ty)| {
                     let values = if global {
-                        &mount.globals
+                        &mount.bundle.globals
                     } else {
-                        &mount.instances[instance].values
+                        &mount.bundle.instances[instance].values
                     };
                     Some((global, slot, ty, values.get(&slot)?))
                 });
@@ -95,7 +95,7 @@ impl<'a> RowSeed<'a> {
                 instance: if global {
                     usize::MAX
                 } else {
-                    mount.instances[instance].state_scope
+                    mount.bundle.instances[instance].state_scope
                 },
                 slot,
             };
@@ -104,9 +104,9 @@ impl<'a> RowSeed<'a> {
         }
         for (global, slot, value) in writes {
             let values = if global {
-                &mut mount.globals
+                &mut mount.bundle.globals
             } else {
-                &mut mount.instances[instance].values
+                &mut mount.bundle.instances[instance].values
             };
             values.insert(slot, value.clone());
         }
@@ -157,7 +157,7 @@ impl RowInputs {
 impl fmt::Debug for PreparedRowMount {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PreparedRowMount")
-            .field("nodes", &self.mount.nodes.len())
+            .field("nodes", &self.mount.bundle.nodes.len())
             .finish_non_exhaustive()
     }
 }
@@ -186,10 +186,10 @@ impl FretBundle {
             Some(seed),
             None,
         )?;
-        if mount.has_structure {
+        if mount.bundle.has_structure {
             return Err(seed.reject(VirtualRowPoolError::DynamicTemplate));
         }
-        mount.sandbox_surface = Some(surface);
+        mount.bundle.sandbox_surface = Some(surface);
         mount.prepare_sandbox_gpu(
             None,
             tree,
@@ -210,6 +210,7 @@ impl FretBundle {
 impl PreparedRowMount {
     pub(crate) fn theme_scopes(&self) -> usize {
         self.mount
+            .bundle
             .nodes
             .iter()
             .filter(|node| node.theme_scope.is_some())
@@ -217,7 +218,7 @@ impl PreparedRowMount {
     }
 
     pub(crate) fn parent_overlays(&self) -> usize {
-        if self.mount.sandbox.is_some() {
+        if self.mount.bundle.sandbox.is_some() {
             return 0;
         }
         self.staging.layers().paint_order().count()
@@ -225,6 +226,7 @@ impl PreparedRowMount {
 
     pub(crate) fn wires(&self) -> impl Iterator<Item = (usize, fret_loader::WireAttachment)> {
         self.mount
+            .bundle
             .nodes
             .indexed()
             .filter_map(|(index, node)| node.wire.is_present().then_some((index, node.wire)))
@@ -232,17 +234,19 @@ impl PreparedRowMount {
 
     pub(crate) fn parts(&self) -> impl Iterator<Item = (usize, &str)> {
         self.mount
+            .bundle
             .nodes
             .indexed()
             .filter_map(|(index, node)| Some((index, node.part_name.as_deref()?)))
     }
 
     pub(crate) fn contains_part(&self, outer: usize, inner: usize) -> bool {
-        successors(Some(inner), |&node| self.mount.nodes[node].parent).any(|node| node == outer)
+        successors(Some(inner), |&node| self.mount.bundle.nodes[node].parent)
+            .any(|node| node == outer)
     }
 
     pub(crate) fn is_unbound_text(&self, part: usize) -> bool {
-        let node = &self.mount.nodes[part];
+        let node = &self.mount.bundle.nodes[part];
         matches!(
             self.staging.text_content(node.node),
             Some(TextContent::Plain(_))
@@ -267,13 +271,14 @@ impl PreparedRowMount {
             events,
             defaults,
         } = self;
-        mount.tree = tree.id();
-        mount.root = tree.spawn(
+        mount.host.tree = tree.id();
+        mount.bundle.root = tree.spawn(
             NodeKind::Box,
-            staging.style(mount.root).ok_or(rom::INVALID)?,
+            staging.style(mount.bundle.root).ok_or(rom::INVALID)?,
         );
         let result = (|| {
-            tree.append_child(parent, mount.root).map_err(tree_error)?;
+            tree.append_child(parent, mount.bundle.root)
+                .map_err(tree_error)?;
             mount.install_sandbox_scope(tree)?;
             mount.publish_initial_nodes(&staging, tree, store)?;
             mount.refresh(tree, store)?;
@@ -283,14 +288,9 @@ impl PreparedRowMount {
             if active {
                 mount.update_choreography(tree, store, None)?;
             }
-            super::reload::MountCommitPipeline::begin(&mut mount, tree, store);
-            mount.activate_events(tree, store, events, None, false, None);
-            mount.bind_invalidation(tree, store);
-            if active {
-                super::reload::MountCommitPipeline::finish(&mut mount, tree, store);
-            } else {
-                mount.publish_motion_faults(store);
-            }
+            super::reload::MountCommitPipeline::publish_row(
+                &mut mount, tree, store, events, active,
+            )?;
             let mut fields = Vec::with_capacity(defaults.len());
             let mut reset = mount.bind_row_scope(tree, store, token).into_vec();
             for (target, default) in defaults {
@@ -301,7 +301,6 @@ impl PreparedRowMount {
                 fields.push(path);
                 reset[index].1 = default;
             }
-            mount.publish_sandbox_gpu(None, store, mount.sandbox_presentation_surface(tree));
             mount.record_row_admission(tree, store);
             Ok((fields.into_boxed_slice(), reset.into_boxed_slice()))
         })();
@@ -321,11 +320,11 @@ impl PreparedRowMount {
 
 impl MountedBundle {
     pub(crate) fn inherited_themes(&self) -> &[u64] {
-        &self.inherited_row_themes
+        &self.bundle.inherited_row_themes
     }
 
     pub(crate) fn has_bundle_theme(&self, name: u64) -> bool {
-        self.pools.themes.contains_key(&name)
+        self.bundle.pools.themes.contains_key(&name)
     }
 
     pub(crate) fn row_needs_portal_admission(
@@ -334,8 +333,9 @@ impl MountedBundle {
         store: &DataStore,
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
-        !self.lifecycle.structure.portal_sites.is_empty()
+        !self.bundle.lifecycle.structure.portal_sites.is_empty()
             && self
+                .bundle
                 .lifecycle
                 .invalidation
                 .as_ref()
@@ -348,18 +348,19 @@ impl MountedBundle {
         store: &DataStore,
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
-        self.row_admission.as_ref().is_none_or(|projection| {
+        self.bundle.row_admission.as_ref().is_none_or(|projection| {
             projection.inputs != RowInputs::capture(tree, store, environment)
         }) || self
+            .bundle
             .lifecycle
             .invalidation
             .as_ref()
             .is_none_or(|dirty| dirty.has_pending_values(self, store))
             || tree.has_pending_selector_changes(|node| self.node_index(*node).is_some())
-            || !self.lifecycle.structure.portal_sites.is_empty()
-            || !self.mods.is_empty()
-            || !self.choreography.is_empty()
-            || self.nodes.iter().any(|node| {
+            || !self.bundle.lifecycle.structure.portal_sites.is_empty()
+            || !self.host.mods.is_empty()
+            || !self.bundle.choreography.is_empty()
+            || self.bundle.nodes.iter().any(|node| {
                 tree.kind(node.node).is_none()
                     || !node.visual_sources.is_empty()
                     || node.motion.is_some()
@@ -373,12 +374,13 @@ impl MountedBundle {
         store: &DataStore,
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
-        self.row_admission.as_ref().is_none_or(|projection| {
+        self.bundle.row_admission.as_ref().is_none_or(|projection| {
             projection.fields_need_admission
                 || projection.inputs != RowInputs::capture(tree, store, environment)
-        }) || !self.mods.is_empty()
-            || !self.lifecycle.tables.pseudo_previews.is_empty()
+        }) || !self.host.mods.is_empty()
+            || !self.bundle.lifecycle.tables.pseudo_previews.is_empty()
             || self
+                .bundle
                 .lifecycle
                 .invalidation
                 .as_ref()
@@ -386,13 +388,13 @@ impl MountedBundle {
     }
 
     fn record_row_admission(&mut self, tree: &UiTree, store: &DataStore) {
-        let inputs = RowInputs::capture(tree, store, self.environment);
-        if let Some(projection) = &mut self.row_admission {
+        let inputs = RowInputs::capture(tree, store, self.host.environment);
+        if let Some(projection) = &mut self.bundle.row_admission {
             projection.inputs = inputs;
         } else {
             // Classify the admitted template once. Field-only publication uses
             // the dirty projector and keeps its state and buffers in place.
-            self.row_admission = Some(RowAdmissionState {
+            self.bundle.row_admission = Some(RowAdmissionState {
                 inputs,
                 fields_need_admission: self.row_has_admission_sites(),
             });
@@ -402,22 +404,24 @@ impl MountedBundle {
     fn row_has_admission_sites(&self) -> bool {
         // A candidate is needed when new data can change identity, writeback
         // targets, registrations, or the resources admitted for the row.
-        self.sandbox.is_some()
-            || !self.lifecycle.structure.portal_sites.is_empty()
-            || !self.lifecycle.structure.decorator_sites.is_empty()
-            || !self.choreography.is_empty()
-            || !self.lifecycle.structure.caller_styles.is_empty()
-            || self.lifecycle.queries.has_subscribers()
+        self.bundle.sandbox.is_some()
+            || !self.bundle.lifecycle.structure.portal_sites.is_empty()
+            || !self.bundle.lifecycle.structure.decorator_sites.is_empty()
+            || !self.bundle.choreography.is_empty()
+            || !self.bundle.lifecycle.structure.caller_styles.is_empty()
+            || self.bundle.lifecycle.queries.has_subscribers()
             || self
+                .bundle
                 .instances
                 .iter()
                 .any(|frame| !frame.channels.is_empty())
             || self
+                .bundle
                 .rom
                 .globals
                 .iter()
-                .any(|id| self.rom.owners[id].records[0].tag == rom::KEYMAP)
-            || self.nodes.iter().any(|node| {
+                .any(|id| self.bundle.rom.owners[id].records[0].tag == rom::KEYMAP)
+            || self.bundle.nodes.iter().any(|node| {
                 node.host_container
                     || node.portal_host
                     || node.theme_scope.is_some()
@@ -437,14 +441,14 @@ impl MountedBundle {
                         ) => true,
                         PropKey::Builtin(
                             BuiltinProp::Text | BuiltinProp::Content | BuiltinProp::Value,
-                        ) => self.bundle.dag(prop.binding.dag).is_none_or(|dag| {
+                        ) => self.bundle.program.dag(prop.binding.dag).is_none_or(|dag| {
                             matches!(
                                 dag.result_ty & !NULLABLE_TYPE_BIT,
                                 TY_RICH_SPAN_ID | TY_RICH_TEXT_ID
                             )
                         }),
                         PropKey::Directive => matches!(
-                            self.bundle.string(prop.binding.name),
+                            self.bundle.program.string(prop.binding.name),
                             Some("@input_seat:" | "@input_seat:seat" | "@container:axis")
                         ),
                         _ => false,
@@ -453,7 +457,7 @@ impl MountedBundle {
     }
 
     pub(crate) fn stage_row_retirement(&self, tree: &UiTree, store: &mut DataStore) {
-        if let Some(lease) = &self.sandbox_gpu_lease {
+        if let Some(lease) = &self.host.sandbox_gpu_lease {
             store.stage_gpu_reservation(
                 lease.token,
                 self.sandbox_presentation_surface(tree),
@@ -469,15 +473,15 @@ impl MountedBundle {
         store: &mut DataStore,
     ) -> Result<(), BundleError> {
         let mut ids = rustc_hash::FxHashMap::default();
-        ids.reserve(self.nodes.len());
+        ids.reserve(self.bundle.nodes.len());
         self.clear_staged_node_tables();
-        self.lifecycle.queries.clear_staged_extents();
+        self.bundle.lifecycle.queries.clear_staged_extents();
         self.clear_control_nodes();
-        for index in 0..self.nodes.len() {
-            let parent = self.nodes[index]
+        for index in 0..self.bundle.nodes.len() {
+            let parent = self.bundle.nodes[index]
                 .parent
-                .map_or(self.root, |index| self.nodes[index].node);
-            let node = &mut self.nodes[index];
+                .map_or(self.bundle.root, |index| self.bundle.nodes[index].node);
+            let node = &mut self.bundle.nodes[index];
             let staged = node.node;
             node.node = node.defaults.admit_node(
                 tree,
@@ -487,7 +491,7 @@ impl MountedBundle {
                 staging.key(staged),
             )?;
             self.attach_node(tree, store, index, super::AttachMode::Fresh);
-            let node = &mut self.nodes[index];
+            let node = &mut self.bundle.nodes[index];
             if node.theme_scope.is_some() {
                 node.theme_scope = Some(super::build::initial_theme_scope(tree, node.node)?);
                 node.themes.clear();
@@ -498,7 +502,7 @@ impl MountedBundle {
             ids.insert(staged, node.node);
         }
         super::reload::remap_handles(
-            self.instances.iter_mut(),
+            self.bundle.instances.iter_mut(),
             &ids,
             super::reload::MissingHandle::Error,
         )?;
@@ -509,24 +513,29 @@ impl MountedBundle {
         let nearest = self.node_index(container);
         // Layout wrappers add ancestry, but only theme providers affect pooled rows.
         let mut scopes: SmallVec<[_; 4]> =
-            successors(nearest, |&index| self.nodes[index].theme_parent)
-                .filter(|&index| !self.nodes[index].themes.is_empty())
+            successors(nearest, |&index| self.bundle.nodes[index].theme_parent)
+                .filter(|&index| !self.bundle.nodes[index].themes.is_empty())
                 .collect();
         scopes.reverse();
-        self.inherited_row_themes
+        self.bundle
+            .inherited_row_themes
             .iter()
             .copied()
             .chain(
                 scopes
                     .into_iter()
-                    .flat_map(|index| self.nodes[index].themes.iter().copied()),
+                    .flat_map(|index| self.bundle.nodes[index].themes.iter().copied()),
             )
-            .filter_map(|name| self.pools.themes.get(&name))
+            .filter_map(|name| self.bundle.pools.themes.get(&name))
             .filter_map(|theme| {
                 theme.patch_id.map_or_else(
-                    || self.bundle.string(theme.name).map(SmolStr::new),
+                    || self.bundle.program.string(theme.name).map(SmolStr::new),
                     |patch| {
-                        let context = self.bundle.theme_patches().get(usize::from(patch))?;
+                        let context = self
+                            .bundle
+                            .program
+                            .theme_patches()
+                            .get(usize::from(patch))?;
                         Some(SmolStr::new(format!(
                             "@fret-hash:{}",
                             context.canonical_hash
@@ -538,7 +547,8 @@ impl MountedBundle {
     }
 
     fn row_states(&self, owner: u16) -> impl Iterator<Item = (&str, u16, u16)> + '_ {
-        self.rom
+        self.bundle
+            .rom
             .owners
             .get(&owner)
             .into_iter()
@@ -554,19 +564,19 @@ impl MountedBundle {
                     })
             })
             .filter_map(|(owner, record, binding)| {
-                let ty = owner.state_type(&self.bundle, record, binding)?;
-                if self.bundle.taint(ty) != Some(TAINT_PUBLIC) {
+                let ty = owner.state_type(&self.bundle.program, record, binding)?;
+                if self.bundle.program.taint(ty) != Some(TAINT_PUBLIC) {
                     return None;
                 }
-                Some((self.bundle.string(binding.name)?, binding.slot?, ty))
+                Some((self.bundle.program.string(binding.name)?, binding.slot?, ty))
             })
     }
 
     fn row_field(&self, instance: usize, name: &str) -> Option<(bool, u16, u16)> {
-        let frame = self.instances.get(instance)?;
+        let frame = self.bundle.instances.get(instance)?;
         self.row_states(frame.owner)
             .map(|(field, slot, ty)| (false, field, slot, ty))
-            .chain(self.rom.globals.iter().flat_map(|&owner| {
+            .chain(self.bundle.rom.globals.iter().flat_map(|&owner| {
                 self.row_states(owner)
                     .map(|(field, slot, ty)| (true, field, slot, ty))
             }))
@@ -575,8 +585,8 @@ impl MountedBundle {
 
     fn accepts_row_value(&self, ty: u16, value: &UiValue) -> bool {
         vm::accepts_ui(
-            &self.bundle,
-            &events::RecordFields(&self.record_fields),
+            &self.bundle.program,
+            &events::RecordFields(&self.bundle.record_fields),
             ty,
             value,
         )
@@ -588,14 +598,15 @@ impl MountedBundle {
     }
 
     pub(crate) fn accepts_row_write(&self, path: PathId, value: &UiValue) -> bool {
-        self.instances
+        self.bundle
+            .instances
             .indexed()
             .filter(|(index, instance)| *index == instance.state_scope)
             .flat_map(|(instance, frame)| {
                 self.row_states(frame.owner)
                     .map(move |(_, slot, ty)| (WriteTarget::State { instance, slot }, ty))
             })
-            .chain(self.rom.globals.iter().flat_map(|&owner| {
+            .chain(self.bundle.rom.globals.iter().flat_map(|&owner| {
                 self.row_states(owner).map(|(_, slot, ty)| {
                     (
                         WriteTarget::State {
@@ -619,7 +630,8 @@ impl MountedBundle {
         token: MountToken,
     ) -> Box<[(PathId, UiValue)]> {
         self.bind_event_input(tree, store, token);
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .events
             .event_scope
             .as_ref()
@@ -650,10 +662,10 @@ impl MountedBundle {
     }
 
     pub(crate) fn row_has_dynamic_key(&self) -> bool {
-        self.nodes.iter().any(|node| {
+        self.bundle.nodes.iter().any(|node| {
             node.props.iter().any(|prop| {
                 prop.binding.key == PropKey::Builtin(BuiltinProp::Key)
-                    && (rom::literal(&self.bundle, prop.binding.dag).is_none()
+                    && (rom::literal(&self.bundle.program, prop.binding.dag).is_none()
                         || !prop.guards.is_empty())
             })
         })
@@ -663,12 +675,13 @@ impl MountedBundle {
         let Some(candidate) = prepared.candidate() else {
             return false;
         };
-        !candidate.has_structure
-            && prepared.retains_all_nodes(self.nodes.len())
+        !candidate.bundle.has_structure
+            && prepared.retains_all_nodes(self.bundle.nodes.len())
             && self
+                .bundle
                 .nodes
                 .iter()
-                .zip(candidate.nodes.iter())
+                .zip(candidate.bundle.nodes.iter())
                 .all(|(old, new)| {
                     old.identity == new.identity
                         && old.parent == new.parent
@@ -682,7 +695,7 @@ impl MountedBundle {
         let mut states = BTreeMap::new();
         let mut add_states =
             |owner: u16, instance, values: &rustc_hash::FxHashMap<u16, UiValue>| {
-                let template = self.rom.owners.get(&owner)?;
+                let template = self.bundle.rom.owners.get(&owner)?;
                 for record in template
                     .records
                     .iter()
@@ -692,7 +705,7 @@ impl MountedBundle {
                         let slot = binding.slot?;
                         if values.contains_key(&slot) {
                             let state = RowState {
-                                ty: template.state_type(&self.bundle, record, binding)?,
+                                ty: template.state_type(&self.bundle.program, record, binding)?,
                                 initializer: Some(binding.dag),
                             };
                             if states
@@ -706,15 +719,15 @@ impl MountedBundle {
                 }
                 Some(())
             };
-        for (index, instance) in self.instances.indexed() {
+        for (index, instance) in self.bundle.instances.indexed() {
             if instance.state_scope == index {
                 add_states(instance.owner, index, &instance.values)?;
             }
         }
-        for &owner in &self.rom.globals {
-            add_states(owner, usize::MAX, &self.globals)?;
+        for &owner in &self.bundle.rom.globals {
+            add_states(owner, usize::MAX, &self.bundle.globals)?;
         }
-        for (index, instance) in self.instances.indexed() {
+        for (index, instance) in self.bundle.instances.indexed() {
             for (&slot, channel) in &instance.channels {
                 let target = WriteTarget::Backing {
                     instance: index,
@@ -723,15 +736,15 @@ impl MountedBundle {
                 if channel.target != target || !instance.parameters.contains_key(&slot) {
                     continue;
                 }
-                let owner = self.rom.owners.get(&instance.owner)?;
-                let (_, _, default, _) = super::build::parameters(&self.bundle, owner)
+                let owner = self.bundle.rom.owners.get(&instance.owner)?;
+                let (_, _, default, _) = super::build::parameters(&self.bundle.program, owner)
                     .ok()?
                     .into_iter()
                     .find(|&(param, ..)| param == slot)?;
                 states.insert(
                     target,
                     RowState {
-                        ty: self.bundle.dag(default?.dag)?.result_ty,
+                        ty: self.bundle.program.dag(default?.dag)?.result_ty,
                         // The caller's argument can participate in initialization.
                         initializer: None,
                     },
@@ -779,8 +792,8 @@ impl MountedBundle {
             let before = old_layout.get(&old_target)?;
             if !same_initializers
                 && !same_literal_initializer(
-                    (&self.bundle, before.initializer?),
-                    (&next.bundle, state.initializer?),
+                    (&self.bundle.program, before.initializer?),
+                    (&next.bundle.program, state.initializer?),
                 )
             {
                 return None;
@@ -789,7 +802,7 @@ impl MountedBundle {
             if !store.owns_bundle_state(self.publication_owner()?, path) || !used.insert(path) {
                 return None;
             }
-            if next.bundle.taint(state.ty)? != TAINT_PUBLIC
+            if next.bundle.program.taint(state.ty)? != TAINT_PUBLIC
                 && store.privacy(path) != Some(crate::PathPrivacy::Secret)
             {
                 return None;
@@ -816,6 +829,7 @@ impl MountedBundle {
             }
         }
         for channel in next
+            .bundle
             .nodes
             .iter()
             .flat_map(|node| node.writebacks.iter().map(|(_, channel)| channel))
@@ -849,15 +863,15 @@ impl MountedBundle {
     }
 
     pub(crate) fn suspend_row(&mut self, tree: &mut UiTree, store: &mut DataStore) {
-        self.row_admission = None;
+        self.bundle.row_admission = None;
         self.suspend_row_nodes(tree, store);
-        tree.uninstall_keymap(self.root);
+        tree.uninstall_keymap(self.bundle.root);
         self.forget_choreography(store);
     }
 
     pub(crate) fn rebase_row_effects(&mut self, tree: &mut UiTree) {
-        let owner = std::sync::Arc::downgrade(&self.lifetime);
-        for (&node, config) in &self.lifecycle.tables.drag {
+        let owner = std::sync::Arc::downgrade(&self.host.lifetime);
+        for (&node, config) in &self.bundle.lifecycle.tables.drag {
             config.renew_source(tree, node, owner.clone());
         }
     }
@@ -869,12 +883,13 @@ impl MountedBundle {
         prepared: Option<Box<PreparedReload>>,
         environment: Option<crate::SurfaceEnvironment>,
     ) -> Result<(), BundleError> {
-        self.environment = environment;
+        self.host.environment = environment;
         if let Some(prepared) = prepared {
             self.publish_reconciliation(*prepared, tree, store)?;
         } else {
             self.refresh_dirty(tree, store)?;
             self.refresh_dirty_effects(tree, store)?;
+            self.refresh_event_environment();
             self.publish_motion_faults(store);
         }
         self.record_row_admission(tree, store);

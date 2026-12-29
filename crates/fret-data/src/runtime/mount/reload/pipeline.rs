@@ -1,30 +1,36 @@
 //! Shared staging, admission, and publication order for mounted trees.
 
 use super::super::{
-    AttachMode, BundleError, DataStore, GpuAdmissionBudget, MountedBundle, NodeId, RetireMode,
-    UiTree,
+    AttachMode, BundleError, DataStore, GpuAdmissionBudget, MountedBundle, MountedImage, NodeId,
+    RetireMode, UiTree,
     controls::StructureChanges,
     events::{self, EventSurvivors, PreparedEvents, PreservedRoutes},
     rom, tree_error,
 };
-use super::{PreparedReload, PriorState, ReconcileAdmission, ReloadPlan, ThemeTopology};
+use super::{PreparedReload, ReconcileAdmission, ReloadPlan, ThemeTopology};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) enum Publication<'a> {
+/// Each variant carries exactly the work left after successful admission.
+pub(super) enum MountCommitEnvelope<'a> {
     Cold {
         surface: NodeId,
+        events: Option<PreparedEvents>,
+        row_active: Option<bool>,
     },
     Full {
-        previous: &'a mut MountedBundle,
+        admitted: AdmittedImage<'a>,
+        events: Option<PreparedEvents>,
         plan: &'a mut ReloadPlan,
         reset_focus: Vec<(fret_core::SeatId, NodeId)>,
         query_hosts: Vec<NodeId>,
         routes: Option<&'a PreservedRoutes>,
+        prune_portals: bool,
     },
     Scoped {
-        previous: &'a mut Option<events::Scope>,
+        events: Option<PreparedEvents>,
+        previous: Option<events::Scope>,
         prior_frames: &'a [Option<usize>],
         old_nodes: &'a [Option<usize>],
         old_frames: &'a [Option<usize>],
@@ -33,6 +39,14 @@ pub(super) enum Publication<'a> {
         query_hosts: Vec<NodeId>,
         routes: &'a PreservedRoutes,
     },
+    KeyedLoops(super::keyed_loop::KeyedLoopPlan),
+    Presentation(
+        super::super::presentation_reload::PresentationReload,
+        Option<&'a super::VirtualAdapters>,
+    ),
+    Window(super::PreparedVirtualUpdate),
+    Themes(super::ThemeUpdate),
+    Projection,
 }
 
 pub(super) enum ControlUpdate<'a> {
@@ -48,7 +62,7 @@ pub(super) enum ControlUpdate<'a> {
     },
 }
 
-/// Common publication order for cold, full and scoped structural updates.
+/// Publication and settlement of all admitted updates.
 /// Reap only old exits, before the new closing layers enter the removal queue.
 pub(in crate::runtime::mount) struct MountCommitPipeline;
 impl MountCommitPipeline {
@@ -113,7 +127,7 @@ impl MountCommitPipeline {
         store: &mut DataStore,
     ) -> Result<(), BundleError> {
         let surface = mount.sandbox_presentation_surface(tree);
-        if mount.sandbox_gpu_lease.is_none() {
+        if mount.host.sandbox_gpu_lease.is_none() {
             mount.prepare_sandbox_gpu(None, tree, store, surface, GpuAdmissionBudget::default())?;
         }
         let events = mount.prepare_events(tree, store)?;
@@ -121,12 +135,42 @@ impl MountCommitPipeline {
         Self::begin(mount, tree, store);
         #[cfg(feature = "source")]
         if let Some((owner, record)) = mount.entry_source_key() {
-            mount.bind_source(tree, mount.root, owner, record);
+            mount.bind_source(tree, mount.bundle.root, owner, record);
         }
-        for index in 0..mount.nodes.len() {
+        for index in 0..mount.bundle.nodes.len() {
             mount.attach_node(tree, store, index, AttachMode::Fresh);
         }
-        Self::publish(mount, tree, store, events, Publication::Cold { surface })
+        Self::publish(
+            mount,
+            tree,
+            store,
+            MountCommitEnvelope::Cold {
+                surface,
+                events,
+                row_active: None,
+            },
+        )
+    }
+
+    pub(in crate::runtime::mount) fn publish_row(
+        mount: &mut MountedBundle,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        events: Option<PreparedEvents>,
+        active: bool,
+    ) -> Result<(), BundleError> {
+        let surface = mount.sandbox_presentation_surface(tree);
+        Self::begin(mount, tree, store);
+        Self::publish(
+            mount,
+            tree,
+            store,
+            MountCommitEnvelope::Cold {
+                surface,
+                events,
+                row_active: Some(active),
+            },
+        )
     }
 
     pub(super) fn bind(
@@ -167,6 +211,7 @@ impl MountCommitPipeline {
                     tree,
                     store,
                     previous
+                        .bundle
                         .nodes
                         .iter()
                         .filter(|n| !managed.contains(&n.node))
@@ -184,16 +229,16 @@ impl MountCommitPipeline {
                 );
                 #[cfg(feature = "source")]
                 if let Some((owner, record)) = mount.entry_source_key() {
-                    mount.bind_source(tree, mount.root, owner, record);
+                    mount.bind_source(tree, mount.bundle.root, owner, record);
                 }
                 for (index, &prior) in plan.previous.iter().enumerate() {
-                    let parent = mount.nodes[index]
+                    let parent = mount.bundle.nodes[index]
                         .parent
-                        .map_or(mount.root, |i| mount.nodes[i].node);
+                        .map_or(mount.bundle.root, |i| mount.bundle.nodes[i].node);
                     let before = prior.map(|old| {
-                        previous.nodes[old]
+                        previous.bundle.nodes[old]
                             .parent
-                            .map_or(previous.root, |i| previous.nodes[i].node)
+                            .map_or(previous.bundle.root, |i| previous.bundle.nodes[i].node)
                     });
                     let mode =
                         AttachMode::reconcile(before, parent, plan.reopening.contains_key(&index));
@@ -202,6 +247,7 @@ impl MountCommitPipeline {
             }
             ControlUpdate::Scoped { removed, closing } => {
                 mount
+                    .bundle
                     .lifecycle
                     .control_changes
                     .pending()
@@ -237,10 +283,10 @@ impl MountCommitPipeline {
         plan: &ReloadPlan,
         mut reopened_motion: BTreeMap<NodeId, Box<super::super::motion::Projection>>,
     ) {
-        for (index, node) in candidate.nodes.iter_mut().enumerate() {
+        for (index, node) in candidate.bundle.nodes.iter_mut().enumerate() {
             node.restore_projection(
                 tree,
-                plan.previous[index].map(|prior| &mut current.nodes[prior]),
+                plan.previous[index].map(|prior| &mut current.bundle.nodes[prior]),
                 plan.reopening.get(&index),
                 plan.reset || plan.reset_sessions.contains(&node.node),
                 reopened_motion.remove(&node.node),
@@ -257,15 +303,21 @@ impl MountCommitPipeline {
         scoped_nodes: Option<&[usize]>,
     ) -> Result<Vec<NodeId>, BundleError> {
         let hosts = candidate
+            .bundle
             .lifecycle
             .queries
             .rebind(|node| ids[&node], previous, tree)?;
         candidate
+            .bundle
             .lifecycle
             .queries
-            .publish_guard_faults(&candidate.nodes, faults);
+            .publish_guard_faults(&candidate.bundle.nodes, faults);
         if let Some(nodes) = scoped_nodes {
-            candidate.lifecycle.queries.rebase(|index| nodes[index]);
+            candidate
+                .bundle
+                .lifecycle
+                .queries
+                .rebase(|index| nodes[index]);
         }
         Ok(hosts)
     }
@@ -288,17 +340,51 @@ impl MountCommitPipeline {
         mount: &mut MountedBundle,
         tree: &mut UiTree,
         store: &mut DataStore,
-        events: Option<PreparedEvents>,
-        mut publication: Publication<'_>,
+        publication: MountCommitEnvelope<'_>,
     ) -> Result<(), BundleError> {
-        let (survivors, reset, routes, local_bindings) = match &mut publication {
-            Publication::Cold { .. } => (None, false, None, None),
-            Publication::Full {
-                previous,
+        use MountCommitEnvelope::*;
+        let generation = mount.structure_generation();
+        match publication {
+            Cold {
+                events,
+                surface,
+                row_active,
+            } => {
+                mount.activate_events(tree, store, events, None, false, None);
+                mount.publish_sandbox_gpu(store, surface);
+                mount.bind_invalidation(tree, store);
+                if row_active.is_none() {
+                    mount.publish_scroll_progress(tree, store)?;
+                }
+                if row_active != Some(false) {
+                    mount.observe_focus_requests(tree, store);
+                }
+                mount.publish_motion_faults(store);
+                // A new mount has no prior subscriptions or staged requests.
+                return Ok(());
+            }
+            Full {
+                admitted,
+                events,
                 plan,
                 routes,
-                ..
+                reset_focus,
+                query_hosts,
+                prune_portals,
             } => {
+                let surface = mount.sandbox_presentation_surface(tree);
+                let previous = admitted.install(mount);
+                mount.host.staged_virtual.dirty = false;
+                mount.publish_sandbox_gpu(store, surface);
+                if prune_portals {
+                    tree.retain_declarative_portals(mount.bundle.root, |id| {
+                        mount.node_index(id).is_some_and(|index| {
+                            mount.bundle.nodes[index]
+                                .features
+                                .has(super::super::dirty::Features::PORTAL)
+                        })
+                    });
+                }
                 mount.refresh_values(tree, store)?;
                 let replacement = plan.mode.replaces_image();
                 mount.update_choreography_with(
@@ -308,63 +394,25 @@ impl MountCommitPipeline {
                     replacement.then(|| std::mem::take(&mut plan.choreography)),
                 )?;
                 mount.start_closing_rows(previous, std::mem::take(&mut plan.closing), tree, store);
-                let prior = PriorState::borrow(previous, &plan.indices);
-                (
-                    EventSurvivors::reload(previous, prior),
+                mount.activate_events(
+                    tree,
+                    store,
+                    events,
+                    EventSurvivors::reload(previous, &plan.indices),
                     plan.reset,
-                    *routes,
-                    None,
-                )
-            }
-            Publication::Scoped {
-                previous,
-                prior_frames,
-                routes,
-                nodes,
-                ..
-            } => {
-                mount.link_structure()?;
-                let prior = previous
-                    .as_ref()
-                    .map(|scope| EventSurvivors::same_image(scope, prior_frames));
-                (
-                    prior,
-                    false,
-                    Some(*routes),
-                    events.is_none().then_some(*nodes),
-                )
-            }
-        };
-        if let Some(indices) = local_bindings {
-            for &index in indices {
-                mount.install_node_write_bindings(tree, index);
-            }
-        } else {
-            mount.activate_events(tree, store, events, survivors, reset, routes);
-        }
-
-        let pending = match &mut publication {
-            Publication::Cold { surface } => {
-                mount.publish_sandbox_gpu(None, store, *surface);
-                None
-            }
-            Publication::Full {
-                previous,
-                plan,
-                query_hosts,
-                ..
-            } => {
+                    routes,
+                );
                 if plan.window_nodes.is_none() {
                     if plan.mode == super::ReconcileMode::Streaming {
                         mount.publish_streaming_nodes(tree, store, &plan.previous)?;
                     } else {
                         mount.publish_nodes(tree, store)?;
                     }
-                    mount.lifecycle.queries.record_projected_layout(tree);
+                    mount.bundle.lifecycle.queries.record_projected_layout(tree);
                 }
                 if let Some(nodes) = plan.window_nodes.take() {
                     mount.bind_invalidation(tree, store);
-                    if let Some(dirty) = &mut mount.lifecycle.invalidation {
+                    if let Some(dirty) = &mut mount.bundle.lifecycle.invalidation {
                         for index in nodes {
                             dirty.mark_node(index);
                         }
@@ -380,34 +428,52 @@ impl MountCommitPipeline {
                 mount.install_focus_scopes(tree, store);
                 mount.refresh_portals(tree, store)?;
                 mount
+                    .bundle
                     .lifecycle
                     .queries
-                    .publish_rebound(tree, std::mem::take(query_hosts))?;
-                previous.retire_events(tree, store);
-                None
-            }
-            Publication::Scoped { previous, .. } => {
-                if let Some(scope) = previous.take() {
+                    .publish_rebound(tree, query_hosts)?;
+                if let Some(scope) = previous.lifecycle.events.event_scope.take() {
                     scope.retire(tree, store);
                 }
-                mount.lifecycle.invalidation.take()
+                mount.bind_invalidation(tree, store);
+                mount.recover_sessions(tree, plan, reset_focus);
+                mount.publish_scroll_progress(tree, store)?;
+                Self::finish(mount, tree, store);
             }
-        };
-        mount.bind_invalidation(tree, store);
-        match publication {
-            Publication::Cold { .. } => {}
-            Publication::Full {
-                plan, reset_focus, ..
-            } => mount.recover_sessions(tree, plan, reset_focus),
-            Publication::Scoped {
+            Scoped {
+                previous,
+                prior_frames,
+                events,
+                routes,
+                nodes,
                 old_nodes,
                 old_frames,
-                nodes,
                 parents,
                 query_hosts,
-                ..
             } => {
-                let dirty = mount.lifecycle.invalidation.as_mut().ok_or(rom::INVALID)?;
+                mount.bundle.structure_generation = generation.wrapping_add(1);
+                mount.link_structure()?;
+                if events.is_none() {
+                    for &index in nodes {
+                        mount.install_node_write_bindings(tree, index);
+                    }
+                } else {
+                    let prior = previous
+                        .as_ref()
+                        .map(|scope| EventSurvivors::same_image(scope, prior_frames));
+                    mount.activate_events(tree, store, events, prior, false, Some(routes));
+                }
+                if let Some(scope) = previous {
+                    scope.retire(tree, store);
+                }
+                let pending = mount.bundle.lifecycle.invalidation.take();
+                mount.bind_invalidation(tree, store);
+                let dirty = mount
+                    .bundle
+                    .lifecycle
+                    .invalidation
+                    .as_mut()
+                    .ok_or(rom::INVALID)?;
                 if let Some(pending) = pending {
                     dirty.inherit_scope_work(
                         store,
@@ -420,8 +486,18 @@ impl MountCommitPipeline {
                     dirty.mark_node(index);
                 }
                 mount.flush_projection(tree, store)?;
-                mount.lifecycle.queries.publish_rebound(tree, query_hosts)?;
-                if !mount.lifecycle.structure.focus_policy_sites.is_empty() {
+                mount
+                    .bundle
+                    .lifecycle
+                    .queries
+                    .publish_rebound(tree, query_hosts)?;
+                if !mount
+                    .bundle
+                    .lifecycle
+                    .structure
+                    .focus_policy_sites
+                    .is_empty()
+                {
                     let ancestors: FxHashSet<_> = parents
                         .iter()
                         .copied()
@@ -436,27 +512,125 @@ impl MountCommitPipeline {
                         &Default::default(),
                     );
                 }
+                Self::finish(mount, tree, store);
             }
+            KeyedLoops(plan) => {
+                mount.commit_keyed(plan, tree, store)?;
+                Self::finish(mount, tree, store);
+            }
+            Presentation(plan, adapters) => {
+                mount.release_preview_paint(tree);
+                mount.publish_presentation_reload(plan, tree, store)?;
+                // Inactive providers are outside presentation compatibility checks.
+                if let Some(adapters) = adapters {
+                    mount.host.virtual_adapters.copy_from(adapters);
+                    mount.host.staged_virtual.dirty = false;
+                }
+            }
+            Window(plan) => mount.publish_virtual_update(tree, store, plan)?,
+            Themes(plan) => mount.publish_theme_update(tree, store, plan)?,
+            Projection => mount.flush_admitted(tree, store)?,
         }
-        mount.publish_scroll_progress(tree, store)?;
-        Self::finish(mount, tree, store);
+        // Full images own admitted leases. Windows publish before recycling rows.
+        // Only in-place updates can still have unpublished inactive providers.
+        if mount.host.staged_virtual.dirty {
+            mount.publish_staged_adapters()?;
+        }
+        mount.scratch.children_dirty = false;
+        mount.sync_after_structural_update(tree, store, generation);
         Ok(())
     }
 
-    pub(in crate::runtime::mount) fn finish(
-        mount: &mut MountedBundle,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-    ) {
+    fn finish(mount: &mut MountedBundle, tree: &mut UiTree, store: &mut DataStore) {
         mount.observe_focus_requests(tree, store);
         mount.publish_motion_faults(store);
+    }
+}
+
+pub(super) struct AdmittedImage<'a> {
+    image: &'a mut Box<MountedImage>,
+    inputs: &'a mut super::super::MountInputs,
+    environment: Option<crate::SurfaceEnvironment>,
+    gpu_lease: Option<super::super::MountRegistration>,
+    mods: &'a mut Vec<super::super::ModLayer>,
+    adapters: &'a mut super::VirtualAdapters,
+    closing_layers: &'a [NodeId],
+    presence_changes: &'a [NodeId],
+    computed_readbacks: &'a [u16],
+    computed_faults: &'a mut FxHashMap<u16, crate::runtime::vm::VmFault>,
+    branch_probe: &'a mut super::super::ports::BranchProbe,
+    scoped_tree: Option<super::ScopeScratch>,
+}
+
+impl<'a> AdmittedImage<'a> {
+    pub(super) fn from_staging(staged: &'a mut MountedBundle) -> Self {
+        Self {
+            image: &mut staged.bundle,
+            inputs: &mut staged.host.inputs,
+            environment: staged.host.environment,
+            gpu_lease: staged.host.sandbox_gpu_lease.take(),
+            mods: &mut staged.host.mods,
+            adapters: &mut staged.host.virtual_adapters,
+            closing_layers: &staged.scratch.closing_layers,
+            presence_changes: &staged.scratch.presence_changes,
+            computed_readbacks: &staged.scratch.computed_readbacks_dirty,
+            computed_faults: &mut staged.scratch.computed_faults,
+            branch_probe: &mut staged.scratch.branch_probe,
+            scoped_tree: staged.scratch.scoped_tree.take(),
+        }
+    }
+
+    fn install(self, mount: &mut MountedBundle) -> &'a mut MountedImage {
+        use std::mem::swap;
+        let Self {
+            image,
+            inputs,
+            environment,
+            gpu_lease,
+            mods,
+            adapters,
+            closing_layers,
+            presence_changes,
+            computed_readbacks,
+            computed_faults,
+            branch_probe,
+            scoped_tree,
+        } = self;
+        swap(&mut mount.bundle, image);
+        swap(&mut mount.host.inputs, inputs);
+        mount.host.environment = environment;
+        if mount.host.sandbox_gpu_lease.is_none() {
+            mount.host.sandbox_gpu_lease = gpu_lease;
+        }
+        swap(&mut mount.host.mods, mods);
+        mount
+            .host
+            .mod_frame_usage
+            .resize(mount.host.mods.len(), Default::default());
+        swap(&mut mount.host.virtual_adapters, adapters);
+        let scratch = &mut mount.scratch;
+        scratch.staged_text_hashes.clear();
+        scratch.closing_layers.clear();
+        scratch.closing_layers.extend_from_slice(closing_layers);
+        scratch.presence_changes.extend_from_slice(presence_changes);
+        scratch.computed_readbacks_dirty.clear();
+        scratch
+            .computed_readbacks_dirty
+            .extend_from_slice(computed_readbacks);
+        scratch.computed_faults.clear();
+        scratch.computed_faults.extend(computed_faults.drain());
+        swap(&mut scratch.branch_probe, branch_probe);
+        scratch.scoped_tree = scoped_tree;
+        scratch.last_flush_nodes = 0;
+        scratch.token_readbacks.reset();
+        image
     }
 }
 
 impl ReloadPlan {
     pub(super) fn retained(&self, current: &MountedBundle, index: usize) -> Option<NodeId> {
         self.previous[index]
-            .map(|prior| current.nodes[prior].node)
+            .map(|prior| current.bundle.nodes[prior].node)
             .or_else(|| self.reopening.get(&index).map(|exit| exit.node))
     }
 }
@@ -513,8 +687,8 @@ impl PreparedReload {
         let Some(candidate) = self.candidate() else {
             return;
         };
-        let mut real_ancestors = Vec::with_capacity(candidate.nodes.len());
-        for (index, node) in candidate.nodes.indexed() {
+        let mut real_ancestors = Vec::with_capacity(candidate.bundle.nodes.len());
+        for (index, node) in candidate.bundle.nodes.indexed() {
             // New nodes have no snapshot of their own. Follow the final parentage
             // through them to the first real ancestor, including the mount root.
             let parent = node.parent.map_or_else(
@@ -522,11 +696,11 @@ impl PreparedReload {
                     self.plan
                         .scoped
                         .as_ref()
-                        .map_or(current.root, |scoped| scoped.parent(current, index))
+                        .map_or(current.bundle.root, |scoped| scoped.parent(current, index))
                 },
                 |parent| real_ancestors[parent],
             );
-            let prior = self.plan.previous[index].map(|prior| &current.nodes[prior]);
+            let prior = self.plan.previous[index].map(|prior| &current.bundle.nodes[prior]);
             let live = self.plan.retained(current, index);
             if let Some(live) = live.filter(|&live| tree.parent(live) != Some(parent)) {
                 topology.parents.insert(live, parent);
@@ -567,7 +741,7 @@ impl PreparedReload {
             // Reserve only the roots that drive the closure. A descendant can be
             // released by that operation without initiating a second retirement.
             store
-                .admit_overlay_changes(tree, current.root, openings, |node| {
+                .admit_overlay_changes(tree, current.bundle.root, openings, |node| {
                     if self.plan.removed_openings.contains(&node) {
                         Some(OverlayRelease::Remove)
                     } else {
@@ -591,18 +765,18 @@ impl PreparedReload {
         let super::ReloadPayload::Staged { candidate, staging } = &mut self.payload else {
             return;
         };
-        for &index in &candidate.lifecycle.structure.portal_sites {
+        for &index in &candidate.bundle.lifecycle.structure.portal_sites {
             let Some(prior) = self.plan.previous[index] else {
                 continue;
             };
-            let node = current.nodes[prior].node;
+            let node = current.bundle.nodes[prior].node;
             if tree.opening_id(node).is_none()
                 || current.foreign_portal_opening(node, tree)
                 || tree.is_exiting_snapshot(node)
             {
                 continue;
             }
-            let hidden = !candidate.nodes[index].visible;
+            let hidden = !candidate.bundle.nodes[index].visible;
             let closed = staging.tree_mut().ok().is_some_and(|staging| {
                 candidate.portal_bool(index, "open", staging, store) == Some(false)
             });
@@ -628,12 +802,15 @@ impl PreparedReload {
             return 0;
         };
         candidate
+            .bundle
             .lifecycle
             .structure
             .portal_sites
             .iter()
             .filter(|&&index| {
-                staging.layer_surface(candidate.nodes[index].node).is_some()
+                staging
+                    .layer_surface(candidate.bundle.nodes[index].node)
+                    .is_some()
                     && (rebind || {
                         let prior = self.plan.retained(current, index);
                         prior.is_none_or(|node| {
@@ -658,9 +835,9 @@ impl PreparedReload {
         let plan = &self.plan;
         let staging = staging.tree_mut()?;
         let retained = |index| plan.retained(current, index);
-        if candidate.lifecycle.queries.has_subscribers() {
-            let mut routes = Vec::with_capacity(candidate.nodes.len());
-            for (index, node) in candidate.nodes.indexed() {
+        if candidate.bundle.lifecycle.queries.has_subscribers() {
+            let mut routes = Vec::with_capacity(candidate.bundle.nodes.len());
+            for (index, node) in candidate.bundle.nodes.indexed() {
                 let retains_boundary = retained(index).is_some_and(|live| {
                     tree.layers().is_layer_root(live) && !plan.unregistering_layers.contains(&live)
                 });
@@ -683,13 +860,13 @@ impl PreparedReload {
                             })
                     })
             };
-            candidate.lifecycle.queries.admit_rebind(
-                |index| candidate.nodes[index].node,
+            candidate.bundle.lifecycle.queries.admit_rebind(
+                |index| candidate.bundle.nodes[index].node,
                 |node| candidate.node_index(node).and_then(|index| routes[index]),
                 frozen_contents,
             )?;
         }
-        if !candidate.lifecycle.structure.portal_sites.is_empty() {
+        if !candidate.bundle.lifecycle.structure.portal_sites.is_empty() {
             use super::super::portal_binding::PortalScope;
 
             let releases = |node| {
@@ -697,16 +874,16 @@ impl PreparedReload {
             };
             let keeps_host_opening = |node| current.foreign_portal_opening(node, tree);
             let root = PortalScope {
-                mount: if candidate.sandbox.is_some() {
-                    Some(current.root)
+                mount: if candidate.bundle.sandbox.is_some() {
+                    Some(current.bundle.root)
                 } else {
-                    tree.interaction_mount_owner(current.root)
+                    tree.interaction_mount_owner(current.bundle.root)
                 },
-                command: tree.command_scope_owner(current.root),
-                surface: tree.interaction_root(current.root),
+                command: tree.command_scope_owner(current.bundle.root),
+                surface: tree.interaction_root(current.bundle.root),
             };
-            let mut scopes = Vec::with_capacity(candidate.nodes.len());
-            for (index, node) in candidate.nodes.indexed() {
+            let mut scopes = Vec::with_capacity(candidate.bundle.nodes.len());
+            for (index, node) in candidate.bundle.nodes.indexed() {
                 let mut scope = node.parent.map_or(root, |parent| scopes[parent]);
                 if let Some(live) = retained(index) {
                     if tree
@@ -738,8 +915,9 @@ impl PreparedReload {
             )?;
             tree.check_rebound_layer_placements(
                 staging,
-                std::iter::once((candidate.root, current.root)).chain(
+                std::iter::once((candidate.bundle.root, current.bundle.root)).chain(
                     candidate
+                        .bundle
                         .nodes
                         .indexed()
                         .filter_map(|(index, node)| Some((node.node, retained(index)?))),
@@ -816,17 +994,18 @@ impl MountedBundle {
         }
         let retained = |index| plan.retained(self, index);
         let parents: Vec<_> = candidate
+            .bundle
             .nodes
             .indexed()
             .map(|(index, node)| (retained(index), node.parent))
             .collect();
-        tree.check_mount_reparenting(self.root, &parents, |node| {
+        tree.check_mount_reparenting(self.bundle.root, &parents, |node| {
             plan.unregistering_layers.contains(&node)
         })
         .map_err(tree_error)?;
         candidate.check_sandbox_expansion()?;
-        candidate.sandbox_gpu = candidate.preflight_sandbox_gpu()?;
-        candidate.check_sandbox_scope_replacement(tree, self.root, openings, |node| {
+        candidate.bundle.sandbox_gpu = candidate.preflight_sandbox_gpu()?;
+        candidate.check_sandbox_scope_replacement(tree, self.bundle.root, openings, |node| {
             plan.removed_openings.contains(&node) || plan.released_openings.contains(&node)
         })?;
         let staging = staging.tree_mut()?;
@@ -851,22 +1030,22 @@ impl MountedBundle {
         )?;
         plan.shortcuts = shortcuts;
         *events = candidate.prepare_events(tree, store)?;
-        candidate.sandbox_surface = self.sandbox_surface;
-        if candidate.sandbox.is_some() {
+        candidate.bundle.sandbox_surface = self.bundle.sandbox_surface;
+        if candidate.bundle.sandbox.is_some() {
             let retained = if !plan.closing.is_empty()
                 || !plan.closing_layers.is_empty()
                 || !plan.exit_removals.is_empty()
             {
                 self.sandbox_gpu_budget()
-            } else if self.row_exits.iter().any(|exit| {
+            } else if self.scratch.row_exits.iter().any(|exit| {
                 !plan.reopened_roots.contains(&exit.root)
                     && !plan.retiring_roots.contains(&exit.root)
-                    && exit.is_running(tree, store, (self.tree, self.root))
+                    && exit.is_running(tree, store, (self.host.tree, self.bundle.root))
             }) || self.has_portal_exit(tree)
-                || !self.exit_removals.is_empty()
-                || !self.lifecycle.tables.frozen_bindings.is_empty()
+                || !self.scratch.exit_removals.is_empty()
+                || !self.bundle.lifecycle.tables.frozen_bindings.is_empty()
             {
-                self.sandbox_retained_gpu
+                self.bundle.sandbox_retained_gpu
             } else {
                 Default::default()
             };

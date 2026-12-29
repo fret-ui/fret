@@ -142,15 +142,17 @@ pub trait HostBindableMount {
 
 impl HostBindableMount for MountedBundle {
     fn mounted_entry_name(&self) -> Option<&str> {
-        (!self.instances.is_empty()).then(|| self.entry_name())
+        (!self.bundle.instances.is_empty()).then(|| self.entry_name())
     }
 
     fn mount_id(&self) -> MountId {
-        self.namespace().unwrap_or(&self.entry.namespace).clone()
+        self.namespace()
+            .unwrap_or(&self.host.inputs.entry.namespace)
+            .clone()
     }
 
     fn host_schema_hash(&self) -> Option<[u8; 16]> {
-        (!self.instances.is_empty()).then(|| MountedBundle::host_schema_hash(self))
+        (!self.bundle.instances.is_empty()).then(|| MountedBundle::host_schema_hash(self))
     }
 
     fn named_node(&self, name: &str) -> Option<NodeId> {
@@ -163,11 +165,11 @@ impl HostBindableMount for MountedBundle {
         scope_node: NodeId,
         handle: RawTokenHandle,
     ) -> Option<UiValue> {
-        if self.tree != tree.id() || tree.kind(self.root).is_none() {
+        if self.host.tree != tree.id() || tree.kind(self.bundle.root).is_none() {
             return None;
         }
         tree.kind(scope_node)?;
-        let index = if scope_node == self.root {
+        let index = if scope_node == self.bundle.root {
             None
         } else {
             Some(self.live_node_index(scope_node)?)
@@ -186,7 +188,8 @@ impl HostBindableMount for MountedBundle {
             ))),
             1 => pools::length(
                 token.bits(),
-                self.environment
+                self.host
+                    .environment
                     .map_or(1.0, |env| env.effective_hud_scale()),
             )
             .map(UiValue::Length),
@@ -200,6 +203,7 @@ impl HostBindableMount for MountedBundle {
     fn owns_extern(&self, tree: &UiTree, store: &DataStore, path: PathId) -> bool {
         self.check_owner(tree, store).is_ok()
             && self
+                .bundle
                 .bus
                 .externs
                 .values()
@@ -214,7 +218,7 @@ impl HostBindableMount for MountedBundle {
         path: PathId,
     ) -> bool {
         self.check_owner(tree, store).is_ok()
-            && (source == self.root || self.live_node_index(source).is_some())
+            && (source == self.bundle.root || self.live_node_index(source).is_some())
             && (self.owns_extern(tree, store, path)
                 || self
                     .publication_owner()
@@ -261,11 +265,12 @@ impl MountedBundle {
                         read_only: false,
                         secret: self
                             .bundle
+                            .program
                             .taint(ty)
                             .is_some_and(|taint| taint != fret_loader::TAINT_PUBLIC),
                         bundle_type: ExternType {
-                            bundle: self.bundle.clone(),
-                            record_fields: self.record_fields.clone(),
+                            bundle: self.bundle.program.clone(),
+                            record_fields: self.bundle.record_fields.clone(),
                             ty,
                             hash: port.descriptor.type_layout_hash,
                         },
@@ -282,9 +287,13 @@ impl MountedBundle {
                 && port.port_kind == EntryPortKind::CompParam
                 && port.flags & ENTRY_PORT_FLAG_INOUT != 0
         })?;
-        let owner = self.rom.owners.get(&self.instances.first()?.owner)?;
+        let owner = self
+            .bundle
+            .rom
+            .owners
+            .get(&self.bundle.instances.first()?.owner)?;
         build::parameter_records(owner).find_map(|(_, record)| {
-            let name = self.bundle.string(record.symbol)?;
+            let name = self.bundle.program.string(record.symbol)?;
             let (&[slot] | &[slot, _]) = owner.payload(record) else {
                 return None;
             };

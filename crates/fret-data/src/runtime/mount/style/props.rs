@@ -445,7 +445,12 @@ impl Projection<'_> {
                     )
                     .map(|name| UiValue::from(name.replace('_', "-")))
                 } else {
-                    super::super::events::host_value(value, &input.mount.record_fields, tree, 0)
+                    super::super::events::host_value(
+                        value,
+                        &input.mount.bundle.record_fields,
+                        tree,
+                        0,
+                    )
                 };
                 self.drag_properties.retain(|(name, _)| name != &key);
                 if let Some(value) = value {
@@ -830,7 +835,7 @@ impl Projection<'_> {
                     .filter(|asset| asset.kind == 5)
                 {
                     self.cursor_asset = Some(asset.digest);
-                    self.style.cursor = input.mount.cursors.get(&asset.digest).copied();
+                    self.style.cursor = input.mount.host.inputs.cursors.get(&asset.digest).copied();
                 } else {
                     self.cursor_asset = None;
                     self.style.cursor = authored_name(value, fret_core::CursorIcon::AUTHORED_NAMES)
@@ -2275,7 +2280,14 @@ export component Main() {
         let wrapped = mount.named_node("wrapped").unwrap();
         let plain = mount.named_node("plain").unwrap();
         assert_eq!(mount.tag(wrapped), Some("data_table"));
-        assert!(mount.lifecycle.tables.scroll_reveals.contains_key(&wrapped));
+        assert!(
+            mount
+                .bundle
+                .lifecycle
+                .tables
+                .scroll_reveals
+                .contains_key(&wrapped)
+        );
 
         let plain_style = tree.style(plain).unwrap();
         assert_eq!(plain_style.topology, Some(ContainerTopology::Grid));

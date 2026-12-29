@@ -306,11 +306,14 @@ impl StructureScope {
 
 impl Branch {
     pub(super) fn selection_key(self, mount: &MountedBundle) -> (u64, usize) {
-        (mount.instances[self.instance].identity.reload, self.record)
+        (
+            mount.bundle.instances[self.instance].identity.reload,
+            self.record,
+        )
     }
 
     pub(super) fn dags(self, mount: &MountedBundle) -> impl Iterator<Item = u32> + '_ {
-        let owner = &mount.rom.owners[&mount.instances[self.instance].owner];
+        let owner = &mount.bundle.rom.owners[&mount.bundle.instances[self.instance].owner];
         let record = &owner.records[self.record];
         owner.payload(record).first().copied().into_iter().chain(
             owner.children(self.record).filter_map(move |(_, arm)| {
@@ -366,7 +369,7 @@ impl Branch {
         environment: Option<crate::SurfaceEnvironment>,
         values: Option<&super::ports::ProbeValues>,
     ) -> Result<u32, BundleError> {
-        let owner = &mount.rom.owners[&mount.instances[self.instance].owner];
+        let owner = &mount.bundle.rom.owners[&mount.bundle.instances[self.instance].owner];
         self.select(owner, |dag| {
             let input = style::Inputs::app(
                 mount,
@@ -377,7 +380,7 @@ impl Branch {
             )
             .with_structure_inputs(environment, values);
             Ok(
-                super::vm::evaluate_with(&mount.bundle, dag, &input, tree, |result, _| {
+                super::vm::evaluate_with(&mount.bundle.program, dag, &input, tree, |result, _| {
                     result.value().as_bool().unwrap_or(false)
                 })
                 .ok(),
@@ -558,16 +561,16 @@ impl MountedBundle {
             return self.instantiate_scopes((tree, store), current, reconcile, scopes);
         }
         let prior_state = previous.map(|(mount, reconcile)| {
-            super::reload::PriorState::capture(mount, reconcile, &self.virtual_adapters)
+            super::reload::PriorState::capture(mount, reconcile, &self.host.virtual_adapters)
         });
-        self.prior_indices = prior_state.as_ref().map(|prior| Arc::clone(&prior.indices));
+        self.bundle.prior_indices = prior_state.as_ref().map(|prior| Arc::clone(&prior.indices));
         let reset = previous.is_some_and(|(_, reconcile)| reconcile.reset);
         let retained_state = prior_state.as_ref().filter(|_| !reset);
         if let Some(prior) = retained_state {
             prior.seed_globals(self, store);
         }
         self.refresh_globals(tree, store, true);
-        let root = self.root;
+        let root = self.bundle.root;
         let mut build = Build::new(
             self,
             tree,
@@ -578,9 +581,9 @@ impl MountedBundle {
         );
         if reset
             || !previous.is_some_and(|(prior, ..)| {
-                Arc::ptr_eq(&prior.rom, &build.mount.rom)
-                    && prior.entry.name == build.mount.entry.name
-                    && prior.input_roles == input_roles
+                Arc::ptr_eq(&prior.bundle.rom, &build.mount.bundle.rom)
+                    && prior.host.inputs.entry.name == build.mount.host.inputs.entry.name
+                    && prior.host.inputs.input_roles == input_roles
             })
         {
             build.validate_input_roles(entry)?;
@@ -610,7 +613,7 @@ impl MountedBundle {
                 build.seed_entry(&site, seed)?;
             }
             build.walk(0, &site)?;
-            build.mount.port_schedule =
+            build.mount.bundle.port_schedule =
                 super::ports::Schedule::build(build.mount, std::mem::take(&mut build.ports))?;
             if !build.settle_branches()? {
                 break;
@@ -640,9 +643,11 @@ impl MountedBundle {
         reconcile: super::BundleReconcile<'_>,
         scopes: ScopeSelection<'_>,
     ) -> Result<(), BundleError> {
-        self.globals.clone_from(&current.globals);
-        self.computed_faults.clone_from(&current.computed_faults);
-        for (&slot, value) in &mut self.globals {
+        self.bundle.globals.clone_from(&current.bundle.globals);
+        self.scratch
+            .computed_faults
+            .clone_from(&current.scratch.computed_faults);
+        for (&slot, value) in &mut self.bundle.globals {
             if let Some(current) = current.global_value(store, slot) {
                 *value = current.clone();
             }
@@ -651,7 +656,7 @@ impl MountedBundle {
             scopes.frames.iter().copied().zip(0..).collect();
         let frame_index = |index| frame_indices[&index];
         for &index in scopes.frames {
-            let frame = &current.instances[index];
+            let frame = &current.bundle.instances[index];
             let mut entry = Instance {
                 owner: frame.owner,
                 identity: frame.identity,
@@ -681,12 +686,14 @@ impl MountedBundle {
                 }
             }
             entry.rebase_indices(frame_index, |_| None);
-            self.instances.push(entry);
+            self.bundle.instances.push(entry);
         }
         self.refresh_values(tree, store)?;
-        let prior = super::reload::PriorState::capture(current, reconcile, &self.virtual_adapters);
-        self.prior_indices = Some(Arc::clone(&prior.indices));
+        let prior =
+            super::reload::PriorState::capture(current, reconcile, &self.host.virtual_adapters);
+        self.bundle.prior_indices = Some(Arc::clone(&prior.indices));
         let settled_branches = current
+            .bundle
             .lifecycle
             .invalidation
             .as_ref()
@@ -697,7 +704,7 @@ impl MountedBundle {
             self,
             tree,
             store,
-            &current.input_roles,
+            &current.host.inputs.input_roles,
             Some(&prior),
             Some(reconcile),
         );
@@ -705,23 +712,27 @@ impl MountedBundle {
         let staging_direction = build.tree.root_direction();
         let locale = build.tree.root_locale().map(SmolStr::new);
         for &index in scopes.indices {
-            let scope = &current.scopes[index];
+            let scope = &current.bundle.scopes[index];
             if let Some(live) = reconcile.prior_tree {
                 let anchor = scope
                     .site
                     .theme_parent
-                    .map_or(current.root, |index| current.nodes[index].node);
+                    .map_or(current.bundle.root, |index| {
+                        current.bundle.nodes[index].node
+                    });
                 let direction = live.layout_direction_for(anchor, staging_direction);
                 build.tree.set_root_language(direction, locale.clone());
             }
             let mut site = Site {
                 parent: None,
                 theme_parent: None,
-                parent_node: build.mount.root,
-                parent_identity: scope.parent.map(|parent| current.nodes[parent].identity),
+                parent_node: build.mount.bundle.root,
+                parent_identity: scope
+                    .parent
+                    .map(|parent| current.bundle.nodes[parent].identity),
                 boundary_input_role: scope
                     .parent
-                    .and_then(|parent| current.nodes[parent].input_role.clone()),
+                    .and_then(|parent| current.bundle.nodes[parent].input_role.clone()),
                 scope: None,
                 ..scope.site.clone()
             };
@@ -729,7 +740,7 @@ impl MountedBundle {
             build.walk(scope.record, &site)?;
         }
         build.tree.set_root_language(staging_direction, locale);
-        build.mount.port_schedule =
+        build.mount.bundle.port_schedule =
             super::ports::Schedule::build(build.mount, std::mem::take(&mut build.ports))?;
         build.finish()
     }
@@ -738,7 +749,7 @@ impl MountedBundle {
         let mut frames = BTreeSet::new();
         let mut pending = SmallVec::<[usize; 8]>::from_slice(&[0]);
         for &index in scopes {
-            let site = &self.scopes[index].site;
+            let site = &self.bundle.scopes[index].site;
             pending.push(site.instance);
             pending.extend(site.caller.map(|(frame, _)| frame));
             pending.extend(site.gates.iter().map(|gate| gate.instance));
@@ -747,7 +758,7 @@ impl MountedBundle {
             if !frames.insert(index) {
                 continue;
             }
-            let frame = &self.instances[index];
+            let frame = &self.bundle.instances[index];
             pending.push(frame.state_scope);
             pending.extend(frame.lexical_parent);
             pending.extend(frame.caller.map(|(frame, _)| frame));
@@ -834,9 +845,9 @@ impl<'a> Build<'a> {
 
     fn finish(self) -> Result<(), BundleError> {
         let mount = self.mount;
-        mount.scopes = self.scopes;
-        mount.branches = self.branches;
-        mount.loop_dags = self.loop_dags;
+        mount.bundle.scopes = self.scopes;
+        mount.bundle.branches = self.branches;
+        mount.bundle.loop_dags = self.loop_dags;
         mount.bind_attachments()?;
         // Scoped builds link once, after their lexical context is joined to the live mount.
         if !self.scoped {
@@ -844,18 +855,19 @@ impl<'a> Build<'a> {
         } else if self.entering.is_some() {
             mount.rebuild_selector_schemas();
         }
-        for node in mount.nodes.iter_mut() {
+        for node in mount.bundle.nodes.iter_mut() {
             node.features = super::dirty::Features::read(&node.props);
         }
         mount.reindex_nodes();
         Ok(())
     }
     fn settle_branches(&mut self) -> Result<bool, BundleError> {
-        if self.mount.port_schedule.is_empty()
+        if self.mount.bundle.port_schedule.is_empty()
             || self.branches.is_empty()
             || !self.branches.iter().any(|&branch| {
                 branch.dags(self.mount).any(|dag| {
                     self.mount
+                        .bundle
                         .port_schedule
                         .dag_reads_port(self.mount, branch.instance, dag)
                 })
@@ -870,7 +882,7 @@ impl<'a> Build<'a> {
                 self.mount,
                 self.store,
                 self.tree,
-                self.mount.environment,
+                self.mount.host.environment,
                 None,
             )?;
             changed |= selected != branch.selected;
@@ -881,19 +893,19 @@ impl<'a> Build<'a> {
     }
 
     fn clear_cold_projection(&mut self) -> Result<(), BundleError> {
-        while let Some(&child) = self.tree.children(self.mount.root).last() {
+        while let Some(&child) = self.tree.children(self.mount.bundle.root).last() {
             if !self.tree.remove_subtree(child) {
                 return Err(rom::INVALID.into());
             }
         }
         self.mount.clear_staging();
-        self.mount.nodes.clear();
-        self.mount.instances.clear();
-        self.mount.virtual_windows.clear();
-        self.mount.port_schedule = Default::default();
+        self.mount.bundle.nodes.clear();
+        self.mount.bundle.instances.clear();
+        self.mount.bundle.virtual_windows.clear();
+        self.mount.bundle.port_schedule = Default::default();
         {
-            self.mount.virtual_budgets.clear();
-            self.mount.virtual_row_roots.clear();
+            self.mount.bundle.virtual_budgets.clear();
+            self.mount.bundle.virtual_row_roots.clear();
         }
         self.branches.clear();
         self.loop_dags.clear();
@@ -935,7 +947,9 @@ impl<'a> Build<'a> {
         for index in declarations {
             self.walk(index, site)?;
         }
-        self.mount.instances[site.instance].live_bindings.clear();
+        self.mount.bundle.instances[site.instance]
+            .live_bindings
+            .clear();
         seed.apply(self.mount, site.instance)?;
         self.mount.refresh_globals(self.tree, self.store, false);
         self.seeded_entry = true;
@@ -949,26 +963,26 @@ impl<'a> Build<'a> {
             if !visited.insert(id) {
                 continue;
             }
-            let owner = self.mount.rom.owners.get(&id).ok_or(rom::INVALID)?;
+            let owner = self.mount.bundle.rom.owners.get(&id).ok_or(rom::INVALID)?;
             for (index, record) in owner.records.iter().enumerate() {
                 if record.tag == rom::NODE && record.flags & rom::NODE_COMPONENT != 0 {
                     let callee = *owner.payload(record).first().ok_or(rom::INVALID)?;
                     pending.push(u16::try_from(callee).map_err(|_| rom::INVALID)?);
                 }
                 if record.tag != rom::DIRECTIVE_ATTACHMENT
-                    || self.mount.bundle.string(record.symbol) != Some("input_seat")
+                    || self.mount.bundle.program.string(record.symbol) != Some("input_seat")
                 {
                     continue;
                 }
                 for binding in owner.directive_bindings(index) {
                     if !matches!(
-                        self.mount.bundle.string(binding.name),
+                        self.mount.bundle.program.string(binding.name),
                         Some("@input_seat:" | "@input_seat:seat")
                     ) {
                         continue;
                     }
                     let input = style::Inputs::app(self.mount, self.store, None, None, None);
-                    let role = style::owned(&self.mount.bundle, binding, &input, self.tree);
+                    let role = style::owned(&self.mount.bundle.program, binding, &input, self.tree);
                     if !role
                         .as_ref()
                         .and_then(UiValue::as_str)
@@ -984,15 +998,15 @@ impl<'a> Build<'a> {
 
     fn controller(&self, owner: u16) -> Option<&'static str> {
         super::anatomy::wrapped_controller(
-            &self.mount.bundle,
-            self.mount.rom.owners.get(&owner)?,
-            &self.mount.tags,
+            &self.mount.bundle.program,
+            self.mount.bundle.rom.owners.get(&owner)?,
+            &self.mount.bundle.tags,
         )
         .map(|spec| spec.tag)
     }
 
     fn wrapped_symbol(&self, owner: u16) -> Option<u32> {
-        super::anatomy::wrapper_symbol(self.mount.rom.owners.get(&owner)?)
+        super::anatomy::wrapper_symbol(self.mount.bundle.rom.owners.get(&owner)?)
     }
 
     fn instance(
@@ -1003,26 +1017,44 @@ impl<'a> Build<'a> {
         projection: Option<SiteIdentity>,
         provided: &[(&str, UiValue)],
     ) -> Result<usize, BundleError> {
-        let id = self.mount.instances.len();
+        let id = self.mount.bundle.instances.len();
         if id >= MAX_MOUNT_NODES {
             return Err(QUOTA.into());
         }
-        let definition = self.mount.rom.owners.get(&owner).ok_or(rom::INVALID)?;
+        let definition = self
+            .mount
+            .bundle
+            .rom
+            .owners
+            .get(&owner)
+            .ok_or(rom::INVALID)?;
         let definition_name = definition.name;
         let name = self
             .mount
             .bundle
+            .program
             .string(definition_name)
             .ok_or(rom::INVALID)?;
         let mut identity = if let Some((parent, record)) = caller {
-            let parent = self.mount.instances.get(parent).ok_or(rom::INVALID)?;
+            let parent = self
+                .mount
+                .bundle
+                .instances
+                .get(parent)
+                .ok_or(rom::INVALID)?;
             let caller_owner = self
                 .mount
+                .bundle
                 .rom
                 .owners
                 .get(&parent.owner)
                 .ok_or(rom::INVALID)?;
-            site_identity(&self.mount.bundle, parent.identity, caller_owner, record)?
+            site_identity(
+                &self.mount.bundle.program,
+                parent.identity,
+                caller_owner,
+                record,
+            )?
         } else {
             let root = blake3_64(name.as_bytes());
             SiteIdentity {
@@ -1033,16 +1065,16 @@ impl<'a> Build<'a> {
         if let Some(projection_id) = projection {
             identity = identity.scoped(projection_id);
         }
-        let bundle = self.mount.bundle.clone();
+        let bundle = self.mount.bundle.program.clone();
         let params = parameters(&bundle, definition)?;
         let actuals = caller
             .and_then(|(instance, record)| {
-                let caller = self.mount.instances.get(instance)?;
-                let owner = self.mount.rom.owners.get(&caller.owner)?;
+                let caller = self.mount.bundle.instances.get(instance)?;
+                let owner = self.mount.bundle.rom.owners.get(&caller.owner)?;
                 Some(actual_properties(owner, record))
             })
             .unwrap_or_default();
-        self.mount.instances.push(Instance {
+        self.mount.bundle.instances.push(Instance {
             owner,
             identity,
             state_scope: id,
@@ -1057,12 +1089,12 @@ impl<'a> Build<'a> {
         });
         for (slot, name, default, mode) in params {
             let value = if let Some((_, value)) = provided.iter().find(|(n, _)| *n == name) {
-                self.mount.instances[id].provided.push(slot);
+                self.mount.bundle.instances[id].provided.push(slot);
                 if mode == 0 {
-                    self.mount.instances[id].host_parameters.push(slot);
+                    self.mount.bundle.instances[id].host_parameters.push(slot);
                     Some(value.clone())
                 } else {
-                    self.mount.instances[id].channels.insert(
+                    self.mount.bundle.instances[id].channels.insert(
                         slot,
                         WriteChannel {
                             target: WriteTarget::Backing { instance: id, slot },
@@ -1089,15 +1121,19 @@ impl<'a> Build<'a> {
                 })
             {
                 let channel = self.write_channel(parent, *actual);
-                self.mount.instances[id].provided.push(slot);
-                self.mount.instances[id].actuals.push(ParameterBinding {
-                    source: parent,
-                    theme_parent,
-                    slot,
-                    binding: actual.value,
-                });
+                self.mount.bundle.instances[id].provided.push(slot);
+                self.mount.bundle.instances[id]
+                    .actuals
+                    .push(ParameterBinding {
+                        source: parent,
+                        theme_parent,
+                        slot,
+                        binding: actual.value,
+                    });
                 if let Some(channel) = channel {
-                    self.mount.instances[id].channels.insert(slot, channel);
+                    self.mount.bundle.instances[id]
+                        .channels
+                        .insert(slot, channel);
                 }
                 let inputs = style::Inputs::app(
                     self.mount,
@@ -1106,17 +1142,19 @@ impl<'a> Build<'a> {
                     theme_parent,
                     Some(self.tree),
                 );
-                style::owned(&self.mount.bundle, actual.value, &inputs, self.tree)
+                style::owned(&self.mount.bundle.program, actual.value, &inputs, self.tree)
             } else if let Some(default) = default {
                 if mode == 0 {
-                    self.mount.instances[id].actuals.push(ParameterBinding {
-                        source: id,
-                        theme_parent,
-                        slot,
-                        binding: default,
-                    });
+                    self.mount.bundle.instances[id]
+                        .actuals
+                        .push(ParameterBinding {
+                            source: id,
+                            theme_parent,
+                            slot,
+                            binding: default,
+                        });
                 } else {
-                    self.mount.instances[id].channels.insert(
+                    self.mount.bundle.instances[id].channels.insert(
                         slot,
                         WriteChannel {
                             target: WriteTarget::Backing { instance: id, slot },
@@ -1143,13 +1181,13 @@ impl<'a> Build<'a> {
                         )
                     })
                     .flatten();
-                previous
-                    .cloned()
-                    .or_else(|| style::owned(&self.mount.bundle, default, &inputs, self.tree))
+                previous.cloned().or_else(|| {
+                    style::owned(&self.mount.bundle.program, default, &inputs, self.tree)
+                })
             } else {
                 None
             };
-            if mode == 2 && !self.mount.instances[id].channels.contains_key(&slot) {
+            if mode == 2 && !self.mount.bundle.instances[id].channels.contains_key(&slot) {
                 return Err(BundleError::EntryParameter {
                     entry: bundle.string(definition_name).ok_or(rom::INVALID)?.into(),
                     parameter: name.into(),
@@ -1157,7 +1195,9 @@ impl<'a> Build<'a> {
                 });
             }
             if let Some(value) = value {
-                self.mount.instances[id].parameters.insert(slot, value);
+                self.mount.bundle.instances[id]
+                    .parameters
+                    .insert(slot, value);
             }
         }
         Ok(id)
@@ -1210,6 +1250,7 @@ impl<'a> Build<'a> {
                         });
                     } else if let Some((adapter, _, window, _)) = frame.window {
                         self.mount
+                            .bundle
                             .virtual_windows
                             .entry(adapter)
                             .or_default()
@@ -1219,8 +1260,8 @@ impl<'a> Build<'a> {
                 Step::FinishScope(index) => {
                     let end = self.scopes.len();
                     let scope = &mut self.scopes[index];
-                    scope.expansion.nodes.end = self.mount.nodes.len();
-                    scope.expansion.frames.end = self.mount.instances.len();
+                    scope.expansion.nodes.end = self.mount.bundle.nodes.len();
+                    scope.expansion.frames.end = self.mount.bundle.instances.len();
                     scope.expansion.branches.end = self.branches.len();
                     scope.expansion.loops.end = self.loop_dags.len();
                     scope.expansion.scopes.end = end;
@@ -1276,8 +1317,8 @@ impl<'a> Build<'a> {
                 local,
                 keyed: None,
                 expansion: Expansion {
-                    nodes: self.mount.nodes.len()..self.mount.nodes.len(),
-                    frames: self.mount.instances.len()..self.mount.instances.len(),
+                    nodes: self.mount.bundle.nodes.len()..self.mount.bundle.nodes.len(),
+                    frames: self.mount.bundle.instances.len()..self.mount.bundle.instances.len(),
                     branches: self.branches.len()..self.branches.len(),
                     loops: self.loop_dags.len()..self.loop_dags.len(),
                     scopes: scope..scope,
@@ -1316,7 +1357,7 @@ impl<'a> Build<'a> {
                         .payload(&owner.records[index])
                         .first()
                         .ok_or(rom::INVALID)?;
-                    if style::container_condition(&self.mount.bundle, dag) {
+                    if style::container_condition(&self.mount.bundle.program, dag) {
                         return Ok(());
                     }
                     site.gates.push(Guard {
@@ -1356,8 +1397,8 @@ impl<'a> Build<'a> {
                 {
                     selected
                 } else {
-                    let image = self.mount.rom.clone();
-                    let owner = &image.owners[&self.mount.instances[site.instance].owner];
+                    let image = self.mount.bundle.rom.clone();
+                    let owner = &image.owners[&self.mount.bundle.instances[site.instance].owner];
                     branch.select(owner, |dag| self.condition(&site, dag))?
                 };
                 self.branches.push(branch);
@@ -1375,7 +1416,7 @@ impl<'a> Build<'a> {
                 }
             }
             rom::SLOT => {
-                let first = self.mount.nodes.len();
+                let first = self.mount.bundle.nodes.len();
                 let projected = self.project_slot(index, &site)?;
                 stack.push(Step::FinishSlot { index, site, first });
                 if let Some(step) = projected {
@@ -1413,7 +1454,7 @@ impl<'a> Build<'a> {
                     )
                 })
             {
-                self.mount.instances[site.instance]
+                self.mount.bundle.instances[site.instance]
                     .values
                     .insert(slot, value.clone());
                 continue;
@@ -1424,7 +1465,9 @@ impl<'a> Build<'a> {
             };
             self.evaluate_live(site.instance, live);
             if tag != rom::STATE {
-                self.mount.instances[site.instance].live_bindings.push(live);
+                self.mount.bundle.instances[site.instance]
+                    .live_bindings
+                    .push(live);
             }
         }
         Ok(())
@@ -1446,12 +1489,14 @@ impl<'a> Build<'a> {
             site.theme_parent,
             Some(self.tree),
         );
-        Ok(
-            super::vm::evaluate_with(&self.mount.bundle, dag, &inputs, self.tree, |result, _| {
-                result.value().as_bool().unwrap_or(false)
-            })
-            .ok(),
+        Ok(super::vm::evaluate_with(
+            &self.mount.bundle.program,
+            dag,
+            &inputs,
+            self.tree,
+            |result, _| result.value().as_bool().unwrap_or(false),
         )
+        .ok())
     }
 
     #[inline(never)]
@@ -1498,7 +1543,7 @@ impl<'a> Build<'a> {
             let channel = inout
                 .then(|| self.write_channel(provider.source, provider.actual))
                 .flatten();
-            let instance = &mut self.mount.instances[site.instance];
+            let instance = &mut self.mount.bundle.instances[site.instance];
             instance.provided.push(slot);
             if let Some(channel) = channel {
                 instance.channels.insert(slot, channel);
@@ -1520,7 +1565,9 @@ impl<'a> Build<'a> {
             binding,
         };
         self.evaluate_live(site.instance, live);
-        self.mount.instances[site.instance].live_bindings.push(live);
+        self.mount.bundle.instances[site.instance]
+            .live_bindings
+            .push(live);
         Ok(())
     }
 
@@ -1540,12 +1587,13 @@ impl<'a> Build<'a> {
             .flat_map(|(args, _)| owner.children(args))
             .filter(|(_, arg)| arg.tag == rom::SLOT_HEAD_ARG)
         {
-            if let Some(name) = self.mount.bundle.string(arg.handle) {
+            if let Some(name) = self.mount.bundle.program.string(arg.handle) {
                 handle = Some(SmolStr::new(name));
             } else if owner.refs(arg).next().is_none() {
                 part = self
                     .mount
                     .bundle
+                    .program
                     .string(arg.symbol)
                     .filter(|name| *name != "anchor")
                     .map(SmolStr::new)
@@ -1566,12 +1614,12 @@ impl<'a> Build<'a> {
                     || !owner.children(root).any(|(_, r)| {
                         r.tag == rom::PART
                             && r.flags == 1
-                            && self.mount.bundle.string(r.symbol) == Some(name)
+                            && self.mount.bundle.program.string(r.symbol) == Some(name)
                     })
                 {
                     return None;
                 }
-                let tag = self.mount.bundle.string(record.symbol)?;
+                let tag = self.mount.bundle.program.string(record.symbol)?;
                 let skin = actual_records(owner, root)
                     .filter(|(_, r)| r.tag == rom::ACTUAL)
                     .flat_map(|(_, r)| owner.refs(r))
@@ -1581,8 +1629,8 @@ impl<'a> Build<'a> {
                     })?;
                 Some((SmolStr::new(tag), skin))
             });
-            for index in first..self.mount.nodes.len() {
-                let node = &mut self.mount.nodes[index];
+            for index in first..self.mount.bundle.nodes.len() {
+                let node = &mut self.mount.bundle.nodes[index];
                 if node.parent != site.parent {
                     continue;
                 }
@@ -1607,14 +1655,14 @@ impl<'a> Build<'a> {
                 if let Some(handle) = &handle
                     && style::gates_pass(
                         self.mount,
-                        &self.mount.nodes[index].gates,
+                        &self.mount.bundle.nodes[index].gates,
                         self.store,
                         self.tree,
                         index,
                     )
                 {
-                    self.mount.instances[site.instance]
-                        .bind_handle(handle.clone(), self.mount.nodes[index].node);
+                    self.mount.bundle.instances[site.instance]
+                        .bind_handle(handle.clone(), self.mount.bundle.nodes[index].node);
                 }
             }
         }
@@ -1625,20 +1673,21 @@ impl<'a> Build<'a> {
     fn project_slot(&mut self, index: usize, site: &Site) -> Result<Option<Step>, BundleError> {
         let owner = self.owner(site)?;
         let record = owner.records.get(index).ok_or(rom::INVALID)?;
-        let name = self.mount.bundle.string(record.symbol);
+        let name = self.mount.bundle.program.string(record.symbol);
         let mut fallback: SmallVec<[usize; 16]> = owner.children(index).map(|(i, _)| i).collect();
         if let Some((caller, call)) = site.caller {
-            let callee = &self.mount.instances[site.instance];
+            let callee = &self.mount.bundle.instances[site.instance];
             let repeated = callee
                 .loop_inputs
                 .is_some_and(|inputs| inputs.frame == site.instance)
                 || site
                     .projection
                     .is_some_and(|projection| projection.repeated);
-            let identity = site_identity(&self.mount.bundle, callee.identity, owner, index)?;
+            let identity =
+                site_identity(&self.mount.bundle.program, callee.identity, owner, index)?;
             let mut caller_site = Site {
                 instance: caller,
-                caller: self.mount.instances[caller].caller,
+                caller: self.mount.bundle.instances[caller].caller,
                 projection: Some(Projection { identity, repeated }),
                 theme_parent: self.slot_theme_parent(callee.state_scope, site.parent),
                 ..site.clone()
@@ -1649,7 +1698,8 @@ impl<'a> Build<'a> {
                 .find_map(|(index, record)| (record.tag == rom::NODE_BODY).then_some(index));
             if let Some(body) = body {
                 let fill = caller_owner.children(body).find_map(|(index, record)| {
-                    (record.tag == rom::FILL && self.mount.bundle.string(record.symbol) == name)
+                    (record.tag == rom::FILL
+                        && self.mount.bundle.program.string(record.symbol) == name)
                         .then_some(index)
                 });
                 if let Some(fill) = fill
@@ -1737,13 +1787,13 @@ impl<'a> Build<'a> {
         // delegates its root also uses that retained node as its surface scope.
         // Select the root of this branch so sibling roots keep independent themes.
         let root = self.slot_theme_roots.get(&callee).and_then(|call| {
-            let nodes = &self.mount.nodes;
+            let nodes = &self.mount.bundle.nodes;
             std::iter::successors(parent, |&index| nodes[index].parent)
                 .take_while(|&index| index >= call.first)
                 .find(|&index| nodes[index].parent == call.parent)
                 .filter(|&index| nodes[index].theme_scope.is_some())
         });
-        root.or(self.mount.instances[callee].theme_parent)
+        root.or(self.mount.bundle.instances[callee].theme_parent)
     }
 
     fn project_instance(
@@ -1752,12 +1802,13 @@ impl<'a> Build<'a> {
         identity: SiteIdentity,
         actuals: &[ParameterBinding],
     ) -> Result<usize, BundleError> {
-        let id = self.mount.instances.len();
+        let id = self.mount.bundle.instances.len();
         if id >= MAX_MOUNT_NODES {
             return Err(QUOTA.into());
         }
         let original = self
             .mount
+            .bundle
             .instances
             .get(site.instance)
             .ok_or(rom::INVALID)?;
@@ -1778,12 +1829,17 @@ impl<'a> Build<'a> {
                 actual.theme_parent,
                 None,
             );
-            let value = style::owned(&self.mount.bundle, actual.binding, &inputs, self.tree)
-                .unwrap_or_default();
+            let value = style::owned(
+                &self.mount.bundle.program,
+                actual.binding,
+                &inputs,
+                self.tree,
+            )
+            .unwrap_or_default();
             frame.parameters.insert(actual.slot, value);
         }
         frame.actuals.extend_from_slice(actuals);
-        self.mount.instances.push(frame);
+        self.mount.bundle.instances.push(frame);
         Ok(id)
     }
 
@@ -1836,10 +1892,10 @@ impl<'a> Build<'a> {
                 return Err(QUOTA.into());
             }
             let slot_record = owner.records.get(slot_index).ok_or(rom::INVALID)?;
-            let upstream_name = self.mount.bundle.string(slot_record.symbol);
+            let upstream_name = self.mount.bundle.program.string(slot_record.symbol);
             site = Site {
                 instance: upstream_caller,
-                caller: self.mount.instances[upstream_caller].caller,
+                caller: self.mount.bundle.instances[upstream_caller].caller,
                 ..site
             };
             let upstream_owner = self.owner(&site)?;
@@ -1850,7 +1906,7 @@ impl<'a> Build<'a> {
                 return Ok(false);
             };
             if let Some(upstream_fill) = upstream_owner.children(body).find_map(|(i, r)| {
-                (r.tag == rom::FILL && self.mount.bundle.string(r.symbol) == upstream_name)
+                (r.tag == rom::FILL && self.mount.bundle.program.string(r.symbol) == upstream_name)
                     .then_some(i)
             }) {
                 fill = upstream_fill;
@@ -1868,7 +1924,12 @@ impl<'a> Build<'a> {
     ) -> Result<(FinishComponent, Site), BundleError> {
         let owner = self.owner(&site)?;
         let record = owner.records.get(index).ok_or(rom::INVALID)?;
-        let handle = self.mount.bundle.string(record.handle).map(SmolStr::new);
+        let handle = self
+            .mount
+            .bundle
+            .program
+            .string(record.handle)
+            .map(SmolStr::new);
         let body = owner.children(index).find_map(|(body, item)| {
             (item.tag == rom::NODE_BODY
                 && owner.children(body).any(|(_, child)| child.tag == rom::ON))
@@ -1878,13 +1939,13 @@ impl<'a> Build<'a> {
             return Err(rom::INVALID.into());
         };
         let callee = u16::try_from(callee).map_err(|_| rom::INVALID)?;
-        let before = self.mount.nodes.len();
+        let before = self.mount.bundle.nodes.len();
         let caller = (site.instance, index);
         let mut root_directives = site.root_directives.clone();
         let inherited_directives = root_directives.len();
         root_directives.extend(owner.node_directives(index).filter_map(|(index, record)| {
             matches!(
-                self.mount.bundle.string(record.symbol),
+                self.mount.bundle.program.string(record.symbol),
                 Some(
                     "attach_to"
                         | "input_seat"
@@ -1902,7 +1963,7 @@ impl<'a> Build<'a> {
             )
             .then_some((site.instance, index))
         }));
-        let metadata = self.mount.rom.attachments.get(owner.id, index);
+        let metadata = self.mount.bundle.rom.attachments.get(owner.id, index);
         if metadata.is_some() {
             root_directives.push((site.instance, index));
         }
@@ -1910,7 +1971,11 @@ impl<'a> Build<'a> {
             || root_directives[inherited_directives..]
                 .iter()
                 .any(|&(_, index)| {
-                    self.mount.bundle.string(owner.records[index].symbol) == Some("theme")
+                    self.mount
+                        .bundle
+                        .program
+                        .string(owner.records[index].symbol)
+                        == Some("theme")
                 });
         let projects_directives = !root_directives.is_empty();
         let ports = super::ports::decode(self.mount, callee, ports)?;
@@ -1992,15 +2057,18 @@ impl<'a> Build<'a> {
                 && let super::ports::Output::Component(binding) = read.output
                 && let Some(value) = binding
                     .slot
-                    .and_then(|slot| self.mount.instances[instance].values.get(&slot))
+                    .and_then(|slot| self.mount.bundle.instances[instance].values.get(&slot))
                     .cloned()
             {
-                self.mount.instances[caller].parameters.insert(slot, value);
+                self.mount.bundle.instances[caller]
+                    .parameters
+                    .insert(slot, value);
             }
         }
         if projects_directives
             && self
                 .mount
+                .bundle
                 .nodes
                 .iter()
                 .skip(before)
@@ -2022,15 +2090,17 @@ impl<'a> Build<'a> {
             }
         }
         if let Some(body) = body
-            && self.mount.nodes.len() > before
+            && self.mount.bundle.nodes.len() > before
             && self
                 .mount
+                .bundle
                 .rom
                 .owners
                 .get(&callee)
                 .is_some_and(|owner| owner.children(0).any(|(_, r)| r.tag == rom::WRAPS))
         {
             self.mount
+                .bundle
                 .lifecycle
                 .events
                 .event_sites
@@ -2043,9 +2113,9 @@ impl<'a> Build<'a> {
                 });
         }
         if let Some(handle) = handle
-            && let Some(node) = self.mount.nodes.get(before)
+            && let Some(node) = self.mount.bundle.nodes.get(before)
         {
-            self.mount.instances[site.instance].bind_handle(handle, node.node);
+            self.mount.bundle.instances[site.instance].bind_handle(handle, node.node);
         }
         Ok(())
     }
@@ -2058,17 +2128,22 @@ impl<'a> Build<'a> {
     ) -> Result<Option<(usize, Site)>, BundleError> {
         let owner = self.owner(site)?;
         let record = owner.records.get(index).ok_or(rom::INVALID)?;
-        let handle = self.mount.bundle.string(record.handle).map(SmolStr::new);
-        if self.mount.nodes.len() >= MAX_MOUNT_NODES {
+        let handle = self
+            .mount
+            .bundle
+            .program
+            .string(record.handle)
+            .map(SmolStr::new);
+        if self.mount.bundle.nodes.len() >= MAX_MOUNT_NODES {
             return Err(QUOTA.into());
         }
-        let bundle = self.mount.bundle.clone();
+        let bundle = self.mount.bundle.program.clone();
         let symbol = bundle.string(record.symbol).ok_or(rom::INVALID)?;
         let controller = site.controller.map(|(tag, _)| tag);
         let tag = controller.unwrap_or(symbol);
         let mut identity = site_identity(
-            &self.mount.bundle,
-            self.mount.instances[site.instance].identity,
+            &self.mount.bundle.program,
+            self.mount.bundle.instances[site.instance].identity,
             owner,
             index,
         )?;
@@ -2081,7 +2156,7 @@ impl<'a> Build<'a> {
             if part.tag != rom::PART {
                 return None;
             }
-            Some((self.mount.bundle.string(part.symbol)?, part.flags))
+            Some((self.mount.bundle.program.string(part.symbol)?, part.flags))
         });
         // A wrapper's root export belongs to its own skin or its own wrapped
         // controller (`self_part`). Only the caller or a slot can assign that
@@ -2093,7 +2168,7 @@ impl<'a> Build<'a> {
         let self_part = authored_part
             .filter(|(name, _)| {
                 controller
-                    .and_then(|tag| crate::schema::registered_tag(&self.mount.tags, tag))
+                    .and_then(|tag| crate::schema::registered_tag(&self.mount.bundle.tags, tag))
                     .is_some_and(|spec| {
                         spec.wire_id() == 0 && spec.parts().iter().any(|part| part.name == *name)
                     })
@@ -2156,14 +2231,15 @@ impl<'a> Build<'a> {
         }
         let mut metadata = self
             .mount
+            .bundle
             .rom
             .attachments
             .get(owner.id, index)
             .cloned()
             .unwrap_or_default();
         for &(instance, directive) in site.root_directives.iter().rev() {
-            let owner = &self.mount.rom.owners[&self.mount.instances[instance].owner];
-            if let Some(outer) = self.mount.rom.attachments.get(owner.id, directive) {
+            let owner = &self.mount.bundle.rom.owners[&self.mount.bundle.instances[instance].owner];
+            if let Some(outer) = self.mount.bundle.rom.attachments.get(owner.id, directive) {
                 metadata.merge(outer)?;
                 continue;
             }
@@ -2180,7 +2256,7 @@ impl<'a> Build<'a> {
         let event_body =
             body.filter(|&body| owner.children(body).any(|(_, item)| item.tag == rom::ON));
         let tag = SmolStr::new(tag);
-        let spec = crate::schema::registered_tag(&self.mount.tags, &tag);
+        let spec = crate::schema::registered_tag(&self.mount.bundle.tags, &tag);
         let host_container = tag == "host_slot" || spec.is_some();
         let node_record = u32::try_from(index).map_err(|_| QUOTA)?;
         if let Some(spec) = spec {
@@ -2190,11 +2266,11 @@ impl<'a> Build<'a> {
             props
                 .iter()
                 .rev()
-                .find(|prop| self.mount.bundle.string(prop.binding.name) == Some(name))
+                .find(|prop| self.mount.bundle.program.string(prop.binding.name) == Some(name))
                 .and_then(|prop| {
                     let input =
                         style::Inputs::app(self.mount, self.store, Some(prop.instance), None, None);
-                    style::owned(&self.mount.bundle, prop.binding, &input, self.tree)
+                    style::owned(&self.mount.bundle.program, prop.binding, &input, self.tree)
                 })
         };
         let node_key = initial("key");
@@ -2226,14 +2302,14 @@ impl<'a> Build<'a> {
             }
             _ => site.parent.map_or_else(
                 || site.boundary_input_role.clone(),
-                |parent| self.mount.nodes[parent].input_role.clone(),
+                |parent| self.mount.bundle.nodes[parent].input_role.clone(),
             ),
         };
         let has_theme = !metadata.patches.is_empty()
             || props
                 .iter()
-                .any(|p| self.mount.bundle.string(p.binding.name) == Some("@theme:apply"));
-        let visual_sources = style::visual_sources(&self.mount.bundle, &props);
+                .any(|p| self.mount.bundle.program.string(p.binding.name) == Some("@theme:apply"));
+        let visual_sources = style::visual_sources(&self.mount.bundle.program, &props);
         let defaults = self.defaults.entry(defaults_key).or_insert_with(|| {
             let (mut kind, mut style) = style::primitive(symbol, defaults_key.1);
             let spec = spec.or_else(|| crate::schema::builtin_tag(&tag));
@@ -2266,21 +2342,22 @@ impl<'a> Build<'a> {
             self.tree.set_item_group(node, true);
         }
         if site.theme_parent != site.parent {
-            let parent = site
-                .theme_parent
-                .map_or(self.mount.root, |index| self.mount.nodes[index].node);
+            let parent = site.theme_parent.map_or(self.mount.bundle.root, |index| {
+                self.mount.bundle.nodes[index].node
+            });
             self.tree.set_node_theme_parent(node, Some(parent));
         }
         let theme_scope = has_theme
             .then(|| initial_theme_scope(self.tree, node))
             .transpose()?;
-        let parent = self.mount.nodes.len();
+        let parent = self.mount.bundle.nodes.len();
         if spec.is_some_and(crate::patch::TagSpec::is_part_boundary) {
             let scope = site.controller.map_or(site.instance, |(_, scope)| scope);
             self.controller_scopes
-                .insert(parent, self.mount.instances[scope].state_scope);
+                .insert(parent, self.mount.bundle.instances[scope].state_scope);
         }
-        let owner = &self.mount.rom.owners[&self.mount.instances[site.instance].owner];
+        let owner =
+            &self.mount.bundle.rom.owners[&self.mount.bundle.instances[site.instance].owner];
         let parts = owner
             .children(index)
             .filter(|(_, record)| record.tag == rom::PART && record.flags == 1)
@@ -2290,7 +2367,12 @@ impl<'a> Build<'a> {
             .iter()
             .any(|prop| bundle.string(prop.binding.name) == Some("@portal:to"))
         {
-            self.mount.lifecycle.structure.portal_sites.push(parent);
+            self.mount
+                .bundle
+                .lifecycle
+                .structure
+                .portal_sites
+                .push(parent);
         }
         if props.iter().any(|prop| {
             matches!(
@@ -2298,10 +2380,16 @@ impl<'a> Build<'a> {
                 Some("@attach_to:" | "@attach_to:target")
             )
         }) {
-            self.mount.lifecycle.structure.decorator_sites.push(parent);
+            self.mount
+                .bundle
+                .lifecycle
+                .structure
+                .decorator_sites
+                .push(parent);
         }
         if let Some(body) = event_body {
             self.mount
+                .bundle
                 .lifecycle
                 .events
                 .event_sites
@@ -2316,12 +2404,13 @@ impl<'a> Build<'a> {
         let wire = metadata.wire;
         if metadata.has_bindings() {
             self.mount
+                .bundle
                 .lifecycle
                 .attachments
                 .sites
                 .insert(parent, metadata);
         }
-        self.mount.nodes.push(Retained {
+        self.mount.bundle.nodes.push(Retained {
             wire,
             record: node_record,
             tag,
@@ -2372,7 +2461,8 @@ impl<'a> Build<'a> {
         for part in parts {
             self.publish_part(site.instance, part, parent)?;
         }
-        let owner = &self.mount.rom.owners[&self.mount.instances[site.instance].owner];
+        let owner =
+            &self.mount.bundle.rom.owners[&self.mount.bundle.instances[site.instance].owner];
         let record = &owner.records[index];
         if record.flags & rom::NODE_TEXT == 0 && !owner.payload(record).is_empty() {
             let ports = owner.payload(record).to_vec();
@@ -2391,10 +2481,16 @@ impl<'a> Build<'a> {
             self.mount.refresh_theme(parent, self.store, self.tree)?;
         }
         if let Some(handle) = handle {
-            self.mount.instances[site.instance].bind_handle(handle, node);
+            self.mount.bundle.instances[site.instance].bind_handle(handle, node);
         }
         Ok(body
-            .filter(|_| !self.mount.dormant_children.contains(&identity.reload))
+            .filter(|_| {
+                !self
+                    .mount
+                    .bundle
+                    .dormant_children
+                    .contains(&identity.reload)
+            })
             .map(|body| {
                 (
                     body,
@@ -2420,9 +2516,9 @@ impl<'a> Build<'a> {
         root: usize,
         first_scope: usize,
     ) -> Result<(), BundleError> {
-        let frame = &self.mount.instances[site.instance];
+        let frame = &self.mount.bundle.instances[site.instance];
         let caller = frame.state_scope;
-        let rom = Arc::clone(&self.mount.rom);
+        let rom = Arc::clone(&self.mount.bundle.rom);
         let owner = &rom.owners[&frame.owner];
         let records: SmallVec<[_; 4]> = owner
             .children(call)
@@ -2452,7 +2548,7 @@ impl<'a> Build<'a> {
         }
         for (index, record) in records {
             if record.tag == rom::COMMAND_CONTEXT {
-                if let Some(node) = self.mount.nodes.get_mut(root) {
+                if let Some(node) = self.mount.bundle.nodes.get_mut(root) {
                     collect_command_context(
                         owner,
                         index,
@@ -2470,7 +2566,7 @@ impl<'a> Build<'a> {
                 (rom::PART | rom::EXPORT_PART, &[inner]) => {
                     self.public_parts.get(&(callee, inner)).cloned()
                 }
-                (rom::PART, []) if root < self.mount.nodes.len() => {
+                (rom::PART, []) if root < self.mount.bundle.nodes.len() => {
                     Some(SmallVec::from_slice(&[root]))
                 }
                 _ => return Err(rom::INVALID.into()),
@@ -2479,6 +2575,7 @@ impl<'a> Build<'a> {
             if record.tag == rom::OVERRIDE_PART {
                 for endpoint in endpoints {
                     self.mount
+                        .bundle
                         .lifecycle
                         .structure
                         .caller_styles
@@ -2495,6 +2592,7 @@ impl<'a> Build<'a> {
                 let name = self
                     .mount
                     .bundle
+                    .program
                     .string(record.symbol)
                     .ok_or(rom::INVALID)?;
                 for &endpoint in &endpoints {
@@ -2510,19 +2608,19 @@ impl<'a> Build<'a> {
                         );
                     if (local || forwarded)
                         && !self.root_owns_part(
-                            self.mount.nodes[endpoint].parent,
+                            self.mount.bundle.nodes[endpoint].parent,
                             site.instance,
                             name,
                         )
                         && style::gates_pass(
                             self.mount,
-                            &self.mount.nodes[endpoint].gates,
+                            &self.mount.bundle.nodes[endpoint].gates,
                             self.store,
                             self.tree,
                             endpoint,
                         )
                     {
-                        self.mount.nodes[endpoint].part_name = Some(SmolStr::new(name));
+                        self.mount.bundle.nodes[endpoint].part_name = Some(SmolStr::new(name));
                     }
                 }
                 if record.tag != rom::PART || record.flags != 0 {
@@ -2537,7 +2635,7 @@ impl<'a> Build<'a> {
     }
 
     fn nearest_controller(&self, node: Option<usize>) -> Option<(usize, usize)> {
-        std::iter::successors(node, |&index| self.mount.nodes[index].parent)
+        std::iter::successors(node, |&index| self.mount.bundle.nodes[index].parent)
             .find_map(|index| Some((index, *self.controller_scopes.get(&index)?)))
     }
 
@@ -2548,14 +2646,16 @@ impl<'a> Build<'a> {
         let Some((index, scope)) = self.nearest_controller(parent) else {
             return false;
         };
-        let root = &self.mount.nodes[index];
-        scope != self.mount.instances[instance].state_scope
+        let root = &self.mount.bundle.nodes[index];
+        scope != self.mount.bundle.instances[instance].state_scope
             && root.self_part.as_deref() == Some(name)
-            && crate::schema::registered_tag(&self.mount.tags, &root.tag).is_some_and(|spec| {
-                spec.parts()
-                    .iter()
-                    .any(|part| part.name == name && part.max_count == Some(1))
-            })
+            && crate::schema::registered_tag(&self.mount.bundle.tags, &root.tag).is_some_and(
+                |spec| {
+                    spec.parts()
+                        .iter()
+                        .any(|part| part.name == name && part.max_count == Some(1))
+                },
+            )
     }
 
     fn forwarded_behavior_part(
@@ -2574,7 +2674,7 @@ impl<'a> Build<'a> {
             Some((root, _)) if root == endpoint => {
                 (is_part && !exported)
                     || self
-                        .nearest_controller(self.mount.nodes[root].parent)
+                        .nearest_controller(self.mount.bundle.nodes[root].parent)
                         .is_some_and(|(_, scope)| scope == caller)
             }
             boundary => is_part && boundary.is_none_or(|(root, _)| root < callee_root),
@@ -2587,16 +2687,22 @@ impl<'a> Build<'a> {
         symbol: u32,
         endpoint: usize,
     ) -> Result<(), BundleError> {
-        let frame = &self.mount.instances[instance];
-        let owner = &self.mount.rom.owners[&frame.owner];
+        let frame = &self.mount.bundle.instances[instance];
+        let owner = &self.mount.bundle.rom.owners[&frame.owner];
         let part = |symbol| {
             self.mount
                 .bundle
+                .program
                 .string(symbol)
                 .map(|name| blake3_64(name.as_bytes()))
                 .ok_or(rom::INVALID)
         };
-        let owner_name = self.mount.bundle.string(owner.name).ok_or(rom::INVALID)?;
+        let owner_name = self
+            .mount
+            .bundle
+            .program
+            .string(owner.name)
+            .ok_or(rom::INVALID)?;
         let component = match owner_name.rsplit_once('#') {
             Some((name, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7")) => name,
             _ => owner_name,
@@ -2609,7 +2715,7 @@ impl<'a> Build<'a> {
         if !endpoints.contains(&endpoint) {
             endpoints.push(endpoint);
         }
-        let names = &mut self.mount.nodes[endpoint].parts;
+        let names = &mut self.mount.bundle.nodes[endpoint].parts;
         if !names.contains(&name) {
             names.push(name);
         }
@@ -2651,7 +2757,7 @@ impl<'a> Build<'a> {
         // A forwarded call carries the intersection of every partition on its path.
         let mut allowed = u8::MAX;
         let mut excluded = SmallVec::<[u32; 4]>::new();
-        while let Some(frame) = self.mount.instances.get(instance) {
+        while let Some(frame) = self.mount.bundle.instances.get(instance) {
             if spread.flags != 0 {
                 allowed &= spread.flags as u8;
                 excluded.extend_from_slice(target.payload(spread));
@@ -2659,14 +2765,15 @@ impl<'a> Build<'a> {
             let Some((caller, call)) = frame.caller else {
                 break;
             };
-            let Some(owner) = self.mount.rom.owners.get(&frame.owner) else {
+            let Some(owner) = self.mount.bundle.rom.owners.get(&frame.owner) else {
                 break;
             };
             let Some(caller_owner) = self
                 .mount
+                .bundle
                 .instances
                 .get(caller)
-                .and_then(|frame| self.mount.rom.owners.get(&frame.owner))
+                .and_then(|frame| self.mount.bundle.rom.owners.get(&frame.owner))
             else {
                 break;
             };
@@ -2708,7 +2815,7 @@ impl<'a> Build<'a> {
         let mut channel = match opcode {
             OP_LOAD_PARAM | OP_LOAD_CONTEXT => self.mount.channel(instance, slot)?.clone(),
             OP_LOAD_EXTERN => {
-                let external = self.mount.bus.externs.get(&slot)?;
+                let external = self.mount.bundle.bus.externs.get(&slot)?;
                 if external.descriptor.flags & fret_loader::EXTERN_FLAG_READONLY != 0 {
                     return None;
                 }
@@ -2731,17 +2838,23 @@ impl<'a> Build<'a> {
                 }
             }
             OP_LOAD_STATE => {
-                let state_scope = self.mount.instances.get(instance)?.state_scope;
-                let is_local = self.mount.instances.get(state_scope).is_some_and(|frame| {
-                    frame.values.contains_key(&slot)
-                        || self
-                            .mount
-                            .rom
-                            .survivor_keys
-                            .contains_key(&(frame.owner, slot))
-                });
+                let state_scope = self.mount.bundle.instances.get(instance)?.state_scope;
+                let is_local = self
+                    .mount
+                    .bundle
+                    .instances
+                    .get(state_scope)
+                    .is_some_and(|frame| {
+                        frame.values.contains_key(&slot)
+                            || self
+                                .mount
+                                .bundle
+                                .rom
+                                .survivor_keys
+                                .contains_key(&(frame.owner, slot))
+                    });
                 let target_instance =
-                    if !is_local && self.mount.rom.global_owners.contains_key(&slot) {
+                    if !is_local && self.mount.bundle.rom.global_owners.contains_key(&slot) {
                         usize::MAX
                     } else {
                         state_scope
@@ -2788,7 +2901,7 @@ impl<'a> Build<'a> {
         instance: usize,
         binding: Binding,
     ) -> Option<(u8, u16, SmallVec<[ValueField; 2]>)> {
-        let dag = self.mount.bundle.dag(binding.dag)?;
+        let dag = self.mount.bundle.program.dag(binding.dag)?;
         let ops = dag.ops.as_chunks::<8>().0;
         let operands = |op: &[u8; 8]| {
             [
@@ -2812,6 +2925,7 @@ impl<'a> Build<'a> {
                     let ty = *dag.reg_types.get(usize::from(a))? & !NULLABLE_TYPE_BIT;
                     let name = self
                         .mount
+                        .bundle
                         .record_fields
                         .get(&ty)
                         .and_then(|fields| fields.get(ordinal))
@@ -2823,7 +2937,7 @@ impl<'a> Build<'a> {
                     let inputs =
                         style::Inputs::app(self.mount, self.store, Some(instance), None, None);
                     let ordinal = super::vm::evaluate_with(
-                        &self.mount.bundle,
+                        &self.mount.bundle.program,
                         binding.dag,
                         &inputs,
                         self.tree,
@@ -2884,7 +2998,7 @@ impl<'a> Build<'a> {
         if body as usize <= index || body as usize >= record.end {
             return Err(rom::INVALID.into());
         }
-        let bundle = self.mount.bundle.clone();
+        let bundle = self.mount.bundle.program.clone();
         let max = {
             let mut bounds = owner.children(index).filter(|(_, record)| {
                 record.tag == rom::DIRECTIVE_ATTACHMENT
@@ -2926,12 +3040,13 @@ impl<'a> Build<'a> {
         }
         let outer = self
             .mount
+            .bundle
             .instances
             .get(site.instance)
             .ok_or(rom::INVALID)?;
         let parent = site.parent.map_or_else(
             || site.parent_identity.unwrap_or(outer.identity),
-            |parent| self.mount.nodes[parent].identity,
+            |parent| self.mount.bundle.nodes[parent].identity,
         );
         let duplicate_loop = record.duplicate_loop;
         let image_digest = bundle.header().content_blake3_128;
@@ -3025,7 +3140,7 @@ impl<'a> Build<'a> {
                 "loop exceeds its @bounded maximum",
             ));
         }
-        if count > MAX_MOUNT_NODES.saturating_sub(self.mount.nodes.len()) {
+        if count > MAX_MOUNT_NODES.saturating_sub(self.mount.bundle.nodes.len()) {
             return Err(QUOTA.into());
         }
         if !virtualized && let Some(scope) = site.scope {
@@ -3066,8 +3181,8 @@ impl<'a> Build<'a> {
             && let Some(keyed) = &mut self.scopes[scope].keyed
         {
             keyed.finish_row(
-                first..self.mount.nodes.len(),
-                id..self.mount.instances.len(),
+                first..self.mount.bundle.nodes.len(),
+                id..self.mount.bundle.instances.len(),
                 self.mount,
                 frame.site.parent,
             );
@@ -3078,9 +3193,10 @@ impl<'a> Build<'a> {
             let occupant = occupants.get(row_ordinal).ok_or(rom::INVALID)?.clone();
             {
                 let generation = snapshot.generation();
-                for index in first_node..self.mount.nodes.len() {
-                    if self.mount.nodes[index].parent == frame.site.parent {
+                for index in first_node..self.mount.bundle.nodes.len() {
+                    if self.mount.bundle.nodes[index].parent == frame.site.parent {
                         self.mount
+                            .bundle
                             .virtual_row_roots
                             .entry(index)
                             .or_insert_with(|| VirtualRowRoot {
@@ -3095,16 +3211,18 @@ impl<'a> Build<'a> {
             }
             let lease = self
                 .mount
+                .host
                 .virtual_adapters
                 .lease_admitted_key(adapter, occupant.key.clone())
                 .ok_or(rom::INVALID)?;
             window.rows.push(VirtualRow {
-                frames: id..self.mount.instances.len(),
-                nodes: first_node..self.mount.nodes.len(),
+                frames: id..self.mount.bundle.instances.len(),
+                nodes: first_node..self.mount.bundle.nodes.len(),
                 occupant,
                 lease,
                 public_geometry: self
                     .mount
+                    .bundle
                     .nodes
                     .iter()
                     .skip(first_node)
@@ -3117,7 +3235,7 @@ impl<'a> Build<'a> {
         }
         let ordinal = selected.map_or(frame.ordinal, |slots| slots[frame.ordinal].0);
         frame.ordinal += 1;
-        let id = self.mount.instances.len();
+        let id = self.mount.bundle.instances.len();
         let (item, virtual_key, item_index) =
             if let Some((adapter, snapshot, window, occupants)) = &frame.window {
                 let occupant = occupants.get(ordinal).ok_or(rom::INVALID)?;
@@ -3150,6 +3268,7 @@ impl<'a> Build<'a> {
         }
         let outer = self
             .mount
+            .bundle
             .instances
             .get(frame.site.instance)
             .ok_or(rom::INVALID)?;
@@ -3160,7 +3279,7 @@ impl<'a> Build<'a> {
         if let Some(slot) = frame.index_slot {
             parameters.insert(slot, item_index);
         }
-        self.mount.instances.push(Instance {
+        self.mount.bundle.instances.push(Instance {
             owner: outer.owner,
             state_scope: outer.state_scope,
             lexical_parent: Some(frame.site.instance),
@@ -3179,7 +3298,7 @@ impl<'a> Build<'a> {
             }),
             ..Instance::default()
         });
-        let bundle = self.mount.bundle.clone();
+        let bundle = self.mount.bundle.program.clone();
         let input = style::Inputs::app(
             self.mount,
             self.store,
@@ -3193,7 +3312,7 @@ impl<'a> Build<'a> {
                 blake3_64(adapter.as_bytes()),
             )
         } else {
-            if ordinal == 0 || self.mount.rom.reads_keyed_table(&bundle, frame.key) {
+            if ordinal == 0 || self.mount.bundle.rom.reads_keyed_table(&bundle, frame.key) {
                 self.loop_dags.push(LoopRead {
                     instance: id,
                     ..LoopRead::new(&frame.site, frame.key)
@@ -3203,7 +3322,7 @@ impl<'a> Build<'a> {
                 Some(UiValue::Str(value)) => blake3_64(value.as_bytes()),
                 Some(UiValue::I64(value)) => blake3_64(&value.to_le_bytes()),
                 Some(UiValue::U64(value)) => {
-                    if let Some(inputs) = &mut self.mount.instances[id].loop_inputs {
+                    if let Some(inputs) = &mut self.mount.bundle.instances[id].loop_inputs {
                         inputs.row_key = Some((frame.key, value));
                     }
                     blake3_64(&value.to_le_bytes())
@@ -3223,8 +3342,8 @@ impl<'a> Build<'a> {
         }
         let identity = row_identity(frame.loop_identity, key_hash, *duplicate);
         *duplicate += 1;
-        self.mount.instances[id].identity = identity;
-        let first_node = self.mount.nodes.len();
+        self.mount.bundle.instances[id].identity = identity;
+        let first_node = self.mount.bundle.nodes.len();
         frame.active_row = Some((id, first_node, ordinal));
         let row_site = Site {
             instance: id,
@@ -3242,7 +3361,7 @@ impl<'a> Build<'a> {
         identity: SiteIdentity,
     ) -> Result<Option<AdmittedLoop>, BundleError> {
         let owner = self.owner(site)?;
-        let bundle = self.mount.bundle.clone();
+        let bundle = self.mount.bundle.program.clone();
         let dag = bundle.dag(source).ok_or(rom::INVALID)?;
         let directive = owner
             .children(index)
@@ -3318,7 +3437,10 @@ impl<'a> Build<'a> {
                 let [_, UiValue::U64(slot)] = fields else {
                     return None;
                 };
-                self.mount.virtual_sources.get(&u16::try_from(*slot).ok()?)
+                self.mount
+                    .bundle
+                    .virtual_sources
+                    .get(&u16::try_from(*slot).ok()?)
             })
             .filter(|adapter| adapter.ty & !NULLABLE_TYPE_BIT == dag.result_ty);
         let Some(adapter) = adapter else {
@@ -3334,6 +3456,7 @@ impl<'a> Build<'a> {
         let adapter = adapter.name.clone();
         if let Some(parent) = site.parent {
             self.mount
+                .bundle
                 .virtual_budgets
                 .entry(parent)
                 .or_default()
@@ -3352,7 +3475,7 @@ impl<'a> Build<'a> {
             }) = rom::literal(&bundle, binding.dag)
             {
                 let length = vm::LengthValue::from_bits(bits).ok_or(rom::INVALID)?;
-                validate_virtual_extent_length(length, self.mount.environment)?;
+                validate_virtual_extent_length(length, self.mount.host.environment)?;
                 return Ok(Some(VirtualExtent::Static(length)));
             }
             self.loop_dags.push(LoopRead::new(site, binding.dag));
@@ -3368,7 +3491,7 @@ impl<'a> Build<'a> {
                 value.value().as_length()?.linear()
             }) {
                 Ok(Some(length)) => {
-                    validate_virtual_extent_length(length, self.mount.environment)?;
+                    validate_virtual_extent_length(length, self.mount.host.environment)?;
                     Ok(Some(VirtualExtent::Dynamic {
                         dag: binding.dag,
                         instance: site.instance,
@@ -3379,7 +3502,9 @@ impl<'a> Build<'a> {
                 // A viewport-dependent selection can now return a calc program.
                 // Extents need a scalar, so probe with metrics before accepting
                 // it and keep using the adapter estimate until the first layout.
-                Ok(None) | Err(vm::VmFault::MissingInput) if self.mount.environment.is_none() => {
+                Ok(None) | Err(vm::VmFault::MissingInput)
+                    if self.mount.host.environment.is_none() =>
+                {
                     let probe = input
                         .with_viewport(fret_core::layout::ViewportMetrics::new([100.0, 100.0]));
                     let viewport_only =
@@ -3417,6 +3542,7 @@ impl<'a> Build<'a> {
         let extents = [extent(row)?, extent("@virtual:col_extent")?];
         let snapshot = self
             .mount
+            .host
             .virtual_adapters
             .get(&adapter)
             .ok_or_else(|| super::mount_error("E410", "virtual adapter snapshot is missing"))?;
@@ -3451,11 +3577,13 @@ impl<'a> Build<'a> {
     fn owner(&self, site: &Site) -> Result<&Owner, BundleError> {
         let id = self
             .mount
+            .bundle
             .instances
             .get(site.instance)
             .ok_or(rom::INVALID)?
             .owner;
         self.mount
+            .bundle
             .rom
             .owners
             .get(&id)
@@ -3513,12 +3641,13 @@ type AdmittedLoop = (
 impl MountedBundle {
     fn rebuild_selector_schemas(&mut self) {
         let mut selectors = self
+            .bundle
             .nodes
             .iter()
             .flat_map(|node| &node.props)
             .filter(|prop| {
                 matches!(
-                    self.bundle.string(prop.binding.name),
+                    self.bundle.program.string(prop.binding.name),
                     Some("@theme:apply" | "key" | "open" | "visible" | "display")
                 )
             })
@@ -3530,32 +3659,34 @@ impl MountedBundle {
             })
             .collect();
         let schemas = self.walk_property_reads(&mut selectors).theme_schemas;
-        self.structural_theme_schemas = schemas;
+        self.bundle.structural_theme_schemas = schemas;
     }
 
     pub(super) fn link_structure(&mut self) -> Result<(), BundleError> {
         self.rebuild_selector_schemas();
-        self.structural_virtual_rows.clear();
+        self.bundle.structural_virtual_rows.clear();
         let branch_dags: Vec<_> = self
+            .bundle
             .branches
             .iter()
             .flat_map(|branch| branch.dags(self).map(|dag| (branch.instance, dag)))
             .collect();
-        self.has_structure = !self.branches.is_empty() || !self.loop_dags.is_empty();
-        let loops = std::mem::take(&mut self.loop_dags);
-        self.loop_reads =
+        self.bundle.has_structure =
+            !self.bundle.branches.is_empty() || !self.bundle.loop_dags.is_empty();
+        let loops = std::mem::take(&mut self.bundle.loop_dags);
+        self.bundle.loop_reads =
             self.collect_structure_reads(loops.iter().map(|read| (read.instance, read.dag)));
-        self.loop_dags = loops;
-        self.structural_reads = self.collect_structure_reads(branch_dags.iter().copied());
-        self.structural_reads.extend(&self.loop_reads);
-        self.branch_probe = super::ports::BranchProbe::new(self, &branch_dags)?;
+        self.bundle.loop_dags = loops;
+        self.bundle.structural_reads = self.collect_structure_reads(branch_dags.iter().copied());
+        self.bundle.structural_reads.extend(&self.bundle.loop_reads);
+        self.scratch.branch_probe = super::ports::BranchProbe::new(self, &branch_dags)?;
         Ok(())
     }
 
     pub(super) fn check_virtual_item(&self, ty: u16, item: &UiValue) -> Result<(), BundleError> {
         if super::vm::accepts_ui(
-            &self.bundle,
-            &super::events::RecordFields(&self.record_fields),
+            &self.bundle.program,
+            &super::events::RecordFields(&self.bundle.record_fields),
             ty,
             item,
         ) {

@@ -322,15 +322,15 @@ impl MountedBundle {
         &'a Slots<Retained>,
     ) {
         (
-            &mut self.lifecycle,
+            &mut self.bundle.lifecycle,
             LifecycleContext {
                 tree,
                 store,
-                owner: &self.lifetime,
-                binding_mount: self.binding_mount,
-                capture_properties: self.capture_properties,
+                owner: &self.host.lifetime,
+                binding_mount: self.host.binding_mount,
+                capture_properties: self.host.inputs.capture_properties,
             },
-            &self.nodes,
+            &self.bundle.nodes,
         )
     }
 
@@ -341,17 +341,19 @@ impl MountedBundle {
         index: usize,
         mode: AttachMode,
     ) {
-        let node = &self.nodes[index];
+        let node = &self.bundle.nodes[index];
         #[cfg(feature = "source")]
         if !matches!(mode, AttachMode::Recycled) {
             self.bind_source(
                 tree,
                 node.node,
-                self.instances[node.instance].owner,
+                self.bundle.instances[node.instance].owner,
                 node.record,
             );
         }
-        let lexical = node.theme_parent.map_or(self.root, |i| self.nodes[i].node);
+        let lexical = node
+            .theme_parent
+            .map_or(self.bundle.root, |i| self.bundle.nodes[i].node);
         let (lifecycle, mut ctx, nodes) = self.lifecycle_parts(tree, store);
         lifecycle.attach_node(&mut ctx, index, &nodes[index], lexical, mode);
     }
@@ -386,18 +388,21 @@ impl MountedBundle {
     }
 
     pub(super) fn clear_staging(&mut self) {
-        self.lifecycle.clear();
-        self.lifecycle
+        self.bundle.lifecycle.clear();
+        self.bundle
+            .lifecycle
             .control_changes
             .pending()
             .changed_properties
             .clear();
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .control_changes
             .pending()
             .changed_parts
             .clear();
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .control_changes
             .pending()
             .reset_sessions
@@ -424,8 +429,9 @@ impl MountedBundle {
         events: events::RowEvents,
     ) -> Result<(), BundleError> {
         for &index in nodes {
-            let id = self.nodes[index].node;
-            self.lifecycle
+            let id = self.bundle.nodes[index].node;
+            self.bundle
+                .lifecycle
                 .control_changes
                 .pending()
                 .structure
@@ -433,12 +439,17 @@ impl MountedBundle {
             self.attach_node(tree, store, index, AttachMode::Fresh);
         }
         self.add_row_events(events, tree, store)?;
-        let mut sites = std::mem::take(&mut self.lifecycle.presentation_sites);
+        let mut sites = std::mem::take(&mut self.bundle.lifecycle.presentation_sites);
         sites.add_nodes(self, nodes.iter().copied());
-        self.lifecycle.presentation_sites = sites;
-        let mut dirty = self.lifecycle.invalidation.take().ok_or(rom::INVALID)?;
+        self.bundle.lifecycle.presentation_sites = sites;
+        let mut dirty = self
+            .bundle
+            .lifecycle
+            .invalidation
+            .take()
+            .ok_or(rom::INVALID)?;
         dirty.link_nodes(self, tree, store, nodes);
-        self.lifecycle.invalidation = Some(dirty);
+        self.bundle.lifecycle.invalidation = Some(dirty);
         Ok(())
     }
 
@@ -448,12 +459,17 @@ impl MountedBundle {
         store: &mut DataStore,
         removed: &[usize],
     ) -> Result<(), BundleError> {
-        let mut dirty = self.lifecycle.invalidation.take().ok_or(rom::INVALID)?;
+        let mut dirty = self
+            .bundle
+            .lifecycle
+            .invalidation
+            .take()
+            .ok_or(rom::INVALID)?;
         dirty.unlink_nodes(self, tree, removed);
-        self.lifecycle.invalidation = Some(dirty);
-        let mut sites = std::mem::take(&mut self.lifecycle.presentation_sites);
+        self.bundle.lifecycle.invalidation = Some(dirty);
+        let mut sites = std::mem::take(&mut self.bundle.lifecycle.presentation_sites);
         sites.remove_nodes(self, removed);
-        self.lifecycle.presentation_sites = sites;
+        self.bundle.lifecycle.presentation_sites = sites;
         self.remove_row_events(removed, tree, store);
         let (lifecycle, mut ctx, nodes) = self.lifecycle_parts(tree, store);
         lifecycle
@@ -482,28 +498,29 @@ impl MountedBundle {
 impl MountedBundle {
     pub(super) fn bind_invalidation(&mut self, tree: &mut UiTree, store: &mut DataStore) {
         let has_icons = self.sync_visual_links(tree);
-        self.lifecycle.resources.icon_inputs =
+        self.bundle.lifecycle.resources.icon_inputs =
             has_icons.then(|| resources::IconInputs::new(self, tree, store));
         let textures = resources::TextureInputs::new(self, tree, store);
-        if let (Some(next), Some(previous)) = (&textures, &self.lifecycle.resources.texture_inputs)
+        if let (Some(next), Some(previous)) =
+            (&textures, &self.bundle.lifecycle.resources.texture_inputs)
         {
             next.inherit_pending(store, previous);
         }
-        self.lifecycle.resources.texture_inputs = textures;
+        self.bundle.lifecycle.resources.texture_inputs = textures;
         self.bind_structure_reads(store);
         let invalidation = dirty::Invalidation::build(self, tree, store);
-        invalidation.extend_structural_paths(&mut self.structural_paths);
+        invalidation.extend_structural_paths(&mut self.bundle.structural_paths);
         self.watch_structure_reads(store);
         invalidation.watch_state_attrs(tree);
-        self.lifecycle.scroll_queries = scroll_queries::ScrollQueries::link(self, tree);
-        self.lifecycle.invalidation = Some(invalidation);
-        self.lifecycle.presentation_sites = presentation_reload::Sites::build(self);
+        self.bundle.lifecycle.scroll_queries = scroll_queries::ScrollQueries::link(self, tree);
+        self.bundle.lifecycle.invalidation = Some(invalidation);
+        self.bundle.lifecycle.presentation_sites = presentation_reload::Sites::build(self);
     }
 
     /// A recycled slot keeps its frame and target ordinals, but the previous
     /// occupant's key set must not participate in the next dirty collection.
     pub(super) fn prepare_row_recycle(&mut self, frame: usize) {
-        if let Some(dirty) = &mut self.lifecycle.invalidation {
+        if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
             dirty.recycle_keyed_row(frame);
         }
     }
@@ -512,7 +529,7 @@ impl MountedBundle {
         self.retire_nodes(
             tree,
             store,
-            [(self.nodes[index].node, RetireMode::Recycle)],
+            [(self.bundle.nodes[index].node, RetireMode::Recycle)],
             &BTreeSet::new(),
         );
         self.attach_node(tree, store, index, AttachMode::Recycled);

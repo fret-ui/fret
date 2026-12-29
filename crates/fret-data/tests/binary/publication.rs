@@ -71,6 +71,18 @@ fn simultaneous_mounts_reserve_both_surface_and_device_quotas_before_commit() {
     )
     .unwrap();
     assert_eq!(mounted.gpu_admission_budget().offscreen_samples, 1_000_000);
+    // A replacement must reuse the reservation even at the exact surface
+    // limit. A second owner must still be rejected until the mount retires.
+    for image in [WITHOUT_BLUR, GPU] {
+        mounted
+            .reload_module(
+                &mut tree,
+                &mut store,
+                module(image, sandbox("mod.gpu", bounds)),
+            )
+            .unwrap();
+        assert_eq!(mounted.gpu_admission_budget().offscreen_samples, 1_000_000);
+    }
     let mut removals = tree.removal_cursor();
     let error = gpu_mount(
         &mut tree,

@@ -137,14 +137,14 @@ impl Values {
 impl ScrollQueries {
     pub(super) fn link(mount: &MountedBundle, tree: &UiTree) -> Self {
         let mut queries = Self::default();
-        if !mount.bundle.reads_scroll_queries() {
+        if !mount.bundle.program.reads_scroll_queries() {
             return queries;
         }
-        for (index, node) in mount.nodes.indexed() {
-            let fields = |dag| fields(&mount.bundle, dag);
+        for (index, node) in mount.bundle.nodes.indexed() {
+            let fields = |dag| fields(&mount.bundle.program, dag);
             let mut reads = 0;
             for prop in &node.props {
-                match mount.bundle.string(prop.binding.name) {
+                match mount.bundle.program.string(prop.binding.name) {
                     Some("@scroll_scope:") => {
                         queries.scopes.insert(node.node, None);
                     }
@@ -159,6 +159,7 @@ impl ScrollQueries {
                 }
             }
             for caller in mount
+                .bundle
                 .lifecycle
                 .structure
                 .caller_styles
@@ -166,7 +167,8 @@ impl ScrollQueries {
                 .into_iter()
                 .flatten()
             {
-                let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
+                let owner =
+                    &mount.bundle.rom.owners[&mount.bundle.instances[caller.instance].owner];
                 for record in &owner.records[caller.record..owner.records[caller.record].end] {
                     if record.tag == super::rom::WHEN
                         && let Some(&guard) = owner.payload(record).first()

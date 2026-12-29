@@ -1544,6 +1544,65 @@ export component ModHost() { Items() { export part card = item } }
     }
 
     #[test]
+    fn presentation_reload_drops_rolled_back_mod_layers() -> Result<(), BundleError> {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = mod_mount_host(MOD_HOST, &mut tree, &mut store, MountProfile::default())?;
+        let baseline = mount.pool_watermark();
+        let id = mod_mount_prior(&mut mount, &mut tree, &mut store)?;
+        assert!(tree.rollback_mod_runtime(id));
+        let bundle = FretBundle::compile_package(
+            &mod_host_fs(MOD_HOST),
+            "host",
+            None,
+            &CompileOptions::default(),
+        )?;
+        mount.reload(
+            &bundle,
+            "ModHost",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with(|options| options.package = Some("mod_host"))
+                .with_schema_names(&["ModPalette"]),
+        )?;
+        assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.875);
+        assert_eq!(mount.pool_watermark(), baseline);
+        assert!(!mount.unmount_mod(id, &mut tree)?);
+        Ok(())
+    }
+
+    #[test]
+    fn compatible_reload_keeps_the_active_mod_registration() -> Result<(), BundleError> {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = mod_mount_host(MOD_HOST, &mut tree, &mut store, MountProfile::default())?;
+        let id = mod_mount_prior(&mut mount, &mut tree, &mut store)?;
+        let generation = mount.structure_generation();
+        let next = MOD_HOST.replace("col {", "col { frame &added");
+        let bundle = FretBundle::compile_package(
+            &mod_host_fs(&next),
+            "host",
+            None,
+            &CompileOptions::default(),
+        )?;
+        mount.reload(
+            &bundle,
+            "ModHost",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with(|options| options.package = Some("mod_host"))
+                .with_schema_names(&["ModPalette"]),
+        )?;
+        assert_eq!(mount.structure_generation(), generation + 1);
+        assert_eq!(tree.mod_runtime_state(id), Some(ModRuntimeState::Active));
+        assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.75);
+        assert!(mount.unmount_mod(id, &mut tree)?);
+        mount.flush(&mut tree, &mut store)?;
+        assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.875);
+        Ok(())
+    }
+
+    #[test]
     fn mod_stale_part_skips_only_the_removed_export() -> Result<(), BundleError> {
         let profile = MountProfile::default();
         let archive = mod_archive(MOD_TWO_PARTS, &profile)?;

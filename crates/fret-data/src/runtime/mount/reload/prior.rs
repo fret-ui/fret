@@ -97,7 +97,7 @@ impl<'a> PriorOwnershipSnapshot<'a> {
     }
 
     pub(in crate::runtime::mount) fn matches_package(self, package: Option<&str>) -> bool {
-        self.mount.entry.package_name.as_deref() == package
+        self.mount.host.inputs.entry.package_name.as_deref() == package
     }
 
     // Equal serialized ROM bytes alone do not prove owner identity across images.
@@ -105,10 +105,11 @@ impl<'a> PriorOwnershipSnapshot<'a> {
         self,
         bundle: &super::super::FretBundle,
     ) -> bool {
-        self.mount.bundle.same_image(bundle)
-            || self.mount.rom.global_owners.values().all(|&owner| {
+        self.mount.bundle.program.same_image(bundle)
+            || self.mount.bundle.rom.global_owners.values().all(|&owner| {
                 self.mount
                     .bundle
+                    .program
                     .global_module(owner)
                     .is_some_and(|module| bundle.global_module(owner) == Some(module))
             })
@@ -123,7 +124,7 @@ impl<'a> PriorOwnershipSnapshot<'a> {
         let mut exits = None;
         retiring
             .filter_map(|index| {
-                let old = &mount.nodes[index];
+                let old = &mount.bundle.nodes[index];
                 if !old.host_container {
                     return None;
                 }
@@ -134,10 +135,11 @@ impl<'a> PriorOwnershipSnapshot<'a> {
                             && !exits
                                 .get_or_insert_with(|| {
                                     mount
+                                        .scratch
                                         .exit_removals
                                         .iter()
                                         .copied()
-                                        .chain(mount.row_exits.iter().map(|exit| exit.root))
+                                        .chain(mount.scratch.row_exits.iter().map(|exit| exit.root))
                                         .collect::<FxHashSet<_>>()
                                 })
                                 .contains(&child)
@@ -147,47 +149,17 @@ impl<'a> PriorOwnershipSnapshot<'a> {
             .collect()
     }
 
-    pub(super) fn global_slot(&self, next: &MountedBundle, owner: u16, slot: u16) -> Option<u16> {
-        #[cfg(test)]
-        GLOBAL_PROBES.with(|count| count.set(count.get() + 1));
-        let mount = self.mount;
-        let key = &next.rom.survivor_keys.get(&(owner, slot))?.key;
-        if mount.bundle.same_image(&next.bundle) {
-            return Some(slot);
-        }
-        let module = next.bundle.global_module(owner)?;
-        let rom::GlobalTarget::Unique(old_owner, old_slot) =
-            *mount.rom.global_targets.get(module)?.get(key)?
-        else {
-            return None;
-        };
-        if next.rom.global_targets.get(module)?.get(key)? != &rom::GlobalTarget::Unique(owner, slot)
-        {
-            return None;
-        }
-        compatible_slot(
-            mount,
-            &next.bundle,
-            &next.rom,
-            old_owner,
-            owner,
-            old_slot,
-            slot,
-        )
-        .then_some(old_slot)
-    }
-
     fn indices(self, scopes: Option<&[usize]>, adapters: &VirtualAdapters) -> PriorIndices {
         let mount = self.mount;
-        let instance_key = |index: usize| mount.instances[index].identity.key(self.mode);
-        let node_key = |index: usize| mount.nodes[index].identity.key(self.mode);
+        let instance_key = |index: usize| mount.bundle.instances[index].identity.key(self.mode);
+        let node_key = |index: usize| mount.bundle.nodes[index].identity.key(self.mode);
         let mut indices = if let Some(scopes) = scopes {
             let mut indices = PriorIndices {
                 mode: self.mode,
                 ..Default::default()
             };
             for &index in scopes {
-                let expansion = &mount.scopes[index].expansion;
+                let expansion = &mount.bundle.scopes[index].expansion;
                 for index in expansion.frames.clone() {
                     insert_unique(&mut indices.instances, instance_key(index), index);
                 }
@@ -203,10 +175,10 @@ impl<'a> PriorOwnershipSnapshot<'a> {
                 mode: self.mode,
                 ..Default::default()
             };
-            for (i, _) in mount.instances.indexed() {
+            for (i, _) in mount.bundle.instances.indexed() {
                 insert_unique(&mut indices.instances, instance_key(i), i);
             }
-            for (i, _) in mount.nodes.indexed() {
+            for (i, _) in mount.bundle.nodes.indexed() {
                 insert_unique(&mut indices.nodes, node_key(i), i);
             }
             indices
@@ -280,7 +252,7 @@ impl<'a> PriorState<'a> {
                 instance: usize::MAX,
                 slot,
             } => {
-                let &owner = next.rom.global_owners.get(&slot)?;
+                let &owner = next.bundle.rom.global_owners.get(&slot)?;
                 let slot = self.global_slot(next, owner, slot)?;
                 WriteTarget::State {
                     instance: usize::MAX,
@@ -288,47 +260,14 @@ impl<'a> PriorState<'a> {
                 }
             }
             WriteTarget::State { instance, slot } => {
-                let (instance, slot) = self.component_slot(next, instance, slot)?;
+                let (instance, slot) = self.slots().component_slot(next, instance, slot)?;
                 WriteTarget::State { instance, slot }
             }
             WriteTarget::Backing { instance, slot } => {
-                let (instance, slot) = self.backing_slot(next, instance, slot)?;
+                let (instance, slot) = self.slots().backing_slot(next, instance, slot)?;
                 WriteTarget::Backing { instance, slot }
             }
         })
-    }
-
-    fn slot(&self, next: &MountedBundle, owner: u16, slot: u16, old_owner: u16) -> Option<u16> {
-        let (name, ty) = next.rom.survivor_keys.get(&(owner, slot))?.key;
-        let &old_slot = self.mount().rom.survivors.get(&(old_owner, name, ty))?;
-        compatible_slot(
-            self.mount(),
-            &next.bundle,
-            &next.rom,
-            old_owner,
-            owner,
-            old_slot,
-            slot,
-        )
-        .then_some(old_slot)
-    }
-
-    pub(in crate::runtime::mount) fn component_slot(
-        &self,
-        next: &MountedBundle,
-        index: usize,
-        slot: u16,
-    ) -> Option<(usize, u16)> {
-        let instance = &next.instances[index];
-        let index = (*self
-            .indices
-            .instances
-            .get(&instance.identity.key(self.indices.mode))?)?;
-        let previous = &self.mount().instances[index];
-        Some((
-            index,
-            self.slot(next, instance.owner, slot, previous.owner)?,
-        ))
     }
 
     pub(in crate::runtime::mount) fn component_value<'s>(
@@ -339,37 +278,13 @@ impl<'a> PriorState<'a> {
         slot: u16,
         taint: u8,
     ) -> Option<&'s super::super::UiValue> {
-        let (index, slot) = self.component_slot(next, index, slot)?;
+        let (index, slot) = self.slots().component_slot(next, index, slot)?;
         let target = WriteTarget::State {
             instance: index,
             slot,
         };
         self.retained_value(store, target, taint)
-            .or_else(|| self.mount().instances[index].values.get(&slot))
-    }
-
-    pub(in crate::runtime::mount) fn backing_slot(
-        &self,
-        next: &MountedBundle,
-        index: usize,
-        slot: u16,
-    ) -> Option<(usize, u16)> {
-        let instance = &next.instances[index];
-        let prior = (*self
-            .indices
-            .instances
-            .get(&instance.identity.key(self.indices.mode))?)?;
-        let previous = &self.mount().instances[prior];
-        let old_slot =
-            compatible_backing(self.mount(), previous.owner, next, instance.owner, slot)?;
-        previous.channels.get(&old_slot).filter(|channel| {
-            channel.target
-                == WriteTarget::Backing {
-                    instance: prior,
-                    slot: old_slot,
-                }
-        })?;
-        Some((prior, old_slot))
+            .or_else(|| self.mount().bundle.instances[index].values.get(&slot))
     }
 
     pub(in crate::runtime::mount) fn backing_value<'s>(
@@ -380,13 +295,13 @@ impl<'a> PriorState<'a> {
         slot: u16,
         taint: u8,
     ) -> Option<&'s super::super::UiValue> {
-        let (prior, slot) = self.backing_slot(next, index, slot)?;
+        let (prior, slot) = self.slots().backing_slot(next, index, slot)?;
         let target = WriteTarget::Backing {
             instance: prior,
             slot,
         };
         self.retained_value(store, target, taint)
-            .or_else(|| self.mount().instances[prior].parameters.get(&slot))
+            .or_else(|| self.mount().bundle.instances[prior].parameters.get(&slot))
     }
 
     fn retained_value<'s>(
@@ -409,7 +324,14 @@ impl<'a> PriorState<'a> {
         owner: u16,
         slot: u16,
     ) -> Option<u16> {
-        self.ownership.global_slot(next, owner, slot)
+        self.mount().bundle.global_slot(next, owner, slot)
+    }
+
+    fn slots(&self) -> PriorSlots<'_> {
+        PriorSlots {
+            image: &self.mount().bundle,
+            indices: &self.indices,
+        }
     }
 
     pub(in crate::runtime::mount) fn seed_globals(
@@ -417,20 +339,20 @@ impl<'a> PriorState<'a> {
         next: &mut MountedBundle,
         store: &DataStore,
     ) {
-        if next.bundle.same_image(&self.mount().bundle) {
-            for &owner in &next.rom.globals {
-                let owner = &next.rom.owners[&owner];
+        if next.bundle.program.same_image(&self.mount().bundle.program) {
+            for &owner in &next.bundle.rom.globals {
+                let owner = &next.bundle.rom.owners[&owner];
                 let decl = &owner.records[0];
                 if decl.tag == rom::COMPUTED {
                     for slot in owner.refs(decl).filter_map(|binding| binding.slot) {
-                        if let Some(value) = self.mount().globals.get(&slot) {
-                            next.globals.insert(slot, value.clone());
+                        if let Some(value) = self.mount().bundle.globals.get(&slot) {
+                            next.bundle.globals.insert(slot, value.clone());
                         }
                     }
                 }
             }
         }
-        for (&slot, &owner) in &next.rom.global_owners {
+        for (&slot, &owner) in &next.bundle.rom.global_owners {
             if let Some(prior) = self.global_slot(next, owner, slot)
                 && let Some(value) = self
                     .retained_value(
@@ -439,11 +361,11 @@ impl<'a> PriorState<'a> {
                             instance: usize::MAX,
                             slot: prior,
                         },
-                        next.rom.survivor_keys[&(owner, slot)].taint,
+                        next.bundle.rom.survivor_keys[&(owner, slot)].taint,
                     )
-                    .or_else(|| self.mount().globals.get(&prior))
+                    .or_else(|| self.mount().bundle.globals.get(&prior))
             {
-                next.globals.insert(slot, value.clone());
+                next.bundle.globals.insert(slot, value.clone());
             }
         }
     }
@@ -473,8 +395,116 @@ impl<'a> PriorState<'a> {
             .indices
             .nodes
             .get(&next.identity.key(self.indices.mode))?)?;
-        let previous = &self.mount().nodes[index];
+        let previous = &self.mount().bundle.nodes[index];
         (previous.tag == next.tag && previous.secret == next.secret).then_some(previous)
+    }
+}
+
+impl super::super::MountedImage {
+    pub(in crate::runtime::mount) fn global_slot(
+        &self,
+        next: &MountedBundle,
+        owner: u16,
+        slot: u16,
+    ) -> Option<u16> {
+        #[cfg(test)]
+        GLOBAL_PROBES.with(|count| count.set(count.get() + 1));
+        let mount = self;
+        let key = &next.bundle.rom.survivor_keys.get(&(owner, slot))?.key;
+        if mount.program.same_image(&next.bundle.program) {
+            return Some(slot);
+        }
+        let module = next.bundle.program.global_module(owner)?;
+        let rom::GlobalTarget::Unique(old_owner, old_slot) =
+            *mount.rom.global_targets.get(module)?.get(key)?
+        else {
+            return None;
+        };
+        if next.bundle.rom.global_targets.get(module)?.get(key)?
+            != &rom::GlobalTarget::Unique(owner, slot)
+        {
+            return None;
+        }
+        compatible_slot(
+            mount,
+            &next.bundle.program,
+            &next.bundle.rom,
+            old_owner,
+            owner,
+            old_slot,
+            slot,
+        )
+        .then_some(old_slot)
+    }
+}
+
+/// Only image-local identity and type information is needed after the swap.
+pub(in crate::runtime::mount) struct PriorSlots<'a> {
+    pub(in crate::runtime::mount) image: &'a super::super::MountedImage,
+    pub(in crate::runtime::mount) indices: &'a PriorIndices,
+}
+
+impl PriorSlots<'_> {
+    fn slot(&self, next: &MountedBundle, owner: u16, slot: u16, old_owner: u16) -> Option<u16> {
+        let (name, ty) = next.bundle.rom.survivor_keys.get(&(owner, slot))?.key;
+        let &old_slot = self.image.rom.survivors.get(&(old_owner, name, ty))?;
+        compatible_slot(
+            self.image,
+            &next.bundle.program,
+            &next.bundle.rom,
+            old_owner,
+            owner,
+            old_slot,
+            slot,
+        )
+        .then_some(old_slot)
+    }
+
+    pub(in crate::runtime::mount) fn component_slot(
+        &self,
+        next: &MountedBundle,
+        index: usize,
+        slot: u16,
+    ) -> Option<(usize, u16)> {
+        let instance = &next.bundle.instances[index];
+        let index = (*self
+            .indices
+            .instances
+            .get(&instance.identity.key(self.indices.mode))?)?;
+        let previous = &self.image.instances[index];
+        Some((
+            index,
+            self.slot(next, instance.owner, slot, previous.owner)?,
+        ))
+    }
+
+    pub(in crate::runtime::mount) fn backing_slot(
+        &self,
+        next: &MountedBundle,
+        index: usize,
+        slot: u16,
+    ) -> Option<(usize, u16)> {
+        let instance = &next.bundle.instances[index];
+        let prior = (*self
+            .indices
+            .instances
+            .get(&instance.identity.key(self.indices.mode))?)?;
+        let previous = &self.image.instances[prior];
+        let old_slot = compatible_backing(
+            self.image,
+            previous.owner,
+            &next.bundle,
+            instance.owner,
+            slot,
+        )?;
+        previous.channels.get(&old_slot).filter(|channel| {
+            channel.target
+                == WriteTarget::Backing {
+                    instance: prior,
+                    slot: old_slot,
+                }
+        })?;
+        Some((prior, old_slot))
     }
 }
 

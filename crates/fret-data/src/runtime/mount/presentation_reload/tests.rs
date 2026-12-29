@@ -8,8 +8,11 @@ use fret_render::Color;
 use super::*;
 
 fn assert_matches_rebuild(mount: &MountedBundle, bundle: &FretBundle) {
-    assert_eq!(mount.rom.as_ref(), &rom::Templates::read(bundle).unwrap());
-    let actual = &mount.lifecycle.presentation_sites;
+    assert_eq!(
+        mount.bundle.rom.as_ref(),
+        &rom::Templates::read(bundle).unwrap()
+    );
+    let actual = &mount.bundle.lifecycle.presentation_sites;
     let fresh = Sites::build(mount);
     assert_eq!(actual.slots, fresh.slots);
     assert_eq!(actual.shared, fresh.shared);
@@ -107,7 +110,7 @@ export component Main() {
     let mut mount = original
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
-    let rom_address = Arc::as_ptr(&mount.rom);
+    let rom_address = Arc::as_ptr(&mount.bundle.rom);
     for (bundle, affected) in [
         (&grown, 1),
         (&more_accent_bundle, 1),
@@ -118,7 +121,7 @@ export component Main() {
         mount
             .reload(bundle, "Main", &mut tree, &mut store, options)
             .unwrap();
-        assert_eq!(Arc::as_ptr(&mount.rom), rom_address);
+        assert_eq!(Arc::as_ptr(&mount.bundle.rom), rom_address);
         assert_eq!(mount.last_flush_node_count(), affected);
         assert_matches_rebuild(&mount, bundle);
     }
@@ -172,12 +175,12 @@ export component Main() {
         .unwrap();
     let sample = mount.named_node("sample").unwrap();
     let signal = mount.named_node("signal").unwrap();
-    let rom_address = Arc::as_ptr(&mount.rom);
+    let rom_address = Arc::as_ptr(&mount.bundle.rom);
     assert!(tree.tick_animations(0.25));
     mount
         .reload(&resized, "Main", &mut tree, &mut store, options)
         .unwrap();
-    assert_eq!(Arc::as_ptr(&mount.rom), rom_address);
+    assert_eq!(Arc::as_ptr(&mount.bundle.rom), rom_address);
     assert_eq!(mount.last_flush_node_count(), 4);
     assert_matches_rebuild(&mount, &resized);
     let blue = Color::from_srgb8(0x3a, 0x6b, 0x8c, 0xff);
@@ -236,7 +239,7 @@ export component Main() {
             .unwrap();
         assert!(mount.same_linkage(next));
         assert_ne!(
-            mount.bundle.section(SectionKind::TemplateRom),
+            mount.bundle.program.section(SectionKind::TemplateRom),
             next.section(SectionKind::TemplateRom)
         );
         assert!(
@@ -277,7 +280,7 @@ export component Main() {
     let mut mount = original
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
-    let snapshot = Arc::clone(&mount.rom);
+    let snapshot = Arc::clone(&mount.bundle.rom);
     assert!(
         mount
             .prepare_presentation_reload(&edited, "Main", &tree, &store, options)
@@ -287,7 +290,7 @@ export component Main() {
         .reload(&edited, "Main", &mut tree, &mut store, options)
         .unwrap();
     assert_eq!(mount.last_flush_node_count(), 1);
-    assert!(!Arc::ptr_eq(&mount.rom, &snapshot));
+    assert!(!Arc::ptr_eq(&mount.bundle.rom, &snapshot));
     assert_eq!(snapshot.as_ref(), &rom::Templates::read(&original).unwrap());
     assert_matches_rebuild(&mount, &edited);
 
@@ -297,13 +300,14 @@ export component Main() {
         .unwrap();
     assert!(
         mount
+            .bundle
             .lifecycle
             .presentation_sites
             .reverse_ink_edit
             .as_ref()
             .is_some_and(|reverse| reverse.previous.matches(&edited))
     );
-    let snapshot = Arc::clone(&mount.rom);
+    let snapshot = Arc::clone(&mount.bundle.rom);
     assert!(
         mount
             .prepare_presentation_reload(&edited, "Main", &tree, &store, options)
@@ -313,7 +317,7 @@ export component Main() {
         .reload(&edited, "Main", &mut tree, &mut store, options)
         .unwrap();
     assert_eq!(mount.last_flush_node_count(), 1);
-    assert!(!Arc::ptr_eq(&mount.rom, &snapshot));
+    assert!(!Arc::ptr_eq(&mount.bundle.rom, &snapshot));
     assert_eq!(snapshot.as_ref(), &rom::Templates::read(&original).unwrap());
     assert_matches_rebuild(&mount, &edited);
 }
@@ -442,7 +446,7 @@ export component Main() {
     let prepared = mount
         .prepare_presentation_reload(&edited, "Main", &tree, &store, options)
         .unwrap();
-    let rom_before = Arc::as_ptr(&mount.rom);
+    let rom_before = Arc::as_ptr(&mount.bundle.rom);
     let base_before = mount.pool_watermark().static_ink_base;
     assert!(tree.remove_subtree(accent));
     assert!(
@@ -450,11 +454,11 @@ export component Main() {
             .publish_presentation_reload(prepared, &mut tree, &mut store)
             .is_err()
     );
-    assert_eq!(Arc::as_ptr(&mount.rom), rom_before);
+    assert_eq!(Arc::as_ptr(&mount.bundle.rom), rom_before);
     assert_eq!(mount.pool_watermark().static_ink_base, base_before);
-    assert!(mount.bundle.same_image(&original));
+    assert!(mount.bundle.program.same_image(&original));
     assert_eq!(
-        mount.rom.as_ref(),
+        mount.bundle.rom.as_ref(),
         &rom::Templates::read(&original).unwrap()
     );
 }
@@ -488,8 +492,8 @@ fn duplicate_texture_keys_cannot_hide_a_removed_binding() {
     let cold = bundle
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
-    assert_eq!(cold.textures, mount.textures);
-    assert!(!mount.textures.contains_key(&b.0));
+    assert_eq!(cold.host.inputs.textures, mount.host.inputs.textures);
+    assert!(!mount.host.inputs.textures.contains_key(&b.0));
 }
 
 fn global_image(module: Option<&str>, source: String) -> FretBundle {
@@ -534,7 +538,7 @@ fn global_values_and_edit_routes_require_matching_provenance() {
         let next = new.mount("Main", &mut tree, &mut store, options).unwrap();
         let target = |m: &MountedBundle| super::super::WriteTarget::State {
             instance: usize::MAX,
-            slot: *m.rom.global_owners.keys().next().unwrap(),
+            slot: *m.bundle.rom.global_owners.keys().next().unwrap(),
         };
         assert_eq!(
             super::super::reload::PriorOwnershipSnapshot::new(&mount).same_write_target(

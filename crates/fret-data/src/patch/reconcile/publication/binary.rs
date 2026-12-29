@@ -80,6 +80,7 @@ impl DataStore {
         mount.check_control_owner(tree, self)?;
         mount.check_binary_replacement()?;
         let mut store = self.begin_publication().map_err(BundleError::Sandbox)?;
+        mount.discard_staged_text_hashes();
         tree.begin_editor_publication();
         let result = tree.defer_observer_invalidations(|tree| {
             store
@@ -181,17 +182,19 @@ impl DataStore {
             store.commit_publication_inputs();
             mount.clear_consumed_bundle_changes(&store);
             tree.finish_editor_publication(true);
+            mount.commit_staged_text_hashes(tree);
             store.flush(tree);
             store.settle_focus_requests(tree, None);
             store.finish_publication(tree);
             Ok(impact.map_or_else(Default::default, |impact| {
                 let report = impact.finish(mount, tree, &store);
-                mount.reload_impact = Some(Box::new(report.clone()));
+                mount.record_reload_impact(report.clone());
                 report
             }))
         });
         if result.is_err() {
             tree.finish_editor_publication(false);
+            mount.discard_staged_text_hashes();
             store.reject_publication(tree);
         } else {
             tree.flush_observer_invalidations();

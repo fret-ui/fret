@@ -394,21 +394,25 @@ impl Queries {
         mut link: impl FnMut(usize, u32),
     ) -> Option<(SmallVec<[pools::Address; 2]>, u8)> {
         let subscriber = self.subscribers.get(&index)?;
-        let node = &mount.nodes[index];
+        let node = &mount.bundle.nodes[index];
         let mut alignment = false;
         for declaration in &subscriber.declarations {
             let prop = &node.props[declaration.property];
-            let name = mount.bundle.string(prop.binding.name).unwrap_or_default();
+            let name = mount
+                .bundle
+                .program
+                .string(prop.binding.name)
+                .unwrap_or_default();
             let native = declaration.conjunction_host.is_some()
                 && style::is_query_layout(name, &node.tag)
-                && container_axes(&mount.bundle, prop.binding.dag) == 0;
+                && container_axes(&mount.bundle.program, prop.binding.dag) == 0;
             alignment |= native && matches!(name, "align_x" | "align_y");
             if native {
                 link(prop.instance, prop.binding.dag);
             }
             if native {
                 for guard in &prop.guards {
-                    if !style::container_condition(&mount.bundle, guard.dag) {
+                    if !style::container_condition(&mount.bundle.program, guard.dag) {
                         link(guard.instance, guard.dag);
                     }
                 }
@@ -416,10 +420,13 @@ impl Queries {
         }
         if alignment {
             for prop in &node.props {
-                if matches!(mount.bundle.string(prop.binding.name), Some("dir" | "axis")) {
+                if matches!(
+                    mount.bundle.program.string(prop.binding.name),
+                    Some("dir" | "axis")
+                ) {
                     link(prop.instance, prop.binding.dag);
                     for guard in &prop.guards {
-                        if !style::container_condition(&mount.bundle, guard.dag) {
+                        if !style::container_condition(&mount.bundle.program, guard.dag) {
                             link(guard.instance, guard.dag);
                         }
                     }
@@ -470,13 +477,13 @@ impl Queries {
         next.scope.rules.clear();
         next.subscriptions.clear();
         next.projections.clear();
-        let (view, density) = query_units(mount.environment);
+        let (view, density) = query_units(mount.host.environment);
         for subscription in &scope.subscribers {
             let index = subscription.node;
             let _capture = dirty
                 .as_deref_mut()
                 .and_then(|d| d.query_capture(mount, index));
-            let node = &mount.nodes[index];
+            let node = &mount.bundle.nodes[index];
             let subscriber = self.subscribers.get(&index).ok_or(rom::INVALID)?;
             let present = tree.kind(node.node).is_some() && !tree.is_exiting_snapshot(node.node);
             let layouts = if present {
@@ -559,10 +566,11 @@ impl Subscriber {
         index: usize,
         density: f32,
     ) -> SmallVec<[ContainerQueryLayout; 4]> {
-        let node = &mount.nodes[index];
+        let node = &mount.bundle.nodes[index];
         let name = |declaration: &Declaration| {
             mount
                 .bundle
+                .program
                 .string(node.props[declaration.property].binding.name)
                 .unwrap_or_default()
         };
@@ -570,6 +578,7 @@ impl Subscriber {
         let partial_padding = node.props.iter().any(|prop| {
             mount
                 .bundle
+                .program
                 .string(prop.binding.name)
                 .is_some_and(|name| name.starts_with("pad_"))
         });
@@ -590,9 +599,14 @@ impl Subscriber {
                 let layout = if declaration.conjunction_host.is_some()
                     && style::is_query_layout(name, &node.tag)
                     && !(partial_padding && matches!(name, "pad" | "padding"))
-                    && !mount.lifecycle.structure.caller_styles.contains_key(&index)
+                    && !mount
+                        .bundle
+                        .lifecycle
+                        .structure
+                        .caller_styles
+                        .contains_key(&index)
                     && prop.binding.taint == TAINT_PUBLIC
-                    && container_axes(&mount.bundle, prop.binding.dag) == 0
+                    && container_axes(&mount.bundle.program, prop.binding.dag) == 0
                 {
                     let base =
                         base.get_or_insert_with(|| tree.style(node.node).unwrap_or_default());
@@ -604,7 +618,7 @@ impl Subscriber {
                         Some(tree),
                     );
                     vm::evaluate_with(
-                        &mount.bundle,
+                        &mount.bundle.program,
                         prop.binding.dag,
                         &inputs,
                         tree,
@@ -681,7 +695,7 @@ fn has_spacer(mount: &MountedBundle, tree: &UiTree, parent: NodeId) -> bool {
                 pending.push(child);
             } else if mount
                 .node_index(child)
-                .is_some_and(|index| mount.nodes[index].tag == "spacer")
+                .is_some_and(|index| mount.bundle.nodes[index].tag == "spacer")
             {
                 return true;
             }
@@ -744,22 +758,23 @@ impl MountedBundle {
         &self,
         expansion: &super::build::Expansion,
     ) -> bool {
-        let reads = |dag| container_axes(&self.bundle, dag) != 0;
+        let reads = |dag| container_axes(&self.bundle.program, dag) != 0;
         let contains = |index| expansion.nodes.contains(&index);
-        self.branches[expansion.branches.clone()]
+        self.bundle.branches[expansion.branches.clone()]
             .iter()
             .any(|branch| !branch.parent.is_some_and(contains) && branch.dags(self).any(reads))
-            || self.loop_dags[expansion.loops.clone()]
+            || self.bundle.loop_dags[expansion.loops.clone()]
                 .iter()
                 .any(|read| !read.theme_parent.is_some_and(contains) && reads(read.dag))
     }
 
     pub(super) fn has_container_readers(&self) -> bool {
-        let reads = |dag| container_axes(&self.bundle, dag) != 0;
-        self.branches
+        let reads = |dag| container_axes(&self.bundle.program, dag) != 0;
+        self.bundle
+            .branches
             .iter()
             .any(|branch| branch.dags(self).any(reads))
-            || self.nodes.iter().any(|node| {
+            || self.bundle.nodes.iter().any(|node| {
                 node.props.iter().any(|prop| {
                     reads(prop.binding.dag) || prop.guards.iter().any(|guard| reads(guard.dag))
                 })
@@ -777,21 +792,22 @@ impl MountedBundle {
         if axes == [false; 2] {
             return;
         }
-        let node = &self.nodes[index];
+        let node = &self.bundle.nodes[index];
         let size = prior
             .node(node)
             .filter(|&id| live.key(id) == tree.key(node.node))
             .map(|id| live.container_query_extents(id))
             .unwrap_or_default();
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .queries
             .staged_extents
             .insert(node.node, StagedExtents { axes, size });
     }
 
     pub(super) fn query_extents(&self, index: usize, tree: &UiTree) -> [Option<f32>; 2] {
-        if self.lifecycle.queries.staged_extents.is_empty() {
-            return self.lifecycle.queries.extents(index, tree);
+        if self.bundle.lifecycle.queries.staged_extents.is_empty() {
+            return self.bundle.lifecycle.queries.extents(index, tree);
         }
         // During expansion, the candidate's enclosing hosts are available before
         // their subscribers have been installed.
@@ -799,10 +815,11 @@ impl MountedBundle {
         let mut resolved = [false; 2];
         for index in self.query_ancestors(index) {
             if let Some(sample) = self
+                .bundle
                 .lifecycle
                 .queries
                 .staged_extents
-                .get(&self.nodes[index].node)
+                .get(&self.bundle.nodes[index].node)
             {
                 for axis in 0..2 {
                     if !resolved[axis] && sample.axes[axis] {
@@ -823,16 +840,22 @@ impl MountedBundle {
         tree: &UiTree,
         surface: NodeId,
     ) -> bool {
-        self.root != NodeId::default()
-            && self.tree == tree.id()
-            && self.lifecycle.queries.layout_revision != tree.settled_layout_revision()
-            && self.lifecycle.queries.scopes.iter().any(|(&host, scope)| {
-                tree.kind(host).is_some()
-                    && scope.has_pending_readers(tree, host)
-                    && (tree.interaction_root(host) == surface
-                        || std::iter::successors(Some(host), |&node| tree.parent(node))
-                            .any(|node| node == surface))
-            })
+        self.bundle.root != NodeId::default()
+            && self.host.tree == tree.id()
+            && self.bundle.lifecycle.queries.layout_revision != tree.settled_layout_revision()
+            && self
+                .bundle
+                .lifecycle
+                .queries
+                .scopes
+                .iter()
+                .any(|(&host, scope)| {
+                    tree.kind(host).is_some()
+                        && scope.has_pending_readers(tree, host)
+                        && (tree.interaction_root(host) == surface
+                            || std::iter::successors(Some(host), |&node| tree.parent(node))
+                                .any(|node| node == surface))
+                })
     }
 
     #[doc(hidden)]
@@ -848,37 +871,37 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         let mut queries = Queries::default();
         let mut branch_axes = FxHashMap::<usize, u8>::default();
-        for branch in &self.branches {
+        for branch in &self.bundle.branches {
             if let Some(parent) = branch.parent {
-                let axes = branch
-                    .dags(self)
-                    .fold(0, |axes, dag| axes | container_axes(&self.bundle, dag));
+                let axes = branch.dags(self).fold(0, |axes, dag| {
+                    axes | container_axes(&self.bundle.program, dag)
+                });
                 if axes != 0 {
                     *branch_axes.entry(parent).or_default() |= axes;
                 }
             }
         }
         let mut event_axes_by_node = FxHashMap::<usize, u8>::default();
-        for site in &self.lifecycle.events.event_sites {
+        for site in &self.bundle.lifecycle.events.event_sites {
             let axes = self.event_site_container_axes(site);
             if axes != 0 {
                 *event_axes_by_node.entry(site.node).or_default() |= axes;
             }
         }
-        for (index, node) in self.nodes.indexed() {
+        for (index, node) in self.bundle.nodes.indexed() {
             let mut hosts = [None; 2];
             let mut declarations = Vec::new();
             let mut exact = branch_axes.remove(&index).unwrap_or_default();
             for (property, prop) in node.props.iter().enumerate() {
-                exact |= container_axes(&self.bundle, prop.binding.dag);
+                exact |= container_axes(&self.bundle.program, prop.binding.dag);
                 let mut tests = SmallVec::<[Test; 2]>::new();
                 let mut conjunction = true;
                 for guard in &prop.guards {
-                    if !style::container_condition(&self.bundle, guard.dag) {
+                    if !style::container_condition(&self.bundle.program, guard.dag) {
                         continue;
                     }
-                    let dag = self.bundle.dag(guard.dag).ok_or(rom::INVALID)?;
-                    let simple = read_tests(&self.bundle, dag, &mut tests)?;
+                    let dag = self.bundle.program.dag(guard.dag).ok_or(rom::INVALID)?;
+                    let simple = read_tests(&self.bundle.program, dag, &mut tests)?;
                     conjunction &= simple && guard.sense;
                 }
                 if tests.is_empty() {
@@ -887,8 +910,8 @@ impl MountedBundle {
                 // A nested non-query guard is part of the same flattened condition.
                 for guard in &prop.guards {
                     verify_pure(
-                        self.bundle.dag(guard.dag).ok_or(rom::INVALID)?,
-                        self.bundle.wide_pseudo(),
+                        self.bundle.program.dag(guard.dag).ok_or(rom::INVALID)?,
+                        self.bundle.program.wide_pseudo(),
                     )?;
                 }
                 for test in &tests {
@@ -899,6 +922,7 @@ impl MountedBundle {
                     if hosts[test.axis] == Some(node.node)
                         && self
                             .bundle
+                            .program
                             .string(prop.binding.name)
                             .is_some_and(outer_layout)
                     {
@@ -970,7 +994,7 @@ impl MountedBundle {
                 );
             }
         }
-        let prev_queries = &self.lifecycle.queries;
+        let prev_queries = &self.bundle.lifecycle.queries;
         queries.layout_revision = prev_queries.layout_revision;
         for (&host, previous) in &prev_queries.scopes {
             if let Some(scope) = queries.scopes.get_mut(&host) {
@@ -982,13 +1006,13 @@ impl MountedBundle {
                     .map_err(tree_error)?;
             }
         }
-        self.lifecycle.queries.scopes.clear();
+        self.bundle.lifecycle.queries.scopes.clear();
         queries.needs_refresh = !queries.scopes.is_empty();
         for scope in queries.scopes.values_mut() {
             scope.needs_refresh = true;
         }
-        queries.staged_extents = std::mem::take(&mut self.lifecycle.queries.staged_extents);
-        self.lifecycle.queries = queries;
+        queries.staged_extents = std::mem::take(&mut self.bundle.lifecycle.queries.staged_extents);
+        self.bundle.lifecycle.queries = queries;
         self.refresh_query_scopes(tree, store, None)
     }
 
@@ -998,17 +1022,17 @@ impl MountedBundle {
         store: &DataStore,
         mut dirty: Option<&mut dirty::Invalidation>,
     ) -> Result<(), BundleError> {
-        if !self.lifecycle.queries.needs_refresh {
+        if !self.bundle.lifecycle.queries.needs_refresh {
             return Ok(());
         }
-        let mut scopes = std::mem::take(&mut self.lifecycle.queries.scopes);
-        let mut definition = std::mem::take(&mut self.lifecycle.queries.definition_scratch);
+        let mut scopes = std::mem::take(&mut self.bundle.lifecycle.queries.scopes);
+        let mut definition = std::mem::take(&mut self.bundle.lifecycle.queries.definition_scratch);
         let result = (|| {
             for (&host, scope) in scopes.iter_mut().filter(|(_, scope)| scope.needs_refresh) {
                 if tree.kind(host).is_none() {
                     continue;
                 }
-                self.lifecycle.queries.define_scope(
+                self.bundle.lifecycle.queries.define_scope(
                     self,
                     tree,
                     store,
@@ -1070,9 +1094,12 @@ impl MountedBundle {
                         ..
                     }) = projection
                     {
-                        self.lower_faults.guard(self.nodes[index].node, fault);
+                        self.host
+                            .lower_faults
+                            .guard(self.bundle.nodes[index].node, fault);
                     }
                     if let Some(declaration) = self
+                        .bundle
                         .lifecycle
                         .queries
                         .subscribers
@@ -1090,9 +1117,9 @@ impl MountedBundle {
             }
             Ok(())
         })();
-        self.lifecycle.queries.scopes = scopes;
-        self.lifecycle.queries.definition_scratch = definition;
-        self.lifecycle.queries.needs_refresh = result.is_err();
+        self.bundle.lifecycle.queries.scopes = scopes;
+        self.bundle.lifecycle.queries.definition_scratch = definition;
+        self.bundle.lifecycle.queries.needs_refresh = result.is_err();
         result
     }
 
@@ -1105,13 +1132,14 @@ impl MountedBundle {
     ) -> Result<NodeId, BundleError> {
         self.query_ancestors(index)
             .find(|&index| self.container_axes_at(index, tree, store)[axis])
-            .map(|index| self.nodes[index].node)
+            .map(|index| self.bundle.nodes[index].node)
             .ok_or_else(missing_scope)
     }
 
     fn query_ancestors(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(Some(index), move |&index| {
             if self
+                .bundle
                 .lifecycle
                 .structure
                 .portal_sites
@@ -1120,13 +1148,14 @@ impl MountedBundle {
             {
                 None
             } else {
-                self.nodes[index].parent
+                self.bundle.nodes[index].parent
             }
         })
     }
 
     fn container_axes_at(&self, index: usize, tree: &mut UiTree, store: &DataStore) -> [bool; 2] {
-        let Some(prop) = self.directive_property(&self.nodes[index], "@container:axis") else {
+        let Some(prop) = self.directive_property(&self.bundle.nodes[index], "@container:axis")
+        else {
             return [false; 2];
         };
         self.evaluate_directive(prop, index, tree, store, |value| {
@@ -1358,17 +1387,17 @@ export component Main() {
     let node = mount.named_node("sample").unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([160.0, 180.0])));
     assert!(mount.has_pending_container_feedback(&tree, root));
-    assert!(!mount.lifecycle.queries.scopes.is_empty());
-    assert!(!mount.lifecycle.queries.subscribers.is_empty());
+    assert!(!mount.bundle.lifecycle.queries.scopes.is_empty());
+    assert!(!mount.bundle.lifecycle.queries.subscribers.is_empty());
     mount.inspect_style(&mut tree, &store, Some(node)).unwrap();
     assert!(mount.style_trace(&tree, &store, node).is_some());
 
     assert!(tree.remove_subtree(root));
     assert!(mount.retire_if_root_lost(&mut tree, &mut store).unwrap());
-    assert!(mount.lifecycle.queries.scopes.is_empty());
-    assert!(mount.lifecycle.queries.subscribers.is_empty());
-    assert!(mount.lifecycle.queries.staged_extents.is_empty());
+    assert!(mount.bundle.lifecycle.queries.scopes.is_empty());
+    assert!(mount.bundle.lifecycle.queries.subscribers.is_empty());
+    assert!(mount.bundle.lifecycle.queries.staged_extents.is_empty());
     assert!(!mount.has_pending_container_feedback(&tree, root));
-    assert!(mount.lifecycle.tables.properties.is_empty());
-    assert!(mount.lifecycle.tables.inspected_node.is_none());
+    assert!(mount.bundle.lifecycle.tables.properties.is_empty());
+    assert!(mount.bundle.lifecycle.tables.inspected_node.is_none());
 }

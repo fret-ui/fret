@@ -76,6 +76,8 @@ mod property_projection_parity;
 #[cfg(feature = "hot-reload")]
 mod reconciliation_parity;
 #[cfg(feature = "hot-reload")]
+mod reload_publication;
+#[cfg(feature = "hot-reload")]
 mod resource_projection;
 #[cfg(feature = "hot-reload")]
 mod retained_structure;

@@ -278,6 +278,7 @@ impl MountedBundle {
     #[doc(hidden)]
     pub fn observe_pending_spawns(&self) {
         for observed in self
+            .bundle
             .lifecycle
             .control_changes
             .pending
@@ -293,17 +294,17 @@ impl MountedBundle {
     pub(crate) fn coalesce_unmount(&mut self) {
         // Attachment owners need final removal even before their first drain.
         // Ordinary subtree edits instead report only actual host children.
-        let ControlChanges { nodes, pending, .. } = &mut self.lifecycle.control_changes;
+        let ControlChanges { nodes, pending, .. } = &mut self.bundle.lifecycle.control_changes;
         let pending = pending.get_mut().unwrap_or_else(PoisonError::into_inner);
         for (node, observed) in &mut pending.spawned {
             *observed = nodes
                 .get(node)
-                .is_some_and(|index| self.nodes[(index & !LIVE) as usize].host_container);
+                .is_some_and(|index| self.bundle.nodes[(index & !LIVE) as usize].host_container);
         }
     }
 
     pub(crate) fn record_session_reset(&mut self) {
-        let changes = &mut self.lifecycle.control_changes;
+        let changes = &mut self.bundle.lifecycle.control_changes;
         changes
             .pending
             .get_mut()
@@ -314,7 +315,7 @@ impl MountedBundle {
 
     /// Identifies this attachment across structural updates and compatible reloads.
     pub fn root_instance(&self) -> InstanceId {
-        self.lifecycle.control_changes.instance
+        self.bundle.lifecycle.control_changes.instance
     }
 
     /// Validates the live tree and store that own this mount.
@@ -324,7 +325,8 @@ impl MountedBundle {
 
     /// Enumerates authored nodes available for controller attachment, excluding exit snapshots.
     pub fn live_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .control_changes
             .nodes
             .iter()
@@ -337,22 +339,29 @@ impl MountedBundle {
     }
 
     pub(crate) fn node_index(&self, node: NodeId) -> Option<usize> {
-        self.lifecycle.control_changes.node_index(node)
+        self.bundle.lifecycle.control_changes.node_index(node)
     }
 
     pub(super) fn live_node_index(&self, node: NodeId) -> Option<usize> {
-        let index = *self.lifecycle.control_changes.nodes.get(&node)?;
+        let index = *self.bundle.lifecycle.control_changes.nodes.get(&node)?;
         (index & LIVE != 0).then_some((index & !LIVE) as usize)
     }
 
     /// Returns the tag of a node available for controller attachment.
     pub fn live_tag(&self, node: NodeId) -> Option<&str> {
-        Some(self.nodes.get(self.live_node_index(node)?)?.tag.as_str())
+        Some(
+            self.bundle
+                .nodes
+                .get(self.live_node_index(node)?)?
+                .tag
+                .as_str(),
+        )
     }
 
     /// Returns the authored part name of a node available for controller attachment.
     pub fn live_part(&self, node: NodeId) -> Option<&str> {
-        self.nodes
+        self.bundle
+            .nodes
             .get(self.live_node_index(node)?)?
             .part_name
             .as_deref()
@@ -360,14 +369,15 @@ impl MountedBundle {
 
     /// Returns the part role a live `wraps headless::*` control root declares for itself.
     pub fn live_self_part(&self, node: NodeId) -> Option<&str> {
-        self.nodes
+        self.bundle
+            .nodes
             .get(self.live_node_index(node)?)?
             .self_part
             .as_deref()
     }
 
     pub(super) fn record_control_node(&mut self, node: NodeId, index: usize, live: bool) {
-        let changes = &mut self.lifecycle.control_changes;
+        let changes = &mut self.bundle.lifecycle.control_changes;
         let entry = index as u32 | if live { LIVE } else { 0 };
         let was_live = changes
             .nodes
@@ -390,15 +400,23 @@ impl MountedBundle {
     }
 
     pub(super) fn reindex_nodes(&mut self) {
-        self.lifecycle.structure.focus_sites.clear();
-        self.lifecycle.structure.focus_policy_sites.clear();
-        for (index, node) in self.nodes.indexed() {
-            self.lifecycle.control_changes.attach(node.node, index);
+        self.bundle.lifecycle.structure.focus_sites.clear();
+        self.bundle.lifecycle.structure.focus_policy_sites.clear();
+        for (index, node) in self.bundle.nodes.indexed() {
+            self.bundle
+                .lifecycle
+                .control_changes
+                .attach(node.node, index);
             if node.features.has(Features::FOCUS_REQUEST) {
-                self.lifecycle.structure.focus_sites.push(index as u32);
+                self.bundle
+                    .lifecycle
+                    .structure
+                    .focus_sites
+                    .push(index as u32);
             }
             if node.features.has(Features::FOCUS_POLICY) {
-                self.lifecycle
+                self.bundle
+                    .lifecycle
                     .structure
                     .focus_policy_sites
                     .push(index as u32);
@@ -438,7 +456,7 @@ impl ControlChanges {
 
 impl MountedBundle {
     pub(super) fn clear_control_nodes(&mut self) {
-        let changes = &mut self.lifecycle.control_changes;
+        let changes = &mut self.bundle.lifecycle.control_changes;
         changes.clear_index();
         changes.pending().removed.clear();
     }
@@ -449,27 +467,26 @@ impl MountedBundle {
         structure: StructureChanges,
     ) {
         std::mem::swap(
-            &mut self.lifecycle.control_changes,
-            &mut previous.lifecycle.control_changes,
+            &mut self.bundle.lifecycle.control_changes,
+            &mut previous.bundle.lifecycle.control_changes,
         );
-        let changes = &mut self.lifecycle.control_changes;
+        let changes = &mut self.bundle.lifecycle.control_changes;
         changes.authored_ranks.clear();
         let pending = changes.pending();
         pending.structure.merge(structure);
-        let candidate = previous.lifecycle.control_changes.pending();
+        let candidate = previous.bundle.lifecycle.control_changes.pending();
         pending
             .changed_parts
             .extend(candidate.changed_parts.drain());
         pending
             .reset_sessions
             .extend(candidate.reset_sessions.drain());
-        std::mem::swap(&mut self.presence_changes, &mut previous.presence_changes);
     }
 
     /// Drains deduplicated authored presence changes for controller settlement.
     #[doc(hidden)]
     pub fn take_presence_changes(&mut self) -> SmallVec<[NodeId; 4]> {
-        let mut changed = std::mem::take(&mut self.presence_changes);
+        let mut changed = std::mem::take(&mut self.scratch.presence_changes);
         changed.sort_unstable();
         changed.dedup();
         changed
@@ -527,13 +544,18 @@ impl ControlChanges {
 }
 impl MountedBundle {
     pub(super) fn has_authored_reorder(&self) -> bool {
-        !self.lifecycle.control_changes.authored_ranks.is_empty()
+        !self
+            .bundle
+            .lifecycle
+            .control_changes
+            .authored_ranks
+            .is_empty()
     }
 
     pub(super) fn authored_order_key(&self, index: usize) -> SmallVec<[usize; 8]> {
-        let ranks = &self.lifecycle.control_changes.authored_ranks;
+        let ranks = &self.bundle.lifecycle.control_changes.authored_ranks;
         let mut order: SmallVec<_> =
-            std::iter::successors(Some(index), |&index| self.nodes[index].parent)
+            std::iter::successors(Some(index), |&index| self.bundle.nodes[index].parent)
                 .map(|index| ranks.get(&index).copied().unwrap_or(index))
                 .collect();
         order.reverse();
@@ -550,15 +572,17 @@ impl MountedBundle {
     /// Replaces a previously drained delta, retaining all output buffers.
     pub(crate) fn drain_control_changes(&self, delta: &mut MountDelta) {
         delta.clear();
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .control_changes
-            .take_delta_into(self.root, delta);
+            .take_delta_into(self.bundle.root, delta);
     }
 
     /// Lets controllers release node state without consuming the host's final delta.
     #[doc(hidden)]
     pub fn pending_removals(&mut self) -> impl Iterator<Item = NodeId> + '_ {
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .control_changes
             .pending()
             .removed
@@ -567,7 +591,7 @@ impl MountedBundle {
     }
 
     pub(super) fn take_pending_removals(&mut self) -> FxHashSet<NodeId> {
-        std::mem::take(&mut self.lifecycle.control_changes.pending().removed)
+        std::mem::take(&mut self.bundle.lifecycle.control_changes.pending().removed)
     }
 
     pub(super) fn restore_retired_removals(
@@ -578,11 +602,11 @@ impl MountedBundle {
         if let Some(retired) = retired {
             prior.extend(retired.removed);
         }
-        self.lifecycle.control_changes.pending().removed = prior;
+        self.bundle.lifecycle.control_changes.pending().removed = prior;
     }
 
     pub(crate) fn discard_control_changes(&mut self) {
-        let pending = self.lifecycle.control_changes.pending();
+        let pending = self.bundle.lifecycle.control_changes.pending();
         pending.spawned.clear();
         pending.removed.clear();
         pending.changed_properties.clear();
@@ -592,7 +616,8 @@ impl MountedBundle {
     }
 
     pub(crate) fn clear_initial_properties(&mut self) {
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .control_changes
             .pending()
             .changed_properties
@@ -601,13 +626,13 @@ impl MountedBundle {
 
     /// Returns the host's tag descriptors used to admit this bundle.
     pub fn registered_tags(&self) -> &[TagSpec] {
-        &self.tags
+        &self.bundle.tags
     }
 
     /// Resolves the verified cue asset and optional haptic configured on a controller.
     pub fn authored_cue(&self, store: &DataStore, node: NodeId) -> Option<CueSpec> {
         let asset = self.active_property(store, node, "cue_asset")?.as_u64()?;
-        let cue = self.bundle.cue_id(u32::try_from(asset).ok()?)?;
+        let cue = self.bundle.program.cue_id(u32::try_from(asset).ok()?)?;
         let haptic = self.active_property(store, node, "cue_haptic");
         let haptic = [
             ("light", HapticKind::Light),

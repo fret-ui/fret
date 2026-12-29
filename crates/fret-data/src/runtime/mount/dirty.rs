@@ -67,7 +67,7 @@ impl MountedBundle {
         use crate::runtime::bundle::ConstantValue::Bits;
         use fret_loader::{OP_CONST_SCALAR, TY_U64_ID};
 
-        let bundle = &self.bundle;
+        let bundle = &self.bundle.program;
         let Some(dag) = bundle.dag(dag) else {
             return SmallVec::new();
         };
@@ -97,14 +97,14 @@ impl MountedBundle {
         let mut seen = SmallVec::<[_; 4]>::new();
         std::iter::from_fn(move || {
             while let Some(id) = skins.pop() {
-                let Some(skin) = self.rom.skins.get(&id) else {
+                let Some(skin) = self.bundle.rom.skins.get(&id) else {
                     continue;
                 };
                 if seen.contains(&id) {
                     continue;
                 }
                 seen.push(id);
-                let owner = &self.rom.owners[&skin.owner];
+                let owner = &self.bundle.rom.owners[&skin.owner];
                 skins.extend(owner.records.iter().filter_map(|record| {
                     match (record.tag, owner.payload(record)) {
                         (rom::SKIN_SPREAD, [id]) => Some(*id),
@@ -218,37 +218,122 @@ fn watch(watches: &mut Watches, id: crate::KeyedTableId, revision: u64, bucket: 
     }
 }
 
-/// VM inputs borrow the mount. Move the inline buffer into the active scope
-/// while a step or node runs, retaining any overflow storage across flushes.
-#[derive(Default)]
-pub(super) struct KeyedCapture(Mutex<Option<Watches>>);
-impl KeyedCapture {
-    fn begin(&self, watches: &mut Watches) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(std::mem::take(watches));
-    }
-    pub(super) fn record(&self, id: crate::KeyedTableId, revision: u64, bucket: u64) {
-        if let Some(watches) = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
-            watch(watches, id, revision, bucket);
+// VM callbacks borrow inputs immutably. Scope the collector to this synchronous
+// evaluation so concurrent readers cannot overwrite one another's dependencies.
+struct ActiveCapture {
+    owner: (super::TreeId, NodeId),
+    watches: Watches,
+}
+
+thread_local! {
+    static ACTIVE_CAPTURE: std::cell::RefCell<Option<ActiveCapture>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) struct KeyedCapture<'a> {
+    destination: &'a mut Watches,
+    spare: &'a mut Watches,
+    outer: Option<ActiveCapture>,
+    // A capture must end on the thread that began it.
+    local: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl<'a> KeyedCapture<'a> {
+    fn begin(mount: &MountedBundle, destination: &'a mut Watches, spare: &'a mut Watches) -> Self {
+        let mut watches = std::mem::take(spare);
+        watches.clear();
+        let outer = ACTIVE_CAPTURE.replace(Some(ActiveCapture {
+            owner: (mount.host.tree, mount.bundle.root),
+            watches,
+        }));
+        Self {
+            destination,
+            spare,
+            outer,
+            local: std::marker::PhantomData,
         }
     }
-    fn finish(&self, watches: &mut Watches) {
-        *watches = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .unwrap_or_default();
+
+    pub(super) fn record(
+        mount: &MountedBundle,
+        id: crate::KeyedTableId,
+        revision: u64,
+        bucket: u64,
+    ) {
+        ACTIVE_CAPTURE.with_borrow_mut(|current| {
+            if let Some(active) = current
+                && active.owner == (mount.host.tree, mount.bundle.root)
+            {
+                watch(&mut active.watches, id, revision, bucket);
+            }
+        });
     }
+}
+
+impl Drop for KeyedCapture<'_> {
+    fn drop(&mut self) {
+        // Restore nested evaluation even on early returns or unwinding.
+        if let Some(active) = ACTIVE_CAPTURE.replace(self.outer.take()) {
+            *self.spare = active.watches;
+            if !std::thread::panicking() {
+                self.destination.clear();
+                self.destination.extend_from_slice(self.spare);
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn nested_capture_restores_outer_watches_and_preserves_failed_target() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mount = FretBundle::compile_single_module("@fret(1)\nexport component Main() { row }")
+        .unwrap()
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let tables = [(); 4].map(|_| store.create_keyed_table());
+    let (mut outer, mut inner) = (KeyedReaders::default(), KeyedReaders::default());
+    outer.targets.insert(0, Watches::new());
+    inner
+        .targets
+        .insert(1, smallvec::smallvec![(tables[1], 2, 4)]);
+    {
+        let _outer = outer.capture(&mount, 0).unwrap();
+        KeyedCapture::record(&mount, tables[0], 1, 1);
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            let _inner = inner.capture(&mount, 1).unwrap();
+            KeyedCapture::record(&mount, tables[2], 3, 2);
+            panic!("interrupted projection");
+        }));
+        assert!(failed.is_err());
+        KeyedCapture::record(&mount, tables[0], 1, 8);
+    }
+    assert_eq!(&outer.targets[&0][..], &[(tables[0], 1, 9)]);
+    assert_eq!(&inner.targets[&1][..], &[(tables[1], 2, 4)]);
+    assert!(ACTIVE_CAPTURE.with_borrow(Option::is_none));
+    let mut evaluate = || {
+        let _outer = outer.capture(&mount, 0).unwrap();
+        for table in tables {
+            KeyedCapture::record(&mount, table, 1, 1);
+            let _inner = inner.capture(&mount, 1).unwrap();
+            KeyedCapture::record(&mount, table, 2, 4);
+        }
+    };
+    evaluate();
+    let measured = allocation_counter::measure(|| {
+        for _ in 0..16 {
+            evaluate();
+        }
+    });
+    assert_eq!(measured.bytes_total, 0, "{measured:?}");
+    assert_eq!(outer.targets[&0].len(), tables.len());
+    assert_eq!(&inner.targets[&1][..], &[(tables[3], 2, 4)]);
 }
 
 #[derive(Default)]
 struct KeyedReaders {
     epoch: u64,
+    spare: Watches,
     unseeded: Edges,
     targets: FxHashMap<Target, Watches>,
     // Each slot owns its target buffers through stable ordinals. The same
@@ -257,7 +342,7 @@ struct KeyedReaders {
 }
 impl KeyedReaders {
     fn index_rows(&mut self, mount: &MountedBundle, steps: &[ports::ValueStep]) {
-        if self.targets.is_empty() || mount.virtual_windows.is_empty() {
+        if self.targets.is_empty() || mount.bundle.virtual_windows.is_empty() {
             return;
         }
         for &target in self.targets.keys() {
@@ -267,11 +352,13 @@ impl KeyedReaders {
             } else {
                 // Query definitions use the same node ordinals after the style targets.
                 let ordinal = index - steps.len();
-                let node = ordinal.checked_sub(mount.nodes.len()).unwrap_or(ordinal);
-                mount.nodes.get(node).map(|node| node.instance)
+                let node = ordinal
+                    .checked_sub(mount.bundle.nodes.len())
+                    .unwrap_or(ordinal);
+                mount.bundle.nodes.get(node).map(|node| node.instance)
             };
             if let Some(frame) = frame
-                && mount.instances[frame].loop_inputs.is_some()
+                && mount.bundle.instances[frame].loop_inputs.is_some()
             {
                 self.rows.entry(frame).or_default().push(target);
             }
@@ -297,26 +384,12 @@ impl KeyedReaders {
             }
         }
     }
-    fn begin(&mut self, mount: &MountedBundle, target: Target) -> bool {
-        let Some(watches) = self.targets.get_mut(&target) else {
-            return false;
-        };
-        watches.clear();
-        mount.keyed_capture.begin(watches);
-        true
-    }
-    fn finish(&mut self, mount: &MountedBundle, target: Target) {
-        if let Some(watches) = self.targets.get_mut(&target) {
-            mount.keyed_capture.finish(watches);
-        }
-    }
-}
-
-// Return the buffer even when a query definition fails validation.
-pub(super) struct QueryCapture<'a>(&'a KeyedCapture, &'a mut Watches);
-impl Drop for QueryCapture<'_> {
-    fn drop(&mut self) {
-        self.0.finish(self.1);
+    fn capture(&mut self, mount: &MountedBundle, target: Target) -> Option<KeyedCapture<'_>> {
+        Some(KeyedCapture::begin(
+            mount,
+            self.targets.get_mut(&target)?,
+            &mut self.spare,
+        ))
     }
 }
 
@@ -563,12 +636,13 @@ impl Link<'_> {
     ) {
         let mount = self.mount;
         for index in indices {
-            let node = &mount.nodes[index];
+            let node = &mount.bundle.nodes[index];
             let target = (offset + index) as Target;
             let scope = Some(index);
-            let query = (offset + mount.nodes.len() + index) as Target;
+            let query = (offset + mount.bundle.nodes.len() + index) as Target;
             if let Some((tokens, units)) =
                 mount
+                    .bundle
                     .lifecycle
                     .queries
                     .definition_inputs(mount, index, |frame, dag| {
@@ -595,13 +669,13 @@ impl Link<'_> {
                     self.dag(guard.dag, Some(guard.instance), scope, target);
                 }
                 self.dag(prop.binding.dag, Some(prop.instance), scope, target);
-                self.property_effects(&mount.bundle, prop.binding, index, target);
+                self.property_effects(&mount.bundle.program, prop.binding, index, target);
                 self.pooled_tokens(prop.binding, scope, target);
                 if prop.binding.key == PropKey::Builtin(BuiltinProp::Skin) {
                     self.skin_choices(prop.binding.dag, scope, index, target, None);
                 }
                 if let Some(track) = prop.directive.and_then(|record| {
-                    mount.rom.owners[&mount.instances[prop.instance].owner]
+                    mount.bundle.rom.owners[&mount.bundle.instances[prop.instance].owner]
                         .motion
                         .get(&record)
                 }) {
@@ -620,6 +694,7 @@ impl Link<'_> {
                 }
             }
             for caller in mount
+                .bundle
                 .lifecycle
                 .structure
                 .caller_styles
@@ -627,10 +702,11 @@ impl Link<'_> {
                 .into_iter()
                 .flatten()
             {
-                let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
+                let owner =
+                    &mount.bundle.rom.owners[&mount.bundle.instances[caller.instance].owner];
                 for record in &owner.records[caller.record..owner.records[caller.record].end] {
                     for binding in owner.refs(record) {
-                        self.property_effects(&mount.bundle, binding, index, target);
+                        self.property_effects(&mount.bundle.program, binding, index, target);
                         self.pooled_tokens(binding, caller.theme_parent, target);
                         self.dag_at(
                             binding.dag,
@@ -706,7 +782,7 @@ impl Link<'_> {
             if !linked.insert(index) {
                 continue;
             }
-            let node = &mount.nodes[index];
+            let node = &mount.bundle.nodes[index];
             let dags = node
                 .props
                 .iter()
@@ -758,8 +834,8 @@ impl Link<'_> {
                 continue;
             }
             self.dag(dag, frame, node, target);
-            let bundle = &self.mount.bundle;
-            let chunks = self.mount.rom.split_lets(bundle, dag);
+            let bundle = &self.mount.bundle.program;
+            let chunks = self.mount.bundle.rom.split_lets(bundle, dag);
             for dag in std::iter::once(dag)
                 .chain(chunks.iter().map(|c| c.dag))
                 .filter_map(|id| bundle.dag(id))
@@ -828,7 +904,7 @@ impl Link<'_> {
             PropKey::Builtin(Anchor) => {
                 if let Some(parent) = self
                     .tree
-                    .and_then(|tree| tree.layout_box_parent(self.mount.nodes[subject].node))
+                    .and_then(|tree| tree.layout_box_parent(self.mount.bundle.nodes[subject].node))
                 {
                     push(self.readers.direction.entry(parent).or_default(), target);
                 }
@@ -840,13 +916,14 @@ impl Link<'_> {
             _ => {}
         }
         let mount = self.mount;
-        if mount.bus.material_bindings.is_empty() || binding.key != PropKey::Material {
+        if mount.bundle.bus.material_bindings.is_empty() || binding.key != PropKey::Material {
             return;
         }
         push(&mut self.readers.materials, target);
         if let Some(name) = rom::literal_text(bundle, binding.dag) {
             self.path(
                 mount
+                    .bundle
                     .bus
                     .material_bindings
                     .get(name)
@@ -854,7 +931,7 @@ impl Link<'_> {
                 target,
             );
         } else {
-            for material in mount.bus.material_bindings.values() {
+            for material in mount.bundle.bus.material_bindings.values() {
                 self.path(Some(material.path()), target);
             }
         }
@@ -864,7 +941,7 @@ impl Link<'_> {
         push(&mut self.readers.tokens, target);
         let mut scope = scope;
         while let Some(index) = scope {
-            let node = &self.mount.nodes[index];
+            let node = &self.mount.bundle.nodes[index];
             if node.theme_scope.is_some() {
                 push(self.readers.theme.entry(index).or_default(), target);
             }
@@ -882,7 +959,7 @@ impl Link<'_> {
     }
 
     fn pooled_tokens(&mut self, binding: super::Binding, scope: Option<usize>, target: Target) {
-        let bundle = &self.mount.bundle;
+        let bundle = &self.mount.bundle.program;
         // Ink handles are independent of the presenting surface's layout units.
         if matches!(binding.pool, 1 | 2 | 4 | 5) {
             push(&mut self.readers.env, target);
@@ -944,7 +1021,7 @@ impl Link<'_> {
             {
                 self.dag_at(binding.dag, None, scope, Some(subject), target);
                 self.pooled_tokens(binding, scope, target);
-                self.property_effects(&self.mount.bundle, binding, subject, target);
+                self.property_effects(&self.mount.bundle.program, binding, subject, target);
             }
             for (index, record) in owner.records.iter().enumerate() {
                 if let (rom::WHEN, [dag, ..]) = (record.tag, owner.payload(record))
@@ -974,13 +1051,13 @@ impl Link<'_> {
         value_count: usize,
     ) {
         let mount = self.mount;
-        for layer in mount.mods.iter().filter(|layer| layer.active) {
+        for layer in mount.host.mods.iter().filter(|layer| layer.active) {
             for entry in &layer.overrides {
                 for &index in part_nodes.get(&entry.part).into_iter().flatten() {
                     let index = index as usize;
                     let target = (value_count + index) as Target;
                     let scope = Some(index);
-                    let frame = Some(mount.nodes[index].instance);
+                    let frame = Some(mount.bundle.nodes[index].instance);
                     let dag = |link: &mut Self, dag| {
                         link.link_dag(
                             &layer.bundle,
@@ -1057,7 +1134,7 @@ impl Link<'_> {
             self.dag_at(dag, frame, scope, Some(subject), target);
         }
         if !track.transition()
-            && let Some(owner) = self.mount.rom.owners.get(&track.frames)
+            && let Some(owner) = self.mount.bundle.rom.owners.get(&track.frames)
         {
             for binding in &owner.bindings {
                 self.dag_at(binding.dag, None, scope, Some(subject), target);
@@ -1072,16 +1149,16 @@ impl Link<'_> {
     }
 
     fn pseudo(&mut self, node: usize, target: Target, projected: bool) {
-        for anchor in self.mount.lifecycle.attachments.watches(node) {
+        for anchor in self.mount.bundle.lifecycle.attachments.watches(node) {
             push(
                 self.readers
                     .pseudo
-                    .entry(self.mount.nodes[anchor].node)
+                    .entry(self.mount.bundle.nodes[anchor].node)
                     .or_default(),
                 target,
             );
         }
-        let node = &self.mount.nodes[node];
+        let node = &self.mount.bundle.nodes[node];
         push(self.readers.pseudo.entry(node.node).or_default(), target);
         if projected {
             for source in &node.visual_sources {
@@ -1100,7 +1177,9 @@ impl Link<'_> {
     }
 
     fn direction(&mut self, node: Option<usize>, target: Target) {
-        let id = node.map_or(self.mount.root, |index| self.mount.nodes[index].node);
+        let id = node.map_or(self.mount.bundle.root, |index| {
+            self.mount.bundle.nodes[index].node
+        });
         push(self.readers.direction.entry(id).or_default(), target);
     }
 
@@ -1117,7 +1196,7 @@ impl Link<'_> {
         target: Target,
     ) {
         self.link_dag(
-            &self.mount.bundle,
+            &self.mount.bundle.program,
             None,
             dag,
             frame,
@@ -1137,7 +1216,7 @@ impl Link<'_> {
     ) {
         let id = dag;
         let Some(root) = bundle.dag(id) else { return };
-        let rom = layer.map_or(self.mount.rom.as_ref(), |l| &l.rom);
+        let rom = layer.map_or(self.mount.bundle.rom.as_ref(), |l| &l.rom);
         if rom.reads_keyed_table(bundle, id) {
             let keyed = &mut self.readers.keyed;
             let watches = keyed.targets.entry(target).or_default();
@@ -1155,7 +1234,7 @@ impl Link<'_> {
                     let mut inputs =
                         style::Inputs::app(self.mount, store, frame, scope, Some(tree));
                     inputs.layer = layer;
-                    self.mount.keyed_capture.begin(watches);
+                    let _capture = KeyedCapture::begin(self.mount, watches, &mut keyed.spare);
                     let mut scratch = fret_core::runtime::FrameScratchBytes::default();
                     let mut detached = vm::Scratch::Detached(tree, &mut scratch);
                     let seeded = if rom.split_lets(bundle, id).is_empty() {
@@ -1163,7 +1242,6 @@ impl Link<'_> {
                     } else {
                         style::owned_result(bundle, id, &inputs, &mut detached).is_ok()
                     };
-                    self.mount.keyed_capture.finish(watches);
                     if !seeded {
                         push(&mut keyed.unseeded, target);
                     }
@@ -1291,11 +1369,9 @@ impl Link<'_> {
                         let key = self.mount.value_slot(frame, source.opcode, source.a);
                         self.slot(key, target);
                         if let Some(owner) = key.0
-                            && self.mount.instances[owner]
-                                .loop_inputs
-                                .is_some_and(|inputs| {
-                                    [inputs.item, inputs.index].contains(&Some(source.a))
-                                })
+                            && self.mount.bundle.instances[owner].loop_inputs.is_some_and(
+                                |inputs| [inputs.item, inputs.index].contains(&Some(source.a)),
+                            )
                         {
                             let key = (owner, source.a);
                             if frame == Some(owner)
@@ -1317,7 +1393,7 @@ impl Link<'_> {
                         self.pseudo(node, target, true);
                         if u16::from_le_bytes([lo, hi]) & (1 << 6) != 0 {
                             self.direction(Some(node), target);
-                            for source in &self.mount.nodes[node].visual_sources {
+                            for source in &self.mount.bundle.nodes[node].visual_sources {
                                 if source.mask & (1 << 6) != 0
                                     && let Some(id) =
                                         self.mount.scoped_handle(source.instance, source.target)
@@ -1377,6 +1453,7 @@ impl SpacerInputs {
     fn new(mount: &MountedBundle, tree: &UiTree) -> Self {
         let mut inputs = Self::default();
         for (index, node) in mount
+            .bundle
             .nodes
             .indexed()
             .filter(|(_, node)| node.tag == "spacer")
@@ -1404,7 +1481,7 @@ impl SpacerInputs {
         }
         for &node in tree.dirty_nodes() {
             if let Some((index, old)) = self.nodes.get_mut(&node) {
-                let parent = tree.layout_box_parent(mount.nodes[*index as usize].node);
+                let parent = tree.layout_box_parent(mount.bundle.nodes[*index as usize].node);
                 if *old != parent {
                     let (index, old) = (*index, std::mem::replace(old, parent));
                     if let Some(old) = old
@@ -1644,7 +1721,7 @@ impl BranchInputs {
             },
             virtual_rows: BTreeSet::new(),
         };
-        for (index, &branch) in mount.branches.iter().enumerate() {
+        for (index, &branch) in mount.bundle.branches.iter().enumerate() {
             link.structural_dags(
                 steps,
                 branch
@@ -1653,25 +1730,26 @@ impl BranchInputs {
                 index as Target,
             );
         }
-        for (index, read) in mount.loop_dags.iter().enumerate() {
+        for (index, read) in mount.bundle.loop_dags.iter().enumerate() {
             link.structural_dags(
                 steps,
                 [(Some(read.instance), read.theme_parent, read.dag)],
-                (mount.branches.len() + index) as Target,
+                (mount.bundle.branches.len() + index) as Target,
             );
         }
-        let theme_selection = mount.branches.len() + mount.loop_dags.len();
+        let theme_selection = mount.bundle.branches.len() + mount.bundle.loop_dags.len();
         link.theme_selectors(steps, theme_selection as Target);
         virtual_rows.append(&mut link.virtual_rows);
         let readers = link.readers;
         let samples = readers
             .layout
             .keys()
-            .map(|&node| (node, mount.lifecycle.queries.extents(node, tree)))
+            .map(|&node| (node, mount.bundle.lifecycle.queries.extents(node, tree)))
             .collect();
         let direction = Directions::new(tree, readers.direction.keys().copied());
         let locale = (!readers.locale.is_empty()).then(|| LocaleKey::sample(store));
         let probes = mount
+            .bundle
             .branches
             .iter()
             .map(|branch| {
@@ -1733,7 +1811,7 @@ impl BranchInputs {
         );
         if self.layout != layout {
             for (node, sample) in &mut self.samples {
-                let next = mount.lifecycle.queries.extents(*node, tree);
+                let next = mount.bundle.lifecycle.queries.extents(*node, tree);
                 if *sample != next {
                     *sample = next;
                     mark(&self.readers.layout[node]);
@@ -1789,20 +1867,24 @@ impl BranchInputs {
         });
         let mut start = 0;
         while let Some(index) = self.queue.first(0, start)
-            && index < mount.branches.len()
+            && index < mount.bundle.branches.len()
         {
             self.queue.pop_from(index);
             start = index + 1;
             let Some(probes) = &mut self.probes else {
-                if !mount.branch_probe.matches(mount, store, tree, environment) {
+                if !mount
+                    .scratch
+                    .branch_probe
+                    .matches(mount, store, tree, environment)
+                {
                     self.queue
-                        .insert(mount.branches.len() + mount.loop_dags.len());
+                        .insert(mount.bundle.branches.len() + mount.bundle.loop_dags.len());
                 }
                 break;
             };
-            let branch = mount.branches[index];
+            let branch = mount.bundle.branches[index];
             let selection = &mut probes[index];
-            self.readers.keyed.begin(mount, index as Target);
+            let _capture = self.readers.keyed.capture(mount, index as Target);
             selection.selected = selection.probe.with_values(
                 mount,
                 store,
@@ -1814,7 +1896,6 @@ impl BranchInputs {
                         .ok()
                 },
             );
-            self.readers.keyed.finish(mount, index as Target);
             if selection.selected != Some(branch.selected) {
                 self.queue.insert(index);
             }
@@ -1826,8 +1907,8 @@ impl BranchInputs {
 type PromptSamples = SmallVec<[(SeatId, &'static str, bool); 2]>;
 
 fn sample_prompts(mount: &MountedBundle, tree: &UiTree, samples: &mut PromptSamples) -> bool {
-    let seats = std::iter::once(mount.presentation_seat)
-        .chain(mount.input_roles.iter().map(|(_, seat)| *seat));
+    let seats = std::iter::once(mount.host.inputs.presentation_seat)
+        .chain(mount.host.inputs.input_roles.iter().map(|(_, seat)| *seat));
     let locate = |seat| {
         (
             seat,
@@ -1891,20 +1972,20 @@ struct Effects {
 impl Effects {
     fn new(mount: &MountedBundle, tree: &UiTree) -> Self {
         let mut effects = Self::default();
-        if !mount.lifecycle.structure.portal_sites.is_empty() {
-            effects.portal_queue = OrderedBits::new(mount.nodes.len());
+        if !mount.bundle.lifecycle.structure.portal_sites.is_empty() {
+            effects.portal_queue = OrderedBits::new(mount.bundle.nodes.len());
             effects
                 .portals
-                .reserve(mount.lifecycle.structure.portal_sites.len());
+                .reserve(mount.bundle.lifecycle.structure.portal_sites.len());
         }
-        if !mount.lifecycle.structure.focus_sites.is_empty() {
-            effects.focus_queue = OrderedBits::new(mount.nodes.len());
+        if !mount.bundle.lifecycle.structure.focus_sites.is_empty() {
+            effects.focus_queue = OrderedBits::new(mount.bundle.nodes.len());
             effects
                 .focus
-                .reserve(mount.lifecycle.structure.focus_sites.len());
+                .reserve(mount.bundle.lifecycle.structure.focus_sites.len());
         }
-        for &index in &mount.lifecycle.structure.portal_sites {
-            let site = &mount.nodes[index];
+        for &index in &mount.bundle.lifecycle.structure.portal_sites {
+            let site = &mount.bundle.nodes[index];
             if super::portal_binding::PLACEMENT_LENGTHS
                 .iter()
                 .any(|name| mount.directive_property(site, name).is_some())
@@ -1932,10 +2013,10 @@ impl Effects {
                 .or_insert_with(|| (tree.input_seat_generation(seat), Edges::new(), Edges::new()));
             push(readers, index as u32);
         }
-        for &index in &mount.lifecycle.structure.decorator_sites {
+        for &index in &mount.bundle.lifecycle.structure.decorator_sites {
             effects.track_attachment_handles(mount, index, &["@attach_to:", "@attach_to:target"]);
         }
-        for &index in &mount.lifecycle.structure.focus_sites {
+        for &index in &mount.bundle.lifecycle.structure.focus_sites {
             let seat = mount.site_seat(index as usize);
             let (_, _, readers) = effects
                 .seat_inputs
@@ -1945,7 +2026,8 @@ impl Effects {
         }
         effects.removals = (!effects.portal_inputs.is_empty()).then(|| tree.removal_cursor());
         effects.command_revision = tree.context_menu_publication_revision();
-        effects.placement_viewport = effects.placement_viewport(mount, tree, mount.environment);
+        effects.placement_viewport =
+            effects.placement_viewport(mount, tree, mount.host.environment);
         effects
     }
 
@@ -1972,9 +2054,10 @@ impl Effects {
         properties
             .iter()
             .filter_map(|name| {
-                let prop = mount.directive_property(&mount.nodes[index], name)?;
+                let prop = mount.directive_property(&mount.bundle.nodes[index], name)?;
                 let Some(ConstantValue::Bits(hash)) =
-                    rom::literal(&mount.bundle, prop.binding.dag).map(|constant| constant.value)
+                    rom::literal(&mount.bundle.program, prop.binding.dag)
+                        .map(|constant| constant.value)
                 else {
                     self.dynamic_attachment = true;
                     return None;
@@ -1982,7 +2065,7 @@ impl Effects {
                 // Keep the lexical lookup even when there is no live endpoint.
                 // An insertion can also shadow a resolved handle in an outer frame.
                 for frame in std::iter::successors(Some(prop.instance), |&frame| {
-                    mount.instances[frame].lexical_parent
+                    mount.bundle.instances[frame].lexical_parent
                 }) {
                     self.attachment_handles.insert((frame, hash));
                 }
@@ -1992,7 +2075,7 @@ impl Effects {
     }
 
     fn collect(&mut self, mount: &MountedBundle, tree: &UiTree) {
-        let viewport = self.placement_viewport(mount, tree, mount.environment);
+        let viewport = self.placement_viewport(mount, tree, mount.host.environment);
         if self.placement_viewport != viewport {
             self.placement_viewport = viewport;
             for &index in &self.placement_lengths {
@@ -2041,7 +2124,7 @@ impl Effects {
         }
         self.command_revision = tree.context_menu_publication_revision();
         if overflow {
-            for &index in &mount.lifecycle.structure.portal_sites {
+            for &index in &mount.bundle.lifecycle.structure.portal_sites {
                 self.portal_queue.insert(index);
             }
         }
@@ -2075,12 +2158,12 @@ impl Effects {
         }
         if !self.portals.is_empty() {
             std::mem::swap(
-                &mut mount.lifecycle.structure.portal_sites,
+                &mut mount.bundle.lifecycle.structure.portal_sites,
                 &mut self.portals,
             );
             let result = mount.refresh_portals(tree, store);
             std::mem::swap(
-                &mut mount.lifecycle.structure.portal_sites,
+                &mut mount.bundle.lifecycle.structure.portal_sites,
                 &mut self.portals,
             );
             if result.is_err() {
@@ -2095,9 +2178,15 @@ impl Effects {
             self.focus.push(index as u32);
         }
         if !self.focus.is_empty() {
-            std::mem::swap(&mut mount.lifecycle.structure.focus_sites, &mut self.focus);
+            std::mem::swap(
+                &mut mount.bundle.lifecycle.structure.focus_sites,
+                &mut self.focus,
+            );
             mount.observe_focus_requests(tree, store);
-            std::mem::swap(&mut mount.lifecycle.structure.focus_sites, &mut self.focus);
+            std::mem::swap(
+                &mut mount.bundle.lifecycle.structure.focus_sites,
+                &mut self.focus,
+            );
             self.focus.clear();
         }
         Ok(())
@@ -2129,7 +2218,7 @@ pub(super) struct Invalidation {
     mods_changed: bool,
     spacers: SpacerInputs,
     control_readers: FxHashMap<PathId, Vec<(NodeId, smol_str::SmolStr)>>,
-    control_work: Mutex<ControlWork>,
+    control_work: Mutex<SmallVec<[ControlWork; 1]>>,
 }
 
 #[derive(Clone, Copy)]
@@ -2170,7 +2259,7 @@ impl AdmissionInputs {
             readers: Readers::default(),
             virtual_rows: BTreeSet::new(),
         };
-        for (index, node) in mount.nodes.indexed() {
+        for (index, node) in mount.bundle.nodes.indexed() {
             let portal = node.features.has(Features::PORTAL);
             let endpoint = effects.portal_inputs.contains_key(&node.node);
             let include = |key| match projection {
@@ -2191,7 +2280,7 @@ impl AdmissionInputs {
                 {
                     continue;
                 }
-                link.property_effects(&mount.bundle, prop.binding, index, 0);
+                link.property_effects(&mount.bundle.program, prop.binding, index, 0);
                 dags.push((Some(prop.instance), scope, prop.binding.dag));
                 dags.extend(
                     prop.guards
@@ -2199,7 +2288,7 @@ impl AdmissionInputs {
                         .map(|guard| (Some(guard.instance), Some(index), guard.dag)),
                 );
                 if let Some(track) = prop.directive.and_then(|record| {
-                    mount.rom.owners[&mount.instances[prop.instance].owner]
+                    mount.bundle.rom.owners[&mount.bundle.instances[prop.instance].owner]
                         .motion
                         .get(&record)
                 }) {
@@ -2217,6 +2306,7 @@ impl AdmissionInputs {
                 }
             }
             for caller in mount
+                .bundle
                 .lifecycle
                 .structure
                 .caller_styles
@@ -2224,7 +2314,8 @@ impl AdmissionInputs {
                 .into_iter()
                 .flatten()
             {
-                let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
+                let owner =
+                    &mount.bundle.rom.owners[&mount.bundle.instances[caller.instance].owner];
                 let records = &owner.records[caller.record..owner.records[caller.record].end];
                 let mut matched = false;
                 for record in records {
@@ -2240,7 +2331,7 @@ impl AdmissionInputs {
                                 )
                         {
                             matched = true;
-                            link.property_effects(&mount.bundle, binding, index, 0);
+                            link.property_effects(&mount.bundle.program, binding, index, 0);
                             dags.push((Some(caller.instance), caller.theme_parent, binding.dag));
                         }
                     }
@@ -2341,18 +2432,27 @@ fn portal_property(key: PropKey, portal: bool, endpoint: bool) -> bool {
             )
 }
 
+#[derive(Default)]
 struct ControlWork {
     seen: FxHashSet<NodeId>,
     nodes: Vec<NodeId>,
 }
 
+impl super::ScratchBuffer for ControlWork {
+    fn clear_on_return(&mut self) {
+        self.seen.clear();
+        self.nodes.clear();
+    }
+}
+
 impl Invalidation {
     fn loop_target(mount: &MountedBundle, scope: usize, target: usize) -> bool {
         target
-            .checked_sub(mount.branches.len())
+            .checked_sub(mount.bundle.branches.len())
             .is_some_and(|index| {
-                mount.scopes[scope].expansion.loops.contains(&index)
+                mount.bundle.scopes[scope].expansion.loops.contains(&index)
                     && mount
+                        .bundle
                         .loop_dags
                         .get(index)
                         .is_some_and(|read| read.scope == Some(scope))
@@ -2393,7 +2493,7 @@ impl Invalidation {
         store: &mut DataStore,
         indices: &[usize],
     ) {
-        self.work.node_count = mount.nodes.len();
+        self.work.node_count = mount.bundle.nodes.len();
         self.work.nodes.grow(self.work.node_count);
         let delta = self.node_edges(mount, tree, indices.iter().copied(), false);
         if !delta.locale.is_empty() && self.locale.is_none() {
@@ -2603,7 +2703,7 @@ impl Invalidation {
         }
         let mut part_nodes: FxHashMap<_, SmallVec<[u32; 1]>> = FxHashMap::default();
         link.link_nodes(
-            mount.nodes.indexed().map(|(i, _)| i),
+            mount.bundle.nodes.indexed().map(|(i, _)| i),
             steps.len(),
             &mut part_nodes,
         );
@@ -2621,10 +2721,11 @@ impl Invalidation {
             )
         };
         let sandbox_projection = mount
+            .bundle
             .sandbox
             .is_some()
             .then(|| admission(AdmissionProjection::Sandbox));
-        let portal_projection = (!mount.lifecycle.structure.portal_sites.is_empty())
+        let portal_projection = (!mount.bundle.lifecycle.structure.portal_sites.is_empty())
             .then(|| admission(AdmissionProjection::Portals));
         let slots = link.slots;
         let mut readers = link.readers;
@@ -2644,7 +2745,7 @@ impl Invalidation {
                 .flatten()
                 .any(|inputs| inputs.locale))
         .then(|| LocaleKey::sample(store));
-        let branches = if mount.branches.is_empty() && mount.loop_dags.is_empty() {
+        let branches = if mount.bundle.branches.is_empty() && mount.bundle.loop_dags.is_empty() {
             None
         } else {
             let inputs = BranchInputs::new(mount, &steps, tree, store, &mut virtual_rows);
@@ -2655,10 +2756,13 @@ impl Invalidation {
             drop(branches.lock().unwrap_or_else(PoisonError::into_inner));
             Some(branches)
         };
-        for &path in &mount.structural_paths {
+        for &path in &mount.bundle.structural_paths {
             readers.paths.entry(path).or_default();
         }
-        mount.structural_virtual_rows.append(&mut virtual_rows);
+        mount
+            .bundle
+            .structural_virtual_rows
+            .append(&mut virtual_rows);
         let mut paths: Vec<_> = std::mem::take(&mut readers.paths).into_iter().collect();
         paths.sort_unstable_by_key(|&(path, _)| path);
         let (paths, path_readers): (_, _) = paths.into_iter().unzip();
@@ -2674,14 +2778,14 @@ impl Invalidation {
         let invalidation = Self {
             work: Work {
                 values: OrderedBits::new(steps.len()),
-                nodes: OrderedBits::new(mount.nodes.len()),
-                queries: if mount.lifecycle.queries.has_subscribers() {
-                    OrderedBits::new(mount.nodes.len())
+                nodes: OrderedBits::new(mount.bundle.nodes.len()),
+                queries: if mount.bundle.lifecycle.queries.has_subscribers() {
+                    OrderedBits::new(mount.bundle.nodes.len())
                 } else {
                     OrderedBits::default()
                 },
                 value_count: steps.len(),
-                node_count: mount.nodes.len(),
+                node_count: mount.bundle.nodes.len(),
             },
             steps,
             slots,
@@ -2698,17 +2802,17 @@ impl Invalidation {
             sandbox_projection,
             portal_projection,
             effects,
-            theme_generation: mount.motion_generation,
+            theme_generation: mount.bundle.motion_generation,
             material_revision: store.material_registry().revision(),
             removals,
             part_nodes,
             mods_changed: false,
             spacers: SpacerInputs::new(mount, tree),
             control_readers,
-            control_work: Mutex::new(ControlWork {
+            control_work: Mutex::new(smallvec::smallvec![ControlWork {
                 seen: FxHashSet::with_capacity_and_hasher(control_capacity, Default::default()),
                 nodes: Vec::with_capacity(control_capacity),
-            }),
+            }]),
         };
         drop(
             invalidation
@@ -2721,7 +2825,7 @@ impl Invalidation {
 
     fn view(mount: &MountedBundle, tree: &UiTree) -> View {
         (
-            mount.environment,
+            mount.host.environment,
             tree.root_direction(),
             tree.motion_preference_revision(),
             tree.shortcut_platform(),
@@ -2767,15 +2871,16 @@ impl Invalidation {
         let mut start = 0;
         while let Some(target) = inputs.queue.first(0, start) {
             start = target + 1;
-            let scope = match target.checked_sub(mount.branches.len()) {
+            let scope = match target.checked_sub(mount.bundle.branches.len()) {
                 None => {
                     inputs.probes.as_ref()?.get(target)?.selected?;
-                    mount.branches[target].scope
+                    mount.bundle.branches[target].scope
                 }
-                Some(index) => mount.loop_dags.get(index)?.scope,
+                Some(index) => mount.bundle.loop_dags.get(index)?.scope,
             };
-            let index = std::iter::successors(scope, |&index| mount.scopes[index].enclosing())
-                .find(|&index| mount.scopes[index].local)?;
+            let index =
+                std::iter::successors(scope, |&index| mount.bundle.scopes[index].enclosing())
+                    .find(|&index| mount.bundle.scopes[index].local)?;
             if scopes.last() != Some(&index) {
                 scopes.push(index);
             }
@@ -2788,7 +2893,7 @@ impl Invalidation {
             if index < end {
                 return false;
             }
-            end = mount.scopes[index].expansion.scopes.end;
+            end = mount.bundle.scopes[index].expansion.scopes.end;
             true
         });
         (!scopes.is_empty()).then_some(scopes)
@@ -2811,8 +2916,12 @@ impl Invalidation {
         scopes
             .iter()
             .filter_map(|&index| {
-                let ordinal = mount.scopes[index].expansion.branches.clone().next()?;
-                let branch = mount.branches[ordinal];
+                let ordinal = mount.bundle.scopes[index]
+                    .expansion
+                    .branches
+                    .clone()
+                    .next()?;
+                let branch = mount.bundle.branches[ordinal];
                 if branch.scope != Some(index) {
                     return None;
                 }
@@ -2912,7 +3021,7 @@ impl Invalidation {
     // Presentation reload can carry pending work only while the current shape is settled.
     pub(super) fn structure_inputs_changed(&self, mount: &MountedBundle, tree: &UiTree) -> bool {
         self.view != Self::view(mount, tree)
-            || self.theme_generation != mount.motion_generation
+            || self.theme_generation != mount.bundle.motion_generation
             || self.branches.as_ref().is_some_and(|branches| {
                 let branches = branches.lock().unwrap_or_else(PoisonError::into_inner);
                 branches.queue.first(0, 0).is_some()
@@ -2924,12 +3033,14 @@ impl Invalidation {
     pub(super) fn paths_changed(&self, mount: &MountedBundle, store: &DataStore) -> bool {
         self.binding_paths_changed(store)
             || mount
+                .bundle
                 .lifecycle
                 .resources
                 .icon_inputs
                 .as_ref()
                 .is_some_and(|icons| icons.pending())
             || mount
+                .bundle
                 .lifecycle
                 .resources
                 .texture_inputs
@@ -2950,7 +3061,7 @@ impl Invalidation {
         store: &DataStore,
     ) -> bool {
         self.view != Self::view(mount, tree)
-            || self.theme_generation != mount.motion_generation
+            || self.theme_generation != mount.bundle.motion_generation
             || self
                 .locale
                 .is_some_and(|locale| locale != LocaleKey::sample(store))
@@ -2985,7 +3096,7 @@ impl Invalidation {
                 != self.effects.placement_viewport(
                     mount,
                     tree,
-                    environment.or(mount.host_environment),
+                    environment.or(mount.host.host_environment),
                 )
             || self.effects.command_revision != tree.context_menu_publication_revision()
             || tree.dirty_nodes().iter().any(|&node| {
@@ -3012,7 +3123,7 @@ impl Invalidation {
         environment: Option<SurfaceEnvironment>,
     ) -> bool {
         let includes = |path| inputs.paths.contains(&path);
-        let environment = environment.or(mount.host_environment);
+        let environment = environment.or(mount.host.host_environment);
         let (before_motion, next_motion) =
             (reduced_motion(self.view.0), reduced_motion(environment));
         (inputs.keyed && self.readers.keyed.epoch != store.keyed_table_epoch())
@@ -3046,21 +3157,20 @@ impl Invalidation {
             || !inputs.pseudo.is_empty()
                 && tree.has_pending_selector_changes(|node| inputs.pseudo.contains(node))
             || inputs.layout
-                && mount
-                    .has_pending_container_query_feedback(tree, tree.interaction_root(mount.root))
+                && mount.has_pending_container_query_feedback(
+                    tree,
+                    tree.interaction_root(mount.bundle.root),
+                )
     }
 
     pub(super) fn pending_controls(
         &self,
         store: &DataStore,
         mut include: impl FnMut(NodeId, &str) -> bool,
-        mut visit: impl FnMut(NodeId),
+        visit: impl FnMut(NodeId),
     ) {
-        let mut work = self
-            .control_work
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let ControlWork { seen, nodes } = &mut *work;
+        let mut work = super::LocalScratch::checkout(&self.control_work);
+        let ControlWork { seen, nodes } = &mut work.value;
         let mut collect = |path| {
             for (node, property) in self.control_readers.get(&path).into_iter().flatten() {
                 if !seen.contains(node) && include(*node, property) {
@@ -3078,10 +3188,7 @@ impl Invalidation {
                 false
             });
         }
-        for node in nodes.drain(..) {
-            seen.remove(&node);
-            visit(node);
-        }
+        nodes.drain(..).for_each(visit);
     }
 
     pub(super) fn reads_path(&self, path: PathId) -> bool {
@@ -3143,7 +3250,7 @@ impl Invalidation {
             .collect(store, |target| self.work.mark(target));
         // Structural admission samples the context before binding publication.
         // A scope switched during this flush must be probed on the next one.
-        self.theme_generation = mount.motion_generation;
+        self.theme_generation = mount.bundle.motion_generation;
         if let Some(subscription) = &self.subscription {
             subscription.drain(store, |index| self.work.extend(&self.path_readers[index]));
             // Phase B reads staged inputs directly. The subscription inbox is
@@ -3157,10 +3264,10 @@ impl Invalidation {
                 }
             }
         }
-        if let Some(textures) = &mount.lifecycle.resources.texture_inputs {
+        if let Some(textures) = &mount.bundle.lifecycle.resources.texture_inputs {
             textures.collect(store, tree, |index| self.work.nodes.insert(index));
         }
-        if let Some(icons) = &mount.lifecycle.resources.icon_inputs {
+        if let Some(icons) = &mount.bundle.lifecycle.resources.icon_inputs {
             icons.collect(tree, |index| self.work.nodes.insert(index));
         }
         let view = Self::view(mount, tree);
@@ -3215,7 +3322,7 @@ impl Invalidation {
         for node in tree.drain_finished_text_edits(|node| {
             mount
                 .node_index(*node)
-                .is_some_and(|index| mount.nodes[index].defaults.editor.is_some())
+                .is_some_and(|index| mount.bundle.nodes[index].defaults.editor.is_some())
         }) {
             if let Some(index) = mount.node_index(node) {
                 self.work.nodes.insert(index);
@@ -3226,7 +3333,7 @@ impl Invalidation {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner);
         for &index in &removed.missing {
-            if mount.is_live_node(mount.nodes[index].node) {
+            if mount.is_live_node(mount.bundle.nodes[index].node) {
                 self.work.nodes.insert(index);
             }
         }
@@ -3284,9 +3391,8 @@ impl Invalidation {
     ) {
         let mut next = 0;
         while let Some(index) = self.work.values.pop_from(next) {
-            self.readers.keyed.begin(mount, index as Target);
+            let _capture = self.readers.keyed.capture(mount, index as Target);
             self.steps[index].refresh(mount, store, tree);
-            self.readers.keyed.finish(mount, index as Target);
             if let Some(targets) = self.readers.outputs.get(&index) {
                 self.work.extend(targets);
             }
@@ -3336,35 +3442,31 @@ impl Invalidation {
 
     pub(super) fn input_seats_changed(&mut self, mount: &MountedBundle, tree: &UiTree) {
         self.effects = Effects::new(mount, tree);
-        for &index in &mount.lifecycle.structure.portal_sites {
+        for &index in &mount.bundle.lifecycle.structure.portal_sites {
             self.effects.portal_queue.insert(index);
         }
-        for &index in &mount.lifecycle.structure.focus_sites {
+        for &index in &mount.bundle.lifecycle.structure.focus_sites {
             self.effects.focus_queue.insert(index as usize);
         }
     }
 
-    pub(super) fn query_capture<'a>(
-        &'a mut self,
-        mount: &'a MountedBundle,
+    pub(super) fn query_capture(
+        &mut self,
+        mount: &MountedBundle,
         index: usize,
-    ) -> Option<QueryCapture<'a>> {
-        let target = (self.steps.len() + mount.nodes.len() + index) as Target;
-        let watches = self.readers.keyed.targets.get_mut(&target)?;
-        watches.clear();
-        mount.keyed_capture.begin(watches);
-        Some(QueryCapture(&mount.keyed_capture, watches))
+    ) -> Option<KeyedCapture<'_>> {
+        let target = (self.steps.len() + mount.bundle.nodes.len() + index) as Target;
+        self.readers.keyed.capture(mount, target)
     }
 
-    pub(super) fn begin_node(&mut self, mount: &MountedBundle, index: usize) -> bool {
+    pub(super) fn node_capture(
+        &mut self,
+        mount: &MountedBundle,
+        index: usize,
+    ) -> Option<KeyedCapture<'_>> {
         self.readers
             .keyed
-            .begin(mount, (self.steps.len() + index) as Target)
-    }
-    pub(super) fn finish_node(&mut self, mount: &MountedBundle, index: usize) {
-        self.readers
-            .keyed
-            .finish(mount, (self.steps.len() + index) as Target);
+            .capture(mount, (self.steps.len() + index) as Target)
     }
     pub(super) fn recycle_keyed_row(&mut self, frame: usize) {
         let keyed = &mut self.readers.keyed;
@@ -3431,13 +3533,15 @@ impl Invalidation {
                 .into_iter()
                 .flatten()
             {
-                let masked = std::iter::successors(scope, |&index| mount.nodes[index].theme_parent)
-                    .any(|index| {
-                        mount
-                            .pools
-                            .theme_override(&mount.nodes[index].themes, address)
-                            .is_some()
-                    });
+                let masked =
+                    std::iter::successors(scope, |&index| mount.bundle.nodes[index].theme_parent)
+                        .any(|index| {
+                            mount
+                                .bundle
+                                .pools
+                                .theme_override(&mount.bundle.nodes[index].themes, address)
+                                .is_some()
+                        });
                 if !masked {
                     self.work.extend(std::slice::from_ref(&target));
                 }
@@ -3488,8 +3592,16 @@ impl Invalidation {
             .missing
             .iter()
             .any(|&index| {
-                std::iter::successors(Some(index), |&index| mount.nodes[index].parent).all(
-                    |index| style::gates_pass(mount, &mount.nodes[index].gates, store, tree, index),
+                std::iter::successors(Some(index), |&index| mount.bundle.nodes[index].parent).all(
+                    |index| {
+                        style::gates_pass(
+                            mount,
+                            &mount.bundle.nodes[index].gates,
+                            store,
+                            tree,
+                            index,
+                        )
+                    },
                 )
             })
     }
@@ -3503,12 +3615,13 @@ impl Invalidation {
         let Removals { cursor, missing } = &mut *removed;
         match tree.drain_removals(cursor) {
             Ok(nodes) => missing.extend(nodes.filter_map(|node| mount.node_index(node))),
-            Err(_) => missing.extend(
-                mount
-                    .nodes
-                    .indexed()
-                    .filter_map(|(index, node)| tree.kind(node.node).is_none().then_some(index)),
-            ),
+            Err(_) => {
+                missing.extend(
+                    mount.bundle.nodes.indexed().filter_map(|(index, node)| {
+                        tree.kind(node.node).is_none().then_some(index)
+                    }),
+                )
+            }
         }
         removed
     }

@@ -46,7 +46,7 @@ export component Main() {
         .unwrap();
     let badge = mount.named_node("badge").unwrap();
     let port = mount.entry_ports()[0].port_id;
-    let binding = *mount.bus.externs.keys().next().unwrap();
+    let binding = *mount.bundle.bus.externs.keys().next().unwrap();
     let texture = store.find_path(&binding_path(&uri)).unwrap();
     assert_eq!(mount.extern_path(binding), Some(faded));
     assert_eq!(mount.output(port), Some(&false.into()));
@@ -122,9 +122,17 @@ export component Main() {
         let [badge, mark, target, panel, viewport] =
             ["badge", "mark", "target", "panel", "viewport"]
                 .map(|name| mount.named_node(name).unwrap());
-        assert!(mount.lifecycle.tables.published_icons.contains_key(&mark));
         assert!(
             mount
+                .bundle
+                .lifecycle
+                .tables
+                .published_icons
+                .contains_key(&mark)
+        );
+        assert!(
+            mount
+                .bundle
                 .lifecycle
                 .tables
                 .published_textures
@@ -132,13 +140,14 @@ export component Main() {
         );
         assert!(
             mount
+                .bundle
                 .lifecycle
                 .scroll_queries
                 .inputs(mount.node_index(badge).unwrap(), &tree)
                 .is_some()
         );
         assert!(
-            mount.nodes[mount.node_index(panel).unwrap()]
+            mount.bundle.nodes[mount.node_index(panel).unwrap()]
                 .theme_scope
                 .is_some()
         );
@@ -150,7 +159,15 @@ export component Main() {
         mount.flush(&mut tree, &mut store).unwrap();
         for node in [badge, mark, target, panel, viewport] {
             assert!(tree.kind(node).is_none());
-            assert!(mount.lifecycle.tables.entries_for(node).next().is_none());
+            assert!(
+                mount
+                    .bundle
+                    .lifecycle
+                    .tables
+                    .entries_for(node)
+                    .next()
+                    .is_none()
+            );
             assert!(mount.node_index(node).is_none());
         }
         assert_eq!(tree.opening_id(popup), Some(opening));
@@ -195,12 +212,14 @@ export component Main() {
             fret_core::layout::ViewportMetrics::new([120., 60.]),
         ));
         mount
+            .bundle
             .lifecycle
             .tables
             .portal_bindings
             .entry(row)
             .or_default();
         mount
+            .bundle
             .lifecycle
             .tables
             .transition_values
@@ -211,7 +230,12 @@ export component Main() {
         assert!(tree.is_exiting_snapshot(row));
         assert!(mount.node_index(row).is_none());
         assert_eq!(
-            mount.lifecycle.tables.entries_for(row).collect::<Vec<_>>(),
+            mount
+                .bundle
+                .lifecycle
+                .tables
+                .entries_for(row)
+                .collect::<Vec<_>>(),
             ["portal_bindings"]
         );
         if reopen {
@@ -225,7 +249,15 @@ export component Main() {
             assert!(tree.tick_animations(0.21));
             mount.flush(&mut tree, &mut store).unwrap();
             assert!(tree.kind(row).is_none());
-            assert!(mount.lifecycle.tables.entries_for(row).next().is_none());
+            assert!(
+                mount
+                    .bundle
+                    .lifecycle
+                    .tables
+                    .entries_for(row)
+                    .next()
+                    .is_none()
+            );
         }
     }
 }
@@ -324,6 +356,7 @@ export component Main() {
     assert!(store.bundle_route_fingerprints(tree.id(), a).is_some());
     assert!(
         mount
+            .bundle
             .lifecycle
             .structure
             .focus_sites
@@ -335,6 +368,7 @@ export component Main() {
     for round in 0..12 {
         let occupant = tree.occupant_id(a).unwrap();
         mount
+            .bundle
             .lifecycle
             .tables
             .pseudo_previews
@@ -344,8 +378,8 @@ export component Main() {
         store.queue_focus_request(&tree, a, request);
         tree.retire_occupant(a).unwrap();
         let measured = allocation_counter::measure(|| {
-            mount.lifecycle.reorder(parent, &[a, b], &[b, a]);
-            mount.lifecycle.reorder(parent, &[b, a], &[a, b]);
+            mount.bundle.lifecycle.reorder(parent, &[a, b], &[b, a]);
+            mount.bundle.lifecycle.reorder(parent, &[b, a], &[a, b]);
             mount.recycle_node(&mut tree, &mut store, index);
             mount.retire_nodes(
                 &mut tree,
@@ -356,7 +390,15 @@ export component Main() {
             mount.attach_node(&mut tree, &mut store, index, AttachMode::Fresh);
         });
         assert!(!occupant.is_live_in(&tree));
-        assert!(mount.lifecycle.tables.entries_for(a).next().is_none());
+        assert!(
+            mount
+                .bundle
+                .lifecycle
+                .tables
+                .entries_for(a)
+                .next()
+                .is_none()
+        );
         assert_eq!(mount.take_delta(&mut store).removed, [a]);
         if round >= 2 {
             assert_eq!(measured.bytes_total, 0, "{measured:?}");
@@ -411,8 +453,9 @@ export component Main() {
     let list = mount.named_node("list").unwrap();
     let images = [0, 1].map(|i| tree.children(tree.children(list)[i])[0]);
     let [kept, departed] = images.map(|image| tree.occupant_id(image).unwrap());
-    mount.lifecycle.tables.inspected_node = Some(departed);
+    mount.bundle.lifecycle.tables.inspected_node = Some(departed);
     mount
+        .bundle
         .lifecycle
         .tables
         .pseudo_previews
@@ -425,12 +468,13 @@ export component Main() {
     assert_eq!(tree.children(tree.children(list)[1])[0], departed.node);
     assert!(
         !mount
+            .bundle
             .lifecycle
             .tables
             .pseudo_previews
             .contains_key(&departed.node)
     );
-    assert!(mount.lifecycle.tables.inspected_node.is_none());
+    assert!(mount.bundle.lifecycle.tables.inspected_node.is_none());
     assert!(store.set_texture_resolution(&uri, TextureResolution::Ready(TextureId(11))));
     mount.flush(&mut tree, &mut store).unwrap();
     for image in images {

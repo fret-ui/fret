@@ -63,15 +63,16 @@ pub(super) fn projected_part_role(spec: TagSpec, part: &str) -> Option<Semantics
 
 impl MountedBundle {
     pub(super) fn standalone_portal_role(&self, index: usize) -> Option<SemanticsRole> {
-        let node = &self.nodes[index];
+        let node = &self.bundle.nodes[index];
         if node.part_name.as_deref() != Some("content") {
             return None;
         }
         let owner = self
+            .bundle
             .rom
             .owners
-            .get(&self.instances.get(node.instance)?.owner)?;
-        let name = wrapper_name(&self.bundle, owner)?;
+            .get(&self.bundle.instances.get(node.instance)?.owner)?;
+        let name = wrapper_name(&self.bundle.program, owner)?;
         // A bundle can mount its authored anatomy without registering controllers.
         SemanticsRole::AUTHORED_NAMES.iter().find_map(|&role| {
             protocol_name_matches(role, name)
@@ -332,19 +333,19 @@ impl<'a> Anatomy<'a> {
 
 impl MountedBundle {
     /// Validates instantiated part cardinality and pairing against external catalog
-    /// descriptors whose runtime behavior is not compiled into `self.tags`.
+    /// descriptors whose runtime behavior is not compiled into `self.bundle.tags`.
     pub fn validate_descriptor_parts(
         &self,
         descriptors: &crate::schema::DescriptorCatalog,
     ) -> Result<(), String> {
         let descriptor_for = |index: usize| {
-            let node = &self.nodes[index];
-            if crate::schema::registered_tag(&self.tags, &node.tag).is_some() {
+            let node = &self.bundle.nodes[index];
+            if crate::schema::registered_tag(&self.bundle.tags, &node.tag).is_some() {
                 return None;
             }
             let wrapped = node
                 .wrapped_symbol
-                .and_then(|sym| self.bundle.string(sym))
+                .and_then(|sym| self.bundle.program.string(sym))
                 .map(|qualified| qualified.rsplit_once("::").map_or(qualified, |(_, n)| n));
             descriptors.iter().find(|descriptor| {
                 descriptor.package != "fret-data"
@@ -353,10 +354,10 @@ impl MountedBundle {
                         || protocol_name_matches(&descriptor.key, &node.tag))
             })
         };
-        let mut boundaries: Vec<Option<usize>> = vec![None; self.nodes.len()];
+        let mut boundaries: Vec<Option<usize>> = vec![None; self.bundle.nodes.len()];
         let mut owners: Vec<(usize, &crate::schema::TagDescriptor)> = Vec::new();
         let mut parts: BTreeMap<(usize, String), u32> = BTreeMap::new();
-        for (index, node) in self.nodes.indexed() {
+        for (index, node) in self.bundle.nodes.indexed() {
             if !node.visible || node.exiting {
                 continue;
             }
@@ -370,7 +371,7 @@ impl MountedBundle {
                 if let Some(part) = node.self_part.as_deref() {
                     *parts.entry((index, part.replace('-', "_"))).or_insert(0) += 1;
                 }
-            } else if crate::schema::registered_tag(&self.tags, &node.tag)
+            } else if crate::schema::registered_tag(&self.bundle.tags, &node.tag)
                 .is_some_and(TagSpec::is_part_boundary)
             {
                 boundaries[index] = None;
@@ -422,10 +423,11 @@ impl MountedBundle {
         store: &super::DataStore,
         previous: Option<&Self>,
     ) -> Result<(), BundleError> {
-        if self.tags.iter().all(|spec| spec.parts().is_empty()) {
+        if self.bundle.tags.iter().all(|spec| spec.parts().is_empty()) {
             return Ok(());
         }
         let attached: FxHashMap<_, _> = self
+            .bundle
             .lifecycle
             .structure
             .decorators
@@ -433,7 +435,7 @@ impl MountedBundle {
             .map(|edge| (edge.decorator, edge.route.as_deref()))
             .collect();
         let mut anatomy = Anatomy::default();
-        for (index, node) in self.nodes.indexed() {
+        for (index, node) in self.bundle.nodes.indexed() {
             // Vacant slots have no parts or control, but still occupy an ordinal.
             anatomy.nodes.resize_with(index, Site::default);
             let attachment = attached
@@ -441,7 +443,8 @@ impl MountedBundle {
                 .copied()
                 .map(Attachment::Admitted)
                 .or_else(|| {
-                    self.lifecycle
+                    self.bundle
+                        .lifecycle
                         .structure
                         .decorator_sites
                         .binary_search(&index)
@@ -452,7 +455,7 @@ impl MountedBundle {
                 node.parent,
                 node.part_name.as_deref(),
                 node.self_part.as_deref(),
-                crate::schema::registered_tag(&self.tags, &node.tag).copied(),
+                crate::schema::registered_tag(&self.bundle.tags, &node.tag).copied(),
                 attachment,
                 SourceSpan::default(),
             );
@@ -460,20 +463,20 @@ impl MountedBundle {
         anatomy.validate().map_err(BundleError::ControlPart)?;
         let prior = std::cell::OnceCell::new();
         let key = |index: usize| {
-            let node = self.nodes[index].node;
+            let node = self.bundle.nodes[index].node;
             let property = |name| {
-                if self.lifecycle.events.event_scope.is_some() {
+                if self.bundle.lifecycle.events.event_scope.is_some() {
                     self.active_property(store, node, name)
                 } else {
                     self.candidate_property(
                         previous.map(|old| {
                             prior.get_or_init(|| {
-                                self.prior_indices.as_ref().map_or_else(
+                                self.bundle.prior_indices.as_ref().map_or_else(
                                     || {
                                         super::reload::PriorState::capture(
                                             old,
                                             Default::default(),
-                                            &old.virtual_adapters,
+                                            &old.host.virtual_adapters,
                                         )
                                     },
                                     |indices| super::reload::PriorState::borrow(old, indices),
@@ -496,7 +499,7 @@ impl MountedBundle {
                         .map(|key| crate::ValueKey::Str(key.into()))
                 })
         };
-        for node in self.nodes.iter() {
+        for node in self.bundle.nodes.iter() {
             if node.structural_branch
                 && let Some(parent) = node.parent
                 && let Some(root) = anatomy.nodes[parent].boundary

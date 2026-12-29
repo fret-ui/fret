@@ -80,7 +80,7 @@ impl super::super::MountedBundle {
     ) -> impl Iterator<Item = &'a [BlueprintEntry]> + 'a {
         let name = name.strip_prefix('@').unwrap_or(name);
         self.live_node_index(node)
-            .and_then(|index| self.nodes[index].motion.as_deref())
+            .and_then(|index| self.bundle.nodes[index].motion.as_deref())
             .into_iter()
             .flat_map(|motion| &motion.declarations)
             .filter_map(move |item| (item.name == name).then_some(item.entries.as_ref()))

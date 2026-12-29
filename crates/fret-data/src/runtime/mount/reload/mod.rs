@@ -5,7 +5,7 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use super::virtual_window::EditPins;
@@ -30,7 +30,8 @@ pub(super) use commit::RowExit;
 pub(super) use pipeline::MountCommitPipeline;
 pub(crate) use plan::ReloadImpact;
 pub(super) use prior::{
-    PriorIndices, PriorOwnershipSnapshot, PriorState, loop_identity, prior_diagnostic_path,
+    PriorIndices, PriorOwnershipSnapshot, PriorSlots, PriorState, loop_identity,
+    prior_diagnostic_path,
 };
 pub(super) use scoped::ScopeScratch;
 pub(crate) use window::{PreparedVirtualUpdate, VirtualUpdateScratch};
@@ -159,7 +160,9 @@ pub(super) fn remap_handles<'a>(
     Ok(())
 }
 
-type StagedAnchors = std::sync::Mutex<BTreeMap<NodeId, Arc<std::sync::OnceLock<NodeId>>>>;
+// The controller view is shared. Allocate the ordinal table only if a caller
+// requests an anchor and resolve it in the existing staged-node binding pass.
+type StagedAnchors = OnceLock<Box<[OnceLock<Arc<OnceLock<NodeId>>>]>>;
 
 enum ReloadPayload {
     Staged {
@@ -224,6 +227,11 @@ impl ThemeTopology {
     }
 }
 
+enum PublicationSource<'a> {
+    Flush,
+    Replacement(Option<&'a VirtualAdapters>),
+}
+
 pub(crate) enum PreparedBundleUpdate {
     Structure(Box<PreparedReload>),
     Presentation(super::presentation_reload::PresentationReload),
@@ -250,7 +258,7 @@ impl PreparedReload {
         &self,
         decisions: rustc_hash::FxHashMap<u64, bool>,
     ) -> Option<FxHashSet<u64>> {
-        let dormant = &self.candidate()?.dormant_children;
+        let dormant = &self.candidate()?.bundle.dormant_children;
         // A controller only owns the decisions it supplies. An omitted decision
         // must not remount children suspended by the host or a different owner.
         if decisions
@@ -306,7 +314,7 @@ impl PreparedReload {
         store: &DataStore,
         rebind: bool,
     ) -> (usize, &[NodeId]) {
-        if self.candidate().is_none_or(|c| c.sandbox.is_some()) {
+        if self.candidate().is_none_or(|c| c.bundle.sandbox.is_some()) {
             return (0, &[]);
         }
         if !rebind {
@@ -350,7 +358,7 @@ impl<'a> BundleCandidate<'a> {
     }
 
     pub(crate) fn retained_root(self) -> NodeId {
-        self.current.root
+        self.current.bundle.root
     }
 
     pub(crate) fn previous(self, staged: NodeId) -> Option<NodeId> {
@@ -376,26 +384,31 @@ impl<'a> BundleCandidate<'a> {
             .next_by_old
             .get(&old)
             .copied()
-            .map(|index| self.mount().nodes[index].node)
+            .map(|index| self.mount().bundle.nodes[index].node)
     }
 
     pub(crate) fn identity(self, staged: NodeId) -> Option<u64> {
         let mount = self.mount();
-        Some(mount.nodes[mount.node_index(staged)?].identity.reload)
+        Some(
+            mount.bundle.nodes[mount.node_index(staged)?]
+                .identity
+                .reload,
+        )
     }
 
     pub(crate) fn anchor(self, staged: NodeId) -> Arc<std::sync::OnceLock<NodeId>> {
         let Some(prepared) = self.prepared else {
             return Arc::new(std::sync::OnceLock::from(staged));
         };
-        Arc::clone(
-            prepared
-                .anchors
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .entry(staged)
-                .or_default(),
-        )
+        let Some(index) = self.candidate.node_index(staged) else {
+            return Arc::default();
+        };
+        let anchors = prepared.anchors.get_or_init(|| {
+            (0..self.candidate.bundle.nodes.len())
+                .map(|_| OnceLock::new())
+                .collect()
+        });
+        Arc::clone(anchors[index].get_or_init(Arc::default))
     }
 
     pub(crate) fn property(self, store: &DataStore, staged: NodeId, name: &str) -> Option<UiValue> {
@@ -439,7 +452,7 @@ impl MountedBundle {
                 && self.structure_is_current(
                     tree,
                     store,
-                    adapters.unwrap_or(&self.virtual_adapters),
+                    adapters.unwrap_or(&self.host.virtual_adapters),
                     environment,
                 )
             {
@@ -453,23 +466,25 @@ impl MountedBundle {
             && let Some(adapters) = adapters
             && !self.needs_projection_admission(tree, store, environment, reconcile)
             && !self.needs_portal_admission(tree, store, environment, reconcile)
-            && let Some(id) = self.plan_virtual_update(tree, store, adapters, environment)?
+            && let Some(plan) = self.plan_virtual_update(tree, store, adapters, environment)?
         {
             self.admit_live_choreography(tree, store, environment)?;
-            return Ok(Some(PreparedBundleUpdate::Window(PreparedVirtualUpdate {
-                id,
-            })));
+            return Ok(Some(PreparedBundleUpdate::Window(plan)));
         }
         self.prepare_structure(tree, store, adapters, environment, reconcile)
             .map(|plan| plan.map(PreparedBundleUpdate::Structure))
     }
 
     fn prepare_theme_update(&self, names: &[u64]) -> Option<ThemeUpdate> {
-        let changed = self.pools.theme_delta(&self.inherited_row_themes, names);
+        let changed = self
+            .bundle
+            .pools
+            .theme_delta(&self.bundle.inherited_row_themes, names);
         if changed.iter().any(|&(schema, _)| {
             let schema = usize::from(schema);
-            self.structural_theme_schemas[schema / 64] & (1 << (schema % 64)) != 0
+            self.bundle.structural_theme_schemas[schema / 64] & (1 << (schema % 64)) != 0
         }) || self
+            .bundle
             .lifecycle
             .invalidation
             .as_ref()
@@ -489,17 +504,17 @@ impl MountedBundle {
         store: &mut DataStore,
         update: ThemeUpdate,
     ) -> Result<(), BundleError> {
-        self.inherited_row_themes = update.names;
+        self.bundle.inherited_row_themes = update.names;
         self.refresh_event_inherited_themes();
         if !update.changed.is_empty() {
-            self.motion_generation = self.motion_generation.wrapping_add(1);
-            tree.note_subtree_appearance_snap(self.root);
-            if let Some(mut dirty) = self.lifecycle.invalidation.take() {
+            self.bundle.motion_generation = self.bundle.motion_generation.wrapping_add(1);
+            tree.note_subtree_appearance_snap(self.bundle.root);
+            if let Some(mut dirty) = self.bundle.lifecycle.invalidation.take() {
                 dirty.inherited_theme_changed(self, &update.changed);
-                self.lifecycle.invalidation = Some(dirty);
+                self.bundle.lifecycle.invalidation = Some(dirty);
             }
         }
-        self.flush_admitted(tree, store, None)
+        self.flush_admitted(tree, store)
     }
 }
 
@@ -511,11 +526,16 @@ impl MountedBundle {
         environment: Option<crate::SurfaceEnvironment>,
         reconcile: BundleReconcile<'_>,
     ) -> bool {
-        self.sandbox.is_some()
+        self.bundle.sandbox.is_some()
             && reconcile.admission == ReconcileAdmission::Deferred
-            && self.lifecycle.invalidation.as_ref().is_some_and(|dirty| {
-                dirty.needs_projection_admission(self, tree, store, environment)
-            })
+            && self
+                .bundle
+                .lifecycle
+                .invalidation
+                .as_ref()
+                .is_some_and(|dirty| {
+                    dirty.needs_projection_admission(self, tree, store, environment)
+                })
     }
 
     fn needs_portal_admission(
@@ -528,6 +548,7 @@ impl MountedBundle {
         // A host interaction scope can share its overlay budget across trusted bundles.
         reconcile.admission == ReconcileAdmission::Deferred
             && self
+                .bundle
                 .lifecycle
                 .invalidation
                 .as_ref()
@@ -542,15 +563,20 @@ impl MountedBundle {
         environment: Option<crate::SurfaceEnvironment>,
         reconcile: BundleReconcile<'_>,
     ) -> Result<Option<Box<PreparedReload>>, BundleError> {
-        let adapters = adapters.unwrap_or(&self.virtual_adapters);
+        let adapters = adapters.unwrap_or(&self.host.virtual_adapters);
         // These projections can reject an update without a change in topology.
         let project_in_staging =
             self.needs_projection_admission(tree, store, environment, reconcile)
                 || self.needs_portal_admission(tree, store, environment, reconcile);
         let dependencies_current = self.structure_dependencies_current(tree, store, environment);
-        let adapters_current = self.virtual_revisions.iter().all(|(adapter, &revision)| {
-            adapters.get(adapter).map(super::adapter_revision) == revision
-        }) && !self.edit_pins_expired(tree);
+        let adapters_current = self
+            .bundle
+            .virtual_revisions
+            .iter()
+            .all(|(adapter, &revision)| {
+                adapters.get(adapter).map(super::adapter_revision) == revision
+            })
+            && !self.edit_pins_expired(tree);
         if !reconcile.reset
             && !reconcile.force
             && !project_in_staging
@@ -560,8 +586,8 @@ impl MountedBundle {
             self.admit_live_choreography(tree, store, environment)?;
             return Ok(None);
         }
-        let scopes = if self.scoped_tree.is_some()
-            && self.mods.is_empty()
+        let scopes = if self.scratch.scoped_tree.is_some()
+            && self.host.mods.is_empty()
             && !reconcile.reset
             && !reconcile.force
             && !project_in_staging
@@ -569,11 +595,15 @@ impl MountedBundle {
             && adapters_current
             && reconcile.inherited_themes.is_none()
         {
-            self.lifecycle.invalidation.as_ref().and_then(|dirty| {
-                (!dirty.has_missing_visible(self, tree, store))
-                    .then(|| dirty.changed_scopes(self))
-                    .flatten()
-            })
+            self.bundle
+                .lifecycle
+                .invalidation
+                .as_ref()
+                .and_then(|dirty| {
+                    (!dirty.has_missing_visible(self, tree, store))
+                        .then(|| dirty.changed_scopes(self))
+                        .flatten()
+                })
         } else {
             None
         };
@@ -600,6 +630,7 @@ impl MountedBundle {
     ) -> Result<Box<PreparedReload>, BundleError> {
         let input_roles = reconcile.input_seats.map(|input| input.roles());
         let fields: Vec<_> = self
+            .bundle
             .record_fields
             .iter()
             .map(|(&ty, fields)| {
@@ -614,20 +645,24 @@ impl MountedBundle {
             .collect();
         let options = BundleMountOptions {
             extern_paths: &self
+                .bundle
                 .bus
                 .externs
                 .values()
                 .map(|entry| entry.path)
                 .collect::<Vec<_>>(),
             actions: &self
+                .bundle
                 .bus
                 .action_keys
                 .keys()
                 .map(|name| name.as_str())
                 .collect::<Vec<_>>(),
-            tags: &self.tags,
-            allow_incomplete_parameters: self.entry.allow_incomplete_parameters,
+            tags: &self.bundle.tags,
+            allow_incomplete_parameters: self.host.inputs.entry.allow_incomplete_parameters,
             parameters: &self
+                .host
+                .inputs
                 .entry
                 .parameters
                 .iter()
@@ -637,78 +672,107 @@ impl MountedBundle {
                 .iter()
                 .map(|(ty, fields)| (*ty, fields.as_slice()))
                 .collect::<Vec<_>>(),
-            package: self.entry.package_name.as_deref(),
+            package: self.host.inputs.entry.package_name.as_deref(),
             schema_names: &self
+                .host
+                .inputs
                 .entry
                 .schema_names
                 .iter()
                 .map(|name| name.as_str())
                 .collect::<Vec<_>>(),
-            environment: environment.or(self.host_environment),
-            input_roles: input_roles.as_deref().unwrap_or(&self.input_roles),
+            environment: environment.or(self.host.host_environment),
+            input_roles: input_roles
+                .as_deref()
+                .unwrap_or(&self.host.inputs.input_roles),
             presentation_seat: reconcile
                 .input_seats
-                .map_or(self.presentation_seat, |input| input.presentation.0),
+                .map_or(self.host.inputs.presentation_seat, |input| {
+                    input.presentation.0
+                }),
             virtual_adapters: Some(adapters),
-            virtual_measured_capacity: self.virtual_measured_capacity,
+            virtual_measured_capacity: self.host.inputs.virtual_measured_capacity,
             textures: &self
+                .host
+                .inputs
                 .textures
                 .iter()
                 .map(|(&digest, &texture)| (digest, texture))
                 .collect::<Vec<_>>(),
             icons: &self
+                .host
+                .inputs
                 .icons
                 .iter()
                 .map(|(&digest, icon)| (digest, icon.clone()))
                 .collect::<Vec<_>>(),
             named_icons: &self
+                .host
+                .inputs
                 .named_icons
                 .iter()
                 .map(|(name, icon)| (name.as_str(), icon.clone()))
                 .collect::<Vec<_>>(),
             cursors: &self
+                .host
+                .inputs
                 .cursors
                 .iter()
                 .map(|(&digest, &cursor)| (digest, cursor))
                 .collect::<Vec<_>>(),
             materials: &self
+                .bundle
                 .bus
                 .material_bindings
                 .values()
                 .cloned()
                 .collect::<Vec<_>>(),
-            profile: self.profile,
+            profile: self.host.inputs.profile,
             inherited_row_themes: reconcile
                 .inherited_themes
-                .unwrap_or(&self.inherited_row_themes),
-            sandbox: self.sandbox.as_ref().map(|sandbox| sandbox.policy.as_ref()),
-            namespace: self.sandbox.as_ref().map(|sandbox| &sandbox.namespace),
-            capture_properties: self.capture_properties,
+                .unwrap_or(&self.bundle.inherited_row_themes),
+            sandbox: self
+                .bundle
+                .sandbox
+                .as_ref()
+                .map(|sandbox| sandbox.policy.as_ref()),
+            namespace: self
+                .bundle
+                .sandbox
+                .as_ref()
+                .map(|sandbox| &sandbox.namespace),
+            capture_properties: self.host.inputs.capture_properties,
             parent: None,
             host_schema_hash: None,
         };
         let window_only = !reconcile.force
             && !reconcile.reset
             && !project_in_staging
-            && self.mods.is_empty()
-            && self.sandbox.is_none()
+            && self.host.mods.is_empty()
+            && self.bundle.sandbox.is_none()
             && reconcile
                 .controller_outputs
                 .is_none_or(super::ControllerOutputs::is_empty)
             && !self.virtual_rows_touch_ports()
-            && environment.or(self.host_environment) == self.environment
+            && environment.or(self.host.host_environment) == self.host.environment
             && self.structure_dependencies_current(tree, store, environment)
-            && self.lifecycle.invalidation.as_ref().is_some_and(|dirty| {
-                !dirty.paths_changed(self, store) && !dirty.environment_changed(self, tree, store)
-            })
+            && self
+                .bundle
+                .lifecycle
+                .invalidation
+                .as_ref()
+                .is_some_and(|dirty| {
+                    !dirty.paths_changed(self, store)
+                        && !dirty.environment_changed(self, tree, store)
+                })
             && (self.edit_pins_expired(tree)
-                || self.virtual_revisions.iter().any(|(id, &revision)| {
+                || self.bundle.virtual_revisions.iter().any(|(id, &revision)| {
                     adapters.get(id).map(super::adapter_revision) != revision
                 }));
         let frames = scopes.map(|scopes| self.scope_context_frames(scopes));
         self.prepare_reconciliation(
-            &self.bundle,
-            &self.entry.name,
+            &self.bundle.program,
+            &self.host.inputs.entry.name,
             (tree, store),
             options,
             BundleReconcile {
@@ -726,16 +790,19 @@ impl MountedBundle {
     }
 
     pub(super) fn virtual_rows_touch_ports(&self) -> bool {
-        self.virtual_windows
+        self.bundle
+            .virtual_windows
             .values()
             .flatten()
             .flat_map(|window| &window.rows)
             .any(|row| {
-                self.port_schedule.has_native_output_in(row.nodes.clone())
+                self.bundle
+                    .port_schedule
+                    .has_native_output_in(row.nodes.clone())
                     || row
                         .frames
                         .clone()
-                        .any(|frame| self.port_schedule.touches_frame(frame))
+                        .any(|frame| self.bundle.port_schedule.touches_frame(frame))
             })
     }
 
@@ -747,9 +814,13 @@ impl MountedBundle {
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
         self.structure_dependencies_current(tree, store, environment)
-            && self.virtual_revisions.iter().all(|(adapter, &revision)| {
-                adapters.get(adapter).map(super::adapter_revision) == revision
-            })
+            && self
+                .bundle
+                .virtual_revisions
+                .iter()
+                .all(|(adapter, &revision)| {
+                    adapters.get(adapter).map(super::adapter_revision) == revision
+                })
             && !self.edit_pins_expired(tree)
     }
 
@@ -759,22 +830,27 @@ impl MountedBundle {
         store: &DataStore,
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
-        let environment = environment.or(self.host_environment);
-        let direction = MountCommitPipeline::direction(tree, store, self.root);
-        let same_view =
-            self.structure_environment == environment && self.structure_direction == direction;
-        (match &self.lifecycle.invalidation {
+        let environment = environment.or(self.host.host_environment);
+        let direction = MountCommitPipeline::direction(tree, store, self.bundle.root);
+        let same_view = self.bundle.structure_environment == environment
+            && self.bundle.structure_direction == direction;
+        (match &self.bundle.lifecycle.invalidation {
             Some(dirty) => dirty.branches_match(self, store, tree, environment),
             None => {
-                (self.loop_dags.is_empty()
+                (self.bundle.loop_dags.is_empty()
                     || same_view
                         && self
+                            .bundle
                             .loop_revisions
                             .iter()
                             .all(|(&path, &revision)| store.revision(path) == revision))
-                    && self.branch_probe.matches(self, store, tree, environment)
+                    && self
+                        .scratch
+                        .branch_probe
+                        .matches(self, store, tree, environment)
             }
         }) && self
+            .bundle
             .lifecycle
             .invalidation
             .as_ref()
@@ -855,7 +931,7 @@ impl MountedBundle {
     }
 
     pub(crate) fn check_binary_replacement(&self) -> Result<(), BundleError> {
-        if self.source_mount.is_some() {
+        if self.host.source_mount.is_some() {
             return Err(BundleError::Mount {
                 code: "E205",
                 message: "a source mount must be reloaded through its compiled module",
@@ -908,7 +984,7 @@ impl MountedBundle {
         result?;
         Ok(impact.map_or_else(Default::default, |impact| {
             let report = impact.finish(self, tree, store);
-            self.reload_impact = Some(Box::new(report.clone()));
+            self.host.reload_impact = Some(Box::new(report.clone()));
             report
         }))
     }
@@ -921,28 +997,63 @@ impl MountedBundle {
         host_environment: Option<crate::SurfaceEnvironment>,
         adapters: Option<&VirtualAdapters>,
     ) -> Result<(), BundleError> {
-        match prepared {
-            PreparedBundleUpdate::Structure(prepared) => {
-                self.publish_reconciliation(*prepared, tree, store)
-            }
-            PreparedBundleUpdate::Presentation(prepared) => {
-                self.publish_presentation_reload(prepared, tree, store)?;
-                // Inactive providers are outside the presentation compatibility check.
-                if let Some(adapters) = adapters {
-                    self.virtual_adapters.copy_from(adapters);
-                } else {
-                    self.virtual_adapters = VirtualAdapters::default();
-                }
-                Ok(())
-            }
-            PreparedBundleUpdate::Window(_) | PreparedBundleUpdate::Themes(_) => {
-                Err(rom::INVALID.into())
-            }
-        }?;
-        self.host_environment = host_environment;
-        self.virtual_dirty = false;
-        self.children_dirty = false;
+        if matches!(
+            prepared,
+            PreparedBundleUpdate::Window(_) | PreparedBundleUpdate::Themes(_)
+        ) {
+            return Err(rom::INVALID.into());
+        }
+        self.publish_prepared(
+            tree,
+            store,
+            Some(prepared),
+            PublicationSource::Replacement(adapters),
+        )?;
+        self.host.host_environment = host_environment;
         Ok(())
+    }
+
+    pub(crate) fn publish_update(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        prepared: Option<PreparedBundleUpdate>,
+    ) -> Result<(), BundleError> {
+        self.publish_prepared(tree, store, prepared, PublicationSource::Flush)
+    }
+
+    fn publish_prepared(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        prepared: Option<PreparedBundleUpdate>,
+        source: PublicationSource<'_>,
+    ) -> Result<(), BundleError> {
+        use pipeline::MountCommitEnvelope;
+        let envelope = match prepared {
+            Some(PreparedBundleUpdate::Structure(plan)) => {
+                let flush = matches!(source, PublicationSource::Flush);
+                if flush {
+                    self.begin_flush(tree, store)?;
+                }
+                self.publish_reconciliation(*plan, tree, store)?;
+                if flush {
+                    self.reap_row_exits(tree, store);
+                }
+                return Ok(());
+            }
+            Some(PreparedBundleUpdate::Presentation(plan)) => MountCommitEnvelope::Presentation(
+                plan,
+                match source {
+                    PublicationSource::Flush => None,
+                    PublicationSource::Replacement(adapters) => adapters,
+                },
+            ),
+            Some(PreparedBundleUpdate::Window(plan)) => MountCommitEnvelope::Window(plan),
+            Some(PreparedBundleUpdate::Themes(plan)) => MountCommitEnvelope::Themes(plan),
+            None => MountCommitEnvelope::Projection,
+        };
+        MountCommitPipeline::publish(self, tree, store, envelope)
     }
 
     pub(crate) fn prepare_replacement(
@@ -956,6 +1067,16 @@ impl MountedBundle {
     ) -> Result<PreparedBundleUpdate, BundleError> {
         self.check_owner(tree, store)?;
         self.check_reload_header(bundle, options)?;
+        // Explicit replacement providers supersede the queue. Otherwise admit the
+        // requested snapshot, including inactive providers staged since the last flush.
+        let options = BundleMountOptions {
+            virtual_adapters: Some(
+                options
+                    .virtual_adapters
+                    .unwrap_or_else(|| self.requested_adapters()),
+            ),
+            ..options
+        };
         let mode = match reconcile.mode {
             ReconcileMode::Update | ReconcileMode::Reload => ReconcileMode::Reload,
             ReconcileMode::Streaming => ReconcileMode::Streaming,
@@ -986,7 +1107,7 @@ impl MountedBundle {
         bundle: &FretBundle,
         options: BundleMountOptions<'_>,
     ) -> Result<(), BundleError> {
-        if let Some(pin) = self.host_schema_pin
+        if let Some(pin) = self.host.inputs.host_schema_pin
             && bundle.host_schema_hash() != Some(pin)
         {
             return Err(fret_loader::LoadError::BindingOrVersionMismatch.into());
@@ -1093,26 +1214,26 @@ impl MountedBundle {
         store: &DataStore,
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
-        let dirty = self.lifecycle.invalidation.as_ref();
+        let dirty = self.bundle.lifecycle.invalidation.as_ref();
         if dirty.is_some_and(|dirty| {
             // Standalone flushes can close a layer in the same update as a
             // structural change, before any exit snapshot exists.
             dirty.has_dynamic_attachment()
                 || dirty.needs_portal_admission(self, tree, store, environment)
         }) || selection.frames.iter().any(|&frame| {
-            let instance = &self.instances[frame];
-            reads_lexical_direction(&self.bundle, instance, |anchor| anchor.is_some())
+            let instance = &self.bundle.instances[frame];
+            reads_lexical_direction(&self.bundle.program, instance, |anchor| anchor.is_some())
         }) {
             return false;
         }
         selection.indices.iter().all(|&scope| {
-            let parent = self.scopes[scope].parent;
-            let node = parent.map_or(self.root, |parent| self.nodes[parent].node);
+            let parent = self.bundle.scopes[scope].parent;
+            let node = parent.map_or(self.bundle.root, |parent| self.bundle.nodes[parent].node);
             // The staged range lacks its controller's other parts, a live
             // exit ancestor's snapshot, and pending lexical direction overrides.
             self.part_owner_index(parent).is_none()
                 && !tree.is_exiting_snapshot(node)
-                && !crate::store::in_closing_layer(tree, node, &self.closing_layers)
+                && !crate::store::in_closing_layer(tree, node, &self.scratch.closing_layers)
                 && !crate::store::in_closing_layer(tree, node, store.closing_layers())
                 && std::iter::successors(Some(node), |&node| tree.parent(node)).all(|node| {
                     tree.authored_layout_direction(node)
@@ -1133,30 +1254,38 @@ impl MountedBundle {
     ) -> bool {
         // A new handle in a surviving lexical frame can resolve an attachment
         // whose directive lies outside the staged range, including a parked portal.
-        self.lifecycle.invalidation.as_ref().is_some_and(|dirty| {
-            selection
-                .frames
+        self.bundle
+            .lifecycle
+            .invalidation
+            .as_ref()
+            .is_some_and(|dirty| {
+                selection
+                    .frames
+                    .iter()
+                    .zip(candidate.bundle.instances.iter())
+                    .any(|(&live, staged)| {
+                        staged
+                            .handles
+                            .keys()
+                            .any(|&hash| dirty.attachment_reads_handle(live, hash))
+                    })
+            })
+            || selection
+                .indices
                 .iter()
-                .zip(candidate.instances.iter())
-                .any(|(&live, staged)| {
-                    staged
-                        .handles
-                        .keys()
-                        .any(|&hash| dirty.attachment_reads_handle(live, hash))
-                })
-        }) || selection
-            .indices
-            .iter()
-            .any(|&scope| self.scopes[scope].parent.is_some())
-            && candidate
-                .instances
-                .iter()
-                .skip(selection.frames.len())
-                .any(|instance| {
-                    // A missing staged anchor here represents the lexical boundary.
-                    // Keep value bindings that read it in the complete candidate.
-                    reads_lexical_direction(&candidate.bundle, instance, |anchor| anchor.is_none())
-                })
+                .any(|&scope| self.bundle.scopes[scope].parent.is_some())
+                && candidate
+                    .bundle
+                    .instances
+                    .iter()
+                    .skip(selection.frames.len())
+                    .any(|instance| {
+                        // A missing staged anchor here represents the lexical boundary.
+                        // Keep value bindings that read it in the complete candidate.
+                        reads_lexical_direction(&candidate.bundle.program, instance, |anchor| {
+                            anchor.is_none()
+                        })
+                    })
     }
 }
 
@@ -1172,17 +1301,23 @@ impl MountedBundle {
         reconcile: BundleReconcile<'_>,
     ) -> Result<(Box<Self>, scoped::Staging), BundleError> {
         options.parent = None;
-        let adapters = options.virtual_adapters.cloned().unwrap_or_default();
+        let empty = VirtualAdapters::default();
+        let adapters = options.virtual_adapters.unwrap_or(&empty);
         let mut edit_pins = EditPins::default();
         if !reconcile.reset {
-            for (adapter, windows) in &self.virtual_windows {
-                if self.virtual_revisions.get(adapter).copied().flatten()
+            for (adapter, windows) in &self.bundle.virtual_windows {
+                if self
+                    .bundle
+                    .virtual_revisions
+                    .get(adapter)
+                    .copied()
+                    .flatten()
                     != adapters.get(adapter).map(super::adapter_revision)
                 {
                     self.capture_edit_pins(
                         tree,
                         adapter,
-                        &adapters,
+                        adapters,
                         reconcile.mode,
                         &mut edit_pins,
                     )?;
@@ -1205,14 +1340,10 @@ impl MountedBundle {
             edit_pins: Some(&edit_pins),
             prior_tree: Some(tree),
             restricted_interaction: options.sandbox.is_some()
-                || !tree.same_interaction_mount(self.root, NodeId::default()),
+                || !tree.same_interaction_mount(self.bundle.root, NodeId::default()),
             ..reconcile
         };
-        let options = BundleMountOptions {
-            virtual_adapters: Some(&adapters),
-            ..options
-        };
-        let mut staging = scoped::Staging::new(tree, store, self.root);
+        let mut staging = scoped::Staging::new(tree, store, self.bundle.root);
         let mut candidate = bundle.mount_candidate(
             entry,
             staging.tree_mut()?,
@@ -1220,17 +1351,18 @@ impl MountedBundle {
             options,
             Some((self, reconcile)),
         )?;
-        candidate.host_environment = self.host_environment;
-        candidate.lifecycle.tables.virtual_placements.clear();
-        candidate.lifecycle.tables.virtual_scrolls.clear();
-        for (adapter, windows) in &mut candidate.virtual_windows {
+        candidate.bundle.lifecycle.tables.virtual_placements.clear();
+        candidate.bundle.lifecycle.tables.virtual_scrolls.clear();
+        for (adapter, windows) in &mut candidate.bundle.virtual_windows {
             let next = candidate
+                .host
                 .virtual_adapters
                 .get(adapter)
                 .ok_or(rom::INVALID)?;
             for window in windows {
                 window.geometry = WindowGeometry::default();
                 if let Some((prior, old)) = self
+                    .bundle
                     .virtual_windows
                     .get(adapter)
                     .and_then(|windows| {
@@ -1239,10 +1371,10 @@ impl MountedBundle {
                                 == window.identity.key(reconcile.mode)
                         })
                     })
-                    .zip(self.virtual_adapters.get(adapter))
+                    .zip(self.host.virtual_adapters.get(adapter))
                     && let Some(parent) = prior.parent
                 {
-                    let parent = self.nodes[parent].node;
+                    let parent = self.bundle.nodes[parent].node;
                     window.geometry.restore_from(
                         prior,
                         old,
@@ -1253,7 +1385,7 @@ impl MountedBundle {
                         },
                         ReadingView {
                             scroll: tree.scroll_offset(parent),
-                            axes: prior.scroll_axes(&self.nodes, tree),
+                            axes: prior.scroll_axes(&self.bundle.nodes, tree),
                             layout: tree.surface_geometry_revision(parent),
                         },
                     )?;
@@ -1261,15 +1393,15 @@ impl MountedBundle {
             }
         }
         if reconcile.input_seats.is_none() {
-            for (&seat, &generation) in &self.seat_generations {
-                if let Some(next) = candidate.seat_generations.get_mut(&seat) {
+            for (&seat, &generation) in &self.host.inputs.seat_generations {
+                if let Some(next) = candidate.host.inputs.seat_generations.get_mut(&seat) {
                     *next = generation;
                 }
             }
         }
         let staged = staging.tree_mut()?;
         let mut prior_ids = Vec::new();
-        for layer in &self.mods {
+        for layer in &self.host.mods {
             if !layer.active
                 || tree.mod_runtime_state(layer.id) != Some(super::ModRuntimeState::Active)
             {
@@ -1283,32 +1415,34 @@ impl MountedBundle {
         }
         // The initial refresh settled lexical inputs. Restored geometry and Mods
         // can still change that projection before admission.
-        if !candidate.virtual_windows.is_empty() || !prior_ids.is_empty() {
+        if !candidate.bundle.virtual_windows.is_empty() || !prior_ids.is_empty() {
             candidate.refresh(staged, store)?;
             candidate.link_choreography(staged, store)?;
             candidate.install_layout_scopes(staged, store, Some(self))?;
         }
         candidate.install_queries(staged, store)?;
         if reconcile.input_seats.is_none() {
-            for (role, seat) in &candidate.input_roles {
+            for (role, seat) in &candidate.host.inputs.input_roles {
                 let generation = self
+                    .host
+                    .inputs
                     .input_roles
                     .iter()
                     .any(|(prior_role, prior_seat)| (prior_role, prior_seat) == (role, seat))
-                    .then(|| self.role_generations.get(role).copied())
+                    .then(|| self.host.inputs.role_generations.get(role).copied())
                     .flatten();
-                if let Some(next) = candidate.role_generations.get_mut(role) {
+                if let Some(next) = candidate.host.inputs.role_generations.get_mut(role) {
                     *next = generation.unwrap_or_else(|| tree.input_seat_generation(*seat));
                 }
             }
-            candidate.presentation_seat_generation =
-                if candidate.presentation_seat == self.presentation_seat {
-                    self.presentation_seat_generation
+            candidate.host.inputs.presentation_seat_generation =
+                if candidate.host.inputs.presentation_seat == self.host.inputs.presentation_seat {
+                    self.host.inputs.presentation_seat_generation
                 } else {
-                    tree.input_seat_generation(candidate.presentation_seat)
+                    tree.input_seat_generation(candidate.host.inputs.presentation_seat)
                 };
         }
-        for (layer, (staged, prior)) in candidate.mods.iter_mut().zip(prior_ids) {
+        for (layer, (staged, prior)) in candidate.host.mods.iter_mut().zip(prior_ids) {
             if layer.id != staged {
                 return Err(rom::INVALID.into());
             }

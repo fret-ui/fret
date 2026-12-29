@@ -110,6 +110,7 @@ impl BundleMaterialBinding {
                             } else {
                                 input
                                     .mount
+                                    .bundle
                                     .record_fields
                                     .get(&value.ty())?
                                     .iter()
@@ -163,14 +164,14 @@ pub(super) fn project(
                 let name = value.as_text()?.resolve(tree, bundle.text_bytes())?;
                 if input.layer.is_none() {
                     let layout =
-                        input.mount.bus.materials.iter().find(|layout| {
+                        input.mount.bundle.bus.materials.iter().find(|layout| {
                             layout.material_name_hash == blake3_64(name.as_bytes())
                         })?;
                     if (layout.param_schema_hash != 0) != params.is_some() {
                         return None;
                     }
                 }
-                input.mount.bus.material_bindings.get(name)
+                input.mount.bundle.bus.material_bindings.get(name)
             },
         )
         .ok()

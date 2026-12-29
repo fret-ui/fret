@@ -8,8 +8,7 @@ pub(crate) use publication::MountWorkspace;
 
 use super::{
     CompiledModule, CustomTagSpec, MountDelta, MountOptions, MountOwnership, VirtualAdapterError,
-    VirtualAdapterSnapshot, VirtualAdapters, VirtualItemKey, VirtualKeyLease, VirtualRowLease,
-    canonical_property,
+    VirtualAdapters, VirtualItemKey, VirtualKeyLease, VirtualRowLease, canonical_property,
 };
 use super::{GpuAdmissionBudget, InstanceId, admission};
 use crate::asset::ResourceStatus;
@@ -26,7 +25,7 @@ pub use controller::{
     ControllerAnchor, ControllerCandidate, ControllerProjections, MountAdmission, MountPublication,
     ResidentMountCandidate,
 };
-use fret_core::{ActionId, EventKind, NodeId, SeatId, TreeId, UiTree};
+use fret_core::{ActionId, EventKind, NodeId, SeatId, UiTree};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use smol_str::{SmolStr, format_smolstr};
@@ -141,17 +140,16 @@ pub(crate) struct SourceMount {
 
 impl MountedBundle {
     fn require_source(&self) -> Checked<&SourceMount> {
-        self.source_mount
-            .as_deref()
+        self.source_mount()
             .ok_or_else(|| invalid(Span::default(), "mount has no source module").into())
     }
     #[allow(clippy::expect_used)]
     fn source_info(&self) -> &SourceMount {
-        self.source_mount.as_deref().expect("source mount")
+        self.source_mount().expect("source mount")
     }
     #[allow(clippy::expect_used)]
     fn source_info_mut(&mut self) -> &mut SourceMount {
-        self.source_mount.as_deref_mut().expect("source mount")
+        self.source_mount_mut().expect("source mount")
     }
     pub(super) fn token(&self) -> MountToken {
         self.source_info().registration.token
@@ -225,7 +223,9 @@ impl MountedBundle {
             return false;
         }
         let changed = self.stage_children_mounted(node, mounted);
-        self.children_dirty |= changed;
+        if changed {
+            self.mark_children_dirty();
+        }
         changed
     }
 
@@ -233,7 +233,7 @@ impl MountedBundle {
         pub(crate) fn surface_token_path(&self, store: &DataStore, node: NodeId, name: &str) -> Option<PathId> = {
             self.ensure_mounted(store).ok()?;
             (node == self.root() || self.is_live_node(node)).then_some(())?;
-            store.surface_environment_path(self.tree, self.presenting_surface(), name)
+            store.surface_environment_path(self.tree_id(), self.presenting_surface(), name)
         };
         pub(crate) fn design_token_path(&self, store: &DataStore, node: NodeId, name: &str, fallback: Option<&str>) -> Option<PathId> = {
             self.ensure_mounted(store).ok()?;
@@ -241,9 +241,9 @@ impl MountedBundle {
         };
         pub(crate) fn source(&self) -> Option<&Arc<UiBlueprint>> = Some(&self.module()?.source);
         fn check_store(&self, store: &DataStore) -> Result<()> =
-            Span::default().ensure(self.store == store.id(), "mount belongs to a different DataStore");
+            Span::default().ensure(self.store_id() == store.id(), "mount belongs to a different DataStore");
         fn check_patch_owner(&self, tree: &UiTree, store: &DataStore) -> Result<()> = {
-            Span::default().ensure(self.tree == tree.id(), "mount belongs to a different UI tree")?;
+            Span::default().ensure(self.tree_id() == tree.id(), "mount belongs to a different UI tree")?;
             self.check_store(store)
         };
         /// Returns the last published status of a declared texture, even while the node is hidden.
@@ -353,7 +353,7 @@ impl MountedBundle {
         store: &DataStore,
         action: &fret_core::UiAction,
     ) -> Option<super::VirtualWriteScope> {
-        (action.surface().tree == self.tree).then_some(())?;
+        (action.surface().tree == self.tree_id()).then_some(())?;
         let fret_core::UiAction::SetPath { source, .. } = action else {
             return None;
         };
@@ -705,8 +705,7 @@ impl MountedBundle {
     }
 
     pub(crate) fn registered_source(&self) -> Option<(MountToken, NodeId)> {
-        self.source_mount
-            .as_ref()
+        self.source_mount()
             .map(|s| (s.registration.token, s.surface))
     }
 
@@ -725,7 +724,7 @@ impl MountedBundle {
 
     pub(crate) fn ensure_mounted(&self, store: &DataStore) -> Checked<()> {
         Span::default().ensure(
-            self.store == store.id(),
+            self.store_id() == store.id(),
             "mount belongs to a different DataStore",
         )?;
         if self.root() == NodeId::default()

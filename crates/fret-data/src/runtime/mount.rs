@@ -44,7 +44,7 @@ mod virtual_window;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use fret_core::{
@@ -529,7 +529,7 @@ impl MountedBundle {
     pub fn controller_revision(&self) -> ControllerRevision {
         ControllerRevision(match self.module() {
             Some(module) => ProgramIdentity::Source(Arc::downgrade(module)),
-            None => ProgramIdentity::Binary(self.bundle.image_ref()),
+            None => ProgramIdentity::Binary(self.bundle.program.image_ref()),
         })
     }
 
@@ -539,7 +539,7 @@ impl MountedBundle {
             (ProgramIdentity::Source(previous), Some(module)) => {
                 previous.as_ptr() == Arc::as_ptr(module)
             }
-            (ProgramIdentity::Binary(previous), None) => previous.matches(&self.bundle),
+            (ProgramIdentity::Binary(previous), None) => previous.matches(&self.bundle.program),
             _ => false,
         }
     }
@@ -1281,80 +1281,43 @@ struct EntryInputs {
 
 /// A verified App instantiated in one tree and one data store.
 pub struct MountedBundle {
-    // Present only while constructing a replacement, then transferred into ReloadPlan.
-    prior_indices: Option<Arc<reload::PriorIndices>>,
-    pub(crate) bundle: FretBundle,
-    rom: Arc<Templates>,
-    pools: Arc<Pools>,
-    root: NodeId,
-    pub(crate) tree: TreeId,
-    pub(crate) store: StoreId,
-    pub(crate) lifetime: Arc<()>,
-    bus: HostBus,
-    nodes: Slots<Retained>,
-    lifecycle: NodeLifecycle,
-    row_exits: Vec<reload::RowExit>,
-    exit_removals: Vec<NodeId>,
-    closing_layers: SmallVec<[NodeId; 4]>,
-    presence_changes: SmallVec<[NodeId; 4]>,
-    computed_readbacks_dirty: SmallVec<[u16; 4]>,
-    computed_faults: FxHashMap<u16, vm::VmFault>,
-    token_readbacks: token_readback::Readbacks,
-    pub(crate) capture_properties: bool,
-    property_scratch: Vec<inspection::PropertySample>,
-    preview_paint: Vec<fret_core::MotionSampleLease>,
-    keyed_capture: dirty::KeyedCapture,
-    last_flush_nodes: usize,
-    lower_faults: style::LowerFaults,
-    motion_faults: [usize; 2],
-    instances: Slots<Instance>,
-    port_schedule: ports::Schedule,
-    pub(crate) source_mount: Option<Box<crate::patch::SourceMount>>,
-    pub(crate) reload_impact: Option<Box<crate::patch::PatchImpactReport>>,
-    pub(crate) virtual_dirty: bool,
-    pub(crate) children_dirty: bool,
-    staged_virtual: Option<Box<VirtualAdapters>>,
-    binding_mount: Option<MountToken>,
-    structural_reads: BTreeSet<WriteTarget>,
-    structural_theme_schemas: [u64; 4],
-    structural_paths: BTreeSet<PathId>,
-    has_structure: bool,
-    branches: Vec<build::Branch>,
-    scopes: Vec<build::StructureScope>,
-    scoped_tree: Option<reload::ScopeScratch>,
-    keyed_scratch: std::sync::Mutex<reload::KeyedLoopScratch>,
-    sparse_scopes: bool,
-    dormant_children: FxHashSet<u64>,
-    branch_probe: ports::BranchProbe,
-    loop_reads: BTreeSet<WriteTarget>,
-    loop_revisions: BTreeMap<PathId, Option<u64>>,
-    loop_dags: Vec<build::LoopRead>,
-    structure_environment: Option<SurfaceEnvironment>,
-    structure_direction: fret_core::Direction,
-    row_admission: Option<row_pool::RowAdmissionState>,
-    virtual_adapters: VirtualAdapters,
-    virtual_update_scratch: std::sync::Mutex<reload::VirtualUpdateScratch>,
-    virtual_measured_capacity: Option<usize>,
-    virtual_sources: Arc<BTreeMap<u16, build::VirtualSource>>,
-    virtual_revisions: BTreeMap<SmolStr, Option<VirtualRevision>>,
-    virtual_windows: BTreeMap<SmolStr, SmallVec<[build::VirtualWindow; 1]>>,
-    structural_virtual_rows: BTreeSet<usize>,
-    virtual_budgets: BTreeMap<usize, BTreeMap<SmolStr, crate::patch::WindowBudget>>,
-    virtual_row_roots: BTreeMap<usize, build::VirtualRowRoot>,
-    structure_generation: u64,
-    entry: EntryInputs,
-    inherited_row_themes: SmallVec<[u64; 4]>,
-    globals: FxHashMap<u16, UiValue>,
-    record_fields: Arc<BTreeMap<u16, Vec<SmolStr>>>,
-    tags: Vec<crate::patch::TagSpec>,
-    profile: MountProfile,
-    sandbox: Option<Sandbox>,
-    sandbox_surface: Option<NodeId>,
-    sandbox_gpu: GpuAdmissionBudget,
-    sandbox_retained_gpu: GpuAdmissionBudget,
+    host: MountHostState,
+    bundle: Box<MountedImage>,
+    scratch: MountScratch,
+}
+
+#[derive(Default)]
+struct StagedVirtual {
+    adapters: Option<Box<VirtualAdapters>>,
+    dirty: bool,
+}
+
+/// Host bindings, leases and observation history outlive a tree image.
+struct MountHostState {
+    tree: TreeId,
+    store: StoreId,
+    lifetime: Arc<()>,
+    source_mount: Option<Box<crate::patch::SourceMount>>,
+    reload_impact: Option<Box<crate::patch::PatchImpactReport>>,
+    inputs: MountInputs,
     sandbox_gpu_lease: Option<MountRegistration>,
     environment: Option<SurfaceEnvironment>,
     host_environment: Option<SurfaceEnvironment>,
+    mods: Vec<ModLayer>,
+    mod_frame_usage: Vec<ModFrameUsage>,
+    mod_removals: Option<fret_core::RemovalCursor>,
+    staged_virtual: StagedVirtual,
+    binding_mount: Option<MountToken>,
+    lower_faults: style::LowerFaults,
+    motion_faults: [usize; 2],
+    virtual_adapters: VirtualAdapters,
+}
+
+/// Options that can be renegotiated together by an admitted replacement.
+struct MountInputs {
+    capture_properties: bool,
+    entry: EntryInputs,
+    profile: MountProfile,
     host_schema_pin: Option<[u8; 16]>,
     input_roles: Vec<(SmolStr, fret_core::SeatId)>,
     role_generations: BTreeMap<SmolStr, u64>,
@@ -1366,23 +1329,156 @@ pub struct MountedBundle {
     named_icons: BTreeMap<SmolStr, fret_render::Icon>,
     cursors: BTreeMap<[u8; 16], fret_core::CursorIcon>,
     package: Option<[u8; 16]>,
-    mods: Vec<ModLayer>,
+    virtual_measured_capacity: Option<usize>,
+}
+
+/// Compiled and retained state with a single publication lifetime.
+struct MountedImage {
+    row_admission: Option<row_pool::RowAdmissionState>,
+    prior_indices: Option<Arc<reload::PriorIndices>>,
+    program: FretBundle,
+    rom: Arc<Templates>,
+    pools: Arc<Pools>,
+    root: NodeId,
+    bus: HostBus,
+    nodes: Slots<Retained>,
+    lifecycle: NodeLifecycle,
+    instances: Slots<Instance>,
+    port_schedule: ports::Schedule,
+    structural_reads: BTreeSet<WriteTarget>,
+    structural_theme_schemas: [u64; 4],
+    structural_paths: BTreeSet<PathId>,
+    has_structure: bool,
+    branches: Vec<build::Branch>,
+    scopes: Vec<build::StructureScope>,
+    sparse_scopes: bool,
+    dormant_children: FxHashSet<u64>,
+    loop_reads: BTreeSet<WriteTarget>,
+    loop_revisions: BTreeMap<PathId, Option<u64>>,
+    loop_dags: Vec<build::LoopRead>,
+    structure_environment: Option<SurfaceEnvironment>,
+    structure_direction: fret_core::Direction,
+    virtual_sources: Arc<BTreeMap<u16, build::VirtualSource>>,
+    virtual_revisions: BTreeMap<SmolStr, Option<VirtualRevision>>,
+    virtual_windows: BTreeMap<SmolStr, SmallVec<[build::VirtualWindow; 1]>>,
+    structural_virtual_rows: BTreeSet<usize>,
+    virtual_budgets: BTreeMap<usize, BTreeMap<SmolStr, crate::patch::WindowBudget>>,
+    virtual_row_roots: BTreeMap<usize, build::VirtualRowRoot>,
+    structure_generation: u64,
+    inherited_row_themes: SmallVec<[u64; 4]>,
+    globals: FxHashMap<u16, UiValue>,
+    record_fields: Arc<BTreeMap<u16, Vec<SmolStr>>>,
+    tags: Vec<crate::patch::TagSpec>,
+    sandbox: Option<Sandbox>,
+    sandbox_surface: Option<NodeId>,
+    sandbox_gpu: GpuAdmissionBudget,
+    sandbox_retained_gpu: GpuAdmissionBudget,
     motion_generation: u64,
     choreography: Vec<choreography::Declaration>,
-    mod_frame_usage: Vec<ModFrameUsage>,
-    mod_removals: Option<fret_core::RemovalCursor>,
     end: PoolRelocationBase,
     usage: StaticAdmissionSummary,
     schema_count: u16,
+}
+
+/// Reusable working storage. Image-indexed observations are rebased on commit.
+#[derive(Default)]
+struct MountScratch {
+    children_dirty: bool,
+    staged_text_hashes: SmallVec<[(NodeId, u64); 4]>,
+    property_scratch: Vec<inspection::PropertySample>,
+    preview_paint: Vec<fret_core::MotionSampleLease>,
+    // Transactional admission takes a shared mount reference. Only checkout of
+    // reusable buffers needs synchronization. Accepted plans own their buffers.
+    keyed: ScratchPool<reload::KeyedLoopScratch>,
+    window: ScratchPool<reload::VirtualUpdateScratch>,
+    scoped_tree: Option<reload::ScopeScratch>,
+    row_exits: Vec<reload::RowExit>,
+    exit_removals: Vec<NodeId>,
+    closing_layers: SmallVec<[NodeId; 4]>,
+    presence_changes: SmallVec<[NodeId; 4]>,
+    computed_readbacks_dirty: SmallVec<[u16; 4]>,
+    computed_faults: FxHashMap<u16, vm::VmFault>,
+    token_readbacks: token_readback::Readbacks,
+    branch_probe: ports::BranchProbe,
+    last_flush_nodes: usize,
+}
+
+trait ScratchBuffer: Default {
+    fn clear_on_return(&mut self);
+}
+
+fn recycle_buffer<T>(pool: &Mutex<SmallVec<[T; 1]>>, value: T) {
+    let mut buffers = pool.lock().unwrap_or_else(PoisonError::into_inner);
+    if buffers.len() < 2 {
+        buffers.push(value);
+    }
+}
+
+struct LocalScratch<'a, T: ScratchBuffer> {
+    pool: &'a Mutex<SmallVec<[T; 1]>>,
+    value: T,
+}
+
+impl<'a, T: ScratchBuffer> LocalScratch<'a, T> {
+    fn checkout(pool: &'a Mutex<SmallVec<[T; 1]>>) -> Self {
+        let value = pool.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        Self {
+            pool,
+            value: value.unwrap_or_default(),
+        }
+    }
+}
+
+impl<T: ScratchBuffer> Drop for LocalScratch<'_, T> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.value.clear_on_return();
+            recycle_buffer(self.pool, std::mem::take(&mut self.value));
+        }
+    }
+}
+
+type ScratchBuffers<T> = Arc<Mutex<SmallVec<[Box<T>; 1]>>>;
+
+#[derive(Default)]
+struct ScratchPool<T> {
+    buffers: OnceLock<ScratchBuffers<T>>,
+}
+
+struct ScratchLease<T: ScratchBuffer> {
+    buffers: ScratchBuffers<T>,
+    buffer: Option<Box<T>>,
+}
+
+impl<T: ScratchBuffer> ScratchPool<T> {
+    fn checkout(&self) -> ScratchLease<T> {
+        let buffers = self.buffers.get_or_init(Default::default);
+        let buffer = buffers.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        ScratchLease {
+            buffers: Arc::clone(buffers),
+            buffer: Some(buffer.unwrap_or_default()),
+        }
+    }
+}
+
+impl<T: ScratchBuffer> Drop for ScratchLease<T> {
+    fn drop(&mut self) {
+        if !std::thread::panicking()
+            && let Some(mut buffer) = self.buffer.take()
+        {
+            buffer.clear_on_return();
+            recycle_buffer(&self.buffers, buffer);
+        }
+    }
 }
 
 impl std::fmt::Debug for MountedBundle {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("MountedBundle")
-            .field("root", &self.root)
-            .field("node_count", &self.nodes.len())
-            .field("mod_count", &self.mods.len())
+            .field("root", &self.bundle.root)
+            .field("node_count", &self.bundle.nodes.len())
+            .field("mod_count", &self.host.mods.len())
             .finish_non_exhaustive()
     }
 }
@@ -1516,19 +1612,19 @@ impl FretBundle {
             None,
             Some(InitialSurface(presenting_surface)),
         )?;
-        mount.host_environment = host_environment;
-        mount.sandbox_surface = surface;
+        mount.host.host_environment = host_environment;
+        mount.bundle.sandbox_surface = surface;
         let cold_publish = tree.with_style_reconciliation(|tree| {
             reload::MountCommitPipeline::publish_cold(&mut mount, tree, store)
         });
         if let Err(error) = cold_publish {
             mount.forget_choreography(store);
             mount.remove_sandbox_gpu_lease(store);
-            let _ = tree.remove_subtree(mount.root);
+            let _ = tree.remove_subtree(mount.bundle.root);
             store.action_interner_mut().rollback(checkpoint);
             return Err(error);
         }
-        mount.presence_changes.clear();
+        mount.scratch.presence_changes.clear();
         Ok(*mount)
     }
 
@@ -1555,14 +1651,14 @@ impl FretBundle {
         self.check_app_header(options)?;
         let previous = prior.map(|(mount, _)| mount);
         let sandbox = Sandbox::for_bundle(
-            previous.and_then(|mount| mount.sandbox.as_ref()),
+            previous.and_then(|mount| mount.bundle.sandbox.as_ref()),
             options.sandbox,
             options.namespace,
         )
         .map_err(BundleError::Sandbox)?;
-        let same_image = previous.filter(|mount| self.same_image(&mount.bundle));
+        let same_image = previous.filter(|mount| self.same_image(&mount.bundle.program));
         let rom = if let Some(prior) = same_image {
-            Arc::clone(&prior.rom)
+            Arc::clone(&prior.bundle.rom)
         } else {
             Arc::new(Templates::read(self)?)
         };
@@ -1587,13 +1683,15 @@ impl FretBundle {
         let base = PoolRelocationBase::default();
         let pools = if let Some(prior) = same_image.filter(|prior| {
             prior
+                .host
+                .inputs
                 .entry
                 .schema_names
                 .iter()
                 .map(SmolStr::as_str)
                 .eq(options.schema_names.iter().copied())
         }) {
-            Arc::clone(&prior.pools)
+            Arc::clone(&prior.bundle.pools)
         } else {
             let pools = Pools::read(self, &rom, options.schema_names, true)?;
             pools.verify_bindings(
@@ -1606,7 +1704,7 @@ impl FretBundle {
         let end = pools::advance(base, pools.counts)?;
         let schema_count = pools.schema_count;
         let virtual_sources = if let Some(prior) = same_image {
-            Arc::clone(&prior.virtual_sources)
+            Arc::clone(&prior.bundle.virtual_sources)
         } else {
             Arc::new(build::virtual_sources(self, &rom)?)
         };
@@ -1618,7 +1716,7 @@ impl FretBundle {
             store,
             (options, sandbox.as_ref()),
             &record_fields,
-            previous.map(|mount| &mount.bus),
+            previous.map(|mount| &mount.bundle.bus),
         ) {
             Ok(bus) => bus,
             Err(error) => {
@@ -1652,11 +1750,11 @@ impl FretBundle {
             },
         );
         let result = (|| {
-            if let Some(parent) = options.parent.filter(|_| mounted.sandbox.is_none()) {
+            if let Some(parent) = options.parent.filter(|_| mounted.bundle.sandbox.is_none()) {
                 tree.append_child(parent, root).map_err(tree_error)?;
             }
             if initial.is_some() {
-                mounted.structure_direction = staging.as_ref().map_or_else(
+                mounted.bundle.structure_direction = staging.as_ref().map_or_else(
                     || {
                         reload::MountCommitPipeline::direction(
                             tree,
@@ -1677,7 +1775,7 @@ impl FretBundle {
             )?;
             if previous.is_none() {
                 mounted.check_sandbox_expansion()?;
-                mounted.sandbox_gpu = mounted.preflight_sandbox_gpu()?;
+                mounted.bundle.sandbox_gpu = mounted.preflight_sandbox_gpu()?;
                 mounted.check_sandbox_surface(tree, options.parent, options.environment)?;
                 if let (Some(InitialSurface(surface)), Some(staging)) = (staging_surface, &staging)
                 {
@@ -1689,6 +1787,7 @@ impl FretBundle {
                         GpuAdmissionBudget::default(),
                     )?;
                     let scope_count = mounted
+                        .bundle
                         .nodes
                         .iter()
                         .filter(|node| node.theme_scope.is_some())
@@ -1696,22 +1795,22 @@ impl FretBundle {
                     if !tree.reserve_theme_scope_replacement(scope_count, |_| false) {
                         return Err(QUOTA.into());
                     }
-                    mounted.root = spawn_root(tree);
-                    live_root = Some(mounted.root);
+                    mounted.bundle.root = spawn_root(tree);
+                    live_root = Some(mounted.bundle.root);
                     mounted.publish_initial_nodes(staging, tree, store)?;
                 }
                 mounted.install_sandbox_scope(tree)?;
             } else if prior.is_some_and(|(_, reconcile)| reconcile.restricted_interaction) {
                 tree.set_mount_interaction_limits(
                     root,
-                    Arc::downgrade(&mounted.lifetime),
+                    Arc::downgrade(&mounted.host.lifetime),
                     usize::MAX,
                     usize::MAX,
                 )
                 .map_err(sandbox_interaction_error)?;
             }
-            if let Some(parent) = options.parent.filter(|_| mounted.sandbox.is_some()) {
-                tree.append_child(parent, mounted.root)
+            if let Some(parent) = options.parent.filter(|_| mounted.bundle.sandbox.is_some()) {
+                tree.append_child(parent, mounted.bundle.root)
                     .map_err(tree_error)?;
             }
             if prior.is_some_and(|(_, r)| r.scopes.is_some_and(|s| s.entering.is_some())) {
@@ -1726,8 +1825,8 @@ impl FretBundle {
             if prior.is_none_or(|(_, reconcile)| reconcile.scopes.is_none())
                 && mounted.supports_scoped_structure()
             {
-                mounted.scoped_tree = previous
-                    .and_then(|mount| mount.scoped_tree.clone())
+                mounted.scratch.scoped_tree = previous
+                    .and_then(|mount| mount.scratch.scoped_tree.clone())
                     .or_else(|| Some(reload::ScopeScratch::default()));
             }
             Ok::<_, BundleError>(())
@@ -1772,7 +1871,7 @@ impl FretBundle {
                 if options.mode.replaces_image() || options.reset {
                     FxHashSet::default()
                 } else {
-                    mount.dormant_children.clone()
+                    mount.bundle.dormant_children.clone()
                 }
             })
         });
@@ -1808,152 +1907,189 @@ impl FretBundle {
             capture_properties,
         } = options;
         Box::new(MountedBundle {
-            prior_indices: None,
-            bundle: self.clone(),
-            rom,
-            pools,
-            root,
-            tree: tree.id(),
-            store: store.id(),
-            lifetime: Arc::new(()),
-            bus,
-            nodes: Slots::default(),
-            lifecycle: Default::default(),
-            row_exits: Vec::new(),
-            exit_removals: Vec::new(),
-            closing_layers: SmallVec::new(),
-            presence_changes: SmallVec::new(),
-            computed_readbacks_dirty: SmallVec::new(),
-            computed_faults: FxHashMap::default(),
-            token_readbacks: token_readback::Readbacks::default(),
-            capture_properties,
-            property_scratch: Vec::new(),
-            preview_paint: Vec::new(),
-            keyed_capture: Default::default(),
-            last_flush_nodes: 0,
-            lower_faults: Default::default(),
-            motion_faults: [0; 2],
-            instances: Slots::default(),
-            port_schedule: ports::Schedule::default(),
-            source_mount: None,
-            reload_impact: None,
-            virtual_dirty: false,
-            children_dirty: false,
-            staged_virtual: None,
-            binding_mount: None,
-            structural_reads: BTreeSet::new(),
-            structural_theme_schemas: [0; 4],
-            structural_paths: BTreeSet::new(),
-            has_structure: false,
-            branches: Vec::new(),
-            scopes: Vec::new(),
-            scoped_tree: None,
-            keyed_scratch: Default::default(),
-            sparse_scopes: false,
-            dormant_children,
-            branch_probe: ports::BranchProbe::default(),
-            loop_reads: BTreeSet::new(),
-            loop_revisions: BTreeMap::new(),
-            loop_dags: Vec::new(),
-            structure_environment: environment,
-            structure_direction: tree.root_direction(),
-            row_admission: None,
-            virtual_adapters: virtual_adapters.cloned().unwrap_or_default(),
-            virtual_update_scratch: std::sync::Mutex::new(reload::VirtualUpdateScratch::default()),
-            virtual_measured_capacity,
-            virtual_revisions: virtual_sources
-                .values()
-                .map(|source| {
-                    let revision = virtual_adapters
-                        .and_then(|adapters| adapters.get(&source.name))
-                        .map(adapter_revision);
-                    (source.name.clone(), revision)
-                })
-                .collect(),
-            virtual_sources,
-            virtual_windows: BTreeMap::new(),
-            structural_virtual_rows: BTreeSet::new(),
-            virtual_budgets: BTreeMap::new(),
-            virtual_row_roots: BTreeMap::new(),
-            structure_generation: 0,
-            entry: EntryInputs {
-                namespace: previous
-                    .map(|mount| mount.entry.namespace.clone())
-                    .or_else(|| namespace.cloned())
-                    .unwrap_or_else(|| MountId(smol_str::format_smolstr!("fret.bundle.{root:?}"))),
-                name: SmolStr::new(entry),
-                allow_incomplete_parameters,
-                parameters: parameters
-                    .iter()
-                    .map(|(name, value)| (SmolStr::new(name), value.clone()))
-                    .collect(),
-                schema_names: schema_names.iter().map(SmolStr::new).collect(),
-                package_name: package.map(SmolStr::new),
+            host: MountHostState {
+                tree: tree.id(),
+                store: store.id(),
+                lifetime: previous
+                    .map_or_else(|| Arc::new(()), |mount| mount.host.lifetime.clone()),
+                source_mount: None,
+                reload_impact: None,
+                inputs: MountInputs {
+                    capture_properties,
+                    entry: EntryInputs {
+                        namespace: previous
+                            .map(|mount| mount.host.inputs.entry.namespace.clone())
+                            .or_else(|| namespace.cloned())
+                            .unwrap_or_else(|| {
+                                MountId(smol_str::format_smolstr!("fret.bundle.{root:?}"))
+                            }),
+                        name: SmolStr::new(entry),
+                        allow_incomplete_parameters,
+                        parameters: parameters
+                            .iter()
+                            .map(|(name, value)| (SmolStr::new(name), value.clone()))
+                            .collect(),
+                        schema_names: schema_names.iter().map(SmolStr::new).collect(),
+                        package_name: package.map(SmolStr::new),
+                    },
+                    profile,
+                    host_schema_pin: previous
+                        .and_then(|prior| prior.host.inputs.host_schema_pin)
+                        .or(host_schema_hash),
+                    input_roles: input_roles.to_vec(),
+                    role_generations: input_seats.map_or_else(
+                        || {
+                            input_roles
+                                .iter()
+                                .map(|(name, seat)| {
+                                    (name.clone(), tree.input_seat_generation(*seat))
+                                })
+                                .collect()
+                        },
+                        |input| {
+                            input
+                                .roles
+                                .iter()
+                                .map(|(name, _, generation)| (name.clone(), *generation))
+                                .collect()
+                        },
+                    ),
+                    presentation_seat,
+                    presentation_seat_generation: input_seats.map_or_else(
+                        || tree.input_seat_generation(presentation_seat),
+                        |input| input.presentation.1,
+                    ),
+                    seat_generations: std::iter::once(presentation_seat)
+                        .chain(input_roles.iter().map(|(_, seat)| *seat))
+                        .map(|seat| (seat, input_tree.input_seat_generation(seat)))
+                        .collect(),
+                    textures: textures.iter().copied().collect(),
+                    icons: icons
+                        .iter()
+                        .map(|(digest, icon)| (*digest, icon.clone()))
+                        .collect(),
+                    named_icons: named_icons
+                        .iter()
+                        .map(|(name, icon)| (SmolStr::new(name), icon.clone()))
+                        .collect(),
+                    cursors: cursors.iter().copied().collect(),
+                    package: package
+                        .map(|name| blake3_128_domain(DOMAIN_PKGID, name.as_bytes(), &[])),
+                    virtual_measured_capacity,
+                },
+                sandbox_gpu_lease: None,
+                environment,
+                host_environment: environment,
+                mods: Vec::new(),
+                mod_frame_usage: Vec::new(),
+                mod_removals: None,
+                staged_virtual: Default::default(),
+                binding_mount: previous.and_then(|mount| mount.host.binding_mount),
+                lower_faults: Default::default(),
+                motion_faults: [0; 2],
+                virtual_adapters: virtual_adapters.cloned().unwrap_or_default(),
             },
-            inherited_row_themes: SmallVec::from_slice(inherited_row_themes),
-            globals: FxHashMap::default(),
-            record_fields,
-            tags: tags.to_vec(),
-            profile,
-            sandbox,
-            sandbox_surface: None,
-            sandbox_gpu: GpuAdmissionBudget::default(),
-            sandbox_retained_gpu: GpuAdmissionBudget::default(),
-            sandbox_gpu_lease: None,
-            environment,
-            host_environment: environment,
-            host_schema_pin: previous
-                .and_then(|prior| prior.host_schema_pin)
-                .or(host_schema_hash),
-            input_roles: input_roles.to_vec(),
-            role_generations: input_seats.map_or_else(
-                || {
-                    input_roles
-                        .iter()
-                        .map(|(name, seat)| (name.clone(), tree.input_seat_generation(*seat)))
-                        .collect()
-                },
-                |input| {
-                    input
-                        .roles
-                        .iter()
-                        .map(|(name, _, generation)| (name.clone(), *generation))
-                        .collect()
-                },
-            ),
-            presentation_seat,
-            presentation_seat_generation: input_seats.map_or_else(
-                || tree.input_seat_generation(presentation_seat),
-                |input| input.presentation.1,
-            ),
-            seat_generations: std::iter::once(presentation_seat)
-                .chain(input_roles.iter().map(|(_, seat)| *seat))
-                .map(|seat| (seat, input_tree.input_seat_generation(seat)))
-                .collect(),
-            package: package.map(|name| blake3_128_domain(DOMAIN_PKGID, name.as_bytes(), &[])),
-            textures: textures.iter().copied().collect(),
-            icons: icons
-                .iter()
-                .map(|(digest, icon)| (*digest, icon.clone()))
-                .collect(),
-            named_icons: named_icons
-                .iter()
-                .map(|(name, icon)| (SmolStr::new(name), icon.clone()))
-                .collect(),
-            cursors: cursors.iter().copied().collect(),
-            mods: Vec::new(),
-            motion_generation: 0,
-            choreography: Vec::new(),
-            mod_frame_usage: Vec::new(),
-            mod_removals: None,
-            end,
-            usage: StaticAdmissionSummary::default(),
-            schema_count,
+            bundle: Box::new(MountedImage {
+                row_admission: None,
+                prior_indices: None,
+                program: self.clone(),
+                rom,
+                pools,
+                root,
+                bus,
+                nodes: Slots::default(),
+                lifecycle: Default::default(),
+                instances: Slots::default(),
+                port_schedule: ports::Schedule::default(),
+                structural_reads: BTreeSet::new(),
+                structural_theme_schemas: [0; 4],
+                structural_paths: BTreeSet::new(),
+                has_structure: false,
+                branches: Vec::new(),
+                scopes: Vec::new(),
+                sparse_scopes: false,
+                dormant_children,
+                loop_reads: BTreeSet::new(),
+                loop_revisions: BTreeMap::new(),
+                loop_dags: Vec::new(),
+                structure_environment: environment,
+                structure_direction: tree.root_direction(),
+                virtual_revisions: virtual_sources
+                    .values()
+                    .map(|source| {
+                        let revision = virtual_adapters
+                            .and_then(|adapters| adapters.get(&source.name))
+                            .map(adapter_revision);
+                        (source.name.clone(), revision)
+                    })
+                    .collect(),
+                virtual_sources,
+                virtual_windows: BTreeMap::new(),
+                structural_virtual_rows: BTreeSet::new(),
+                virtual_budgets: BTreeMap::new(),
+                virtual_row_roots: BTreeMap::new(),
+                structure_generation: 0,
+                inherited_row_themes: SmallVec::from_slice(inherited_row_themes),
+                globals: FxHashMap::default(),
+                record_fields,
+                tags: tags.to_vec(),
+                sandbox,
+                sandbox_surface: None,
+                sandbox_gpu: GpuAdmissionBudget::default(),
+                sandbox_retained_gpu: GpuAdmissionBudget::default(),
+                motion_generation: 0,
+                choreography: Vec::new(),
+                end,
+                usage: StaticAdmissionSummary::default(),
+                schema_count,
+            }),
+            scratch: MountScratch::default(),
         })
     }
 }
 
 impl MountedBundle {
+    /// Returns the identity of the tree that owns the mount.
+    pub fn tree_id(&self) -> TreeId {
+        self.host.tree
+    }
+
+    pub(crate) fn store_id(&self) -> StoreId {
+        self.host.store
+    }
+    pub(crate) fn lifetime_token(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.host.lifetime)
+    }
+    pub(crate) fn captures_properties(&self) -> bool {
+        self.host.inputs.capture_properties
+    }
+    pub(crate) fn children_dirty(&self) -> bool {
+        self.scratch.children_dirty
+    }
+    pub(crate) fn mark_children_dirty(&mut self) {
+        self.scratch.children_dirty = true;
+    }
+    pub(crate) fn source_mount(&self) -> Option<&crate::patch::SourceMount> {
+        self.host.source_mount.as_deref()
+    }
+    pub(crate) fn source_mount_mut(&mut self) -> Option<&mut crate::patch::SourceMount> {
+        self.host.source_mount.as_deref_mut()
+    }
+    pub(crate) fn attach_source(&mut self, source: Box<crate::patch::SourceMount>) {
+        self.host.source_mount = Some(source);
+    }
+    /// The last successful reload's correspondence and session decisions.
+    pub fn reload_impact(&self) -> Option<&crate::patch::PatchImpactReport> {
+        self.host.reload_impact.as_deref()
+    }
+    pub(crate) fn record_reload_impact(&mut self, report: crate::patch::PatchImpactReport) {
+        self.host.reload_impact = Some(Box::new(report));
+    }
+    /// Resolves an admitted host action by its public key.
+    pub fn host_action(&self, name: &str) -> Option<fret_core::ActionId> {
+        self.action(self.bundle.program.action_descriptor(name)?.action_id)
+    }
+
     /// Returns the effective capability policy of this App mount.
     pub fn sandbox_policy(&self) -> Option<&SandboxPolicy> {
         self.sandbox().map(|sandbox| sandbox.policy.as_ref())
@@ -1968,7 +2104,7 @@ impl MountedBundle {
     }
 
     pub(crate) fn sandbox(&self) -> Option<&Sandbox> {
-        self.sandbox.as_ref()
+        self.bundle.sandbox.as_ref()
     }
 
     pub(super) fn check_sandbox_limit(
@@ -1976,7 +2112,7 @@ impl MountedBundle {
         limit: SandboxLimit,
         count: usize,
     ) -> Result<(), BundleError> {
-        self.sandbox.as_ref().map_or(Ok(()), |sandbox| {
+        self.bundle.sandbox.as_ref().map_or(Ok(()), |sandbox| {
             sandbox
                 .check_limit(limit, count)
                 .map_err(BundleError::Sandbox)
@@ -1984,15 +2120,15 @@ impl MountedBundle {
     }
 
     fn check_sandbox_expansion(&self) -> Result<(), BundleError> {
-        let Some(sandbox) = &self.sandbox else {
+        let Some(sandbox) = &self.bundle.sandbox else {
             return Ok(());
         };
-        self.check_sandbox_limit(SandboxLimit::Nodes, self.nodes.live_len())?;
+        self.check_sandbox_limit(SandboxLimit::Nodes, self.bundle.nodes.live_len())?;
         let mut subscribers = BTreeMap::<_, usize>::new();
-        let mut depths = vec![0; self.nodes.len()];
-        for (index, node) in self.nodes.indexed() {
+        let mut depths = vec![0; self.bundle.nodes.len()];
+        for (index, node) in self.bundle.nodes.indexed() {
             sandbox
-                .check_bundle_tag(&self.tags, &node.tag)
+                .check_bundle_tag(&self.bundle.tags, &node.tag)
                 .map_err(BundleError::Sandbox)?;
             let depth = node
                 .parent
@@ -2005,7 +2141,7 @@ impl MountedBundle {
             if !node.visual_sources.is_empty() {
                 let mut directives = BTreeSet::new();
                 for prop in &node.props {
-                    if self.bundle.string(prop.binding.name) != Some("@visual_from:")
+                    if self.bundle.program.string(prop.binding.name) != Some("@visual_from:")
                         || !directives.insert(prop.directive)
                     {
                         continue;
@@ -2013,7 +2149,7 @@ impl MountedBundle {
                     if let Some(super::bundle::Constant {
                         value: super::bundle::ConstantValue::Bits(target),
                         ..
-                    }) = rom::literal(&self.bundle, prop.binding.dag)
+                    }) = rom::literal(&self.bundle.program, prop.binding.dag)
                         && let Some(source) = self.scoped_handle(prop.instance, target)
                     {
                         let count = subscribers.entry(source).or_default();
@@ -2027,28 +2163,28 @@ impl MountedBundle {
     }
 
     fn preflight_sandbox_gpu(&self) -> Result<GpuAdmissionBudget, BundleError> {
-        let Some(sandbox) = &self.sandbox else {
+        let Some(sandbox) = &self.bundle.sandbox else {
             return Ok(GpuAdmissionBudget::default());
         };
         let mut skin = BundleEffects::default();
-        for entry in self.rom.skins.values() {
-            if let Some(owner) = self.rom.owners.get(&entry.owner) {
+        for entry in self.bundle.rom.skins.values() {
+            if let Some(owner) = self.bundle.rom.owners.get(&entry.owner) {
                 for &binding in &owner.bindings {
-                    skin.consider(&self.bundle, binding)?;
+                    skin.consider(&self.bundle.program, binding)?;
                 }
             }
         }
-        let animated_fade = self.rom.owners.values().any(|owner| {
+        let animated_fade = self.bundle.rom.owners.values().any(|owner| {
             owner.frames.iter().any(|frame| {
                 owner.children(frame.record).any(|(_, record)| {
                     record.tag == rom::PROPERTY
-                        && self.bundle.string(record.symbol) == Some("opacity")
+                        && self.bundle.program.string(record.symbol) == Some("opacity")
                 })
             })
         });
         let mut budget = GpuAdmissionBudget::default();
-        let mut branches = vec![false; self.nodes.len()];
-        for node in self.nodes.iter() {
+        let mut branches = vec![false; self.bundle.nodes.len()];
+        for node in self.bundle.nodes.iter() {
             if let Some(parent) = node.parent.and_then(|parent| branches.get_mut(parent)) {
                 *parent = true;
             }
@@ -2056,12 +2192,13 @@ impl MountedBundle {
         let mut drag = false;
         let mut blur = 0.0_f32;
         let mut filter_attachments = 0_u64;
-        for (index, node) in self.nodes.indexed() {
+        for (index, node) in self.bundle.nodes.indexed() {
             let mut effects = BundleEffects::default();
             for prop in &node.props {
-                effects.consider(&self.bundle, prop.binding)?;
+                effects.consider(&self.bundle.program, prop.binding)?;
             }
             for caller in self
+                .bundle
                 .lifecycle
                 .structure
                 .caller_styles
@@ -2070,14 +2207,15 @@ impl MountedBundle {
                 .flatten()
             {
                 let owner = self
+                    .bundle
                     .instances
                     .get(caller.instance)
-                    .and_then(|instance| self.rom.owners.get(&instance.owner))
+                    .and_then(|instance| self.bundle.rom.owners.get(&instance.owner))
                     .ok_or(INVALID)?;
                 let end = owner.records.get(caller.record).ok_or(INVALID)?.end;
                 let records = owner.records.get(caller.record..end).ok_or(INVALID)?;
                 for binding in records.iter().flat_map(|record| owner.refs(record)) {
-                    effects.consider(&self.bundle, binding)?;
+                    effects.consider(&self.bundle.program, binding)?;
                 }
             }
             if effects.skin {
@@ -2102,8 +2240,9 @@ impl MountedBundle {
     }
 
     pub(crate) fn sandbox_gpu_budget(&self) -> GpuAdmissionBudget {
-        self.sandbox_gpu
-            .combine(self.sandbox_retained_gpu, SourceSpan::default())
+        self.bundle
+            .sandbox_gpu
+            .combine(self.bundle.sandbox_retained_gpu, SourceSpan::default())
             .unwrap_or(GpuAdmissionBudget {
                 isolated_layers: u64::MAX,
                 nesting_depth: u64::MAX,
@@ -2122,27 +2261,28 @@ impl MountedBundle {
         surface: NodeId,
         retained: GpuAdmissionBudget,
     ) -> Result<(), BundleError> {
-        let Some(sandbox) = &self.sandbox else {
+        let Some(sandbox) = &self.bundle.sandbox else {
             return Ok(());
         };
-        self.sandbox_retained_gpu = retained;
+        self.bundle.sandbox_retained_gpu = retained;
         let span = SourceSpan::default();
         let total = self
+            .bundle
             .sandbox_gpu
-            .combine(self.sandbox_retained_gpu, span)
+            .combine(self.bundle.sandbox_retained_gpu, span)
             .map_err(BundleError::Sandbox)?;
         total
             .check(sandbox.policy.limits.gpu, span)
             .map_err(BundleError::Sandbox)?;
-        self.check_sandbox_surface(tree, Some(surface), self.environment)?;
+        self.check_sandbox_surface(tree, Some(surface), self.host.environment)?;
         let token = if let Some(lease) =
-            previous.and_then(|previous| previous.sandbox_gpu_lease.as_ref())
+            previous.and_then(|previous| previous.host.sandbox_gpu_lease.as_ref())
         {
             lease.token
         } else {
             let lease = MountRegistration::gpu(store, tree)?;
             let token = lease.token;
-            self.sandbox_gpu_lease = Some(lease);
+            self.host.sandbox_gpu_lease = Some(lease);
             token
         };
         store
@@ -2158,7 +2298,7 @@ impl MountedBundle {
         environment: Option<SurfaceEnvironment>,
     ) -> Result<(), BundleError> {
         self.check_sandbox_surface(tree, Some(surface), environment)?;
-        if let Some(lease) = &self.sandbox_gpu_lease {
+        if let Some(lease) = &self.host.sandbox_gpu_lease {
             store
                 .admit_bundle_gpu(
                     lease.token,
@@ -2171,29 +2311,18 @@ impl MountedBundle {
     }
 
     pub(crate) fn sandbox_presentation_surface(&self, tree: &UiTree) -> NodeId {
-        tree.interaction_root(self.sandbox_surface.unwrap_or(self.root))
+        tree.interaction_root(self.bundle.sandbox_surface.unwrap_or(self.bundle.root))
     }
 
-    pub(super) fn publish_sandbox_gpu(
-        &mut self,
-        previous: Option<&mut Self>,
-        store: &mut DataStore,
-        surface: NodeId,
-    ) {
-        if let Some(previous) = previous {
-            self.sandbox_gpu_lease = previous
-                .sandbox_gpu_lease
-                .take()
-                .or(self.sandbox_gpu_lease.take());
-        }
-        if let Some(lease) = &self.sandbox_gpu_lease {
+    pub(super) fn publish_sandbox_gpu(&mut self, store: &mut DataStore, surface: NodeId) {
+        if let Some(lease) = &self.host.sandbox_gpu_lease {
             store.publish_gpu_reservation(lease.token, surface, self.sandbox_gpu_budget());
             store.retain_published_mount(lease.token);
         }
     }
 
     fn remove_sandbox_gpu_lease(&mut self, store: &mut DataStore) {
-        if let Some(lease) = self.sandbox_gpu_lease.take() {
+        if let Some(lease) = self.host.sandbox_gpu_lease.take() {
             store.remove_mount(lease.token);
         }
     }
@@ -2204,7 +2333,7 @@ impl MountedBundle {
         surface: Option<NodeId>,
         environment: Option<SurfaceEnvironment>,
     ) -> Result<(), BundleError> {
-        self.sandbox.as_ref().map_or(Ok(()), |sandbox| {
+        self.bundle.sandbox.as_ref().map_or(Ok(()), |sandbox| {
             sandbox
                 .check_bundle_surface(self.sandbox_gpu_budget(), tree, surface, environment)
                 .map_err(BundleError::Sandbox)
@@ -2218,7 +2347,7 @@ impl MountedBundle {
         openings: usize,
         releasing: impl Fn(NodeId) -> bool,
     ) -> Result<(), BundleError> {
-        if let Some(sandbox) = &self.sandbox {
+        if let Some(sandbox) = &self.bundle.sandbox {
             let limits = sandbox.policy.limits;
             tree.check_mount_interaction_replacement(
                 root,
@@ -2233,11 +2362,11 @@ impl MountedBundle {
     }
 
     pub(super) fn install_sandbox_scope(&self, tree: &mut UiTree) -> Result<(), BundleError> {
-        if let Some(sandbox) = &self.sandbox {
+        if let Some(sandbox) = &self.bundle.sandbox {
             let limits = sandbox.policy.limits;
             tree.set_mount_interaction_limits(
-                self.root,
-                Arc::downgrade(&self.lifetime),
+                self.bundle.root,
+                Arc::downgrade(&self.host.lifetime),
                 limits.max_overlays,
                 limits.max_timers,
             )
@@ -2249,23 +2378,25 @@ impl MountedBundle {
     /// Returns the row capacity and overscan for a one-dimensional virtual site.
     pub fn virtual_row_budget(&self, parent: NodeId, adapter: &str) -> Option<(usize, usize)> {
         let index = self.node_index(parent)?;
-        let budget = self.virtual_budgets.get(&index)?.get(adapter)?;
+        let budget = self.bundle.virtual_budgets.get(&index)?.get(adapter)?;
         (budget.columns.is_none() && budget.frozen_rows == 0)
             .then_some((budget.rows.min(budget.cells), budget.overscan))
     }
 
     pub(crate) fn structural_paths(&self) -> impl Iterator<Item = PathId> + '_ {
-        self.structural_paths.iter().copied()
+        self.bundle.structural_paths.iter().copied()
     }
 
     /// Whether a retained binding or texture input subscribes to this store path.
     pub fn reads_path(&self, path: PathId) -> bool {
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .resources
             .texture_inputs
             .as_ref()
             .is_some_and(|inputs| inputs.reads(path))
             || self
+                .bundle
                 .lifecycle
                 .invalidation
                 .as_ref()
@@ -2275,11 +2406,12 @@ impl MountedBundle {
     /// Generation of the retained bundle topology.
     #[doc(hidden)]
     pub fn structure_generation(&self) -> u64 {
-        self.structure_generation
+        self.bundle.structure_generation
     }
 
     pub(crate) fn tracked_nodes(&self) -> impl Iterator<Item = (NodeId, bool)> + '_ {
-        self.nodes
+        self.bundle
+            .nodes
             .iter()
             .map(|node| (node.node, node.host_container))
     }
@@ -2287,17 +2419,18 @@ impl MountedBundle {
     /// Whether the node allows children supplied by the host.
     pub fn is_host_container(&self, id: NodeId) -> bool {
         self.live_node_index(id)
-            .is_some_and(|index| self.nodes[index].host_container)
+            .is_some_and(|index| self.bundle.nodes[index].host_container)
     }
 
     /// Returns the retained root of the component instance.
     pub fn root(&self) -> NodeId {
-        self.root
+        self.bundle.root
     }
 
     /// Looks up a handle declared in the root component instance.
     pub fn named_node(&self, handle: &str) -> Option<NodeId> {
-        self.instances
+        self.bundle
+            .instances
             .first()?
             .named_handle(handle)
             .filter(|&id| self.is_live_node(id))
@@ -2305,7 +2438,9 @@ impl MountedBundle {
 
     /// Returns the authored seat role inherited by a retained node.
     pub fn input_role(&self, id: NodeId) -> Option<&str> {
-        self.nodes[self.node_index(id)?].input_role.as_deref()
+        self.bundle.nodes[self.node_index(id)?]
+            .input_role
+            .as_deref()
     }
 
     /// Resolves the live seat for a retained node's authored input seat role.
@@ -2317,7 +2452,7 @@ impl MountedBundle {
     ) -> Option<fret_core::SeatId> {
         self.check_owner(tree, store).ok()?;
         self.ensure_mounted(store).ok()?;
-        if let Some(token) = self.binding_mount {
+        if let Some(token) = self.host.binding_mount {
             tree.kind(node)?;
             return store.live_mount_input_role_seat(tree, token, self.input_seat_role(node)?);
         }
@@ -2334,9 +2469,9 @@ impl MountedBundle {
         self.check_owner(tree, store).ok()?;
         self.ensure_mounted(store).ok()?;
         tree.kind(node)?;
-        (node == self.root || self.is_live_node(node)).then_some(())?;
+        (node == self.bundle.root || self.is_live_node(node)).then_some(())?;
         let role = self.input_seat_role(node);
-        if let Some(token) = self.binding_mount {
+        if let Some(token) = self.host.binding_mount {
             return match role {
                 Some(role) => store.mount_input_role_seat(token, role),
                 None => Some(store.mount_presentation_seat(token)),
@@ -2344,10 +2479,12 @@ impl MountedBundle {
         }
         match role {
             Some(role) => self
+                .host
+                .inputs
                 .input_roles
                 .iter()
                 .find_map(|(name, seat)| (name == role).then_some(*seat)),
-            None => Some(self.presentation_seat),
+            None => Some(self.host.inputs.presentation_seat),
         }
     }
 
@@ -2361,13 +2498,19 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         self.check_owner(tree, store)?;
         self.ensure_mounted(store).map_err(BundleError::Sandbox)?;
-        if let Some(token) = self.binding_mount {
+        if let Some(token) = self.host.binding_mount {
             return store
                 .set_mount_input_role(tree, token, role, seat)
                 .then_some(())
                 .ok_or(BundleError::UnknownInputSeatRole);
         }
-        if !self.input_roles.iter().any(|(name, _)| name == role) {
+        if !self
+            .host
+            .inputs
+            .input_roles
+            .iter()
+            .any(|(name, _)| name == role)
+        {
             return Err(BundleError::UnknownInputSeatRole);
         }
         self.rebind_seats(tree, Some(role), seat);
@@ -2383,7 +2526,7 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         self.check_owner(tree, store)?;
         self.ensure_mounted(store).map_err(BundleError::Sandbox)?;
-        if let Some(token) = self.binding_mount {
+        if let Some(token) = self.host.binding_mount {
             store.register_mount_input(tree, token, self.presenting_surface(), seat, &[]);
             store.set_mount_input_seat(tree, token, seat);
         } else {
@@ -2397,9 +2540,14 @@ impl MountedBundle {
         let presentation = if role.is_none() {
             (seat, generation)
         } else {
-            (self.presentation_seat, self.presentation_seat_generation)
+            (
+                self.host.inputs.presentation_seat,
+                self.host.inputs.presentation_seat_generation,
+            )
         };
         let roles = self
+            .host
+            .inputs
             .input_roles
             .iter()
             .map(|(name, old)| {
@@ -2409,7 +2557,12 @@ impl MountedBundle {
                     (
                         name.clone(),
                         *old,
-                        self.role_generations.get(name).copied().unwrap_or_default(),
+                        self.host
+                            .inputs
+                            .role_generations
+                            .get(name)
+                            .copied()
+                            .unwrap_or_default(),
                     )
                 }
             })
@@ -2419,27 +2572,29 @@ impl MountedBundle {
 
     /// Returns the last published seat for a node with an authored input role.
     pub fn input_scope_seat(&self, tree: &UiTree, id: NodeId) -> Option<fret_core::SeatId> {
-        if self.tree != tree.id() {
+        if self.host.tree != tree.id() {
             return None;
         }
         tree.kind(id)?;
         let index = self.live_node_index(id)?;
-        let role = self.nodes[index].input_role.as_deref()?;
+        let role = self.bundle.nodes[index].input_role.as_deref()?;
         let seat = self
+            .host
+            .inputs
             .input_roles
             .iter()
             .find_map(|(name, seat)| (name == role).then_some(*seat))?;
-        let generation = self.role_generations.get(role).copied()?;
+        let generation = self.host.inputs.role_generations.get(role).copied()?;
         (tree.input_seat_generation(seat) == generation).then_some(seat)
     }
 
     /// Returns the verified `AssetRef<Cursor>` BLAKE3-128 digest projected on a live visible node.
     pub fn node_cursor_asset(&self, id: NodeId) -> Option<[u8; 16]> {
         let index = self.live_node_index(id)?;
-        if !self.nodes[index].visible {
+        if !self.bundle.nodes[index].visible {
             return None;
         }
-        self.lifecycle.tables.node_cursors.get(&id).copied()
+        self.bundle.lifecycle.tables.node_cursors.get(&id).copied()
     }
 
     /// Looks up a visible host slot by its public key.
@@ -2456,12 +2611,12 @@ impl MountedBundle {
 
     /// Looks up a visible host slot within an authored owner's subtree.
     pub fn host_slot_in(&self, owner: NodeId, key: &str) -> Option<NodeId> {
-        if owner == self.root {
+        if owner == self.bundle.root {
             return self.host_slot(key);
         }
         let owner = self.live_node_index(owner)?;
         self.matching_host_slots(key).find_map(|(index, node)| {
-            std::iter::successors(Some(index), |&index| self.nodes[index].parent)
+            std::iter::successors(Some(index), |&index| self.bundle.nodes[index].parent)
                 .any(|index| index == owner)
                 .then_some(node)
         })
@@ -2471,10 +2626,16 @@ impl MountedBundle {
         &'a self,
         key: &'a str,
     ) -> impl Iterator<Item = (usize, NodeId)> + 'a {
-        let mut slots = self.nodes.indexed().filter_map(move |(index, node)| {
-            (node.visible && node.host_slot.as_deref() == Some(key) && self.is_live_node(node.node))
+        let mut slots = self
+            .bundle
+            .nodes
+            .indexed()
+            .filter_map(move |(index, node)| {
+                (node.visible
+                    && node.host_slot.as_deref() == Some(key)
+                    && self.is_live_node(node.node))
                 .then_some((index, node.node))
-        });
+            });
         let mut ordered = self.has_authored_reorder().then(|| {
             let mut slots: Vec<_> = slots.clone().collect();
             slots.sort_by_cached_key(|&(index, _)| self.authored_order_key(index));
@@ -2488,13 +2649,14 @@ impl MountedBundle {
 
     /// Returns the host data path bound to this ABI extern slot.
     pub fn extern_path(&self, id: u16) -> Option<PathId> {
-        Some(self.bus.externs.get(&id)?.path)
+        Some(self.bundle.bus.externs.get(&id)?.path)
     }
 
     /// Returns the host data path bound to the named extern, if admitted on this mount.
     pub fn extern_path_by_name(&self, name: &str) -> Option<PathId> {
         let hash = blake3_64(name.as_bytes());
-        self.bus
+        self.bundle
+            .bus
             .externs
             .values()
             .find_map(|external| (external.descriptor.key_hash == hash).then_some(external.path))
@@ -2502,32 +2664,32 @@ impl MountedBundle {
 
     /// Returns the writeback path for a bound, public, writable extern.
     pub fn writeback_channel(&self, id: u16) -> Option<PathId> {
-        let external = self.bus.externs.get(&id)?;
+        let external = self.bundle.bus.externs.get(&id)?;
         (external.descriptor.flags == 0).then_some(external.path)
     }
 
     /// Resolves an admitted host action ID from the binary action table.
     pub fn action(&self, id: u32) -> Option<ActionId> {
-        self.bus.actions.get(&id).copied()
+        self.bundle.bus.actions.get(&id).copied()
     }
 
     /// All ABI port descriptors for the selected component, including events and out ports.
     pub fn entry_ports(&self) -> &[EntryPortDesc] {
-        &self.bus.ports
+        &self.bundle.bus.ports
     }
 
     /// Controller protocol descriptors of the verified App.
     pub fn controller_wraps(&self) -> &[ControlWrapDesc] {
-        &self.bus.controls
+        &self.bundle.bus.controls
     }
 
     /// Reflected material parameter layouts of the verified App.
     pub fn material_layouts(&self) -> &[MaterialParamLayout] {
-        &self.bus.materials
+        &self.bundle.bus.materials
     }
 
     pub(crate) fn material_bindings(&self) -> impl Iterator<Item = &BundleMaterialBinding> {
-        self.bus.material_bindings.values()
+        self.bundle.bus.material_bindings.values()
     }
 
     /// Returns the controller or primitive tag attached to a live authored node.
@@ -2538,8 +2700,8 @@ impl MountedBundle {
     /// Returns the unqualified `wraps` controller name attached to a component root node,
     /// even when the host has not registered a runtime behavior for that controller.
     pub fn wrapped_controller(&self, node: NodeId) -> Option<&str> {
-        let symbol = self.nodes[self.live_node_index(node)?].wrapped_symbol?;
-        let qualified = self.bundle.string(symbol)?;
+        let symbol = self.bundle.nodes[self.live_node_index(node)?].wrapped_symbol?;
+        let qualified = self.bundle.program.string(symbol)?;
         Some(
             qualified
                 .rsplit_once("::")
@@ -2549,12 +2711,12 @@ impl MountedBundle {
 
     /// Returns the template owner ID and preorder ROM record of a live authored node.
     pub fn node_source_key(&self, node: NodeId) -> Option<(u16, u32)> {
-        if node == self.root {
-            return Some((self.instances.first()?.owner, 0));
+        if node == self.bundle.root {
+            return Some((self.bundle.instances.first()?.owner, 0));
         }
-        let retained = &self.nodes[self.node_index(node)?];
+        let retained = &self.bundle.nodes[self.node_index(node)?];
         Some((
-            self.instances.get(retained.instance)?.owner,
+            self.bundle.instances.get(retained.instance)?.owner,
             retained.record,
         ))
     }
@@ -2565,7 +2727,7 @@ impl MountedBundle {
         {
             use fret_core::NodeSourceMap;
             let (owner, record) = self.node_source_key(node)?;
-            self.bundle.node_sources()?.origin(owner, record)
+            self.bundle.program.node_sources()?.origin(owner, record)
         }
         #[cfg(not(feature = "source"))]
         {
@@ -2576,7 +2738,7 @@ impl MountedBundle {
 
     #[cfg(feature = "source")]
     fn bind_source(&self, tree: &mut UiTree, id: NodeId, owner: u16, record: u32) {
-        let Some(map) = self.bundle.node_sources() else {
+        let Some(map) = self.bundle.program.node_sources() else {
             tree.clear_node_source(id);
             return;
         };
@@ -2586,13 +2748,13 @@ impl MountedBundle {
     #[cfg(feature = "source")]
     fn refresh_node_sources(&self, tree: &mut UiTree) {
         if let Some((owner, record)) = self.entry_source_key() {
-            self.bind_source(tree, self.root, owner, record);
+            self.bind_source(tree, self.bundle.root, owner, record);
         }
-        for node in self.nodes.iter() {
+        for node in self.bundle.nodes.iter() {
             self.bind_source(
                 tree,
                 node.node,
-                self.instances[node.instance].owner,
+                self.bundle.instances[node.instance].owner,
                 node.record,
             );
         }
@@ -2600,7 +2762,7 @@ impl MountedBundle {
 
     #[cfg(feature = "source")]
     pub(crate) fn entry_source_key(&self) -> Option<(u16, u32)> {
-        Some((self.instances.first()?.owner, 0))
+        Some((self.bundle.instances.first()?.owner, 0))
     }
 
     pub(crate) fn instance_id(
@@ -2608,11 +2770,11 @@ impl MountedBundle {
         root: crate::InstanceId,
         node: NodeId,
     ) -> Option<crate::InstanceId> {
-        let scope = if node == self.root {
+        let scope = if node == self.bundle.root {
             0
         } else {
-            let node = &self.nodes[self.live_node_index(node)?];
-            self.instances.get(node.instance)?.state_scope
+            let node = &self.bundle.nodes[self.live_node_index(node)?];
+            self.bundle.instances.get(node.instance)?.state_scope
         };
         self.scoped_instance_id(root, scope)
     }
@@ -2625,7 +2787,7 @@ impl MountedBundle {
         if scope == 0 {
             return Some(root);
         }
-        let identity = self.instances.get(scope)?.identity.reload;
+        let identity = self.bundle.instances.get(scope)?.identity.reload;
         let mut key = [0; 16];
         key[..8].copy_from_slice(&root.0.to_le_bytes());
         key[8..].copy_from_slice(&identity.to_le_bytes());
@@ -2640,15 +2802,19 @@ impl MountedBundle {
         template: Option<&str>,
         name: &str,
     ) -> Option<PathId> {
-        let mut matches = self.instances.indexed().filter(|&(index, instance)| {
-            index == instance.state_scope && self.scoped_instance_id(root, index) == Some(id)
-        });
+        let mut matches = self
+            .bundle
+            .instances
+            .indexed()
+            .filter(|&(index, instance)| {
+                index == instance.state_scope && self.scoped_instance_id(root, index) == Some(id)
+            });
         let (scope, instance) = matches.next()?;
         if matches.next().is_some() {
             return None;
         }
-        let owner = self.rom.owners.get(&instance.owner)?;
-        if template.is_some_and(|name| self.bundle.string(owner.name) != Some(name)) {
+        let owner = self.bundle.rom.owners.get(&instance.owner)?;
+        if template.is_some_and(|name| self.bundle.program.string(owner.name) != Some(name)) {
             return None;
         }
         if let Some(slot) = self.public_state_slot(owner, name) {
@@ -2657,7 +2823,7 @@ impl MountedBundle {
                 slot,
             });
         }
-        let slot = build::parameters(&self.bundle, owner)
+        let slot = build::parameters(&self.bundle.program, owner)
             .ok()?
             .into_iter()
             .find_map(|(slot, param, _, mode)| (mode != 0 && param == name).then_some(slot))?;
@@ -2669,12 +2835,12 @@ impl MountedBundle {
 
     pub(crate) fn refresh_source_metadata(&mut self, bundle: &FretBundle, tree: &mut UiTree) {
         #[cfg(feature = "source")]
-        let changed = match (self.bundle.node_sources(), bundle.node_sources()) {
+        let changed = match (self.bundle.program.node_sources(), bundle.node_sources()) {
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
             (None, None) => false,
             _ => true,
         };
-        self.bundle.refresh_source_metadata(bundle);
+        self.bundle.program.refresh_source_metadata(bundle);
         #[cfg(feature = "source")]
         if changed {
             self.refresh_node_sources(tree);
@@ -2697,14 +2863,15 @@ impl MountedBundle {
         computed: bool,
     ) -> Option<PathId> {
         let mut slots = self
+            .bundle
             .rom
             .globals
             .iter()
             .filter(|&&owner| {
-                module.is_none_or(|module| self.bundle.declares_global(owner, module))
+                module.is_none_or(|module| self.bundle.program.declares_global(owner, module))
             })
             .filter_map(|id| {
-                let owner = self.rom.owners.get(id)?;
+                let owner = self.bundle.rom.owners.get(id)?;
                 let declaration = owner.records.first()?;
                 if declaration.tag != rom::STATE && !(computed && declaration.tag == rom::COMPUTED)
                 {
@@ -2714,7 +2881,7 @@ impl MountedBundle {
                     .refs(declaration)
                     .find(|binding| {
                         binding.taint == fret_loader::TAINT_PUBLIC
-                            && self.bundle.string(binding.name) == Some(name)
+                            && self.bundle.program.string(binding.name) == Some(name)
                     })?
                     .slot
             });
@@ -2731,7 +2898,7 @@ impl MountedBundle {
             .flat_map(|record| owner.refs(record))
             .find(|binding| {
                 binding.taint == fret_loader::TAINT_PUBLIC
-                    && self.bundle.string(binding.name) == Some(name)
+                    && self.bundle.program.string(binding.name) == Some(name)
             })?
             .slot
     }
@@ -2739,11 +2906,12 @@ impl MountedBundle {
     /// Returns the authored part name of a mounted node.
     pub fn part(&self, node: NodeId) -> Option<&str> {
         let i = self.live_node_index(node)?;
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .attachments
             .visual
             .get(&i)
-            .unwrap_or(&self.nodes[i].part_name)
+            .unwrap_or(&self.bundle.nodes[i].part_name)
             .as_deref()
     }
 
@@ -2754,7 +2922,7 @@ impl MountedBundle {
 
     /// Resolves a projected node property to its admitted public host write channel.
     pub fn node_write_binding(&self, node: NodeId, property: &str) -> Option<WriteBinding> {
-        let node = &self.nodes[self.node_index(node)?];
+        let node = &self.bundle.nodes[self.node_index(node)?];
         let property = crate::schema::canonical_property(&node.tag, property);
         node.writebacks
             .iter()
@@ -2764,20 +2932,22 @@ impl MountedBundle {
 
     /// Borrows the latest value of a public `out` port after mount or frame evaluation.
     pub fn output(&self, port: u16) -> Option<&UiValue> {
-        self.instances
+        self.bundle
+            .instances
             .first()?
             .values
-            .get(self.bus.outputs.get(&port)?)
+            .get(self.bundle.bus.outputs.get(&port)?)
     }
 
     /// The next free coordinate for each of the twelve relocation pools.
     pub fn pool_watermark(&self) -> PoolRelocationBase {
-        self.end
+        self.bundle.end
     }
 
     /// Returns the current relocation coordinates of an admitted Mod.
     pub fn mod_pool_base(&self, id: ModRuntimeId) -> Option<PoolRelocationBase> {
-        self.mods
+        self.host
+            .mods
             .iter()
             .find(|layer| layer.id == id && layer.active)
             .map(|layer| layer.base)
@@ -2785,7 +2955,7 @@ impl MountedBundle {
 
     /// Updates the host defaults used when the presenting surface supplies no environment.
     pub fn set_surface_environment(&mut self, environment: SurfaceEnvironment) {
-        self.host_environment = Some(environment);
+        self.host.host_environment = Some(environment);
     }
 
     pub(crate) fn presentation_environment(
@@ -2796,7 +2966,7 @@ impl MountedBundle {
     ) -> Option<SurfaceEnvironment> {
         store
             .surface_environment(tree.id(), surface)
-            .or(self.host_environment)
+            .or(self.host.host_environment)
     }
 
     fn apply_surface_environment(
@@ -2805,7 +2975,7 @@ impl MountedBundle {
         surface: NodeId,
         next: Option<crate::SurfaceEnvironment>,
     ) {
-        let changed = match (self.environment, next) {
+        let changed = match (self.host.environment, next) {
             (Some(old), Some(next)) => {
                 old.color_scheme != next.color_scheme
                     || old.high_contrast != next.high_contrast
@@ -2824,7 +2994,7 @@ impl MountedBundle {
         if changed {
             tree.note_surface_appearance_changed(surface);
         }
-        self.environment = next;
+        self.host.environment = next;
     }
 
     pub(crate) fn sync_surface_environment(
@@ -2838,15 +3008,17 @@ impl MountedBundle {
     }
 
     fn site_seat(&self, index: usize) -> fret_core::SeatId {
-        self.nodes[index]
+        self.bundle.nodes[index]
             .input_role
             .as_ref()
             .and_then(|role| {
-                self.input_roles
+                self.host
+                    .inputs
+                    .input_roles
                     .iter()
                     .find_map(|(name, seat)| (name == role).then_some(*seat))
             })
-            .unwrap_or(self.presentation_seat)
+            .unwrap_or(self.host.inputs.presentation_seat)
     }
 
     fn same_input_seats(
@@ -2854,17 +3026,18 @@ impl MountedBundle {
         presentation: (fret_core::SeatId, u64),
         roles: &[(SmolStr, fret_core::SeatId, u64)],
     ) -> bool {
-        (self.presentation_seat, self.presentation_seat_generation) == presentation
-            && self.input_roles.len() == roles.len()
-            && self
-                .input_roles
-                .iter()
-                .zip(roles)
-                .all(|((role, seat), (name, next, generation))| {
+        (
+            self.host.inputs.presentation_seat,
+            self.host.inputs.presentation_seat_generation,
+        ) == presentation
+            && self.host.inputs.input_roles.len() == roles.len()
+            && self.host.inputs.input_roles.iter().zip(roles).all(
+                |((role, seat), (name, next, generation))| {
                     role == name
                         && seat == next
-                        && self.role_generations.get(role) == Some(generation)
-                })
+                        && self.host.inputs.role_generations.get(role) == Some(generation)
+                },
+            )
     }
 
     pub(crate) fn update_input_seats(
@@ -2880,26 +3053,26 @@ impl MountedBundle {
             .iter()
             .map(|(name, seat, _)| (name.clone(), *seat))
             .collect();
-        let bindings_changed =
-            self.presentation_seat != presentation.0 || self.input_roles != next_roles;
-        self.presentation_seat = presentation.0;
-        self.presentation_seat_generation = presentation.1;
-        self.input_roles = next_roles;
-        self.role_generations = roles
+        let bindings_changed = self.host.inputs.presentation_seat != presentation.0
+            || self.host.inputs.input_roles != next_roles;
+        self.host.inputs.presentation_seat = presentation.0;
+        self.host.inputs.presentation_seat_generation = presentation.1;
+        self.host.inputs.input_roles = next_roles;
+        self.host.inputs.role_generations = roles
             .into_iter()
             .map(|(name, _, generation)| (name, generation))
             .collect();
         if bindings_changed {
             self.refresh_event_input_seats();
         }
-        self.seat_generations = std::iter::once(self.presentation_seat)
-            .chain(self.input_roles.iter().map(|(_, seat)| *seat))
+        self.host.inputs.seat_generations = std::iter::once(self.host.inputs.presentation_seat)
+            .chain(self.host.inputs.input_roles.iter().map(|(_, seat)| *seat))
             .map(|seat| (seat, tree.input_seat_generation(seat)))
             .collect();
-        self.lifecycle.tables.focus_observations.clear();
-        if let Some(mut invalidation) = self.lifecycle.invalidation.take() {
+        self.bundle.lifecycle.tables.focus_observations.clear();
+        if let Some(mut invalidation) = self.bundle.lifecycle.invalidation.take() {
             invalidation.input_seats_changed(self, tree);
-            self.lifecycle.invalidation = Some(invalidation);
+            self.bundle.lifecycle.invalidation = Some(invalidation);
         }
     }
 
@@ -2909,7 +3082,8 @@ impl MountedBundle {
     /// Callers should not invoke `UiTree::begin_frame` separately before `flush` in the same frame,
     /// as doing so clears Mod quota diagnostics before `flush` runs.
     pub fn flush(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<(), BundleError> {
-        if self.source_mount.is_some() {
+        self.discard_staged_text_hashes();
+        if self.host.source_mount.is_some() {
             return self
                 .flush_retained(tree, store, None)
                 .map(|_| ())
@@ -2922,7 +3096,10 @@ impl MountedBundle {
         let prepared = self.prepare_bundle_structure(
             tree,
             store,
-            self.virtual_dirty.then(|| self.requested_adapters()),
+            self.host
+                .staged_virtual
+                .dirty
+                .then(|| self.requested_adapters()),
             environment,
             BundleReconcile::default(),
         )?;
@@ -2942,7 +3119,7 @@ impl MountedBundle {
         tree.end_style_reconciliation();
         flush?;
         self.publish_sandbox_surface(store, tree, surface);
-        self.presence_changes.clear();
+        self.scratch.presence_changes.clear();
         Ok(())
     }
 
@@ -2995,10 +3172,16 @@ impl MountedBundle {
             let prepared = self.prepare_structure(
                 tree,
                 store,
-                self.virtual_dirty.then(|| self.requested_adapters()),
+                self.host
+                    .staged_virtual
+                    .dirty
+                    .then(|| self.requested_adapters()),
                 environment,
                 BundleReconcile {
-                    force: force || self.children_dirty || dormant.is_some() || !outputs.is_empty(),
+                    force: force
+                        || self.scratch.children_dirty
+                        || dormant.is_some()
+                        || !outputs.is_empty(),
                     dormant_children: dormant.as_ref(),
                     retained_output: Some(retained_output),
                     controller_outputs: Some(&outputs),
@@ -3047,11 +3230,11 @@ impl MountedBundle {
 
     /// Authored nodes visited by the most recent binding publication.
     pub fn last_flush_node_count(&self) -> usize {
-        self.last_flush_nodes
+        self.scratch.last_flush_nodes
     }
 
     pub(crate) fn clear_consumed_bundle_changes(&self, store: &DataStore) {
-        if let Some(dirty) = &self.lifecycle.invalidation {
+        if let Some(dirty) = &self.bundle.lifecycle.invalidation {
             dirty.clear_consumed_bundle_changes(store);
         }
     }
@@ -3062,29 +3245,24 @@ impl MountedBundle {
         tree: &UiTree,
         surface: NodeId,
     ) {
-        if self.sandbox.is_none() {
+        if self.bundle.sandbox.is_none() {
             return;
         }
-        if self.row_exits.is_empty()
-            && self.exit_removals.is_empty()
-            && self.lifecycle.tables.frozen_bindings.is_empty()
+        if self.scratch.row_exits.is_empty()
+            && self.scratch.exit_removals.is_empty()
+            && self.bundle.lifecycle.tables.frozen_bindings.is_empty()
             && !self.has_portal_exit(tree)
         {
-            self.sandbox_retained_gpu = GpuAdmissionBudget::default();
+            self.bundle.sandbox_retained_gpu = GpuAdmissionBudget::default();
         }
-        self.publish_sandbox_gpu(None, store, tree.interaction_root(surface));
+        self.publish_sandbox_gpu(store, tree.interaction_root(surface));
     }
 
-    pub(crate) fn flush_admitted(
-        &mut self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        prepared: Option<PreparedReload>,
-    ) -> Result<(), BundleError> {
+    fn begin_flush(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<(), BundleError> {
         self.release_preview_paint(tree);
         store.sync_material_paint(tree);
         let mut rolled_back = 0;
-        for layer in &mut self.mods {
+        for layer in &mut self.host.mods {
             if layer.active && tree.mod_runtime_state(layer.id) == Some(ModRuntimeState::RolledBack)
             {
                 layer.active = false;
@@ -3094,16 +3272,20 @@ impl MountedBundle {
         if rolled_back != 0 {
             self.compact_mods(rolled_back)?;
         }
-        if self.token_readbacks.dirty
+        if self.scratch.token_readbacks.dirty
             && let Some(owner) = self.publication_owner()
         {
             self.refresh_token_readbacks(store, owner);
         }
-        if let Some(prepared) = prepared {
-            self.publish_reconciliation(prepared, tree, store)?;
-            self.reap_row_exits(tree, store);
-            return Ok(());
-        }
+        Ok(())
+    }
+
+    fn flush_admitted(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<(), BundleError> {
+        self.begin_flush(tree, store)?;
         self.reap_row_exits(tree, store);
         self.flush_projection(tree, store)
     }
@@ -3130,9 +3312,9 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> Result<(), BundleError> {
-        if let Some(mut dirty) = self.lifecycle.invalidation.take() {
+        if let Some(mut dirty) = self.bundle.lifecycle.invalidation.take() {
             let result = dirty.project_effects(self, tree, store);
-            self.lifecycle.invalidation = Some(dirty);
+            self.bundle.lifecycle.invalidation = Some(dirty);
             result
         } else {
             self.refresh_portals(tree, store)?;
@@ -3142,12 +3324,14 @@ impl MountedBundle {
     }
 
     pub(crate) fn has_resumed_exit_bindings(&self, tree: &UiTree) -> bool {
-        self.lifecycle
+        self.bundle
+            .lifecycle
             .tables
             .frozen_bindings
             .iter()
             .any(|&node| !tree.is_exiting_snapshot(node))
             || self
+                .scratch
                 .exit_removals
                 .iter()
                 .any(|&node| !tree.is_exiting_snapshot(node))
@@ -3157,71 +3341,75 @@ impl MountedBundle {
         tree.has_pending_selector_changes(|node| self.node_index(*node).is_some())
     }
 
-    pub(crate) fn publish_update(
-        &mut self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        prepared: Option<PreparedBundleUpdate>,
-    ) -> Result<(), BundleError> {
-        let generation = self.structure_generation();
-        match prepared {
-            Some(PreparedBundleUpdate::Structure(plan)) => {
-                self.flush_admitted(tree, store, Some(*plan))
-            }
-            Some(PreparedBundleUpdate::Presentation(plan)) => {
-                self.publish_presentation_reload(plan, tree, store)
-            }
-            Some(PreparedBundleUpdate::Window(plan)) => {
-                self.publish_virtual_update(tree, store, plan)
-            }
-            Some(PreparedBundleUpdate::Themes(plan)) => {
-                self.publish_theme_update(tree, store, plan)
-            }
-            None => self.flush_admitted(tree, store, None),
-        }?;
-        // Rebuilds own their admitted adapters and window updates install them before
-        // recycling rows. In-place updates still need to publish inactive providers.
-        if self.virtual_dirty {
-            self.publish_staged_adapters()?;
-        }
-        self.children_dirty = false;
-        self.sync_after_structural_update(tree, store, generation);
-        Ok(())
-    }
-
     fn publish_staged_adapters(&mut self) -> Result<(), BundleError> {
-        let staged = self.staged_virtual.as_deref_mut().ok_or(rom::INVALID)?;
-        std::mem::swap(&mut self.virtual_adapters, staged);
-        self.virtual_dirty = false;
+        let staged = self
+            .host
+            .staged_virtual
+            .adapters
+            .as_deref_mut()
+            .ok_or(rom::INVALID)?;
+        std::mem::swap(&mut self.host.virtual_adapters, staged);
+        self.host.staged_virtual.dirty = false;
         Ok(())
     }
 
-    pub(crate) fn stage_adapters(&mut self) -> &mut VirtualAdapters {
-        let staged = self.staged_virtual.get_or_insert_with(Default::default);
-        if !self.virtual_dirty {
-            staged.copy_from(&self.virtual_adapters);
+    pub(crate) fn has_staged_adapters(&self) -> bool {
+        self.host.staged_virtual.dirty
+    }
+
+    /// Stages an adapter revision for the next reconcile.
+    pub fn stage_virtual_adapter(
+        &mut self,
+        id: impl Into<SmolStr>,
+        snapshot: impl Into<VirtualAdapterSnapshot>,
+    ) -> std::result::Result<(), crate::patch::VirtualAdapterError> {
+        self.stage_adapters().insert(id, snapshot)?;
+        self.host.staged_virtual.dirty = true;
+        Ok(())
+    }
+
+    /// Stages detachment. An active site must select another owner before this can publish.
+    pub fn remove_virtual_adapter(&mut self, id: &str) -> bool {
+        let changed = self.stage_adapters().remove(id);
+        self.host.staged_virtual.dirty |= changed;
+        changed
+    }
+
+    fn stage_adapters(&mut self) -> &mut VirtualAdapters {
+        let staged = self
+            .host
+            .staged_virtual
+            .adapters
+            .get_or_insert_with(Default::default);
+        if !self.host.staged_virtual.dirty {
+            staged.copy_from(&self.host.virtual_adapters);
         }
         staged
     }
     pub(crate) fn requested_adapters(&self) -> &VirtualAdapters {
-        self.staged_virtual
+        self.host
+            .staged_virtual
+            .adapters
             .as_deref()
-            .filter(|_| self.virtual_dirty)
-            .unwrap_or(&self.virtual_adapters)
+            .filter(|_| self.host.staged_virtual.dirty)
+            .unwrap_or(&self.host.virtual_adapters)
     }
     pub(crate) fn requested_adapters_mut(&mut self) -> &mut VirtualAdapters {
-        self.staged_virtual
+        self.host
+            .staged_virtual
+            .adapters
             .as_deref_mut()
-            .filter(|_| self.virtual_dirty)
-            .unwrap_or(&mut self.virtual_adapters)
+            .filter(|_| self.host.staged_virtual.dirty)
+            .unwrap_or(&mut self.host.virtual_adapters)
     }
     /// Whether a live property has an authored declaration or projected value.
     pub fn has_authored_prop(&self, store: &DataStore, node: NodeId, name: &str) -> bool {
         self.has_active_property(node, name) || self.active_property(store, node, name).is_some()
     }
     pub(crate) fn binding_owner(&self) -> Option<MountToken> {
-        self.binding_mount.or_else(|| {
-            self.lifecycle
+        self.host.binding_mount.or_else(|| {
+            self.bundle
+                .lifecycle
                 .events
                 .event_scope
                 .as_ref()
@@ -3236,7 +3424,7 @@ impl MountedBundle {
         node: NodeId,
         policy: crate::patch::SubtreeBindings,
     ) -> bool {
-        self.store == store.id()
+        self.host.store == store.id()
             && self.is_live_node(node)
             && self.binding_owner().is_some_and(|owner| {
                 store
@@ -3286,7 +3474,7 @@ impl MountedBundle {
     }
 
     fn publish_motion_faults(&mut self, store: &mut DataStore) {
-        let [range, divisor] = std::mem::take(&mut self.motion_faults);
+        let [range, divisor] = std::mem::take(&mut self.host.motion_faults);
         if range != 0 {
             store.record_animation_delay_faults(range as u64);
         }
@@ -3303,7 +3491,7 @@ impl MountedBundle {
         store: &mut DataStore,
     ) -> Result<ModMount, BundleError> {
         self.check_owner(tree, store)?;
-        if self.sandbox.is_some() {
+        if self.bundle.sandbox.is_some() {
             return Err(BundleError::Sandbox(issue(
                 ValidationKind::GpuBoundsUnproved,
                 SourceSpan::default(),
@@ -3312,29 +3500,35 @@ impl MountedBundle {
         }
         let bundle = archive.bundle();
         if bundle.header().role != BundleRole::Mod
-            || self.package != Some(bundle.header().binding_hash)
+            || self.host.inputs.package != Some(bundle.header().binding_hash)
         {
             return Err(LoadError::BindingOrVersionMismatch.into());
         }
-        archive.enforce_profile(&self.profile)?;
+        archive.enforce_profile(&self.host.inputs.profile)?;
         let declared = bundle.admission();
         check_mod_admission_and_semver(
-            self.bundle.admission().pkg_semver,
-            &self.usage,
+            self.bundle.program.admission().pkg_semver,
+            &self.bundle.usage,
             &declared,
             &StaticAdmissionSummary::default(),
-            &self.profile,
+            &self.host.inputs.profile,
         )?;
         let rom = Templates::read(bundle)?;
-        let mut pools = Pools::read(bundle, &rom, &[], self.profile.allow_mod_hdr_headroom)?;
-        let imports = pools.relocate_imports(&self.pools, bundle)?;
+        let mut pools = Pools::read(
+            bundle,
+            &rom,
+            &[],
+            self.host.inputs.profile.allow_mod_hdr_headroom,
+        )?;
+        let imports = pools.relocate_imports(&self.bundle.pools, bundle)?;
         let mut mod_to_host_types = BTreeMap::new();
-        let table_imports = pools.table_imports(&self.bus, bundle, &mut mod_to_host_types)?;
+        let table_imports =
+            pools.table_imports(&self.bundle.bus, bundle, &mut mod_to_host_types)?;
         let mut overrides = rom::overrides(bundle)?;
         let mut stale_parts = 0;
         for entry in &overrides {
             pools.index_contrast_body(&entry.owner, 0);
-            if let Some(&caps) = self.rom.caps.get(&entry.part) {
+            if let Some(&caps) = self.bundle.rom.caps.get(&entry.part) {
                 if entry.caps & !caps != 0 {
                     return Err(mount_error(
                         "W602",
@@ -3344,7 +3538,7 @@ impl MountedBundle {
             } else {
                 stale_parts += 1;
             }
-            style::validate_override(bundle, entry, &self.profile)?;
+            style::validate_override(bundle, entry, &self.host.inputs.profile)?;
             motion::validate_mod(bundle, &rom, entry)?;
         }
         pools.verify_bindings(
@@ -3352,13 +3546,13 @@ impl MountedBundle {
                 .values()
                 .chain(overrides.iter().map(|part| &part.owner))
                 .flat_map(|owner| &owner.bindings),
-            self.end,
+            self.bundle.end,
             &imports,
         )?;
         let (derived, dynamic) =
-            pools::derive_mod_minimum(bundle, &rom, &overrides, &self.profile)?;
+            pools::derive_mod_minimum(bundle, &rom, &overrides, &self.host.inputs.profile)?;
         if stale_parts != 0 {
-            overrides.retain(|entry| self.rom.caps.contains_key(&entry.part));
+            overrides.retain(|entry| self.bundle.rom.caps.contains_key(&entry.part));
         }
         if overrides.is_empty() && pools.themes.is_empty() {
             return Ok(ModMount {
@@ -3367,25 +3561,26 @@ impl MountedBundle {
             });
         }
         let usage = check_mod_admission_and_semver(
-            self.bundle.admission().pkg_semver,
-            &self.usage,
+            self.bundle.program.admission().pkg_semver,
+            &self.bundle.usage,
             &declared,
             &derived,
-            &self.profile,
+            &self.host.inputs.profile,
         )?;
         let schema_count = self
+            .bundle
             .schema_count
             .checked_add(pools.schema_count)
             .filter(|&n| n <= 254)
             .ok_or(QUOTA)?;
-        let end = pools::advance(self.end, pools.counts)?;
+        let end = pools::advance(self.bundle.end, pools.counts)?;
         // The candidate's ROM views are private until this point. Publishing a single
         // layer and its watermark commits all pool coordinates together.
         let id = tree.register_mod_runtime(ModFrameUsage {
             resources: mod_usage(declared),
             blur_radius_dp: declared.max_blur_radius_dp,
         });
-        self.mods.push(ModLayer {
+        self.host.mods.push(ModLayer {
             id,
             archive: archive.clone(),
             bundle: bundle.clone(),
@@ -3397,21 +3592,21 @@ impl MountedBundle {
             imports,
             overrides,
             summary: declared,
-            base: self.end,
-            previous_usage: self.usage,
-            previous_schema_count: self.schema_count,
+            base: self.bundle.end,
+            previous_usage: self.bundle.usage,
+            previous_schema_count: self.bundle.schema_count,
             dynamic,
             node_usage: FxHashMap::default(),
             usage: None,
             active: true,
         });
-        self.mod_frame_usage.push(ModFrameUsage::default());
-        self.end = end;
-        self.schema_count = schema_count;
-        self.usage = usage;
-        self.motion_generation = self.motion_generation.wrapping_add(1);
-        if let Some(invalidation) = &mut self.lifecycle.invalidation {
-            invalidation.mods_changed(&self.mods);
+        self.host.mod_frame_usage.push(ModFrameUsage::default());
+        self.bundle.end = end;
+        self.bundle.schema_count = schema_count;
+        self.bundle.usage = usage;
+        self.bundle.motion_generation = self.bundle.motion_generation.wrapping_add(1);
+        if let Some(invalidation) = &mut self.bundle.lifecycle.invalidation {
+            invalidation.mods_changed(&self.host.mods);
         }
         if let Some(owner) = self.publication_owner() {
             self.refresh_token_readbacks(store, owner);
@@ -3428,10 +3623,11 @@ impl MountedBundle {
         id: ModRuntimeId,
         tree: &mut UiTree,
     ) -> Result<bool, BundleError> {
-        if self.tree != tree.id() {
+        if self.host.tree != tree.id() {
             return Err(owner_error());
         }
         let Some(layer) = self
+            .host
             .mods
             .iter_mut()
             .find(|layer| layer.id == id && layer.active)
@@ -3473,7 +3669,7 @@ impl MountedBundle {
         store: &mut DataStore,
     ) -> Result<bool, BundleError> {
         self.check_owner_identity(tree, store)?;
-        if self.root == NodeId::default() || self.ensure_root(tree).is_ok() {
+        if self.bundle.root == NodeId::default() || self.ensure_root(tree).is_ok() {
             return Ok(false);
         }
         self.retire(tree, store)
@@ -3485,7 +3681,7 @@ impl MountedBundle {
         store: &mut DataStore,
     ) -> Result<bool, BundleError> {
         self.check_owner_identity(tree, store)?;
-        if self.root == NodeId::default() {
+        if self.bundle.root == NodeId::default() {
             return Ok(false);
         }
         let registration = self.registered_source();
@@ -3502,11 +3698,15 @@ impl MountedBundle {
         self.remove_sandbox_gpu_lease(store);
         self.release_preview_paint(tree);
         self.retire_mount_nodes(tree, store);
-        self.property_scratch = Vec::new();
-        for layer in self.mods.drain(..) {
+        self.scratch.property_scratch = Vec::new();
+        self.scratch.keyed = Default::default();
+        self.scratch.window = Default::default();
+        self.scratch.scoped_tree = None;
+        self.scratch.staged_text_hashes = SmallVec::new();
+        for layer in self.host.mods.drain(..) {
             tree.rollback_mod_runtime(layer.id);
         }
-        let root = std::mem::take(&mut self.root);
+        let root = std::mem::take(&mut self.bundle.root);
         let _ = tree.remove_subtree(root);
         if let Some((token, surface)) = registration {
             store.remove_mount(token);
@@ -3516,21 +3716,21 @@ impl MountedBundle {
                 self.discard_control_changes();
             }
             if root == surface {
-                store.remove_surface_environment(self.tree, root);
+                store.remove_surface_environment(self.host.tree, root);
             }
         }
-        self.nodes.clear();
-        self.instances.clear();
-        self.bus = HostBus::default();
-        self.presence_changes.clear();
-        self.row_exits.clear();
-        self.exit_removals.clear();
+        self.bundle.nodes.clear();
+        self.bundle.instances.clear();
+        self.bundle.bus = HostBus::default();
+        self.scratch.presence_changes.clear();
+        self.scratch.row_exits.clear();
+        self.scratch.exit_removals.clear();
         Ok(true)
     }
 
     pub(crate) fn check_owner(&self, tree: &UiTree, store: &DataStore) -> Result<(), BundleError> {
         self.check_owner_identity(tree, store)?;
-        tree.kind(self.root)
+        tree.kind(self.bundle.root)
             .is_some()
             .then_some(())
             .ok_or_else(owner_error)
@@ -3542,47 +3742,47 @@ impl MountedBundle {
         tree: &UiTree,
         store: &DataStore,
     ) -> Result<(), BundleError> {
-        (self.tree == tree.id() && self.store == store.id())
+        (self.host.tree == tree.id() && self.host.store == store.id())
             .then_some(())
             .ok_or_else(owner_error)
     }
 
     fn compact_mods(&mut self, mut removed: usize) -> Result<(), BundleError> {
         {
-            self.token_readbacks.dirty = true;
+            self.scratch.token_readbacks.dirty = true;
         }
-        self.motion_generation = self.motion_generation.wrapping_add(1);
-        if let Some(invalidation) = &mut self.lifecycle.invalidation {
-            invalidation.mods_changed(&self.mods);
+        self.bundle.motion_generation = self.bundle.motion_generation.wrapping_add(1);
+        if let Some(invalidation) = &mut self.bundle.lifecycle.invalidation {
+            invalidation.mods_changed(&self.host.mods);
         }
-        while self.mods.last().is_some_and(|layer| !layer.active) {
-            let layer = self.mods.pop().ok_or(INVALID)?;
-            self.end = layer.base;
-            self.schema_count = layer.previous_schema_count;
-            self.usage = layer.previous_usage;
-            self.mod_frame_usage.pop();
+        while self.host.mods.last().is_some_and(|layer| !layer.active) {
+            let layer = self.host.mods.pop().ok_or(INVALID)?;
+            self.bundle.end = layer.base;
+            self.bundle.schema_count = layer.previous_schema_count;
+            self.bundle.usage = layer.previous_usage;
+            self.host.mod_frame_usage.pop();
             removed -= 1;
         }
         if removed == 0 {
             return Ok(());
         }
-        self.mods.retain(|layer| layer.active);
-        self.mod_frame_usage.truncate(self.mods.len());
-        self.end = self.pools.counts;
-        self.schema_count = self.pools.schema_count;
-        self.usage = StaticAdmissionSummary::default();
-        for layer in &mut self.mods {
-            layer.base = self.end;
-            layer.previous_usage = self.usage;
-            layer.previous_schema_count = self.schema_count;
-            self.end = pools::advance(self.end, layer.counts)?;
-            self.schema_count += layer.pools.schema_count;
-            self.usage = check_mod_admission_and_semver(
-                self.bundle.admission().pkg_semver,
-                &self.usage,
+        self.host.mods.retain(|layer| layer.active);
+        self.host.mod_frame_usage.truncate(self.host.mods.len());
+        self.bundle.end = self.bundle.pools.counts;
+        self.bundle.schema_count = self.bundle.pools.schema_count;
+        self.bundle.usage = StaticAdmissionSummary::default();
+        for layer in &mut self.host.mods {
+            layer.base = self.bundle.end;
+            layer.previous_usage = self.bundle.usage;
+            layer.previous_schema_count = self.bundle.schema_count;
+            self.bundle.end = pools::advance(self.bundle.end, layer.counts)?;
+            self.bundle.schema_count += layer.pools.schema_count;
+            self.bundle.usage = check_mod_admission_and_semver(
+                self.bundle.program.admission().pkg_semver,
+                &self.bundle.usage,
                 &layer.summary,
                 &StaticAdmissionSummary::default(),
-                &self.profile,
+                &self.host.inputs.profile,
             )?;
         }
         Ok(())
