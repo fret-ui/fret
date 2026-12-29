@@ -183,13 +183,30 @@ def check_archive(
                         raise ValueError(f"{path.name}: invalid archive path: {member.name}")
                     relative = member_path.relative_to(root)
                     in_source = relative.parts[:1] == ("src",)
+                    parent_dirs = relative.parts[:-1]
+                    no_other_test_dirs = (TEST_DIRECTORIES - {"tests"}).isdisjoint(relative.parts)
+                    if (
+                        member.isdir()
+                        and in_source
+                        and relative.parts[-1] == "tests"
+                        and no_other_test_dirs
+                    ):
+                        continue
+                    in_src_tests_rs = (
+                        in_source
+                        and member.isfile()
+                        and relative.suffix == ".rs"
+                        and "tests" in parent_dirs[1:]
+                        and no_other_test_dirs
+                    )
                     is_test_file = (
                         relative.name in {"tests.rs", "test_support.rs"}
                         or relative.name.endswith("_tests.rs")
+                        or in_src_tests_rs
                     )
                     if (
                         (is_test_file and not (in_source and member.isfile()))
-                        or not TEST_DIRECTORIES.isdisjoint(relative.parts)
+                        or (not in_src_tests_rs and not TEST_DIRECTORIES.isdisjoint(relative.parts))
                     ):
                         raise ValueError(f"{path.name}: test path included: {relative}")
                     name = relative.as_posix()

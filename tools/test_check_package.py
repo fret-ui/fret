@@ -227,6 +227,29 @@ class PackageArchiveTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, f"test path included: {path}"):
                 self.verify(self.archive(extra={**files, path: b""}))
 
+    def test_cfg_test_submodule_directory_under_src_is_verified_by_reachability(self):
+        self.verify(self.archive(extra={
+            "src/lib.rs": b"mod surface;\n",
+            "src/surface.rs": b"#[cfg(test)]\nmod tests;\n",
+            "src/surface/tests.rs": b"mod wheel;\n",
+            "src/surface/tests/wheel.rs": b"",
+        }))
+        with self.assertRaisesRegex(ValueError, "test path included: src/surface/tests/stray.rs"):
+            self.verify(self.archive(extra={
+                "src/lib.rs": b"mod surface;\n",
+                "src/surface.rs": b"#[cfg(test)]\nmod tests;\n",
+                "src/surface/tests.rs": b"mod wheel;\n",
+                "src/surface/tests/wheel.rs": b"",
+                "src/surface/tests/stray.rs": b"",
+            }))
+        with self.assertRaisesRegex(ValueError, "test path included: src/surface/tests/data.bin"):
+            self.verify(self.archive(extra={
+                "src/lib.rs": b"mod surface;\n",
+                "src/surface.rs": b"#[cfg(test)]\nmod tests;\n",
+                "src/surface/tests.rs": b"",
+                "src/surface/tests/data.bin": b"raw",
+            }))
+
     def test_feature_test_support_modules_are_allowed(self):
         for lib_rs in (
             b'#[cfg(feature = "test-support")]\npub mod test_support;\n',
