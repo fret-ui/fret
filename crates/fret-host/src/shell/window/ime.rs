@@ -1678,7 +1678,7 @@ mod ime_session_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn wayland_delete_receipt_rejects_selection_rewrite_before_same_batch_commit() {
-        use fret_core::TextContentStamp;
+        use fret_core::text::TextContentStamp;
         use fret_platform_linux::{LinuxImeAdapter, LinuxImeCapabilities, LinuxImeEvent};
 
         let (ui, _, _, _) = super::ime_session_tests::linked_editor(0);
