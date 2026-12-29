@@ -11,6 +11,8 @@ use fret_wgpu::{
     UiRenderPass, WgpuUiRenderer,
 };
 use wasm_bindgen::{Clamped, JsCast, prelude::*};
+#[path = "canvas_device.rs"]
+mod canvas_device;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
 
 use crate::{
@@ -193,28 +195,7 @@ pub struct GpuPresenter {
 #[wasm_bindgen]
 impl GpuPresenter {
     pub async fn create(canvas: HtmlCanvasElement) -> Result<GpuPresenter, JsError> {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
-        let instance = wgpu::Instance::new(descriptor);
-        let surface = instance
-            .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
-            .map_err(error)?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })
-            .await
-            .map_err(error)?;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                required_limits: fret_wgpu::RendererRequirements::for_adapter(&adapter)
-                    .required_limits(),
-                required_features: WgpuUiRenderer::required_features(),
-                ..Default::default()
-            })
-            .await
-            .map_err(error)?;
+        let (instance, surface, adapter, device, queue) = canvas_device::create(canvas).await?;
         let lost = Arc::new(AtomicBool::new(false));
         let signal = Arc::clone(&lost);
         device.set_device_lost_callback(move |_, _| signal.store(true, Relaxed));

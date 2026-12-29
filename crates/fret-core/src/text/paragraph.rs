@@ -320,6 +320,24 @@ impl ShapedParagraph {
         &self.lines
     }
 
+    /// Inline advance of the final visual line in logical pixels, including
+    /// hanging whitespace. An unshaped paragraph has zero advance.
+    pub fn last_line_advance(&self) -> f32 {
+        self.layout
+            .lines()
+            .next_back()
+            .map_or(0., |line| line.metrics().advance / self.layout.scale())
+    }
+
+    /// Right edge of the final visual line relative to the paragraph origin,
+    /// including alignment and hanging whitespace, in logical pixels.
+    pub fn last_line_right_edge(&self) -> f32 {
+        self.layout.lines().next_back().map_or(0., |line| {
+            let metrics = line.metrics();
+            (metrics.inline_min_coord + metrics.offset + metrics.advance) / self.layout.scale()
+        })
+    }
+
     /// Measured logical width excluding hanging whitespace.
     pub fn width(&self) -> f32 {
         cache::logical_measure_width(self.layout.width(), self.layout.scale())

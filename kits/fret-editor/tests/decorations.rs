@@ -629,3 +629,67 @@ fn many_distinct_visible_inlays_stay_zero_alloc_and_zero_reshape_beyond_32_slots
         );
     }
 }
+
+#[test]
+fn point_decoration_roles_agree_across_all_three_projectors() {
+    use fret_editor::{EditorView, MetricStyle, Rope, VirtualLineViewport};
+    let text = "line";
+    let highlight = Color::from_srgb8(10, 90, 60, 255);
+    let box_color = Color::from_srgb8(23, 45, 67, 255);
+    let mut points = RangeSetBuilder::new();
+    points.add_point(0, fret_editor::line_highlight(highlight));
+    let mut object = fret_editor::line_highlight(box_color);
+    let mut style = MetricStyle::default();
+    style.inline_width = Some(12.);
+    object.metrics = Some(style);
+    assert!(object.is_inline_box() && !object.is_line_highlight());
+    points.add_point(1, object);
+    points.add_point(
+        2,
+        Decoration::inlay(
+            "hint",
+            fret_editor::palette_color(Color::WHITE),
+            fret_editor::palette_color(Color::BLACK),
+        ),
+    );
+    let set = points.build();
+    let mut tree = UiTree::new();
+    let node = tree.spawn(NodeKind::Text(text.into()), NodeStyle::default());
+    let mut projection = ViewportProjection::new();
+    projection.sync_text(text);
+    projection.project_visible_lines(&mut tree, node, &[&set], 0..1);
+    let overlay = tree.text_decorations(node).unwrap();
+    assert_eq!((overlay.lines().len(), overlay.inlays().len()), (1, 1));
+    let mut viewport = VirtualLineViewport::default();
+    viewport.project(
+        &Rope::from_text(text),
+        0,
+        0.,
+        100.,
+        std::slice::from_ref(&set),
+        &SelectionSet::caret(0),
+    );
+    assert_eq!(
+        (viewport.line_decorations().len(), viewport.inlays().len()),
+        (1, 1)
+    );
+    let mut view = EditorView::from_text(text);
+    view.set_diagnostics(set, vec![]);
+    let mut list = DrawList::new();
+    view.paint(
+        fret_render::Rect::new(0., 0., 400., 120.),
+        1.,
+        &mut TextLayoutCache::with_bundled_fonts(),
+        &mut list,
+    );
+    let frame = view.snapshot();
+    let (_, map, paragraph, _) = frame.display_map().paragraphs().next().unwrap();
+    assert!(map.text().unwrap().contains("hint"));
+    let mut boxes = 0;
+    map.inline_boxes(paragraph, |_, _, _| boxes += 1);
+    assert_eq!(boxes, 1);
+    let count = |color| {
+        list.commands().iter().filter(|cmd| matches!(cmd, fret_render::DrawCmd::SdfQuad{bounds,fill,..} if *fill==color && bounds.width==frame.regions().code_rect.width)).count()
+    };
+    assert_eq!((count(highlight), count(box_color)), (1, 0));
+}

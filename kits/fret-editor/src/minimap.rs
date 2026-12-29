@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use fret_render::{Color, Rect};
 
-use crate::{Decoration, FoldTree, RangeSet, Rope, SearchSession, UnderlineStyle};
+use crate::{Decoration, FoldTree, RangeSet, Rope, SearchSession, UnderlineStyle, rect_contains};
 
 /// Line-level VCS diff status rendered in the gutter and minimap overview ruler.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -988,14 +988,6 @@ fn emit_density_bar(
         Rect::new(x, row.y, w, row.row_h),
         color.modulate_alpha(row.opacity),
     ));
-}
-
-#[inline]
-fn rect_contains(rect: Rect, pos: [f32; 2]) -> bool {
-    pos[0] >= rect.x
-        && pos[0] < rect.x + rect.width
-        && pos[1] >= rect.y
-        && pos[1] < rect.y + rect.height
 }
 
 /// Convenience helper returning the visible-row interval covered by the minimap.

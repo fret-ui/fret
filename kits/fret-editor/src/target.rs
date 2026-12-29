@@ -5,21 +5,21 @@ pub(super) struct PendingInput {
     stamp: TextInputStamp,
     window: Option<WindowedImeSnapshot>,
     base: usize,
-    clauses: Vec<fret_core::text::PreeditClause>,
+    clauses: Vec<ValidatedClause>,
 }
 pub(super) struct InputSession {
     pub(super) receipt: Option<TextInputCommitReceipt>,
     pub(super) write: Option<InputWrite>,
     pub(super) recording: Option<TextInputStamp>,
     pub(super) ime_preedit: Option<ActivePreedit>,
-    pub(super) ime_saved_folds: Option<FoldTree>,
+    pub(super) ime_saved_folds: Option<(FoldTree, Option<usize>)>,
     pub(super) generation: Option<CompositionGeneration>,
     pub(super) linked: Vec<Range<DocByte>>,
     pub(super) pending: Option<Box<PendingInput>>,
     pub(super) session: fret_core::text::TextTargetStamp,
     pub(super) selection_gen: u64,
     pub(super) composition_gen: u64,
-    pub(super) clauses: Vec<fret_core::text::PreeditClause>,
+    pub(super) clauses: Vec<ValidatedClause>,
     pub(super) protected: bool,
 }
 use TextInputError as Error;
@@ -29,20 +29,27 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 pub(super) fn next_incarnation() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
-fn offset(text: &str, units: usize) -> Result<usize, Error> {
-    let mut at = 0;
-    for (byte, ch) in text.char_indices() {
-        if at == units {
-            return Ok(byte);
-        }
-        at += ch.len_utf16();
-        if at > units {
-            return Err(Error::InvalidBoundary);
+use crate::projection::utf16_to_utf8;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RangeEdge {
+    Start,
+    End,
+    Caret,
+}
+impl RangeEdge {
+    fn bias(self) -> Bias {
+        match self {
+            Self::End => Bias::Left,
+            Self::Start | Self::Caret => Bias::Right,
         }
     }
-    (at == units)
-        .then_some(text.len())
-        .ok_or(Error::OutOfWindow)
+    fn belongs_to(self, span: &Range<usize>, at: usize) -> bool {
+        match self {
+            Self::Start => span.contains(&at),
+            Self::End => span.start < at && at <= span.end,
+            Self::Caret => span.start <= at && at <= span.end,
+        }
+    }
 }
 impl PreparedViewportSnapshot {
     fn ime(&self) -> WindowedImeSnapshot {
@@ -55,13 +62,26 @@ impl PreparedViewportSnapshot {
                     .with_caret_rect(self.caret.unwrap_or_default()),
             );
         }
-        WindowedImeSnapshot::project(
+        let mut ime = WindowedImeSnapshot::project(
             WindowedImeRequest::new(&self.rope, self.revision, selection)
                 .with_visible_bytes(self.window.clone())
                 .with_caret_rect(self.caret.unwrap_or_default())
                 .with_preedit(self.preedit.as_ref(), self.mark)
                 .with_config(self.projection),
-        )
+        );
+        ime.preedit_ends_chunk = self.preedit.is_some()
+            && self.map.semantic.windows(2).any(|pair| {
+                let owner = &self.map.cache.slots[pair[0]];
+                let next = &self.map.cache.slots[pair[1]];
+                owner.line == next.line
+                    && owner.chunk + 1 == next.chunk
+                    && owner
+                        .map
+                        .runs
+                        .last()
+                        .is_some_and(|r| r.kind == TransformKind::Preedit)
+            });
+        ime
     }
     fn public(&self) -> Result<(), Error> {
         if self.protected {
@@ -94,6 +114,11 @@ impl PreparedViewportSnapshot {
         end: bool,
     ) -> usize {
         let window = ime.window_rope_bytes();
+        let edge = if end {
+            RangeEdge::End
+        } else {
+            RangeEdge::Start
+        };
 
         if let Some(pre) = &self.preedit
             && let Some(mark) = ime.preedit_window_bytes()
@@ -101,17 +126,14 @@ impl PreparedViewportSnapshot {
                 .map
                 .runs
                 .iter()
-                .find(|v| v.kind == TransformKind::Preedit && v.display.contains(&p))
+                .find(|v| v.kind == TransformKind::Preedit && edge.belongs_to(&v.display, p))
         {
             let raw = pre.display_range(&self.rope);
             let rel =
                 (s.map.preedit_raw(run, p) + raw.start).saturating_sub(ime.preedit_clip_start());
-            return mark.start + rel.min(mark.len());
+            return ime.mark_edge(mark.start + rel.min(mark.len()), end);
         }
-        let doc = s
-            .map
-            .transform_to_doc(DisplayByte(p), if end { Bias::Left } else { Bias::Right })
-            .0;
+        let doc = s.map.transform_to_doc(DisplayByte(p), edge.bias()).0;
         ime.run_edge(doc.clamp(window.start, window.end), end)
             .unwrap_or_else(|| {
                 if doc <= window.start {
@@ -126,11 +148,11 @@ impl PreparedViewportSnapshot {
         ime: &WindowedImeSnapshot,
         s: &ParagraphSlot,
         window_byte: usize,
-        bias: Bias,
+        edge: RangeEdge,
     ) -> Option<usize> {
         if let Some(pre) = &self.preedit
             && let Some(mark) = ime.preedit_window_bytes()
-            && (mark.start..=mark.end).contains(&window_byte)
+            && edge.belongs_to(&mark, window_byte)
             && let Some(run) = s.map.runs.iter().find(|r| r.kind == TransformKind::Preedit)
         {
             let raw = window_byte - mark.start + ime.preedit_clip_start();
@@ -139,8 +161,18 @@ impl PreparedViewportSnapshot {
                     .preedit_display(run, raw.saturating_sub(pre.display_range(&self.rope).start)),
             );
         }
-        let doc = ime.window_byte_to_rope_byte(window_byte)?;
-        Some(s.map.doc_to_transform(DocByte(doc), bias).0)
+        // A deletion leaves two source edges at the same window stop. A
+        // range ending there must stop before the hidden source and its inlays.
+        let doc = if edge == RangeEdge::End
+            && ime
+                .preedit_window_bytes()
+                .is_some_and(|m| m.is_empty() && m.start == window_byte)
+        {
+            ime.preedit_replace_rope_bytes()?.start
+        } else {
+            ime.window_byte_to_rope_byte(window_byte)?
+        };
+        Some(s.map.doc_to_transform(DocByte(doc), edge.bias()).0)
     }
 }
 impl EditorView {
@@ -452,6 +484,45 @@ impl EditorView {
         Ok(())
     }
 }
+// Keep native precedence order while walking the UTF-8 string only once.
+fn validate_clauses(
+    value: &str,
+    clauses: Vec<PreeditClause>,
+) -> Result<Vec<ValidatedClause>, Error> {
+    let mut endpoints = Vec::with_capacity(2 * clauses.len());
+    let mut validated = Vec::with_capacity(clauses.len());
+    for (i, clause) in clauses.into_iter().enumerate() {
+        let r = clause.range();
+        if r.start > r.end {
+            return Err(Error::InvalidBoundary);
+        }
+        endpoints.extend([(r.start, i, false), (r.end, i, true)]);
+        validated.push(ValidatedClause {
+            clause,
+            bytes: 0..0,
+        });
+    }
+    endpoints.sort_unstable();
+    let mut chars = value.chars();
+    let (mut units, mut byte) = (0, 0);
+    for (target, i, end) in endpoints {
+        while units < target {
+            let c = chars.next().ok_or(Error::OutOfWindow)?;
+            units += c.len_utf16();
+            byte += c.len_utf8();
+        }
+        if target != units {
+            return Err(Error::InvalidBoundary);
+        }
+        let range = &mut validated[i].bytes;
+        if end {
+            range.end = byte;
+        } else {
+            range.start = byte;
+        }
+    }
+    Ok(validated)
+}
 impl TextInputTarget for EditorView {
     fn retire_surface(&mut self) {
         self.retire_band_layers();
@@ -577,21 +648,29 @@ impl TextInputTarget for EditorView {
                 || caret.y < f.regions.code_rect.y + f.top_occlusion_px(),
         );
         if let Some(r) = ime.marked_range_utf16() {
-            let mark = MarkedRange::new(
-                Utf16Range::new(r.start + base, r.end + base),
-                if ime.is_preedit_clipped() {
-                    vec![]
-                } else {
-                    self.input
-                        .pending
-                        .as_ref()
-                        .map_or(&f.clauses, |p| &p.clauses)
-                        .clone()
-                },
-            );
-            if let Ok(next) = p.clone().with_marked(mark) {
-                p = next;
+            let mut clauses = vec![];
+            if !ime.is_preedit_clipped()
+                && let Some(raw) = ime.preedit_window_bytes()
+            {
+                let delta = ime.window_text()[..raw.start].encode_utf16().count() - r.start;
+                let source = self
+                    .input
+                    .pending
+                    .as_ref()
+                    .map_or(&f.clauses, |p| &p.clauses);
+                clauses.extend(source.iter().map(|ValidatedClause { clause, .. }| {
+                    let range = clause.range();
+                    PreeditClause::new(
+                        Utf16Range::new(range.start + delta, range.end + delta),
+                        clause.style(),
+                        clause.underline(),
+                    )
+                }));
             }
+            let mark = MarkedRange::new(Utf16Range::new(r.start + base, r.end + base), clauses);
+            p = p
+                .with_marked(mark)
+                .expect("validated clauses relative to the projected mark");
         }
         TextInputProjection::Public(p)
     }
@@ -599,8 +678,8 @@ impl TextInputTarget for EditorView {
         let r = self.live_range(range)?;
         let ime = self.live_ime();
         let t = ime.window_text();
-        let a = offset(t, r.start)?;
-        let b = offset(t, r.end)?;
+        let a = utf16_to_utf8(t, WindowUtf16(r.start))?;
+        let b = utf16_to_utf8(t, WindowUtf16(r.end))?;
         if [a, b]
             .into_iter()
             .any(|i| crate::projection::is_crlf_interior(t, i))
@@ -618,8 +697,8 @@ impl TextInputTarget for EditorView {
         let local = f.local_range(range)?;
         let ime = f.ime();
         let text = ime.window_text();
-        let a = offset(text, local.start)?;
-        let b = offset(text, local.end)?;
+        let a = utf16_to_utf8(text, WindowUtf16(local.start))?;
+        let b = utf16_to_utf8(text, WindowUtf16(local.end))?;
         let start = ime
             .window_byte_to_rope_byte(a)
             .ok_or(Error::InvalidBoundary)?;
@@ -643,23 +722,48 @@ impl TextInputTarget for EditorView {
                 .ok_or(Error::PendingLayout)?;
             return Ok(TextRangeBounds::new(caret, range, precision(caret)));
         }
-        for s in f
+        let joined = ime.joined_break_affinity(a);
+        let affinity = joined.unwrap_or(VisualAffinity::Downstream);
+        let edge = if a == b {
+            RangeEdge::Caret
+        } else {
+            RangeEdge::Start
+        };
+        let marked = joined.is_none()
+            && ime
+                .preedit_window_bytes()
+                .is_some_and(|m| edge.belongs_to(&m, a));
+        let owner = if marked {
+            f.preedit.as_ref().map_or(start, |p| p.anchor_byte)
+        } else {
+            start
+        };
+        let candidates = f
             .map
             .rows()
-            .filter(|s| s.source.start <= start && start <= s.source.end)
-        {
-            let Some(from) = f.display_edge(&ime, s, a, Bias::Right) else {
+            .filter(|s| !marked || s.map.runs.iter().any(|r| r.kind == TransformKind::Preedit));
+        if a == b {
+            let s = resolve_seam(candidates, owner, affinity, |s| s.source.clone())
+                .ok_or(Error::PendingLayout)?;
+            let from = f
+                .display_edge(&ime, s, a, edge)
+                .ok_or(Error::InvalidBoundary)?;
+            let caret = s
+                .display_caret(from, affinity)
+                .ok_or(Error::PendingLayout)?;
+            return Ok(TextRangeBounds::new(caret, range, precision(caret)));
+        }
+        for s in candidates.filter(|s| s.source.start <= owner && owner <= s.source.end) {
+            let Some(from) = f.display_edge(&ime, s, a, edge) else {
                 continue;
             };
-            let Some(to) = f.display_edge(&ime, s, b, Bias::Left) else {
+            let Some(to) = f.display_edge(&ime, s, b, RangeEdge::End) else {
                 continue;
             };
-            let joined = ime.joined_break_affinity(a);
-            let Some(caret) = s.display_caret(from, joined.unwrap_or(VisualAffinity::Downstream))
-            else {
+            let Some(caret) = s.display_caret(from, affinity) else {
                 continue;
             };
-            if a == b || joined == Some(VisualAffinity::Upstream) {
+            if joined == Some(VisualAffinity::Upstream) {
                 let actual = Utf16Range::new(range.start, range.end.min(range.start + 2));
                 return Ok(TextRangeBounds::new(caret, actual, precision(caret)));
             }
@@ -675,7 +779,7 @@ impl TextInputTarget for EditorView {
             if end <= from {
                 continue;
             }
-            if let Some(bounds) = s.paragraph.selection_bounds(from..end) {
+            if let Some(bounds) = s.paragraph.selection_bounds(s.map.preedit_ink(from..end)) {
                 let edge = f.window_edge(&ime, s, end, true).clamp(a, b);
                 let covered = text
                     .get(a..edge)
@@ -705,12 +809,23 @@ impl TextInputTarget for EditorView {
             && let Some(mark) = ime.preedit_window_bytes()
             && let Some(s) = f.nearest(pos)
             && let Some(hit) = s.hit(pos)
-            && let Some(run) = s.map.runs.iter().find(|r| {
-                r.kind == TransformKind::Preedit
-                    && (r.display.start..=r.display.end).contains(&hit.byte_offset)
-            }) {
-            let raw = pre.display_range(&f.rope).start + s.map.preedit_raw(run, hit.byte_offset);
-            mark.start + raw.saturating_sub(ime.preedit_clip_start()).min(mark.len())
+        {
+            let at = hit.byte_offset;
+            let run = s.map.runs.iter().find(|r| r.kind == TransformKind::Preedit);
+            if let Some(run) = run.filter(|r| RangeEdge::Caret.belongs_to(&r.display, at)) {
+                let raw = pre.display_range(&f.rope).start + s.map.preedit_raw(run, at);
+                mark.start + raw.saturating_sub(ime.preedit_clip_start()).min(mark.len())
+            } else {
+                // A pure insertion gives the prefix and suffix the same document
+                // byte. Prefer the physical side of the mark or slice seam.
+                let end = match run {
+                    Some(r) => at < r.display.start,
+                    None if at == 0 || byte == s.source.start => false,
+                    None if at == s.map.text.len() || byte == s.source.end => true,
+                    None => affinity == VisualAffinity::Upstream,
+                };
+                ime.run_edge(byte, end).ok_or(Error::OutOfWindow)?
+            }
         } else {
             ime.rope_byte_to_window_byte(byte)
                 .ok_or(Error::OutOfWindow)?
@@ -801,16 +916,9 @@ impl TextInputTarget for EditorView {
                 if value.len() > self.config.max_paste_expanded_bytes {
                     return Err(Error::Rejected);
                 }
-                let start = offset(value, a.min(b))?;
-                let end = offset(value, a.max(b))?;
-                for clause in &clauses {
-                    let r = clause.range();
-                    if r.start > r.end {
-                        return Err(Error::InvalidBoundary);
-                    }
-                    offset(value, r.start)?;
-                    offset(value, r.end)?;
-                }
+                let start = utf16_to_utf8(value, WindowUtf16(a.min(b)))?;
+                let end = utf16_to_utf8(value, WindowUtf16(a.max(b)))?;
+                let validated = validate_clauses(value, clauses)?;
                 let r = if let Some(range) = replace_range_utf16 {
                     self.original(range)?
                 } else {
@@ -822,7 +930,7 @@ impl TextInputTarget for EditorView {
                 let mut pre = ActivePreedit::new(r.start, value, start..end).with_replace_range(r);
                 pre.reversed = a > b;
                 self.ime_begin_or_update(pre).map_err(|_| Error::Rejected)?;
-                self.input.clauses = clauses;
+                self.input.clauses = validated;
             }
             CommitComposition { expected, text } => {
                 if self.input.ime_preedit.is_none() {
@@ -1010,11 +1118,12 @@ struct Publication {
 }
 impl Publication {
     fn endpoint_index(
+        ime: &WindowedImeSnapshot,
         runs: &[AccessibleRun],
         byte: usize,
         affinity: VisualAffinity,
     ) -> Option<usize> {
-        resolve_seam(
+        ime.resolve_endpoint(
             (0..runs.len()).filter(|&i| !runs[i].placeholder),
             byte,
             affinity,
@@ -1026,7 +1135,7 @@ impl Publication {
         })
     }
     fn endpoint(&self, byte: usize, affinity: VisualAffinity) -> Option<(u64, usize)> {
-        let r = &self.runs[Self::endpoint_index(&self.runs, byte, affinity)?];
+        let r = &self.runs[Self::endpoint_index(&self.ime, &self.runs, byte, affinity)?];
         let mut at = r.run.bytes.start;
         for (i, &n) in r.run.lengths.iter().enumerate() {
             if at >= byte {
@@ -1080,7 +1189,10 @@ impl SemanticLine<'_> {
                 && let Some(pre) = &self.frame.preedit
             {
                 let raw = pre.display_range(&self.frame.rope).start + s.map.preedit_raw(seg, p);
-                return mark.start + raw.saturating_sub(ime.preedit_clip_start()).min(mark.len());
+                return ime.mark_edge(
+                    mark.start + raw.saturating_sub(ime.preedit_clip_start()).min(mark.len()),
+                    end,
+                );
             }
             let byte = if seg.kind == TransformKind::Text {
                 seg.doc.start + p - seg.display.start
@@ -1338,15 +1450,15 @@ impl PreparedViewportSnapshot {
         let limit = self.projection.max_runs;
         if runs.len() > limit {
             let focus = ime.selection_focus_window_byte().unwrap_or_default();
-            let pos = Publication::endpoint_index(&runs, focus, self.primary.affinity)
+            let pos = Publication::endpoint_index(&ime, &runs, focus, self.primary.affinity)
                 .unwrap_or_else(|| runs.partition_point(|r| r.run.bytes.end < focus));
             let mut start = pos.saturating_sub(limit / 2).min(runs.len() - limit);
             // Reserve the far edge of the focus window for the anchor. Both
             // endpoints stay addressable even with only two runs available.
             if limit > 1
-                && let Some(anchor) = ime
-                    .selection_anchor_window_byte()
-                    .and_then(|b| Publication::endpoint_index(&runs, b, self.primary.affinity))
+                && let Some(anchor) = ime.selection_anchor_window_byte().and_then(|b| {
+                    Publication::endpoint_index(&ime, &runs, b, self.primary.affinity)
+                })
             {
                 if anchor < start {
                     runs.swap(anchor, start);

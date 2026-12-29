@@ -251,33 +251,28 @@ impl ChangeDesc {
         doc_len: usize,
         edits: impl IntoIterator<Item = ChangeSpec>,
     ) -> Result<Self, ChangeError> {
-        let mut sorted: Vec<ChangeSpec> = edits.into_iter().collect();
-        for edit in &sorted {
-            if edit.from > edit.to {
-                return Err(ChangeError::InvalidRange {
-                    from: edit.from,
-                    to: edit.to,
-                });
-            }
-            if edit.to > doc_len {
-                return Err(ChangeError::OutOfBounds {
-                    offset: edit.to,
-                    doc_len,
-                });
-            }
-        }
-        sorted.sort_by_key(|edit| (edit.from, edit.to));
+        let sorted = sorted_edits(doc_len, edits, |e| (e.from, e.to))?;
+        // Check overlap lazily so an earlier length overflow retains precedence.
+        let mut cursor = 0;
+        Self::from_sorted(
+            doc_len,
+            sorted.into_iter().map(|edit| {
+                check_overlap(cursor, edit.from)?;
+                cursor = edit.to;
+                Ok(edit)
+            }),
+        )
+    }
 
+    fn from_sorted(
+        doc_len: usize,
+        sorted: impl ExactSizeIterator<Item = Result<ChangeSpec, ChangeError>>,
+    ) -> Result<Self, ChangeError> {
         let mut sections = Vec::with_capacity(sorted.len() * 2 + 1);
         let mut cursor = 0usize;
         let mut new_len = 0usize;
         for edit in sorted {
-            if edit.from < cursor {
-                return Err(ChangeError::OverlappingEdits {
-                    prev_to: cursor,
-                    next_from: edit.from,
-                });
-            }
+            let edit = edit?;
             if edit.from > cursor {
                 let retain = edit.from - cursor;
                 push_section(
@@ -1121,6 +1116,35 @@ impl fmt::Debug for ChangeSet {
     }
 }
 
+fn sorted_edits<T>(
+    doc_len: usize,
+    edits: impl IntoIterator<Item = T>,
+    bounds: impl Fn(&T) -> (usize, usize),
+) -> Result<Vec<T>, ChangeError> {
+    let mut sorted: Vec<_> = edits.into_iter().collect();
+    for edit in &sorted {
+        let (from, to) = bounds(edit);
+        if from > to {
+            return Err(ChangeError::InvalidRange { from, to });
+        }
+        if to > doc_len {
+            return Err(ChangeError::OutOfBounds {
+                offset: to,
+                doc_len,
+            });
+        }
+    }
+    sorted.sort_by_key(bounds);
+    Ok(sorted)
+}
+fn check_overlap(prev_to: usize, next_from: usize) -> Result<(), ChangeError> {
+    if next_from < prev_to {
+        Err(ChangeError::OverlappingEdits { prev_to, next_from })
+    } else {
+        Ok(())
+    }
+}
+
 fn push_split_boundary(boundaries: &mut Vec<usize>, offset: usize) {
     if boundaries.last().copied() != Some(offset) {
         boundaries.push(offset);
@@ -1143,23 +1167,7 @@ impl ChangeSet {
         doc_len: usize,
         edits: impl IntoIterator<Item = TextEdit<'a>>,
     ) -> Result<Self, ChangeError> {
-        let mut sorted: Vec<TextEdit<'a>> = edits.into_iter().collect();
-        for edit in &sorted {
-            if edit.from > edit.to {
-                return Err(ChangeError::InvalidRange {
-                    from: edit.from,
-                    to: edit.to,
-                });
-            }
-            if edit.to > doc_len {
-                return Err(ChangeError::OutOfBounds {
-                    offset: edit.to,
-                    doc_len,
-                });
-            }
-        }
-        sorted.sort_by_key(|edit| (edit.from, edit.to));
-
+        let mut sorted = sorted_edits(doc_len, edits, |e| (e.from, e.to))?;
         let mut total_inserted = 0usize;
         for edit in &sorted {
             total_inserted = total_inserted
@@ -1168,17 +1176,11 @@ impl ChangeSet {
         }
 
         let mut inserted = String::with_capacity(total_inserted);
-        let mut specs = Vec::with_capacity(sorted.len());
         let mut split_boundaries = Vec::new();
         let mut cursor = 0usize;
         let mut prev_was_replace = false;
-        for edit in sorted {
-            if edit.from < cursor {
-                return Err(ChangeError::OverlappingEdits {
-                    prev_to: cursor,
-                    next_from: edit.from,
-                });
-            }
+        for edit in &sorted {
+            check_overlap(cursor, edit.from)?;
             if edit.from > cursor {
                 prev_was_replace = false;
             }
@@ -1190,12 +1192,18 @@ impl ChangeSet {
                     push_split_boundary(&mut split_boundaries, edit.from);
                 }
                 inserted.push_str(edit.insert);
-                specs.push(ChangeSpec::replace(edit.from, edit.to, edit.insert.len()));
                 prev_was_replace = true;
             }
             cursor = edit.to;
         }
-        let desc = ChangeDesc::from_edits(doc_len, specs)?;
+        // Empty edits still validate split points, but require no retained section.
+        sorted.retain(|edit| edit.from != edit.to || !edit.insert.is_empty());
+        let desc = ChangeDesc::from_sorted(
+            doc_len,
+            sorted
+                .into_iter()
+                .map(|edit| Ok(ChangeSpec::replace(edit.from, edit.to, edit.insert.len()))),
+        )?;
         Ok(Self {
             desc,
             inserted,

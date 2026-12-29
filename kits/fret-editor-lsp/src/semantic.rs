@@ -90,9 +90,6 @@ impl SemanticTokenMapper {
             "operator" => HighlightTokenKind::Operator,
             "macro" | "directive" | "decorator" => HighlightTokenKind::Directive,
             "property" | "enumMember" => HighlightTokenKind::TokenRef,
-            "event" | "variable" | "parameter" | "function" | "method" => {
-                HighlightTokenKind::Identifier
-            }
             _ => HighlightTokenKind::Identifier,
         }
     }

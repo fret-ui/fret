@@ -2,10 +2,10 @@
 use crate::*;
 use fret_core::text::{
     Affinity, Alignment, ParagraphMetricSpan, ParagraphPaintSpan, ParagraphShapeRequest,
-    ShapedParagraph, TextLayoutCache, TextStyle,
+    ShapedParagraph, TextDecorationStyle, TextLayoutCache, TextStyle,
 };
 use fret_render::{Color, DamageRegion, FontScope, Rect};
-use std::{collections::VecDeque, ops::Range};
+use std::ops::Range;
 
 /// Largest UTF-8 paragraph with whole-line bidi and line breaking.
 pub const EXACT_WRAP_CEILING_BYTES: usize = 32_768;
@@ -22,7 +22,10 @@ pub enum LineWrapMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockId(u64, bool);
 impl BlockId {
-    pub(crate) fn legacy(line: usize) -> Self {
+    pub(crate) fn is_spacer(self) -> bool {
+        self.1
+    }
+    pub(crate) fn for_spacer(line: usize) -> Self {
         Self(line as u64, true)
     }
     /// Wrap a caller-assigned identifier.
@@ -491,31 +494,81 @@ pub struct TransformMap {
     pub(crate) text: String,
     pub(crate) runs: Vec<TransformRun>,
     pub(crate) start: usize,
-    pub(crate) preedit_tabs: Vec<Range<usize>>,
+    pub(crate) preedit_tabs: Vec<(usize, Range<usize>)>,
+    pub(crate) preedit_origin: usize,
+    pub(crate) preedit_edges: Vec<usize>,
+    pub(crate) seam_clusters: Vec<(Range<usize>, Range<usize>)>,
     pub(crate) inline_box_owners: Vec<(Option<BlockOwnerId>, u64)>,
 }
 impl TransformMap {
     // The document sees one lossy splice. Inside the splice native services
     // also address the original (unexpanded) IME string.
     pub(crate) fn preedit_raw(&self, run: &TransformRun, p: usize) -> usize {
-        let mut n = p.saturating_sub(run.display.start);
-        for t in &self.preedit_tabs {
-            if p <= t.start {
-                break;
-            }
-            n -= p.min(t.end) - t.start - 1;
+        let i = self.preedit_tabs.partition_point(|(_, t)| t.start < p);
+        if i == 0 {
+            p.saturating_sub(run.display.start)
+        } else {
+            let (raw, tab) = &self.preedit_tabs[i - 1];
+            raw + 1 + p.saturating_sub(tab.end)
         }
-        n
     }
     pub(crate) fn preedit_display(&self, run: &TransformRun, raw: usize) -> usize {
-        let mut p = run.display.start + raw;
-        for t in &self.preedit_tabs {
-            if p <= t.start {
-                break;
-            }
-            p += t.len() - 1;
+        let i = self.preedit_tabs.partition_point(|(at, _)| *at < raw);
+        let pos = if i == 0 {
+            run.display.start + raw
+        } else {
+            let (at, tab) = &self.preedit_tabs[i - 1];
+            tab.end + (raw - at - 1)
+        };
+        pos.min(run.display.end)
+    }
+    /// Pairs of committed source bytes and projected display ink for graphemes
+    /// whose boundaries changed at a composition seam. Excludes the mark itself.
+    pub fn seam_clusters(&self) -> &[(Range<usize>, Range<usize>)] {
+        if self.protected {
+            &[]
+        } else {
+            &self.seam_clusters
         }
-        p.min(run.display.end)
+    }
+    /// Visit original preedit bytes and their full paragraph grapheme ink ranges.
+    /// A tab is one cluster even when it occupies several display spaces.
+    pub fn preedit_clusters(&self) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + '_ {
+        let display = self
+            .runs
+            .iter()
+            .find(|r| r.kind == TransformKind::Preedit)
+            .map_or(0..0, |r| r.display.clone());
+        let mut tabs = self.preedit_tabs.iter().peekable();
+        let mut raw = self.preedit_origin;
+        let edges = if self.protected || display.is_empty() {
+            &[][..]
+        } else {
+            &self.preedit_edges
+        };
+        edges.windows(2).map(move |pair| {
+            let ink = pair[0]..pair[1];
+            let start = raw;
+            raw += if tabs.next_if(|(_, t)| *t == ink).is_some() {
+                1
+            } else {
+                ink.end.min(display.end) - ink.start.max(display.start)
+            };
+            (start..raw, ink)
+        })
+    }
+    // Expand ink only. The projected byte range and the commit target stay exact.
+    pub(crate) fn preedit_ink(&self, mut range: Range<usize>) -> Range<usize> {
+        let edges = &self.preedit_edges;
+        let first = edges.partition_point(|&e| e <= range.start);
+        let last = edges.partition_point(|&e| e < range.end);
+        if first > 0 && first < edges.len() {
+            range.start = edges[first - 1];
+        }
+        if last > 0 && last < edges.len() {
+            range.end = edges[last];
+        }
+        range
     }
     /// Ordered source segments.
     pub fn runs(&self) -> &[TransformRun] {
@@ -633,22 +686,25 @@ pub(crate) struct ParagraphSlot {
     pub map: TransformMap,
     pub metrics: Vec<ParagraphMetricSpan>,
     pub paragraph: ShapedParagraph,
+    pub mark_runs: Vec<fret_core::text::SemanticTextRun>,
     pub paint: Vec<ParagraphPaintSpan>,
     pub tokens: Vec<HighlightSpan>,
     pub origin: [f32; 2],
     pub fold: Option<FoldRange>,
-    pub foldable: bool,
     pub indent: usize,
     pub mode: LineWrapMode,
-    pub first: bool,
     pub visual_start: usize,
+    // A sliced paragraph with explicit breaks shares the first and last rows
+    // with different neighbors. Only its middle rows own the entire width.
+    pub continuation: Option<SliceContinuation>,
     pub chunk: usize,
-    pub number: ShapedParagraph,
-    pub diff: Option<GitDiffKind>,
-    pub accent: Option<Color>,
     epoch: u64,
     width: Option<f32>,
     used: u64,
+}
+pub(crate) struct SliceContinuation {
+    pub first_left: f32,
+    pub last_right: f32,
 }
 /// Select one owner among inclusive ranges. At a shared boundary prefer the
 /// ending run upstream and the starting run downstream.
@@ -715,6 +771,23 @@ impl ParagraphSlot {
                 },
             )
             .map(|r| r.translated(self.origin))
+    }
+    pub(crate) fn preedit_caret(&self, pre: &ActivePreedit, rope: &Rope) -> Option<Rect> {
+        let run = self
+            .map
+            .runs
+            .iter()
+            .find(|r| r.kind == TransformKind::Preedit)?;
+        let raw = pre.display_range(rope);
+        let focus = if pre.reversed {
+            pre.cursor_utf8.start
+        } else {
+            pre.cursor_utf8.end
+        };
+        let offset = self
+            .map
+            .preedit_display(run, focus.clamp(raw.start, raw.end) - raw.start);
+        self.display_caret(offset, VisualAffinity::Downstream)
     }
     pub fn first_rect(&self) -> Rect {
         let h = self
@@ -789,7 +862,11 @@ impl ShapedParagraphCache {
         slot.epoch = self.generation;
         slot.used = self.tick;
         let compatible = slot.paragraph.is_compatible_with(cache);
-        if !compatible || slot.map.text != map.text || slot.metrics != *metrics {
+        let reshape = !compatible || slot.map.text != map.text || slot.metrics != *metrics;
+        if reshape || slot.width != width || map.preedit_edges.is_empty() {
+            slot.mark_runs.clear();
+        }
+        if reshape {
             self.stats.misses += 1;
             let request = ParagraphShapeRequest::new(&map.text, style.clone())
                 .with_direction(fret_core::text::TextDirection::Auto)
@@ -805,12 +882,22 @@ impl ShapedParagraphCache {
                 self.stats.reflows += 1;
             }
         }
-        if !compatible || slot.line != line {
-            cache.shape_paragraph(
-                &ParagraphShapeRequest::new(&(line + 1).to_string(), style.clone())
-                    .with_scale_factor(scale),
-                &mut slot.number,
-            );
+        if !map.preedit_edges.is_empty() && slot.mark_runs.is_empty() {
+            // Private paragraphs suppress semantic export. Measure geometry in
+            // scratch only on cache fill, never publish or paint that paragraph.
+            let mut scratch = ShapedParagraph::default();
+            let geometry = if private {
+                let request = ParagraphShapeRequest::new(&map.text, style.clone())
+                    .with_direction(fret_core::text::TextDirection::Auto)
+                    .with_scale_factor(scale)
+                    .with_metric_spans(metrics)
+                    .with_max_width(width);
+                cache.shape_paragraph(&request, &mut scratch);
+                &scratch
+            } else {
+                &slot.paragraph
+            };
+            geometry.collect_semantic_runs([0.; 2], &mut slot.mark_runs);
         }
         slot.line = line;
         slot.chunk = chunk;
@@ -818,7 +905,10 @@ impl ShapedParagraphCache {
         slot.map.protected = private;
         slot.map.text.clone_from(&map.text);
         slot.map.runs.clone_from(&map.runs);
+        slot.map.preedit_origin = map.preedit_origin;
         slot.map.preedit_tabs.clone_from(&map.preedit_tabs);
+        slot.map.preedit_edges.clone_from(&map.preedit_edges);
+        slot.map.seam_clusters.clone_from(&map.seam_clusters);
         slot.map
             .inline_box_owners
             .clone_from(&map.inline_box_owners);
@@ -833,7 +923,6 @@ pub struct DisplayMap {
     pub(crate) cache: ShapedParagraphCache,
     pub(crate) visible: Vec<usize>,
     pub(crate) semantic: Vec<usize>,
-    pub(crate) gaps: Vec<(BlockSpacer, Rect)>,
 }
 impl std::fmt::Debug for DisplayMap {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -900,13 +989,29 @@ impl DisplayMap {
     pub fn wrap_mode(&self, line: usize) -> Option<LineWrapMode> {
         self.rows().find(|s| s.line == line).map(|s| s.mode)
     }
-    /// Visible inter-line gaps.
-    pub fn spacers(&self) -> &[(BlockSpacer, Rect)] {
-        &self.gaps
-    }
 }
-#[derive(Debug, Default)]
-pub(crate) struct OffViewportMeasureQueue(pub VecDeque<(usize, usize)>);
+#[derive(Default)]
+pub(crate) struct GutterRow {
+    pub line: usize,
+    pub bounds: Range<f32>,
+    pub first: Rect,
+    pub foldable: bool,
+    pub collapsed: bool,
+    pub diff: Option<GitDiffKind>,
+    pub accent: Option<Color>,
+}
+// Validate once at the input boundary. Painting uses bytes, native projection uses UTF-16.
+#[derive(Clone)]
+pub(crate) struct ValidatedClause {
+    pub clause: fret_core::text::PreeditClause,
+    pub bytes: Range<usize>,
+}
+pub(crate) struct PreparedUnderline {
+    pub rect: Rect,
+    pub color: Color,
+    pub style: TextDecorationStyle,
+    pub thickness: f32,
+}
 #[derive(Clone, Copy, Default)]
 pub(crate) struct HighlightBox {
     pub fill: Color,
@@ -941,7 +1046,8 @@ pub struct PreparedViewportSnapshot {
     pub(crate) collapsed: Vec<FoldRange>,
     pub(crate) bands: Vec<PreparedBand>,
     pub(crate) heights: Vec<RowHeightBreakdown>,
-    pub(crate) line_bounds: Vec<Range<f32>>,
+    pub(crate) gutter: Vec<GutterRow>,
+    pub(crate) line_numbers: std::collections::BTreeMap<usize, (u64, ShapedParagraph)>,
     pub(crate) hits: Vec<OverlayHitRegion>,
     pub(crate) telemetry: EditorFrameTelemetry,
     pub(crate) map: DisplayMap,
@@ -957,14 +1063,14 @@ pub struct PreparedViewportSnapshot {
     pub(crate) rope: Rope,
     pub(crate) primary: SelectionRange,
     pub(crate) revision: u64,
-    pub(crate) clauses: Vec<fret_core::text::PreeditClause>,
+    pub(crate) clauses: Vec<ValidatedClause>,
     pub(crate) preedit: Option<ActivePreedit>,
     pub(crate) projection: WindowedProjectionConfig,
     pub(crate) caret: Option<Rect>,
     pub(crate) mark: Option<Rect>,
     pub(crate) carets: Vec<(Rect, Color)>,
     pub(crate) fills: Vec<(Rect, HighlightBox)>,
-    pub(crate) underlines: Vec<(Rect, Color, UnderlineStyle)>,
+    pub(crate) underlines: Vec<PreparedUnderline>,
     pub(crate) columns: Vec<Rect>,
     pub(crate) bars: Vec<(Rect, Color)>,
     pub(crate) overview: Vec<OverviewMarker>,
@@ -1027,7 +1133,7 @@ impl PreparedViewportSnapshot {
     /// Projected text bounds, combining all resident chunks of a logical line.
     pub fn line_screen_y_range(&self, line: usize) -> Option<Range<f32>> {
         let i = self.heights.binary_search_by_key(&line, |r| r.line).ok()?;
-        Some(self.line_bounds[i].clone())
+        Some(self.gutter[i].bounds.clone())
     }
     /// Opaque foreground height at the top of the code viewport in logical pixels.
     pub fn top_occlusion_px(&self) -> f32 {
@@ -1040,6 +1146,18 @@ impl PreparedViewportSnapshot {
         r.y += top;
         r.height = (r.height - top).max(0.);
         r
+    }
+    /// Visible band area below the pinned foreground stack.
+    pub fn interactive_band_rect(&self, band: &PreparedBand) -> Option<Rect> {
+        // Band edges are already viewport-clipped in f64. Preserve the exact
+        // published height when the foreground doesn't cover the band.
+        let rect = band.clipped_rect();
+        let code = self.interactive_code_rect();
+        if rect.y >= code.y && rect.width > 0. && rect.height > 0. {
+            Some(rect)
+        } else {
+            rect.intersection(code)
+        }
     }
     /// Resolve an anchor even when no text row intersects a tall reservation.
     pub fn top_scope_anchor_line(&self, y: f32) -> Option<usize> {
@@ -1066,8 +1184,45 @@ impl PreparedViewportSnapshot {
     }
     pub(crate) fn line_at_y(&self, y: f32) -> Option<usize> {
         let code = self.regions.code_rect;
-        let i = self.line_bounds.partition_point(|r| r.end <= y);
-        (self.line_bounds.get(i)?.start < code.y + code.height).then(|| self.heights[i].line)
+        let i = self.gutter.partition_point(|r| r.bounds.end <= y);
+        (self.gutter.get(i)?.bounds.start < code.y + code.height).then(|| self.heights[i].line)
+    }
+    pub(crate) fn gutter_at(&self, y: f32) -> Option<&GutterRow> {
+        let i = self.gutter.partition_point(|r| r.bounds.end <= y);
+        self.gutter.get(i).filter(|r| r.bounds.contains(&y))
+    }
+    pub(crate) fn gutter_drag_line(&self, raw_y: f32, y: f32) -> Option<usize> {
+        // Beyond a settled scroll limit, the pointer has passed even the
+        // document's edge bands. Inside the viewport those bands stay inert.
+        let code = self.regions.code_rect;
+        if raw_y < code.y && self.scroll.1 <= 0. {
+            return Some(0);
+        }
+        if raw_y > code.y + code.height && self.scroll.1 >= self.scroll_limits.1 {
+            return Some(
+                self.rope
+                    .byte_to_line(self.visible_endpoint(self.rope.len_bytes())),
+            );
+        }
+        if let Some(row) = self.gutter_at(y) {
+            return Some(row.line);
+        }
+        // Only extend an active selection into blank space at a document
+        // edge. Reservations, including leading and trailing bands, stay inert.
+        if self
+            .bands
+            .iter()
+            .any(|b| (b.rect.y..b.rect.y + b.rect.height).contains(&y))
+        {
+            return None;
+        }
+        let first = self.gutter.first()?;
+        if first.line == 0 && y < first.bounds.start {
+            return Some(0);
+        }
+        let last = self.gutter.last()?;
+        let eof = self.visible_endpoint(self.rope.len_bytes());
+        (y >= last.bounds.end && last.line == self.rope.byte_to_line(eof)).then_some(last.line)
     }
     /// Current frozen paint palette.
     pub fn theme(&self) -> &EditorTheme {
@@ -1185,7 +1340,7 @@ impl PreparedViewportSnapshot {
             let r = s.map.interval(range.clone());
             if !r.is_empty() {
                 s.paragraph
-                    .selection_rects(r, |r| emit(r.translated(s.origin)));
+                    .selection_rects(s.map.preedit_ink(r), |r| emit(r.translated(s.origin)));
             }
         }
     }
@@ -1194,17 +1349,30 @@ impl PreparedViewportSnapshot {
         resolve_seam(self.map.rows(), byte, affinity, |s| s.source.clone())?.caret(byte, affinity)
     }
     pub(crate) fn nearest(&self, pos: [f32; 2]) -> Option<&ParagraphSlot> {
-        self.map.rows().min_by(|a, b| {
-            let distance = |s: &ParagraphSlot| {
-                let [x, y] = s.origin;
-                let dx = (pos[0] - pos[0].clamp(x, x + s.paragraph.width())).abs();
-                let dy = (pos[1] - pos[1].clamp(y, y + s.paragraph.height())).abs();
-                (dy, dx)
-            };
-            distance(a)
-                .partial_cmp(&distance(b))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
+        let line = self.gutter_at(pos[1]).map(|row| row.line);
+        self.map
+            .rows()
+            .filter(|s| line.is_none_or(|l| s.line == l))
+            .min_by(|a, b| {
+                let distance = |s: &ParagraphSlot| {
+                    let [x, y] = s.origin;
+                    let (mut left, mut right) = (x, x + s.paragraph.width());
+                    if let Some(edges) = &s.continuation {
+                        let lines = s.paragraph.visual_lines();
+                        if lines.first().is_some_and(|l| pos[1] < y + l.y_range.end) {
+                            left += edges.first_left;
+                        } else if lines.last().is_some_and(|l| pos[1] >= y + l.y_range.start) {
+                            right = x + edges.last_right;
+                        }
+                    }
+                    let dx = (pos[0] - pos[0].clamp(left, right.max(left))).abs();
+                    let dy = (pos[1] - pos[1].clamp(y, y + s.paragraph.height())).abs();
+                    (dy, dx)
+                };
+                distance(a)
+                    .partial_cmp(&distance(b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
     }
 }
 

@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-const LEGACY: BlockOwnerId = BlockOwnerId::new(u64::MAX);
+const SPACER_OWNER: BlockOwnerId = BlockOwnerId::new(u64::MAX);
 
 #[derive(Default)]
 pub(super) struct BandIndex {
@@ -501,7 +501,6 @@ impl BandIndex {
     }
     pub(super) fn freeze(&self, v: &VirtualLineViewport, f: &mut PreparedViewportSnapshot) {
         f.bands.clear();
-        f.map.gaps.clear();
         let visible = v.visible_lines();
         if visible.is_empty() {
             return;
@@ -531,11 +530,6 @@ impl BandIndex {
                             rect,
                             clipped_rect,
                         });
-                        if band.owner == LEGACY {
-                            f.map
-                                .gaps
-                                .push((BlockSpacer::new(line, band.height()).unwrap(), rect));
-                        }
                     }
                     true
                 });
@@ -650,7 +644,8 @@ impl EditorView {
     pub(super) fn admits_band(&self, band: BlockBand) -> bool {
         let index = &self.work.bands;
         let old = self.block_band(band.id);
-        band.owner != LEGACY
+        band.owner != SPACER_OWNER
+            && band.id.is_spacer() == (band.owner == SPACER_OWNER)
             && band.height.is_finite()
             && band.height >= 0.
             && !matches!(band.placement, BlockPlacement::BeforeLine(line) | BlockPlacement::AfterLine(line) if line >= self.rope.line_count())
@@ -723,17 +718,19 @@ impl EditorView {
                 + stack.offset(b),
         )
     }
-    /// Retire a reservation only if it still belongs to this owner.
-    pub fn remove_owner_block_band(&mut self, owner: BlockOwnerId, id: BlockId) -> bool {
-        self.block_band(id).is_some_and(|b| b.owner == owner)
-            && self.modify_bands(owner, &[id], &[])
+    pub(super) fn can_remove_band(&self, owner: BlockOwnerId, id: BlockId) -> bool {
+        owner != SPACER_OWNER && self.block_band(id).is_some_and(|b| b.owner == owner)
     }
-    /// Retire one band by ID.
+    /// Retire a reservation only if it still belongs to this non-spacer owner.
+    pub fn remove_owner_block_band(&mut self, owner: BlockOwnerId, id: BlockId) -> bool {
+        self.can_remove_band(owner, id) && self.modify_bands(owner, &[id], &[])
+    }
+    /// Retire one non-spacer band by ID.
     pub fn remove_block_band(&mut self, id: BlockId) -> bool {
         let Some(b) = self.work.bands.by_id.get(&id) else {
             return false;
         };
-        self.modify_bands(b.band.owner, &[id], &[])
+        self.modify_owner_bands(b.band.owner, &[id], &[])
     }
     /// Atomically remove and upsert bands for one owner in a single transaction,
     /// checking combined pixel and per-row budgets before mutating any state.
@@ -743,34 +740,34 @@ impl EditorView {
         remove: &[BlockId],
         upsert: &[BlockBand],
     ) -> bool {
-        owner != LEGACY && self.modify_bands(owner, remove, upsert)
+        owner != SPACER_OWNER && self.modify_bands(owner, remove, upsert)
     }
     /// Atomically replace one owner's bands, preserving unchanged measurements.
     pub fn replace_owner_bands(&mut self, owner: BlockOwnerId, bands: Vec<BlockBand>) -> bool {
         let old: Vec<BlockId> = self.block_bands(owner).map(|b| b.id).collect();
-        owner != LEGACY && self.modify_bands(owner, &old, &bands)
+        owner != SPACER_OWNER && self.modify_bands(owner, &old, &bands)
     }
     /// Remove this owner's reservations only.
     pub fn clear_owner_bands(&mut self, owner: BlockOwnerId) {
         self.replace_owner_bands(owner, Vec::new());
         self.set_owner_min_content_width(owner, 0.);
     }
-    /// Replace legacy before-line gaps. Each source line accepts one legacy gap.
+    /// Replace before-line spacers. Each source line accepts one spacer.
     pub fn set_block_spacers(&mut self, spacers: Vec<BlockSpacer>) -> bool {
         let bands: Vec<BlockBand> = spacers
             .into_iter()
             .map(|s| {
                 BlockBand::new(
-                    BlockId::legacy(s.line()),
-                    LEGACY,
+                    BlockId::for_spacer(s.line()),
+                    SPACER_OWNER,
                     BlockPlacement::BeforeLine(s.line()),
                     s.height(),
                 )
                 .unwrap()
             })
             .collect();
-        let old: Vec<BlockId> = self.block_bands(LEGACY).map(|b| b.id).collect();
-        self.modify_bands(LEGACY, &old, &bands)
+        let old: Vec<BlockId> = self.block_bands(SPACER_OWNER).map(|b| b.id).collect();
+        self.modify_bands(SPACER_OWNER, &old, &bands)
     }
     fn prepare_band_delta(
         &self,
@@ -783,6 +780,7 @@ impl EditorView {
         let mut ids = BTreeSet::new();
         for b in bands {
             if b.owner != owner
+                || b.id.is_spacer() != (b.owner == SPACER_OWNER)
                 || !b.height.is_finite()
                 || b.height < 0.
                 || !ids.insert(b.id)

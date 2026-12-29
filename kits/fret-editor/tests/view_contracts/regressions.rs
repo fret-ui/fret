@@ -176,7 +176,10 @@ fn distant_spacer_moves_once_through_edits_folds_and_history() {
         if !hidden {
             v.set_scroll(0., h * anchor as f64);
             let frame = v.prepare_frame(bounds(), &mut cache);
-            assert_eq!(frame.display_map().spacers()[0].0.line(), anchor);
+            assert_eq!(
+                frame.bands()[0].band().placement(),
+                BlockPlacement::BeforeLine(anchor)
+            );
             assert_eq!(
                 frame
                     .display_map()
@@ -1442,4 +1445,64 @@ fn bounded_accessibility_window_keeps_both_directed_endpoints_when_the_span_fits
             b / 4
         );
     }
+}
+
+#[test]
+fn one_line_scroll_back_keeps_recent_gutter_numbers_without_allocating() {
+    let mut v = EditorView::from_text(&"row\n".repeat(50));
+    v.set_config(v.config().clone().with(|c| {
+        c.max_cached_lines = 4;
+        c.overscan_lines = 0;
+        c.show_minimap = false;
+    }));
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let small = Rect::new(0., 0., 360., 18.);
+    let h = v
+        .prepare_frame(small, &mut cache)
+        .line_screen_y_range(0)
+        .unwrap()
+        .end;
+    for i in 0..=4 {
+        v.set_scroll(0., f64::from(h) * f64::from(i));
+        assert_eq!(
+            v.prepare_frame(small, &mut cache).first_visible_line(),
+            Some(i as usize)
+        );
+    }
+    let before = v.shaped_cache_stats().misses;
+    let info = allocation_counter::measure(|| {
+        v.set_scroll(0., f64::from(h) * 3.);
+        assert_eq!(
+            v.prepare_frame(small, &mut cache).first_visible_line(),
+            Some(3)
+        );
+    });
+    assert_eq!(before, v.shaped_cache_stats().misses);
+    assert_eq!(info.bytes_total, 0);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(
+    expected = "layers contributing top occlusion must compute it in prepare_occlusion()"
+)]
+fn late_foreground_occlusion_is_a_contract_violation() {
+    struct Late(f32);
+    impl EditorLayer for Late {
+        fn pass(&self) -> EditorLayerPass {
+            EditorLayerPass::ForegroundOverlay
+        }
+        fn prepare(&mut self, frame: &mut LayerPreparation<'_>, _: &mut TextLayoutCache) {
+            if frame.is_read_only() {
+                self.0 = 8.;
+            }
+        }
+        fn top_occlusion(&self, _: &PreparedViewportSnapshot) -> f32 {
+            self.0
+        }
+        fn paint(&self, _: &PreparedViewportSnapshot, _: &mut EditorPaintContext<'_>) {}
+    }
+    let mut v = EditorView::from_text("line");
+    v.add_layer(Late(0.));
+    v.prepare_frame(bounds(), &mut TextLayoutCache::with_bundled_fonts());
 }

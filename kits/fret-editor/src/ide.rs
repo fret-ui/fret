@@ -736,15 +736,28 @@ impl EditorView {
         if self.ide.ghost == text {
             return;
         }
-        self.work.invalidate_chunks();
         self.ide.generations.ghost_gen += 1;
         self.ide.ghost = text;
+        self.sync_ghost_anchor(true);
         self.needs_layout = true;
+    }
+    pub(super) fn visible_ghost_anchor(&self) -> Option<usize> {
+        self.ghost_text().map(|_| self.selection.primary().head)
+    }
+    pub(super) fn sync_ghost_anchor(&mut self, text_changed: bool) {
+        let next = self.visible_ghost_anchor();
+        let old = std::mem::replace(&mut self.work.ghost_anchor, next);
+        if old != next || text_changed {
+            for byte in [old, next.filter(|_| next != old)].into_iter().flatten() {
+                let line = self.rope.byte_to_line(byte.min(self.rope.len_bytes()));
+                self.work.invalidate_lines(line..=line);
+            }
+        }
     }
     /// Visible inline suggestion, suppressed during composition or range selection.
     pub fn ghost_text(&self) -> Option<&str> {
         (!self.ide.ghost.is_empty()
-            && self.active_preedit().is_none()
+            && self.input.ime_preedit.is_none()
             && self.selection().primary().is_collapsed())
         .then_some(&self.ide.ghost)
     }
@@ -797,8 +810,9 @@ impl EditorView {
     pub fn set_inlay_hints(&mut self, mut hints: Vec<InlayHint>) {
         hints.retain(|h| !h.visual.label.is_empty() && !h.visual.label.contains(['\n', '\r']));
         for hint in &mut hints {
-            hint.anchor =
-                snap_grapheme_floor_rope(self.rope(), hint.anchor.min(self.rope().len_bytes()));
+            hint.anchor = self
+                .rope()
+                .snap_grapheme_floor(hint.anchor.min(self.rope().len_bytes()));
         }
         hints.sort_by_key(|h| h.anchor);
         if hints == self.ide.hints {
@@ -860,8 +874,9 @@ impl EditorView {
         self.ide.snippet.revalidate(&self.rope, &self.selection);
         let mut cursor = desc.map_cursor();
         for hint in &mut self.ide.hints {
-            hint.anchor =
-                snap_grapheme_floor_rope(&self.rope, cursor.map_pos(hint.anchor, MapAssoc::After));
+            hint.anchor = self
+                .rope
+                .snap_grapheme_floor(cursor.map_pos(hint.anchor, MapAssoc::After));
         }
         let mut cursor = desc.map_cursor();
         for marker in &mut self.ide.overview_markers {

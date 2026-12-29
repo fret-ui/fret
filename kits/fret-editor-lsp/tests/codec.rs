@@ -346,3 +346,26 @@ fn oversized_body_is_discarded_exactly_even_when_it_contains_frames() {
         }
     }
 }
+
+#[cfg(feature = "editor-view")]
+#[test]
+fn hover_crlf_and_unknown_diagnostic_severity_use_editor_defaults() {
+    let hover = from_value(json!({"contents":"title\r\nbody\r\nnext"})).unwrap();
+    let card = hover_card(&hover);
+    assert_eq!(card.title.as_str(), "title");
+    assert_eq!(card.documentation.as_str(), "body\r\nnext");
+    let rope = Rope::from_text("foo");
+    let mut store = DiagnosticStore::new();
+    store.replace_lsp(
+        &rope,
+        [from_value(
+            json!({"range":byte_range_to_lsp_range(&rope,0..2),"message":"unknown","severity":99}),
+        )
+        .unwrap()],
+        None,
+    );
+    assert_eq!(
+        store.to_editor_overview_markers(&rope)[0].severity,
+        editor::DiagnosticSeverity::Error
+    );
+}

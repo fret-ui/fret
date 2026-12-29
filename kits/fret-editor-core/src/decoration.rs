@@ -123,6 +123,8 @@ pub struct Decoration {
     pub metrics: Option<MetricStyle>,
     /// Optional inlay label.
     pub label: Option<Arc<str>>,
+    /// Paint a point's background across its logical line.
+    pub line_highlight: bool,
     /// Paint palette entry.
     pub token: Option<StyleTokenId>,
     /// Extend at the leading edge.
@@ -131,6 +133,17 @@ pub struct Decoration {
     pub inclusive_end: bool,
 }
 impl Decoration {
+    /// A paint-only point anchored to a logical line.
+    pub fn line_highlight(color: Rgba8) -> Self {
+        Self {
+            line_highlight: true,
+            paint: PaintStyle {
+                background: Some(color),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
     /// Foreground mark.
     pub fn syntax(color: Rgba8) -> Self {
         Self {
@@ -154,6 +167,20 @@ impl Decoration {
         mark.label = Some(label.into());
         mark
     }
+    /// An explicit line point, unless an inline element takes precedence.
+    pub fn is_line_highlight(&self) -> bool {
+        self.line_highlight && !self.is_inline_box() && !self.is_inlay_label()
+    }
+    /// An inline reservation, including boxes attached to a label.
+    pub fn is_inline_box(&self) -> bool {
+        self.metrics
+            .as_ref()
+            .is_some_and(|m| m.inline_width.is_some())
+    }
+    /// An inline text label, with or without an additional box.
+    pub fn is_inlay_label(&self) -> bool {
+        self.label.is_some()
+    }
     /// Determines whether glyph geometry may change.
     pub fn style_class(&self) -> StyleClass {
         if self.metrics.is_some() || self.label.is_some() {
@@ -171,11 +198,7 @@ impl RangeValue for Decoration {
         self.inclusive_end
     }
     fn is_point(&self) -> bool {
-        self.label.is_some()
-            || self
-                .metrics
-                .as_ref()
-                .is_some_and(|m| m.inline_width.is_some())
+        self.is_line_highlight() || self.is_inlay_label() || self.is_inline_box()
     }
 }
 /// Conservative union of old and new affected bytes.

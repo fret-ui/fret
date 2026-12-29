@@ -300,10 +300,7 @@ impl InlinePeekChromeLayer {
         let r = b.rect();
         let x = self.config.inset_x;
         let card = Rect::new(r.x + x, r.y + 4., r.width - 2. * x, r.height - 8.);
-        (card.width > 2. * self.config.border_width).then_some((
-            card,
-            b.clipped_rect().intersection(f.interactive_code_rect())?,
-        ))
+        (card.width > 2. * self.config.border_width).then_some((card, f.interactive_band_rect(b)?))
     }
 }
 impl EditorLayer for InlinePeekChromeLayer {

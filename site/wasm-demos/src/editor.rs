@@ -14,7 +14,7 @@ use fret_editor::{
     EditorTheme, EditorView, EditorViewConfig, FretGrammar, HighlightSpan, HighlightTokenKind,
     MapAssoc, OverviewMarker, PreparedViewportSnapshot, RangeSetBuilder, SelectionRange,
     SelectionSet, SyntaxProvider, TextEdit, TransformKind, TransformMap, VisualAffinity,
-    grapheme_indices, next_grapheme_boundary_rope, palette_color, prev_grapheme_boundary_rope,
+    next_grapheme_boundary_rope, palette_color, prev_grapheme_boundary_rope,
 };
 use fret_render::{Color, DamageRegion, DrawCmd, DrawList, FontScope, Rect};
 #[cfg(target_arch = "wasm32")]
@@ -181,7 +181,7 @@ impl ActiveMarkMeta {
                 continue;
             };
             if self.shape != Some(key) {
-                self.cache_clusters(map, paragraph, run.display(), key.tab_width);
+                self.cache_clusters(map, paragraph, run.display());
                 self.shape = Some(key);
             }
             // The paragraph origin includes both scroll axes. Always translate
@@ -212,22 +212,10 @@ impl ActiveMarkMeta {
         map: &TransformMap,
         paragraph: &ShapedParagraph,
         display: Range<usize>,
-        tab_width: usize,
     ) {
         self.local.clear();
         let lines = paragraph.visual_lines();
-        let mut byte = display.start;
         let mut units = self.doc.start;
-        let tabs = self.text.contains('\t');
-        let mut col = if tabs {
-            TransformMap::advance_columns(
-                map.text().and_then(|s| s.get(..byte)).unwrap_or_default(),
-                0,
-                tab_width,
-            )
-        } else {
-            0
-        };
         // For long rows use the same shaped advances and pen precision as paint.
         let mut runs = Vec::new();
         let mut long_lines = lines
@@ -240,23 +228,13 @@ impl ActiveMarkMeta {
             paragraph.collect_semantic_runs([0.; 2], &mut runs);
         }
         let mut spans = shaped_clusters(&runs, lines).peekable();
-        for (_, cluster) in grapheme_indices(&self.text) {
-            let next_col = if tabs {
-                TransformMap::advance_columns(cluster, col, tab_width)
-            } else {
-                0
-            };
-            let next = byte
-                + if cluster == "\t" {
-                    next_col - col
-                } else {
-                    cluster.len()
-                };
-            col = next_col;
-            let bytes = byte..next;
+        for (raw, bytes) in map.preedit_clusters() {
+            if raw.start != 0 && units == self.doc.start {
+                units += self.text[..raw.start].encode_utf16().count();
+            }
+            let cluster = &self.text[raw];
             let end = units + cluster.encode_utf16().count();
             let range = units..end;
-            byte = next;
             units = end;
             let ink = if cluster == "\n" {
                 paragraph.caret_rect(bytes.start, Affinity::Downstream)
@@ -1914,10 +1892,33 @@ fn rope_bounds(
         rope.utf16_to_byte(start - 1)
             .expect("start of surrogate pair")
     });
-    let mut byte = rope.snap_grapheme_floor(scalar);
+    // The committed grapheme iterator can be out of phase with the splice
+    // for a whole run of regional indicators. Resume it at the shared break.
+    let mut seams = frame
+        .display_map()
+        .paragraphs()
+        .flat_map(|(_, map, paragraph, origin)| {
+            let spans = map.seam_clusters();
+            let first = spans.partition_point(|(doc, _)| doc.end <= scalar);
+            spans[first..]
+                .iter()
+                .map(move |(doc, ink)| (doc, ink, paragraph, origin))
+        })
+        .peekable();
+    let mut byte = seams
+        .peek()
+        .filter(|(r, ..)| r.contains(&scalar))
+        .map_or_else(|| rope.snap_grapheme_floor(scalar), |(r, ..)| r.start);
     let mut pos = rope.byte_to_utf16(byte).expect("cluster boundary");
     while pos < end {
-        let next = next_grapheme_boundary_rope(rope, byte);
+        let seam = seams.next_if(|(r, ..)| r.start == byte);
+        let next = seam.as_ref().map_or_else(
+            || {
+                let next = next_grapheme_boundary_rope(rope, byte);
+                seams.peek().map_or(next, |(r, ..)| next.min(r.start))
+            },
+            |(r, ..)| r.end,
+        );
         let limit = pos
             + rope
                 .chunks_in(byte..next)
@@ -1925,7 +1926,11 @@ fn rope_bounds(
                 .map(|s| s.encode_utf16().count())
                 .sum::<usize>();
         let bytes = byte..next;
-        let ink = if rope.byte_at(byte) == Some(b'\n') {
+        let ink = if let Some((_, display, paragraph, origin)) = seam {
+            paragraph
+                .selection_bounds(display.clone())
+                .and_then(|r| r.translated(origin).intersection(frame.regions().code_rect))
+        } else if rope.byte_at(byte) == Some(b'\n') {
             newline_ink(frame, byte)
         } else if long_suffix_line {
             suffix_ink(frame, bytes)
@@ -2373,6 +2378,8 @@ mod tests {
         let mut cpu = CpuFrame::default();
         cpu.render(&mut e.frame_for_present()).unwrap();
         let first = cpu.pixels.clone();
+        let num = e.surface.snapshot().regions().line_number_rect;
+        let row = e.surface.snapshot().line_screen_y_range(0).unwrap();
         assert!(e.wheel(180., 0.));
         e.prepare().unwrap();
         let gutter = e.surface.snapshot().regions().code_rect.x as usize;
@@ -2386,8 +2393,22 @@ mod tests {
             first
                 .chunks_exact(stride)
                 .zip(full.pixels.chunks_exact(stride))
-                .any(|(a, b)| a[..4 * gutter] != b[..4 * gutter]),
-            "must cross a gutter visibility boundary"
+                .all(|(a, b)| a[..4 * gutter] == b[..4 * gutter]),
+            "horizontal scrolling must preserve all gutter pixels"
+        );
+        assert!(
+            full.pixels
+                .chunks_exact(stride)
+                .enumerate()
+                .any(|(y, pixels)| {
+                    row.contains(&(y as f32))
+                        && pixels[4 * (num.x as usize)..4 * ((num.x + num.width) as usize)]
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .any(|p| *p != pixels[0..4])
+                }),
+            "the short row must keep its line number"
         );
         assert!(cpu.pixels == full.pixels);
     }
@@ -3212,6 +3233,37 @@ mod tests {
     }
 
     #[test]
+    fn preedit_bounds_continue_tab_stops_across_a_multibyte_slice() {
+        // The first chunk has 512 bytes and 511 columns. The next tab
+        // therefore consumes one column even though its local offset is zero.
+        let mut e = editor(&format!("{}中{}", "a".repeat(509), "x".repeat(3000)));
+        e.set_focused(true);
+        e.select_utf16(510, 510).unwrap();
+        let ticket = e.composition_start().unwrap();
+        e.composition_update(ticket, "\tX").unwrap();
+        let rects = e.character_bounds(510, 512).to_vec();
+        let frame = e.surface.snapshot();
+        let (_, map, paragraph, origin) = frame
+            .display_map()
+            .paragraphs()
+            .find(|(_, m, _, _)| m.runs().iter().any(|r| r.kind() == TransformKind::Preedit))
+            .unwrap();
+        assert!(map.text().unwrap().starts_with(" X"));
+        for i in 0..2 {
+            let rect = paragraph
+                .selection_bounds(i..i + 1)
+                .unwrap()
+                .translated(origin)
+                .intersection(frame.regions().code_rect)
+                .unwrap();
+            assert_eq!(
+                &rects[i * 4..i * 4 + 4],
+                &[rect.x, rect.y, rect.width, rect.height]
+            );
+        }
+    }
+
+    #[test]
     fn horizontal_scroll_reuses_preedit_shape_and_query_storage() {
         let mut e = editor("");
         e.set_focused(true);
@@ -3487,6 +3539,66 @@ mod tests {
     }
 
     #[test]
+    fn regional_indicator_suffix_resynchronizes_after_projected_pairs() {
+        for suffix in ["🇸🇨", "🇸🇨🇦🇬🇧🇫🇷"] {
+            let mut e = editor(&format!("{suffix}X"));
+            e.set_focused(true);
+            let ticket = e.composition_start().unwrap();
+            let ticket = e.composition_update(ticket, "🇺").unwrap();
+            let end = suffix.encode_utf16().count() + 3;
+            let preview = e.character_bounds(0, end).to_vec();
+            assert!(preview[2] > 0.);
+            assert_eq!(&preview[0..8], &preview[8..16]);
+            assert_ne!(&preview[8..12], &preview[16..20]);
+            for i in 0..end {
+                assert_eq!(e.character_bounds(i, i + 1), &preview[i * 4..i * 4 + 4]);
+            }
+            assert!(e.composition_end(ticket, "🇺").unwrap());
+            assert_eq!(e.character_bounds(0, end), preview);
+        }
+    }
+
+    #[test]
+    fn character_bounds_cover_entire_graphemes_across_composition_seams() {
+        for (left, hidden, mark, right) in [
+            ("e", "", "\u{301}", ""),
+            ("👩", "", "\u{200d}💻", ""),
+            ("🇺", "", "🇸", ""),
+            ("👩", "X", "\u{200d}", "💻"),
+            ("🇺", "X", "", "🇸"),
+        ] {
+            let mut e = editor(&format!("{left}{hidden}{right}\tX"));
+            e.set_focused(true);
+            let from = left.encode_utf16().count();
+            e.select_utf16(from, from + hidden.len()).unwrap();
+            let ticket = e.composition_start().unwrap();
+            let ticket = e.composition_update(ticket, mark).unwrap();
+            let cluster = format!("{left}{mark}{right}");
+            let n = cluster.encode_utf16().count();
+            let preview = e.character_bounds(0, n + 2).to_vec();
+            assert!(preview[2] > 0., "{cluster:?} {preview:?}");
+            assert!(
+                preview[..n * 4]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|r| *r == preview[..4]),
+                "{cluster:?} {preview:?}"
+            );
+            if mark.is_empty() {
+                // Browser compositionend with an empty payload cancels the preview.
+                assert!(!e.composition_end(ticket, mark).unwrap());
+                assert_eq!(e.source(), format!("{left}{hidden}{right}\tX"));
+                e.set_source(&format!("{cluster}\tX")).unwrap();
+            } else {
+                assert!(e.composition_end(ticket, mark).unwrap());
+            }
+            assert_eq!(e.source(), format!("{cluster}\tX"));
+            assert_eq!(e.character_bounds(0, n + 2), preview);
+        }
+    }
+
+    #[test]
     fn formatted_mark_and_committed_characters_share_utf16_geometry() {
         let mut e = editor("abXYz");
         e.set_focused(true);
@@ -3505,6 +3617,27 @@ mod tests {
         assert_eq!(clauses[1].range(), Utf16Range::new(1, 3));
         assert_eq!(clauses[1].style(), PreeditClauseStyle::TargetSelected);
         assert_eq!(clauses[1].underline(), TextDecorationStyle::Wavy);
+        e.prepare().unwrap();
+        let patterns = e
+            .list
+            .commands()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCmd::SdfQuad {
+                    paint: Some(id),
+                    fill,
+                    ..
+                } if *fill == e.surface.theme().ime_preedit_underline => e.list.quad_pattern(*id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(matches!(
+            patterns.as_slice(),
+            [
+                QuadPattern::DottedUnderline { thickness: 1., .. },
+                QuadPattern::WavyUnderline { thickness: 2., .. }
+            ]
+        ));
         assert_eq!(e.source(), "abXYz");
         let rects = e.character_bounds(0, 7).to_vec();
         assert_eq!(rects.len(), 28);
@@ -3665,6 +3798,15 @@ mod tests {
         assert_eq!(editor.surface.status_snapshot().error_count, 2);
         assert!(rasterize(&mut editor, &mut cpu));
         let ink = editor.surface.theme().syntax_error;
+        let frame = editor.surface.snapshot();
+        let code = frame.regions().code_rect;
+        let row = frame.line_screen_y_range(1).unwrap();
+        let bg = Color::from_srgb8(181, 44, 65, 21);
+        let line = Rect::new(code.x, row.start, code.width, row.end - row.start);
+        let highlights = editor.list.commands().iter().filter(|cmd| {
+            matches!(cmd, DrawCmd::SdfQuad { bounds, fill, .. } if *fill == bg && *bounds == line)
+        });
+        assert_eq!(highlights.count(), 1);
         assert!(editor.list.commands().iter().any(|cmd| {
             matches!(cmd, DrawCmd::SdfQuad { paint: Some(id), .. }
                 if matches!(editor.list.quad_pattern(*id), Some(QuadPattern::WavyUnderline { .. })))

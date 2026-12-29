@@ -19,13 +19,14 @@ pub(super) struct LayoutWork {
     offscreen_budget: usize,
     draining_owner_chunks: BTreeSet<usize>,
     pub folds_dirty: bool,
+    pub ghost_anchor: Option<usize>,
     style: Option<TextStyle>,
     navigation: ShapedParagraphCache,
+    pub(super) queried_slice: Option<(usize, Range<usize>)>,
     bracket_scratch: BracketScratch,
     pub bracket_key: Option<(u64, usize, &'static str)>,
     bracket: Option<[usize; 2]>,
     pub custom_width: f32,
-    pub seek: Option<usize>,
     pub bands: bands::BandIndex,
     pub compensation: f64,
     alignment_rounds: u64,
@@ -44,19 +45,27 @@ pub(super) struct LayoutWork {
     widths: BTreeSet<(u32, usize)>,
     inlays: Vec<(usize, Option<BlockOwnerId>, Decoration)>,
     chunks: BTreeMap<usize, Vec<Chunk>>,
-    pub queue: OffViewportMeasureQueue,
+    pub queue: std::collections::VecDeque<(usize, usize)>,
     width: Option<f32>,
     pub word_scratch: String,
     pub move_tagged: Vec<(SelectionRange, bool)>,
     pub standalone: Vec<(Rect, fret_render::Color)>,
     pub minimap: MinimapRenderer,
     paint: transform::PaintScratch,
+    clause_edges: Vec<(usize, usize, usize)>,
+    clause_spans: Vec<(Range<usize>, fret_core::text::TextDecorationStyle, f32)>,
+    #[cfg(test)]
+    cluster_visits: usize,
+    #[cfg(test)]
+    chunk_builds: usize,
+    active_clauses: std::collections::BinaryHeap<(bool, usize, usize)>,
 }
 // The last complete width remains authoritative until every intersecting slice is ready.
 struct WidthProgress {
     line: usize,
     next: usize,
     dx: f32,
+    dy: f32,
     window: Range<f32>,
 }
 #[derive(Clone)]
@@ -65,12 +74,168 @@ struct Chunk {
     rows: usize,
     bytes: Range<usize>,
     height: f32,
-    width: f32,
+    preedit_anchor: Option<usize>,
+    suffix_slice: bool,
+    max_width: f32,
+    advance_x: f32,
+    hard_break: bool,
     estimated: bool,
     queued: bool,
     plain: bool,
 }
+impl Chunk {
+    fn at_byte(parts: &[Self], byte: usize, affinity: VisualAffinity) -> Option<usize> {
+        parts
+            .iter()
+            .position(|c| c.preedit_anchor == Some(byte))
+            .or_else(|| resolve_seam(0..parts.len(), byte, affinity, |&i| parts[i].bytes.clone()))
+    }
+    fn next_x(&self, x: f32) -> f32 {
+        if self.hard_break {
+            self.advance_x
+        } else {
+            x + self.advance_x
+        }
+    }
+    fn extent(parts: &[Self]) -> (f32, f32) {
+        parts.iter().fold((0., 0.), |(x, right), c| {
+            (c.next_x(x), right.max(c.right(x)))
+        })
+    }
+    fn right(&self, x: f32) -> f32 {
+        self.origin_x(x) + self.max_width
+    }
+    fn origin_x(&self, x: f32) -> f32 {
+        if self.hard_break { 0. } else { x }
+    }
+    fn intersects(&self, x: f32, window: &Range<f32>) -> bool {
+        self.right(x) >= window.start && self.origin_x(x) <= window.end
+    }
+}
 impl LayoutWork {
+    fn clause_spans(
+        &mut self,
+        map: &TransformMap,
+        run: &TransformRun,
+        raw: Range<usize>,
+        clauses: &[ValidatedClause],
+    ) {
+        let whole = map.preedit_ink(run.display.clone());
+        // Endpoints partition the mark. Selected targets win, then
+        // the last supplied clause. Uncovered ink stays solid.
+        let edges = &mut self.clause_edges;
+        let active = &mut self.active_clauses;
+        edges.clear();
+        active.clear();
+        self.clause_spans.clear();
+        edges.extend([(whole.start, 0, 0), (whole.end, 0, 0)]);
+        let display =
+            |byte: usize| map.preedit_display(run, byte.clamp(raw.start, raw.end) - raw.start);
+        for (i, clause) in clauses.iter().enumerate() {
+            let a = display(clause.bytes.start);
+            let b = display(clause.bytes.end);
+            if a < b {
+                let r = map.preedit_ink(a..b);
+                edges.extend([(r.start, r.end, i), (r.end, 0, 0)]);
+            }
+        }
+        edges.sort_unstable();
+        for pair in edges.windows(2) {
+            let (start, end, i) = pair[0];
+            if end > start {
+                active.push((
+                    clauses[i].clause.style()
+                        == fret_core::text::PreeditClauseStyle::TargetSelected,
+                    i,
+                    end,
+                ));
+            }
+            let stop = pair[1].0;
+            if start == stop {
+                continue;
+            }
+            while active.peek().is_some_and(|c| c.2 <= start) {
+                active.pop();
+            }
+            let (style, thickness) = active.peek().map_or(
+                (fret_core::text::TextDecorationStyle::Solid, 1.),
+                |&(selected, i, _)| {
+                    (
+                        clauses[i].clause.underline(),
+                        if selected { 2. } else { 1. },
+                    )
+                },
+            );
+            if let Some((span, prev, weight)) = self.clause_spans.last_mut()
+                && *prev == style
+                && *weight == thickness
+                && span.end == start
+            {
+                span.end = stop;
+            } else {
+                self.clause_spans.push((start..stop, style, thickness));
+            }
+        }
+    }
+
+    // Both input streams are in logical order. Merge touching visual ink in
+    // either direction, but never bridge a visual gap or a line break.
+    fn underline_mark(
+        &mut self,
+        slot: &ParagraphSlot,
+        color: fret_render::Color,
+        out: &mut Vec<PreparedUnderline>,
+    ) {
+        let mut spans = self.clause_spans.iter();
+        let Some(mut span) = spans.next() else { return };
+        let mut first = out.len();
+        for run in &slot.mark_runs {
+            let line = &slot.paragraph.visual_lines()[run.line];
+            let mut byte = run.bytes.start;
+            let rtl = run.direction == fret_core::text::TextDirection::Rtl;
+            for (i, &len) in run.lengths.iter().enumerate() {
+                #[cfg(test)]
+                {
+                    self.cluster_visits += 1;
+                }
+                let start = byte;
+                byte += usize::from(len);
+                while start >= span.0.end {
+                    let Some(next) = spans.next() else { return };
+                    span = next;
+                    first = out.len();
+                }
+                let width = run.widths[i];
+                if byte <= span.0.start || width <= 0. {
+                    continue;
+                }
+                let x = if rtl {
+                    run.bounds.width - run.positions[i] - width
+                } else {
+                    run.positions[i]
+                };
+                let y = &line.y_range;
+                let rect = Rect::new(run.bounds.x + x, y.start, width, y.end - y.start)
+                    .translated(slot.origin);
+                if out.len() > first
+                    && let Some(prev) = out.last_mut()
+                    && prev.rect.y == rect.y
+                    && ((prev.rect.x + prev.rect.width - rect.x).abs() < 0.01
+                        || (rect.x + rect.width - prev.rect.x).abs() < 0.01)
+                {
+                    prev.rect = prev.rect.bounding_union(rect).unwrap_or(prev.rect);
+                } else {
+                    out.push(PreparedUnderline {
+                        rect,
+                        color,
+                        style: span.1,
+                        thickness: span.2,
+                    });
+                }
+            }
+        }
+    }
+
     // Only sliced or owner-sized lines need individual retirement. Ordinary
     // text shares a high-water mark so scrolling does not index the document.
     // Nonnegative f32 widths sort in bit order.
@@ -84,6 +249,12 @@ impl LayoutWork {
         }
         self.widths.insert((bits, line));
     }
+    fn retire_width(&mut self, line: usize) {
+        self.width_progress.take_if(|p| p.line == line);
+        if let Some(old) = self.line_widths.remove(&line) {
+            self.widths.remove(&(old, line));
+        }
+    }
     pub(super) fn max_content_width(&self) -> f64 {
         self.widths
             .last()
@@ -92,13 +263,18 @@ impl LayoutWork {
     }
     pub(super) fn invalidate_lines(&mut self, lines: std::ops::RangeInclusive<usize>) {
         self.width_progress.take_if(|p| lines.contains(&p.line));
-        // Retain each line's last width until its replacement is measured.
+        // Only unwrapped lines have individual widths. Keep the last complete
+        // width until the visible pass or a budgeted offscreen pass replaces it.
+        self.pending_metrics
+            .extend(self.line_widths.range(lines.clone()).map(|(&line, _)| line));
         if self.chunks.range(lines.clone()).next().is_some() {
             while let Some((&line, _)) = self.chunks.range(lines.clone()).next() {
                 self.chunks.remove(&line);
-                self.draining_owner_chunks.remove(&line);
+                if self.draining_owner_chunks.remove(&line) {
+                    self.pending_metrics.insert(line);
+                }
             }
-            self.queue.0.retain(|(line, _)| !lines.contains(line));
+            self.queue.retain(|(line, _)| !lines.contains(line));
         }
     }
 
@@ -115,7 +291,7 @@ impl LayoutWork {
         self.line_widths.clear();
         self.width_progress = None;
         self.chunks.clear();
-        self.queue.0.clear();
+        self.queue.clear();
         // A long wrapped line may already have handed off to the chunk queue.
         // Its provisional extent still needs replacing after a cache flush.
         self.pending_metrics.append(&mut self.draining_owner_chunks);
@@ -123,13 +299,21 @@ impl LayoutWork {
 }
 impl EditorView {
     pub(super) fn invalidate_owner_metrics(&mut self, lines: std::ops::RangeInclusive<usize>) {
+        // The suffix still owns its decorations in source space, but its
+        // columns and measurements belong to the spliced paragraph as well.
+        if let Some(pre) = &self.input.ime_preedit {
+            let range = pre.replace_range();
+            let head = self.rope.byte_to_line(range.start);
+            if !lines.contains(&head) && lines.contains(&self.rope.byte_to_line(range.end)) {
+                self.invalidate_paragraph_metrics(head..=head);
+            }
+        }
+        self.invalidate_paragraph_metrics(lines);
+    }
+    fn invalidate_paragraph_metrics(&mut self, lines: std::ops::RangeInclusive<usize>) {
         self.work.invalidate_lines(lines.clone());
         self.needs_layout = true;
         if !self.config.word_wrap {
-            // A previously measured inlay can be the horizontal high-water mark.
-            self.work
-                .pending_metrics
-                .extend(self.work.line_widths.range(lines).map(|(&line, _)| line));
             return;
         }
         // Preserve the exact prefix until the replacement is measured. In
@@ -243,13 +427,12 @@ impl EditorView {
         {
             return;
         }
-        let ghost_anchor = |view: &Self| view.ghost_text().map(|_| view.selection.primary().head);
         for _ in 0..2 {
-            let before = ghost_anchor(self);
+            let before = self.visible_ghost_anchor();
             if !self.update_drag_selection(cache) {
                 return;
             }
-            let ghost_changed = before != ghost_anchor(self);
+            let ghost_changed = before != self.visible_ghost_anchor();
             if ghost_changed {
                 self.reproject(bounds, cache);
             } else {
@@ -299,9 +482,7 @@ impl EditorView {
                 LayerSizing::Resize(b) | LayerSizing::ResizeCompensated { band: b, .. } => {
                     self.admits_band(b) && self.block_band(b.id()) != Some(b)
                 }
-                LayerSizing::Remove(owner, id) => {
-                    self.block_band(id).is_some_and(|b| b.owner() == owner)
-                }
+                LayerSizing::Remove(owner, id) => self.can_remove_band(owner, id),
                 LayerSizing::Width(owner, w) => {
                     w.is_finite() && w >= 0. && self.owner_min_content_width(owner) != w
                 }
@@ -344,13 +525,11 @@ impl EditorView {
         }
         self.frame.top_occlusion = self.foreground_occlusion();
         self.prepare_layers(cache, true);
-        // Legacy foreground layers discover their height in prepare. Give dependents
-        // one final read-only pass before publishing any hit regions.
-        let resolved = self.foreground_occlusion();
-        if resolved != self.frame.top_occlusion {
-            self.frame.top_occlusion = resolved;
-            self.prepare_layers(cache, true);
-        }
+        debug_assert_eq!(
+            self.foreground_occlusion(),
+            self.frame.top_occlusion,
+            "layers contributing top occlusion must compute it in prepare_occlusion()"
+        );
         self.freeze_hits();
         self.frame.prepared_privacy = Some(self.frame.protected);
     }
@@ -417,7 +596,7 @@ impl EditorView {
             && !self.pointer.drag_rehit_pending
             && bounds == self.surface_bounds
             && self.work.probe.is_compatible_with(cache)
-            && self.work.queue.0.is_empty()
+            && self.work.queue.is_empty()
             && self.work.pending_metrics.is_empty()
             && self.extensions.columns.is_empty()
         {
@@ -456,6 +635,7 @@ impl EditorView {
             self.frame.map.visible.clear();
             self.frame.map.semantic.clear();
             self.frame.map.cache.slots.clear();
+            self.frame.line_numbers.clear();
             self.work.invalidate_chunks();
             cache.shape_paragraph(
                 &ParagraphShapeRequest::new("0", style.clone())
@@ -525,13 +705,14 @@ impl EditorView {
         self.frame.map.cache.begin(self.config.max_cached_lines);
         self.frame.measured = 0;
         let anchor = (!frozen
-            && (!self.work.queue.0.is_empty() || !self.work.pending_metrics.is_empty()))
+            && (!self.work.queue.is_empty() || !self.work.pending_metrics.is_empty()))
         .then(|| self.reading_anchor());
         while !frozen && self.work.offscreen_budget > 0 {
             let Some(&line) = self.work.pending_metrics.first() else {
                 break;
             };
             if self.viewport.folds().is_line_hidden(line) {
+                self.work.retire_width(line);
                 self.work.pending_metrics.remove(&line);
                 continue;
             }
@@ -546,17 +727,10 @@ impl EditorView {
                 continue;
             }
             self.take_offscreen_measurement();
-            if !self.config.word_wrap {
-                let (_, complete) = self.prepare_line(None, line, &style, cache);
-                if !complete {
-                    break;
-                }
+            if self.config.word_wrap
+                && let Some((bytes, true)) = self.projected_line(line)
+            {
                 self.work.pending_metrics.remove(&line);
-                continue;
-            }
-            self.work.pending_metrics.remove(&line);
-            let bytes = self.rope.line_content_range(line).unwrap();
-            if bytes.len() > EXACT_WRAP_CEILING_BYTES {
                 self.ensure_chunks(line, bytes);
                 self.work.draining_owner_chunks.insert(line);
                 for (index, c) in self
@@ -569,25 +743,21 @@ impl EditorView {
                 {
                     if c.estimated && !c.queued {
                         c.queued = true;
-                        self.work.queue.0.push_back((line, index));
+                        self.work.queue.push_back((line, index));
                     }
                 }
                 continue;
             }
-            let i = self.shape(line, 0, bytes, &style, cache);
-            let natural = self.frame.map.cache.slots[i]
-                .paragraph
-                .height()
-                .max(self.default_line_height);
-            let height = self.work.bands.measure(line, natural, true);
-            self.viewport
-                .extents_mut()
-                .set_exact(row, height.total(), true);
-            self.work.bands.changed(line);
+            let (natural, complete) = self.prepare_line(None, line, &style, cache);
+            if !complete {
+                break;
+            }
+            self.work.pending_metrics.remove(&line);
+            self.update_row_height(line, row, natural, true);
         }
         let mut within_shift = 0.;
         while !frozen && self.work.offscreen_budget > 0 {
-            let Some((line, index)) = self.work.queue.0.pop_front() else {
+            let Some((line, index)) = self.work.queue.pop_front() else {
                 break;
             };
             if let Some(c) = self.work.chunks.get(&line).and_then(|v| v.get(index))
@@ -623,7 +793,9 @@ impl EditorView {
             let rows = self.viewport.window_lines();
             self.frame.map.visible.clear();
             self.frame.heights.clear();
-            self.frame.line_bounds.clear();
+            self.frame
+                .gutter
+                .resize_with(rows.len(), GutterRow::default);
             let old_y = self.scroll_y;
             let old_x = self.scroll_x;
             self.work
@@ -638,11 +810,25 @@ impl EditorView {
                 let prior = (slot.height, slot.measured);
                 let y = (slot.y_offset() + shift + self.frame.heights[i].leading() - self.scroll_y
                     + f64::from(code.y)) as f32;
+                let first = self.frame.map.visible.len();
                 let (natural, measured) = self.prepare_line(Some(y), line, &style, cache);
                 if was_pending && !measured && self.config.word_wrap {
                     self.work.draining_owner_chunks.insert(line);
                 }
-                self.frame.line_bounds.push(y..y + natural);
+                let gutter = &mut self.frame.gutter[i];
+                gutter.bounds = y..y + natural;
+                gutter.first = self
+                    .frame
+                    .map
+                    .visible
+                    .get(first)
+                    .map(|&slot| &self.frame.map.cache.slots[slot])
+                    .filter(|s| s.chunk == 0)
+                    .map_or(
+                        Rect::new(code.x, y, code.width, self.default_line_height),
+                        ParagraphSlot::first_rect,
+                    );
+                gutter.line = line;
                 let h = &mut self.frame.heights[i];
                 h.natural_content = natural.into();
                 h.measured = measured;
@@ -682,10 +868,32 @@ impl EditorView {
                 break;
             }
         }
+        self.work.queried_slice = None;
+        let f = &mut self.frame;
+        if f.numbers && self.config.show_gutter {
+            let numbers = &mut f.line_numbers;
+            for row in &f.gutter {
+                let entry = numbers.entry(row.line).or_insert_with(|| {
+                    let mut number = ShapedParagraph::default();
+                    cache.shape_paragraph(
+                        &ParagraphShapeRequest::new(&(row.line + 1).to_string(), style.clone())
+                            .with_scale_factor(self.config.effective_scale_factor()),
+                        &mut number,
+                    );
+                    (0, number)
+                });
+                f.map.cache.tick += 1;
+                entry.0 = f.map.cache.tick;
+            }
+            while numbers.len() > self.config.max_cached_lines.max(f.gutter.len()) {
+                let oldest = *numbers.iter().min_by_key(|(_, (seen, _))| *seen).unwrap().0;
+                numbers.remove(&oldest);
+            }
+        }
         self.frame.scroll = (self.scroll_x, self.scroll_y);
         self.work.bands.freeze(&self.viewport, &mut self.frame);
-        self.frame.pending = self.work.queue.0.len() + self.work.pending_metrics.len();
-        if self.work.queue.0.is_empty() {
+        self.frame.pending = self.work.queue.len() + self.work.pending_metrics.len();
+        if self.work.queue.is_empty() {
             self.work.draining_owner_chunks.clear();
         }
         self.work.pending_sizing |= (!self.work.pending_metrics.is_empty()
@@ -755,18 +963,48 @@ impl EditorView {
         self.freeze_target();
         self.needs_layout = false;
     }
+    pub(super) fn focus_endpoint(&self) -> (usize, VisualAffinity) {
+        let (byte, affinity) = self.frame.preedit.as_ref().map_or(
+            (self.frame.primary.head, self.frame.primary.affinity),
+            |pre| {
+                pre.adjacent_stop(&self.rope)
+                    .unwrap_or((pre.anchor_byte, VisualAffinity::Downstream))
+            },
+        );
+        (self.frame.visible_endpoint(byte), affinity)
+    }
+    // Explicit reveal can use the pinned paragraph without publishing it as a
+    // drawable or hittable row. Only reveal updates the offscreen width estimate.
+    pub(super) fn focus_rect(&self) -> Option<Rect> {
+        let (byte, affinity) = self.focus_endpoint();
+        if let Some(pre) = &self.frame.preedit
+            && pre.adjacent_stop(&self.rope).is_none()
+        {
+            self.frame
+                .map
+                .semantic_rows()
+                .find_map(|slot| slot.preedit_caret(pre, &self.rope))
+        } else {
+            resolve_seam(self.frame.map.semantic_rows(), byte, affinity, |s| {
+                s.source.clone()
+            })?
+            .caret(byte, affinity)
+        }
+    }
+    pub(super) fn measure_focus_width(&mut self) {
+        let (byte, _) = self.focus_endpoint();
+        let line = self.rope.byte_to_line(byte);
+        if let Some(parts) = self.work.chunks.get(&line) {
+            self.work.record_width(line, Chunk::extent(parts).1);
+        }
+    }
     // Keep both endpoints alive as the viewport slides past them. A semantic
     // pin is intentionally excluded from drawing, pointer hits and scroll limits.
     fn pin_semantic_selection(&mut self, style: &TextStyle, cache: &mut TextLayoutCache) {
-        let pre = self.frame.preedit.as_ref();
-        let focus = pre.map_or(self.frame.primary.head, |p| {
-            p.adjacent_stop(&self.rope)
-                .map_or(p.anchor_byte, |stop| stop.0)
-        });
-        let focus = self.frame.visible_endpoint(focus);
-        if self.frame.protected {
+        if self.frame.protected && self.frame.preedit.is_none() {
             return;
         }
+        let (focus, _) = self.focus_endpoint();
         let anchor = self.frame.visible_endpoint(self.frame.primary.anchor);
         self.pin_semantic_endpoint(focus, style, cache);
         if self.frame.preedit.is_none()
@@ -783,54 +1021,32 @@ impl EditorView {
         style: &TextStyle,
         cache: &mut TextLayoutCache,
     ) {
-        let pre = self.frame.preedit.as_ref();
         let line = self.rope.byte_to_line(focus);
-        let Some(mut bytes) = self.rope.line_content_range(line) else {
+        let Some((mut bytes, split)) = self.projected_line(line) else {
             return;
         };
-        let composing = pre.filter(|p| self.rope.byte_to_line(p.anchor_byte) == line);
-        if let Some(p) = composing {
-            bytes.end = self
-                .rope
-                .line_content_range(self.rope.byte_to_line(p.replace_range().end))
-                .unwrap()
-                .end;
-        }
         let wrap = self.config.word_wrap;
-        let limit = if wrap {
-            EXACT_WRAP_CEILING_BYTES
-        } else {
-            self.config.horizontal_slice_threshold_bytes.max(512)
-        };
         let mut chunk = 0;
         let mut dx = 0.;
         let mut dy = 0.;
         let mut visual_start = 0;
-        if bytes.len() > limit
-            && composing.is_none_or(|p| {
-                bytes.len() - p.replace_range().len()
-                    > if wrap { EXACT_WRAP_CEILING_BYTES } else { 512 }
-            })
-        {
-            let affinity = if composing.is_some() {
-                VisualAffinity::Downstream
-            } else {
-                self.frame.primary.affinity
-            };
+        if split {
+            let affinity = self.focus_endpoint().1;
             self.ensure_chunks(line, bytes);
             let parts = &self.work.chunks[&line];
-            chunk = resolve_seam(0..parts.len(), focus, affinity, |&k| parts[k].bytes.clone())
-                .unwrap_or_default();
+            chunk = Chunk::at_byte(parts, focus, affinity).unwrap_or_default();
             bytes = parts[chunk].bytes.clone();
             for part in &parts[..chunk] {
                 if wrap {
                     dy += part.height;
                     visual_start += part.rows;
                 } else {
-                    dx += part.width;
+                    visual_start += part.rows.saturating_sub(1);
+                    dx = part.next_x(dx);
                     dy += part.height - self.default_line_height;
                 }
             }
+            dx = parts[chunk].origin_x(dx);
         }
         if self
             .frame
@@ -880,6 +1096,9 @@ impl EditorView {
         if measured {
             self.work.draining_owner_chunks.remove(&line);
         }
+        self.update_row_height(line, row, h, measured);
+    }
+    fn update_row_height(&mut self, line: usize, row: usize, h: f32, measured: bool) {
         if self
             .row_height_breakdown(line)
             .is_some_and(|old| old.natural_content_f64() != f64::from(h))
@@ -891,6 +1110,33 @@ impl EditorView {
             .extents_mut()
             .set_exact(row, height.total(), measured);
     }
+    // All consumers slice the same logical line, including a suffix from a
+    // later committed line when the composition hides a hard break.
+    fn projected_line(&self, line: usize) -> Option<(Range<usize>, bool)> {
+        let mut bytes = self.rope.line_content_range(line)?;
+        let (limit, minimum) = if self.config.word_wrap {
+            (EXACT_WRAP_CEILING_BYTES, EXACT_WRAP_CEILING_BYTES)
+        } else {
+            (self.config.horizontal_slice_threshold_bytes.max(512), 512)
+        };
+        if let Some(pre) = self
+            .input
+            .ime_preedit
+            .as_ref()
+            .filter(|pre| self.rope.byte_to_line(pre.anchor_byte) == line)
+        {
+            let replaced = pre.replace_range();
+            bytes.end = self
+                .rope
+                .line_content_range(self.rope.byte_to_line(replaced.end))?
+                .end;
+            if bytes.len() - replaced.len() <= minimum {
+                return Some((bytes, false));
+            }
+        }
+        let split = bytes.len() > limit;
+        Some((bytes, split))
+    }
     fn ensure_chunks(&mut self, line: usize, bytes: Range<usize>) {
         let wrap = self.config.word_wrap;
         let composing = self
@@ -900,44 +1146,105 @@ impl EditorView {
             .filter(|p| self.rope.byte_to_line(p.anchor_byte) == line);
         let size = if wrap { 4096 } else { 512 };
         if !self.work.chunks.contains_key(&line) {
+            #[cfg(test)]
+            {
+                self.work.chunk_builds += 1;
+            }
             let mut parts = Vec::new();
+            // Only split the persistent tree at the two splice boundaries. Its
+            // untouched subtrees stay shared, including giant replacement ranges.
+            let mut projected = self.rope.clone();
+            let mut projected_end = bytes.end;
+            let mut mark = None;
+            if let Some(p) = composing {
+                let replaced = p.replace_range();
+                let text = &p.text[p.display_range(&self.rope)];
+                let (left, rest) = projected.split_at_byte(replaced.start).unwrap();
+                let (_, right) = rest.split_at_byte(replaced.len()).unwrap();
+                projected = Rope::concat(Rope::concat(left, Rope::from(text)), right);
+                projected_end = bytes.end - replaced.len() + text.len();
+                mark = Some(
+                    replaced.start
+                        ..projected
+                            .snap_grapheme_ceil(replaced.start + text.len())
+                            .min(projected_end),
+                );
+            }
             let mut at = bytes.start;
+            let mut cursor = at;
             let mut col = 0;
             let tab = self.config.effective_tab_width();
-            while at < bytes.end {
-                let mut end = self.rope.grapheme_chunk_end(at, size).min(bytes.end);
-                if let Some(p) = composing
-                    && at <= p.anchor_byte
-                    && end > p.anchor_byte
+            let ghost = self
+                .visible_ghost_anchor()
+                .map(|p| (p, self.ide.ghost.as_str()));
+            while cursor < projected_end {
+                let mut edge = projected
+                    .grapheme_chunk_end(cursor, size)
+                    .min(projected_end);
+                let mut end = edge;
+                let mut owns_preedit = false;
+                if let Some(span) = &mark
+                    && (edge > span.start
+                        || edge == projected_end
+                        || edge == bytes.end && span.start == bytes.end)
                 {
-                    end = end.max(snap_grapheme_ceil_rope(&self.rope, p.replace_range().end));
+                    owns_preedit = cursor <= span.start;
+                    edge = edge.max(span.end);
+                    end = bytes.end - (projected_end - edge);
                 }
                 let start_col = col;
-                self.work.text.clear();
-                if let Some(p) = composing.filter(|p| (at..end).contains(&p.anchor_byte)) {
-                    self.rope
-                        .write_range_to(at..p.anchor_byte, &mut self.work.text)
-                        .unwrap();
-                    self.work
-                        .text
-                        .push_str(&p.text[p.display_range(&self.rope)]);
-                    self.rope
-                        .write_range_to(p.replace_range().end..end, &mut self.work.text)
-                        .unwrap();
+                let pre = composing.filter(|_| owns_preedit);
+                let suffix_slice = mark.as_ref().is_some_and(|span| cursor > span.start);
+                col = transform(
+                    transform::TransformInput {
+                        rope: &self.rope,
+                        bytes: at..end,
+                        pre,
+                        last: end == bytes.end,
+                        hints: &self.ide.hints,
+                        ghost,
+                        fold: None,
+                        marks: &self.ide,
+                        syntax: None,
+                        tab,
+                        first_line_inset: 0.,
+                        suffix_slice,
+                        start_col,
+                    },
+                    &mut self.work,
+                );
+                cursor = edge;
+                let text = &self.work.map.text;
+                let hard_break = !wrap && text.contains(['\r', '\n']);
+                let advance_x = if hard_break {
+                    col
                 } else {
-                    self.rope
-                        .write_range_to(at..end, &mut self.work.text)
-                        .unwrap();
-                }
-                col = transform::advance_columns(&self.work.text, col, tab);
-                let width = col.saturating_sub(start_col).max(1) as f32 * self.mono_advance;
+                    col.saturating_sub(start_col)
+                } as f32
+                    * self.mono_advance;
+                let width = if hard_break {
+                    text.split(['\r', '\n'])
+                        .enumerate()
+                        .map(|(i, row)| {
+                            transform::advance_columns(row, if i == 0 { start_col } else { 0 }, tab)
+                        })
+                        .max()
+                        .unwrap_or_default() as f32
+                        * self.mono_advance
+                } else {
+                    advance_x.max(1.)
+                };
                 let height = self.default_line_height
                     * (width / self.work.width.unwrap_or(f32::MAX)).ceil().max(1.);
                 parts.push(Chunk {
                     start_col,
                     rows: (height / self.default_line_height) as usize,
                     bytes: at..end,
-                    width,
+                    preedit_anchor: pre.map(|p| p.anchor_byte),
+                    suffix_slice,
+                    hard_break,
+                    max_width: width,
+                    advance_x,
                     height,
                     estimated: true,
                     queued: false,
@@ -960,7 +1267,7 @@ impl EditorView {
         self.frame.measured += 1;
         true
     }
-    // None requests only a deferred no-wrap width, without publishing any slots.
+    // None requests deferred metrics without publishing any slots.
     fn prepare_line(
         &mut self,
         screen_y: Option<f32>,
@@ -970,54 +1277,35 @@ impl EditorView {
     ) -> (f32, bool) {
         let deferred = screen_y.is_none();
         let y = screen_y.unwrap_or_default();
-        let mut bytes = self.rope.line_content_range(line).expect("projected line");
+        let (bytes, split) = self.projected_line(line).expect("projected line");
         let x =
             self.frame.regions.code_rect.x + self.config.code_padding_left - self.scroll_x as f32;
-
-        let composing = self
-            .input
-            .ime_preedit
-            .as_ref()
-            .filter(|p| self.rope.byte_to_line(p.anchor_byte) == line);
-        if let Some(p) = composing {
-            bytes.end = self
-                .rope
-                .line_content_range(self.rope.byte_to_line(p.replace_range().end))
-                .unwrap()
-                .end;
-        }
         let wrap = self.config.word_wrap;
-        let split = if wrap {
-            bytes.len() > EXACT_WRAP_CEILING_BYTES
-        } else {
-            bytes.len() > self.config.horizontal_slice_threshold_bytes.max(512)
-        };
-        if !split
-            || composing.is_some_and(|p| {
-                bytes.len() - p.replace_range().len()
-                    <= if wrap { EXACT_WRAP_CEILING_BYTES } else { 512 }
-            })
-        {
+        if !split {
             let i = self.shape(line, 0, bytes, style, cache);
             let s = &mut self.frame.map.cache.slots[i];
             s.origin = [x, y];
             let h = s.paragraph.height().max(self.default_line_height);
             if !wrap {
                 let width = s.paragraph.width();
-                if self.ide.incremental.values().any(|marks| {
-                    marks
-                        .between(s.source.start, s.source.end)
-                        .any(|(_, _, d)| d.style_class() == StyleClass::MetricAffecting)
-                }) || self.ide.owner_decorations.values().any(|owner| {
-                    owner
-                        .iter_between(s.source.start, s.source.end)
-                        .any(|(_, _, mark)| mark.style_class() == StyleClass::MetricAffecting)
-                }) {
+                if s.map
+                    .runs
+                    .iter()
+                    .any(|run| matches!(run.kind, TransformKind::Ghost | TransformKind::Preedit))
+                    || self.ide.incremental.values().any(|marks| {
+                        marks
+                            .between(s.source.start, s.source.end)
+                            .any(|(_, _, d)| d.style_class() == StyleClass::MetricAffecting)
+                    })
+                    || self.ide.owner_decorations.values().any(|owner| {
+                        owner
+                            .iter_between(s.source.start, s.source.end)
+                            .any(|(_, _, mark)| mark.style_class() == StyleClass::MetricAffecting)
+                    })
+                {
                     self.work.record_width(line, width);
                 } else {
-                    if let Some(old) = self.work.line_widths.remove(&line) {
-                        self.work.widths.remove(&(old, line));
-                    }
+                    self.work.retire_width(line);
                     self.work.natural_width = self.work.natural_width.max(width);
                 }
             }
@@ -1031,48 +1319,49 @@ impl EditorView {
         let margin = self.config.horizontal_slice_margin_px.max(0.);
         let window = (code.x - margin - x)..(code.x + code.width + margin - x);
         if deferred {
-            return (
-                0.,
-                self.measure_offscreen_slices(line, window, style, cache),
-            );
+            return self.measure_offscreen_slices(line, window, style, cache);
         }
         self.work.width_progress.take_if(|p| p.line == line);
         let mut dx = 0.;
         let mut dy = 0.;
         let mut height = self.default_line_height;
-        let mut first = true;
         let mut visual_start = 0;
         for k in 0..self.work.chunks[&line].len() {
             let c = &self.work.chunks[&line][k];
             let visible = if wrap {
                 y + dy + c.height >= code.y && y + dy <= code.y + code.height
             } else {
-                dx + c.width >= window.start && dx <= window.end
+                c.intersects(dx, &window)
             };
-            if visible || (!wrap && self.work.seek.is_some_and(|b| c.bytes.contains(&b))) {
+            // A hard break determines both axes of every following slice, even
+            // when the break itself is outside the horizontal publication.
+            if visible || c.hard_break {
+                let origin_x = c.origin_x(dx);
                 let i = self.shape(line, k, c.bytes.clone(), style, cache);
-                let s = &mut self.frame.map.cache.slots[i];
-                s.origin = [x + dx, y + dy];
-                s.visual_start = visual_start;
-                s.first = first;
-                first = false;
-                self.frame.map.visible.push(i);
+                if wrap || self.work.chunks[&line][k].intersects(dx, &window) {
+                    let s = &mut self.frame.map.cache.slots[i];
+                    s.origin = [x + origin_x, y + dy];
+                    s.visual_start = visual_start;
+                    self.frame.map.visible.push(i);
+                }
             } else if wrap && c.estimated && !c.queued {
                 self.work.chunks.get_mut(&line).unwrap()[k].queued = true;
-                self.work.queue.0.push_back((line, k));
+                self.work.queue.push_back((line, k));
             }
             let c = &self.work.chunks[&line][k];
             if wrap {
                 visual_start += c.rows;
                 dy += c.height;
             } else {
-                dx += c.width;
+                visual_start += c.rows.saturating_sub(1);
+                dx = c.next_x(dx);
                 dy += c.height - self.default_line_height;
             }
             height = height.max(dy + self.default_line_height);
         }
         if !wrap {
-            self.work.record_width(line, dx);
+            self.work
+                .record_width(line, Chunk::extent(&self.work.chunks[&line]).1);
         }
         let measured = !wrap || self.work.chunks[&line].iter().all(|c| !c.estimated);
         (if wrap { dy } else { height }, measured)
@@ -1083,34 +1372,38 @@ impl EditorView {
         window: Range<f32>,
         style: &TextStyle,
         cache: &mut TextLayoutCache,
-    ) -> bool {
+    ) -> (f32, bool) {
         // The first grant covers index construction even if horizontal scrolling
         // has moved the entire line out of view. Each extra shape needs its own.
         let progress = self.work.width_progress.take_if(|p| p.line == line);
-        let (start, mut dx) = progress
+        let (start, mut dx, mut dy) = progress
             .filter(|p| p.window == window)
-            .map_or((0, 0.), |p| (p.next, p.dx));
+            .map_or((0, 0., 0.), |p| (p.next, p.dx, p.dy));
         let mut shaped = false;
         for k in start..self.work.chunks[&line].len() {
             let c = &self.work.chunks[&line][k];
-            if c.estimated && dx + c.width >= window.start && dx <= window.end {
+            if c.estimated && (c.hard_break || c.intersects(dx, &window)) {
                 let bytes = c.bytes.clone();
                 if shaped && !self.take_offscreen_measurement() {
                     self.work.width_progress = Some(WidthProgress {
                         line,
                         next: k,
                         dx,
+                        dy,
                         window,
                     });
-                    return false;
+                    return (0., false);
                 }
                 self.shape(line, k, bytes, style, cache);
                 shaped = true;
             }
-            dx += self.work.chunks[&line][k].width;
+            let c = &self.work.chunks[&line][k];
+            dx = c.next_x(dx);
+            dy += c.height - self.default_line_height;
         }
-        self.work.record_width(line, dx);
-        true
+        self.work
+            .record_width(line, Chunk::extent(&self.work.chunks[&line]).1);
+        (dy + self.default_line_height, true)
     }
     fn shape(
         &mut self,
@@ -1139,7 +1432,7 @@ impl EditorView {
         let bytes = if let Some(parts) = self.work.chunks.get(&line) {
             parts.get(chunk)?.bytes.clone()
         } else {
-            self.rope.line_content_range(line)?
+            self.projected_line(line)?.0
         };
         let style = self.work.style.take()?;
         self.work.navigation.begin(1);
@@ -1148,15 +1441,8 @@ impl EditorView {
         self.work.navigation.slots.get(i)
     }
     pub(super) fn navigation_chunks(&mut self, line: usize) -> usize {
-        if let Some(bytes) = self.rope.line_content_range(line) {
-            let limit = if self.config.word_wrap {
-                EXACT_WRAP_CEILING_BYTES
-            } else {
-                self.config.horizontal_slice_threshold_bytes.max(512)
-            };
-            if bytes.len() > limit {
-                self.ensure_chunks(line, bytes);
-            }
+        if let Some((bytes, true)) = self.projected_line(line) {
+            self.ensure_chunks(line, bytes);
         }
         self.work.chunks.get(&line).map_or(1, Vec::len)
     }
@@ -1170,12 +1456,11 @@ impl EditorView {
         let Some(parts) = self.work.chunks.get(&line) else {
             return (0, 0.);
         };
-        let chunk = resolve_seam(0..parts.len(), byte, affinity, |&i| parts[i].bytes.clone())
-            .unwrap_or_default();
+        let chunk = Chunk::at_byte(parts, byte, affinity).unwrap_or_default();
         let x = if self.config.word_wrap {
             0.
         } else {
-            parts[..chunk].iter().map(|c| c.width).sum()
+            parts[chunk].origin_x(Chunk::extent(&parts[..chunk]).0)
         };
         (chunk, x)
     }
@@ -1184,12 +1469,12 @@ impl EditorView {
         let Some(parts) = self.work.chunks.get(&line) else {
             return (0, x);
         };
-        let mut local = x;
+        let mut pen = 0.;
         for (i, c) in parts.iter().enumerate() {
-            if local < c.width || i + 1 == parts.len() {
-                return (i, local);
+            if x < c.right(pen) || i + 1 == parts.len() {
+                return (i, x - c.origin_x(pen));
             }
-            local -= c.width;
+            pen = c.next_x(pen);
         }
         (0, x)
     }
@@ -1203,42 +1488,48 @@ impl EditorView {
         navigation: bool,
     ) -> usize {
         let last = self
-            .rope
-            .line_content_range(self.rope.byte_to_line(bytes.end))
-            .is_some_and(|r| r.end == bytes.end);
+            .work
+            .chunks
+            .get(&line)
+            .is_none_or(|parts| chunk + 1 == parts.len());
         let pre = self.input.ime_preedit.as_ref().filter(|p| {
-            p.anchor_byte >= bytes.start
-                && (p.anchor_byte < bytes.end || last && p.anchor_byte == bytes.end)
-                && self.rope.byte_to_line(p.anchor_byte) == line
+            self.work.chunks.get(&line).map_or_else(
+                || self.rope.byte_to_line(p.anchor_byte) == line,
+                |parts| parts[chunk].preedit_anchor == Some(p.anchor_byte),
+            )
         });
-        let fold = self.viewport.folds().ranges().find(|r| {
-            last && r.start_line == line
-                && pre.is_none()
-                && !self.input.ime_preedit.as_ref().is_some_and(|p| {
-                    p.joins_base_break(&self.rope)
-                        && self.rope.byte_to_line(p.anchor_byte) == line + 1
-                })
-        });
-        let ghost = self
-            .ghost_text()
-            .is_some()
-            .then_some(self.selection.primary().head);
+        let splice_header = self
+            .input
+            .ime_saved_folds
+            .as_ref()
+            .and_then(|(_, line)| *line);
+        let fold = self
+            .viewport
+            .folds()
+            .ranges()
+            .find(|r| last && r.start_line == line && splice_header != Some(line));
+        let ghost = self.visible_ghost_anchor();
         let w = &mut self.work;
+        let parts = w.chunks.get(&line);
+        let part = parts.map(|parts| &parts[chunk]);
+        let first_line_inset = parts
+            .filter(|v| v[chunk].hard_break)
+            .map_or(0., |v| Chunk::extent(&v[..chunk]).0);
         transform(
             transform::TransformInput {
                 rope: &self.rope,
                 bytes: bytes.clone(),
                 pre,
+                last,
                 hints: &self.ide.hints,
                 ghost: ghost.map(|p| (p, self.ide.ghost.as_str())),
                 fold,
                 marks: &self.ide,
                 syntax: self.background.pass.as_ref(),
                 tab: self.config.effective_tab_width(),
-                start_col: w
-                    .chunks
-                    .get(&line)
-                    .map_or(0, |parts| parts[chunk].start_col),
+                suffix_slice: part.is_some_and(|c| c.suffix_slice),
+                first_line_inset,
+                start_col: part.map_or(0, |c| c.start_col),
             },
             w,
         );
@@ -1266,33 +1557,10 @@ impl EditorView {
             return i;
         }
         s.fold = fold;
+        s.continuation = None;
         s.visual_start = 0;
-        s.first = true;
         s.indent = leading_indent_columns(&s.map.text, self.config.effective_tab_width())
             / self.config.effective_tab_width();
-        s.accent = self
-            .ide
-            .marks(bytes.start, bytes.end)
-            .find_map(|(a, b, d)| {
-                (a == b && d.label.is_none())
-                    .then_some(d.paint.foreground)
-                    .flatten()
-                    .map(ink)
-            });
-        s.diff = self
-            .ide
-            .git_diffs
-            .binary_search_by_key(&line, |m| m.line)
-            .ok()
-            .map(|i| self.ide.git_diffs[i].kind);
-        s.foldable = fold.is_some()
-            || self
-                .background
-                .pass
-                .as_ref()
-                .map_or(&[][..], SyntaxPassResult::folds)
-                .binary_search_by_key(&line, |f| f.range.start_line)
-                .is_ok();
         s.mode = if self.config.word_wrap && w.chunks.contains_key(&line) {
             LineWrapMode::DegradedChunked
         } else {
@@ -1303,16 +1571,19 @@ impl EditorView {
             c.estimated = false;
             c.height = s.paragraph.height().max(self.default_line_height);
             c.rows = s.paragraph.visual_lines().len().max(1);
-            c.width =
-                if !self.config.word_wrap && c.rows > 1 && s.map.text.contains(['\r', '\n']) {
-                    // Only a hard break inside a preview changes the continuation pen.
-                    s.paragraph
-                        .caret_rect(s.map.text.len(), fret_core::text::Affinity::Upstream)
-                        .map_or(s.paragraph.width(), |r| r.x)
-                } else {
-                    s.paragraph.width()
-                }
-                .max(1.);
+            c.max_width = s.paragraph.width();
+            c.advance_x = if c.hard_break {
+                s.paragraph.last_line_right_edge()
+            } else {
+                c.max_width
+            };
+            c.max_width = c.max_width.max(c.advance_x);
+            if c.hard_break {
+                s.continuation = Some(SliceContinuation {
+                    first_left: first_line_inset,
+                    last_right: c.advance_x,
+                });
+            }
         }
         s.tokens.clone_from(&w.tokens);
         paint_spans(s, &self.ide, &self.ide.hints, &self.theme, &mut w.paint);
@@ -1371,6 +1642,55 @@ impl EditorView {
         f.carets.clear();
         f.caret = None;
         f.mark = None;
+        // A temporary fold joining the two sides of a multiline composition
+        // has no user-toggleable chevron.
+        let joined_line = self
+            .input
+            .ime_saved_folds
+            .as_ref()
+            .and_then(|(_, line)| *line);
+        for row in &mut f.gutter {
+            let line = row.line;
+            row.collapsed = joined_line != Some(line)
+                && f.collapsed
+                    .binary_search_by_key(&line, |r| r.start_line)
+                    .is_ok();
+            row.foldable = joined_line != Some(line)
+                && (row.collapsed
+                    || self
+                        .background
+                        .pass
+                        .as_ref()
+                        .map_or(&[][..], SyntaxPassResult::folds)
+                        .binary_search_by_key(&line, |fold| fold.range.start_line)
+                        .is_ok());
+            row.diff = self
+                .ide
+                .git_diffs
+                .binary_search_by_key(&line, |m| m.line)
+                .ok()
+                .map(|i| self.ide.git_diffs[i].kind);
+            row.accent = None;
+            let bytes = f.rope.line_content_range(line).unwrap();
+            for (a, b, d) in self.ide.marks(bytes.start, bytes.end) {
+                if a != b || !d.is_line_highlight() {
+                    continue;
+                }
+                row.accent = row.accent.or_else(|| d.paint.foreground.map(ink));
+                if let Some(bg) = d.paint.background {
+                    let code = f.regions.code_rect;
+                    f.fills.push((
+                        Rect::new(
+                            code.x,
+                            row.bounds.start,
+                            code.width,
+                            row.bounds.end - row.bounds.start,
+                        ),
+                        HighlightBox::solid(ink(bg)),
+                    ));
+                }
+            }
+        }
         let adjacent = f
             .preedit
             .as_ref()
@@ -1493,18 +1813,20 @@ impl EditorView {
                         s.paragraph.selection_rects(range, |r| {
                             let r = r.translated(s.origin);
                             if style.strikethrough {
-                                underlines.push((
-                                    Rect::new(r.x, r.y, r.width, r.height * 0.5 + 2.),
-                                    style.foreground.map(ink).unwrap_or(t.foreground),
-                                    UnderlineStyle::Solid,
-                                ));
+                                underlines.push(PreparedUnderline {
+                                    rect: Rect::new(r.x, r.y, r.width, r.height * 0.5 + 2.),
+                                    color: style.foreground.map(ink).unwrap_or(t.foreground),
+                                    style: fret_core::text::TextDecorationStyle::Solid,
+                                    thickness: 1.,
+                                });
                             }
                             if let Some(ul) = style.underline {
-                                underlines.push((
-                                    r,
-                                    style.foreground.map(ink).unwrap_or(t.syntax_error),
-                                    ul,
-                                ));
+                                underlines.push(PreparedUnderline {
+                                    rect: r,
+                                    color: style.foreground.map(ink).unwrap_or(t.syntax_error),
+                                    style: crate::layers::underline(ul),
+                                    thickness: 1.,
+                                });
                             }
                         });
                     }
@@ -1542,18 +1864,8 @@ impl EditorView {
                     TransformKind::Preedit => {
                         let pre = f.preedit.as_ref().unwrap();
                         let raw = pre.display_range(&f.rope);
-                        let offset = s.map.preedit_display(
-                            run,
-                            (if pre.reversed {
-                                pre.cursor_utf8.start
-                            } else {
-                                pre.cursor_utf8.end
-                            })
-                            .clamp(raw.start, raw.end)
-                                - raw.start,
-                        );
                         if adjacent.is_none() {
-                            f.caret = s.display_caret(offset, VisualAffinity::Downstream);
+                            f.caret = s.preedit_caret(pre, &f.rope);
                             if let Some(mut c) = f.caret
                                 && self.blink.focused
                             {
@@ -1561,14 +1873,19 @@ impl EditorView {
                                 f.carets.push((c, t.caret_primary));
                             }
                         }
-                        s.paragraph.selection_rects(run.display.clone(), |r| {
+                        if run.display.is_empty() {
+                            continue;
+                        }
+                        let whole = s.map.preedit_ink(run.display.clone());
+                        s.paragraph.selection_rects(whole, |r| {
                             let r = r.translated(s.origin);
                             if f.mark.is_none() || f.caret.is_some_and(|c| (c.y - r.y).abs() < 1.) {
                                 f.mark = Some(r);
                             }
-                            f.underlines
-                                .push((r, t.ime_preedit_underline, UnderlineStyle::Solid));
                         });
+                        self.work.clause_spans(&s.map, run, raw, &f.clauses);
+                        self.work
+                            .underline_mark(s, t.ime_preedit_underline, &mut f.underlines);
                     }
                     _ => {}
                 }
@@ -1579,16 +1896,6 @@ impl EditorView {
                     if d.is_point() {
                         return;
                     }
-                    if a == b {
-                        if let Some(bg) = d.paint.background {
-                            let code = f.regions.code_rect;
-                            f.fills.push((
-                                Rect::new(code.x, s.origin[1], code.width, s.paragraph.height()),
-                                HighlightBox::solid(ink(bg)),
-                            ));
-                        }
-                        return;
-                    }
                     if d.paint.strikethrough || d.paint.underline.is_some() {
                         for range in s.map.source_intervals(a..b) {
                             decorate_ink(&mut f.underlines, range, &d.paint);
@@ -1596,6 +1903,32 @@ impl EditorView {
                     }
                 });
         }
+    }
+    pub(super) fn query_slice(
+        &mut self,
+        byte: usize,
+        affinity: VisualAffinity,
+        cache: &mut TextLayoutCache,
+    ) -> Option<Rect> {
+        if self.config.word_wrap {
+            return None;
+        }
+        let line = self.rope.byte_to_line(byte);
+        let parts = self.work.chunks.get(&line)?;
+        let chunk = Chunk::at_byte(parts, byte, affinity)?;
+        let dx = parts[chunk].origin_x(Chunk::extent(&parts[..chunk]).0);
+        let dy: f32 = parts[..chunk]
+            .iter()
+            .map(|c| c.height - self.default_line_height)
+            .sum();
+        let x = self.frame.regions.code_rect.x + self.config.code_padding_left
+            - self.scroll_x as f32
+            + dx;
+        let y = self.frame.line_screen_y_range(line)?.start + dy;
+        self.work.queried_slice = Some((line, parts[chunk].bytes.clone()));
+        let slot = self.navigation_slot(line, chunk, cache)?;
+        slot.caret(byte, affinity)
+            .map(|r| r.translated([x - slot.origin[0], y - slot.origin[1]]))
     }
     pub(super) fn estimate(&self, byte: usize) -> Option<Rect> {
         if !self.is_attached() {
@@ -1633,8 +1966,8 @@ impl EditorView {
                             .iter()
                             .filter(|v| !v.estimated && v.plain)
                             .min_by_key(|v| v.bytes.start.abs_diff(byte));
-                        let advance =
-                            measured.map_or(self.mono_advance, |v| v.width / v.bytes.len() as f32);
+                        let advance = measured
+                            .map_or(self.mono_advance, |v| v.advance_x / v.bytes.len() as f32);
                         return Some(Rect::new(
                             x + advance * offset as f32,
                             y,
@@ -1647,7 +1980,8 @@ impl EditorView {
                 if self.config.word_wrap {
                     y += c.height;
                 } else {
-                    x += c.width;
+                    let base = code.x + self.config.code_padding_left - self.scroll_x as f32;
+                    x = base + c.next_x(x - base);
                     y += c.height - self.default_line_height;
                 }
             }
@@ -1666,6 +2000,62 @@ impl EditorView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dense_alternating_clauses_visit_each_shaped_cluster_once() {
+        use fret_core::text::{PreeditClause, PreeditClauseStyle, TextDecorationStyle, Utf16Range};
+        let mut cache = TextLayoutCache::with_bundled_fonts();
+        for n in [256, 512, 2048] {
+            let mut v = EditorView::from_text("");
+            v.ime_begin_or_update(ActivePreedit::new(0, "a".repeat(n), 0..0))
+                .unwrap();
+            v.input.clauses = (0..n)
+                .map(|i| ValidatedClause {
+                    bytes: i..i + 1,
+                    clause: PreeditClause::new(
+                        Utf16Range::new(i, i + 1),
+                        PreeditClauseStyle::Raw,
+                        if i % 2 == 0 {
+                            TextDecorationStyle::Wavy
+                        } else {
+                            TextDecorationStyle::Dotted
+                        },
+                    ),
+                })
+                .collect();
+            v.prepare_frame(Rect::new(0., 0., 32000., 100.), &mut cache);
+            assert_eq!(v.frame.underlines.len(), n);
+            assert_eq!(v.work.cluster_visits, n);
+        }
+    }
+
+    #[test]
+    fn hidden_ghost_drag_does_not_rebuild_horizontal_slices() {
+        let mut v = EditorView::from_text(&"x".repeat(5000));
+        v.set_config(v.config().clone().with(|c| {
+            c.word_wrap = false;
+            c.horizontal_slice_threshold_bytes = 512;
+            c.show_minimap = false;
+        }));
+        let mut cache = TextLayoutCache::with_bundled_fonts();
+        let bounds = Rect::new(0., 0., 600., 100.);
+        v.set_ghost_text("hint");
+        v.prepare_frame(bounds, &mut cache);
+        v.pointer_down([140., 10.], 1, EditorModifiers::default(), 0, &mut cache);
+        let drag = |v: &mut EditorView, cache: &mut TextLayoutCache| {
+            for x in [220., 280., 310., 190.] {
+                v.pointer_move([x, 10.], cache);
+                v.prepare_frame(bounds, cache);
+                assert!(v.ghost_text().is_none());
+            }
+        };
+        drag(&mut v, &mut cache);
+        let before = v.work.chunk_builds;
+        assert!(before > 0);
+        let info = allocation_counter::measure(|| drag(&mut v, &mut cache));
+        assert_eq!(v.work.chunk_builds, before);
+        assert_eq!(info.bytes_total, 0);
+    }
+
     #[test]
     fn chunk_cache_changes_preserve_pending_wrapped_owner_retirement() {
         for ghost in [true, false] {
@@ -1804,6 +2194,9 @@ mod tests {
         // A cache-only invalidation must also recover lines already handed
         // off to the chunk queue, without granting a free index rebuild.
         v.set_ghost_text("preview");
+        assert_eq!(v.work.chunks.len(), 4);
+        assert!(v.work.pending_metrics.is_empty());
+        v.set_inlay_hints(vec![InlayHint::themed(0, InlayHintKind::Type, "hint")]);
         assert_eq!(v.work.pending_metrics.len(), 4);
         for built in 1..=4 {
             assert_eq!(
@@ -1819,7 +2212,7 @@ mod tests {
                 1
             );
         }
-        assert!(v.work.queue.0.is_empty());
+        assert!(v.work.queue.is_empty());
         assert_eq!(v.wake_demand(0), WakeDemand::Parked);
         assert!((100..104).all(|line| v.row_height_breakdown(line).unwrap().measured()));
         assert_eq!(

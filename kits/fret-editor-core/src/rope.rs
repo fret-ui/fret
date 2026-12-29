@@ -1102,6 +1102,11 @@ impl Rope {
         crate::selection::snap_grapheme_floor_rope(self, byte)
     }
 
+    /// Nearest extended grapheme boundary at or after a byte offset, clamped to EOF.
+    pub fn snap_grapheme_ceil(&self, byte: usize) -> usize {
+        crate::selection::snap_grapheme_ceil_rope(self, byte)
+    }
+
     /// A bounded prefix ending on an extended grapheme boundary. An oversized
     /// first cluster is indivisible. `start` must already be a cluster boundary.
     pub fn grapheme_chunk_end(&self, start: usize, budget: usize) -> usize {

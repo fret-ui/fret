@@ -458,10 +458,14 @@ impl EditorView {
     }
     /// Toggle a provider fold or a manually collapsed interval.
     pub fn toggle_fold_at(&mut self, header_line: usize) -> bool {
+        // Toggling cancels composition and restores this tree before applying
+        // the toggle. The viewport may contain a temporary splice instead.
         let range = self
-            .viewport
-            .folds()
-            .ranges()
+            .input
+            .ime_saved_folds
+            .as_ref()
+            .map_or_else(|| self.viewport.folds(), |(saved, _)| saved)
+            .all_collapsed_ranges_including_nested()
             .find(|r| r.start_line == header_line)
             .or_else(|| {
                 self.structural_folds()
@@ -499,9 +503,15 @@ impl EditorView {
     }
     /// Active horizontal slice relative to its logical line.
     pub fn cached_line_slice(&self, line: usize) -> Option<Range<usize>> {
-        let s = self.frame.map.rows().rfind(|s| s.line == line)?;
+        let source = if let Some((_, range)) =
+            self.work.queried_slice.as_ref().filter(|(l, _)| *l == line)
+        {
+            range
+        } else {
+            &self.frame.map.rows().rfind(|s| s.line == line)?.source
+        };
         let start = self.frame.rope.line_start_byte(line)?;
-        Some(s.source.start - start..s.source.end - start)
+        Some(source.start - start..source.end - start)
     }
     /// Prime viewport storage and draw capacity.
     pub fn prewarm(&mut self, bounds: Rect, cache: &mut TextLayoutCache, out: &mut DrawList) {
@@ -684,11 +694,6 @@ impl EditorView {
             .map_or(&[], SyntaxPassResult::folds)
     }
 
-    /// Refreshes fold candidates using the installed syntax backend.
-    pub fn refresh_structural_folds(&mut self) {
-        self.refresh_language();
-    }
-
     /// Sets focus state; losing focus cancels active drag/minimap scrub and active IME preedit,
     /// and parks caret blinking (`WakeDemand::Parked`).
     pub fn set_focused(&mut self, focused: bool, now_ns: u64) {
@@ -757,7 +762,7 @@ impl EditorView {
             || self.background.pending()
             || (self.blink.focused
                 && self.config.max_off_viewport_measurements_per_frame > 0
-                && !self.work.queue.0.is_empty())
+                && !self.work.queue.is_empty())
         {
             return WakeDemand::ContinuousFrame;
         }
@@ -990,20 +995,27 @@ impl EditorView {
             };
             self.set_scroll_internal(self.scroll_x, self.scroll_y + f64::from(delta), false);
         }
-        let Some(caret) = self.primary_caret_rect(text_cache) else {
+        if self.config.word_wrap {
             return;
-        };
-        let regions = self.layout_regions();
-        let code_left = regions.code_rect.x + self.config.code_padding_left;
-        let code_right = regions.code_rect.x + regions.code_rect.width - 8.0;
-        if !self.config.word_wrap && code_right > code_left {
-            if caret.x < code_left {
-                let delta = f64::from(caret.x - code_left);
-                self.set_scroll_internal(self.scroll_x + delta, self.scroll_y, false);
-            } else if caret.x + caret.width > code_right {
-                let delta = f64::from((caret.x + caret.width) - code_right);
-                self.set_scroll_internal(self.scroll_x + delta, self.scroll_y, false);
+        }
+        // A newly resident preceding slice may replace an estimated advance.
+        for _ in 0..2 {
+            let Some(caret) = self.primary_caret_rect(text_cache) else {
+                return;
+            };
+            self.measure_focus_width();
+            let code = self.frame.regions.code_rect;
+            let left = code.x + self.config.code_padding_left;
+            let right = code.x + code.width - 8. - caret.width;
+            if right <= left {
+                break;
             }
+            let delta = caret.x - caret.x.clamp(left, right);
+            if delta.abs() < 0.01 {
+                break;
+            }
+            self.set_scroll_internal(self.scroll_x + f64::from(delta), self.scroll_y, false);
+            self.ensure_frame(text_cache);
         }
     }
 

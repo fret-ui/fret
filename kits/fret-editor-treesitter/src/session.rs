@@ -1372,27 +1372,26 @@ impl IncrementalSyntaxSession for TreeSitterSession {
         }
     }
     fn selection_expansion(&self, rope: &Rope, range: Range<usize>) -> SelectionExpansion {
-        if self.tree(rope).is_none() {
+        let Some(tree) = self.tree(rope) else {
             return SelectionExpansion::Pending;
-        }
-        self.expand_selection(rope, range)
+        };
+        enclosing_range(tree, range)
             .map_or(SelectionExpansion::Exhausted, SelectionExpansion::Expanded)
     }
-    fn expand_selection(&self, rope: &Rope, range: Range<usize>) -> Option<Range<usize>> {
-        if range.start > range.end || range.end > rope.len_bytes() {
-            return None;
+}
+fn enclosing_range(tree: &Tree, range: Range<usize>) -> Option<Range<usize>> {
+    if range.start > range.end || range.end > tree.root_node().end_byte() {
+        return None;
+    }
+    let mut node = tree
+        .root_node()
+        .descendant_for_byte_range(range.start, range.end)?;
+    loop {
+        let r = node.byte_range();
+        if r.start <= range.start && range.end <= r.end && r != range {
+            return Some(r);
         }
-        let mut node = self
-            .tree(rope)?
-            .root_node()
-            .descendant_for_byte_range(range.start, range.end)?;
-        loop {
-            let r = node.byte_range();
-            if r.start <= range.start && range.end <= r.end && r != range {
-                return Some(r);
-            }
-            node = node.parent()?;
-        }
+        node = node.parent()?;
     }
 }
 

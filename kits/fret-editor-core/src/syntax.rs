@@ -239,13 +239,8 @@ pub trait IncrementalSyntaxSession: fmt::Debug + Send {
         None
     }
     /// Distinguishes pending syntax from a completed walk to the root.
-    fn selection_expansion(&self, rope: &Rope, range: Range<usize>) -> SelectionExpansion {
-        self.expand_selection(rope, range)
-            .map_or(SelectionExpansion::Exhausted, SelectionExpansion::Expanded)
-    }
-    /// Return a strictly larger enclosing range when available.
-    fn expand_selection(&self, _rope: &Rope, _range: Range<usize>) -> Option<Range<usize>> {
-        None
+    fn selection_expansion(&self, _rope: &Rope, _range: Range<usize>) -> SelectionExpansion {
+        SelectionExpansion::Exhausted
     }
 }
 
@@ -338,23 +333,7 @@ pub trait SyntaxProvider: fmt::Debug + Send + Sync {
     /// Expands `range` by one syntax-aware step (caret -> word/token -> inner string ->
     /// full string -> enclosing delimiter inner -> enclosing delimiter outer -> document).
     fn expand_selection(&self, rope: &Rope, range: Range<usize>) -> Range<usize> {
-        default_expand_selection(self, rope, range, 0, 0)
-    }
-
-    /// Expands `range` by one syntax-aware step using trusted incoming lexical states for the
-    /// selection's starting line and enclosing delimiter scan window.
-    fn expand_selection_with_state(
-        &self,
-        rope: &Rope,
-        range: Range<usize>,
-        line_initial_state: u64,
-        window_initial_state: u64,
-    ) -> Range<usize> {
-        if line_initial_state == 0 && window_initial_state == 0 {
-            self.expand_selection(rope, range)
-        } else {
-            default_expand_selection(self, rope, range, line_initial_state, window_initial_state)
-        }
+        default_expand_selection(self, rope, range)
     }
 }
 
@@ -617,12 +596,10 @@ fn classify_block_header(trimmed: &str) -> FoldKind {
 
 /// Syntax-aware incremental selection expansion (`caret -> token -> string inner -> string ->
 /// enclosing delimiter inner/outer -> line -> document`) bounded around `range`.
-pub(crate) fn default_expand_selection<G: SyntaxProvider + ?Sized>(
+fn default_expand_selection<G: SyntaxProvider + ?Sized>(
     grammar: &G,
     rope: &Rope,
     range: Range<usize>,
-    line_initial_state: u64,
-    window_initial_state: u64,
 ) -> Range<usize> {
     let doc_len = rope.len_bytes();
     if doc_len == 0 {
@@ -656,7 +633,7 @@ pub(crate) fn default_expand_selection<G: SyntaxProvider + ?Sized>(
         && let Some(line_text) = rope.line_text(start_line)
     {
         let mut saw_token = false;
-        grammar.tokenize_line(&line_text, line_initial_state, &mut |span| {
+        grammar.tokenize_line(&line_text, 0, &mut |span| {
             let Some(slice) = line_text.get(span.range()) else {
                 return;
             };
@@ -718,11 +695,7 @@ pub(crate) fn default_expand_selection<G: SyntaxProvider + ?Sized>(
             let mut text = String::new();
             slice.append_to(&mut text);
             let mut stack: Vec<(char, usize, usize)> = Vec::new();
-            let mut state = if win_start_line == start_line {
-                line_initial_state
-            } else {
-                window_initial_state
-            };
+            let mut state = 0;
             let mut offset = win_start;
             for line in text.split_inclusive(['\r', '\n']) {
                 state = grammar.tokenize_line(line, state, &mut |span| {

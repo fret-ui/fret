@@ -73,20 +73,37 @@ impl PreparedViewportSnapshot {
         {
             return EditorViewHit::Outside;
         }
-        let Some(s) = self.nearest(pos) else {
-            return EditorViewHit::Outside;
-        };
-        let doc_line = s.line;
         if pos[0] < r.code_rect.x {
-            return if rect_contains(r.fold_column_rect, pos) && s.foldable {
+            let Some(row) = self.gutter_at(pos[1]) else {
+                return EditorViewHit::Outside;
+            };
+            let doc_line = row.line;
+            return if rect_contains(r.fold_column_rect, pos)
+                && row.foldable
+                && pos[1] < row.first.y + row.first.height
+            {
                 EditorViewHit::GutterFoldChevron {
                     doc_line,
-                    collapsed: s.fold.is_some(),
+                    collapsed: row.collapsed,
                 }
             } else {
                 EditorViewHit::GutterLineNumber { doc_line }
             };
         }
+        let Some(s) = self.nearest(pos) else {
+            // A horizontally exhausted logical row still owns its entire code strip.
+            let Some(row) = self.gutter_at(pos[1]) else {
+                return EditorViewHit::Outside;
+            };
+            return EditorViewHit::Text {
+                byte: self.rope.line_content_range(row.line).unwrap().end,
+                doc_line: row.line,
+                visual_line: 0,
+                inside_text: false,
+                affinity: VisualAffinity::Upstream,
+            };
+        };
+        let doc_line = s.line;
         let Some(hit) = s.hit(pos) else {
             return EditorViewHit::Outside;
         };
@@ -132,10 +149,10 @@ impl EditorView {
     ) -> Option<Rect> {
         self.ensure_frame(cache);
         self.frame
-            .map
-            .rows()
-            .find(|s| s.line == line)
-            .map(ParagraphSlot::first_rect)
+            .gutter
+            .iter()
+            .find(|row| row.line == line)
+            .map(|row| row.first)
     }
     /// Fold indicator aligned to the first visual row.
     pub fn fold_chevron_rect(&mut self, line: usize, cache: &mut TextLayoutCache) -> Option<Rect> {
@@ -152,19 +169,19 @@ impl EditorView {
         affinity: VisualAffinity,
         cache: &mut TextLayoutCache,
     ) -> Option<Rect> {
-        self.work.seek = Some(byte);
         self.ensure_frame(cache);
-        self.work.seek = None;
+        self.work.queried_slice = None;
         self.frame
             .byte_rect(byte, affinity)
+            .or_else(|| self.query_slice(byte, affinity, cache))
             .or_else(|| self.estimate(byte))
     }
     /// Primary insertion point, including uncommitted preedit text.
     pub fn primary_caret_rect(&mut self, cache: &mut TextLayoutCache) -> Option<Rect> {
         self.ensure_frame(cache);
-        self.frame
-            .caret
-            .or_else(|| self.estimate(self.frame.visible_endpoint(self.selection.primary().head)))
+        self.focus_rect()
+            .or(self.frame.caret)
+            .or_else(|| self.estimate(self.focus_endpoint().0))
     }
     /// Bounds of visible primary fragments.
     pub fn selection_bounds(&mut self, cache: &mut TextLayoutCache) -> Option<Rect> {
@@ -422,7 +439,7 @@ impl EditorView {
         let hit = self.hit_test(pos, text_cache);
         for ((_, column), rect) in self.extensions.columns.iter_mut().zip(&self.frame.columns) {
             if rect_contains(*rect, pos)
-                && let Some(s) = self.frame.nearest(pos)
+                && let Some(s) = self.frame.gutter_at(pos[1])
                 && column.on_click(&self.frame, s.line, pos)
             {
                 return EditorInputOutcome {
@@ -811,11 +828,11 @@ impl EditorView {
 
     // Hit the settled projection without issuing a new selection command.
     pub(super) fn update_drag_selection(&mut self, text_cache: &mut TextLayoutCache) -> bool {
-        let Some(pos) = self.pointer.last_pointer_pos else {
+        let Some(raw) = self.pointer.last_pointer_pos else {
             return false;
         };
         let regions = self.frame.regions;
-        let pos = self.clamped_code_pos(pos, regions.code_rect);
+        let pos = self.clamped_code_pos(raw, regions.code_rect);
         self.work.move_tagged.clear();
         match self.pointer.drag_mode {
             DragMode::Char { anchor_byte } => {
@@ -841,10 +858,7 @@ impl EditorView {
                 }
             }
             DragMode::Line { anchor_line } => {
-                if let EditorViewHit::Text { doc_line, .. }
-                | EditorViewHit::FoldPlaceholder { doc_line, .. }
-                | EditorViewHit::GutterLineNumber { doc_line } = self.frame.document_hit(pos)
-                {
+                if let Some(doc_line) = self.frame.gutter_drag_line(raw[1], pos[1]) {
                     let (lo, hi) = if doc_line < anchor_line {
                         (doc_line, anchor_line)
                     } else {
@@ -916,7 +930,13 @@ impl EditorView {
         true
     }
     fn pointer_row(&self, pos: [f32; 2]) -> Option<VisualRow> {
-        let s = self.frame.nearest(pos)?;
+        let Some(s) = self.frame.nearest(pos) else {
+            return Some(VisualRow {
+                line: self.frame.gutter_at(pos[1])?.line,
+                chunk: 0,
+                sub: 0,
+            });
+        };
         Some(VisualRow {
             line: s.line,
             chunk: if self.config.word_wrap { s.chunk } else { 0 },
@@ -1169,12 +1189,6 @@ impl DragMode {
     pub(super) fn selecting(self) -> bool {
         !matches!(self, Self::None | Self::Minimap | Self::Overlay(_))
     }
-}
-fn rect_contains(rect: Rect, pos: [f32; 2]) -> bool {
-    pos[0] >= rect.x
-        && pos[0] < rect.x + rect.width
-        && pos[1] >= rect.y
-        && pos[1] < rect.y + rect.height
 }
 
 #[cfg(test)]

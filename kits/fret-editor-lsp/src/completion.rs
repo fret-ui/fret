@@ -17,6 +17,9 @@ pub const MAX_COMPLETION_NODES: usize = 131_072;
 #[derive(Debug)]
 pub struct CompletionBatch {
     pub(crate) items: Vec<CompletionItem>,
+    // Only edits occupy space, in primary/replace/additional wire order.
+    #[cfg(feature = "editor-view")]
+    pub(crate) ranges: Vec<std::ops::Range<usize>>,
     pub(crate) store: StoreId,
     pub(crate) key: DocumentKey,
     pub(crate) uri: ls_types::Uri,
@@ -86,12 +89,19 @@ impl CompletionBatch {
         rows.truncate(count);
         let items: Vec<CompletionItem> = serde_json::from_value(value)?;
         let request_byte = ctx.request_byte().ok_or(LspClientError::InvalidEdit)?;
+        #[cfg(feature = "editor-view")]
+        let mut ranges = Vec::new();
         for item in &items {
-            validate_completion(&ctx.base_rope_snapshot, item, request_byte)
-                .ok_or(LspClientError::InvalidEdit)?;
+            validate_completion(&ctx.base_rope_snapshot, item, request_byte, |_range| {
+                #[cfg(feature = "editor-view")]
+                ranges.push(_range);
+            })
+            .ok_or(LspClientError::InvalidEdit)?;
         }
         Ok(Self {
             items,
+            #[cfg(feature = "editor-view")]
+            ranges,
             store: ctx.store,
             key: ctx.doc_key,
             uri: ctx.uri.clone(),
@@ -107,9 +117,15 @@ impl CompletionBatch {
     }
 }
 
-fn validate_completion(rope: &Rope, item: &CompletionItem, at: usize) -> Option<()> {
-    let primary_range = |r: ls_types::Range| {
+fn validate_completion(
+    rope: &Rope,
+    item: &CompletionItem,
+    at: usize,
+    mut record: impl FnMut(std::ops::Range<usize>),
+) -> Option<()> {
+    let mut primary_range = |r: ls_types::Range| {
         let bytes = codec::write_range(rope, r)?;
+        record(bytes.clone());
         (r.start.line == r.end.line && (bytes.start..=bytes.end).contains(&at)).then_some(bytes)
     };
     let primary = match &item.text_edit {
@@ -128,7 +144,7 @@ fn validate_completion(rope: &Rope, item: &CompletionItem, at: usize) -> Option<
         .additional_text_edits
         .iter()
         .flatten()
-        .map(|e| codec::write_range(rope, e.range))
+        .map(|e| codec::write_range(rope, e.range).inspect(|range| record(range.clone())))
         .collect::<Option<Vec<_>>>()?;
     ranges.extend(primary);
     ranges.sort_unstable_by_key(|r| r.start);

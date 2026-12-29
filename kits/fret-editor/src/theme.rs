@@ -274,12 +274,7 @@ impl EditorTheme {
 }
 /// A zero-width point with a full-line background and optional gutter accent.
 pub fn line_highlight(color: Color) -> Decoration {
-    let mut d = Decoration::default();
-    let mut m = MetricStyle::default();
-    m.inline_width = Some(0.);
-    d.metrics = Some(m);
-    d.paint.background = Some(palette_color(color));
-    d
+    Decoration::line_highlight(palette_color(color))
 }
 /// Encodes linear render ink as a headless sRGB palette value.
 pub fn palette_color(c: Color) -> Rgba8 {

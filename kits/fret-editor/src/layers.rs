@@ -151,7 +151,9 @@ pub trait EditorLayer {
     fn sizing_result(&mut self, _request: LayerSizing, _accepted: bool) {}
     /// Stable position within the sandwich.
     fn pass(&self) -> EditorLayerPass;
-    /// Prepare pinned foreground geometry before dependent layers see the final viewport.
+    /// Foreground layers contributing top occlusion must finalize its geometry here.
+    /// All layers receive the resolved height in their final read-only `prepare` call.
+    /// That call must leave `top_occlusion` unchanged until the next projection.
     fn prepare_occlusion(&mut self, _frame: &LayerPreparation<'_>, _cache: &mut TextLayoutCache) {}
     /// Height of opaque foreground content covering the top of the code viewport.
     fn top_occlusion(&self, _snapshot: &PreparedViewportSnapshot) -> f32 {
@@ -256,30 +258,34 @@ impl Gutter {
             Rect::new(g.x + g.width - 1., g.y, 1., g.height),
             t.gutter_divider,
         );
-        for s in f.map.rows().filter(|s| s.first) {
+        for s in &f.gutter {
             let active = s.line == f.active_line;
-            let first = s.first_rect();
+            let first = s.first;
             if active && f.highlight_line {
                 ctx.fill_rect(
-                    Rect::new(g.x, first.y, g.width, s.paragraph.height()),
+                    Rect::new(g.x, first.y, g.width, s.bounds.end - s.bounds.start),
                     t.active_line_gutter_bg,
                 );
             }
-            if f.numbers {
+            if f.numbers
+                && let Some((_, number)) = f.line_numbers.get(&s.line)
+            {
                 let num = r.line_number_rect;
-                let _ = s.number.paint_glyphs(
-                    [num.x + num.width - 6. - s.number.width(), first.y],
-                    if active {
-                        t.line_number_active
-                    } else {
-                        t.line_number
-                    },
-                    &[],
-                    ctx,
-                );
+                ctx.with_clip(num, 0., |ctx| {
+                    let _ = number.paint_glyphs(
+                        [num.x + num.width - 6. - number.width(), first.y],
+                        if active {
+                            t.line_number_active
+                        } else {
+                            t.line_number
+                        },
+                        &[],
+                        ctx,
+                    );
+                });
             }
             if r.fold_column_rect.width > 0. && s.foldable {
-                let folded = s.fold.is_some();
+                let folded = s.collapsed;
                 ctx.push_icon(
                     if folded { &self.right } else { &self.down },
                     compute_fold_chevron_rect(r.fold_column_rect, first),
@@ -295,7 +301,7 @@ impl Gutter {
             }
             if let Some(diff) = s.diff {
                 ctx.fill_rect(
-                    Rect::new(g.x + 1., first.y, 3., s.paragraph.height()),
+                    Rect::new(g.x + 1., first.y, 3., s.bounds.end - s.bounds.start),
                     match diff {
                         GitDiffKind::Added => t.git_added,
                         GitDiffKind::Deleted => t.git_deleted,
@@ -317,13 +323,15 @@ impl Content {
         let code = f.regions.code_rect;
         match pass {
             EditorLayerPass::LineUnderlay => {
+                if f.highlight_line
+                    && let Some(y) = f.line_screen_y_range(f.active_line)
+                {
+                    ctx.fill_rect(
+                        Rect::new(code.x, y.start, code.width, y.end - y.start),
+                        t.active_line_bg,
+                    );
+                }
                 for s in f.map.rows() {
-                    if f.highlight_line && s.line == f.active_line {
-                        ctx.fill_rect(
-                            Rect::new(code.x, s.origin[1], code.width, s.paragraph.height()),
-                            t.active_line_bg,
-                        );
-                    }
                     if f.indent_step > 0. {
                         for n in 0..s.indent {
                             ctx.fill_rect(
@@ -359,12 +367,25 @@ impl Content {
                 }
             }
             EditorLayerPass::ContentOverlay => {
-                for &(r, c, style) in &f.underlines {
-                    ctx.decoration_underline(
-                        Rect::new(r.x, r.y + r.height - 2., r.width, 1.),
-                        c,
-                        underline(style),
-                    );
+                for line in &f.underlines {
+                    let r = line.rect;
+                    // Match the minimum envelope of the core pattern renderer.
+                    let (factor, minimum) = match line.style {
+                        TextDecorationStyle::Solid => (1., 0.),
+                        TextDecorationStyle::Wavy => (3., 3.5),
+                        TextDecorationStyle::Dotted | TextDecorationStyle::Dashed => (1.5, 2.),
+                    };
+                    let t = line.thickness.min(r.height / factor);
+                    let envelope = (factor * t).max(minimum);
+                    let stroke =
+                        Rect::new(r.x, r.y + (r.height - envelope.max(2.)).max(0.), r.width, t);
+                    if envelope > r.height {
+                        ctx.with_clip(r, 0., |ctx| {
+                            ctx.decoration_underline(stroke, line.color, line.style)
+                        });
+                    } else {
+                        ctx.decoration_underline(stroke, line.color, line.style);
+                    }
                 }
                 for &(r, c) in &f.carets {
                     ctx.fill_rect(r, c);

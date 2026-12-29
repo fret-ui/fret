@@ -395,9 +395,25 @@ impl PublicTextInputProjection {
         let range = Utf16Range::new(local(marked.range.start)?, local(marked.range.end)?);
         let bytes =
             super::ime::byte_range(&self.text, range).ok_or(TextInputError::InvalidBoundary)?;
-        let text = &self.text[bytes];
-        for clause in &marked.clauses {
-            super::ime::byte_range(text, clause.range).ok_or(TextInputError::InvalidBoundary)?;
+        if !marked.clauses.is_empty() {
+            // Clause order carries precedence. Index scalar stops once, keeping
+            // CR and LF separate even when the OS mark spans a joined break.
+            let text = &self.text[bytes];
+            let mut boundaries = Vec::with_capacity(text.len() + 1);
+            boundaries.push(true);
+            for ch in text.chars() {
+                if ch.len_utf16() == 2 {
+                    boundaries.push(false);
+                }
+                boundaries.push(true);
+            }
+            for clause in &marked.clauses {
+                let Utf16Range { start, end } = clause.range;
+                if start > end || end >= boundaries.len() || !boundaries[start] || !boundaries[end]
+                {
+                    return Err(TextInputError::InvalidBoundary);
+                }
+            }
         }
         self.marked = Some(marked);
         Ok(self)

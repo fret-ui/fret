@@ -109,12 +109,8 @@ fn virtual_row(rope: &Rope, range: Range<usize>, tab: usize) -> (TransformMap, u
     let mut col = 0;
     let mut end = range.start;
     for (i, cluster) in grapheme_indices(&source) {
-        let next = TransformMap::advance_columns(cluster, col, tab);
-        bytes += if cluster == "\t" {
-            next - col
-        } else {
-            cluster.len()
-        };
+        let (next, expanded) = TransformMap::advance_grapheme(cluster, col, tab);
+        bytes += expanded;
         col = next;
         if bytes > MAX_ROW_BYTES {
             break;
@@ -243,6 +239,55 @@ impl Badge {
             HunkState::Conflicted { .. } => Some(Badge::Conflicted),
             HunkState::PendingSettlement { .. } => Some(Badge::Pending),
             _ => None,
+        }
+    }
+}
+struct PreviewUpdate {
+    old_len: usize,
+    reset_heights: bool,
+    status: Badge,
+    anchor: Range<usize>,
+    line: usize,
+    source: Rope,
+    rows: usize,
+    band: Option<BlockBand>,
+}
+impl PreviewUpdate {
+    fn new(
+        view: &EditorView,
+        h: &AiHunk,
+        previous: Option<&Preview>,
+        status: Badge,
+        anchor: Range<usize>,
+        inline: bool,
+    ) -> Self {
+        let old_len = previous.map_or(0, |p| p.source.len_bytes());
+        let tail = &h.replacement()[old_len..];
+        let next_source = if tail.is_empty() {
+            previous.map(|p| p.source.clone()).unwrap_or_default()
+        } else if let Some(d) = h.cached_diff() {
+            d.target().clone()
+        } else {
+            Rope::concat(
+                previous.map(|p| p.source.clone()).unwrap_or_default(),
+                Rope::from(tail),
+            )
+        };
+        let rows = if inline || status == Badge::Conflicted || next_source.is_empty() {
+            0
+        } else {
+            next_source.line_count() - usize::from(h.replacement().ends_with(['\r', '\n']))
+        };
+        Self {
+            old_len,
+            reset_heights: status == Badge::Conflicted
+                || previous.is_none_or(|p| p.inline || p.status == Badge::Conflicted),
+            status,
+            line: view.rope().byte_to_line(anchor.start),
+            anchor,
+            source: next_source,
+            rows,
+            band: None,
         }
     }
 }
@@ -609,21 +654,46 @@ impl GhostDiffSession {
         }
 
         // Precompute and atomically commit ALL block band changes before mutating any state.
-        let mut planned_bands: BTreeMap<AiHunkId, BlockBand> = BTreeMap::new();
-        let mut removed_band_ids: Vec<BlockId> = Vec::new();
-        let mut upsert_bands: Vec<BlockBand> = Vec::new();
-        for (&id, &inline) in &decisions {
+        let mut updates = Vec::with_capacity(decisions.len());
+        let mut removed_band_ids = Vec::new();
+        let mut upsert_bands = Vec::new();
+        for (id, inline) in decisions {
             let h = &session.hunks[&id];
-            if Badge::of(h.state()).is_none() || h.display_anchor().is_none() || inline {
-                if !rebuild && let Some(band) = data.previews.get(&id).and_then(|p| p.band) {
-                    removed_band_ids.push(band.id());
-                }
-                continue;
+            let previous = if rebuild && !same_session {
+                None
+            } else {
+                data.previews.get(&id)
+            };
+            let update =
+                if let (Some(status), Some(anchor)) = (Badge::of(h.state()), h.display_anchor()) {
+                    if !rebuild
+                        && previous.is_some_and(|p| {
+                            p.status == status
+                                && p.inline == inline
+                                && p.pending_cancel == h.has_pending_cancel()
+                                && p.source.len_bytes() == h.replacement().len()
+                        })
+                    {
+                        // Metadata-only packets must not retire pending wrap resizes.
+                        continue;
+                    }
+                    let mut update = PreviewUpdate::new(view, h, previous, status, anchor, inline);
+                    if !inline {
+                        let band = data.plan_band(view, h, previous, &update)?;
+                        upsert_bands.push(band);
+                        update.band = Some(band);
+                    }
+                    Some(update)
+                } else {
+                    None
+                };
+            if !rebuild
+                && (update.is_none() || inline)
+                && let Some(band) = previous.and_then(|p| p.band)
+            {
+                removed_band_ids.push(band.id());
             }
-            if let Some(band) = data.plan_band(view, h, rebuild, same_session)? {
-                planned_bands.insert(id, band);
-                upsert_bands.push(band);
-            }
+            updates.push((h, update));
         }
         if rebuild {
             if !view.replace_owner_bands(data.owner, upsert_bands) {
@@ -670,14 +740,8 @@ impl GhostDiffSession {
                 data.admitted.insert(line, admitted);
             }
         }
-        for (id, inline) in decisions {
-            data.commit_update(
-                view,
-                &session.hunks[&id],
-                inline,
-                planned_bands.get(&id).copied(),
-                rebuild,
-            );
+        for (h, update) in updates {
+            data.commit_update(view, h, update, rebuild);
         }
         for (line, waiting) in planned_lines {
             let mut points = RangeSetBuilder::new();
@@ -748,17 +812,6 @@ impl GhostDiffSession {
     }
 }
 struct Marks(Link);
-fn rectangles(
-    map: &TransformMap,
-    p: &ShapedParagraph,
-    origin: [f32; 2],
-    r: Range<usize>,
-    mut draw: impl FnMut(Rect),
-) {
-    for range in map.source_intervals(r) {
-        p.selection_rects(range, |rect| draw(rect.translated(origin)))
-    }
-}
 struct ShiftPlan {
     desc: ChangeDesc,
     runs: Vec<(Range<usize>, Range<usize>)>,
@@ -905,62 +958,18 @@ impl Projection {
         &self,
         view: &EditorView,
         h: &AiHunk,
-        rebuilding: bool,
-        same_session: bool,
-    ) -> Result<Option<BlockBand>, AiError> {
-        let (Some(status), Some(r)) = (Badge::of(h.state()), h.display_anchor()) else {
-            return Ok(None);
-        };
+        previous: Option<&Preview>,
+        update: &PreviewUpdate,
+    ) -> Result<BlockBand, AiError> {
         let id = h.id();
-        let previous = if rebuilding && !same_session {
-            None
-        } else {
-            self.previews.get(&id)
-        };
-        let fresh = previous.is_none();
-        let pending_cancel = h.has_pending_cancel();
-        let old_inline = previous.is_some_and(|p| p.inline);
-        let old_status = previous.map(|p| p.status);
-        let old_len = previous.map_or(0, |p| p.source.len_bytes());
-        let tail = &h.replacement()[old_len..];
-        if !rebuilding
-            && previous.is_some_and(|p| {
-                p.status == status && !p.inline && p.pending_cancel == pending_cancel
-            })
-            && tail.is_empty()
-        {
-            return Ok(None);
-        }
         let rope = view.rope();
-        let line = rope.byte_to_line(r.start);
+        let line = update.line;
+        let r = &update.anchor;
         let height = view.viewport().extents().default_line_height();
-        let next_source = if tail.is_empty() {
-            previous.map(|p| p.source.clone()).unwrap_or_default()
-        } else if let Some(d) = h.cached_diff() {
-            d.target().clone()
-        } else {
-            Rope::concat(
-                previous.map(|p| p.source.clone()).unwrap_or_default(),
-                Rope::from(tail),
-            )
-        };
-        let next_rows = if status == Badge::Conflicted || next_source.is_empty() {
-            0
-        } else if !tail.is_empty()
-            || rebuilding
-            || old_inline
-            || old_status == Some(Badge::Conflicted)
-        {
-            next_source.line_count() - usize::from(h.replacement().ends_with(['\r', '\n']))
-        } else {
-            previous.map_or(0, |p| p.rows)
-        };
-        let reset_heights = fresh
-            || status == Badge::Conflicted
-            || old_inline
-            || old_status == Some(Badge::Conflicted);
+        let status = update.status;
+        let next_rows = update.rows;
         let next_height = f64::from(HEADER)
-            + if reset_heights {
+            + if update.reset_heights {
                 f64::from(height) * next_rows as f64
             } else {
                 previous.map_or(0., |p| p.heights.total_height(next_rows))
@@ -982,7 +991,7 @@ impl Projection {
             .ok_or(AiError::BandRejected)?
             .with_order(id.0.min((i32::MAX - 1) as u64) as i32)
             .with_secondary_order(id.0);
-        Ok(Some(band))
+        Ok(band)
     }
     fn max_width(&self, wrap: bool) -> f32 {
         if wrap {
@@ -997,15 +1006,24 @@ impl Projection {
         &mut self,
         view: &mut EditorView,
         h: &AiHunk,
-        inline: bool,
-        planned_band: Option<BlockBand>,
+        update: Option<PreviewUpdate>,
         rebuilding: bool,
     ) {
         #[cfg(test)]
         self.visits.set(self.visits.get() + 1);
         let id = h.id();
-        let (Some(status), Some(r)) = (Badge::of(h.state()), h.display_anchor()) else {
-            self.pending_heights.remove(&id);
+        self.pending_heights.remove(&id);
+        let Some(PreviewUpdate {
+            old_len,
+            reset_heights,
+            status,
+            anchor: r,
+            line,
+            source: next_source,
+            rows: next_rows,
+            band: planned_band,
+        }) = update
+        else {
             if let Some(p) = self.previews.remove(&id) {
                 self.unmeasured.remove(&id);
                 if let Some(key) = p.inline_key {
@@ -1024,52 +1042,15 @@ impl Projection {
             }
             return;
         };
-        let rope = view.rope();
-        let line = rope.byte_to_line(r.start);
+        let inline = planned_band.is_none();
         let height = view.viewport().extents().default_line_height();
-        let previous = self.previews.get(&id);
-        let fresh = previous.is_none();
-
         let pending_cancel = h.has_pending_cancel();
-        let old_inline = previous.is_some_and(|p| p.inline);
-        let old_status = previous.map(|p| p.status);
-        let old_len = previous.map_or(0, |p| p.source.len_bytes());
+        let previous = self.previews.remove(&id);
+        let fresh = previous.is_none();
+        let old_inline = previous.as_ref().is_some_and(|p| p.inline);
+        let old_status = previous.as_ref().map(|p| p.status);
         let tail = &h.replacement()[old_len..];
-        if !rebuilding
-            && previous.is_some_and(|p| {
-                p.status == status && p.inline == inline && p.pending_cancel == pending_cancel
-            })
-            && tail.is_empty()
-        {
-            // Keep pending_heights intact on content-free metadata updates (for example,
-            // out-of-order buffered packets) so read-only wrap resizes still flush offscreen.
-            return;
-        }
-
-        let next_source = if tail.is_empty() {
-            previous.map(|p| p.source.clone()).unwrap_or_default()
-        } else if let Some(d) = h.cached_diff() {
-            d.target().clone()
-        } else {
-            Rope::concat(
-                previous.map(|p| p.source.clone()).unwrap_or_default(),
-                Rope::from(tail),
-            )
-        };
-        let next_rows = if inline || status == Badge::Conflicted || next_source.is_empty() {
-            0
-        } else if !tail.is_empty()
-            || rebuilding
-            || old_inline
-            || old_status == Some(Badge::Conflicted)
-        {
-            next_source.line_count() - usize::from(h.replacement().ends_with(['\r', '\n']))
-        } else {
-            previous.map_or(0, |p| p.rows)
-        };
-
-        self.pending_heights.remove(&id);
-        let mut p = self.previews.remove(&id).unwrap_or_else(|| Preview {
+        let mut p = previous.unwrap_or_else(|| Preview {
             id,
             line,
             status,
@@ -1195,12 +1176,12 @@ impl Projection {
             p.next_measure = p.next_measure.min(first_changed);
             p.source = next_source;
         }
-        if (!tail.is_empty() || rebuilding || old_inline || old_status == Some(Badge::Conflicted))
+        if (!tail.is_empty() || rebuilding || reset_heights)
             && !inline
             && status != Badge::Conflicted
             && !p.source.is_empty()
         {
-            if old_inline || old_status == Some(Badge::Conflicted) {
+            if reset_heights && !fresh {
                 p.heights = LineExtentIndex::new(height);
                 p.next_measure = 0;
             }
@@ -1266,7 +1247,7 @@ impl Projection {
                         .iter()
                         .any(|r| matches!(r.kind(), TransformKind::Ghost | TransformKind::Inlay))
                     {
-                        rectangles(map, p, origin, a..b, |r| ctx.fill_rect(r, t.deleted.line));
+                        map.source_rects(p, origin, a..b, |r| ctx.fill_rect(r, t.deleted.line));
                     } else {
                         ctx.fill_rect(
                             Rect::new(code.x, origin[1], code.width, p.height()),
@@ -1291,7 +1272,7 @@ impl Projection {
                     }
                 }
                 for range in self.deleted_words.intervals(a..b) {
-                    rectangles(map, p, origin, range, |r| {
+                    map.source_rects(p, origin, range, |r| {
                         ctx.rounded_rect(r, 3., t.deleted.word)
                     });
                 }
@@ -1728,7 +1709,7 @@ impl EditorLayer for Overlay {
                 continue;
             };
             let id = p.id;
-            let Some(clip) = b.clipped_rect().intersection(f.interactive_code_rect()) else {
+            let Some(clip) = f.interactive_band_rect(b) else {
                 continue;
             };
             ctx.with_clip(clip, 0., |ctx| {
@@ -1764,8 +1745,7 @@ impl EditorLayer for Overlay {
                 while let Some((row, origin)) = ink.next_if(|(row, _)| row.id == id) {
                     let i = p.words.partition_point(|r| r.end <= row.range.start);
                     for span in p.words[i..].iter().take_while(|r| r.start < row.range.end) {
-                        rectangles(
-                            &row.map,
+                        row.map.source_rects(
                             &row.text,
                             *origin,
                             span.start.max(row.range.start)..span.end.min(row.range.end),

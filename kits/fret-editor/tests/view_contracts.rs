@@ -371,6 +371,41 @@ fn chord_router_and_idle_demand() {
     assert_eq!(v.wake_demand(12), WakeDemand::Parked);
 }
 #[test]
+fn spacer_ids_and_owner_stay_reserved_through_the_band_snapshot() {
+    let mut v = EditorView::from_text("x");
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    assert!(v.set_block_spacers(vec![BlockSpacer::new(0, 12.).unwrap()]));
+    let spacer = v.prepare_frame(bounds(), &mut cache).bands()[0].band();
+    let id = spacer.id();
+    let owner = spacer.owner();
+    assert_eq!(owner, BlockOwnerId::new(u64::MAX));
+    assert_ne!(id, BlockId::new(id.get()));
+    assert!(!v.upsert_block_band(spacer));
+    assert!(!v.remove_owner_block_band(owner, id));
+    assert!(!v.remove_block_band(id));
+    assert!(!v.replace_owner_bands(owner, vec![]));
+    assert!(!v.modify_owner_bands(owner, &[id], &[]));
+    let other = BlockBand::new(
+        BlockId::new(id.get()),
+        BlockOwnerId::new(1),
+        spacer.placement(),
+        10.,
+    )
+    .unwrap();
+    assert!(v.upsert_block_band(other));
+    assert!(v.remove_block_band(other.id()));
+    assert_eq!(v.block_band(id), Some(spacer));
+    assert!(v.set_block_spacers(vec![]));
+    assert!(v.block_band(id).is_none());
+    let reused = BlockBand::new(id, other.owner(), spacer.placement(), 10.).unwrap();
+    assert!(!v.upsert_block_band(reused));
+    assert!(!v.modify_owner_bands(other.owner(), &[], &[reused]));
+    assert!(!v.replace_owner_bands(other.owner(), vec![reused]));
+    assert!(v.set_block_spacers(vec![BlockSpacer::new(0, 12.).unwrap()]));
+    assert_eq!(v.block_band(id), Some(spacer));
+}
+
+#[test]
 fn transforms_spacers_and_width_reflow() {
     for h in [f32::NAN, f32::INFINITY, -1.] {
         assert!(BlockSpacer::new(0, h).is_none());
@@ -385,7 +420,7 @@ fn transforms_spacers_and_width_reflow() {
     assert!(v.set_block_spacers(vec![BlockSpacer::new(0, 30.).unwrap()]));
     let mut cache = TextLayoutCache::with_bundled_fonts();
     let f = v.prepare_frame(bounds(), &mut cache);
-    assert_eq!(f.display_map().spacers()[0].1.height, 30.);
+    assert_eq!(f.bands()[0].rect().height, 30.);
     let mut rows = f.display_map().paragraphs();
     let (_, map, _, origin) = rows.next().unwrap();
     assert_eq!(origin[1], 30.);
@@ -1300,16 +1335,15 @@ fn structured_completion_hook_sees_import_and_primary_in_source_order() {
 }
 
 #[test]
-fn legacy_foreground_height_reaches_dependents_in_same_frame() {
+fn foreground_occlusion_reaches_dependents_in_either_order() {
     struct Foreground(f32);
     impl EditorLayer for Foreground {
         fn pass(&self) -> EditorLayerPass {
             EditorLayerPass::ForegroundOverlay
         }
-        fn prepare(&mut self, p: &mut LayerPreparation<'_>, _: &mut TextLayoutCache) {
-            if p.is_read_only() {
-                self.0 = 35.;
-            }
+        fn prepare_occlusion(&mut self, p: &LayerPreparation<'_>, _: &mut TextLayoutCache) {
+            assert!(p.is_read_only());
+            self.0 = 35.;
         }
         fn top_occlusion(&self, _: &PreparedViewportSnapshot) -> f32 {
             self.0
@@ -1328,13 +1362,20 @@ fn legacy_foreground_height_reaches_dependents_in_same_frame() {
         }
         fn paint(&self, _: &PreparedViewportSnapshot, _: &mut EditorPaintContext<'_>) {}
     }
-    let seen = Rc::new(std::cell::Cell::new(0.));
-    let mut v = EditorView::from_text("header\nbody\n");
-    v.add_layer(Observer(seen.clone()));
-    v.add_layer(Foreground(0.));
-    v.prepare_frame(bounds(), &mut TextLayoutCache::default());
-    assert_eq!(v.snapshot().top_occlusion_px(), 35.);
-    assert_eq!(seen.get(), 35.);
+    for first in [true, false] {
+        let seen = Rc::new(std::cell::Cell::new(0.));
+        let mut v = EditorView::from_text("header\nbody\n");
+        if first {
+            v.add_layer(Foreground(0.));
+        }
+        v.add_layer(Observer(seen.clone()));
+        if !first {
+            v.add_layer(Foreground(0.));
+        }
+        v.prepare_frame(bounds(), &mut TextLayoutCache::default());
+        assert_eq!(v.snapshot().top_occlusion_px(), 35.);
+        assert_eq!(seen.get(), 35.);
+    }
 }
 
 #[test]
@@ -1387,3 +1428,6 @@ fn input_layout_cannot_publish_a_replacement_menu() {
         assert!(v.rope().to_string().starts_with("b0"));
     }
 }
+
+#[path = "view_contracts/composition.rs"]
+mod composition;

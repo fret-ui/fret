@@ -102,7 +102,7 @@ impl EditorView {
     }
     fn map_revision(&mut self, rope: Rope, revision: u64, desc: &ChangeDesc, mapping: EditMapping) {
         self.cancel_selection_drag();
-        if let Some(folds) = self.input.ime_saved_folds.take() {
+        if let Some((folds, _)) = self.input.ime_saved_folds.take() {
             self.change_folds(|f| *f = folds);
         }
         let anchor = self.reading_anchor();
@@ -182,6 +182,7 @@ impl EditorView {
                 self.ide.snippet.move_selection(view.selection());
             }
             self.selection.clone_from(view.selection());
+            self.sync_ghost_anchor(false);
             self.input.selection_gen += 1;
             self.needs_layout = true;
         }
@@ -382,6 +383,7 @@ impl EditorView {
         self.invalidate_selection();
     }
     fn invalidate_selection(&mut self) {
+        self.sync_ghost_anchor(false);
         self.input.receipt = None;
         self.ide.snippet.move_selection(&self.selection);
         self.input.selection_gen += 1;
@@ -531,6 +533,7 @@ impl EditorView {
                 .ok_or(TransactionError::InvalidHandle)?;
             self.store_selection_gen = view.selection_generation();
             self.selection.clone_from(view.selection());
+            self.sync_ghost_anchor(false);
             self.input.selection_gen += 1;
             if self.ide.transition.is_none() {
                 self.ide.completion = None;
@@ -1218,7 +1221,7 @@ impl EditorView {
         let carets = ranges.iter().zip(texts).map(|(r, s)| {
             let at = r.start.saturating_add_signed(shift) + s.len();
             shift = at as isize - r.end as isize;
-            SelectionRange::caret(snap_grapheme_ceil_rope(&next, at))
+            SelectionRange::caret(next.snap_grapheme_ceil(at))
         });
         let primary = if ranges.len() == self.selection.len() {
             self.selection.primary_index()
@@ -1257,12 +1260,15 @@ impl EditorView {
     }
     fn restore_preedit(&mut self) {
         self.input.linked.clear();
-        self.input.ime_preedit = None;
+        if let Some(pre) = self.input.ime_preedit.take() {
+            let line = self.rope.byte_to_line(pre.anchor_byte);
+            self.work.invalidate_lines(line..=line);
+        }
+        self.sync_ghost_anchor(false);
         self.input.clauses.clear();
-        self.work.invalidate_chunks();
         self.input.composition_gen += 1;
         self.needs_layout = true;
-        if let Some(f) = self.input.ime_saved_folds.take() {
+        if let Some((f, _)) = self.input.ime_saved_folds.take() {
             self.work.folds_dirty = true;
             self.change_folds(|folds| *folds = f);
         }
@@ -1400,7 +1406,7 @@ impl EditorView {
             .as_ref()
             .is_none_or(|old| old.joins_base_break(&self.rope) != pre.joins_base_break(&self.rope))
         {
-            if let Some(folds) = self.input.ime_saved_folds.take() {
+            if let Some((folds, _)) = self.input.ime_saved_folds.take() {
                 self.work.folds_dirty = true;
                 self.change_folds(|f| *f = folds);
             }
@@ -1419,15 +1425,24 @@ impl EditorView {
                             .chain([FoldRange::new(start, end)]),
                     );
                 });
-                self.input.ime_saved_folds = Some(original);
+                self.input.ime_saved_folds = Some((original, (start < end).then_some(start)));
             }
         }
 
         self.input.generation = Some(g);
         self.input.linked = linked;
+        if self
+            .input
+            .ime_preedit
+            .as_ref()
+            .is_none_or(|old| old.replace_range() != pre.replace_range() || old.text != pre.text)
+        {
+            let line = self.rope.byte_to_line(pre.anchor_byte);
+            self.work.invalidate_lines(line..=line);
+        }
         self.input.ime_preedit = Some(pre);
+        self.sync_ghost_anchor(false);
         self.input.clauses.clear();
-        self.work.invalidate_chunks();
         self.input.composition_gen += 1;
         self.needs_layout = true;
     }

@@ -176,7 +176,6 @@ impl WebPlayer {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn pointer(
         &mut self,
         kind: &str,
@@ -186,17 +185,8 @@ impl WebPlayer {
         xy: &[f32],
         delta: &[f32],
     ) -> bool {
-        let id = input::pointer_id(kind, id);
-        let button = input::pointer_button(button);
-        let event = match (phase, xy, delta) {
-            ("pointercancel", _, _) => InputEvent::PointerCancel { id },
-            ("pointerleave", _, _) => InputEvent::PointerLeave { id },
-            ("pointerdown", &[x, y], _) => PointerPhase::Down(button).at(id, [x, y]),
-            ("pointerup", &[x, y], _) => PointerPhase::Up(button).at(id, [x, y]),
-            ("pointermove", &[x, y], &[dx, dy]) => PointerPhase::Move([dx, dy]).at(id, [x, y]),
-            _ => return false,
-        };
-        self.session.input(event).consumed
+        input::pointer(phase, kind, id, button, xy, delta)
+            .is_some_and(|event| self.session.input(event).consumed)
     }
 
     /// Routes a navigation command from the specified gamepad seat.

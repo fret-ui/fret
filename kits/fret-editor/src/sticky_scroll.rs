@@ -79,12 +79,8 @@ fn bounded_header(
     let mut display = 0;
     let mut short = 0;
     for (i, cluster) in grapheme_indices(&prefix) {
-        let next = TransformMap::advance_columns(cluster, column, tab);
-        display += if cluster == "\t" {
-            next - column
-        } else {
-            cluster.len()
-        };
+        let (next, expanded) = TransformMap::advance_grapheme(cluster, column, tab);
+        display += expanded;
         column = next;
         if display > limit {
             break;

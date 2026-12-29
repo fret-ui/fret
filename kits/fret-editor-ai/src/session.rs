@@ -643,29 +643,27 @@ impl AiEditSession {
     }
     #[cfg(feature = "editor-view")]
     pub(crate) fn content_changed_since(&self, generation: u64) -> impl Iterator<Item = &AiHunk> {
-        let distance = self.changes.content_generation.saturating_sub(generation);
-        let recent = &self.changes.content_recent;
-        let fallback = distance > recent.len() as u64;
-        let count = if fallback { 0 } else { distance as usize };
-        recent
-            .range(recent.len() - count..)
-            .enumerate()
-            .filter_map(move |(i, id)| {
-                let h = &self.hunks[id];
-                (h.content_version == generation + i as u64 + 1).then_some(h)
-            })
-            .chain(
-                fallback
-                    .then(|| self.hunks())
-                    .into_iter()
-                    .flatten()
-                    .filter(move |h| h.content_version > generation),
-            )
+        self.journal_since(
+            generation,
+            self.changes.content_generation,
+            &self.changes.content_recent,
+            |h| h.content_version,
+        )
     }
     /// Visit each changed proposal once, even when several streams interleave.
     pub fn changed_since(&self, generation: u64) -> impl Iterator<Item = &AiHunk> {
-        let distance = self.generation().saturating_sub(generation);
-        let recent = &self.changes.recent;
+        self.journal_since(generation, self.generation(), &self.changes.recent, |h| {
+            h.version
+        })
+    }
+    fn journal_since<'a>(
+        &'a self,
+        generation: u64,
+        current: u64,
+        recent: &'a VecDeque<AiHunkId>,
+        version: fn(&AiHunk) -> u64,
+    ) -> impl Iterator<Item = &'a AiHunk> {
+        let distance = current.saturating_sub(generation);
         let fallback = distance > recent.len() as u64;
         let count = if fallback { 0 } else { distance as usize };
         recent
@@ -673,14 +671,14 @@ impl AiEditSession {
             .enumerate()
             .filter_map(move |(i, id)| {
                 let h = &self.hunks[id];
-                (h.version == generation + i as u64 + 1).then_some(h)
+                (version(h) == generation + i as u64 + 1).then_some(h)
             })
             .chain(
                 fallback
                     .then(|| self.hunks())
                     .into_iter()
                     .flatten()
-                    .filter(move |h| h.version > generation),
+                    .filter(move |h| version(h) > generation),
             )
     }
     /// Return the only stream changed since a previous generation, if any.

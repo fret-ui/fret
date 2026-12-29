@@ -14,11 +14,11 @@ use std::sync::Arc;
 /// Applies canonical diagnostics and overview markers to a view.
 pub fn apply_diagnostics(view: &mut EditorView, store: &DiagnosticStore) {
     let decorations = store.to_decorations(view.rope(), |severity| {
-        use ls_types::DiagnosticSeverity as S;
-        let color = match severity {
-            S::WARNING => [226, 160, 55, 255],
-            S::INFORMATION => [68, 141, 232, 255],
-            S::HINT => [137, 145, 158, 255],
+        use fret_editor::DiagnosticSeverity as S;
+        let color = match crate::diagnostics::editor_severity(severity) {
+            S::Warning => [226, 160, 55, 255],
+            S::Info => [68, 141, 232, 255],
+            S::Hint => [137, 145, 158, 255],
             _ => [220, 80, 80, 255],
         };
         fret_editor::Decoration::wavy_underline(Rgba8::new(color)).paint
@@ -56,16 +56,24 @@ fn completion_kind(kind: Option<ls_types::CompletionItemKind>) -> CompletionKind
         CompletionKind::Text
     }
 }
-fn completion_item(rope: &fret_editor_core::Rope, item: LspCompletionItem) -> CompletionItem {
+fn completion_item(
+    item: LspCompletionItem,
+    ranges: &mut impl Iterator<Item = std::ops::Range<usize>>,
+) -> CompletionItem {
+    let mut next = || {
+        ranges
+            .next()
+            .expect("validated completion edit in wire order")
+    };
     let mut result = CompletionItem::new(item.label, completion_kind(item.kind));
     let insert = match item.text_edit {
         Some(ls_types::CompletionTextEdit::Edit(e)) => {
-            result.edit_range = Some(crate::lsp_range_to_byte_range(rope, e.range));
+            result.edit_range = Some(next());
             Some(e.new_text)
         }
         Some(ls_types::CompletionTextEdit::InsertAndReplace(e)) => {
-            result.edit_range = Some(crate::lsp_range_to_byte_range(rope, e.insert));
-            result.replace_range = Some(crate::lsp_range_to_byte_range(rope, e.replace));
+            result.edit_range = Some(next());
+            result.replace_range = Some(next());
             Some(e.new_text)
         }
         None => item.insert_text.filter(|s| !s.is_empty()),
@@ -74,7 +82,7 @@ fn completion_item(rope: &fret_editor_core::Rope, item: LspCompletionItem) -> Co
         .additional_text_edits
         .into_iter()
         .flatten()
-        .map(|e| (crate::lsp_range_to_byte_range(rope, e.range), e.new_text))
+        .map(|e| (next(), e.new_text))
         .collect();
     if item.insert_text_format == Some(ls_types::InsertTextFormat::SNIPPET) {
         result.kind = CompletionKind::Snippet;
@@ -110,12 +118,13 @@ pub fn completion_session(
     if !binding.matches(view) {
         return None;
     }
+    let mut ranges = batch.ranges.into_iter();
     Some(
         CompletionSession::new(
             batch
                 .items
                 .into_iter()
-                .map(|item| completion_item(view.rope(), item))
+                .map(|item| completion_item(item, &mut ranges))
                 .collect(),
             query,
         )
@@ -216,7 +225,7 @@ pub fn hover_card(h: &ls_types::Hover) -> fret_editor::HoverCard {
     };
     let mut card = fret_editor::HoverCard::default();
     let (title, detail) = text.split_once('\n').unwrap_or((&text, ""));
-    card.title = title.into();
+    card.title = title.strip_suffix('\r').unwrap_or(title).into();
     card.documentation = detail.into();
     card
 }
@@ -475,7 +484,7 @@ impl EditorLayer for CodeLensLayer {
             if b.band().owner() != self.owner {
                 continue;
             }
-            let Some(clip) = b.clipped_rect().intersection(f.interactive_code_rect()) else {
+            let Some(clip) = f.interactive_band_rect(b) else {
                 continue;
             };
             let id = b.band().id();

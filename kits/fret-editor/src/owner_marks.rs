@@ -401,18 +401,9 @@ impl EditorView {
             }
             if !same_lines && !marks.ticks.is_empty() {
                 let mut shifted_ticks = BTreeSet::new();
-                let mut run_idx = 0usize;
-                let mut delta = 0isize;
+                let mut shift = line_shift(runs);
                 for (line, id) in std::mem::take(&mut marks.ticks) {
-                    while let Some((o, n)) = runs.get(run_idx) {
-                        if o.end <= line {
-                            delta += n.len() as isize - o.len() as isize;
-                            run_idx += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    shifted_ticks.insert((line.wrapping_add_signed(delta), id));
+                    shifted_ticks.insert((shift(line), id));
                 }
                 marks.ticks = shifted_ticks;
                 shifted_tick_owners.insert(owner);
@@ -506,19 +497,10 @@ impl OwnerOverview {
         }
         self.invalidate_slice();
         let mut next = BTreeMap::new();
-        let mut run_idx = 0usize;
-        let mut delta = 0isize;
+        let mut shift = line_shift(runs);
         for ((line, key_owner, id), mut marker) in std::mem::take(&mut self.by_line) {
             if owners.contains(&key_owner) {
-                while let Some((o, n)) = runs.get(run_idx) {
-                    if o.end <= line {
-                        delta += n.len() as isize - o.len() as isize;
-                        run_idx += 1;
-                    } else {
-                        break;
-                    }
-                }
-                let mapped = line.wrapping_add_signed(delta);
+                let mapped = shift(line);
                 marker.line = mapped;
                 next.insert((mapped, key_owner, id), marker);
             } else {
@@ -628,6 +610,18 @@ impl EditorView {
         }
         self.ide.pending_ticks.insert((line, owner, id), marker);
         self.needs_layout = true;
+    }
+}
+
+// Both maps visit untouched lines in ascending order.
+fn line_shift(runs: &[(Range<usize>, Range<usize>)]) -> impl FnMut(usize) -> usize + '_ {
+    let mut changes = runs.iter().peekable();
+    let mut delta = 0isize;
+    move |line| {
+        while let Some((old, new)) = changes.next_if(|(old, _)| old.end <= line) {
+            delta += new.len() as isize - old.len() as isize;
+        }
+        line.wrapping_add_signed(delta)
     }
 }
 

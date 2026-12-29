@@ -3,19 +3,15 @@ use fret_editor_core::{ChangeSet, Rope};
 use ls_types::{Position, Range, TextDocumentContentChangeEvent, TextDocumentSyncKind};
 use std::ops::Range as ByteRange;
 
-fn position_from_byte(rope: &Rope, byte: usize) -> Position {
+/// Converts a UTF-8 byte offset to a clamped UTF-16 LSP position.
+#[must_use]
+pub fn byte_to_lsp_position(rope: &Rope, byte: usize) -> Position {
     let byte = rope.snap_boundary_floor(byte.min(rope.len_bytes()));
     let point = rope.byte_to_line_utf16_col(byte).unwrap_or_default();
     Position::new(
         point.line.try_into().unwrap_or(u32::MAX),
         point.col.try_into().unwrap_or(u32::MAX),
     )
-}
-
-/// Converts a UTF-8 byte offset to a clamped UTF-16 LSP position.
-#[must_use]
-pub fn byte_to_lsp_position(rope: &Rope, byte: usize) -> Position {
-    position_from_byte(rope, byte)
 }
 
 /// Converts a UTF-16 LSP position to a valid UTF-8 cursor boundary.
@@ -34,8 +30,8 @@ pub fn byte_range_to_lsp_range(rope: &Rope, range: ByteRange<usize>) -> Range {
     let start = range.start.min(rope.len_bytes());
     let end = range.end.min(rope.len_bytes()).max(start);
     Range::new(
-        position_from_byte(rope, start),
-        position_from_byte(rope, end),
+        byte_to_lsp_position(rope, start),
+        byte_to_lsp_position(rope, end),
     )
 }
 
@@ -102,7 +98,7 @@ pub(crate) fn strict_position(rope: &Rope, pos: Position) -> Option<usize> {
     let byte = rope
         .line_utf16_col_to_byte(pos.line as usize, pos.character as usize)
         .ok()?;
-    (position_from_byte(rope, byte) == pos).then_some(byte)
+    (byte_to_lsp_position(rope, byte) == pos).then_some(byte)
 }
 
 pub(crate) fn write_range(rope: &Rope, range: Range) -> Option<ByteRange<usize>> {

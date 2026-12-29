@@ -122,11 +122,7 @@ impl Card {
         if card.width <= 2. * self.config.border_width {
             return None;
         }
-        Some((
-            card,
-            band.clipped_rect()
-                .intersection(f.interactive_code_rect())?,
-        ))
+        Some((card, f.interactive_band_rect(band)?))
     }
 }
 /// Read-only observer. A stale publication, folded row or dropped session yields no bounds.

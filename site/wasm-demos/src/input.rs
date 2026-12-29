@@ -1,8 +1,29 @@
 use fret_core::{
     InputEvent, KeyCode, KeyStroke, Modifiers, NavDirection, PhysicalKey, PointerButton, PointerId,
+    input::PointerPhase,
 };
 
-pub(crate) fn pointer_id(kind: &str, id: u32) -> PointerId {
+pub(crate) fn pointer(
+    phase: &str,
+    kind: &str,
+    id: u32,
+    button: i16,
+    xy: &[f32],
+    delta: &[f32],
+) -> Option<InputEvent> {
+    let id = pointer_id(kind, id);
+    let button = pointer_button(button);
+    Some(match (phase, xy, delta) {
+        ("pointercancel", _, _) => InputEvent::PointerCancel { id },
+        ("pointerleave", _, _) => InputEvent::PointerLeave { id },
+        ("pointerdown", &[x, y], _) => PointerPhase::Down(button).at(id, [x, y]),
+        ("pointerup", &[x, y], _) => PointerPhase::Up(button).at(id, [x, y]),
+        ("pointermove", &[x, y], &[dx, dy]) => PointerPhase::Move([dx, dy]).at(id, [x, y]),
+        _ => return None,
+    })
+}
+
+fn pointer_id(kind: &str, id: u32) -> PointerId {
     match kind {
         "touch" => PointerId::Touch(id.into()),
         "pen" => PointerId::Pen(id.into()),
@@ -10,7 +31,7 @@ pub(crate) fn pointer_id(kind: &str, id: u32) -> PointerId {
     }
 }
 
-pub(crate) fn pointer_button(button: i16) -> PointerButton {
+fn pointer_button(button: i16) -> PointerButton {
     match button {
         0 => PointerButton::Primary,
         1 => PointerButton::Middle,

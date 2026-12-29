@@ -130,13 +130,20 @@ impl DiagnosticStore {
         self.entries
             .retain(|e| e.origin_zero_width || !e.range.is_empty());
     }
-    /// Preserve logical line and severity even for points with no paintable glyph.
-    pub fn to_overview_markers(&self, rope: &Rope) -> Vec<OverviewMarker> {
+    fn overview<'a>(
+        &'a self,
+        rope: &'a Rope,
+    ) -> impl Iterator<Item = (usize, DiagnosticSeverity)> + 'a {
         self.entries
             .iter()
-            .map(|e| OverviewMarker {
-                line: rope.byte_to_line(e.range.start),
-                severity: Some(e.severity),
+            .map(|e| (rope.byte_to_line(e.range.start), e.severity))
+    }
+    /// Preserve logical line and severity even for points with no paintable glyph.
+    pub fn to_overview_markers(&self, rope: &Rope) -> Vec<OverviewMarker> {
+        self.overview(rope)
+            .map(|(line, severity)| OverviewMarker {
+                line,
+                severity: Some(severity),
             })
             .collect()
     }
@@ -179,24 +186,9 @@ impl DiagnosticStore {
     #[cfg(feature = "editor-view")]
     #[must_use]
     pub fn to_editor_overview_markers(&self, rope: &Rope) -> Vec<fret_editor::OverviewMarker> {
-        self.entries
-            .iter()
-            .map(|entry| {
-                fret_editor::OverviewMarker::new(
-                    rope.byte_to_line(entry.range.start),
-                    match entry.severity {
-                        ls_types::DiagnosticSeverity::ERROR => {
-                            fret_editor::DiagnosticSeverity::Error
-                        }
-                        ls_types::DiagnosticSeverity::WARNING => {
-                            fret_editor::DiagnosticSeverity::Warning
-                        }
-                        ls_types::DiagnosticSeverity::INFORMATION => {
-                            fret_editor::DiagnosticSeverity::Info
-                        }
-                        _ => fret_editor::DiagnosticSeverity::Hint,
-                    },
-                )
+        self.overview(rope)
+            .map(|(line, severity)| {
+                fret_editor::OverviewMarker::new(line, editor_severity(severity))
             })
             .collect()
     }
@@ -209,6 +201,17 @@ impl DiagnosticStore {
                 entry.range.start <= byte && byte < entry.range.end
             }
         })
+    }
+}
+
+#[cfg(feature = "editor-view")]
+pub(crate) fn editor_severity(severity: DiagnosticSeverity) -> fret_editor::DiagnosticSeverity {
+    use fret_editor::DiagnosticSeverity as S;
+    match severity {
+        DiagnosticSeverity::WARNING => S::Warning,
+        DiagnosticSeverity::INFORMATION => S::Info,
+        DiagnosticSeverity::HINT => S::Hint,
+        _ => S::Error,
     }
 }
 

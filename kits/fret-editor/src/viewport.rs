@@ -172,6 +172,9 @@ fn project_sets_impl(
                         }),
                     );
                 } else if from == to {
+                    if !dec.is_line_highlight() {
+                        return;
+                    }
                     overlay.push_line(fret_core::text::LineDecoration::new(from).with(|line| {
                         line.background = dec.paint.background.map(ink);
                         line.gutter_accent = dec.paint.foreground.map(ink);
@@ -1555,7 +1558,7 @@ impl VirtualLineViewport {
                             slot_idx += 1;
                         }
                     }
-                    _ if spec.label.is_none() => {
+                    _ if spec.is_line_highlight() => {
                         if point_in_window(from, window_bytes, include_eof_end)
                             && let Some(slot_idx) = self.slot_index_for_byte(from, include_eof_end)
                         {
@@ -1567,6 +1570,7 @@ impl VirtualLineViewport {
                             });
                         }
                     }
+                    _ if !spec.is_inlay_label() => {}
                     _ => {
                         if point_in_window(from, window_bytes, include_eof_end)
                             && let Some(slot_idx) = self.slot_index_for_byte(from, include_eof_end)

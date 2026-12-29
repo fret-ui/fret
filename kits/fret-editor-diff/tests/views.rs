@@ -2068,3 +2068,53 @@ fn fully_deferred_chunked_prefetch_retries_after_a_short_row_uses_the_grant() {
         assert_eq!(v.snapshot().offscreen_measurements(), grant);
     }
 }
+
+#[test]
+fn sticky_headers_exclude_inline_buttons_from_paint_and_hit_testing() {
+    let src = format!(
+        "fn main() {{\n{}    new();\n{}}}\n",
+        "    a();\n".repeat(10),
+        "    b();\n".repeat(60)
+    );
+    let base = src.replace("new();", "old();");
+    let mut view = EditorView::with_grammar(
+        &src,
+        Box::new(RustGrammar),
+        EditorViewConfig::default(),
+        EditorTheme::dark(),
+    );
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let bounds = panes()[0];
+    view.prepare_frame(bounds, &mut cache);
+    let doc = diff(&Rope::from_text(&base), view.rope(), DiffOptions::default());
+    let inline = UnifiedInlineDiffView::attach(doc, &mut view, &mut cache).unwrap();
+    view.add_layer(StickyScrollLayer::default());
+    let f = view.prepare_frame(bounds, &mut cache);
+    let y = f
+        .bands()
+        .iter()
+        .find(|b| b.band().owner() == inline.owner())
+        .unwrap()
+        .rect()
+        .y;
+    for (offset, count) in [(55., 2), (0., 0), (55., 2)] {
+        view.set_scroll(0., f64::from(y - offset));
+        let mut list = DrawList::new();
+        view.paint(bounds, 1., &mut cache, &mut list);
+        let frame = view.snapshot();
+        assert!(frame.top_occlusion_px() > 0.);
+        let buttons = frame
+            .overlay_hits()
+            .iter()
+            .filter(|h| inline.action(h.action()).is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(buttons.len(), count);
+        let painted = fills(&list, DiffTheme::dark().accept.fill);
+        assert_eq!(painted.len(), count / 2);
+        assert!(
+            buttons
+                .iter()
+                .all(|h| h.bounds().y >= frame.interactive_code_rect().y)
+        );
+    }
+}

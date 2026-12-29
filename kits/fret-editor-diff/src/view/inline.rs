@@ -402,12 +402,8 @@ impl Shape<'_> {
                     if matches!(cluster, "\u{200b}" | "\u{2060}" | "\u{feff}") {
                         continue;
                     }
-                    let next = TransformMap::advance_columns(cluster, column, self.tab);
-                    let expanded = if cluster == "\t" {
-                        next - column
-                    } else {
-                        cluster.len()
-                    };
+                    let (next, expanded) =
+                        TransformMap::advance_grapheme(cluster, column, self.tab);
                     if display_bytes + expanded > CHUNK_BYTES {
                         finish(&mut piece, column);
                         display_bytes = 0;
@@ -478,7 +474,7 @@ impl Overlay {
         if !self.binding.is_current() {
             return;
         }
-        let code = f.regions().code_rect;
+        let code = f.interactive_code_rect();
         let mut header = |id, y: f32, height: f32| {
             let [a, b] = self.segment_widths();
             let x = (code.x + code.width - 12. - a - b).round();
@@ -903,7 +899,7 @@ impl EditorLayer for Overlay {
             if rows(&self.doc, &self.doc.hunks[i]) == 0 {
                 continue;
             }
-            ctx.with_clip(b.clipped_rect(), 0., |ctx| {
+            ctx.with_clip(f.interactive_band_rect(b).unwrap_or_default(), 0., |ctx| {
                 ctx.fill_rect(b.rect(), theme.deleted.line);
                 ctx.fill_rect(
                     Rect::new(b.rect().x, b.rect().y, 2.5, b.rect().height),

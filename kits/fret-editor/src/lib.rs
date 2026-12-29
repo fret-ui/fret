@@ -33,16 +33,11 @@ pub use keymap::*;
 mod view;
 pub use view::*;
 
-fn snap_grapheme_floor_rope(rope: &Rope, byte: usize) -> usize {
-    rope.snap_grapheme_floor(byte)
-}
-fn snap_grapheme_ceil_rope(rope: &Rope, byte: usize) -> usize {
-    let at = snap_grapheme_floor_rope(rope, byte);
-    if at < byte {
-        next_grapheme_boundary_rope(rope, at)
-    } else {
-        at
-    }
+fn rect_contains(rect: fret_render::Rect, pos: [f32; 2]) -> bool {
+    pos[0] >= rect.x
+        && pos[0] < rect.x + rect.width
+        && pos[1] >= rect.y
+        && pos[1] < rect.y + rect.height
 }
 fn is_word_char(ch: char) -> bool {
     ch == '_' || ch.is_alphanumeric()

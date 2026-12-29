@@ -635,3 +635,52 @@ fn proposal_authority_and_superseded_receipts_are_decision_independent() {
         assert_eq!(text(&store, d), "xabc");
     }
 }
+
+#[test]
+fn text_edit_preflight_preserves_error_order_and_noop_boundaries() {
+    let noop = ChangeSet::from_edits(2, [TextEdit::insert(1, "")]).unwrap();
+    assert_eq!(
+        noop.apply("é"),
+        Err(ChangeError::InvalidUtf8Boundary { offset: 1 })
+    );
+    let invalid = TextEdit::replace(4, 3, "");
+    assert_eq!(
+        ChangeSet::from_edits(3, [invalid, TextEdit::insert(5, "")]).unwrap_err(),
+        ChangeError::InvalidRange { from: 4, to: 3 }
+    );
+    let overlapping = [
+        TextEdit::insert(0, "x"),
+        TextEdit::replace(usize::MAX - 1, usize::MAX, "xx"),
+        TextEdit::replace(usize::MAX - 1, usize::MAX, ""),
+    ];
+    assert!(matches!(
+        ChangeSet::from_edits(usize::MAX, overlapping),
+        Err(ChangeError::OverlappingEdits { .. })
+    ));
+    assert_eq!(
+        ChangeSet::from_edits(usize::MAX, [TextEdit::insert(0, "x")]).unwrap_err(),
+        ChangeError::LengthOverflow
+    );
+    let edits = [
+        TextEdit::replace(2, 3, "C"),
+        TextEdit::insert(1, ""),
+        TextEdit::replace(0, 1, "A"),
+        TextEdit::replace(1, 2, "B"),
+    ];
+    let changes = ChangeSet::from_edits(3, edits).unwrap();
+    let mut rope = Rope::from_text("abc");
+    let inverse = rope.apply_change_set(&changes).unwrap();
+    assert_eq!(rope, "ABC");
+    rope.apply_change_set(&inverse).unwrap();
+    assert_eq!(rope, "abc");
+}
+
+#[test]
+fn noop_split_boundaries_do_not_reserve_change_sections() {
+    let edits = (0..2000)
+        .map(|_| TextEdit::insert(1, ""))
+        .chain([TextEdit::replace(0, 1, "A"), TextEdit::replace(2, 3, "C")]);
+    let changes = ChangeSet::from_edits(3, edits).unwrap();
+    assert_eq!(changes.apply("abc").unwrap(), "AbC");
+    assert!(changes.desc().retained_bytes() <= 256);
+}

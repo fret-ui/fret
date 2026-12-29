@@ -193,7 +193,9 @@ fn cst_delimiters_and_strict_parent_expansion() {
         selection
     );
     let mut depth = 0;
-    while let Some(next) = s.expand_selection(&r, selection.clone()) {
+    while let fret_editor::SelectionExpansion::Expanded(next) =
+        s.selection_expansion(&r, selection.clone())
+    {
         assert!(
             next.start <= selection.start
                 && next.end >= selection.end

@@ -88,16 +88,13 @@ fn highlights(
     let i = spans.partition_point(|span| span.range.end <= start);
     for span in spans[i..].iter().take_while(|s| s.range.start < end) {
         if span.kind != IntraLineKind::Equal {
-            for range in map.source_intervals(span.range.start.max(start)..span.range.end.min(end))
-            {
-                p.selection_rects(range, |mut r| {
-                    if r.height >= 8. {
-                        r.y += 1.5;
-                        r.height -= 3.;
-                    }
-                    ctx.rounded_rect(r.translated(origin), 2.5, color);
-                });
-            }
+            map.source_rects(p, origin, span.range.clone(), |mut r| {
+                if r.height >= 8. {
+                    r.y += 1.5;
+                    r.height -= 3.;
+                }
+                ctx.rounded_rect(r, 2.5, color);
+            });
         }
     }
 }
@@ -196,17 +193,19 @@ impl GutterColumn for Chrome {
             return;
         }
         let theme = DiffTheme::resolve(self.theme, f);
-        let mut previous = None;
-        for (line, _, p, [_, y]) in f.display_map().paragraphs() {
-            if previous.replace((line, y)) == Some((line, y)) {
+        for row in f.row_heights() {
+            let line = row.line();
+            let Some(bounds) = f.line_screen_y_range(line) else {
                 continue;
-            }
+            };
+            let y = bounds.start;
+            let height = bounds.end - y;
             let Some((h, _)) = self.at(line) else {
                 continue;
             };
             let color = self.colors(theme, h).gutter;
-            ctx.fill_rect(Rect::new(r.x + r.width - 2.5, y, 2.5, p.height()), color);
-            let mid = (y + p.height().min(24.) / 2.).round();
+            ctx.fill_rect(Rect::new(r.x + r.width - 2.5, y, 2.5, height), color);
+            let mid = (y + height.min(24.) / 2.).round();
             let center = (r.x + (r.width - 2.5) * 0.5).round();
             ctx.fill_rect(Rect::new(center - 3., mid - 1., 6., 2.), color);
             if !self.left {

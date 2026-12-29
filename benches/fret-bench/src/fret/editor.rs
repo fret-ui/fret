@@ -9,8 +9,8 @@ use fret_editor_ai::{
     GhostDiffSession, PacketOutcome, StreamSeq,
 };
 use fret_editor_core::{
-    ChangeDesc, HighlightSpan, IncrementalSyntaxSession, Rope, RustGrammar, SelectionSet,
-    SettlementMode, StepBudget, StepResult, SyntaxPassResult, SyntaxProvider,
+    ChangeDesc, HighlightSpan, IncrementalSyntaxSession, Rope, RustGrammar, SelectionExpansion,
+    SelectionSet, SettlementMode, StepBudget, StepResult, SyntaxPassResult, SyntaxProvider,
 };
 use fret_editor_treesitter::{TreeSitterGrammar, TreeSitterLanguageConfig, TreeSitterSession};
 use std::{
@@ -212,6 +212,16 @@ impl IncrementalSyntaxSession for BenchSession {
             self.telemetry.publications.fetch_add(1, Ordering::Relaxed);
         }
         result
+    }
+    fn selection_expansion(
+        &self,
+        rope: &Rope,
+        range: std::ops::Range<usize>,
+    ) -> SelectionExpansion {
+        self.initial
+            .as_ref()
+            .unwrap_or(&self.active)
+            .selection_expansion(rope, range)
     }
     fn matching_bracket(&self, rope: &Rope, byte: usize, radius: usize) -> Option<usize> {
         self.initial

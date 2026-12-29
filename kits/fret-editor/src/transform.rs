@@ -1,14 +1,10 @@
 //! One logical transform stream for source and synthetic content.
 use super::*;
 
-/// The splice after excluding CRLF halves supplied by the document.
-struct DisplaySplice<'a> {
-    replaced: Range<usize>,
-    inserted: &'a str,
-}
 pub(super) struct TransformInput<'a> {
     pub rope: &'a Rope,
     pub bytes: Range<usize>,
+    pub last: bool,
     pub pre: Option<&'a ActivePreedit>,
     pub hints: &'a [InlayHint],
     pub ghost: Option<(usize, &'a str)>,
@@ -17,12 +13,15 @@ pub(super) struct TransformInput<'a> {
     pub syntax: Option<&'a SyntaxPassResult>,
     pub tab: usize,
     pub start_col: usize,
+    pub first_line_inset: f32,
+    pub suffix_slice: bool,
 }
-pub(super) fn transform(input: TransformInput<'_>, w: &mut LayoutWork) {
+pub(super) fn transform(input: TransformInput<'_>, w: &mut LayoutWork) -> usize {
     let TransformInput {
         rope,
         bytes,
         pre,
+        last,
         hints,
         ghost,
         fold,
@@ -30,26 +29,45 @@ pub(super) fn transform(input: TransformInput<'_>, w: &mut LayoutWork) {
         syntax,
         tab,
         start_col,
+        first_line_inset,
+        suffix_slice,
     } = input;
     let map = &mut w.map;
     map.start = bytes.start;
     map.text.clear();
     map.runs.clear();
     map.preedit_tabs.clear();
+    map.preedit_edges.clear();
+    map.seam_clusters.clear();
     map.inline_box_owners.clear();
     w.metrics.clear();
+    // Reserve the previous slices only on the first line. A paragraph origin
+    // would also indent every line after a hard break. This internal box has
+    // no source bytes, owner, accessible text or column advance.
+    if first_line_inset > 0. {
+        let mut inset = fret_core::text::ParagraphInlineBox::default();
+        inset.id = u64::MAX;
+        inset.width = first_line_inset;
+        map.text.push('\u{fffc}');
+        map.segment(bytes.start..bytes.start, TransformKind::Inlay, None, 0);
+        let mut metric = ParagraphMetricSpan::default();
+        metric.range = 0..map.text.len();
+        metric.inline_box = Some(inset);
+        w.metrics.push(metric);
+    }
     let mut col = start_col;
     let mut next = hints.partition_point(|h| h.anchor < bytes.start);
-    let mut at = bytes.start;
+
     w.inlays.clear();
     for (owner, at, _, mark) in marks
         .owned_marks(bytes.start, bytes.end)
         .filter(|(_, _, _, d)| {
-            d.label.is_some()
-                || d.metrics
-                    .as_ref()
-                    .and_then(|m| m.inline_width)
-                    .is_some_and(|v| v.is_finite() && v > 0.)
+            d.is_inlay_label()
+                || d.is_inline_box()
+                    && d.metrics
+                        .as_ref()
+                        .and_then(|m| m.inline_width)
+                        .is_some_and(|v| v.is_finite() && v > 0.)
         })
     {
         // Stable at equal offsets, including across independent owners.
@@ -57,127 +75,222 @@ pub(super) fn transform(input: TransformInput<'_>, w: &mut LayoutWork) {
         w.inlays.insert(i, (at, owner, mark.clone()));
     }
     let mut inlays = w.inlays.iter().peekable();
-    let mut pending = pre.map(|p| DisplaySplice {
-        replaced: p.replace_range(),
-        inserted: &p.text[p.display_range(rope)],
-    });
-    let mut pieces = [bytes.clone(), bytes.end..bytes.end];
+    // Segment the displayed splice once. Split provenance, never column advances,
+    // at its two byte seams. A single cluster can straddle both seams.
+    w.text.clear();
+    let mut splice = None;
     if let Some(p) = pre {
-        pieces[0].end = p.anchor_byte;
-        pieces[1].start = p.replace_range().end;
+        let replaced = p.replace_range();
+        rope.write_range_to(bytes.start..replaced.start, &mut w.text)
+            .unwrap();
+        let start = w.text.len();
+        let raw = p.display_range(rope);
+        map.preedit_origin = raw.start;
+        w.text.push_str(&p.text[raw]);
+        splice = Some((start..w.text.len(), replaced.clone()));
+        rope.write_range_to(replaced.end..bytes.end, &mut w.text)
+            .unwrap();
+    } else {
+        rope.write_range_to(bytes.clone(), &mut w.text).unwrap();
     }
-    for (index, piece) in pieces.into_iter().enumerate() {
-        if index == 1 && pre.is_none() {
-            break;
+    // Source anchors are events independent of projected grapheme breaks.
+    // Both ends of a deletion can occupy the same projected byte.
+    let mut anchors = |at: usize, map: &mut TransformMap, col: &mut usize| {
+        if at == bytes.end && !last {
+            return;
         }
-        w.text.clear();
-        let _ = rope.write_range_to(piece.clone(), &mut w.text);
-        for (rel, ch) in grapheme_indices(&w.text)
-            .map(|(i, ch)| (i, Some(ch)))
-            .chain([(piece.len(), None)])
+        while next < hints.len() && hints[next].anchor <= at {
+            let h = &hints[next];
+            if h.anchor == at {
+                let from = map.text.len();
+                append_pill(&mut map.text, h);
+                map.segment(at..at, TransformKind::Inlay, Some(next), from);
+            }
+            next += 1;
+        }
+        while let Some(&(a, owner, ref d)) = inlays.next_if(|(a, _, _)| *a <= at) {
+            if a == at {
+                let from = map.text.len();
+                if let Some(label) = d.label.as_deref() {
+                    for (_, ch) in grapheme_indices(label) {
+                        append_display(&mut map.text, ch, col, tab);
+                    }
+                }
+                let label_end = map.text.len();
+                // A label keeps its intrinsic advance. An optional inline box
+                // reserves additional logical pixels immediately after it.
+                let object = d
+                    .metrics
+                    .as_ref()
+                    .and_then(|m| m.inline_width)
+                    .filter(|w| w.is_finite() && *w > 0.)
+                    .map(|width| {
+                        let user_id = d
+                            .metrics
+                            .as_ref()
+                            .and_then(|m| m.inline_id)
+                            .unwrap_or(a as u64);
+                        let slot = map.inline_box_owners.len() as u64;
+                        map.inline_box_owners.push((owner, user_id));
+                        let mut object = fret_core::text::ParagraphInlineBox::default();
+                        object.id = slot;
+                        object.byte_index = map.text.len();
+                        object.width = width;
+                        object.height = w.probe.height();
+                        map.text.push('\u{fffc}');
+                        object
+                    });
+                if let Some(style) = &d.metrics {
+                    let mut m = metric_span(style, from..map.text.len(), &w.features);
+                    m.inline_box = object;
+                    w.metrics.push(m);
+                }
+                map.segment(a..a, TransformKind::Inlay, None, from);
+                let run = map.runs.last_mut().unwrap();
+                run.decoration = Some(d.paint.clone());
+                run.inline_owner = owner;
+                if from < label_end
+                    && let Some(id) = d.metrics.as_ref().and_then(|m| m.inline_id)
+                {
+                    run.inline_label = Some((id, from..label_end));
+                }
+            }
+        }
+        if let Some((p, g)) = ghost
+            && p == at
         {
-            at = piece.start + rel;
-            if ch.is_none()
-                && at == bytes.end
-                && !rope
-                    .line_content_range(rope.byte_to_line(at))
-                    .is_some_and(|r| r.end == at)
-            {
+            let from = map.text.len();
+            for (_, ch) in grapheme_indices(g) {
+                append_display(&mut map.text, ch, col, tab);
+            }
+            map.segment(at..at, TransformKind::Ghost, None, from);
+        }
+    };
+    let mut pre_start = None;
+    // Compare committed and projected breaks only until the first shared
+    // boundary. A slice following the mark can itself start inside a flag.
+    let (span, replaced) = splice.unwrap_or((0..0, bytes.start..bytes.start));
+    let resume = if suffix_slice {
+        (rope.snap_grapheme_ceil(bytes.start) - bytes.start).min(w.text.len())
+    } else {
+        span.end
+    };
+    let mut shifted = resume > span.end;
+    let mut source_breaks = grapheme_indices(&w.text[resume..])
+        .map(|(i, _)| i + resume)
+        .peekable();
+    for (rel, ch) in grapheme_indices(&w.text).chain([(w.text.len(), "")]) {
+        let end = rel + ch.len();
+        let kind = if ch == "\t" {
+            TransformKind::Tab
+        } else {
+            TransformKind::Text
+        };
+        if rel <= span.start && pre.is_some() {
+            anchors(bytes.start + rel, map, &mut col);
+        }
+        if end <= span.start && !ch.is_empty() {
+            let from = map.text.len();
+            append_display(&mut map.text, ch, &mut col, tab);
+            map.segment(bytes.start + rel..bytes.start + end, kind, None, from);
+            continue;
+        }
+        let initial = map.text.len();
+        let mut from = initial;
+        let mut prefix_end = None;
+        if rel < span.start {
+            map.text.push_str(&w.text[rel..span.start]);
+            map.segment(bytes.start + rel..replaced.start, kind, None, from);
+            prefix_end = Some(map.text.len());
+            let edge = map.text.len();
+            anchors(replaced.start, map, &mut col);
+            if map.text.len() != edge {
+                from = map.text.len();
+            }
+        }
+        let marked = rel < span.end && end > span.start;
+        if marked || span.is_empty() && rel <= span.start && pre.is_some() {
+            let start = *pre_start.get_or_insert(map.text.len());
+            if ch == "\t" && marked {
+                let next_col = advance_column(ch, col, tab);
+                map.text.extend(std::iter::repeat_n(' ', next_col - col));
+                map.preedit_tabs
+                    .push((rel - span.start, from..map.text.len()));
+            } else {
+                map.text
+                    .push_str(&w.text[rel.max(span.start)..end.min(span.end)]);
+            }
+            if end >= span.end {
+                map.segment(replaced.clone(), TransformKind::Preedit, None, start);
+            }
+        }
+        let mut ink_end = map.text.len();
+        if end > span.end || ch.is_empty() {
+            let start = rel.max(span.end);
+            let at = replaced.end + (start - span.end);
+            if pre.is_none() || start != span.end || !replaced.is_empty() {
+                anchors(at, map, &mut col);
+            }
+            let source_from = map.text.len();
+            shifted |= rel < span.end;
+            if ch.is_empty() {
                 break;
             }
-            while next < hints.len() && hints[next].anchor <= at {
-                let h = &hints[next];
-                if h.anchor == at {
-                    let from = map.text.len();
-                    append_pill(&mut map.text, h);
-                    map.segment(at..at, TransformKind::Inlay, Some(next), from);
-                }
-                next += 1;
+            if shifted {
+                while source_breaks.next_if(|&b| b < rel).is_some() {}
+                shifted = source_breaks.peek() != Some(&rel);
             }
-            while let Some(&(a, owner, ref d)) = inlays.next_if(|(a, _, _)| *a <= at) {
-                if a == at {
-                    let from = map.text.len();
-                    if let Some(label) = d.label.as_deref() {
-                        for (_, ch) in grapheme_indices(label) {
-                            append_display(&mut map.text, ch, &mut col, tab);
-                        }
-                    }
-                    let label_end = map.text.len();
-                    // A label keeps its intrinsic advance. An optional inline box
-                    // reserves additional logical pixels immediately after it.
-                    let object = d
-                        .metrics
-                        .as_ref()
-                        .and_then(|m| m.inline_width)
-                        .filter(|w| w.is_finite() && *w > 0.)
-                        .map(|width| {
-                            let user_id = d
-                                .metrics
-                                .as_ref()
-                                .and_then(|m| m.inline_id)
-                                .unwrap_or(a as u64);
-                            let slot = map.inline_box_owners.len() as u64;
-                            map.inline_box_owners.push((owner, user_id));
-                            let mut object = fret_core::text::ParagraphInlineBox::default();
-                            object.id = slot;
-                            object.byte_index = map.text.len();
-                            object.width = width;
-                            object.height = w.probe.height();
-                            map.text.push('\u{fffc}');
-                            object
-                        });
-                    if let Some(style) = &d.metrics {
-                        let mut m = metric_span(style, from..map.text.len(), &w.features);
-                        m.inline_box = object;
-                        w.metrics.push(m);
-                    }
-                    map.segment(a..a, TransformKind::Inlay, None, from);
-                    let run = map.runs.last_mut().unwrap();
-                    run.decoration = Some(d.paint.clone());
-                    run.inline_owner = owner;
-                    if from < label_end
-                        && let Some(id) = d.metrics.as_ref().and_then(|m| m.inline_id)
-                    {
-                        run.inline_label = Some((id, from..label_end));
+            if shifted {
+                // A committed anchor may fall inside the projected cluster.
+                // Split its provenance at that anchor, advancing columns once.
+                let mut cursor = start;
+                let doc = |i| replaced.end + (i - span.end);
+                while let Some(edge) = source_breaks.next_if(|&b| b < end) {
+                    if edge > cursor {
+                        let before = map.text.len();
+                        map.text.push_str(&w.text[cursor..edge]);
+                        map.segment(doc(cursor)..doc(edge), kind, None, before);
+                        anchors(doc(edge), map, &mut col);
+                        cursor = edge;
                     }
                 }
-            }
-            if let Some((p, g)) = ghost
-                && p == at
-            {
-                let from = map.text.len();
-                for (_, ch) in grapheme_indices(g) {
-                    append_display(&mut map.text, ch, &mut col, tab);
+                let before = map.text.len();
+                map.text.push_str(&w.text[cursor..end]);
+                map.segment(doc(cursor)..doc(end), kind, None, before);
+                let ink_start = if rel < span.end && source_from == ink_end {
+                    from
+                } else {
+                    source_from
+                };
+                map.seam_clusters
+                    .push((at..doc(end), ink_start..map.text.len()));
+            } else {
+                if kind == TransformKind::Tab {
+                    map.text
+                        .extend(std::iter::repeat_n(' ', advance_column(ch, col, tab) - col));
+                } else {
+                    map.text.push_str(&w.text[start..end]);
                 }
-                map.segment(at..at, TransformKind::Ghost, None, from);
+                map.segment(at..at + (end - start), kind, None, source_from);
             }
-            if let Some(ch) = ch {
-                let from = map.text.len();
-                append_display(&mut map.text, ch, &mut col, tab);
-                map.segment(
-                    at..at + ch.len(),
-                    if ch == "\t" {
-                        TransformKind::Tab
-                    } else {
-                        TransformKind::Text
-                    },
-                    None,
-                    from,
-                );
+            if source_from == ink_end {
+                ink_end = map.text.len();
             }
         }
-        if let Some(p) = pending.take() {
-            let from = map.text.len();
-            for (_, ch) in grapheme_indices(p.inserted) {
-                let start = map.text.len();
-                append_display(&mut map.text, ch, &mut col, tab);
-                if ch == "\t" {
-                    map.preedit_tabs.push(start..map.text.len());
-                }
-            }
-            map.segment(p.replaced, TransformKind::Preedit, None, from);
+        if let Some(prefix_end) = prefix_end {
+            let end = if from == initial { ink_end } else { prefix_end };
+            map.seam_clusters
+                .insert(0, (bytes.start + rel..replaced.start, initial..end));
         }
+        if marked {
+            if map.preedit_edges.is_empty() {
+                map.preedit_edges.push(from);
+            }
+            map.preedit_edges.push(ink_end);
+        }
+        col = advance_column(ch, col, tab);
     }
+    let at = bytes.end;
     if let Some(f) = fold {
         let from = map.text.len();
         map.text.push_str(" … ");
@@ -217,6 +330,7 @@ pub(super) fn transform(input: TransformInput<'_>, w: &mut LayoutWork) {
             }
         }
     });
+    col
 }
 fn metric_span(
     style: &MetricStyle,
@@ -476,6 +590,30 @@ impl TransformMap {
         })
     }
 
+    /// Visit translated ink rectangles for source text, excluding synthetic runs.
+    pub fn source_rects(
+        &self,
+        paragraph: &ShapedParagraph,
+        origin: [f32; 2],
+        source: Range<usize>,
+        mut emit: impl FnMut(Rect),
+    ) {
+        for range in self.source_intervals(source) {
+            paragraph.selection_rects(range, |r| emit(r.translated(origin)));
+        }
+    }
+    /// Return the next column and expanded byte length of one extended grapheme.
+    pub fn advance_grapheme(cluster: &str, column: usize, tab_width: usize) -> (usize, usize) {
+        let next = advance_column(cluster, column, tab_width.clamp(1, 16));
+        (
+            next,
+            if cluster == "\t" {
+                next - column
+            } else {
+                cluster.len()
+            },
+        )
+    }
     /// Expand one virtual source chunk using the editor's grapheme column and
     /// tab-stop rules. Return the absolute byte map and continuation column.
     pub fn expanded_tabs(
