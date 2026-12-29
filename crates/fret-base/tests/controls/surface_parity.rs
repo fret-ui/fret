@@ -18,7 +18,8 @@ use fret_data::{
     BlueprintDraft, DataStore, MountId, SandboxPolicy, UiValue,
     frame::{AuthoredEdit, SettlementOutcome, SurfaceFrame, SurfaceFrameInput},
     parse_blueprint,
-    patch::{MountAdmission, MountDelta, MountOptions, MountedBlueprint, ResidentMountCandidate},
+    patch::{MountAdmission, MountDelta, MountOptions, ResidentMountCandidate},
+    runtime::MountedBundle,
 };
 use fret_render::DrawList;
 
@@ -29,7 +30,7 @@ fn mount_with_node_budget(
     source: &str,
     readable_paths: &[&str],
     writable_paths: &[&str],
-) -> MountedBlueprint {
+) -> MountedBundle {
     let namespace = MountId("mod.limited".into());
     let mut policy = SandboxPolicy::for_mount(namespace.clone());
     policy.limits.max_nodes = 8;
@@ -121,7 +122,7 @@ export component Main() {
         },
         &mut controls,
     )
-    .publish_with_bundles([&mut parent], [&mut child], |_, _, _, _| {})
+    .publish([&mut parent, &mut child], |_, _, _, _| {})
     .unwrap();
     assert!(batch.actions.is_empty());
     assert!(parent.host_slot("child").is_none());
@@ -317,7 +318,7 @@ export component Root() {
         }
         let receive = |_: &mut UiTree,
                        _: &DataStore,
-                       _: &fret_data::patch::MountedBlueprint,
+                       _: &fret_data::runtime::MountedBundle,
                        delta: &fret_data::patch::MountDelta| {
             removed.extend_from_slice(&delta.removed);
         };
@@ -633,7 +634,7 @@ export component Root() {
     let mut publish = |tree: &mut UiTree,
                        store: &mut DataStore,
                        controls: &mut BaseRuntime,
-                       mount: &mut MountedBlueprint| {
+                       mount: &mut MountedBundle| {
         UiSurfaceRuntime::new(
             SurfaceFrame {
                 tree,
@@ -719,7 +720,7 @@ export component Root() {
     let sample = find_by_key(&tree, &store, &mount, surface, "sample").unwrap();
     let control = controls.control(toggle).unwrap();
     let occupant = tree.occupant_id(toggle);
-    let old_module = std::sync::Arc::clone(mount.module());
+    let old_module = std::sync::Arc::clone(mount.module().unwrap());
     controls
         .handle(
             &mut tree,
@@ -762,7 +763,7 @@ export component Root() {
         error.message.contains("Nodes limit of 8 exceeded"),
         "{error}"
     );
-    assert!(std::sync::Arc::ptr_eq(mount.module(), &old_module));
+    assert!(std::sync::Arc::ptr_eq(mount.module().unwrap(), &old_module));
     assert_eq!(store.value_revision(), revision);
     assert_eq!(
         tree.text_content(sample).map(|text| text.as_str()),
@@ -784,7 +785,10 @@ export component Root() {
             parse_blueprint(&replacement).unwrap(),
         )
         .unwrap();
-    assert!(!std::sync::Arc::ptr_eq(mount.module(), &old_module));
+    assert!(!std::sync::Arc::ptr_eq(
+        mount.module().unwrap(),
+        &old_module
+    ));
     assert_eq!(
         tree.text_content(sample).map(|text| text.as_str()),
         Some("true")
@@ -1292,12 +1296,12 @@ export component Root() {
             &mut self,
             _: &UiTree,
             _: &mut DataStore,
-            _: &MountedBlueprint,
+            _: &MountedBundle,
             _: &ResidentMountCandidate<'_>,
         ) -> Result<(), fret_data::BlueprintError> {
             Ok(())
         }
-        fn commit(&mut self, _: &mut UiTree, _: &DataStore, _: &MountedBlueprint, _: &MountDelta) {}
+        fn commit(&mut self, _: &mut UiTree, _: &DataStore, _: &MountedBundle, _: &MountDelta) {}
     }
     assert!(store.set(rows, vec![1_i64.into(), 2_i64.into()].into()));
     controls
@@ -1325,7 +1329,7 @@ fn kit_admission_failure_preserves_live_bindings_and_source() {
             &mut self,
             tree: &UiTree,
             store: &mut DataStore,
-            mount: &MountedBlueprint,
+            mount: &MountedBundle,
             candidate: &ResidentMountCandidate<'_>,
         ) -> Result<(), fret_data::BlueprintError> {
             let mut keys = std::collections::HashSet::new();
@@ -1351,7 +1355,7 @@ fn kit_admission_failure_preserves_live_bindings_and_source() {
             &mut self,
             tree: &mut UiTree,
             store: &DataStore,
-            mount: &MountedBlueprint,
+            mount: &MountedBundle,
             _: &MountDelta,
         ) {
             self.commits += 1;
@@ -1381,7 +1385,7 @@ export component Root() {{
         .unwrap();
     let slot = find_by_key(&tree, &store, &mount, mount.root(), "slot").unwrap();
     let occupant = tree.occupant_id(slot);
-    let original = std::sync::Arc::clone(mount.module());
+    let original = std::sync::Arc::clone(mount.module().unwrap());
     let mut kit = Kit {
         slot: Some(slot),
         ..Default::default()
@@ -1399,7 +1403,7 @@ export component Root() {{
     assert!(error.to_string().contains("unique numeric slot key"));
     assert_eq!(kit.commits, 0);
     assert_eq!(kit.slot, Some(slot));
-    assert!(std::sync::Arc::ptr_eq(mount.module(), &original));
+    assert!(std::sync::Arc::ptr_eq(mount.module().unwrap(), &original));
     assert_eq!(tree.occupant_id(slot), occupant);
     assert!(controls.part_owner(slot).is_some());
     controls
@@ -1430,7 +1434,7 @@ export component Root() {
         .mount(&mut tree, &mut store, bound, "Root", Default::default())
         .unwrap();
     let peer_slot = tree.find_by_key(peer.root(), "slot").unwrap();
-    let live_module = std::sync::Arc::clone(mount.module());
+    let live_module = std::sync::Arc::clone(mount.module().unwrap());
     let live_revision = store.value_revision();
     store.enable_ingress().submit(path, "bad".into());
     let error = controls
@@ -1445,7 +1449,10 @@ export component Root() {
         .unwrap_err();
     assert!(error.message.contains("unique numeric slot key"), "{error}");
     assert_eq!(kit.commits, 1);
-    assert!(std::sync::Arc::ptr_eq(mount.module(), &live_module));
+    assert!(std::sync::Arc::ptr_eq(
+        mount.module().unwrap(),
+        &live_module
+    ));
     assert_eq!(store.value_revision(), live_revision);
     assert_eq!(store.get(path), Some(&UiValue::from("2")));
     assert_eq!(
@@ -1466,7 +1473,7 @@ fn late_resident_write_rechecks_an_earlier_mount_before_publication() {
     }
 
     impl MountPublication for Resident {
-        fn has_resident_mounts(&self, _: &MountedBlueprint, _: bool) -> bool {
+        fn has_resident_mounts(&self, _: &MountedBundle, _: bool) -> bool {
             true
         }
 
@@ -1474,7 +1481,7 @@ fn late_resident_write_rechecks_an_earlier_mount_before_publication() {
             &mut self,
             tree: &mut UiTree,
             store: &mut DataStore,
-            mount: &MountedBlueprint,
+            mount: &MountedBundle,
             candidate: &ResidentMountCandidate<'_>,
         ) -> Result<smallvec::SmallVec<[NodeId; 4]>, fret_data::BlueprintError> {
             if mount.root() != self.earlier {
@@ -1525,7 +1532,7 @@ export component Root() {
     tree.append_child(earlier.host_slot("child").unwrap(), later.root())
         .unwrap();
     let revision = store.value_revision();
-    let original = std::sync::Arc::clone(earlier.module());
+    let original = std::sync::Arc::clone(earlier.module().unwrap());
     let mut resident = Resident {
         earlier: earlier.root(),
         path,
@@ -1552,7 +1559,7 @@ export component Root() {
     );
     assert_eq!(store.value_revision(), revision);
     assert_eq!(store.get(path), Some(&UiValue::from("1")));
-    assert!(std::sync::Arc::ptr_eq(earlier.module(), &original));
+    assert!(std::sync::Arc::ptr_eq(earlier.module().unwrap(), &original));
 }
 
 #[test]
@@ -1601,8 +1608,8 @@ export component Root() {
     let flush = |base: &mut BaseRuntime,
                  tree: &mut UiTree,
                  store: &mut DataStore,
-                 parent: &mut MountedBlueprint,
-                 child: &mut MountedBlueprint,
+                 parent: &mut MountedBundle,
+                 child: &mut MountedBundle,
                  text: &mut TextLayoutCache,
                  paint: &mut PaintCache,
                  draws: &mut DrawList| {

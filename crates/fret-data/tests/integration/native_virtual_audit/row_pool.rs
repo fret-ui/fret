@@ -336,7 +336,7 @@ fn full_window_counts_all_mandatory_bands_by_unique_occupant() {
     );
 
     mounted
-        .set_virtual_adapter(
+        .stage_virtual_adapter(
             "rows",
             window(1, 2, 0..33, 0..32, vec![7], vec![7])
                 .with_persisted_keys([overlap.clone(), overlap.clone()]),
@@ -346,13 +346,13 @@ fn full_window_counts_all_mandatory_bands_by_unique_occupant() {
     assert_eq!(rows(&tree, viewport), initial);
 
     mounted
-        .set_virtual_adapter(
+        .stage_virtual_adapter(
             "rows",
             window(1, 3, 0..33, 0..32, vec![7], vec![7])
                 .with_persisted_keys([overlap.clone(), offscreen.clone()]),
         )
         .unwrap();
-    let error = mounted.flush(&mut tree, &mut store).unwrap_err();
+    let error = mounted.flush_with_stats(&mut tree, &mut store).unwrap_err();
     assert!(
         error.message.contains("virtual window exceeds capacity"),
         "{error}"
@@ -362,7 +362,7 @@ fn full_window_counts_all_mandatory_bands_by_unique_occupant() {
     assert!(occupant.is_live_in(&tree));
 
     mounted
-        .set_virtual_adapter(
+        .stage_virtual_adapter(
             "rows",
             window(1, 4, 0..33, 0..31, vec![7, 32], vec![32])
                 .with_persisted_keys([offscreen, overlap]),
@@ -393,7 +393,7 @@ fn filtered_provider_keys_cannot_resume_old_pins_or_reveal_requests() {
     assert_eq!(visible[0].0, 1);
     let lease = mounted.virtual_row_lease(&tree, visible[0].1).unwrap();
     mounted
-        .set_virtual_adapter(
+        .stage_virtual_adapter(
             "rows",
             window(1, 2, 0..3, 1..2, vec![], vec![]).with_persisted_keys([original.clone()]),
         )
@@ -406,7 +406,7 @@ fn filtered_provider_keys_cannot_resume_old_pins_or_reveal_requests() {
 
     // A staged filter revokes the request before a flush or another producer revision.
     mounted
-        .set_virtual_adapter(
+        .stage_virtual_adapter(
             "rows",
             window(1, 3, 1..3, 0..1, vec![], vec![]).with_persisted_keys([original.clone()]),
         )
@@ -418,7 +418,7 @@ fn filtered_provider_keys_cannot_resume_old_pins_or_reveal_requests() {
         None
     );
     mounted
-        .set_virtual_adapter(
+        .stage_virtual_adapter(
             "rows",
             window(1, 4, 0..3, 1..2, vec![], vec![]).with_persisted_keys([original.clone()]),
         )
@@ -442,7 +442,7 @@ fn filtered_provider_keys_cannot_resume_old_pins_or_reveal_requests() {
     );
 
     mounted
-        .set_virtual_adapter(
+        .stage_virtual_adapter(
             "rows",
             window(2, 1, 0..3, 1..2, vec![], vec![]).with_persisted_keys([fresh.clone()]),
         )

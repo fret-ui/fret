@@ -15,7 +15,7 @@ fn mount_base(
 ) -> (
     UiTree,
     DataStore,
-    fret_data::patch::MountedBlueprint,
+    fret_data::runtime::MountedBundle,
     BaseRuntime,
 ) {
     mount_base_with_store(source, DataStore::new())
@@ -27,7 +27,7 @@ fn mount_base_with_store(
 ) -> (
     UiTree,
     DataStore,
-    fret_data::patch::MountedBlueprint,
+    fret_data::runtime::MountedBundle,
     BaseRuntime,
 ) {
     let program = parse_blueprint(source)

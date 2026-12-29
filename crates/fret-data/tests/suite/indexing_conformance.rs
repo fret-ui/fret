@@ -49,10 +49,10 @@ export component Main() {{
         None,
     )
     .unwrap();
-    assert_eq!(mount.output("selected"), Some(&UiValue::I64(9)));
+    assert_eq!(mount.named_output("selected"), Some(&UiValue::I64(9)));
     for (next, value) in [(u64::MAX, UiValue::Null), (0, UiValue::I64(7))] {
         assert!(store.set_typed(index, next));
         mount.flush(&mut tree, &mut store).unwrap();
-        assert_eq!(mount.output("selected"), Some(&value));
+        assert_eq!(mount.named_output("selected"), Some(&value));
     }
 }

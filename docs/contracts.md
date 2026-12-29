@@ -218,7 +218,7 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
    library contract semantics. Libraries link statically; Apps and Mods produce
    deterministic ABI v1 `.fretb` bundles, and a Mod can pack assets in a flat
    `.fretpak`. Source compilation also produces a separate index keyed by
-   template owner and preorder record (`MountedBlueprint::node_debug_origin`),
+   template owner and preorder record (`MountedBundle::node_debug_origin`),
    updated on reload even for byte-identical images (bare `.fretb` mounts return
    `None`).
 2. **Binary verification.** `fret-loader` enforces `#![forbid(unsafe_code)]` and
@@ -505,7 +505,7 @@ The performance tests count work independently of frame timing.
   publishing revisions and removals together. [Asset ADR](adr/0009-asset-resolution.md)
 - A mount owns its authored children and bound properties. Hosts set bound values
   through `DataStore` and attach Rust-owned children through a trusted `host_slot`
-  or registered extension container. `MountedBlueprint::host_slot` looks up
+  or registered extension container. `MountedBundle::host_slot` looks up
   the attachment by its authored key. A surviving attachment retains its Rust
   children in order. A retired attachment retires the attached subtree.
 - Reconcile validated assets in place. The `Survivor Map` matches explicit handles

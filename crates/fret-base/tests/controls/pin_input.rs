@@ -20,7 +20,7 @@ use fret_data::{
     DataStore, PathPrivacy, UiValue,
     frame::{PublishedBatch, SettlementOutcome, SurfaceFrame},
     parse_blueprint,
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
 };
 
 const INLINE_SLOTS: &str = r#"
@@ -74,7 +74,7 @@ struct PinUi {
     base: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
 }
 

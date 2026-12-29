@@ -7,7 +7,7 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, UiValue, ValueKind,
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
     store::{InspectedValue, InspectionWriteError, PathInspection, StoreId},
 };
 use fret_render::{Color, TextureId};
@@ -125,7 +125,7 @@ impl Session {
         &self,
         tree: &UiTree,
         store: &DataStore,
-        mounts: &[&mut MountedBlueprint],
+        mounts: &[&mut MountedBundle],
     ) -> UiValue {
         let selected = self.selected_subject(tree);
         let properties = selected.and_then(|node| {
@@ -160,7 +160,7 @@ pub(crate) fn events(
     session: &Session,
     tree: &UiTree,
     store: &DataStore,
-    mounts: &[&mut MountedBlueprint],
+    mounts: &[&mut MountedBundle],
 ) -> UiValue {
     let tap = &session.events;
     let filter = session.event_filter;
@@ -816,7 +816,7 @@ struct StoreProjection {
 
 impl Session {
     pub(crate) fn select_path(&mut self, tree: &mut UiTree, store: &mut DataStore, path: PathId) {
-        let prefix = self.panel.mount.namespace().qualify("");
+        let prefix = fret_data::HostBindableMount::mount_id(&self.panel.mount).qualify("");
         if self.store_view.selected != Some(path)
             && store.inspect_path(path).is_some_and(|inspection| {
                 inspection
@@ -941,7 +941,7 @@ impl Session {
             .public_value(self.panel.ports.store_query)
             .and_then(UiValue::as_str)
             .unwrap_or_default();
-        let prefix = self.panel.mount.namespace().qualify("");
+        let prefix = fret_data::HostBindableMount::mount_id(&self.panel.mount).qualify("");
         let StoreProjection {
             rows,
             total,

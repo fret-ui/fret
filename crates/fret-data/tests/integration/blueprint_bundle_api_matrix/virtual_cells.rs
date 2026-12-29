@@ -191,7 +191,7 @@ export component Main() {{
         assert!(mount.accepts_virtual_write_action(&tree, &store, &action, &write));
 
         mount
-            .set_virtual_adapter("rows", snapshot(&store, 2))
+            .stage_virtual_adapter("rows", snapshot(&store, 2))
             .unwrap();
         assert_eq!(
             mount.resolve_virtual_key_lease("rows", &key_lease).unwrap(),

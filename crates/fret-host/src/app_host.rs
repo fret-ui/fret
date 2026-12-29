@@ -433,22 +433,20 @@ mod tests {
         use fret_core::NodeId;
         use fret_data::{
             BlueprintError, parse_blueprint,
-            patch::{CompiledBundleOptions, CompiledModule, MountedBlueprint},
+            patch::{CompiledBundleOptions, CompiledModule},
+            runtime::MountedBundle,
             runtime::{BundleMountOptions, FretBundle},
         };
 
         struct Kit {
-            peer: MountedBlueprint,
+            peer: MountedBundle,
             calls: usize,
             after: usize,
             added: Vec<NodeId>,
             removed: Vec<NodeId>,
         }
         impl HostApp for Kit {
-            fn frame_mounts(
-                &mut self,
-                _: SurfaceId,
-            ) -> impl Iterator<Item = &mut MountedBlueprint> {
+            fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
                 std::iter::once(&mut self.peer)
             }
 
@@ -459,7 +457,7 @@ mod tests {
                 live: &mut LiveMount,
             ) -> Result<(), BlueprintError> {
                 self.calls += 1;
-                live.flush_with_mount_deltas(runtime, ([&mut self.peer], []), |_, _, _, delta| {
+                live.flush_with_mount_deltas(runtime, [&mut self.peer], |_, _, _, delta| {
                     self.added.extend_from_slice(&delta.spawned);
                     self.removed.extend_from_slice(&delta.removed);
                 })
@@ -469,7 +467,7 @@ mod tests {
                 &mut self,
                 _: SurfaceId,
                 _: &mut crate::UiSurfaceRuntime<'_>,
-                _: &mut MountedBlueprint,
+                _: &mut MountedBundle,
             ) -> Result<(), BlueprintError> {
                 self.after += 1;
                 Ok(())

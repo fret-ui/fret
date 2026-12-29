@@ -163,14 +163,14 @@ export component Main() { rich_text(input_prompt(accept)) }
     tree.set_reduced_motion(true);
     assert_eq!(
         first
-            .flush(&mut tree, &mut store)
+            .flush_with_stats(&mut tree, &mut store)
             .unwrap()
             .bindings_evaluated,
         0
     );
     assert_eq!(
         second
-            .flush(&mut tree, &mut store)
+            .flush_with_stats(&mut tree, &mut store)
             .unwrap()
             .bindings_evaluated,
         0

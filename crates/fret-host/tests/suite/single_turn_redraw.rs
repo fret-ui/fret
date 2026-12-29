@@ -7,7 +7,7 @@ use fret_core::{
 };
 use fret_data::{
     ColorScheme, DataStore, SurfaceEnvironment, UiValue, frame::SurfaceFrameInput,
-    patch::MountOptions, patch::MountedBlueprint,
+    patch::MountOptions, runtime::MountedBundle,
 };
 use fret_host::{
     ClipboardService, HostApp, SurfaceId,
@@ -20,11 +20,11 @@ use super::common::test_text;
 use super::package;
 
 struct SingleTurnApp {
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl HostApp for SingleTurnApp {
-    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
         std::iter::once(&mut self.mount)
     }
 }

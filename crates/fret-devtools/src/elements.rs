@@ -8,7 +8,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, UiValue, VirtualRowPoolError,
-    patch::{CompiledModule, EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{CompiledModule, EnvironmentScope, MountOptions},
+    runtime::MountedBundle,
     store::StoreId,
 };
 use smol_str::SmolStr;
@@ -346,7 +347,7 @@ pub struct GuardedElementAction {
 }
 
 struct ResidentRow {
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     fields: [PathId; ROW_FIELDS.len()],
     subject: Option<OccupantId>,
 }
@@ -591,7 +592,7 @@ impl ElementRows {
         self.row_mount(node)?.named_node(handle)
     }
 
-    fn row_mount(&self, node: NodeId) -> Option<&MountedBlueprint> {
+    fn row_mount(&self, node: NodeId) -> Option<&MountedBundle> {
         self.slots
             .iter()
             .find(|slot| slot.subject.is_some_and(|subject| subject.node == node))

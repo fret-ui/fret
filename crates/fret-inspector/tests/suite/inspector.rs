@@ -12,8 +12,9 @@ use fret_data::{
     blueprint::parse_blueprint_with_tags,
     frame::SettlementOutcome,
     fret_schema,
-    patch::{MountOptions, MountedBlueprint},
+    patch::MountOptions,
     reflect::{KeyframeAddress, map_entry_path},
+    runtime::MountedBundle,
 };
 use fret_inspector::HistorySink;
 use fret_inspector::{
@@ -619,7 +620,7 @@ struct Harness {
     inspector: InspectorController,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     parts: InspectorParts,
     entries: Entries,
 }
@@ -909,7 +910,7 @@ component FlatNumber(inout value: Number?, row_id: String) wraps headless::DragN
     assert_eq!(values(&ui), before);
 }
 
-fn node_with_test_id(mount: &MountedBlueprint, store: &DataStore, key: &str) -> Option<NodeId> {
+fn node_with_test_id(mount: &MountedBundle, store: &DataStore, key: &str) -> Option<NodeId> {
     mount.live_nodes().find(|&node| {
         mount
             .active_prop(store, node, "test_id")

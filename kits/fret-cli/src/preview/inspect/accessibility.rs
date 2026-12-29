@@ -5,7 +5,7 @@ use fret_a11y::{
     accesskit::{Action, Node, NodeId as AccessId, Role, TreeUpdate},
 };
 use fret_core::{NodeId, UiTree, semantics::SemanticsFlags};
-use fret_data::{DataStore, patch::MountedBlueprint};
+use fret_data::{DataStore, runtime::MountedBundle};
 use fret_tooling::oracle::OracleFinding;
 use serde::Serialize;
 
@@ -76,7 +76,7 @@ const NAMED_ACTIONS: &[Action] = &[
 
 pub(in crate::preview) struct NameBindings<'a> {
     pub(in crate::preview) store: &'a DataStore,
-    pub(in crate::preview) mounted: &'a MountedBlueprint,
+    pub(in crate::preview) mounted: &'a MountedBundle,
     pub(in crate::preview) missing: &'a BTreeSet<&'a str>,
 }
 

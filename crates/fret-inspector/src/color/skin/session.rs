@@ -27,7 +27,7 @@ impl ColorPickerPopover {
     }
 
     /// Finds the enclosing Studio popover and its mount-local open binding from its trigger.
-    pub fn studio(tree: &UiTree, mount: &MountedBlueprint, trigger: NodeId) -> Option<Self> {
+    pub fn studio(tree: &UiTree, mount: &MountedBundle, trigger: NodeId) -> Option<Self> {
         let scope = successors(Some(trigger), |&node| tree.parent(node))
             .find(|&node| tree.key(node) == Some("color-picker"))?;
         let panel = tree.find_by_key(scope, "color-picker-panel")?;
@@ -140,7 +140,7 @@ impl<T> ColorPickerSession<T> {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         popover: ColorPickerPopover,
         initial: (T, Color),
     ) -> Result<(), ColorSkinError> {
@@ -207,7 +207,7 @@ impl<T> ColorPickerSession<T> {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         surface: NodeId,
         device: InputDeviceId,
         event: &InputEvent,
@@ -378,7 +378,7 @@ impl<T> ColorPickerSession<T> {
     }
 
     /// Finds a part within the current picker. Only used on discrete operations such as sampling.
-    pub fn part(&self, tree: &UiTree, mount: &MountedBlueprint, name: &str) -> Option<NodeId> {
+    pub fn part(&self, tree: &UiTree, mount: &MountedBundle, name: &str) -> Option<NodeId> {
         let root = self.controller()?.parts.root;
         mount.live_nodes().find(|&node| {
             mount.part(node) == Some(name)
@@ -411,7 +411,7 @@ impl<T> ColorPickerSession<T> {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
     ) -> Result<bool, ColorSkinError> {
         match &mut self.active {
             Some(active) => active.controller.settle_text_commits(tree, store, mount),
@@ -424,7 +424,7 @@ impl<T> ColorPickerSession<T> {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         published: &PublishedAction,
         channel_action: &str,
     ) -> Result<bool, ColorSkinError> {
@@ -742,7 +742,7 @@ impl ColorPickerSession<PathId> {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         popover: ColorPickerPopover,
         path: PathId,
         color: Color,
@@ -799,7 +799,7 @@ impl ColorPickerSession<PathId> {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
     ) -> Result<(), ColorSkinError> {
         if self
             .active

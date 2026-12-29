@@ -17,7 +17,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, UiValue, parse_blueprint,
-    patch::{CompiledModule, MountOptions, MountedBlueprint},
+    patch::{CompiledModule, MountOptions},
+    runtime::MountedBundle,
 };
 
 const FORM: &str = r#"
@@ -130,7 +131,7 @@ struct Ui {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
 }
 

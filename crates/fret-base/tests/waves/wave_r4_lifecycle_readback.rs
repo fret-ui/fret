@@ -15,7 +15,8 @@ use fret_data::{
     DataStore, UiValue,
     frame::{PublishedBatch, SettlementOutcome, SurfaceFrame},
     parse_blueprint,
-    patch::{MountDelta, MountedBlueprint},
+    patch::MountDelta,
+    runtime::MountedBundle,
 };
 use fret_render::DrawList;
 
@@ -190,7 +191,7 @@ fn publish(
     tree: &mut UiTree,
     store: &mut DataStore,
     base: &mut BaseRuntime,
-    mount: &mut MountedBlueprint,
+    mount: &mut MountedBundle,
 ) -> PublishedBatch {
     UiSurfaceRuntime::new(
         SurfaceFrame {
@@ -361,7 +362,7 @@ struct LifecycleScene {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl LifecycleScene {

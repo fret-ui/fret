@@ -13,7 +13,7 @@ fn layout(
     base: &mut BaseRuntime,
     tree: &mut fret_core::UiTree,
     store: &mut DataStore,
-    mount: &mut fret_data::patch::MountedBlueprint,
+    mount: &mut fret_data::runtime::MountedBundle,
     text: &mut TextLayoutCache,
 ) {
     let viewport = ViewportMetrics::new([640.0, 480.0]);

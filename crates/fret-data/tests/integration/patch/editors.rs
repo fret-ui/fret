@@ -45,7 +45,7 @@ fn edited_text_restores_literal_and_constant_expression_values_after_reload() {
         patch_blueprint(&mut tree, &mut store, &mut mount, source(input)).unwrap();
         assert_eq!(tree.kind(id), Some(&NodeKind::Text("draft".into())));
         tree.set_text_editing(id, false);
-        let stats = mount.flush(&mut tree, &mut store).unwrap();
+        let stats = mount.flush_with_stats(&mut tree, &mut store).unwrap();
         assert_eq!(stats.bindings_evaluated, 0);
         assert_eq!(tree.kind(id), Some(&NodeKind::Text(expected.into())));
     }

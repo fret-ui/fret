@@ -5,9 +5,7 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
 };
 use fret_data::{
-    DataStore,
-    blueprint::parse_blueprint_with_tags,
-    patch::{MountOptions, MountedBlueprint},
+    DataStore, blueprint::parse_blueprint_with_tags, patch::MountOptions, runtime::MountedBundle,
 };
 use fret_table::{
     CellKey, ColumnDef, DATA_TABLE_TAG, MountedTable, TableRowKey, TableWindow, Tables,
@@ -32,7 +30,7 @@ export component Main() {
 pub(super) struct Fixture {
     pub(super) tree: UiTree,
     pub(super) store: DataStore,
-    pub(super) mounted: MountedBlueprint,
+    pub(super) mounted: MountedBundle,
     pub(super) tables: Tables,
     pub(super) id: NodeId,
     pub(super) divider: NodeId,

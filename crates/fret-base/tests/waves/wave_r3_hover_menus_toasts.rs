@@ -10,7 +10,7 @@ use fret_core::{
     layout::{LayoutDirection, LayoutPass, ViewportMetrics},
     semantics::SemanticsFlags,
 };
-use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, runtime::MountedBundle};
 use fret_render::Rect;
 
 const MOUSE_A: InputDeviceId = InputDeviceId(41);
@@ -21,7 +21,7 @@ struct Scene {
     base: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl Scene {

@@ -15,7 +15,7 @@ use super::collection::{COMBOBOX, LOCAL_CHIP_ITEMS, SELECTED_LABELS, SelectedLab
 use super::menus::{RADIAL_MENU, SELECTED_INDEX, SELECTED_ITEM};
 use super::toasts::{SLOT_TONES, TOAST_VIEWPORT};
 use super::tree_view::{TreeViewPoolMounts, TreeViewPoolReload, TreeViewPoolReloads};
-use super::{BaseRuntime, ControlId, DataStore, InstanceId, MountedBlueprint, UiValue};
+use super::{BaseRuntime, ControlId, DataStore, InstanceId, UiValue};
 use crate::controls::rating::RatingDomain;
 use crate::{
     CONTROL_SPECS, ValuePort,
@@ -69,9 +69,9 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &'mount mut MountedBlueprint,
+        mount: &'mount mut MountedBundle,
         blueprint: UiBlueprint,
-        peers: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        peers: impl IntoIterator<Item = &'mount mut MountedBundle>,
         admission: &mut dyn MountAdmission,
     ) -> Result<(), BlueprintError> {
         self.check_owner(tree, store)?;
@@ -700,7 +700,7 @@ impl<'a> BasePublication<'a> {
         }
     }
 
-    pub(crate) fn take_delta(&mut self, mount: &MountedBlueprint) -> Option<MountDelta> {
+    pub(crate) fn take_delta(&mut self, mount: &MountedBundle) -> Option<MountDelta> {
         let index = self
             .deltas
             .iter()
@@ -714,7 +714,8 @@ impl<'a> BasePublication<'a> {
         store: &mut DataStore,
         mount: &mut MountedBundle,
     ) {
-        self.controls.reconcile_retired_bundle(tree, store, mount);
+        self.controls_for_mut(mount)
+            .reconcile_retired_bundle(tree, store, mount);
     }
 
     pub(crate) fn refresh_motion_preferences(&mut self, tree: &mut UiTree) {
@@ -728,24 +729,13 @@ impl<'a> BasePublication<'a> {
         }
     }
 
-    pub(crate) fn settle_bundle_ime_announcements(
-        &mut self,
-        tree: &mut UiTree,
-        bundles: impl IntoIterator<Item = InstanceId>,
-    ) {
-        for instance in bundles {
-            self.controls
-                .settle_ime_announcements_for_mount(tree, instance);
-        }
-    }
-
     pub(crate) fn finish_flush<'mount>(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: impl Iterator<Item = &'mount MountedBlueprint>,
+        mounts: impl Iterator<Item = &'mount MountedBundle>,
         settle_ime: bool,
-        mut receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
+        mut receive: impl FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta),
     ) {
         self.controls.floating.refresh(tree);
         if let Some((_, controls)) = &mut self.additional {
@@ -783,34 +773,12 @@ impl Drop for BasePublication<'_> {
 }
 
 impl MountPublication for BasePublication<'_> {
-    fn commit_bundle(
-        &mut self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        mount: &mut MountedBundle,
-        presence: &[NodeId],
-        settlements: &[EditSettlement],
-    ) {
-        let controls = &mut self.controls;
-        if mount.root() == NodeId::default() {
-            return;
-        }
-        if self.attach_bundle {
-            controls.attach_controls(tree, store, mount, mount.live_nodes());
-            mount.observe_pending_spawns();
-        }
-        controls.finish_bundle_flush(tree, store, mount, presence, settlements);
-        if mount.commit_resumed_bindings(tree, store) {
-            controls.sync_bundle_resumption(tree, store, mount);
-        }
-    }
-
     fn retained_output(&self, mount: &MountedBundle, node: NodeId, name: &str) -> Option<UiValue> {
         self.controls_for(mount)
             .retained_controller_output(mount.root_instance(), node, name)
     }
 
-    fn admission(&mut self, mount: &MountedBlueprint) -> Option<&mut dyn MountAdmission> {
+    fn admission(&mut self, mount: &MountedBundle) -> Option<&mut dyn MountAdmission> {
         let hook = self.admission.as_mut()?;
         let instance = mount.root_instance();
         if !self.admitted.contains(&instance) {
@@ -923,7 +891,7 @@ impl MountPublication for BasePublication<'_> {
         );
     }
 
-    fn has_resident_mounts(&self, mount: &MountedBlueprint, _reloading: bool) -> bool {
+    fn has_resident_mounts(&self, mount: &MountedBundle, _reloading: bool) -> bool {
         let controls = self.controls_for(mount);
         self.candidate_tree_views.contains(&mount.root_instance())
             || controls
@@ -936,7 +904,7 @@ impl MountPublication for BasePublication<'_> {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         candidate: &ResidentMountCandidate<'_>,
     ) -> Result<SmallVec<[NodeId; 4]>, BlueprintError> {
         let instance = mount.root_instance();
@@ -970,7 +938,7 @@ impl MountPublication for BasePublication<'_> {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
     ) -> Result<(), BlueprintError> {
         if let Some(index) = self
             .resident_reloads
@@ -988,10 +956,15 @@ impl MountPublication for BasePublication<'_> {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
         presence: &[NodeId],
         settlements: &[EditSettlement],
     ) -> Result<(), BlueprintError> {
+        if self.attach_bundle && mount.root() != NodeId::default() {
+            self.controls_for_mut(mount)
+                .attach_controls(tree, store, mount, mount.live_nodes());
+            mount.observe_pending_spawns();
+        }
         let replacements = self
             .replacement_pools
             .iter()
@@ -1007,7 +980,7 @@ impl MountPublication for BasePublication<'_> {
             .map_or_else(MountDelta::default, |mounted| {
                 std::mem::take(&mut mounted.delta)
             });
-        mount.take_store_delta_into(store, &mut delta);
+        mount.take_delta_into(store, &mut delta);
         controls.sync_closing_controls(tree, store, mount, presence);
         controls.reconcile_source(tree, store, mount, &delta);
         controls.sync_layer_accessibility_preferences(tree, Some(store));
@@ -1018,6 +991,8 @@ impl MountPublication for BasePublication<'_> {
         controls.settle_logical_focus(tree);
         controls.sync_tabs_mount(mount, store, true);
         if mount.commit_resumed_bindings(tree, store) {
+            let resumed_presence = mount.take_presence_changes();
+            controls.sync_closing_controls(tree, store, mount, &resumed_presence);
             let resumed = mount.take_delta(store);
             controls.reconcile_source(tree, store, mount, &resumed);
             for (changed, resumed) in [
@@ -1053,6 +1028,54 @@ mod text_publication_tests {
     use fret_core::{ChangeSource, InputEvent, KeyCode, KeyStroke, TextValueOrigin};
     use fret_data::{MountId, parse_blueprint, patch::MountOptions};
 
+    #[test]
+    fn resumed_layer_closes_during_the_controller_commit() {
+        use fret_data::patch::SubtreeBindings;
+        let (mut tree, mut store, mut controls) =
+            (UiTree::new(), DataStore::new(), BaseRuntime::default());
+        let open = store.path("opened");
+        assert!(store.set(open, true.into()));
+        let mut mount = controls
+            .mount(
+                &mut tree,
+                &mut store,
+                parse_blueprint(
+                    r#"@fret(1)
+extern readonly opened: Bool
+export component Main() {
+    col &section {
+        popover &popup(open: opened) {
+            button(w: 60px, h: 30px) @wire(headless::Popover::Trigger) as export part trigger
+            row &panel(w: 120px, h: 40px) @wire(headless::Popover::Content) as export part content
+        }
+    }
+}"#,
+                )
+                .unwrap(),
+                "Main",
+                MountOptions::default(),
+            )
+            .unwrap();
+        let panel = mount.named_node("panel").unwrap();
+        let section = mount.named_node("section").unwrap();
+        tree.layout(fret_core::layout::LayoutPass::new(
+            fret_core::layout::ViewportMetrics::new([320.0, 240.0]),
+        ));
+        controls.sync_overlay_layout(&mut tree, mount.root());
+        assert!(tree.layers().contains(panel));
+        assert!(mount.set_subtree_bindings(&mut store, section, SubtreeBindings::Suspend));
+        assert!(store.set(open, false.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert!(tree.layers().contains(panel));
+        assert!(mount.take_presence_changes().is_empty());
+        assert!(mount.set_subtree_bindings(&mut store, section, SubtreeBindings::FollowVisibility));
+        BasePublication::new(&mut controls)
+            .try_commit(&mut tree, &mut store, &mut mount, &[], &[])
+            .unwrap();
+        assert!(!tree.layers().contains(panel));
+        assert!(mount.take_presence_changes().is_empty());
+    }
+
     struct FailingPublication<'a> {
         base: BasePublication<'a>,
         commits: usize,
@@ -1065,7 +1088,7 @@ mod text_publication_tests {
             &mut self,
             tree: &mut UiTree,
             store: &mut DataStore,
-            mount: &mut MountedBlueprint,
+            mount: &mut MountedBundle,
             presence: &[NodeId],
             receipts: &[EditSettlement],
         ) -> Result<(), BlueprintError> {

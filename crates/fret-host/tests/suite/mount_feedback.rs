@@ -10,7 +10,8 @@ use fret_data::{
     blueprint::parse_blueprint_with_tags,
     frame::SurfaceFrameInput,
     parse_blueprint,
-    patch::{MountDelta, MountOptions, MountedBlueprint},
+    patch::{MountDelta, MountOptions},
+    runtime::MountedBundle,
 };
 use fret_host::{HostApp, SurfaceId, session::HostedSurface};
 
@@ -92,7 +93,7 @@ fn structural_feedback_delivers_external_mount_deltas() {
     }
 
     struct CustomMount {
-        mount: MountedBlueprint,
+        mount: MountedBundle,
         feedback: Vec<Changes>,
     }
 

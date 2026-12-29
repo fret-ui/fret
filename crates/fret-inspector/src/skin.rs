@@ -7,7 +7,8 @@ use fret_core::{
 use fret_data::{
     BlueprintError, DataStore, FieldKind, PathId, PathOrigin, UiValue,
     frame::PublishedAction,
-    patch::{CustomTagSpec, MountedBlueprint},
+    patch::CustomTagSpec,
+    runtime::MountedBundle,
     schema::{FieldDescriptor, TagDescriptor, TypeDescriptor},
     store::StoreId,
 };
@@ -179,7 +180,7 @@ impl InspectorParts {
     pub fn attach(
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         root: NodeId,
     ) -> Result<Self, InspectorSkinError> {
         if mount.tree_id() != tree.id()
@@ -190,7 +191,7 @@ impl InspectorParts {
             return Err(InspectorSkinError::ForeignMount);
         }
         let rows = mount
-            .binding_path(root, "editors")
+            .public_binding_path(root, "editors")
             .filter(|&path| store.is_host_source(path))
             .ok_or(InspectorSkinError::Port("editors"))?;
         if !mount.tracks_changes(store) {
@@ -231,7 +232,7 @@ impl InspectorParts {
         controller: &mut InspectorController,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
     ) -> Result<(), InspectorSkinError> {
         if !self.belongs_to(tree, store, mount) {
             return Err(InspectorSkinError::ForeignMount);
@@ -322,7 +323,7 @@ impl InspectorParts {
         controller: &mut InspectorController,
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         published: &PublishedAction,
         sink: &mut DocumentEditSink<'_>,
     ) -> InspectorAction {
@@ -357,7 +358,7 @@ impl InspectorParts {
         controller: &mut InspectorController,
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         action: &UiAction,
         sink: &mut DocumentEditSink<'_>,
     ) -> InspectorAction {
@@ -556,7 +557,7 @@ impl InspectorParts {
         edit_result(result)
     }
 
-    fn belongs_to(&self, tree: &UiTree, store: &DataStore, mount: &MountedBlueprint) -> bool {
+    fn belongs_to(&self, tree: &UiTree, store: &DataStore, mount: &MountedBundle) -> bool {
         if self.tree != tree.id()
             || self.store != store.id()
             || mount.tree_id() != tree.id()
@@ -565,7 +566,7 @@ impl InspectorParts {
         {
             return false;
         }
-        mount.binding_path(self.root, "editors") == Some(self.rows)
+        mount.public_binding_path(self.root, "editors") == Some(self.rows)
             && [(self.filter, "filter"), (self.sections, "sections")]
                 .into_iter()
                 .all(|(node, part)| {
@@ -589,7 +590,7 @@ impl InspectorParts {
         &self,
         controller: &InspectorController,
         tree: &UiTree,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         picker: NodeId,
         row: &str,
     ) -> Option<crate::ColorEditTarget> {
@@ -609,7 +610,7 @@ impl InspectorParts {
 }
 
 fn filter_path(
-    mount: &MountedBlueprint,
+    mount: &MountedBundle,
     store: &DataStore,
     root: NodeId,
     filter: NodeId,
@@ -627,7 +628,7 @@ pub(crate) fn within(tree: &UiTree, root: NodeId, node: NodeId) -> bool {
 
 pub(crate) fn find_part(
     tree: &UiTree,
-    mount: &MountedBlueprint,
+    mount: &MountedBundle,
     root: NodeId,
     part: &'static str,
 ) -> Result<NodeId, InspectorSkinError> {
@@ -635,8 +636,7 @@ pub(crate) fn find_part(
     while let Some(node) = pending.pop() {
         if node != root
             && mount
-                .module()
-                .custom_tags()
+                .registered_tags()
                 .iter()
                 .any(|tag| tag.is_part_boundary() && mount.tag(node) == Some(tag.tag))
         {

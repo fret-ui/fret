@@ -9,7 +9,7 @@ use fret_core::{
 use fret_data::{
     DataStore, UiValue,
     frame::{SurfaceFrame, SurfaceFrameInput},
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
 };
 use fret_render::DrawList;
 
@@ -17,7 +17,7 @@ struct Scene {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
     paint_cache: PaintCache,
     draw_list: DrawList,

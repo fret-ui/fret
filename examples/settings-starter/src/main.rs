@@ -15,9 +15,7 @@ use fret_core::{
 };
 use fret_data::{
     BlueprintError, DataStore, IntoCanonical, SettleDispatch, WriteLens, WriteRejection,
-    asset::AssetUri,
-    frame::PublishedAction,
-    patch::{EventRoute, MountedBlueprint},
+    asset::AssetUri, frame::PublishedAction, patch::EventRoute, runtime::MountedBundle,
 };
 use fret_host::{
     AppHost, ClipboardService, HostApp, HostBackend, HostCommand, HostConfig, LiveMount, SurfaceId,
@@ -40,7 +38,7 @@ impl HostApp for Settings {
         &mut self,
         _id: SurfaceId,
         runtime: &mut UiSurfaceRuntime<'_>,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
     ) -> Result<(), BlueprintError> {
         if runtime.is_layout_feedback() {
             let root = mount.root();
@@ -202,7 +200,7 @@ impl Settings {
 
     fn write(&mut self, ui: &mut HostedSurface, action: &PublishedAction) {
         let mut committed = false;
-        let (tree, store, controls, mount) = ui.source_parts_mut().expect("settings source mount");
+        let (tree, store, controls, mount) = ui.mount_parts_mut().expect("settings source mount");
         let mut backend = fret_data::MountSettleContext::new(
             mount,
             tree,
@@ -257,7 +255,7 @@ impl Settings {
         tree: &mut UiTree,
         store: &mut DataStore,
         controls: &mut BaseRuntime,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
     ) -> Result<(), BlueprintError> {
         if !self.routes.view().pending() {
             self.prompt = None;
@@ -289,7 +287,7 @@ impl Settings {
         Ok(())
     }
 
-    fn bind_prompt(&mut self, tree: &UiTree, mount: &MountedBlueprint) -> Option<Prompt> {
+    fn bind_prompt(&mut self, tree: &UiTree, mount: &MountedBundle) -> Option<Prompt> {
         let button = tree.find_unique_by_key(mount.root(), "discard")?;
         let route = mount.event_route(tree, button, &EventKind::Click)?;
         let opening = tree.containing_opening(mount.root(), button)?;
@@ -327,7 +325,7 @@ impl Settings {
             };
             let root = ui.root;
             let (tree, store, controls, mount) =
-                ui.source_parts_mut().expect("settings source mount");
+                ui.mount_parts_mut().expect("settings source mount");
             let view = self.routes.view();
             let can_back_after_pop = view.cursor() > 1;
             let pending = view.pending();
@@ -413,7 +411,7 @@ impl Settings {
     ) -> Result<(), BlueprintError> {
         let view = self.routes.view();
         let root = ui.root;
-        let (tree, store, controls, mount) = ui.source_parts_mut().expect("settings source mount");
+        let (tree, store, controls, mount) = ui.mount_parts_mut().expect("settings source mount");
         RouteOutlet::new(tree, store, controls, [mount], root, root).flush(|store| {
             self.bindings
                 .paths

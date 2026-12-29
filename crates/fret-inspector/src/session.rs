@@ -1,7 +1,7 @@
 use fret_base::{BaseRuntime, DraftPhase, EditKey, PartId, WriteOutcome};
 use fret_core::{EditPhase, InputEvent, InputResponse, NodeId, UiAction, UiTree, UiValue};
 use fret_data::{
-    DataStore, PathId, WriterAuthority, frame::PublishedAction, patch::MountedBlueprint,
+    DataStore, PathId, WriterAuthority, frame::PublishedAction, runtime::MountedBundle,
 };
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
 /// controller and the mount together so receipts can be resolved against their live row bindings.
 #[derive(Debug)]
 pub struct InspectorSession {
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     parts: InspectorParts,
     controller: InspectorController,
     last_catalog_revision: Option<u64>,
@@ -29,7 +29,7 @@ impl InspectorSession {
     pub fn attach(
         tree: &UiTree,
         store: &mut DataStore,
-        mount: MountedBlueprint,
+        mount: MountedBundle,
         root: NodeId,
         controller: InspectorController,
     ) -> Result<Self, InspectorSkinError> {
@@ -45,12 +45,12 @@ impl InspectorSession {
         })
     }
 
-    pub fn mount(&self) -> &MountedBlueprint {
+    pub fn mount(&self) -> &MountedBundle {
         &self.mount
     }
 
     /// Borrows the mount for frame publication or in-place reload.
-    pub fn mount_mut(&mut self) -> &mut MountedBlueprint {
+    pub fn mount_mut(&mut self) -> &mut MountedBundle {
         &mut self.mount
     }
 
@@ -66,7 +66,7 @@ impl InspectorSession {
         &mut self.controller
     }
 
-    pub(crate) fn controller_and_mount(&mut self) -> (&mut InspectorController, &MountedBlueprint) {
+    pub(crate) fn controller_and_mount(&mut self) -> (&mut InspectorController, &MountedBundle) {
         (&mut self.controller, &self.mount)
     }
 

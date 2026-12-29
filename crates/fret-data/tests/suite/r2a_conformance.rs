@@ -340,7 +340,7 @@ export component Main() {
             ..
         }]
     ));
-    assert_eq!(mounted.output("count"), Some(&UiValue::I64(13)));
+    assert_eq!(mounted.named_output("count"), Some(&UiValue::I64(13)));
 }
 
 #[test]

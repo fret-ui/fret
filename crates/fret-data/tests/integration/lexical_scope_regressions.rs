@@ -8,7 +8,7 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, ReadScopedPath, UiAction, UiValue, parse_blueprint,
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
     runtime::{BundleMountOptions, FretBundle},
 };
 use fret_render::Color;
@@ -33,7 +33,7 @@ fn rows(keys: &[i64]) -> UiValue {
     UiValue::List(keys.iter().copied().map(UiValue::I64).collect())
 }
 
-fn mount_source(tree: &mut UiTree, store: &mut DataStore, source: &str) -> MountedBlueprint {
+fn mount_source(tree: &mut UiTree, store: &mut DataStore, source: &str) -> MountedBundle {
     parse_blueprint(source)
         .unwrap()
         .compile(&[])
@@ -45,7 +45,7 @@ fn mount_source(tree: &mut UiTree, store: &mut DataStore, source: &str) -> Mount
 fn click(
     tree: &mut UiTree,
     store: &mut DataStore,
-    mount: &mut MountedBlueprint,
+    mount: &mut MountedBundle,
     node: NodeId,
 ) -> Vec<(String, UiValue)> {
     assert!(tree.trigger(node, &EventKind::Click, ChangeSource::Programmatic));
@@ -115,7 +115,7 @@ export component Main() {
         assert_eq!(view.state_path(None, "saved"), Some(saved));
         assert_eq!(store.get(count), Some(&previous.into()));
         assert_eq!(store.get(saved), Some(&"retained".into()));
-        assert_eq!(view.output("memo"), Some(&"retained".into()));
+        assert_eq!(view.named_output("memo"), Some(&"retained".into()));
         assert_eq!(
             click(&mut tree, &mut store, &mut view, button),
             [("clicked".into(), (previous + 1).into())]

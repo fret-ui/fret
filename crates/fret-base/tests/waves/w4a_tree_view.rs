@@ -13,7 +13,7 @@ use fret_data::{
     DataStore, UiValue,
     frame::{SurfaceFrame, SurfaceFrameInput},
     parse_blueprint,
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
 };
 use fret_render::DrawList;
 
@@ -56,7 +56,7 @@ struct Scene {
     tree: UiTree,
     store: DataStore,
     runtime: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     id: ControlId,
     outline: NodeId,
     viewport: NodeId,

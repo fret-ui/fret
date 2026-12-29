@@ -13,8 +13,9 @@ use fret_core::{
 };
 use fret_data::{
     BlueprintError, DataStore, FieldKind, PathOrigin, UiValue, ValueKind,
-    patch::{CustomPropSpec, CustomTagSpec, EventRoute, MountedBlueprint, VirtualAdapterError},
+    patch::{CustomPropSpec, CustomTagSpec, EventRoute, VirtualAdapterError},
     reflect::SmolStr,
+    runtime::MountedBundle,
     schema::{ControlPortSpec, PartSpec, PortKind},
     store::StoreId,
 };
@@ -122,11 +123,7 @@ pub struct AssetPickerParts {
 }
 
 impl AssetPickerParts {
-    fn read(
-        tree: &UiTree,
-        mount: &MountedBlueprint,
-        root: NodeId,
-    ) -> Result<Self, AssetPickerError> {
+    fn read(tree: &UiTree, mount: &MountedBundle, root: NodeId) -> Result<Self, AssetPickerError> {
         let mut pending = tree.children(root).to_vec();
         let (mut search, mut results, mut clear, mut drop_target) = (None, None, None, None);
         while let Some(node) = pending.pop() {
@@ -149,8 +146,7 @@ impl AssetPickerParts {
                 });
             }
             let nested = mount
-                .module()
-                .custom_tags()
+                .registered_tags()
                 .iter()
                 .any(|spec| spec.is_part_boundary() && mount.tag(node) == Some(spec.tag));
             if !nested {
@@ -301,7 +297,7 @@ impl AssetPicker {
         tree: &mut UiTree,
         store: &mut DataStore,
         runtime: &mut BaseRuntime,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         root: NodeId,
         config: AssetPickerConfig,
     ) -> Result<Self, AssetPickerError> {
@@ -422,7 +418,7 @@ impl AssetPicker {
         tree: &mut UiTree,
         store: &mut DataStore,
         runtime: &mut BaseRuntime,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
         catalog: &AssetCatalog,
         field: &FieldKind,
         reference: &str,
@@ -458,7 +454,7 @@ impl AssetPicker {
         tree: &mut UiTree,
         store: &mut DataStore,
         runtime: &mut BaseRuntime,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
     ) -> Result<(), AssetPickerError> {
         self.check_mount(tree, store, runtime, mount)?;
         self.refresh_window(tree, store, runtime, mount, false)?;
@@ -474,7 +470,7 @@ impl AssetPicker {
         tree: &mut UiTree,
         store: &mut DataStore,
         runtime: &mut BaseRuntime,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
         catalog: &AssetCatalog,
         event: InputEvent,
         options: DispatchOptions<'_>,
@@ -698,7 +694,7 @@ impl AssetPicker {
         tree: &UiTree,
         store: &DataStore,
         runtime: &BaseRuntime,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
     ) -> Result<(), AssetPickerError> {
         if self.owns(tree, store)
             && mount.tree_id() == tree.id()
@@ -739,7 +735,7 @@ impl AssetPicker {
         tree: &mut UiTree,
         store: &mut DataStore,
         runtime: &mut BaseRuntime,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
         catalog: &AssetCatalog,
     ) -> Result<(), AssetPickerError> {
         let query = self.query(runtime)?;
@@ -774,7 +770,7 @@ impl AssetPicker {
         tree: &mut UiTree,
         store: &mut DataStore,
         runtime: &mut BaseRuntime,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
         model: PickerModel,
         exists: impl Fn(AssetId) -> bool,
     ) -> Result<(), AssetPickerError> {
@@ -791,7 +787,7 @@ impl AssetPicker {
         tree: &mut UiTree,
         store: &mut DataStore,
         runtime: &mut BaseRuntime,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
         model_changed: bool,
     ) -> Result<(), AssetPickerError> {
         let window = self
@@ -809,8 +805,8 @@ impl AssetPicker {
     }
 }
 
-fn model_path(mount: &MountedBlueprint, store: &DataStore, root: NodeId) -> Option<PathId> {
-    let path = mount.binding_path(root, MODEL)?;
+fn model_path(mount: &MountedBundle, store: &DataStore, root: NodeId) -> Option<PathId> {
+    let path = mount.public_binding_path(root, MODEL)?;
     (matches!(
         store.origin(path),
         Some(PathOrigin::Host | PathOrigin::Local)

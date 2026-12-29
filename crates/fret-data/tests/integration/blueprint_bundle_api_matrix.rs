@@ -12,8 +12,9 @@ use fret_data::{
     parse_blueprint,
     patch::{
         ControllerCandidate, ControllerProjections, CustomTagSpec, MountOptions, MountPublication,
-        MountedBlueprint, SubtreeBindings, patch_blueprint,
+        SubtreeBindings, patch_blueprint,
     },
+    runtime::MountedBundle,
     schema::{ControlPortSpec, PartSpec, PortKind, PortPhase, PropSpec, PropType},
 };
 
@@ -31,7 +32,7 @@ fn mount(
     store: &mut DataStore,
     source: &str,
     tags: &[CustomTagSpec],
-) -> MountedBlueprint {
+) -> MountedBundle {
     let module = parse_blueprint_with_tags(source, tags)
         .unwrap()
         .compile(tags)
@@ -166,7 +167,7 @@ impl MountPublication for Presence {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
         nodes: &[NodeId],
         _: &[EditSettlement],
     ) {
@@ -175,12 +176,7 @@ impl MountPublication for Presence {
     }
 }
 
-fn retire_layer(
-    tree: &mut UiTree,
-    store: &mut DataStore,
-    mount: &MountedBlueprint,
-    nodes: &[NodeId],
-) {
+fn retire_layer(tree: &mut UiTree, store: &mut DataStore, mount: &MountedBundle, nodes: &[NodeId]) {
     let owner = mount.named_node("dialog").unwrap();
     let panel = mount.named_node("panel").unwrap();
     let message = mount.named_node("message").unwrap();
@@ -339,7 +335,7 @@ export component Main() {
     assert!(view.source_span(toggle).is_some());
     assert!(view.property_source(toggle, "value").is_some());
     assert!(view.bundle_projection_error().is_none());
-    assert_eq!(view.mounted_bundle().unwrap().entry_name(), "Main");
+    assert_eq!(view.entry_name(), "Main");
     let row = tree.children(view.named_node("records").unwrap())[0];
     assert_eq!(view.authored_row_key(&store, row), Some(u64::MAX));
     assert_eq!(view.authored_row_key(&store, editor), None);
@@ -348,7 +344,7 @@ export component Main() {
         view.local_path_for("Main", local, "local_value"),
         Some(path)
     );
-    assert_eq!(view.binding_path(editor, "value"), Some(path));
+    assert_eq!(view.public_binding_path(editor, "value"), Some(path));
     assert_eq!(view.read_binding(editor, "value"), Some(path));
     assert_eq!(view.write_binding(editor, "value").unwrap().path, path);
     assert_eq!(
@@ -439,12 +435,7 @@ fn live_controller_query_and_phase_a_projection_share_the_same_output_port() {
             let flag = store.find_path("flag").unwrap();
             assert_eq!(candidate.write_binding("value").unwrap().path, flag);
             assert_eq!(candidate.read_binding("value"), Some(flag));
-            assert_eq!(
-                candidate
-                    .row_themes(mount, mount.module().unwrap())
-                    .as_slice(),
-                ["accent"]
-            );
+            assert_eq!(candidate.row_themes().as_slice(), ["accent"]);
             assert_eq!(
                 candidate
                     .bundle_parts()
@@ -470,7 +461,7 @@ fn live_controller_query_and_phase_a_projection_share_the_same_output_port() {
             &mut self,
             _: &mut UiTree,
             _: &mut DataStore,
-            _: &mut MountedBlueprint,
+            _: &mut MountedBundle,
             nodes: &[NodeId],
             _: &[EditSettlement],
         ) {
@@ -512,19 +503,18 @@ export component Main() {
     );
     assert!(view.host_action("clicked").is_some());
     assert!(view.has_controller_output(toggle, "value"));
-    assert!(!view.publish_typed_controller_output(&mut store, toggle, "value", &"invalid".into()));
+    assert!(!view.publish_controller_output(&mut store, toggle, "value", &"invalid".into()));
     assert_eq!(
         view.active_prop(&store, toggle, "value"),
         Some(false.into())
     );
     assert!(store.set(flag, true.into()));
     assert_eq!(
-        view.project_controller_property(&tree, &mut store, toggle, "value"),
+        view.projected_property(&tree, &store, toggle, "value"),
         Some(true.into())
     );
     let mut pending = Vec::new();
-    view.visit_pending_binding_nodes(
-        &tree,
+    view.visit_pending_control_bindings(
         &store,
         |node, _| node == toggle,
         |node| pending.push(node),
@@ -545,11 +535,8 @@ export component Main() {
     assert_eq!(result.actions.len(), 1);
     let status = view.named_node("status").unwrap();
     assert_eq!(tree.style(status).unwrap().opacity, 0.5);
-    assert_eq!(
-        view.evaluate_controller_property(&mut store, toggle, "value"),
-        Some(true.into())
-    );
-    assert!(view.publish_typed_controller_output(&mut store, toggle, "value", &true.into()));
+    assert_eq!(view.active_prop(&store, toggle, "value"), Some(true.into()));
+    assert!(view.publish_controller_output(&mut store, toggle, "value", &true.into()));
     view.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.style(status).unwrap().opacity, 1.0);
     assert!(view.publish_controller_output(&mut store, toggle, "value", &false.into()));
@@ -642,7 +629,7 @@ export component Right() {{ text(f"{{label}}") }}
     assert_eq!(tree.node_source_span(left), Some(left_span));
     let equivalent = package(7, true);
     assert_eq!(
-        view.module().fretb_bytes(),
+        view.module().unwrap().fretb_bytes(),
         equivalent.clone().compile(&[]).unwrap().fretb_bytes()
     );
     patch_blueprint(&mut tree, &mut store, &mut view, equivalent).unwrap();
@@ -711,8 +698,7 @@ export component Main() {
     );
     let card = view.named_node("card").unwrap();
     let alpha = view.state_path(None, "alpha").unwrap();
-    view.inspect_style(&mut tree, &mut store, Some(card))
-        .unwrap();
+    view.inspect_style(&mut tree, &store, Some(card)).unwrap();
     let observed = view
         .style_trace(&tree, &store, card)
         .unwrap()
@@ -723,15 +709,12 @@ export component Main() {
         ("opacity", Some(&UiValue::F64(0.75)), "inline", vec![alpha])
     );
     assert!(
-        view.force_pseudo(&mut tree, &mut store, card, Some(PseudoState::HOVERED))
+        view.force_pseudo(&mut tree, &store, card, Some(PseudoState::HOVERED))
             .unwrap()
     );
     assert_eq!(tree.style(card).unwrap().opacity, 0.5);
     assert!(!tree.pseudo_state(card).contains(PseudoState::HOVERED));
-    assert!(
-        view.force_pseudo(&mut tree, &mut store, card, None)
-            .unwrap()
-    );
+    assert!(view.force_pseudo(&mut tree, &store, card, None).unwrap());
     assert_eq!(tree.style(card).unwrap().opacity, 0.75);
     assert!(view.set_transition_value(&mut tree, &mut store, card, "opacity", Some(0.875.into())));
     assert_eq!(tree.style(card).unwrap().opacity, 0.875);
@@ -811,11 +794,17 @@ export component Main() {
         ["scope", "scoped", "unscoped"].map(|name| view.named_node(name).unwrap());
     assert_eq!(view.input_seat_role(scope), Some("operator"));
     assert_eq!(view.input_seat_role(child), Some("operator"));
-    assert_eq!(view.input_scope_seat(&tree, &store, scope), Some(first));
+    assert_eq!(
+        view.live_input_scope_seat(&tree, &store, scope),
+        Some(first)
+    );
     assert_eq!(view.input_seat(&tree, &store, child), Some(first));
     view.set_input_role(&tree, &mut store, "operator", second)
         .unwrap();
-    assert_eq!(view.input_scope_seat(&tree, &store, scope), Some(second));
+    assert_eq!(
+        view.live_input_scope_seat(&tree, &store, scope),
+        Some(second)
+    );
     view.set_presentation_seat(&tree, &mut store, first)
         .unwrap();
     assert_eq!(view.input_seat(&tree, &store, unscoped), Some(first));
@@ -935,7 +924,6 @@ export component Main() {
                     adapters,
                 )
                 .unwrap()
-                .into_bundle()
         } else {
             FretBundle::from_fretb(program.fretb_bytes().unwrap(), &Default::default())
                 .unwrap()
@@ -963,7 +951,7 @@ export component Main() {
             .unwrap()
             .unwrap();
         let mut delta = MountDelta::default();
-        bundle.take_delta_into(&mut delta);
+        bundle.take_delta_into(&mut store, &mut delta);
         assert!(delta.spawned.contains(&label));
         let capacity = delta.spawned.capacity();
         bundle
@@ -988,11 +976,11 @@ export component Main() {
         );
         assert_eq!(tree.children(list)[1], first);
         assert!(bundle.accepts_virtual_row_lease(&tree, lease));
-        bundle.take_delta_into(&mut delta);
+        bundle.take_delta_into(&mut store, &mut delta);
         assert_eq!(delta.reordered, [list]);
         assert!(delta.spawned.is_empty() && delta.removed.is_empty());
         assert_eq!(delta.spawned.capacity(), capacity);
-        let sample = allocation_counter::measure(|| bundle.take_delta_into(&mut delta));
+        let sample = allocation_counter::measure(|| bundle.take_delta_into(&mut store, &mut delta));
         assert_eq!(sample.bytes_total, 0);
         assert_eq!(delta, MountDelta::default());
         bundle.flush(&mut tree, &mut store).unwrap();
@@ -1000,12 +988,12 @@ export component Main() {
         assert!(final_delta.removed.contains(&label));
         assert!(tree.kind(first).is_none());
         assert!(!bundle.owns_live_node(&tree, label));
-        assert_eq!(bundle.take_delta(), MountDelta::default());
+        assert_eq!(bundle.take_delta(&mut store), MountDelta::default());
     }
 }
 
 #[test]
-fn transferred_source_mount_rejects_raw_images_and_keeps_controller_changes_scoped() {
+fn source_mount_rejects_raw_images_and_keeps_controller_changes_scoped() {
     use fret_data::runtime::{BundleMountOptions, FretBundle};
     let source = r#"@fret(1)
 export component Main() { col &panel { row &child } }"#;
@@ -1014,9 +1002,37 @@ export component Main() { col &panel { row &child } }"#;
         "@fret(1)\nexport component Main() { text(\"replacement\") }",
     )
     .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut direct = image
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let root = direct.root();
+    assert!(
+        direct
+            .reload_module(&mut tree, &mut store, module.clone())
+            .is_err()
+    );
+    assert!(
+        fret_data::patch::patch_blueprint(
+            &mut tree,
+            &mut store,
+            &mut direct,
+            parse_blueprint(source).unwrap()
+        )
+        .is_err()
+    );
+    assert!(
+        direct
+            .set_presentation_surface(&mut tree, &mut store, root)
+            .is_err()
+    );
+    assert!(direct.module().is_none());
+    assert_eq!(direct.root(), root);
+    store.publish_frame(&mut tree, [&mut direct]).unwrap();
+
     for track_changes in [true, false] {
         let (mut tree, mut store) = (UiTree::new(), DataStore::new());
-        let mut handle = module
+        let mut bundle = module
             .mount(
                 &mut tree,
                 &mut store,
@@ -1027,12 +1043,11 @@ export component Main() { col &panel { row &child } }"#;
                 },
             )
             .unwrap();
-        let panel = handle.named_node("panel").unwrap();
-        let child = handle.named_node("child").unwrap();
-        let root = handle.root();
-        handle.take_delta(&mut store);
-        assert!(handle.set_children_mounted(&mut store, panel, false));
-        let mut bundle = handle.into_bundle();
+        let panel = bundle.named_node("panel").unwrap();
+        let child = bundle.named_node("child").unwrap();
+        let root = bundle.root();
+        bundle.take_delta(&mut store);
+        assert!(bundle.set_children_mounted(&mut store, panel, false));
         let options = BundleMountOptions::default();
         assert!(
             bundle
@@ -1066,6 +1081,9 @@ export component Main() { col &panel { row &child } }"#;
             .flush_with_controllers(&mut tree, &mut store, false, &|_, _| None, |_, _, _| {})
             .unwrap();
         assert!(tree.children(panel).is_empty());
-        assert_eq!(bundle.take_delta().removed.contains(&child), track_changes);
+        assert_eq!(
+            bundle.take_delta(&mut store).removed.contains(&child),
+            track_changes
+        );
     }
 }

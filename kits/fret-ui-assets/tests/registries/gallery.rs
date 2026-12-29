@@ -372,7 +372,7 @@ fn prepare_gallery(
         attach_outliner(&mut tester);
     }
     let mount = tester.mounted().unwrap();
-    let documents = mount.module().documents();
+    let documents = mount.module().unwrap().documents();
     let app = mount.live_nodes().any(|node| {
         mount
             .source_span(node)

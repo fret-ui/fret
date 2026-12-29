@@ -127,7 +127,7 @@ impl HeaderScratch {
 pub(super) fn bind_header_key(
     keys: &mut HashMap<NodeId, ColumnKey>,
     store: &fret_data::DataStore,
-    mounted: &fret_data::patch::MountedBlueprint,
+    mounted: &fret_data::runtime::MountedBundle,
     id: NodeId,
 ) {
     if let Some(key) = mounted
@@ -146,7 +146,7 @@ impl MountedTable {
         &mut self,
         tree: &UiTree,
         store: &fret_data::DataStore,
-        mounted: &fret_data::patch::MountedBlueprint,
+        mounted: &fret_data::runtime::MountedBundle,
     ) {
         self.header_keys.clear();
         let Some(root) = self.semantic_root else {

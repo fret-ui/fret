@@ -578,7 +578,7 @@ impl Session {
             .iter()
             .map(|&(name, seat)| (name.into(), seat))
             .collect();
-        let mount = bundle
+        let mut mount = bundle
             .mount(
                 if entry.is_empty() { "Main" } else { entry },
                 &mut self.ui.tree,

@@ -2,15 +2,15 @@
 
 use fret_core::text::RevealLimit;
 use fret_core::{
-    NodeId, PseudoState, UiTree,
+    PseudoState, UiTree,
     layout::{LayoutPass, ViewportMetrics},
     semantics::ControlSemantics,
 };
 use fret_data::{
     DataStore, PathId, UiValue, ValueKey, parse_blueprint,
     patch::{
-        MountDelta, MountOptions, MountedBlueprint, VirtualAdapterSnapshot, VirtualAdapters,
-        VirtualRowSize, patch_blueprint,
+        MountDelta, MountOptions, VirtualAdapterSnapshot, VirtualAdapters, VirtualRowSize,
+        patch_blueprint,
     },
     runtime::{BundleMountOptions, FretBundle, MountedBundle},
 };
@@ -21,98 +21,58 @@ enum Api {
     Bundle,
 }
 
-enum Mount {
-    Blueprint(Box<MountedBlueprint>),
-    Bundle(Box<MountedBundle>),
-}
-
-impl Mount {
-    fn new(
-        api: Api,
+impl Api {
+    fn mount(
+        self,
         source: &str,
         tree: &mut UiTree,
         store: &mut DataStore,
         extern_paths: &[PathId],
         adapters: &VirtualAdapters,
-    ) -> Self {
-        match api {
-            Api::Blueprint => Self::Blueprint(Box::new(
-                parse_blueprint(source)
-                    .unwrap()
-                    .compile(&[])
-                    .unwrap()
-                    .mount_with_virtual_adapters(
-                        tree,
-                        store,
-                        "Main",
-                        MountOptions {
-                            track_changes: true,
-                            ..Default::default()
-                        },
-                        adapters.clone(),
-                    )
-                    .unwrap(),
-            )),
-            Api::Bundle => Self::Bundle(Box::new(
-                FretBundle::compile_single_module(source)
-                    .unwrap()
-                    .mount(
-                        "Main",
-                        tree,
-                        store,
-                        BundleMountOptions::default()
-                            .with_extern_paths(extern_paths)
-                            .with_virtual_adapters(adapters),
-                    )
-                    .unwrap(),
-            )),
+    ) -> MountedBundle {
+        match self {
+            Api::Blueprint => parse_blueprint(source)
+                .unwrap()
+                .compile(&[])
+                .unwrap()
+                .mount_with_virtual_adapters(
+                    tree,
+                    store,
+                    "Main",
+                    MountOptions {
+                        track_changes: true,
+                        ..Default::default()
+                    },
+                    adapters.clone(),
+                )
+                .unwrap(),
+            Api::Bundle => FretBundle::compile_single_module(source)
+                .unwrap()
+                .mount(
+                    "Main",
+                    tree,
+                    store,
+                    BundleMountOptions::default()
+                        .with_extern_paths(extern_paths)
+                        .with_virtual_adapters(adapters),
+                )
+                .unwrap(),
         }
     }
 
-    fn named(&self, name: &str) -> NodeId {
+    fn reload(
+        self,
+        mount: &mut MountedBundle,
+        source: &str,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        paths: &[PathId],
+    ) {
         match self {
-            Self::Blueprint(mount) => mount.named_node(name),
-            Self::Bundle(mount) => mount.named_node(name),
-        }
-        .unwrap()
-    }
-
-    fn slots(&self, key: &str) -> Vec<NodeId> {
-        match self {
-            Self::Blueprint(mount) => mount.host_slots(key),
-            Self::Bundle(mount) => mount.host_slots(key),
-        }
-    }
-
-    fn first_slot(&self, key: &str) -> Option<NodeId> {
-        match self {
-            Self::Blueprint(mount) => mount.host_slot(key),
-            Self::Bundle(mount) => mount.host_slot(key),
-        }
-    }
-
-    fn slot_in(&self, owner: NodeId, key: &str) -> Option<NodeId> {
-        match self {
-            Self::Blueprint(mount) => mount.host_slot_in(owner, key),
-            Self::Bundle(mount) => mount.host_slot_in(owner, key),
-        }
-    }
-
-    fn flush(&mut self, tree: &mut UiTree, store: &mut DataStore) {
-        match self {
-            Self::Blueprint(mount) => {
-                mount.flush(tree, store).unwrap();
+            Self::Blueprint => {
+                patch_blueprint(tree, store, mount, parse_blueprint(source).unwrap()).unwrap()
             }
-            Self::Bundle(mount) => mount.flush(tree, store).unwrap(),
-        }
-    }
-
-    fn reload(&mut self, source: &str, tree: &mut UiTree, store: &mut DataStore, paths: &[PathId]) {
-        match self {
-            Self::Blueprint(mount) => {
-                patch_blueprint(tree, store, mount, parse_blueprint(source).unwrap()).unwrap();
-            }
-            Self::Bundle(mount) => mount
+            Self::Bundle => mount
                 .reload(
                     &FretBundle::compile_single_module(source).unwrap(),
                     "Main",
@@ -125,26 +85,20 @@ impl Mount {
     }
 
     fn replace_window(
-        &mut self,
+        self,
+        mount: &mut MountedBundle,
         tree: &mut UiTree,
         store: &mut DataStore,
         snapshot: VirtualAdapterSnapshot,
     ) {
         match self {
-            Self::Blueprint(mount) => {
-                mount.set_virtual_adapter("items", snapshot).unwrap();
+            Self::Blueprint => {
+                mount.stage_virtual_adapter("items", snapshot).unwrap();
                 mount.flush(tree, store).unwrap();
             }
-            Self::Bundle(mount) => mount
+            Self::Bundle => mount
                 .set_virtual_adapter(tree, store, "items", snapshot)
                 .unwrap(),
-        }
-    }
-
-    fn take_delta(&mut self, store: &mut DataStore) -> MountDelta {
-        match self {
-            Self::Blueprint(mount) => mount.take_delta(store),
-            Self::Bundle(mount) => mount.take_delta(),
         }
     }
 }
@@ -198,15 +152,14 @@ export component Main() {
         let [rows, styled] = ["rows", "styled"].map(|name| store.path(name));
         set_items(&mut store, rows, &[7]);
         assert!(store.set(styled, true.into()));
-        let mut mount = Mount::new(
-            api,
+        let mut mount = api.mount(
             source,
             &mut tree,
             &mut store,
             &[rows, styled],
             &VirtualAdapters::default(),
         );
-        let list = mount.named("list");
+        let list = mount.named_node("list").unwrap();
         let [help, row]: [_; 2] = tree.children(list).try_into().unwrap();
         let text = tree.children(row)[0];
         let feedback = ControlSemantics {
@@ -238,15 +191,15 @@ export component Main() {
         };
         assert_styled(&tree);
         set_items(&mut store, rows, &[]);
-        mount.flush(&mut tree, &mut store);
+        mount.flush(&mut tree, &mut store).unwrap();
         assert!(tree.is_exiting_snapshot(row));
         assert!(tree.tick_animations(0.05));
         assert!(store.set(styled, false.into()));
-        mount.flush(&mut tree, &mut store);
+        mount.flush(&mut tree, &mut store).unwrap();
         assert_styled(&tree);
 
         set_items(&mut store, rows, &[7]);
-        mount.flush(&mut tree, &mut store);
+        mount.flush(&mut tree, &mut store).unwrap();
         assert_eq!(tree.children(list), [help, row]);
         assert_eq!(tree.children(row), [text]);
         assert!(!tree.is_exiting_snapshot(row));
@@ -277,10 +230,10 @@ export component Main() {
 
         layout(&mut tree);
         set_items(&mut store, rows, &[]);
-        mount.flush(&mut tree, &mut store);
+        mount.flush(&mut tree, &mut store).unwrap();
         assert!(tree.is_exiting_snapshot(row));
         assert!(tree.tick_animations(0.21));
-        mount.flush(&mut tree, &mut store);
+        mount.flush(&mut tree, &mut store).unwrap();
         assert_eq!(tree.children(list), [help]);
         assert!(tree.kind(row).is_none() && tree.kind(text).is_none());
     }
@@ -320,8 +273,7 @@ export component Main() {
         set_items(&mut store, rows, &[]);
         assert!(store.set(nested, false.into()));
         assert!(store.set(shown, true.into()));
-        let mut mount = Mount::new(
-            api,
+        let mut mount = api.mount(
             source,
             &mut tree,
             &mut store,
@@ -329,13 +281,14 @@ export component Main() {
             &VirtualAdapters::default(),
         );
         let [left, right, moving, slot, exits, outgoing] =
-            ["left", "right", "moving", "content", "exits", "outgoing"].map(|key| mount.named(key));
+            ["left", "right", "moving", "content", "exits", "outgoing"]
+                .map(|key| mount.named_node(key).unwrap());
         let initial = mount.take_delta(&mut store);
         assert!(initial.spawned.contains(&moving) && initial.spawned.contains(&outgoing));
         assert!(initial.dirty_parents.is_empty());
 
         set_items(&mut store, rows, &[7, 8]);
-        mount.flush(&mut tree, &mut store);
+        mount.flush(&mut tree, &mut store).unwrap();
         let [first, second]: [_; 2] = tree.children(slot).try_into().unwrap();
         let appended = mount.take_delta(&mut store);
         let mut spawned = [first, second];
@@ -345,8 +298,8 @@ export component Main() {
         assert!(appended.reordered.is_empty());
 
         assert!(store.set(nested, true.into()));
-        mount.flush(&mut tree, &mut store);
-        let nested_slot = mount.first_slot("nested").unwrap();
+        mount.flush(&mut tree, &mut store).unwrap();
+        let nested_slot = mount.host_slot("nested").unwrap();
         assert_eq!(tree.children(slot), [first, second, nested_slot]);
         assert_eq!(
             mount.take_delta(&mut store),
@@ -357,7 +310,7 @@ export component Main() {
             }
         );
         assert!(store.set(nested, false.into()));
-        mount.flush(&mut tree, &mut store);
+        mount.flush(&mut tree, &mut store).unwrap();
         assert_eq!(
             mount.take_delta(&mut store),
             MountDelta {
@@ -368,7 +321,7 @@ export component Main() {
         );
 
         set_items(&mut store, rows, &[8, 7]);
-        mount.flush(&mut tree, &mut store);
+        mount.flush(&mut tree, &mut store).unwrap();
         assert_eq!(tree.children(slot), [second, first]);
         assert_eq!(
             mount.take_delta(&mut store),
@@ -379,19 +332,19 @@ export component Main() {
         );
         set_items(&mut store, rows, &[7, 8, 99]);
         assert!(store.set(nested, true.into()));
-        mount.flush(&mut tree, &mut store);
+        mount.flush(&mut tree, &mut store).unwrap();
         let temporary = tree.children(slot)[2];
-        let temporary_slot = mount.first_slot("nested").unwrap();
+        let temporary_slot = mount.host_slot("nested").unwrap();
         assert_ne!(temporary, temporary_slot);
         set_items(&mut store, rows, &[8, 7]);
         assert!(store.set(nested, false.into()));
-        mount.flush(&mut tree, &mut store);
+        mount.flush(&mut tree, &mut store).unwrap();
         assert!(tree.kind(temporary).is_none() && tree.kind(temporary_slot).is_none());
         assert_eq!(mount.take_delta(&mut store), MountDelta::default());
 
         assert_eq!(tree.parent(moving), Some(left));
-        mount.reload(&reparented, &mut tree, &mut store, &paths);
-        assert_eq!(mount.named("moving"), moving);
+        api.reload(&mut mount, &reparented, &mut tree, &mut store, &paths);
+        assert_eq!(mount.named_node("moving").unwrap(), moving);
         assert_eq!(tree.parent(moving), Some(right));
         let moved = mount.take_delta(&mut store);
         let mut parents = [left, right];
@@ -401,14 +354,14 @@ export component Main() {
 
         layout(&mut tree);
         assert!(store.set(shown, false.into()));
-        mount.flush(&mut tree, &mut store);
+        mount.flush(&mut tree, &mut store).unwrap();
         assert!(tree.is_exiting_snapshot(outgoing));
         assert_eq!(tree.parent(outgoing), Some(exits));
         let closing = mount.take_delta(&mut store);
         assert_eq!(closing.removed, [outgoing]);
         assert_eq!(closing.dirty_parents, [exits]);
         assert!(tree.tick_animations(0.21));
-        mount.flush(&mut tree, &mut store);
+        mount.flush(&mut tree, &mut store).unwrap();
         assert!(tree.kind(outgoing).is_none());
         assert_eq!(mount.take_delta(&mut store), MountDelta::default());
     }
@@ -445,10 +398,10 @@ export component Main() {
         let (mut tree, mut store) = (UiTree::new(), DataStore::new());
         let mut adapters = VirtualAdapters::default();
         adapters.insert("items", snapshot(1, [7, 8])).unwrap();
-        let mut mount = Mount::new(api, source, &mut tree, &mut store, &[], &adapters);
-        let list = mount.named("list");
+        let mut mount = api.mount(source, &mut tree, &mut store, &[], &adapters);
+        let list = mount.named_node("list").unwrap();
         let [first, second]: [_; 2] = tree.children(list).try_into().unwrap();
-        let [first_slot, second_slot]: [_; 2] = mount.slots("tools").try_into().unwrap();
+        let [first_slot, second_slot]: [_; 2] = mount.host_slots("tools").try_into().unwrap();
         let occupants = [first, second].map(|node| tree.occupant_id(node).unwrap());
         assert_eq!(tree.parent(first_slot), Some(first));
         assert_eq!(tree.parent(second_slot), Some(second));
@@ -477,12 +430,12 @@ export component Main() {
                 vec![],
             ),
         ] {
-            mount.replace_window(&mut tree, &mut store, snapshot(revision, keys));
+            api.replace_window(&mut mount, &mut tree, &mut store, snapshot(revision, keys));
             assert_eq!(tree.children(list), rows);
-            assert_eq!(mount.slots("tools"), slots);
-            assert_eq!(mount.first_slot("tools"), Some(slots[0]));
-            assert_eq!(mount.slot_in(list, "tools"), Some(slots[0]));
-            assert_eq!(mount.slot_in(first, "tools"), Some(first_slot));
+            assert_eq!(mount.host_slots("tools"), slots);
+            assert_eq!(mount.host_slot("tools"), Some(slots[0]));
+            assert_eq!(mount.host_slot_in(list, "tools"), Some(slots[0]));
+            assert_eq!(mount.host_slot_in(first, "tools"), Some(first_slot));
             assert!(occupants.iter().all(|occupant| occupant.is_live_in(&tree)));
             let delta = mount.take_delta(&mut store);
             assert_eq!(delta.reordered, reordered);
@@ -492,13 +445,13 @@ export component Main() {
                     && delta.removed.is_empty()
                     && delta.sessions_reset.is_empty()
             );
-            mount.flush(&mut tree, &mut store);
+            mount.flush(&mut tree, &mut store).unwrap();
             assert_eq!(mount.take_delta(&mut store), MountDelta::default());
         }
 
-        mount.replace_window(&mut tree, &mut store, snapshot(5, [8, 7]));
-        mount.replace_window(&mut tree, &mut store, snapshot(6, [7, 8]));
-        assert_eq!(mount.slots("tools"), [first_slot, second_slot]);
+        api.replace_window(&mut mount, &mut tree, &mut store, snapshot(5, [8, 7]));
+        api.replace_window(&mut mount, &mut tree, &mut store, snapshot(6, [7, 8]));
+        assert_eq!(mount.host_slots("tools"), [first_slot, second_slot]);
         assert_eq!(mount.take_delta(&mut store), MountDelta::default());
     }
 }
@@ -523,7 +476,7 @@ export component Main() {
         .unwrap();
     let list = mount.named_node("list").unwrap();
     let [first, second, last] = tree.children(list).try_into().unwrap();
-    let _ = mount.take_delta();
+    let _ = mount.take_delta(&mut store);
     for values in [&[2, 21, 31, 4][..], &[2, 1], &[], &[5, 15], &[15, 6, 25]] {
         set_items(&mut store, rows, values);
         mount.flush(&mut tree, &mut store).unwrap();
@@ -542,7 +495,7 @@ export component Main() {
                     .all(|&id| tree.kind(id).is_none())
             );
         }
-        let _ = mount.take_delta();
+        let _ = mount.take_delta(&mut store);
     }
     let [kept, missing, tail] = tree.children(list).try_into().unwrap();
     assert!(tree.remove_subtree(missing));
@@ -551,7 +504,7 @@ export component Main() {
     assert_eq!((live[0], live[2]), (kept, tail));
     assert_ne!(live[1], missing);
     assert_eq!(tree.text_content(live[1]).unwrap().as_str(), "6");
-    assert_eq!(mount.take_delta().removed, [missing]);
+    assert_eq!(mount.take_delta(&mut store).removed, [missing]);
 }
 
 #[test]
@@ -575,7 +528,7 @@ export component Main() { col { col &left { text &moving(label) }; col &right {}
     let [left, right, node] =
         ["left", "right", "moving"].map(|name| mount.named_node(name).unwrap());
     let occupant = tree.occupant_id(node).unwrap();
-    let _ = mount.take_delta();
+    let _ = mount.take_delta(&mut store);
     assert!(store.set(path, "pending".into()));
     assert!(
         mount
@@ -593,5 +546,5 @@ export component Main() { col { col &left { text &moving(label) }; col &right {}
     assert!(store.set(path, "moved".into()));
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.text_content(node).unwrap().as_str(), "moved");
-    assert!(mount.take_delta().removed.is_empty());
+    assert!(mount.take_delta(&mut store).removed.is_empty());
 }

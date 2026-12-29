@@ -43,7 +43,7 @@ fn mount_settings(blueprint: fret_data::UiBlueprint) -> (Settings, HostedSurface
 }
 
 fn publish(ui: &mut HostedSurface, text: &mut TextLayoutCache) -> PublishedBatch {
-    let (tree, store, controls, mount) = ui.source_parts_mut().unwrap();
+    let (tree, store, controls, mount) = ui.mount_parts_mut().unwrap();
     UiSurfaceRuntime::new(
         SurfaceFrame {
             tree,
@@ -262,7 +262,7 @@ fn the_switch_writes_back_and_a_file_save_updates_the_same_mount() {
         )
         .unwrap();
     let root = ui.root;
-    let (tree, store, controls, mount) = ui.source_parts_mut().unwrap();
+    let (tree, store, controls, mount) = ui.mount_parts_mut().unwrap();
     assert!(
         live.reload_with(
             &mut assets,
@@ -297,7 +297,7 @@ fn the_switch_writes_back_and_a_file_save_updates_the_same_mount() {
             AssetBytes::Shared(fs::read(&path).unwrap().into()),
         )
         .unwrap();
-    let (tree, store, controls, mount) = ui.source_parts_mut().unwrap();
+    let (tree, store, controls, mount) = ui.mount_parts_mut().unwrap();
     live.reload_with(
         &mut assets,
         tree,
@@ -369,7 +369,7 @@ impl App {
         network.proxy
     }
     fn reload(&mut self, source: &str) {
-        let (tree, store, controls, mount) = self.ui.source_parts_mut().unwrap();
+        let (tree, store, controls, mount) = self.ui.mount_parts_mut().unwrap();
         controls
             .reload(tree, store, mount, package(source))
             .unwrap();

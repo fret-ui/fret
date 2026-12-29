@@ -10,12 +10,15 @@ use fret_core::{
 use fret_data::expr::VectorChannel;
 use fret_data::frame::SettlementOutcome;
 use fret_data::i18n::{InputPrompt, L10nRequest, Localizer};
-use fret_data::patch::{
-    CompiledModule, MountOptions, MountedBlueprint, VirtualAdapterSnapshot, VirtualAdapters,
-    VirtualRowSize, patch_blueprint,
-};
 use fret_data::runtime::{BundleMountOptions, FretBundle};
 use fret_data::{DataStore, PathOrigin, SurfaceEnvironment, UiValue, ValueKey, parse_blueprint};
+use fret_data::{
+    patch::{
+        CompiledModule, MountOptions, VirtualAdapterSnapshot, VirtualAdapters, VirtualRowSize,
+        patch_blueprint,
+    },
+    runtime::MountedBundle,
+};
 
 fn compiled(source: &str) -> Arc<CompiledModule> {
     parse_blueprint(source).unwrap().compile(&[]).unwrap()
@@ -437,7 +440,7 @@ export component Main() {
         .mount(&mut tree, &mut store, "Main", MountOptions::default())
         .unwrap();
     let save = mount.named_node("save").unwrap();
-    assert_eq!(mount.output("name"), Some(&"original".into()));
+    assert_eq!(mount.named_output("name"), Some(&"original".into()));
     assert!(tree.trigger(save, &EventKind::Click, ChangeSource::Mouse));
     assert!(
         store
@@ -446,7 +449,7 @@ export component Main() {
             .actions
             .is_empty()
     );
-    assert_eq!(mount.output("name"), Some(&"original".into()));
+    assert_eq!(mount.named_output("name"), Some(&"original".into()));
 
     assert!(store.set(index, 0_i64.into()));
     assert!(tree.trigger(save, &EventKind::Click, ChangeSource::Mouse));
@@ -475,7 +478,7 @@ export component Main() {
         (first.as_str(), second.as_str()),
         (Some("middle"), Some("after"))
     );
-    assert_eq!(mount.output("name"), Some(&"after".into()));
+    assert_eq!(mount.named_output("name"), Some(&"after".into()));
 }
 
 #[test]
@@ -506,7 +509,7 @@ export component Main() {
     let editor = mount.named_node("edit").unwrap();
     let add = mount.named_node("add").unwrap();
     let marker = store.action_interner_mut().intern("marker");
-    assert_eq!(mount.output("result"), Some(&"[start/start]".into()));
+    assert_eq!(mount.named_output("result"), Some(&"[start/start]".into()));
     for value in ["first", "second", "last"] {
         assert!(tree.edit_bound_value(
             editor,
@@ -559,7 +562,7 @@ export component Main() {
             ("marker", "second"),
         ]
     );
-    assert_eq!(mount.output("result"), Some(&"[last/last]".into()));
+    assert_eq!(mount.named_output("result"), Some(&"[last/last]".into()));
 }
 
 #[test]
@@ -1067,9 +1070,9 @@ export component Main() {
     );
     tree.set_controller_glyph_family_for_seat(gamepad, ControllerGlyphFamily::Xbox);
     mount.flush(&mut tree, &mut store).unwrap();
-    let generation = mount.mounted_bundle().unwrap().structure_generation();
+    let generation = mount.structure_generation();
 
-    let click = |tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBlueprint| {
+    let click = |tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBundle| {
         assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
         store.publish_frame(tree, [mount]).unwrap();
         std::mem::take(&mut *seen.lock().unwrap())
@@ -1079,20 +1082,14 @@ export component Main() {
         .set_input_role(&tree, &mut store, "player", SeatId::PRIMARY)
         .unwrap();
     mount.flush(&mut tree, &mut store).unwrap();
-    assert_eq!(
-        mount.mounted_bundle().unwrap().structure_generation(),
-        generation
-    );
+    assert_eq!(mount.structure_generation(), generation);
     assert_eq!(click(&mut tree, &mut store, &mut mount), ["kbm", "kbm"]);
 
     mount
         .set_presentation_seat(&tree, &mut store, gamepad)
         .unwrap();
     mount.flush(&mut tree, &mut store).unwrap();
-    assert_eq!(
-        mount.mounted_bundle().unwrap().structure_generation(),
-        generation
-    );
+    assert_eq!(mount.structure_generation(), generation);
     assert_eq!(click(&mut tree, &mut store, &mut mount), ["kbm", "xbox"]);
 
     mount
@@ -1102,7 +1099,7 @@ export component Main() {
         .set_presentation_seat(&tree, &mut store, SeatId::PRIMARY)
         .unwrap();
     mount.hard_reset_state(&mut tree, &mut store).unwrap();
-    let bundle = mount.mounted_bundle().unwrap();
+    let bundle = &mount;
     assert_ne!(bundle.structure_generation(), generation);
     assert_eq!(bundle.input_scope_seat(&tree, scope), Some(gamepad));
     let generation = bundle.structure_generation();
@@ -1116,7 +1113,7 @@ export component Main() {
         .unwrap();
     assert!(store.set(expanded, true.into()));
     mount.flush(&mut tree, &mut store).unwrap();
-    let bundle = mount.mounted_bundle().unwrap();
+    let bundle = &mount;
     assert_ne!(bundle.structure_generation(), generation);
     assert_eq!(bundle.input_scope_seat(&tree, scope), Some(SeatId::PRIMARY));
     assert_eq!(click(&mut tree, &mut store, &mut mount), ["kbm", "xbox"]);
@@ -1394,7 +1391,7 @@ export component Main() {
         )
         .unwrap();
     let root = mount.root();
-    let find_button = |tree: &UiTree, mount: &fret_data::patch::MountedBlueprint| {
+    let find_button = |tree: &UiTree, mount: &fret_data::runtime::MountedBundle| {
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
             if mount.tag(node) == Some("button") {

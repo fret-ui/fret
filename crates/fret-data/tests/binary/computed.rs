@@ -60,11 +60,7 @@ fn scrub_revokes_faulted_input_even_when_the_last_good_value_is_unchanged() {
         .unwrap();
     let node = mount.named_node("meter").unwrap();
     assert_eq!(mount.module_local_path(&store, node, "progress"), None);
-    let input = mount
-        .mounted_bundle()
-        .unwrap()
-        .public_global_path("progress")
-        .unwrap();
+    let input = mount.public_global_path("progress").unwrap();
     let mut scrub = store
         .bind_scrubbed_keyframes(&mut tree, node, input, opacity_track(), TIMING)
         .unwrap();
@@ -114,7 +110,7 @@ fn computed_faults_preserve_readback_and_follow_the_evaluated_dependency_chain()
     let mut mount = program()
         .mount(&mut tree, &mut store, "Main", Default::default())
         .unwrap();
-    let bundle = mount.mounted_bundle().unwrap();
+    let bundle = &mount;
     let paths = ["counter", "product", "half", "selected"]
         .map(|name| bundle.public_global_path(name).unwrap());
     let revisions = paths.map(|path| store.revision(path));

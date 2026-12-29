@@ -72,13 +72,13 @@ fn scene(prior: Option<&str>) -> (UiTree, DataStore, MountedBundle) {
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
     if prior.is_some() {
-        let _ = mount.take_delta();
+        let _ = mount.take_delta(&mut store);
         let editor = mount.named_node("editor");
         let replaced = mount.named_node("card");
         mount
             .reload(&target, "Main", &mut tree, &mut store, options)
             .unwrap();
-        let delta = mount.take_delta();
+        let delta = mount.take_delta(&mut store);
         assert!(delta.spawned.contains(&mount.named_node("popup").unwrap()));
         if let Some(replaced) = replaced {
             assert!(delta.removed.contains(&replaced));
@@ -314,7 +314,7 @@ export component Main() {{
             .collect::<Vec<_>>()
     };
     let before = snapshot(&tree, &mount);
-    let _ = mount.take_delta();
+    let _ = mount.take_delta(&mut store);
     for _ in 0..2 {
         let error = mount
             .reload(&target, "Main", &mut tree, &mut store, options)
@@ -331,16 +331,14 @@ export component Main() {{
         assert_eq!(snapshot(&tree, &mount), before);
         assert_eq!(mount.structure_generation(), generation);
         assert_eq!(store.value_revision(), revision);
-        assert_eq!(mount.take_delta(), MountDelta::default());
+        assert_eq!(mount.take_delta(&mut store), MountDelta::default());
         assert_eq!(tree.surface_layers(root).count(), 0);
         assert_eq!(mount.named_node("trigger"), Some(trigger));
         assert_eq!(mount.named_node("editor"), Some(editor));
         assert_eq!(mount.node_write_binding(editor, "value"), Some(binding));
     }
     assert!(tree.trigger(trigger, &EventKind::Click, ChangeSource::Programmatic));
-    store
-        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-        .unwrap();
+    store.publish_frame(&mut tree, [&mut mount]).unwrap();
     assert_eq!(mount.output(0), Some(&UiValue::I64(1)));
     assert!(store.set(paths[0], "After".into()));
     mount.flush(&mut tree, &mut store).unwrap();
@@ -434,7 +432,7 @@ fn slot_order_and_subscriptions_follow_the_surviving_editor() {
     tree.append_child(slot, b).unwrap();
     tree.reorder_children(slot, &[first, a, editor, b, last])
         .unwrap();
-    let _ = mount.take_delta();
+    let _ = mount.take_delta(&mut store);
     mount
         .reload(
             &source("last", "first", "current"),
@@ -447,7 +445,7 @@ fn slot_order_and_subscriptions_follow_the_surviving_editor() {
     assert_eq!(mount.host_slot("tools"), Some(slot));
     assert_eq!(tree.children(slot), [last, a, editor, b, first]);
     assert_eq!(mount.node_write_binding(editor, "value").unwrap().path, new);
-    let delta = mount.take_delta();
+    let delta = mount.take_delta(&mut store);
     assert!(delta.reordered.contains(&slot));
     assert!(delta.sessions_reset.contains(&editor));
     assert!(delta.removed.is_empty() && delta.spawned.is_empty());

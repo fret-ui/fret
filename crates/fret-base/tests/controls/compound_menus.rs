@@ -15,7 +15,8 @@ use fret_core::{
 use fret_data::{
     DataStore, SurfaceEnvironment, UiBlueprint, UiValue,
     frame::SurfaceFrame,
-    patch::{EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{EnvironmentScope, MountOptions},
+    runtime::MountedBundle,
     runtime::{BundleMountOptions, FretBundle},
 };
 
@@ -102,7 +103,7 @@ struct AppScene {
     base: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     actions: Vec<UiAction>,
     viewport: [f32; 2],
     frame: u64,
@@ -293,7 +294,7 @@ fn flush_raw(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
 ) -> Vec<UiAction> {
     let mut actions = Vec::new();
     for _ in 0..3 {
@@ -1548,9 +1549,7 @@ export component Main() {
         b_base
             .flush_bundle(&mut b_tree, &mut b_store, &mut b_mount)
             .unwrap();
-        let _ = b_store
-            .publish_frame_with_bundles(&mut b_tree, [], [&mut b_mount])
-            .unwrap();
+        let _ = b_store.publish_frame(&mut b_tree, [&mut b_mount]).unwrap();
         b_tree.layout(LayoutPass::new(ViewportMetrics::new([640.0, 480.0])));
         b_base.sync_layout(&mut b_tree);
     }
@@ -1582,9 +1581,7 @@ export component Main() {
         b_base
             .flush_bundle(&mut b_tree, &mut b_store, &mut b_mount)
             .unwrap();
-        let _ = b_store
-            .publish_frame_with_bundles(&mut b_tree, [], [&mut b_mount])
-            .unwrap();
+        let _ = b_store.publish_frame(&mut b_tree, [&mut b_mount]).unwrap();
         b_tree.layout(LayoutPass::new(ViewportMetrics::new([640.0, 480.0])));
         b_base.sync_layout(&mut b_tree);
     }
@@ -1604,9 +1601,7 @@ export component Main() {
         b_base
             .flush_bundle(&mut b_tree, &mut b_store, &mut b_mount)
             .unwrap();
-        let _ = b_store
-            .publish_frame_with_bundles(&mut b_tree, [], [&mut b_mount])
-            .unwrap();
+        let _ = b_store.publish_frame(&mut b_tree, [&mut b_mount]).unwrap();
         b_tree.layout(LayoutPass::new(ViewportMetrics::new([640.0, 480.0])));
         b_base.sync_layout(&mut b_tree);
     }
@@ -2008,9 +2003,7 @@ export component Main() {
         let mut actions = Vec::new();
         for _ in 0..3 {
             base.flush_bundle(tree, store, mount).unwrap();
-            let batch = store
-                .publish_frame_with_bundles(tree, [], [&mut *mount])
-                .unwrap();
+            let batch = store.publish_frame(tree, [&mut *mount]).unwrap();
             base.flush_bundle(tree, store, mount).unwrap();
             base.settle_bundle_edits(tree, store, mount, &batch.settlements);
             actions.extend(batch.into_actions());
@@ -3318,9 +3311,7 @@ export component Main() {
         let mut actions = Vec::new();
         for _ in 0..3 {
             base.flush_bundle(tree, store, mount).unwrap();
-            let batch = store
-                .publish_frame_with_bundles(tree, [], [&mut *mount])
-                .unwrap();
+            let batch = store.publish_frame(tree, [&mut *mount]).unwrap();
             base.flush_bundle(tree, store, mount).unwrap();
             base.settle_bundle_edits(tree, store, mount, &batch.settlements);
             actions.extend(batch.into_actions());
@@ -4108,9 +4099,7 @@ export component Main() {
                    mount: &mut fret_data::runtime::MountedBundle| {
         for _ in 0..3 {
             base.flush_bundle(tree, store, mount).unwrap();
-            let _ = store
-                .publish_frame_with_bundles(tree, [], [&mut *mount])
-                .unwrap();
+            let _ = store.publish_frame(tree, [&mut *mount]).unwrap();
             tree.layout(LayoutPass::new(ViewportMetrics::new([640.0, 480.0])));
             base.sync_layout(tree);
         }

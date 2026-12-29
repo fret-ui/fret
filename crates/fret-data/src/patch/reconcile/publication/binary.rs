@@ -80,6 +80,7 @@ impl DataStore {
         mount.check_control_owner(tree, self)?;
         mount.check_binary_replacement()?;
         let mut store = self.begin_publication().map_err(BundleError::Sandbox)?;
+        tree.begin_editor_publication();
         let result = tree.defer_observer_invalidations(|tree| {
             store
                 .prepare_mount(MountToken::default(), |store| {
@@ -170,10 +171,16 @@ impl DataStore {
                 host_environment,
                 options.virtual_adapters,
             )?;
+            let presence = mount.take_presence_changes();
+            controllers
+                .try_commit(tree, &mut store, mount, &presence, &[])
+                .map_err(|error| BundleError::Sandbox(error.into()))?;
+            store
+                .take_row_publication_error()
+                .map_err(BundleError::Sandbox)?;
             store.commit_publication_inputs();
             mount.clear_consumed_bundle_changes(&store);
-            let presence = mount.take_presence_changes();
-            controllers.commit_bundle(tree, &mut store, mount, &presence, &[]);
+            tree.finish_editor_publication(true);
             store.flush(tree);
             store.settle_focus_requests(tree, None);
             store.finish_publication(tree);
@@ -184,118 +191,18 @@ impl DataStore {
             }))
         });
         if result.is_err() {
+            tree.finish_editor_publication(false);
             store.reject_publication(tree);
         } else {
             tree.flush_observer_invalidations();
         }
         result
     }
+}
 
-    /// Publishes source and direct binary mounts on the same tree as one batch.
-    /// Pending ingress and input are retained for retry if any mount rejects the candidate.
-    pub fn publish_frame_with_bundles<'mount>(
-        &mut self,
-        tree: &mut UiTree,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
-        bundles: impl IntoIterator<Item = &'mount mut MountedBundle>,
-    ) -> Result<PublishedBatch> {
-        self.publish_mounts_and_bundles_with(tree, mounts, bundles, None, true, &mut ())
-    }
-
-    /// Runs controller preparation and settlement inside the shared frame publication.
-    #[doc(hidden)]
-    pub fn publish_mounts_and_bundles_with<'mount>(
-        &mut self,
-        tree: &mut UiTree,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
-        bundles: impl IntoIterator<Item = &'mount mut MountedBundle>,
-        metrics: Option<crate::frame::SurfaceFrameInput>,
-        drain_actions: bool,
-        controllers: &mut impl MountPublication,
-    ) -> Result<PublishedBatch> {
-        self.publish_mounts_and_bundles_for_frame(
-            tree,
-            mounts,
-            bundles,
-            FrameMountInputs {
-                metrics,
-                ..Default::default()
-            },
-            drain_actions,
-            controllers,
-        )
-    }
-
-    /// Publishes within a logical frame, also when its dimensions were already published.
-    #[doc(hidden)]
-    pub fn publish_mounts_and_bundles_for_frame<'mount>(
-        &mut self,
-        tree: &mut UiTree,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
-        bundles: impl IntoIterator<Item = &'mount mut MountedBundle>,
-        frame: FrameMountInputs<'_>,
-        drain_actions: bool,
-        controllers: &mut impl MountPublication,
-    ) -> Result<PublishedBatch> {
-        let mut group = TreeMounts::new(tree, mounts);
-        group
-            .mounts
-            .extend(bundles.into_iter().map(FrameMount::Direct));
-        self.publish_mount_batches(
-            &mut [group],
-            &MountBatch {
-                frame,
-                drain_actions,
-                ..Default::default()
-            },
-            controllers,
-        )
-        .and_then(|mut batches| {
-            batches
-                .pop()
-                .ok_or_else(|| invalid(Span::default(), "missing tree publication"))
-        })
-    }
-
-    /// Reconciles a published bundle group against settled layout within the current frame.
-    #[doc(hidden)]
-    pub fn publish_bundle_layout_feedback<'mount>(
-        &mut self,
-        tree: &mut UiTree,
-        bundles: impl IntoIterator<Item = &'mount mut MountedBundle>,
-        controllers: &mut impl MountPublication,
-    ) -> Result<()> {
-        self.publish_mount_layout_feedback(tree, [], bundles, controllers)
-            .map(|_| ())
-    }
-
-    /// Reconciles source and direct mounts against layout in the current frame.
-    #[doc(hidden)]
-    pub fn publish_mount_layout_feedback<'mount>(
-        &mut self,
-        tree: &mut UiTree,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
-        bundles: impl IntoIterator<Item = &'mount mut MountedBundle>,
-        controllers: &mut impl MountPublication,
-    ) -> Result<crate::patch::PublishBatchId> {
-        let mut group = TreeMounts::new(tree, mounts);
-        group
-            .mounts
-            .extend(bundles.into_iter().map(FrameMount::Direct));
-        self.publish_mount_batches(
-            &mut [group],
-            &MountBatch {
-                layout_feedback: true,
-                ..Default::default()
-            },
-            controllers,
-        )
-        .and_then(|mut batches| {
-            batches
-                .pop()
-                .map(|batch| batch.id)
-                .ok_or_else(|| invalid(Span::default(), "missing tree publication"))
-        })
+impl From<BundleError> for crate::BlueprintError {
+    fn from(error: BundleError) -> Self {
+        bundle_issue(error).into()
     }
 }
 

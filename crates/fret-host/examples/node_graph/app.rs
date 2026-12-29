@@ -5,7 +5,7 @@ use fret_core::{
     UiTree, UiValue, WakeDemand, WakeLeaseId, WakeReason, input::ShortcutPlatform,
     paint::PaintOverlay, text::TextLayoutCache,
 };
-use fret_data::{BlueprintError, DataStore, frame::SurfaceFrameInput, patch::MountedBlueprint};
+use fret_data::{BlueprintError, DataStore, frame::SurfaceFrameInput, runtime::MountedBundle};
 use fret_graph::{
     CardSlot, GraphPaint, RetainedCards,
     jellyflow_adapter::{EdgeInk, JellyflowFretBridge},
@@ -270,7 +270,7 @@ fn document() -> Document {
 
 fn mount_graph(
     tree: &mut UiTree,
-    mount: &MountedBlueprint,
+    mount: &MountedBundle,
     pane: NodeId,
     graph: Document,
     minimap: bool,
@@ -441,7 +441,7 @@ impl CardViews {
 }
 
 pub(super) struct Workbench {
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     pub(super) pane: NodeId,
     pub(super) bridge: Bridge,
     input: Option<SurfaceFrameInput>,
@@ -457,7 +457,7 @@ pub(super) struct Workbench {
 }
 
 impl Workbench {
-    pub(super) fn new(tree: &mut UiTree, mount: MountedBlueprint) -> Result<Self> {
+    pub(super) fn new(tree: &mut UiTree, mount: MountedBundle) -> Result<Self> {
         let pane = tree
             .find_by_key(mount.root(), "graph-canvas")
             .ok_or("Studio canvas missing")?;
@@ -752,7 +752,7 @@ impl Workbench {
 }
 
 impl HostApp for Workbench {
-    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
         std::iter::once(&mut self.mount)
     }
 

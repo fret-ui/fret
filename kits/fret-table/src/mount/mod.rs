@@ -30,7 +30,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, ValueKind,
-    patch::{CustomPropSpec, CustomTagSpec, MountDelta, MountedBlueprint},
+    patch::{CustomPropSpec, CustomTagSpec, MountDelta},
+    runtime::MountedBundle,
     schema::{AdapterDescriptor, AdapterTopology, VirtualSourcePolicy},
 };
 
@@ -81,14 +82,14 @@ pub struct Tables {
 }
 
 impl Tables {
-    /// Applies `MountedBlueprint::take_delta` after a mount, flush, or hot reload.
+    /// Applies `MountedBundle::take_delta` after a mount, flush, or hot reload.
     /// Pass `None` for `mounted` with the final delta returned by `unmount`.
     /// `on_remove` receives each removed cell and row before deletion if it is still in the tree.
     pub fn apply_delta(
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mounted: Option<&MountedBlueprint>,
+        mounted: Option<&MountedBundle>,
         delta: &MountDelta,
         mut on_remove: impl FnMut(&UiTree, NodeId),
     ) {

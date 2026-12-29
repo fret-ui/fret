@@ -689,7 +689,7 @@ export component Main() {
 fn step_blueprint_once(
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
     viewport: ViewportMetrics,
     dt: f32,
 ) -> fret_data::frame::SurfaceFrameResult {
@@ -846,7 +846,7 @@ export component Main() {
     assert!(tree.set_scroll_offset(list, [0.0, (scroll_before - 64.0) as f32]));
     adapter.set_visible(490..504).unwrap();
     mounted
-        .set_virtual_adapter("rows", adapter.snapshot().unwrap())
+        .stage_virtual_adapter("rows", adapter.snapshot().unwrap())
         .unwrap();
 
     // Single SurfaceFrame::step MUST measure 490..497 to 96px AND compensate scroll atomically.
@@ -941,7 +941,7 @@ export component Main() {
     // Reveal unmeasured taller rows 490..497 above while the wheel glide is actively gliding.
     adapter.set_visible(490..504).unwrap();
     mounted
-        .set_virtual_adapter("rows", adapter.snapshot().unwrap())
+        .stage_virtual_adapter("rows", adapter.snapshot().unwrap())
         .unwrap();
     let mid = step_blueprint_once(&mut tree, &mut store, &mut mounted, viewport, 1.0 / 60.0);
     assert_ne!(
@@ -1511,7 +1511,7 @@ export component Main() {
         "MountedBundle steady-state scroll+layout+flush allocated: {steady_bundle:?}"
     );
 
-    // 2. MountedBlueprint full sliding loop: set_visible -> snapshot -> set_virtual_adapter -> layout -> feedback.
+    // 2. MountedBundle full sliding loop: set_visible -> snapshot -> set_virtual_adapter -> layout -> feedback.
     let mut bp_adapter = KeyedVecAdapter::new(
         1,
         (0..200usize).collect(),
@@ -1545,7 +1545,7 @@ export component Main() {
             assert!(bp_tree.set_scroll_offset(bp_list, [0.0, start as f32 * 28.0]));
             bp_adapter.set_visible(start..start + 6).unwrap();
             let snap = bp_adapter.snapshot().unwrap();
-            bp_mounted.set_virtual_adapter("rows", snap).unwrap();
+            bp_mounted.stage_virtual_adapter("rows", snap).unwrap();
         }
         bp_mounted.flush(&mut bp_tree, &mut bp_store).unwrap();
         bp_tree.layout(layout());
@@ -1566,7 +1566,7 @@ export component Main() {
         });
         let snap = bp_adapter.snapshot().unwrap();
         let c = allocation_counter::measure(|| {
-            bp_mounted.set_virtual_adapter("rows", snap).unwrap();
+            bp_mounted.stage_virtual_adapter("rows", snap).unwrap();
         });
         let d = allocation_counter::measure(|| {
             bp_mounted.flush(&mut bp_tree, &mut bp_store).unwrap();
@@ -1586,7 +1586,7 @@ export component Main() {
     }
     assert_eq!(
         bp_runtime_bytes, 0,
-        "MountedBlueprint full sliding loop allocated in Fret runtime: phases [scroll,snap,set_adapter,flush1,flush2]={bp_phases:?}"
+        "MountedBundle full sliding loop allocated in Fret runtime: phases [scroll,snap,set_adapter,flush1,flush2]={bp_phases:?}"
     );
     let steady_bp = allocation_counter::measure(|| {
         for tick in 0..6usize {
@@ -1600,7 +1600,7 @@ export component Main() {
     });
     assert_eq!(
         steady_bp.bytes_total, 0,
-        "MountedBlueprint steady-state scroll+layout+flush allocated: {steady_bp:?}"
+        "MountedBundle steady-state scroll+layout+flush allocated: {steady_bp:?}"
     );
 }
 

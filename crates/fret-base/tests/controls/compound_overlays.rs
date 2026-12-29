@@ -11,7 +11,7 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, UiValue,
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
     runtime::{BundleMountOptions, FretBundle},
 };
 
@@ -65,12 +65,7 @@ fn semantic_activate(
     )
 }
 
-fn node(
-    tree: &UiTree,
-    store: &DataStore,
-    mounted: &MountedBlueprint,
-    key: &str,
-) -> fret_core::NodeId {
+fn node(tree: &UiTree, store: &DataStore, mounted: &MountedBundle, key: &str) -> fret_core::NodeId {
     find_by_key(tree, store, mounted, mounted.root(), key)
         .unwrap_or_else(|| panic!("missing node `{key}`"))
 }
@@ -83,7 +78,7 @@ fn flush_all(
     base: &mut fret_base::BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
 ) -> Vec<UiAction> {
     let mut actions = Vec::new();
     for _ in 0..3 {

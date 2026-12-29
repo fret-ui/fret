@@ -61,7 +61,7 @@ export component Main() {{
         base.flush(&mut tree, &mut store, &mut mount).unwrap();
         if item || index {
             assert_eq!(
-                mount.output("aimed"),
+                mount.named_output("aimed"),
                 Some(&if item { "east".into() } else { UiValue::I64(0) })
             );
         }
@@ -72,7 +72,7 @@ export component Main() {{
         assert_eq!(queued(&base), item || index);
         base.flush(&mut tree, &mut store, &mut mount).unwrap();
         if item || index {
-            assert_eq!(mount.output("aimed"), Some(&UiValue::Null));
+            assert_eq!(mount.named_output("aimed"), Some(&UiValue::Null));
         }
     }
 }

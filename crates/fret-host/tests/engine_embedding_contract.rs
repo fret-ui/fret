@@ -10,7 +10,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, parse_blueprint,
-    patch::{CompiledModule, MountedBlueprint, mount_blueprint, patch_blueprint},
+    patch::{CompiledModule, mount_blueprint, patch_blueprint},
+    runtime::MountedBundle,
 };
 use fret_host::session::HostedSurface;
 use fret_render::{Rect, UiSurface};
@@ -46,7 +47,7 @@ fn compile(source: &str) -> std::sync::Arc<CompiledModule> {
 fn surface(
     module: &std::sync::Arc<CompiledModule>,
     size: [f32; 2],
-) -> (HostedSurface, MountedBlueprint) {
+) -> (HostedSurface, MountedBundle) {
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let mut mount = module
         .mount(&mut tree, &mut store, "Main", Default::default())

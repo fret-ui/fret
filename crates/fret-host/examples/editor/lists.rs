@@ -14,7 +14,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, PathId, UiValue,
-    patch::{CompiledModule, EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{CompiledModule, EnvironmentScope, MountOptions},
+    runtime::MountedBundle,
 };
 use fret_host::session::HostedSurface;
 use fret_render::{Color, DrawList, Rect};
@@ -37,7 +38,7 @@ pub(super) struct Hierarchy {
     module: Arc<CompiledModule>,
     restore_scroll: Option<[f32; 2]>,
     pub work: Work,
-    pub mount: MountedBlueprint,
+    pub mount: MountedBundle,
     pub outline: NodeId,
     pub panel: NodeId,
     sticky: NodeId,
@@ -326,7 +327,7 @@ impl Hierarchy {
         self.base.flush(tree, store, &mut self.mount)
     }
 
-    pub fn controller_mount(&mut self) -> (&mut MountedBlueprint, &mut BaseRuntime) {
+    pub fn controller_mount(&mut self) -> (&mut MountedBundle, &mut BaseRuntime) {
         (&mut self.mount, &mut self.base)
     }
 

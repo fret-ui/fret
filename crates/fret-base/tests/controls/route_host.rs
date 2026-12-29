@@ -883,9 +883,7 @@ export component Main() {
         .unwrap()
         .bind_confirm_occupant(tree.occupant_id(button).unwrap());
     assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Keyboard));
-    let batch = store
-        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-        .unwrap();
+    let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
     let [reply] = batch.actions.as_slice() else {
         panic!("expected one reply")
     };

@@ -165,7 +165,7 @@ fn window(keys: &[u64], revision: u64, visible: Range<usize>) -> VirtualAdapterS
 }
 
 fn publish(ui: &mut FretTester, snapshot: VirtualAdapterSnapshot) {
-    ui.with_mount(|_, _, _, mount| mount.set_virtual_adapter(ADAPTER, snapshot).unwrap())
+    ui.with_mount(|_, _, _, mount| mount.stage_virtual_adapter(ADAPTER, snapshot).unwrap())
         .unwrap();
     ui.pump(Duration::ZERO).unwrap();
 }

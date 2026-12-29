@@ -20,7 +20,8 @@ use fret_data::{
     asset::AssetUri,
     frame::{SurfaceFrame, SurfaceFrameInput},
     parse_blueprint,
-    patch::{CompiledModule, MountOptions, MountedBlueprint},
+    patch::{CompiledModule, MountOptions},
+    runtime::MountedBundle,
 };
 use fret_render::{
     AlphaMode, ClipShape, Color, ColorTransfer, DrawCmd, DrawList, Rect, TextureId, UiSurface,
@@ -355,7 +356,7 @@ struct MountedSurface {
     surface: UiSurface,
     tree: UiTree,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
     paint: PaintCache,
 }

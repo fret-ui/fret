@@ -13,7 +13,7 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
     semantics::{LiveAnnouncement, LiveRegion, SemanticsRole},
 };
-use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, runtime::MountedBundle};
 
 const PRIMARY: PointerButton = PointerButton::Primary;
 const DEFAULT: InputDeviceId = InputDeviceId::DEFAULT;
@@ -27,7 +27,7 @@ struct Scene {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     frame: u64,
 }
 

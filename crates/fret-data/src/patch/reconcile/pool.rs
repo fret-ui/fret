@@ -1,4 +1,4 @@
-use super::MountedBlueprint;
+use super::MountedBundle;
 use crate::patch::{
     CompiledModule, EnvironmentScope, MountOptions, ThemeStack, VirtualAdapters,
     row_pool::{InitialRowSeed, RowDefault, VirtualRowPoolError},
@@ -40,13 +40,13 @@ impl PreparedPoolSlot {
 
     pub(in crate::patch) fn parent_overlay_changes(
         &mut self,
-        slot: &MountedBlueprint,
+        slot: &MountedBundle,
         tree: &UiTree,
         store: &DataStore,
         rebind: bool,
     ) -> (usize, &[NodeId]) {
-        if let (Some(prepared), Some(mount)) = (&mut self.prepared, slot.mounted_bundle()) {
-            return prepared.row_parent_overlay_changes(mount, tree, store, rebind);
+        if let Some(prepared) = &mut self.prepared {
+            return prepared.row_parent_overlay_changes(slot, tree, store, rebind);
         }
         (0, &[])
     }
@@ -177,24 +177,16 @@ impl PoolMountContract {
     }
 }
 
-impl MountedBlueprint {
+impl MountedBundle {
     pub(in crate::patch) fn flush_pool_projections(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
     ) {
         let environment = store.surface_environment(self.tree, self.source_info().surface);
-        if let Some(mount) = self.mounted_bundle_mut() {
-            self.source_info_mut().bundle_projection_error =
-                mount.update_row(tree, store, None, environment).err();
-            self.inner.finish_control_update(store);
-        }
-    }
-
-    pub(in crate::patch) fn stage_pool_retirement(&self, tree: &UiTree, store: &mut DataStore) {
-        if let Some(mount) = self.mounted_bundle() {
-            mount.stage_row_retirement(tree, store);
-        }
+        self.source_info_mut().bundle_projection_error =
+            self.update_row(tree, store, None, environment).err();
+        self.finish_control_update(store);
     }
 
     pub(in crate::patch) fn prepare_pool_update(
@@ -271,23 +263,25 @@ impl MountedBlueprint {
         update: PoolSlotUpdate,
         retained: Option<(RetainedRowLayout<'_>, bool, &PoolMountContract)>,
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
-        let mount = self.mounted_bundle().ok_or(VirtualRowPoolError::Detached)?;
+        if self.root() == NodeId::default() {
+            return Err(VirtualRowPoolError::Detached);
+        }
         let environment = store.surface_environment(self.tree, self.source_info().surface);
         let admission = match update {
             PoolSlotUpdate::Reload => Some(ReconcileAdmission::Standalone),
             PoolSlotUpdate::Rebind => Some(ReconcileAdmission::RowWindow),
             PoolSlotUpdate::FieldsChanged
-                if mount.row_fields_need_admission(tree, store, environment) =>
+                if self.row_fields_need_admission(tree, store, environment) =>
             {
                 Some(ReconcileAdmission::RowWindow)
             }
             PoolSlotUpdate::Refresh
-                if mount.row_has_dynamic_key()
-                    && mount.row_has_pending_projection(tree, store, environment) =>
+                if self.row_has_dynamic_key()
+                    && self.row_has_pending_projection(tree, store, environment) =>
             {
                 Some(ReconcileAdmission::RowWindow)
             }
-            PoolSlotUpdate::FieldsChanged | PoolSlotUpdate::Refresh => mount
+            PoolSlotUpdate::FieldsChanged | PoolSlotUpdate::Refresh => self
                 .row_needs_portal_admission(tree, store, environment)
                 .then_some(ReconcileAdmission::RowWindow),
         };
@@ -314,7 +308,7 @@ impl MountedBlueprint {
             let (prepared, _) = store
                 .prepare_mount(self.token(), |store| {
                     super::bundle::with_options(program, store, options, |store, options| {
-                        mount.prepare_row_reload(
+                        self.prepare_row_reload(
                             bundle,
                             &self.source_info().template,
                             (tree, store),
@@ -326,12 +320,16 @@ impl MountedBlueprint {
                             },
                         )
                     })
-                    .map_err(|error| self.bundle_source_error(&program.source, error).into())
+                    .map_err(|error| {
+                        self.source_info()
+                            .bundle_source_error(&program.source, error)
+                            .into()
+                    })
                 })
                 .map_err(BlueprintError::from)?;
-            if !mount.row_reload_compatible(&prepared)
+            if !self.row_reload_compatible(&prepared)
                 || retained.is_some_and(|(layout, same_initializers, _)| {
-                    !mount.row_layout_compatible(&prepared, store, layout, same_initializers)
+                    !self.row_layout_compatible(&prepared, store, layout, same_initializers)
                 })
             {
                 return Err(VirtualRowPoolError::IncompatibleTemplate);
@@ -355,19 +353,19 @@ impl MountedBlueprint {
             environment,
         }: PreparedPoolSlot,
     ) -> Result<(), VirtualRowPoolError> {
+        if self.root() == NodeId::default() {
+            return Err(VirtualRowPoolError::Detached);
+        }
         let token = self.token();
-        let mount = self
-            .mounted_bundle_mut()
-            .ok_or(VirtualRowPoolError::Detached)?;
         let prepared_reload = prepared.is_some();
-        let error = mount.update_row(tree, store, prepared, environment).err();
+        let error = self.update_row(tree, store, prepared, environment).err();
         if error.is_none() && prepared_reload {
-            mount.bind_row_scope(tree, store, token);
+            self.bind_row_scope(tree, store, token);
         }
         self.source_info_mut().bundle_projection_error = error;
-        self.inner.finish_control_update(store);
+        self.finish_control_update(store);
         if let Some(error) = &self.source_info().bundle_projection_error {
-            return Err(self.bundle_error(error).into());
+            return Err(self.source_info().bundle_error(error).into());
         }
         Ok(())
     }
@@ -379,9 +377,7 @@ impl MountedBlueprint {
         name: &str,
         value: &crate::UiValue,
     ) -> bool {
-        if let Some(mount) = self.mounted_bundle()
-            && !mount.accepts_row_field(name, value)
-        {
+        if !self.accepts_row_field(name, value) {
             return false;
         }
         store.is_writable(path) && store.can_set_value(path, value)
@@ -393,9 +389,7 @@ impl MountedBlueprint {
         path: crate::PathId,
         value: &crate::UiValue,
     ) -> bool {
-        if let Some(mount) = self.mounted_bundle()
-            && !mount.accepts_row_write(path, value)
-        {
+        if !self.accepts_row_write(path, value) {
             return false;
         }
         store.is_writable(path) && store.can_set_value(path, value)
@@ -407,8 +401,10 @@ impl MountedBlueprint {
         store: &mut DataStore,
         write: impl FnOnce(&mut DataStore) -> bool,
     ) -> Result<bool, VirtualRowPoolError> {
-        let mount = self.mounted_bundle().ok_or(VirtualRowPoolError::Detached)?;
-        if !mount.row_has_dynamic_key() {
+        if self.root() == NodeId::default() {
+            return Err(VirtualRowPoolError::Detached);
+        }
+        if !self.row_has_dynamic_key() {
             return Ok(write(store));
         }
         store.admit_source_write(VirtualRowPoolError::Detached, |store| {
@@ -431,7 +427,7 @@ impl MountedBlueprint {
                 store,
                 options,
                 |store, options| {
-                    mount.prepare_row_identity_check(
+                    self.prepare_row_identity_check(
                         bundle,
                         &self.source_info().template,
                         (tree, store),
@@ -439,18 +435,12 @@ impl MountedBlueprint {
                     )
                 },
             )
-            .map_err(|error| self.bundle_error(error))?;
-            if !mount.row_reload_compatible(&prepared) {
+            .map_err(|error| self.source_info().bundle_error(error))?;
+            if !self.row_reload_compatible(&prepared) {
                 return Err(VirtualRowPoolError::IncompatibleTemplate);
             }
             Ok(true)
         })
-    }
-
-    pub(in crate::patch) fn suspend_pool_slot(&mut self, tree: &mut UiTree, store: &mut DataStore) {
-        if let Some(mount) = self.mounted_bundle_mut() {
-            mount.suspend_row(tree, store);
-        }
     }
 
     pub(in crate::patch) fn pool_has_pending_projection(
@@ -458,14 +448,11 @@ impl MountedBlueprint {
         tree: &UiTree,
         store: &DataStore,
     ) -> bool {
-        if let Some(mount) = self.mounted_bundle() {
-            return mount.row_has_pending_projection(
-                tree,
-                store,
-                store.surface_environment(self.tree, self.source_info().surface),
-            );
-        }
-        false
+        self.row_has_pending_projection(
+            tree,
+            store,
+            store.surface_environment(self.tree, self.source_info().surface),
+        )
     }
 
     pub(in crate::patch) fn pool_needs_frame_projection(
@@ -474,16 +461,6 @@ impl MountedBlueprint {
         store: &DataStore,
     ) -> bool {
         self.sandbox().is_some() || self.pool_has_pending_projection(tree, store)
-    }
-
-    pub(in crate::patch) fn rebase_pool_effects(
-        &mut self,
-        tree: &mut UiTree,
-        _store: &mut DataStore,
-    ) {
-        if let Some(mount) = self.mounted_bundle_mut() {
-            mount.rebase_row_effects(tree);
-        }
     }
 }
 
@@ -578,7 +555,7 @@ impl super::SourceMount {
         store: &mut DataStore,
         (parent, active): (NodeId, bool),
         plan: PreparedNewPoolSlot,
-    ) -> Result<(MountedBlueprint, PublishedRowFields), VirtualRowPoolError> {
+    ) -> Result<(MountedBundle, PublishedRowFields), VirtualRowPoolError> {
         let published = plan
             .0
             .publish(tree, store, (parent, self.registration.token), active)

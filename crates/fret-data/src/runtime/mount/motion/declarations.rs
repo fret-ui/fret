@@ -72,7 +72,8 @@ impl Projection {
 }
 
 impl super::super::MountedBundle {
-    pub(crate) fn style_declarations<'a>(
+    /// Returns applicable motion or cue declarations in authored order.
+    pub fn style_declarations<'a>(
         &'a self,
         node: NodeId,
         name: &'a str,

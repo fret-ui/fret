@@ -13,7 +13,8 @@ use fret_core::{
 use fret_data::{
     DataStore,
     asset::{AssetBytes, AssetUri, LoadOutcome, MemoryAssetProvider, load_blueprint},
-    patch::{MountOptions, MountedBlueprint},
+    patch::MountOptions,
+    runtime::MountedBundle,
 };
 use fret_table::{ColumnDef, DATA_TABLE_TAG, Row, TableRowKey, Tables, WindowRequest};
 
@@ -21,7 +22,7 @@ struct Cabinet {
     tree: UiTree,
     store: DataStore,
     controls: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     tables: Tables,
     text: TextLayoutCache,
     bridge: Accessibility,

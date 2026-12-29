@@ -329,13 +329,13 @@ mod tests {
         layout::{LayoutPass, ViewportMetrics},
         semantics::{SemanticActionRequest, SemanticsActions as A, SemanticsFlags, SemanticsRole},
     };
-    use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountedBlueprint};
+    use fret_data::{DataStore, UiValue, parse_blueprint, runtime::MountedBundle};
 
     struct Scene {
         base: BaseRuntime,
         tree: UiTree,
         store: DataStore,
-        mount: MountedBlueprint,
+        mount: MountedBundle,
         node: NodeId,
         id: ControlId,
     }

@@ -28,7 +28,7 @@ use fret_data::{
     DataStore, UiValue,
     frame::{SurfaceFrame, SurfaceFrameInput, SurfaceFrameResult},
     parse_blueprint,
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
 };
 use fret_render::{Affine2d, Color, DrawCmd, DrawList, Rect};
 
@@ -36,7 +36,7 @@ struct Scene {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl Scene {

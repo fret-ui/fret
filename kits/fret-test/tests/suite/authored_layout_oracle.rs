@@ -10,7 +10,8 @@ use fret_data::{
     DataStore,
     frame::{SurfaceFrame, SurfaceFrameInput},
     parse_blueprint,
-    patch::{MountedBlueprint, mount_blueprint},
+    patch::mount_blueprint,
+    runtime::MountedBundle,
 };
 use fret_render::DrawList;
 
@@ -38,7 +39,7 @@ export component Main() {
 struct Fixture {
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
     paint: PaintCache,
     list: DrawList,

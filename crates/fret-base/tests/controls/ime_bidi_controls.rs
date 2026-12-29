@@ -16,7 +16,7 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
     text::{Affinity, TextLayoutCache},
 };
-use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, parse_blueprint, runtime::MountedBundle};
 
 const FAMILY: &str = "👨\u{200d}👩\u{200d}👧\u{200d}👦";
 const DEVELOPER: &str = "👩🏽\u{200d}💻";
@@ -126,7 +126,7 @@ struct Ui {
     base: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
 }
 

@@ -12,7 +12,7 @@ use fret_core::{
     CoreEditProposal, EditMode, EditPhase, NodeId, OccupantId, SeatId, SurfaceOrigin,
     TransactionId, UiAction, UiTree, input::ContextSlotValue, value::VectorChannel,
 };
-use fret_data::{FieldKind, UiValue, frame::PublishedAction, patch::MountedBlueprint};
+use fret_data::{FieldKind, UiValue, frame::PublishedAction, runtime::MountedBundle};
 use fret_render::Color;
 use smol_str::SmolStr;
 
@@ -680,7 +680,7 @@ impl InspectorController {
         &self,
         path: &str,
         tree: &UiTree,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         picker: NodeId,
     ) -> Option<ColorEditTarget> {
         let field = self.writable_field(path).ok()?;
@@ -704,7 +704,7 @@ impl InspectorController {
         &self,
         target: &ColorEditTarget,
         tree: &UiTree,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
     ) -> bool {
         target.generation == self.row_generation(target.path())
             && mount.tree_id() == tree.id()
@@ -782,7 +782,7 @@ impl InspectorController {
         &mut self,
         target: &ColorEditTarget,
         tree: &UiTree,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         edit: ColorEdit,
         sink: &mut DocumentEditSink<'_>,
     ) -> Result<Option<EditReceipt>, WriteRejection> {

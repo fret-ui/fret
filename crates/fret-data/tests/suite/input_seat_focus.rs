@@ -45,7 +45,7 @@ fn authored_seat_roles_inherit_through_components_and_rebind_live() {
     let program = parse_blueprint(SEATS).unwrap().compile(&[]).unwrap();
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mounted = program
+    let mut mounted = program
         .mount(&mut tree, &mut store, "Main", seats())
         .unwrap();
     let surface = mounted.named_node("surface").unwrap();
@@ -77,7 +77,10 @@ fn authored_seat_roles_inherit_through_components_and_rebind_live() {
     let error = mounted
         .set_input_role(&tree, &mut store, "unknown", SeatId(5))
         .unwrap_err();
-    assert!(error.is_unknown_input_seat_role(), "{error}");
+    assert!(
+        matches!(error, fret_data::runtime::BundleError::UnknownInputSeatRole),
+        "{error}"
+    );
     let child = mounted.named_node("child").unwrap();
     assert_eq!(mounted.input_seat(&tree, &store, child), Some(SeatId(4)));
 }

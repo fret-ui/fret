@@ -22,10 +22,9 @@ use fret_data::{
     blueprint::parse_blueprint_with_tags,
     parse_blueprint,
     patch::{
-        CustomTagSpec, MountOptions, MountedBlueprint, VirtualAdapterError, VirtualAdapterSnapshot,
-        VirtualAdapters, VirtualAxis, VirtualAxisSize, VirtualAxisWindow, VirtualItemKey,
-        VirtualKeyOracle, VirtualRevision, VirtualRowSize, VirtualWindowItem,
-        VirtualWindowSnapshot,
+        CustomTagSpec, MountOptions, VirtualAdapterError, VirtualAdapterSnapshot, VirtualAdapters,
+        VirtualAxis, VirtualAxisSize, VirtualAxisWindow, VirtualItemKey, VirtualKeyOracle,
+        VirtualRevision, VirtualRowSize, VirtualWindowItem, VirtualWindowSnapshot,
     },
     runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
 };
@@ -101,7 +100,7 @@ fn window(
     .unwrap()
 }
 
-fn mount(snapshot: VirtualWindowSnapshot) -> (UiTree, DataStore, MountedBlueprint) {
+fn mount(snapshot: VirtualWindowSnapshot) -> (UiTree, DataStore, MountedBundle) {
     let mut adapters = VirtualAdapters::default();
     adapters.insert("rows", snapshot).unwrap();
     let mut tree = UiTree::new();

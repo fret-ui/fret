@@ -13,7 +13,7 @@ use fret_core::{
     input::{ControlKeys, GamepadAxis, PointerPhase},
     layout::{LayoutPass, ViewportMetrics},
 };
-use fret_data::{DataStore, UiValue, frame::SettlementOutcome, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, frame::SettlementOutcome, runtime::MountedBundle};
 
 const SECONDARY: SeatId = SeatId(2);
 const MOUSE: InputDeviceId = InputDeviceId(42);
@@ -22,7 +22,7 @@ struct Scene {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl Scene {

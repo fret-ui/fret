@@ -227,7 +227,7 @@ export component Scene() {
     let tail_snapshot =
         VirtualAdapterSnapshot::new(1, 2, initial_rows, 1000..1024, VirtualRowSize::Fixed(24.0))
             .unwrap();
-    v_ui.with_mount(|_, _, _, mount| mount.set_virtual_adapter("stress.logs", tail_snapshot))
+    v_ui.with_mount(|_, _, _, mount| mount.stage_virtual_adapter("stress.logs", tail_snapshot))
         .unwrap()
         .unwrap();
     let scroll_node = v_ui

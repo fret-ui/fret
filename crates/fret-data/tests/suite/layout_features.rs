@@ -1,12 +1,9 @@
 use fret_core::layout::{LayoutPass, ViewportMetrics};
 use fret_core::{NodeId, UiTree};
-use fret_data::{
-    DataStore, parse_blueprint,
-    patch::{MountedBlueprint, mount_blueprint},
-};
+use fret_data::{DataStore, parse_blueprint, patch::mount_blueprint, runtime::MountedBundle};
 use fret_render::Rect;
 
-fn mount(source: &str) -> (UiTree, DataStore, MountedBlueprint) {
+fn mount(source: &str) -> (UiTree, DataStore, MountedBundle) {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mounted = mount_blueprint(
@@ -20,7 +17,7 @@ fn mount(source: &str) -> (UiTree, DataStore, MountedBlueprint) {
     (tree, store, mounted)
 }
 
-fn bounds(tree: &UiTree, mount: &MountedBlueprint, name: &str) -> Rect {
+fn bounds(tree: &UiTree, mount: &MountedBundle, name: &str) -> Rect {
     tree.bounds(mount.named_node(name).unwrap()).unwrap()
 }
 
@@ -249,7 +246,7 @@ export component Main() {
             text,
         )
     };
-    type Fixture = ((UiTree, DataStore, MountedBlueprint), TextLayoutCache);
+    type Fixture = ((UiTree, DataStore, MountedBundle), TextLayoutCache);
     let step = |((tree, store, mounted), text): &mut Fixture, width| {
         let root = mounted.root();
         let label = mounted.named_node("label").unwrap();
@@ -273,7 +270,13 @@ export component Main() {
         assert_eq!([bounds.width, bounds.height], [width, width]);
         let lines = text.semantic_lines(tree, label).collect::<Vec<_>>();
         let content = tree.text_content(label).unwrap().as_str().to_owned();
-        assert_eq!(mounted.flush(tree, store).unwrap().bindings_patched, 0);
+        assert_eq!(
+            mounted
+                .flush_with_stats(tree, store)
+                .unwrap()
+                .bindings_patched,
+            0
+        );
         tree.layout(LayoutPass::new(viewport).with_text(text, 1.0));
         assert_eq!(tree.bounds(label), Some(bounds));
         assert_eq!(text.semantic_lines(tree, label).collect::<Vec<_>>(), lines);
@@ -340,7 +343,7 @@ export component Main() {
         );
         text
     };
-    let sample = |tree: &UiTree, text: &mut TextLayoutCache, mount: &MountedBlueprint| {
+    let sample = |tree: &UiTree, text: &mut TextLayoutCache, mount: &MountedBundle| {
         let scroller = mount.named_node("scroller").unwrap();
         let caption = mount.named_node("caption").unwrap();
         LayoutSample {

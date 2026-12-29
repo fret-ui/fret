@@ -18,6 +18,49 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_boundaries
 
 
+class MountedBundleTests(unittest.TestCase):
+    def check(self, path, source):
+        errors = []
+        check_boundaries.check_mounted_bundle({check_boundaries.ROOT / path: source}, errors)
+        return errors
+
+    def test_temporary_exceptions_are_narrow(self):
+        exceptions = {
+            "crates/fret-data/src/patch/reconcile.rs": "pub type MountedBlueprint = MountedBundle;",
+            "crates/fret-data/src/patch/mod.rs": "pub use reconcile::MountedBlueprint;",
+            "crates/fret-a11y/tests/suite/base_controls.rs": "mount: MountedBlueprint,",
+            "crates/fret-a11y/tests/suite/live_controls.rs": "use fret_data::patch::MountedBlueprint;",
+        }
+        for path, source in exceptions.items():
+            with self.subTest(path=path):
+                self.assertEqual(self.check(path, source), [])
+                self.assertIn("struct MountedBlueprint", self.check(path, "pub struct /* gap */\nr#MountedBlueprint;")[0])
+                if "/patch/" in path:
+                    self.assertTrue(self.check(path, "fn f(m: MountedBlueprint) {}"))
+                    self.assertTrue(self.check(path, source + "\n" + source))
+
+    def test_rustdoc_cannot_reintroduce_the_retired_name(self):
+        for marker in ("///", "//!"):
+            with self.subTest(marker=marker):
+                source = f"// ordinary comment\n    {marker} See [`MountedBlueprint`]."
+                self.assertEqual(self.check("src/lib.rs", source), [
+                    "src/lib.rs:2: use MountedBundle instead of MountedBlueprint",
+                ])
+        self.assertEqual(self.check("src/lib.rs", "//// MountedBlueprint"), [])
+
+    def test_generated_rust_cannot_restore_a_retired_reference(self):
+        source = 'let code = r#"impl Generated {\nfn mount() -> MountedBlueprint {} }"#;'
+        self.assertEqual(self.check("build.rs", source), [
+            "build.rs:2: use MountedBundle instead of MountedBlueprint",
+        ])
+
+    def test_all_rust_targets_including_tests_and_standalone_workspaces(self):
+        for path in ("src/lib.rs", "bridges/example/tests/run.rs", "site/example.rs", "benches/run.rs"):
+            with self.subTest(path=path):
+                self.assertTrue(self.check(path, "#[cfg(test)] type Mount = patch::MountedBlueprint;"))
+                self.assertEqual(self.check(path, "// MountedBlueprint\nstruct MountedBundle;"), [])
+
+
 class NodeLifecycleTests(unittest.TestCase):
     def check(self, name, text):
         path = check_boundaries.ROOT / "crates/fret-data/src/runtime/mount" / name

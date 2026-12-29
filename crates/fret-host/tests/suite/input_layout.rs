@@ -113,11 +113,11 @@ fn input_layout_tracks_pending_geometry_independent_of_paint_invalidation() {
 fn wheel_input_synchronizes_virtual_rows_before_the_next_hit_test() {
     use fret_base::{BaseRuntime, RowKey, TreeRow};
     use fret_core::{NodeKind, NodeStyle, UiTree};
-    use fret_data::{DataStore, parse_blueprint, patch::MountedBlueprint};
+    use fret_data::{DataStore, parse_blueprint, runtime::MountedBundle};
 
-    struct App(MountedBlueprint);
+    struct App(MountedBundle);
     impl HostApp for App {
-        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
             std::iter::once(&mut self.0)
         }
     }

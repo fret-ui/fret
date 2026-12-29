@@ -6,7 +6,7 @@ use fret_core::{
     },
     semantics::SemanticsFlags,
 };
-use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, parse_blueprint, runtime::MountedBundle};
 use fret_host::{
     AppHost, HostConfig, HostSession, SurfaceId, automation::*, session::HostedSurface,
 };
@@ -21,7 +21,7 @@ const QUERY: &str = "key:panel >> role:button[Save] >> nth=0";
 const TCP: &str = "socket:tcp://127.0.0.1:0";
 const WAIT: Duration = Duration::from_secs(5);
 
-fn surface() -> (HostedSurface, MountedBlueprint) {
+fn surface() -> (HostedSurface, MountedBundle) {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mut controls = BaseRuntime::default();
@@ -59,7 +59,7 @@ export component Test() {
     (HostedSurface::new(tree, store, controls, root), mount)
 }
 
-fn session() -> (HostSession, MountedBlueprint) {
+fn session() -> (HostSession, MountedBundle) {
     let (ui, mount) = surface();
     (
         HostSession::new(HostConfig::new("Driver", 100, 100), ui),
@@ -436,9 +436,9 @@ fn ndjson_recovers_and_captures_are_single_use() {
 
 #[test]
 fn headless_with_app_delivers_action_commands() {
-    struct MountApp(MountedBlueprint);
+    struct MountApp(MountedBundle);
     impl fret_host::HostApp for MountApp {
-        fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+        fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
             (id == SurfaceId::ROOT).then_some(&mut self.0).into_iter()
         }
     }

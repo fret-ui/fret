@@ -16,10 +16,11 @@ use fret_data::{
     MountId, SandboxPolicy, SandboxTags, SurfaceEnvironment, UiBlueprint, UiValue, ValueKey,
     frame::{SurfaceFrame, SurfaceFrameInput, SurfaceFrameResult},
     patch::{
-        CustomTagSpec, EnvironmentScope, MountOptions, MountedBlueprint, ReloadDecision,
-        VirtualAdapterError, VirtualAdapters, VirtualAxis, VirtualAxisSize, VirtualAxisWindow,
-        VirtualKeyOracle, VirtualRevision, VirtualWindowItem, VirtualWindowSnapshot,
+        CustomTagSpec, EnvironmentScope, MountOptions, ReloadDecision, VirtualAdapterError,
+        VirtualAdapters, VirtualAxis, VirtualAxisSize, VirtualAxisWindow, VirtualKeyOracle,
+        VirtualRevision, VirtualWindowItem, VirtualWindowSnapshot,
     },
+    runtime::MountedBundle,
     schema::{AdapterDescriptor, AdapterTopology, TagDescriptor},
 };
 use fret_render::DrawList;
@@ -187,7 +188,7 @@ pub(crate) struct Session {
     pub(crate) tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: Option<MountedBlueprint>,
+    mount: Option<MountedBundle>,
     input_roles: Vec<(String, fret_core::SeatId)>,
     pub(crate) policy: SandboxPolicy,
     pub(crate) size: Size,
@@ -541,7 +542,7 @@ impl Session {
             &mut self.trace_labels,
         );
         if let Some(mount) = self.mount.as_mut() {
-            let _ = mount.set_virtual_adapter(TRACE_ADAPTER, snapshot);
+            let _ = mount.stage_virtual_adapter(TRACE_ADAPTER, snapshot);
         }
         let trace_top = self.store.path(TRACE_TOP_PATH);
         let _ = self.store.set(

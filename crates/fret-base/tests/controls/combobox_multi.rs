@@ -9,7 +9,7 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
     semantics::{SemanticsActions, SemanticsFlags, SemanticsRole},
 };
-use fret_data::{DataStore, PathId, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, PathId, UiValue, runtime::MountedBundle};
 
 const INLINE: &str = r#"@fret(1)
 export component Main() {
@@ -154,7 +154,7 @@ struct Fixture {
     tree: UiTree,
     store: DataStore,
     runtime: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     control: ControlId,
 }
 

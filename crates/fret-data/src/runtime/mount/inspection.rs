@@ -303,7 +303,7 @@ impl PublishedValue {
 }
 
 impl MountedBundle {
-    pub(crate) fn set_transition_value(
+    pub(crate) fn apply_transition_value(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
@@ -560,7 +560,7 @@ impl MountedBundle {
             .filter_map(|(_, channel)| self.resolve_channel(channel))
     }
 
-    pub(crate) fn virtual_write_scope(
+    pub(crate) fn leased_write_scope(
         &self,
         tree: &UiTree,
         store: &DataStore,
@@ -674,6 +674,7 @@ impl MountedBundle {
         node: Option<NodeId>,
     ) -> Result<(), BundleError> {
         self.check_owner(tree, store)?;
+        self.ensure_mounted(store).map_err(BundleError::Sandbox)?;
         let occupant = node
             .filter(|&id| self.tag(id).is_some())
             .and_then(|id| tree.occupant_id(id));
@@ -689,6 +690,7 @@ impl MountedBundle {
         if let Some(occupant) = occupant {
             self.capture_inspected_node(tree, store, occupant.node)?;
         }
+        self.finish_control_update(store);
         Ok(())
     }
 
@@ -851,6 +853,7 @@ impl MountedBundle {
     ) -> Option<impl Iterator<Item = (&'a str, Option<&'a UiValue>, &'static str, Vec<PathId>)>>
     {
         self.check_owner(tree, store).ok()?;
+        self.ensure_mounted(store).ok()?;
         tree.kind(node)?;
         self.tag(node)?;
         if tree.is_exiting_snapshot(node) {
@@ -1128,6 +1131,7 @@ impl MountedBundle {
         mask: Option<PseudoState>,
     ) -> Result<bool, BundleError> {
         self.check_owner(tree, store)?;
+        self.ensure_mounted(store).map_err(BundleError::Sandbox)?;
         let Some(occupant) = tree
             .occupant_id(node)
             .filter(|_| self.tag(node).is_some() && !tree.is_exiting_snapshot(node))
@@ -1152,6 +1156,7 @@ impl MountedBundle {
                 .extend(previous.map(|preview| (node, preview)));
             return Err(error);
         }
+        self.finish_control_update(store);
         Ok(true)
     }
 

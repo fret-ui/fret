@@ -15,7 +15,7 @@ use fret_data::{
     DataStore, UiValue,
     frame::{PublishedBatch, SettlementOutcome, SurfaceFrame},
     parse_blueprint,
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
 };
 
 const FORM: &str = r#"
@@ -48,7 +48,7 @@ struct Harness {
     runtime: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
 }
 

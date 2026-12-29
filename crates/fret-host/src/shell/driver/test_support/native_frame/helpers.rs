@@ -4,7 +4,7 @@ use fret_core::text::TextLayoutCache;
 use fret_core::{
     CursorIcon, CursorResolver, InputEvent, InputResponse, NodeId, NodeKind, NodeStyle, UiTree,
 };
-use fret_data::{frame::SurfaceFrameInput, patch::MountedBlueprint};
+use fret_data::{frame::SurfaceFrameInput, runtime::MountedBundle};
 use fret_render::{DrawList, MaterialId, Rect};
 
 use crate::SurfaceId;
@@ -14,10 +14,10 @@ pub(super) const SURFACE: SurfaceId = SurfaceId::ROOT;
 pub(super) const CONTENT: MaterialId = MaterialId(1);
 pub(super) const OVERLAY: MaterialId = MaterialId(2);
 
-pub(super) struct MountedApp(pub(super) MountedBlueprint);
+pub(super) struct MountedApp(pub(super) MountedBundle);
 
 impl HostApp for MountedApp {
-    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
         std::iter::once(&mut self.0)
     }
 }

@@ -13,7 +13,7 @@ use fret_data::{
     asset::{AssetBytes, AssetStatus, LoadOutcome, load_blueprint, poll_asset},
     hot_reload::{LiveBlueprint, ReloadOutcome},
     patch::mount_blueprint,
-    runtime::{BundleMountOptions, FretBundle},
+    runtime::{BundleMountOptions, FretBundle, MountedBundle},
 };
 use fret_render::{Color, DrawCmd, DrawList};
 
@@ -107,7 +107,8 @@ export component Main() {
     assert!(live.watches(&label));
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mut mount = mount_blueprint(&mut tree, &mut store, blueprint, "Main", None).unwrap();
+    let mut mount: MountedBundle =
+        mount_blueprint(&mut tree, &mut store, blueprint, "Main", None).unwrap();
     let root = mount.root();
     let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
     tree.append_child(surface, root).unwrap();

@@ -457,7 +457,7 @@ export component Main() {
     assert!(tree.trigger(node, &EventKind::Click, ChangeSource::Programmatic));
     let publication = store.publish_frame(&mut tree, [&mut mount]).unwrap();
     assert!(publication.actions.is_empty());
-    assert_eq!(mount.output("accepted"), Some(&UiValue::I64(0)));
+    assert_eq!(mount.named_output("accepted"), Some(&UiValue::I64(0)));
     let [request] = &publication.confirmations[..] else {
         panic!("expected one confirmation")
     };
@@ -474,7 +474,7 @@ export component Main() {
     assert!(publication.confirmations.is_empty());
     assert!(matches!(publication.actions.as_slice(), [item]
         if matches!(item.action, UiAction::Trigger { action: delivered, .. } if delivered == *action)));
-    assert_eq!(mount.output("accepted"), Some(&UiValue::I64(1)));
+    assert_eq!(mount.named_output("accepted"), Some(&UiValue::I64(1)));
 }
 
 #[test]

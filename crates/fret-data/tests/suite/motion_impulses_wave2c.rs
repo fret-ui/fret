@@ -8,7 +8,8 @@ use fret_data::{
     DataStore, UiValue,
     frame::{SurfaceFrame, SurfaceFrameInput},
     parse_blueprint,
-    patch::{MountOptions, MountedBlueprint, patch_blueprint},
+    patch::{MountOptions, patch_blueprint},
+    runtime::MountedBundle,
     runtime::{BundleMountOptions, FretBundle},
 };
 use fret_loader::MountProfile;
@@ -196,7 +197,7 @@ fn mount(
     tree: &mut UiTree,
     store: &mut DataStore,
     options: MountOptions,
-) -> MountedBlueprint {
+) -> MountedBundle {
     parse_blueprint(source)
         .unwrap()
         .compile(&[])
@@ -205,7 +206,7 @@ fn mount(
         .unwrap()
 }
 
-fn reload(source: &str, tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBlueprint) {
+fn reload(source: &str, tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBundle) {
     patch_blueprint(tree, store, mount, parse_blueprint(source).unwrap()).unwrap();
 }
 
@@ -230,7 +231,7 @@ fn opacity(tree: &UiTree, node: NodeId) -> f32 {
     tree.style(node).unwrap().opacity
 }
 
-fn step(tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBlueprint, size: [f32; 2]) {
+fn step(tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBundle, size: [f32; 2]) {
     SurfaceFrame {
         tree,
         store,

@@ -3,7 +3,7 @@ use fret_core::{
     ChangeSource, InputEvent, KeyCode, NodeId, PointerButton, PointerId, PseudoState, SeatId,
     UiAction, UiTree, layout::LayoutPass, layout::ViewportMetrics, text::TextLayoutCache,
 };
-use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, runtime::MountedBundle};
 use std::time::Duration;
 
 pub(super) const SOURCE: &str = r#"
@@ -217,7 +217,7 @@ pub(super) struct Ui {
     pub(super) tree: UiTree,
     pub(super) base: BaseRuntime,
     pub(super) store: DataStore,
-    pub(super) mount: MountedBlueprint,
+    pub(super) mount: MountedBundle,
     pub(super) text: TextLayoutCache,
     frame: u64,
 }

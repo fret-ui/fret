@@ -5,7 +5,7 @@ use fret_core::{NodeId, UiTree};
 use fret_data::{
     BlueprintError, DataStore, HostBindableMount, MountId, PathId, RawTokenHandle, TokenHandle,
     TokenValue, UiBlueprint, UiValue,
-    patch::{CompiledModule, MountDelta, MountOptions, MountedBlueprint},
+    patch::{CompiledModule, MountDelta, MountOptions},
     runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
 };
 
@@ -26,25 +26,12 @@ use {
     },
 };
 
-#[derive(Debug)]
-enum Mount {
-    Blueprint(Box<MountedBlueprint>),
-    Bundle(Box<MountedBundle>),
-}
-
 /// Keep frame publication and inspection in the same order, including the builder mount.
 pub(crate) fn mount_group<'a>(
-    (sources, bundles): (
-        impl Iterator<Item = &'a mut MountedBlueprint>,
-        impl Iterator<Item = &'a mut MountedBundle>,
-    ),
+    mounts: impl Iterator<Item = &'a mut MountedBundle>,
     live: Option<&'a mut LiveMount>,
-) -> (
-    impl Iterator<Item = &'a mut MountedBlueprint>,
-    impl Iterator<Item = &'a mut MountedBundle>,
-) {
-    let (source, bundle) = live.map(LiveMount::mounts_mut).unwrap_or_default();
-    (sources.chain(source), bundles.chain(bundle))
+) -> impl Iterator<Item = &'a mut MountedBundle> {
+    mounts.chain(live.map(LiveMount::mount_mut))
 }
 
 #[cfg(feature = "hot-reload")]
@@ -78,14 +65,14 @@ struct PinnedReload<F> {
 }
 
 #[cfg(feature = "hot-reload")]
-impl<F: FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta)> MountAdmission
+impl<F: FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta)> MountAdmission
     for PinnedReload<F>
 {
     fn prepare(
         &mut self,
         _: &UiTree,
         _: &mut DataStore,
-        _: &MountedBlueprint,
+        _: &MountedBundle,
         candidate: &ResidentMountCandidate<'_>,
     ) -> Result<(), BlueprintError> {
         if candidate.program().host_schema_hash_bytes() != Some(self.expected) {
@@ -101,7 +88,7 @@ impl<F: FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta)> MountAdm
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         delta: &MountDelta,
     ) {
         if delta != &MountDelta::default() {
@@ -113,7 +100,7 @@ impl<F: FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta)> MountAdm
 /// A retained desktop mount loaded from source or an offline bundle.
 #[derive(Debug)]
 pub struct LiveMount {
-    mount: Mount,
+    mount: Box<MountedBundle>,
     #[cfg(feature = "hot-reload")]
     watch: Option<Box<Mutex<Watch>>>,
 }
@@ -144,7 +131,7 @@ impl LiveMount {
     ) -> Result<Self, BlueprintError> {
         let mounted = controls.mount(tree, store, blueprint, entry, options)?;
         Ok(Self {
-            mount: Mount::Blueprint(Box::new(mounted)),
+            mount: Box::new(mounted),
             #[cfg(feature = "hot-reload")]
             watch: None,
         })
@@ -166,7 +153,7 @@ impl LiveMount {
             return Err(error);
         }
         Ok(Self {
-            mount: Mount::Blueprint(Box::new(mounted)),
+            mount: Box::new(mounted),
             #[cfg(feature = "hot-reload")]
             watch: None,
         })
@@ -183,13 +170,13 @@ impl LiveMount {
         if options.tags.is_empty() {
             options.tags = CONTROL_TAGS;
         }
-        let mounted = bundle.mount(entry, tree, store, options)?;
+        let mut mounted = bundle.mount(entry, tree, store, options)?;
         if let Err(error) = controls.attach_bundle(tree, store, &mounted) {
-            mounted.unmount(tree, store)?;
+            mounted.unmount_with_delta(tree, store)?;
             return Err(error);
         }
         Ok(Self {
-            mount: Mount::Bundle(Box::new(mounted)),
+            mount: Box::new(mounted),
             #[cfg(feature = "hot-reload")]
             watch: None,
         })
@@ -274,9 +261,10 @@ impl LiveMount {
         &mut self,
         (tree, store, controls): (&mut UiTree, &mut DataStore, &mut BaseRuntime),
         surface_root: NodeId,
-        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
+        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta),
     ) -> Result<Option<ReloadOutcome>, ReloadError> {
-        let (Some(watch), Mount::Blueprint(mount)) = (&mut self.watch, &mut self.mount) else {
+        let mount = &mut self.mount;
+        let Some(watch) = &mut self.watch else {
             return Ok(None);
         };
         let watch = watch.get_mut().unwrap_or_else(PoisonError::into_inner);
@@ -319,21 +307,16 @@ impl LiveMount {
 
     /// Flushes this mount using the current surface's controller and publication settings.
     pub fn flush(&mut self, runtime: &mut UiSurfaceRuntime<'_>) -> Result<(), BlueprintError> {
-        self.flush_with_mount_deltas(runtime, ([], []), |_, _, _, _| {})
+        self.flush_with_mount_deltas(runtime, [], |_, _, _, _| {})
     }
 
     /// Flushes this mount and the application's other mounts in a single publication.
-    /// The receiver sees committed source and [Self::mount_compiled] deltas, including
-    /// successful watched reloads. Direct bundles participate in the same flush but
-    /// their deltas are consumed internally by Base.
+    /// The receiver sees committed deltas, including successful watched reloads.
     pub fn flush_with_mount_deltas<'a>(
         &'a mut self,
         runtime: &mut UiSurfaceRuntime<'_>,
-        (sources, bundles): (
-            impl IntoIterator<Item = &'a mut MountedBlueprint>,
-            impl IntoIterator<Item = &'a mut MountedBundle>,
-        ),
-        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
+        mounts: impl IntoIterator<Item = &'a mut MountedBundle>,
+        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta),
     ) -> Result<(), BlueprintError> {
         #[cfg(feature = "hot-reload")]
         let mut receive = receive;
@@ -346,36 +329,26 @@ impl LiveMount {
                 &mut receive,
             );
         }
-        let (sources, bundles) =
-            mount_group((sources.into_iter(), bundles.into_iter()), Some(self));
-        runtime.flush_with_bundles(sources, bundles, receive)
+        runtime.flush_with_mount_deltas(mount_group(mounts.into_iter(), Some(self)), receive)
     }
 
-    pub(crate) fn mounts_mut(
-        &mut self,
-    ) -> (Option<&mut MountedBlueprint>, Option<&mut MountedBundle>) {
-        match &mut self.mount {
-            Mount::Blueprint(mount) => (Some(mount.as_mut()), None),
-            Mount::Bundle(mount) => (None, Some(mount.as_mut())),
-        }
+    pub(crate) fn mount_mut(&mut self) -> &mut MountedBundle {
+        &mut self.mount
     }
 
     /// Returns the retained entry root.
     pub fn root(&self) -> NodeId {
-        match &self.mount {
-            Mount::Blueprint(mount) => mount.root(),
-            Mount::Bundle(mount) => mount.root(),
-        }
+        self.mount.root()
     }
 
     /// Returns the mount namespace.
     pub fn mount_id(&self) -> MountId {
-        self.binding().mount_id()
+        self.mount.mount_id()
     }
 
     /// Resolves an entry handle to a retained node.
     pub fn named_node(&self, name: &str) -> Option<NodeId> {
-        self.binding().named_node(name)
+        self.mount.named_node(name)
     }
 
     /// Resolves a typed token in the current lexical theme.
@@ -388,19 +361,9 @@ impl LiveMount {
         T::decode_token(self.resolve_raw_token(tree, node, handle.raw())?)
     }
 
-    fn binding(&self) -> &dyn HostBindableMount {
-        match &self.mount {
-            Mount::Blueprint(mount) => mount.as_ref(),
-            Mount::Bundle(mount) => mount.as_ref(),
-        }
-    }
-
     #[allow(dead_code)]
     pub(crate) fn has_pending_container_feedback(&self, tree: &UiTree, root: NodeId) -> bool {
-        match &self.mount {
-            Mount::Blueprint(mount) => mount.has_pending_container_feedback(tree, root),
-            Mount::Bundle(mount) => mount.has_pending_container_feedback(tree, root),
-        }
+        self.mount.has_pending_container_feedback(tree, root)
     }
 
     pub(crate) fn visit_virtual_viewports(
@@ -408,10 +371,7 @@ impl LiveMount {
         tree: &UiTree,
         visit: impl FnMut(fret_data::runtime::VirtualViewportSummary<'_>),
     ) {
-        match &self.mount {
-            Mount::Blueprint(mount) => mount.visit_virtual_viewports(tree, visit),
-            Mount::Bundle(mount) => mount.visit_virtual_viewports(tree, visit),
-        }
+        self.mount.visit_virtual_viewports(tree, visit)
     }
 }
 
@@ -420,7 +380,7 @@ impl HostBindableMount for LiveMount {
         LiveMount::mount_id(self)
     }
     fn host_schema_hash(&self) -> Option<[u8; 16]> {
-        self.binding().host_schema_hash()
+        HostBindableMount::host_schema_hash(&*self.mount)
     }
     fn named_node(&self, name: &str) -> Option<NodeId> {
         LiveMount::named_node(self, name)
@@ -431,15 +391,15 @@ impl HostBindableMount for LiveMount {
         node: NodeId,
         handle: RawTokenHandle,
     ) -> Option<UiValue> {
-        self.binding().resolve_raw_token(tree, node, handle)
+        self.mount.resolve_raw_token(tree, node, handle)
     }
     fn owns_extern(&self, tree: &UiTree, store: &DataStore, path: PathId) -> bool {
-        self.binding().owns_extern(tree, store, path)
+        self.mount.owns_extern(tree, store, path)
     }
     fn entry_port_path(&self, tree: &UiTree, store: &DataStore, id: u16) -> Option<PathId> {
-        self.binding().entry_port_path(tree, store, id)
+        self.mount.entry_port_path(tree, store, id)
     }
     fn claim_entry_port(&self, tree: &UiTree, store: &mut DataStore, id: u16) -> Option<PathId> {
-        self.binding().claim_entry_port(tree, store, id)
+        self.mount.claim_entry_port(tree, store, id)
     }
 }

@@ -208,9 +208,11 @@ export component Fixture() {
     ui.set_screen_overlay(true);
     ui.pump(Duration::ZERO).unwrap();
     let mounted = ui.mounted().unwrap();
-    let bundle =
-        FretBundle::from_fretb(mounted.module().fretb_bytes().unwrap(), &Default::default())
-            .unwrap();
+    let bundle = FretBundle::from_fretb(
+        mounted.module().unwrap().fretb_bytes().unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
     let icons = ui.draw_list().icons();
     assert_eq!(icons.len(), KEYCAPS.len());
     let capture = CpuGoldenRenderer::default().capture(&ui).unwrap();

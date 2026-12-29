@@ -56,7 +56,7 @@ export component Main() {
     let generation = mounted.structure_generation();
     let nodes: BTreeSet<_> = mounted.live_nodes().collect();
     let len = tree.len();
-    let _ = mounted.take_delta();
+    let _ = mounted.take_delta(&mut store);
 
     for (path, invalid, kind) in [
         (
@@ -92,7 +92,7 @@ export component Main() {
         assert_eq!(tree.occupant_id(part), Some(occupant));
         assert_eq!(tree.len(), len);
         assert_eq!(mounted.structure_generation(), generation);
-        assert_eq!(mounted.take_delta(), MountDelta::default());
+        assert_eq!(mounted.take_delta(&mut store), MountDelta::default());
         assert!(store.set(path, (!invalid).into()));
         mounted.flush(&mut tree, &mut store).unwrap();
         assert_eq!(mounted.structure_generation(), generation);
@@ -380,12 +380,12 @@ export component Main() {
     let nodes: BTreeSet<_> = mounted.live_nodes().collect();
     let generation = mounted.structure_generation();
     let len = tree.len();
-    let _ = mounted.take_delta();
-    let unchanged = |mount: &mut MountedBundle, tree: &UiTree, store: &DataStore| {
+    let _ = mounted.take_delta(&mut store);
+    let unchanged = |mount: &mut MountedBundle, tree: &UiTree, store: &mut DataStore| {
         assert_eq!(mount.named_node("anchor"), None);
         assert_eq!(mount.named_node("popup"), Some(popup));
         assert_eq!(mount.live_nodes().collect::<BTreeSet<_>>(), nodes);
-        assert_eq!(mount.take_delta(), MountDelta::default());
+        assert_eq!(mount.take_delta(store), MountDelta::default());
         assert_eq!(mount.structure_generation(), generation);
         assert_eq!(tree.len(), len);
         assert_eq!(layers(tree), before_layers);
@@ -396,29 +396,25 @@ export component Main() {
     assert!(store.set(shown, true.into()));
     let error = mounted.flush(&mut tree, &mut store).unwrap_err();
     assert!(error.to_string().contains("Overlays limit of 1 exceeded"));
-    unchanged(&mut mounted, &tree, &store);
+    unchanged(&mut mounted, &tree, &mut store);
     assert!(store.set(shown, false.into()));
 
     let ingress = store.enable_ingress();
     ingress.submit(shown, true.into());
     let revision = store.value_revision();
 
-    let error = store
-        .publish_frame_with_bundles(&mut tree, [], [&mut mounted])
-        .unwrap_err();
+    let error = store.publish_frame(&mut tree, [&mut mounted]).unwrap_err();
     assert!(
         error.message.contains("Overlays limit of 1 exceeded"),
         "{error}"
     );
-    unchanged(&mut mounted, &tree, &store);
+    unchanged(&mut mounted, &tree, &mut store);
     assert_eq!(store.value_revision(), revision);
     assert_eq!(store.get(shown), Some(&false.into()));
     assert!(!ingress.is_empty());
 
     ingress.submit(busy, false.into());
-    store
-        .publish_frame_with_bundles(&mut tree, [], [&mut mounted])
-        .unwrap();
+    store.publish_frame(&mut tree, [&mut mounted]).unwrap();
     let anchor = mounted.named_node("anchor").unwrap();
     assert_eq!(layers(&tree), [popup]);
     assert_eq!(

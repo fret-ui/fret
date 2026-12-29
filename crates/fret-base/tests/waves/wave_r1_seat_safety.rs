@@ -9,7 +9,7 @@ use fret_core::{
     UiAction, UiTree,
     layout::{LayoutPass, ViewportMetrics},
 };
-use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, parse_blueprint, runtime::MountedBundle};
 
 const SECONDARY: SeatId = SeatId(2);
 const MOUSE_A: InputDeviceId = InputDeviceId(41);
@@ -19,7 +19,7 @@ struct Ui {
     tree: UiTree,
     store: DataStore,
     runtime: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl Ui {

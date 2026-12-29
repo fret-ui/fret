@@ -9,7 +9,8 @@ use fret_core::{
 use fret_data::{
     DataStore, FieldKind,
     blueprint::parse_blueprint_with_tags,
-    patch::{MountOptions, MountedBlueprint, patch_blueprint},
+    patch::{MountOptions, patch_blueprint},
+    runtime::MountedBundle,
 };
 use fret_inspector::asset::{
     ASSET_CLEAR_ACTION, ASSET_PICK_ACTION, ASSET_PICKER_TAG, AssetAssignment, AssetCatalog,
@@ -52,7 +53,7 @@ struct Cabinet {
     tree: UiTree,
     store: DataStore,
     runtime: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     picker: AssetPicker,
     catalog: AssetCatalog,
     text: TextLayoutCache,
@@ -732,7 +733,7 @@ fn picker_reattaches_after_replacing_results_and_routes_gamepad_input() {
     let initial = ui.mount.virtual_adapter_revision(adapter).unwrap();
     let replacement = parse_blueprint_with_tags(
         &SKIN.replace("&viewport", "&new_viewport"),
-        ui.mount.module().custom_tags(),
+        ui.mount.registered_tags(),
     )
     .unwrap();
     patch_blueprint(&mut ui.tree, &mut ui.store, &mut ui.mount, replacement).unwrap();

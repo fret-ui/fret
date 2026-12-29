@@ -2,9 +2,9 @@ use fret_core::layout::{AvailableSpace, Size, ViewportMetrics};
 use fret_core::text::{ResolvedTextStyle, TextLayoutCache};
 use fret_core::{NodeId, NodeKind, UiTree};
 use fret_data::frame::SurfaceFrameInput;
-use fret_data::patch::{MountOptions, MountedBlueprint};
 use fret_data::runtime::BundleMaterialBinding;
 use fret_data::{DataStore, parse_blueprint};
+use fret_data::{patch::MountOptions, runtime::MountedBundle};
 use fret_host::SurfaceId;
 use fret_host::session::{HostApp, HostedSurface};
 use fret_render::{DrawCmd, MaterialId, Rect};
@@ -13,11 +13,11 @@ const CHART_SURFACE: SurfaceId = SurfaceId(42);
 const CHART: MaterialId = MaterialId(9);
 
 struct ChartApp {
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl HostApp for ChartApp {
-    fn frame_mounts(&mut self, surface: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+    fn frame_mounts(&mut self, surface: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
         assert_eq!(surface, CHART_SURFACE);
         std::iter::once(&mut self.mount)
     }

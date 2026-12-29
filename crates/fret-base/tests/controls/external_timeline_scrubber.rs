@@ -18,7 +18,8 @@ use fret_core::{
 use fret_data::{
     DataStore, PathId, UiValue,
     blueprint::parse_blueprint_with_tags,
-    patch::{CustomTagSpec, MountDelta, MountOptions, MountedBlueprint},
+    patch::{CustomTagSpec, MountDelta, MountOptions},
+    runtime::MountedBundle,
     schema::PartSpec,
 };
 
@@ -86,7 +87,7 @@ struct TimelineScrubber {
 }
 
 impl TimelineScrubber {
-    fn new(tree: &mut UiTree, store: &DataStore, mount: &MountedBlueprint, root: NodeId) -> Self {
+    fn new(tree: &mut UiTree, store: &DataStore, mount: &MountedBundle, root: NodeId) -> Self {
         let mut scrubber = Self {
             parts: MountedParts::new(tree, mount, root, &TAG),
             projector: ControlProjector::with_channel(tree, "timeline"),
@@ -98,7 +99,7 @@ impl TimelineScrubber {
         scrubber
     }
 
-    fn sync(&mut self, tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBlueprint) {
+    fn sync(&mut self, tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBundle) {
         let delta = mount.take_delta(store);
         self.parts.sync(tree, mount, &delta, &self.projector);
         assert!(self.port.sync(tree, store, mount, &self.parts));
@@ -322,7 +323,7 @@ fn edits(
 fn read_only_scrubber(
     property: &str,
     value_arg: &str,
-) -> (UiTree, DataStore, MountedBlueprint, TimelineScrubber) {
+) -> (UiTree, DataStore, MountedBundle, TimelineScrubber) {
     let source = SOURCE
         .replace(
             "extern playback: Number",
@@ -804,7 +805,7 @@ export component Timeline() {
     };
     let check_phase = |tree: &mut UiTree,
                        store: &mut DataStore,
-                       mount: &mut MountedBlueprint,
+                       mount: &mut MountedBundle,
                        key: EditKey,
                        phase,
                        mode,

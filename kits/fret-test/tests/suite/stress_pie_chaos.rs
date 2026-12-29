@@ -21,7 +21,8 @@ use fret_data::{
     BlueprintDraft, DataStore, GpuSurfaceBounds, MountId, PathPrivacy, SandboxPolicy,
     frame::{SurfaceFrame, SurfaceFrameInput},
     parse_blueprint,
-    patch::{EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{EnvironmentScope, MountOptions},
+    runtime::MountedBundle,
 };
 use fret_dockspace::{
     DockChromeState, SolvedSurface, TabLabelMeasurer, TabTextNodes,
@@ -95,7 +96,7 @@ fn positioned(rect: Rect, style: &mut NodeStyle) {
     style.height = Length::Px(rect.height);
 }
 
-fn studio_hud(tree: &mut UiTree, store: &mut DataStore) -> MountedBlueprint {
+fn studio_hud(tree: &mut UiTree, store: &mut DataStore) -> MountedBundle {
     let (_, body) = include_str!("../../../fret-game/tests/fixtures/play_in_editor.fret")
         .split_once("\nextern ")
         .expect("Play in Editor fixture declarations");
@@ -136,7 +137,7 @@ fn restricted_mod(
     scene: NodeId,
     name: &str,
     source: &str,
-) -> MountedBlueprint {
+) -> MountedBundle {
     let namespace = MountId(name.into());
     let mut policy = SandboxPolicy::for_mount(namespace.clone());
     policy.limits.max_overlays = 1;

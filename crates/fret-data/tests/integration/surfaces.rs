@@ -144,7 +144,9 @@ export component Main() {
         assert_eq!(paint(&tree, second), (base, 0.75));
         assert_eq!(one.named_node("sample"), Some(first));
         assert_eq!(
-            one.flush(&mut tree, &mut store).unwrap().bindings_evaluated,
+            one.flush_with_stats(&mut tree, &mut store)
+                .unwrap()
+                .bindings_evaluated,
             0
         );
     }
@@ -434,7 +436,7 @@ export component Main() {
             .set_presentation_surface(&mut tree, &mut store, surface)
             .unwrap();
         assert_eq!(mount.presenting_surface(), surface);
-        assert_eq!(mount.output("reduced"), Some(&reduced.into()));
+        assert_eq!(mount.named_output("reduced"), Some(&reduced.into()));
         tree.layout(LayoutPass::new(viewport).for_root(root, RootSizing::Surface));
         assert_eq!(tree.bounds(card).unwrap().width, width);
         tree.set_pseudo_state(card, PseudoState::HOVERED, hovered);

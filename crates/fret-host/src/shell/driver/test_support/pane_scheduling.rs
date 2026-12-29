@@ -344,14 +344,8 @@ export component Main() { frame &surface(w: 40px, h: 40px) @material("effect") }
         fn pane_scheduling(&self, _: SurfaceId) -> PaneScheduling {
             PaneScheduling::OnDirty
         }
-        fn frame_mount_group(
-            &mut self,
-            _: SurfaceId,
-        ) -> (
-            impl Iterator<Item = &mut fret_data::patch::MountedBlueprint>,
-            impl Iterator<Item = &mut MountedBundle>,
-        ) {
-            (std::iter::empty(), std::iter::once(&mut self.mount))
+        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
+            std::iter::once(&mut self.mount)
         }
     }
 
@@ -673,7 +667,7 @@ export component Main() {
         crate::FontPolicy::BundledOnly,
     );
     struct MountedApp {
-        mount: fret_data::patch::MountedBlueprint,
+        mount: fret_data::runtime::MountedBundle,
         expose_mount: bool,
     }
     impl HostApp for MountedApp {
@@ -683,7 +677,7 @@ export component Main() {
         fn frame_mounts(
             &mut self,
             _: SurfaceId,
-        ) -> impl Iterator<Item = &mut fret_data::patch::MountedBlueprint> {
+        ) -> impl Iterator<Item = &mut fret_data::runtime::MountedBundle> {
             self.expose_mount.then_some(&mut self.mount).into_iter()
         }
     }
@@ -771,7 +765,7 @@ export component Main() {
     host.set_dockspace(layout).unwrap();
 
     struct DockParityApp {
-        mount_a: fret_data::patch::MountedBlueprint,
+        mount_a: fret_data::runtime::MountedBundle,
         shared_tone: &'static str,
         prepared: Vec<SurfaceId>,
     }
@@ -782,7 +776,7 @@ export component Main() {
         fn frame_mounts(
             &mut self,
             surface: SurfaceId,
-        ) -> impl Iterator<Item = &mut fret_data::patch::MountedBlueprint> {
+        ) -> impl Iterator<Item = &mut fret_data::runtime::MountedBundle> {
             (surface == TAB_A).then_some(&mut self.mount_a).into_iter()
         }
         fn prepare_surface(&mut self, surface: SurfaceId, ui: &mut HostedSurface) {

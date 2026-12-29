@@ -13,7 +13,8 @@ use fret_core::{
 use fret_data::{
     BlueprintDraft, DataStore, MountId, SandboxPolicy, SurfaceEnvironment, UiBlueprint, UiValue,
     parse_blueprint,
-    patch::{EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{EnvironmentScope, MountOptions},
+    runtime::MountedBundle,
 };
 
 use crate::fixture::find_by_key;
@@ -23,7 +24,7 @@ struct Scene {
     base: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     viewport: [f32; 2],
     font_scale: f32,
     frame: u64,
@@ -2814,7 +2815,7 @@ export component Main() {
     let mut announcements = tree.subscribe_a11y_announcements(mount.root());
     let _ = announcements.pull(&tree);
 
-    let find = |tree: &UiTree, store: &DataStore, mount: &MountedBlueprint, key: &str| {
+    let find = |tree: &UiTree, store: &DataStore, mount: &MountedBundle, key: &str| {
         mount
             .live_nodes()
             .find(|&n| crate::fixture::matches_key(tree, store, mount, n, key))
@@ -2827,7 +2828,7 @@ export component Main() {
     let tick = |base: &mut BaseRuntime,
                 tree: &mut UiTree,
                 store: &mut DataStore,
-                mount: &mut MountedBlueprint,
+                mount: &mut MountedBundle,
                 now: &mut u64,
                 frame: &mut u64,
                 ms: u64| {

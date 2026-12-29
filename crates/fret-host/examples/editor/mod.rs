@@ -46,8 +46,11 @@ use fret_core::{
     input::PointerCapture,
 };
 use fret_data::frame::SurfaceFrameInput;
-use fret_data::patch::{CompiledModule, MountOptions, MountedBlueprint};
 use fret_data::{BlueprintError, DataStore, UiBlueprint};
+use fret_data::{
+    patch::{CompiledModule, MountOptions},
+    runtime::MountedBundle,
+};
 use fret_dockspace::SolvedSurface;
 use fret_host::session::{
     ClipboardService, HostApp, HostCommand, HostConfig, HostEvent, HostEventProxy, HostedSurface,
@@ -243,7 +246,7 @@ struct Workspace {
     replacements: std::collections::BTreeMap<SurfaceId, Box<HostedSurface>>,
     panels: panels::PanelRegistry,
     panel_sources: Box<panels::PanelSources>,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     hierarchy: Hierarchy,
     inspector: WorkbenchInspector,
     document: model::DocumentStore,
@@ -1283,7 +1286,7 @@ struct Editor {
     dock_metrics: fret_host::session::DockMetrics,
     workspace: Box<Workspace>,
     console: Console,
-    console_mount: MountedBlueprint,
+    console_mount: MountedBundle,
     preview: Preview,
     paint_surface: SurfaceId,
     parked_console: Option<Box<HostedSurface>>,
@@ -1752,7 +1755,7 @@ impl HostApp for Editor {
         }
     }
 
-    fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+    fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
         match self.workspace.panels.route(id) {
             Some(Route::Scene) => [
                 Some(&mut self.workspace.mount),
@@ -2816,7 +2819,7 @@ fn mount_surface(
     template: &str,
     mut store: DataStore,
     text: &mut TextLayoutCache,
-) -> Result<(Box<HostedSurface>, MountedBlueprint)> {
+) -> Result<(Box<HostedSurface>, MountedBundle)> {
     let mut tree = UiTree::new();
     let tags = [CONTROL_TAGS, &[fret_grid::DATA_GRID_TAG]].concat();
     let mut mount = blueprint.compile(&tags)?.mount(
@@ -2878,9 +2881,9 @@ fn set_label(store: &mut DataStore, name: &str, text: impl AsRef<str>) {
     }
 }
 
-fn output_color(mount: &MountedBlueprint, name: &str) -> Result<Color> {
+fn output_color(mount: &MountedBundle, name: &str) -> Result<Color> {
     let [red, green, blue, alpha] = mount
-        .output(name)
+        .named_output(name)
         .and_then(UiValue::as_vec4)
         .ok_or_else(|| format!("editor blueprint is missing color `{name}`"))?;
     if alpha == 0.0 {

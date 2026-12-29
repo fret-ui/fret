@@ -7,17 +7,12 @@ use fret_core::{
     semantics::{HasPopup, SemanticsActions, SemanticsRole},
     text::TextContent,
 };
-use fret_data::{DataStore, PathId, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, PathId, UiValue, runtime::MountedBundle};
 
 use super::common::{center, click_events, key_down, mount};
 use super::fixture::find_by_key;
 
-fn node(
-    tree: &UiTree,
-    store: &DataStore,
-    mounted: &MountedBlueprint,
-    key: &str,
-) -> fret_core::NodeId {
+fn node(tree: &UiTree, store: &DataStore, mounted: &MountedBundle, key: &str) -> fret_core::NodeId {
     find_by_key(tree, store, mounted, mounted.root(), key)
         .unwrap_or_else(|| panic!("missing node `{key}`"))
 }

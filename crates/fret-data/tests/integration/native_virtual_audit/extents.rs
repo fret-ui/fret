@@ -476,9 +476,7 @@ export component Main() {
     let ingress = store.enable_ingress();
     for bad in [Length::Px(0.0), Length::Px(-40.0)] {
         ingress.submit(extent_path, bad.into());
-        let error = store
-            .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-            .unwrap_err();
+        let error = store.publish_frame(&mut tree, [&mut mount]).unwrap_err();
         assert!(error.message.contains("E205"), "{error}");
         assert_eq!(rows(&tree, list), shown);
     }
@@ -560,12 +558,10 @@ export component Main() {
     let ingress = store.enable_ingress();
     ingress.submit(show_detail, true.into());
     let revision = store.value_revision();
-    let _ = mount.take_delta();
+    let _ = mount.take_delta(&mut store);
     for invalid in [Length::Px(-20.0), Length::Px(-10.0), Length::Rem(f32::MAX)] {
         ingress.submit(height, invalid.into());
-        let error = store
-            .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-            .unwrap_err();
+        let error = store.publish_frame(&mut tree, [&mut mount]).unwrap_err();
         assert!(
             error.message.contains("E205")
                 && error
@@ -574,7 +570,7 @@ export component Main() {
             "{error}"
         );
         assert!(mount.named_node("detail").is_none());
-        assert_eq!(mount.take_delta(), Default::default());
+        assert_eq!(mount.take_delta(&mut store), Default::default());
         assert_eq!(store.value_revision(), revision);
         assert_eq!(store.get(height), Some(&Length::Px(20.0).into()));
         assert!(!ingress.is_empty());
@@ -587,9 +583,7 @@ export component Main() {
     }
 
     ingress.submit(height, Length::Px(24.0).into());
-    store
-        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-        .unwrap();
+    store.publish_frame(&mut tree, [&mut mount]).unwrap();
     tree.layout(layout());
     assert!(mount.named_node("detail").is_some());
     assert_eq!(rows(&tree, list), initial);

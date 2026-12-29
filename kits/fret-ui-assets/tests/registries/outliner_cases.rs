@@ -114,7 +114,7 @@ export component TreeOutlinerRow() wraps headless::TreeView::Item {
         assert_eq!(tree.key(row), Some(row_id));
         let row_mount = view.row_mount(&key).unwrap();
         let label = tree.find_by_key(row_mount.root(), "label").unwrap();
-        assert!(Arc::ptr_eq(row_mount.module(), &module));
+        assert!(Arc::ptr_eq(row_mount.module().unwrap(), &module));
         assert_eq!(row_mount.presenting_surface(), mount.root());
         assert_eq!(
             tree.text_content(label).map(|text| text.as_str()),
@@ -288,12 +288,12 @@ fn studio_tree_outliner_renames_the_active_row_inline_with_f2() {
             .consumed
     );
     for name in ["checked", "snap_enabled", "results_empty"] {
-        let path=ui.store.path(name);
-        for next in [true,false] {
-            let _ = ui.store.set(path,next.into());
+        let path = ui.store.path(name);
+        for next in [true, false] {
+            let _ = ui.store.set(path, next.into());
             ui.pump(Duration::ZERO).unwrap();
-            assert_eq!(ui.tree.focused(),Some(editor),"{name}");
-            assert_eq!(ui.tree.text_edit(editor).unwrap().draft(),"Main camera");
+            assert_eq!(ui.tree.focused(), Some(editor), "{name}");
+            assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "Main camera");
         }
     }
     key(&mut ui, KeyCode::Enter);

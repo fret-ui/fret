@@ -101,9 +101,7 @@ fn rejected_then_progressive_images_preserve_pending_consent_focus_and_one_commi
         if chunk == 6 {
             assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Keyboard));
         }
-        let batch = store
-            .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-            .unwrap();
+        let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
         assert_eq!(batch.actions.len(), usize::from(chunk == 6));
         for action in batch.actions {
             assert!(action.is_deliverable_in(&tree));

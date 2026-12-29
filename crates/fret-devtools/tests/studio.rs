@@ -106,7 +106,7 @@ entry = "src/main.fret"
             LayoutPass::new(ViewportMetrics::new([520.0, 360.0])).with_text(&mut text, 1.0),
         );
     };
-    let semantic_node = |mount: &fret_data::patch::MountedBlueprint, tree: &UiTree, label: &str| {
+    let semantic_node = |mount: &fret_data::runtime::MountedBundle, tree: &UiTree, label: &str| {
         mount.live_nodes().find(|&node| {
             tree.eligibility(node).is_painted()
                 && tree

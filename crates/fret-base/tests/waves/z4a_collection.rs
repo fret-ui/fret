@@ -6,13 +6,13 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
     text::TextLayoutCache,
 };
-use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, parse_blueprint, runtime::MountedBundle};
 
 struct Fixture {
     tree: UiTree,
     store: DataStore,
     runtime: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl Fixture {

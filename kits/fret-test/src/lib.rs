@@ -27,9 +27,8 @@ use fret_data::{
     frame::{
         ConfirmationRequest, FrameEnvironment, PublishedBatch, SurfaceFrame, SurfaceFrameInput,
     },
-    patch::{
-        CompiledModule, CustomTagSpec, EnvironmentScope, MountDelta, MountOptions, MountedBlueprint,
-    },
+    patch::{CompiledModule, CustomTagSpec, EnvironmentScope, MountDelta, MountOptions},
+    runtime::MountedBundle,
 };
 use fret_render::DrawList;
 use thiserror::Error;
@@ -117,7 +116,7 @@ pub use ux_oracles::{
     measure_warmed_pump_allocations,
 };
 
-type MountReceiver<'a> = dyn FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta) + 'a;
+type MountReceiver<'a> = dyn FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta) + 'a;
 
 #[derive(Debug, Error)]
 pub enum TestError {
@@ -254,7 +253,7 @@ pub struct FretTester {
     paint_cache: PaintCache,
     list: DrawList,
     observed: Arc<Mutex<CoreFrameStats>>,
-    mounted: Option<MountedBlueprint>,
+    mounted: Option<MountedBundle>,
     mount_delta: Option<MountDelta>,
     output: Output,
     force_extract: bool,
@@ -462,19 +461,14 @@ impl FretTester {
     pub fn elapsed(&self) -> Duration {
         self.elapsed
     }
-    pub fn mounted(&self) -> Option<&MountedBlueprint> {
+    pub fn mounted(&self) -> Option<&MountedBundle> {
         self.mounted.as_ref()
     }
 
     /// Configures the mounted surface and its controllers together.
     pub fn with_mount<R>(
         &mut self,
-        configure: impl FnOnce(
-            &mut UiTree,
-            &mut DataStore,
-            &mut BaseRuntime,
-            &mut MountedBlueprint,
-        ) -> R,
+        configure: impl FnOnce(&mut UiTree, &mut DataStore, &mut BaseRuntime, &mut MountedBundle) -> R,
     ) -> Result<R, TestError> {
         self.invalidate_capture();
         let mount = self.mounted.as_mut().ok_or(TestError::Unmounted)?;
@@ -524,7 +518,7 @@ impl FretTester {
     /// Passes current mount changes to an external controller without exposing the harness internals.
     pub fn sync_mount<R>(
         &mut self,
-        sync: impl FnOnce(&mut UiTree, &DataStore, &MountedBlueprint, MountDelta) -> R,
+        sync: impl FnOnce(&mut UiTree, &DataStore, &MountedBundle, MountDelta) -> R,
     ) -> Result<R, TestError> {
         let delta = self.take_delta().ok_or(TestError::Unmounted)?;
         let mounted = self.mounted.as_ref().ok_or(TestError::Unmounted)?;
@@ -994,7 +988,7 @@ impl FretTester {
     pub fn pump_with_mount_deltas(
         &mut self,
         dt: Duration,
-        mut receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
+        mut receive: impl FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta),
     ) -> Result<Frame, TestError> {
         self.pump_frame(dt, Some(&mut receive))
     }
@@ -1082,7 +1076,7 @@ impl FretTester {
         &mut self,
     ) -> (
         UiSurfaceRuntime<'_>,
-        &mut Option<MountedBlueprint>,
+        &mut Option<MountedBundle>,
         &mut Option<MountDelta>,
     ) {
         let frame = SurfaceFrame {
@@ -1101,7 +1095,7 @@ impl FretTester {
 
     fn publish_runtime(
         runtime: &mut UiSurfaceRuntime<'_>,
-        mounted: &mut Option<MountedBlueprint>,
+        mounted: &mut Option<MountedBundle>,
         pending: &mut Option<MountDelta>,
         receive: Option<&mut MountReceiver<'_>>,
     ) -> Result<PublishedBatch, BlueprintError> {
@@ -1126,7 +1120,7 @@ impl FretTester {
 
     fn flush_feedback_runtime(
         runtime: &mut UiSurfaceRuntime<'_>,
-        mounted: &mut Option<MountedBlueprint>,
+        mounted: &mut Option<MountedBundle>,
         pending: &mut Option<MountDelta>,
         receive: Option<&mut MountReceiver<'_>>,
     ) -> Result<(), BlueprintError> {

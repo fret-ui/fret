@@ -5,7 +5,8 @@ use fret_data::{
     blueprint::parse_blueprint_with_tags,
     frame::{SurfaceFrame, SurfaceFrameInput},
     parse_blueprint,
-    patch::{MountDelta, MountOptions, MountedBlueprint},
+    patch::{MountDelta, MountOptions},
+    runtime::MountedBundle,
 };
 use fret_grid::{DATA_GRID_TAG, GridMounts};
 use fret_render::DrawList;
@@ -22,7 +23,7 @@ impl Controllers {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: Option<&MountedBlueprint>,
+        mount: Option<&MountedBundle>,
         delta: &MountDelta,
     ) {
         self.tables
@@ -110,7 +111,7 @@ export component Main() {
     let input = SurfaceFrameInput::new(root, ViewportMetrics::new([320., 180.]), 1., 0.);
     let mut kits = Controllers::default();
     let receive =
-        |tree: &mut UiTree, store: &DataStore, mount: &MountedBlueprint, delta: &MountDelta| {
+        |tree: &mut UiTree, store: &DataStore, mount: &MountedBundle, delta: &MountDelta| {
             kits.apply(tree, store, Some(mount), delta);
         };
     frame

@@ -11,7 +11,7 @@ use fret_core::{
     input::PointerLockCursor,
     layout::{LayoutPass, ViewportMetrics},
 };
-use fret_data::{DataStore, VirtualRowPool, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, VirtualRowPool, parse_blueprint, runtime::MountedBundle};
 
 const MOUSE_A: InputDeviceId = InputDeviceId(41);
 const MOUSE_B: InputDeviceId = InputDeviceId(42);
@@ -25,7 +25,7 @@ struct Scene {
 }
 
 impl Scene {
-    fn mount(&mut self, source: &str) -> MountedBlueprint {
+    fn mount(&mut self, source: &str) -> MountedBundle {
         let mount = self
             .base
             .mount(

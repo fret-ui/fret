@@ -14,7 +14,7 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, UiValue,
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
     runtime::{BundleMountOptions, FretBundle},
 };
 
@@ -72,12 +72,7 @@ fn semantic_activate(
     )
 }
 
-fn node(
-    tree: &UiTree,
-    store: &DataStore,
-    mounted: &MountedBlueprint,
-    key: &str,
-) -> fret_core::NodeId {
+fn node(tree: &UiTree, store: &DataStore, mounted: &MountedBundle, key: &str) -> fret_core::NodeId {
     find_by_key(tree, store, mounted, mounted.root(), key)
         .unwrap_or_else(|| panic!("missing node `{key}`"))
 }
@@ -94,7 +89,7 @@ fn flush_all(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
 ) -> Vec<UiAction> {
     let mut actions = Vec::new();
     for _ in 0..3 {
@@ -113,7 +108,7 @@ fn flush_all_with_text(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
     text: &mut TextLayoutCache,
 ) -> Vec<UiAction> {
     let mut actions = Vec::new();
@@ -305,7 +300,7 @@ export component Main() {
     let accept_close = |base: &mut BaseRuntime,
                         tree: &mut UiTree,
                         store: &mut DataStore,
-                        mounted: &mut MountedBlueprint,
+                        mounted: &mut MountedBundle,
                         actions: &[UiAction]| {
         let key = actions
             .iter()
@@ -751,7 +746,7 @@ export component Main() {
     let open_popover = |base: &mut BaseRuntime,
                         tree: &mut UiTree,
                         store: &mut DataStore,
-                        mounted: &mut MountedBlueprint| {
+                        mounted: &mut MountedBundle| {
         for event in click_events(center(tree, trig)) {
             base.dispatch(tree, store, root, event, Default::default());
         }
@@ -2472,7 +2467,7 @@ export component Main() {
     let suppress_by_click = |base: &mut BaseRuntime,
                              tree: &mut UiTree,
                              store: &mut DataStore,
-                             mounted: &mut MountedBlueprint| {
+                             mounted: &mut MountedBundle| {
         for event in click_events(center(tree, shared_btn)) {
             base.dispatch(tree, store, root, event, Default::default());
         }

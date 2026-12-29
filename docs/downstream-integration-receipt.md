@@ -362,7 +362,8 @@ use fret_data::{
     DataStore, UiBlueprint,
     asset::{AssetBytes, AssetUri, LoadOutcome, MemoryAssetProvider, load_blueprint},
     hot_reload::{LiveBlueprint, ReloadOutcome},
-    patch::{CustomTagSpec, MountOptions, MountedBlueprint},
+    patch::{CustomTagSpec, MountOptions},
+    runtime::MountedBundle,
     schema::PartSpec,
 };
 
@@ -408,7 +409,7 @@ impl Assets {
         tree: &mut UiTree,
         store: &mut DataStore,
         base: &mut BaseRuntime,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
         compare: &mut Compare,
     ) -> Result<ReloadOutcome> {
         if !self.live.watches(&AssetUri::new(changed)?) {
@@ -471,7 +472,7 @@ pub struct Compare {
 }
 
 impl Compare {
-    pub fn attach(tree: &mut UiTree, mount: &MountedBlueprint) -> Result<Self> {
+    pub fn attach(tree: &mut UiTree, mount: &MountedBundle) -> Result<Self> {
         let root = tree
             .find_by_key(mount.root(), "compare")
             .ok_or_else(|| io::Error::other("missing compare control"))?;
@@ -578,7 +579,7 @@ fn main() -> Result<()> {
     let mut draw = |tree: &mut UiTree,
                     store: &mut DataStore,
                     base: &mut BaseRuntime,
-                    mount: &mut fret_data::patch::MountedBlueprint| {
+                    mount: &mut fret_data::runtime::MountedBundle| {
         let frame = SurfaceFrame {
             tree,
             store,

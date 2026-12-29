@@ -255,14 +255,14 @@ fn vm_nested_equality_on_one_mib() {
             let mut mount =
                 mount_blueprint(&mut tree, &mut store, blueprint, "Main", None).unwrap();
             assert_eq!(
-                mount.output("result"),
+                mount.named_output("result"),
                 Some(&UiValue::Bool(true)),
                 "{expression}"
             );
             assert!(store.set(x, UiValue::F64(0.5)));
             mount.flush(&mut tree, &mut store).unwrap();
             assert_eq!(
-                mount.output("result"),
+                mount.named_output("result"),
                 Some(&UiValue::Bool(false)),
                 "{expression}"
             );

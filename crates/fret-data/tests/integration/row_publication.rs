@@ -1,6 +1,6 @@
 use fret_core::{NodeId, UiTree};
 use fret_data::BlueprintError;
-use fret_data::{DataStore, PathId, patch::*};
+use fret_data::{DataStore, PathId, patch::*, runtime::MountedBundle};
 use smallvec::SmallVec;
 
 #[test]
@@ -17,14 +17,14 @@ fn occupant_retirement_between_staging_and_publication_rejects_the_entire_batch(
         retired: bool,
     }
     impl MountPublication for Resident {
-        fn has_resident_mounts(&self, mount: &MountedBlueprint, _: bool) -> bool {
+        fn has_resident_mounts(&self, mount: &MountedBundle, _: bool) -> bool {
             mount.root_instance() == self.owner
         }
         fn prepare_resident_mounts(
             &mut self,
             tree: &mut UiTree,
             store: &mut DataStore,
-            _: &MountedBlueprint,
+            _: &MountedBundle,
             _: &ResidentMountCandidate<'_>,
         ) -> Result<SmallVec<[NodeId; 4]>, BlueprintError> {
             // Admission runs again after the first staging pass changes the field.
@@ -47,7 +47,7 @@ fn occupant_retirement_between_staging_and_publication_rejects_the_entire_batch(
             &mut self,
             _: &mut UiTree,
             _: &mut DataStore,
-            _: &MountedBlueprint,
+            _: &MountedBundle,
         ) -> Result<(), BlueprintError> {
             panic!("row owner validation must precede mount projection");
         }

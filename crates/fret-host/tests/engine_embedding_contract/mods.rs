@@ -107,7 +107,7 @@ fn sandbox_rejection_and_frame_quarantine_preserve_live_host_bindings() {
     assert_eq!(tree.text_content(sentinel).unwrap().as_str(), "updated");
     assert_eq!(store.inspect_path(path).unwrap().subscribers.len(), 1);
     assert_eq!(
-        host.flush(&mut tree, &mut store)
+        host.flush_with_stats(&mut tree, &mut store)
             .unwrap()
             .bindings_evaluated,
         0

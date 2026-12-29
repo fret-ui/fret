@@ -51,7 +51,7 @@ use fret_data::{
     frame::{EditSettlement, SettlementOutcome},
     patch::{
         ControllerRevision, DecoratorAttachment, InstanceId, MountDelta, MountOptions,
-        MountedBlueprint, SubtreeBindings, TagSpec,
+        SubtreeBindings, TagSpec,
     },
     runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
     store::StoreId,
@@ -410,7 +410,7 @@ impl BaseRuntime {
         blueprint: UiBlueprint,
         template: &str,
         mut options: MountOptions,
-    ) -> Result<MountedBlueprint, BlueprintError> {
+    ) -> Result<MountedBundle, BlueprintError> {
         self.check_owner(tree, store)?;
         options.track_changes = true;
         let mut mounted = blueprint
@@ -429,13 +429,14 @@ impl BaseRuntime {
     }
 
     /// Attaches an already validated, change-tracked mount using the control tag descriptors.
+    /// Direct binary mounts require property capture for full change tracking.
     /// The mount's pending delta remains available to other consumers. The next Base flush
     /// publishes the attached controllers' value outputs.
     pub fn attach(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
     ) -> Result<(), BlueprintError> {
         self.check_owner(tree, store)?;
         if mount.tree_id() != tree.id()
@@ -447,7 +448,7 @@ impl BaseRuntime {
                 "base controls require a live change-tracked mount in this tree and store",
             ));
         }
-        if let Some(tag) = conflicting_control_tag(mount.module().custom_tags()) {
+        if let Some(tag) = conflicting_control_tag(mount.registered_tags()) {
             return Err(BlueprintError::new(
                 Default::default(),
                 format!("conflicting built-in control descriptor for `{tag}`"),
@@ -457,7 +458,7 @@ impl BaseRuntime {
             store.register_transactional_row_source(mount, source);
         }
         self.attach_controls(tree, store, mount, mount.live_nodes());
-        mount.observe_pending_spawns(store);
+        mount.observe_pending_spawns();
         Ok(())
     }
 
@@ -550,13 +551,15 @@ impl BaseRuntime {
                 message: "conflicting built-in control descriptor",
             });
         }
-        let report = {
-            let mut publication = value_outputs::BasePublication::for_bundle_reload(self, mount);
-            publish(tree, store, mount, &mut publication)?
-        };
-        if mount.root() != NodeId::default() {
-            self.settle_ime_announcements_for_mount(tree, mount.root_instance());
-        }
+        let mut publication = value_outputs::BasePublication::for_bundle_reload(self, mount);
+        let report = publish(tree, store, mount, &mut publication)?;
+        publication.finish_flush(
+            tree,
+            store,
+            std::iter::once(&*mount),
+            mount.root() != NodeId::default(),
+            |_, _, _, _| {},
+        );
         Ok(report)
     }
 
@@ -701,7 +704,7 @@ impl BaseRuntime {
                 .map_or_else(MountDelta::default, |mounted| {
                     std::mem::take(&mut mounted.delta)
                 });
-            mount.take_store_delta_into(store, &mut delta);
+            mount.take_delta_into(store, &mut delta);
             self.reconcile_controls(tree, store, mount, &delta);
             self.recycle_mount_delta(instance, delta);
             self.floating.refresh(tree);
@@ -793,14 +796,14 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: MountedBundle,
+        mut mount: MountedBundle,
     ) -> Result<(), BundleError> {
         self.check_bundle_owner_identity(tree, store, &mount)?;
         let instance = mount.root_instance();
         for node in mount.live_nodes() {
             self.authored_read_only.remove(&node);
         }
-        mount.unmount(tree, store)?;
+        mount.unmount_with_delta(tree, store)?;
         self.finish_bundle_retirement(tree, store, instance);
         Ok(())
     }
@@ -826,7 +829,7 @@ impl BaseRuntime {
         store: &mut DataStore,
         mount: &mut MountedBundle,
     ) {
-        for node in mount.take_delta().removed {
+        for node in mount.pending_removals() {
             self.authored_read_only.remove(&node);
         }
         self.finish_bundle_retirement(tree, store, mount.root_instance());
@@ -850,7 +853,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
         blueprint: UiBlueprint,
     ) -> Result<(), BlueprintError> {
         self.reload_with_mount_deltas(tree, store, mount, blueprint, |_, _, _, _| {})
@@ -861,9 +864,9 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
         blueprint: UiBlueprint,
-        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
+        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta),
     ) -> Result<(), BlueprintError> {
         self.check_owner(tree, store)?;
         let mut publication = value_outputs::BasePublication::new(self);
@@ -877,7 +880,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
     ) -> Result<(), BlueprintError> {
         self.flush_with_mount_deltas(tree, store, mount, |_, _, _, _| {})
     }
@@ -888,8 +891,8 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &mut MountedBlueprint,
-        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
+        mount: &mut MountedBundle,
+        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta),
     ) -> Result<(), BlueprintError> {
         self.check_owner(tree, store)?;
         let mut publication = value_outputs::BasePublication::new(self);
@@ -902,7 +905,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         nodes: &[NodeId],
     ) {
         self.sync_mount_closures(tree, store, mount, nodes);
@@ -983,18 +986,13 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
     ) -> Result<(), BlueprintError> {
         self.flush(tree, store, mount)
     }
 
     /// Removes the mounted subtree and reconciles the controller retirements it produces.
-    pub fn unmount(
-        &mut self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        mount: &mut MountedBlueprint,
-    ) {
+    pub fn unmount(&mut self, tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBundle) {
         let delta = mount.unmount(tree, store);
         self.reconcile_source(tree, store, mount, &delta);
     }
@@ -1044,7 +1042,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         delta: &MountDelta,
     ) {
         if self.reconcile_source(tree, store, mount, delta) {
@@ -1056,7 +1054,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         delta: &MountDelta,
     ) -> bool {
         if !self.owns(tree, store) || mount.tree_id() != tree.id() {
@@ -3293,7 +3291,7 @@ export component Main() wraps headless::Tabs {
         assert_eq!(tabs.tabs.len(), 2);
         assert_eq!(tabs.active_panel(), Some(panel_a));
         assert!(tree.pseudo_state(a).contains(PseudoState::SELECTED));
-        mount.take_delta();
+        mount.take_delta(&mut store);
 
         assert!(store.set(vertical, true.into()));
         runtime

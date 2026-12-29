@@ -81,7 +81,13 @@ fn replay_with(
         options(),
     )
     .unwrap();
-    let bytes = ui.mounted().unwrap().module().fretb_bytes().unwrap();
+    let bytes = ui
+        .mounted()
+        .unwrap()
+        .module()
+        .unwrap()
+        .fretb_bytes()
+        .unwrap();
     let bundle = FretBundle::from_fretb(bytes, &Default::default()).unwrap();
     // The image retains hashes. Supply the authored host keys and ABI field order.
     let mut cooked = fret_data::patch::CompiledBundleOptions::default();
@@ -102,6 +108,7 @@ fn replay_with(
             .mounted()
             .unwrap()
             .module()
+            .unwrap()
             .binding_type(*id)
             .unwrap()
             .fields()

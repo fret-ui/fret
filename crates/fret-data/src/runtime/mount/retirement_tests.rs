@@ -50,11 +50,14 @@ export component Main() {
     let texture = store.find_path(&binding_path(&uri)).unwrap();
     assert_eq!(mount.extern_path(binding), Some(faded));
     assert_eq!(mount.output(port), Some(&false.into()));
-    assert_eq!(mount.resource_status(badge), Some(ResourceStatus::Loading));
+    assert_eq!(
+        mount.resource_status(&store, badge),
+        Some(ResourceStatus::Loading)
+    );
     for path in [faded, texture] {
         assert!(store.bundle_changes.has_readers(path));
     }
-    assert_eq!(mount.take_delta().spawned, [badge]);
+    assert_eq!(mount.take_delta(&mut store).spawned, [badge]);
 
     assert!(tree.remove_subtree(mount.root()));
     assert!(mount.retire_if_root_lost(&mut tree, &mut store).unwrap());
@@ -68,10 +71,10 @@ export component Main() {
     assert_eq!(mount.output(port), None);
     assert!(mount.entry_ports().is_empty());
     assert_eq!(mount.asset_uri(&store, badge, "texture"), None);
-    assert_eq!(mount.resource_status(badge), None);
-    assert_eq!(mount.take_delta().removed, [badge]);
+    assert_eq!(mount.resource_status(&store, badge), None);
+    assert_eq!(mount.take_delta(&mut store).removed, [badge]);
     assert!(!mount.retire_if_root_lost(&mut tree, &mut store).unwrap());
-    assert_eq!(mount.take_delta(), MountDelta::default());
+    assert_eq!(mount.take_delta(&mut store), MountDelta::default());
 }
 
 #[test]
@@ -326,7 +329,7 @@ export component Main() {
             .focus_sites
             .contains(&(index as u32))
     );
-    let _ = mount.take_delta();
+    let _ = mount.take_delta(&mut store);
     // Measure only the retained dispatch. Tree admission and the owned delta
     // returned to the host have separate allocation budgets.
     for round in 0..12 {
@@ -354,13 +357,13 @@ export component Main() {
         });
         assert!(!occupant.is_live_in(&tree));
         assert!(mount.lifecycle.tables.entries_for(a).next().is_none());
-        assert_eq!(mount.take_delta().removed, [a]);
+        assert_eq!(mount.take_delta(&mut store).removed, [a]);
         if round >= 2 {
             assert_eq!(measured.bytes_total, 0, "{measured:?}");
         }
         assert_eq!(mount.node_index(a), Some(index));
         mount.record_control_node(a, index, true);
-        assert_eq!(mount.take_delta().spawned, [a]);
+        assert_eq!(mount.take_delta(&mut store).spawned, [a]);
     }
 }
 
@@ -431,7 +434,10 @@ export component Main() {
     assert!(store.set_texture_resolution(&uri, TextureResolution::Ready(TextureId(11))));
     mount.flush(&mut tree, &mut store).unwrap();
     for image in images {
-        assert_eq!(mount.resource_status(image), Some(ResourceStatus::Ready));
+        assert_eq!(
+            mount.resource_status(&store, image),
+            Some(ResourceStatus::Ready)
+        );
         assert_eq!(tree.resource_status(image), Some(ResourceStatus::Ready));
     }
 }

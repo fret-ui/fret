@@ -19,10 +19,7 @@ use fret_bench::{
     measure, print_reports, sample, sample_with, samples, wanted,
 };
 use fret_core::{NodeId, PointerButton, PointerId, UiTree, input::PointerPhase};
-use fret_data::{
-    DataStore, UiValue,
-    patch::{MountOptions, MountedBlueprint},
-};
+use fret_data::{DataStore, UiValue, patch::MountOptions, runtime::MountedBundle};
 use serde_json::json;
 
 #[cfg(feature = "gui_cpu")]
@@ -178,7 +175,7 @@ impl SoftwareTarget {
 struct App {
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     messages: NodeId,
     order: [UiValue; 2],
     reversed: bool,

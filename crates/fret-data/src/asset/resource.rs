@@ -85,7 +85,7 @@ impl DataStore {
     /// Publishes a caller-resolved texture to the mounts using this asset in this store.
     ///
     /// Apply the change with [`DataStore::flush`] for the tree or
-    /// [`crate::patch::MountedBlueprint::flush`] for a specific mount.
+    /// [`crate::runtime::MountedBundle::flush`] for a specific mount.
     /// The caller owns the provider, any asynchronous work, and texture registration.
     /// A ready handle must already be registered with the renderer that uses it.
     #[must_use]

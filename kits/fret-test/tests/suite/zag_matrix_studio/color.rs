@@ -38,6 +38,7 @@ fn part(ui: &FretTester, parent: NodeId, name: &str) -> NodeId {
 fn picker_view(invalid: Option<&str>, preview: bool) -> UiValue {
     UiValue::Object(Arc::new(
         [
+            ("editors".into(), UiValue::Null),
             ("open".into(), true.into()),
             (
                 "linear".into(),

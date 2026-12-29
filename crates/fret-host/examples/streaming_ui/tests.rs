@@ -57,9 +57,7 @@ export component Cards() {
                     .with_font_scale(scale);
             store.set_surface_environment(&tree, mount.root(), environment);
             store.set_system_locale(Some("en"), direction);
-            store
-                .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-                .unwrap();
+            store.publish_frame(&mut tree, [&mut mount]).unwrap();
             base.flush_bundle(&mut tree, &mut store, &mut mount)
                 .unwrap();
             let mut text = TextLayoutCache::new();

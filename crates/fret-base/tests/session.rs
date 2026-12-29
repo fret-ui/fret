@@ -64,7 +64,7 @@ fn blueprint_mount_attaches_controls_and_routes_input() {
     assert!(ui.controls().control(sound).is_some());
 
     let input = SurfaceFrameInput::new(mount.root(), ViewportMetrics::new([160.0, 80.0]), 1.0, 0.0);
-    assert!(ui.step_blueprint(&mut mount, input).unwrap().repainted);
+    assert!(ui.step_bundle(&mut mount, input).unwrap().repainted);
     let down = PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, [8.0, 8.0]);
     let up = PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, [8.0, 8.0]);
     ui.dispatch(mount.root(), down, Default::default());
@@ -167,7 +167,7 @@ fn unmount_bundle_returns_handle_intact_on_wrong_session_error() {
     assert!(owner.tree().kind(root).is_some());
     assert!(owner.controls().control(sound).is_some());
 
-    let recovered = err.into_bundle();
+    let (_, recovered) = err.into_parts();
     owner.unmount_bundle(recovered).unwrap();
     assert!(owner.tree().kind(root).is_none());
     assert!(owner.controls().control(sound).is_none());

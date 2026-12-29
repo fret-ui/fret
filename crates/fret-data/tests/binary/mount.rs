@@ -75,7 +75,7 @@ fn bundle_frame_settles_dormant_children_before_publication() {
     };
 
     store
-        .publish_mounts_and_bundles_with(&mut tree, [], [&mut mount], None, true, &mut controller)
+        .publish_mounts_with(&mut tree, [&mut mount], None, true, &mut controller)
         .unwrap();
     assert!(controller.preparations >= 2);
     assert!(tree.children(gate).is_empty());
@@ -83,7 +83,7 @@ fn bundle_frame_settles_dormant_children_before_publication() {
 
     controller.mounted = true;
     store
-        .publish_mounts_and_bundles_with(&mut tree, [], [&mut mount], None, true, &mut controller)
+        .publish_mounts_with(&mut tree, [&mut mount], None, true, &mut controller)
         .unwrap();
     let detail = mount.named_node("detail").unwrap();
     assert_eq!(mount.named_node("gate"), Some(gate));
@@ -132,7 +132,7 @@ fn bundle_reload_rejects_an_unsettled_controller_candidate_before_publication() 
             }
         }
 
-        fn commit_bundle(
+        fn commit(
             &mut self,
             _: &mut UiTree,
             _: &mut DataStore,
@@ -206,6 +206,172 @@ fn bundle_reload_rejects_an_unsettled_controller_candidate_before_publication() 
 }
 
 #[test]
+fn failed_binary_commit_rolls_back_staged_writes_and_allows_retry() {
+    struct Controller {
+        path: fret_data::PathId,
+        editor: NodeId,
+        reject: bool,
+    }
+
+    impl MountPublication for Controller {
+        fn stage(
+            &mut self,
+            _: &UiTree,
+            store: &mut DataStore,
+            _: &MountedBundle,
+            _: &[EditSettlement],
+        ) {
+            assert!(store.set(self.path, "candidate".into()));
+        }
+
+        fn try_commit(
+            &mut self,
+            tree: &mut UiTree,
+            store: &mut DataStore,
+            _: &mut MountedBundle,
+            _: &[NodeId],
+            _: &[EditSettlement],
+        ) -> Result<(), fret_data::BlueprintError> {
+            assert_eq!(store.get(self.path), Some(&"candidate".into()));
+            tree.apply_bound_editor_text(
+                self.editor,
+                "candidate",
+                fret_core::TextValueOrigin::new(self.path, 2),
+            );
+            if self.reject {
+                return Err(fret_data::BlueprintError::new(
+                    Default::default(),
+                    "controller rejected",
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let image = bundle();
+    let mut mount = image
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let path = store.path("staged");
+    assert!(store.set(path, "original".into()));
+    let revision = store.value_revision();
+    let editor = tree.spawn(NodeKind::Text("original".into()), Default::default());
+    tree.set_text_input(editor, Some(Default::default()));
+    let mut controller = Controller {
+        path,
+        editor,
+        reject: true,
+    };
+    let error = store
+        .reload_bundle_with(
+            &mut tree,
+            &mut mount,
+            &image,
+            "Main",
+            Default::default(),
+            &mut controller,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("controller rejected"));
+    assert_eq!(store.publication_stage(), None);
+    assert_eq!(store.value_revision(), revision);
+    assert_eq!(store.get(path), Some(&"original".into()));
+    assert_eq!(tree.text_edit(editor).unwrap().draft(), "original");
+    controller.reject = false;
+    store
+        .reload_bundle_with(
+            &mut tree,
+            &mut mount,
+            &image,
+            "Main",
+            Default::default(),
+            &mut controller,
+        )
+        .unwrap();
+    assert_eq!(store.get(path), Some(&"candidate".into()));
+    assert_eq!(tree.text_edit(editor).unwrap().draft(), "candidate");
+}
+
+#[test]
+fn direct_mount_flush_leaves_manual_bindings_for_the_store() {
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle()
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let node = tree.spawn(NodeKind::Text("old".into()), Default::default());
+    let path = store.path("manual");
+    store.replace_bindings(&tree, node, [("value".into(), path, None)]);
+    assert!(store.set(path, "new".into()));
+    let stats = mount.flush_with_stats(&mut tree, &mut store).unwrap();
+    assert_eq!(stats.bindings_evaluated, 0);
+    assert_eq!(tree.text_content(node).unwrap().as_str(), "old");
+    assert_eq!(store.flush(&mut tree).bindings_patched, 1);
+    assert_eq!(tree.text_content(node).unwrap().as_str(), "new");
+}
+
+#[test]
+fn a_manual_binding_does_not_restage_unrelated_binary_controllers() {
+    struct Controller {
+        observer: NodeId,
+        path: fret_data::PathId,
+        observations: usize,
+    }
+    impl MountPublication for Controller {
+        fn stage(
+            &mut self,
+            _: &UiTree,
+            store: &mut DataStore,
+            mount: &MountedBundle,
+            _: &[EditSettlement],
+        ) {
+            if mount.root() == self.observer {
+                self.observations += 1;
+            } else {
+                let _ = store.set(self.path, "published".into());
+            }
+        }
+    }
+    let observations = |bind: bool| {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let image = bundle();
+        let mut observer = image
+            .mount("Main", &mut tree, &mut store, Default::default())
+            .unwrap();
+        let mut writer = image
+            .mount("Main", &mut tree, &mut store, Default::default())
+            .unwrap();
+        let node = tree.spawn(NodeKind::Text("old".into()), Default::default());
+        let path = store.path("manual");
+        if bind {
+            store.replace_bindings(&tree, node, [("value".into(), path, None)]);
+        }
+        let mut controller = Controller {
+            observer: observer.root(),
+            path,
+            observations: 0,
+        };
+        store
+            .publish_mounts_with(
+                &mut tree,
+                [&mut observer, &mut writer],
+                None,
+                false,
+                &mut controller,
+            )
+            .unwrap();
+        assert_eq!(
+            tree.text_content(node).unwrap().as_str(),
+            if bind { "published" } else { "old" }
+        );
+        controller.observations
+    };
+    // The writer restarts admission for the whole group. A manual reader must
+    // not cause an extra pass for the unrelated observer within that group.
+    assert_eq!(observations(true), observations(false));
+}
+
+#[test]
 fn bundle_reload_rejects_reentry_from_controller_commit() {
     struct Controller<'a> {
         other: &'a mut MountedBundle,
@@ -214,7 +380,7 @@ fn bundle_reload_rejects_reentry_from_controller_commit() {
     }
 
     impl MountPublication for Controller<'_> {
-        fn commit_bundle(
+        fn commit(
             &mut self,
             tree: &mut UiTree,
             store: &mut DataStore,
@@ -301,7 +467,7 @@ fn bundle_frame_freezes_closing_controller_layer_bindings() {
     struct Controller(Vec<NodeId>);
 
     impl MountPublication for Controller {
-        fn commit_bundle(
+        fn commit(
             &mut self,
             tree: &mut UiTree,
             store: &mut DataStore,
@@ -353,7 +519,7 @@ fn bundle_frame_freezes_closing_controller_layer_bindings() {
     assert!(store.set(message, "Updated".into()));
     let mut controller = Controller::default();
     store
-        .publish_mounts_and_bundles_with(&mut tree, [], [&mut mount], None, true, &mut controller)
+        .publish_mounts_with(&mut tree, [&mut mount], None, true, &mut controller)
         .unwrap();
     assert_eq!(controller.0, [owner]);
     assert_eq!(mount.structure_generation(), generation);

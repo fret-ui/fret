@@ -16,7 +16,7 @@ use smol_str::SmolStr;
 
 use crate::{
     BlueprintError, DataStore, SurfaceEnvironment,
-    patch::{MountedBlueprint, PublicationStage, PublishBatchId},
+    patch::{PublicationStage, PublishBatchId},
     runtime::MountedBundle,
 };
 
@@ -32,13 +32,6 @@ pub struct PublishedBatch {
     /// Terminal edit outcomes published by settlement.
     pub settlements: Vec<EditSettlement>,
 }
-
-/// Source and direct mounts participating in post-layout publication.
-#[doc(hidden)]
-pub type LayoutFeedbackMounts<'a, 'mount> = (
-    &'a mut [&'mount mut MountedBlueprint],
-    &'a mut [&'mount mut MountedBundle],
-);
 
 /// Inputs admitted together with mounts and pending writes in a logical frame.
 #[doc(hidden)]
@@ -503,7 +496,7 @@ impl SurfaceFrame<'_> {
     /// Resolves mounts and runtime bindings while preserving queued actions and mount deltas.
     pub fn flush<'mount>(
         &mut self,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
     ) -> Result<(), BlueprintError> {
         self.text.prune_removed(self.tree);
         self.store.flush_mounts(self.tree, mounts)?;
@@ -513,7 +506,7 @@ impl SurfaceFrame<'_> {
     /// Publishes queued edits and mounts. The caller can deliver the returned actions to the host.
     pub fn publish<'mount>(
         &mut self,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
     ) -> Result<PublishedBatch, BlueprintError> {
         self.text.prune_removed(self.tree);
         self.store.publish_frame(self.tree, mounts)
@@ -523,7 +516,7 @@ impl SurfaceFrame<'_> {
     pub fn step<'mount>(
         mut self,
         input: SurfaceFrameInput,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
         prune_controllers: impl FnOnce(&mut UiTree),
     ) -> Result<SurfaceFrameResult, BlueprintError> {
         self.tree.begin_style_reconciliation();
@@ -563,7 +556,6 @@ impl SurfaceFrame<'_> {
                             frame.store.publish_mount_layout_feedback(
                                 frame.tree,
                                 mounts.iter_mut().map(|mount| &mut **mount),
-                                [],
                                 &mut (),
                             )?;
                         }
@@ -631,14 +623,13 @@ impl SurfaceFrame<'_> {
         })
     }
 
-    /// Presents already published bundles with bounded layout feedback before paint.
-    /// The integration reconciles the bundle group and synchronizes its controllers.
+    /// Presents already published mounts with bounded layout feedback before paint.
     #[doc(hidden)]
-    pub fn finish_with_bundle_context<'overlay, T>(
+    pub fn finish_with_mount_context<'overlay, T>(
         self,
         input: SurfaceFrameInput,
-        bundles: &mut [&mut MountedBundle],
-        context: T,
+        mounts: &mut [&mut MountedBundle],
+        mut context: T,
         layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
         mut publish: impl FnMut(
             &mut T,
@@ -648,38 +639,9 @@ impl SurfaceFrame<'_> {
         ) -> Result<(), BlueprintError>,
         overlay: impl FnOnce(T) -> Option<&'overlay mut dyn PaintOverlay>,
     ) -> Result<SurfaceFrameResult, BlueprintError> {
-        self.finish_with_mount_context(
-            input,
-            (&mut [], bundles),
-            context,
-            layout,
-            |context, tree, store, (_, bundles)| publish(context, tree, store, bundles),
-            overlay,
-        )
-    }
-
-    /// Presents already published mounts with bounded layout feedback before paint.
-    #[doc(hidden)]
-    pub fn finish_with_mount_context<'overlay, T>(
-        self,
-        input: SurfaceFrameInput,
-        mut mounts: LayoutFeedbackMounts<'_, '_>,
-        mut context: T,
-        layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
-        mut publish: impl FnMut(
-            &mut T,
-            &mut UiTree,
-            &mut DataStore,
-            LayoutFeedbackMounts<'_, '_>,
-        ) -> Result<(), BlueprintError>,
-        overlay: impl FnOnce(T) -> Option<&'overlay mut dyn PaintOverlay>,
-    ) -> Result<SurfaceFrameResult, BlueprintError> {
         self.try_finish_with_layout(input, |frame| {
-            for mount in &mut *mounts.0 {
+            for mount in &mut *mounts {
                 mount.reset_virtual_feedback_budget();
-            }
-            for bundle in &mut *mounts.1 {
-                bundle.reset_virtual_feedback_budget();
             }
             frame.settle_layout_with_feedback(
                 input,
@@ -687,24 +649,17 @@ impl SurfaceFrame<'_> {
                 layout,
                 |context, frame, allow_publication| {
                     let SurfaceFrame { tree, store, .. } = frame;
-                    let (mounts, bundles) = &mut mounts;
                     let pending = mounts
                         .iter()
-                        .any(|mount| mount.has_pending_container_feedback(tree, input.root))
-                        || bundles
-                            .iter()
-                            .any(|bundle| bundle.has_pending_container_feedback(tree, input.root));
+                        .any(|mount| mount.has_pending_container_feedback(tree, input.root));
                     if pending && allow_publication {
-                        publish(context, tree, store, (mounts, bundles))?;
+                        publish(context, tree, store, mounts)?;
                     }
                     Ok::<_, BlueprintError>(pending)
                 },
             )?;
-            for mount in &mut *mounts.0 {
+            for mount in &mut *mounts {
                 mount.flush_scroll_progress(frame.tree, frame.store)?;
-            }
-            for bundle in &mut *mounts.1 {
-                bundle.flush_scroll_progress(frame.tree, frame.store)?;
             }
             Ok(overlay(context))
         })

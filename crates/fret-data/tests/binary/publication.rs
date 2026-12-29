@@ -8,7 +8,8 @@ use fret_data::{
     DataStore, GpuAdmissionLimits, GpuAdmissionResource, GpuSurfaceBounds, MountId, MountProfile,
     SandboxPolicy, UiValue, ValidationIssue, ValidationKind,
     i18n::{L10nRequest, Localizer},
-    patch::{CompiledBundleOptions, EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{CompiledBundleOptions, EnvironmentScope, MountOptions},
+    runtime::MountedBundle,
 };
 
 use super::module;
@@ -34,7 +35,7 @@ fn gpu_mount(
     name: &str,
     entry: &str,
     bounds: GpuSurfaceBounds,
-) -> Result<MountedBlueprint, fret_data::BlueprintError> {
+) -> Result<MountedBundle, fret_data::BlueprintError> {
     module(GPU, sandbox(name, bounds)).mount(
         tree,
         store,
@@ -220,11 +221,7 @@ fn panicking_localizer_rolls_back_the_prepare_journal_and_preserves_the_input() 
         .mount(&mut tree, &mut store, "Main", Default::default())
         .unwrap();
     let button = mount.named_node("button").unwrap();
-    let count = mount
-        .mounted_bundle()
-        .unwrap()
-        .public_global_path("count")
-        .unwrap();
+    let count = mount.public_global_path("count").unwrap();
     let occupant = tree.occupant_id(button).unwrap();
     assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Mouse));
     let revision = store.value_revision();

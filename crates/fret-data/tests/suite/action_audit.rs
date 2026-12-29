@@ -31,7 +31,7 @@ fn mount_payload(declarations: &str, ty: &str, payload: &str) -> UiValue {
     let action = mount.host_action("audit.save").unwrap();
     assert_eq!(store.action_interner().resolve(action), Some("audit.save"));
     assert!(mount.named_node("run").is_some());
-    mount.output("draft").unwrap().clone()
+    mount.named_output("draft").unwrap().clone()
 }
 
 #[test]

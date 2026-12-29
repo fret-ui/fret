@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use fret_base::PartId;
 use fret_core::{Direction, NodeId, UiTree};
-use fret_data::{DataStore, patch::MountedBlueprint};
+use fret_data::{DataStore, runtime::MountedBundle};
 use fret_datetime::{
     CalendarLocaleLabels, CalendarOptions, CalendarSelection, CalendarSelectionMode, CalendarState,
     Date, DateConstraint, DateFilter, DateFormatSpec, DatePickerState, DateRange,
@@ -264,7 +264,7 @@ fn publish(
     publish_calendar(store, popup, picker.calendar(), labels);
 }
 
-fn calendars(tree: &mut UiTree, mount: &MountedBlueprint, dialog: NodeId) -> [DateTimeMount; 2] {
+fn calendars(tree: &mut UiTree, mount: &MountedBundle, dialog: NodeId) -> [DateTimeMount; 2] {
     let mut popup = None;
     let mut standalone = None;
     for root in mount

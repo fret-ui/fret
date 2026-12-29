@@ -235,7 +235,7 @@ impl<R> std::ops::Deref for RouteBranchMut<'_, R> {
         self.0
     }
 }
-use fret_data::{BlueprintError, DataStore, patch::MountedBlueprint};
+use fret_data::{BlueprintError, DataStore, runtime::MountedBundle};
 impl<R> RouteBranchMut<'_, R> {
     /// See [RouteHost::set_seat].
     pub fn set_seat(&mut self, seat: SeatId) {
@@ -379,7 +379,7 @@ impl<R> RouteBranchMut<'_, R> {
         project: impl FnOnce(&mut DataStore, NavigationEntryId, &R) -> Result<(), BlueprintError>,
     ) -> Result<NavigationOutcome<R>, BlueprintError>
     where
-        M: IntoIterator<Item = &'m mut MountedBlueprint>,
+        M: IntoIterator<Item = &'m mut MountedBundle>,
     {
         self.0
             .request_and_publish(outlet, intent, payload_bytes, project)
@@ -394,7 +394,7 @@ impl<R> RouteBranchMut<'_, R> {
         project: impl FnOnce(&mut DataStore, NavigationEntryId, &R) -> Result<(), BlueprintError>,
     ) -> Result<NavigationOutcome<R>, BlueprintError>
     where
-        M: IntoIterator<Item = &'m mut MountedBlueprint>,
+        M: IntoIterator<Item = &'m mut MountedBundle>,
     {
         self.0.confirm_pending_and_publish(
             outlet,

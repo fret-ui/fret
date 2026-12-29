@@ -593,11 +593,7 @@ impl<'a> MatrixSession<'a> {
                     require(!fixture.reload.is_empty(), || {
                         "fixture needs a reload source revision".into()
                     })?;
-                    let tags = ui
-                        .mounted()
-                        .ok_or(TestError::Unmounted)?
-                        .module()
-                        .custom_tags();
+                    let tags = ui.mounted().ok_or(TestError::Unmounted)?.registered_tags();
                     let load = || {
                         fixture
                             .assets

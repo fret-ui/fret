@@ -484,22 +484,16 @@ fn source_free_facade_reloads_and_inspects_without_source_locations() {
         .mount(&mut tree, &mut store, "Main", Default::default())
         .unwrap();
     let [caption, fault] = ["caption", "fault"].map(|name| mount.named_node(name).unwrap());
-    assert_eq!(mount.host_schema_hash(), hash);
+    assert_eq!(Some(mount.host_schema_hash()), hash);
     assert_eq!(
         mount.reflected_entry_ports().unwrap(),
         load(INITIAL).entry_ports("Main").unwrap()
     );
     assert_eq!(mount.source_span(caption), None);
-    assert!(
-        mount
-            .mounted_bundle()
-            .unwrap()
-            .node_source_key(caption)
-            .is_some()
-    );
+    assert!(mount.node_source_key(caption).is_some());
     assert_eq!(mount.property_source(caption, "content"), None);
     mount
-        .inspect_style(&mut tree, &mut store, Some(caption))
+        .inspect_style(&mut tree, &store, Some(caption))
         .unwrap();
     assert!(mount.style_trace(&tree, &store, caption).unwrap().any(|(_, value, _, reads)|
         value == Some(&UiValue::from("Ada")) && reads == [paths[0]]));
@@ -529,7 +523,7 @@ fn source_free_facade_reloads_and_inspects_without_source_locations() {
             .to_string()
             .contains("E609")
     );
-    assert!(Arc::ptr_eq(mount.module(), &next));
+    assert!(Arc::ptr_eq(mount.module().unwrap(), &next));
     assert_eq!(mount.reload_impact(), Some(&report));
     assert_eq!(store.get(path), Some(&"Edited".into()));
 

@@ -204,8 +204,14 @@ fn failed_binary_pool_reload_leaves_all_slots_and_paths_live() {
         [1, 2].map(|key| pool.slot_token(&key).unwrap()),
         [first, second]
     );
-    assert!(Arc::ptr_eq(pool.row_mount(&1).unwrap().module(), &original));
-    assert!(Arc::ptr_eq(pool.row_mount(&2).unwrap().module(), &original));
+    assert!(Arc::ptr_eq(
+        pool.row_mount(&1).unwrap().module().unwrap(),
+        &original
+    ));
+    assert!(Arc::ptr_eq(
+        pool.row_mount(&2).unwrap().module().unwrap(),
+        &original
+    ));
     assert_eq!(pool.row_path(&2, "label"), Some(field));
     assert!(pool.set_guarded(&tree, &mut store, second, field, "Still live".into()));
     assert_eq!(store.get(field), Some(&"Still live".into()));
@@ -292,8 +298,8 @@ fn row_pool_keeps_its_abi_pin_without_resident_slots() {
                 assert_eq!(tree.children(container).len(), usize::from(with_row));
                 if with_row {
                     let row = pool.row_mount(&1).unwrap();
-                    assert_eq!(row.host_schema_hash(), Some(hash));
-                    assert!(Arc::ptr_eq(row.module(), &compatible));
+                    assert_eq!(row.host_schema_hash(), hash);
+                    assert!(Arc::ptr_eq(row.module().unwrap(), &compatible));
                     assert_eq!(
                         store.get(pool.row_path(&1, "label").unwrap()),
                         Some(&"row".into())
@@ -339,10 +345,10 @@ fn consecutive_mount_and_pool_reloads_share_the_effective_sandbox() {
         pool.reconcile(tree, store, container, [(1, &["row".into()][..])])
             .unwrap();
     };
-    let verify = |mount: &fret_data::patch::MountedBlueprint, expected: &MountProfile| {
+    let verify = |mount: &fret_data::runtime::MountedBundle, expected: &MountProfile| {
         assert_eq!(&mount.mount_profile(), expected);
         assert_eq!(mount.sandbox_policy(), expected.sandbox_policy());
-        let runtime = mount.mounted_bundle().unwrap();
+        let runtime = &mount;
         assert_eq!(&runtime.mount_profile(), expected);
         assert_eq!(runtime.sandbox_policy(), expected.sandbox_policy());
     };
@@ -389,11 +395,11 @@ fn identical_image_reloads_changed_custom_tag_registrations() {
     mount
         .reload_module(&mut tree, &mut store, Arc::clone(&next))
         .unwrap();
-    assert!(Arc::ptr_eq(mount.module(), &next));
-    let [published] = mount.mounted_bundle().unwrap().registered_tags() else {
+    assert!(Arc::ptr_eq(mount.module().unwrap(), &next));
+    let [published] = mount.registered_tags() else {
         panic!("expected the dialog registration")
     };
-    assert!(published.is_compatible_with(&mount.module().custom_tags()[0]));
+    assert!(published.is_compatible_with(&mount.module().unwrap().custom_tags()[0]));
     assert!(!published.is_compatible_with(&original));
     assert_eq!(
         tree.focus_mode(mount.named_node("dialog").unwrap()),
@@ -455,7 +461,10 @@ fn assert_atomic_admission_failure(
     assert_eq!(pool.slot_token(&1), Some(token));
     assert_eq!(pool.row_path(&1, "label"), Some(path));
     assert_eq!(store.get(path), Some(&"Admitted".into()));
-    assert!(Arc::ptr_eq(pool.row_mount(&1).unwrap().module(), &live));
+    assert!(Arc::ptr_eq(
+        pool.row_mount(&1).unwrap().module().unwrap(),
+        &live
+    ));
 }
 
 #[test]
@@ -503,7 +512,7 @@ fn verified_binary_mount_and_pool_reload_bind_externs_actions_records_and_tokens
     .unwrap();
     let assert_bindings = |tree: &mut UiTree,
                            store: &mut DataStore,
-                           mount: &fret_data::patch::MountedBlueprint,
+                           mount: &fret_data::runtime::MountedBundle,
                            caption: &str,
                            payload: &str| {
         let node = mount.named_node("caption").unwrap();

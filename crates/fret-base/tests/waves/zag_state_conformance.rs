@@ -7,7 +7,7 @@ use fret_core::{
     input::{InputResponse, PointerPhase},
     layout::{LayoutPass, ViewportMetrics},
 };
-use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, runtime::MountedBundle};
 
 mod carousel;
 mod collection;
@@ -24,7 +24,7 @@ struct Scene {
     base: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl Scene {

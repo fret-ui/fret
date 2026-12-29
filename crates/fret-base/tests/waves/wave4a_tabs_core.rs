@@ -5,15 +5,13 @@ use fret_core::{
     ShortcutPlatform, UiAction, UiTree,
     behaviors::{Layer, LayerKind},
 };
-use fret_data::{
-    DataStore, UiValue, frame::SurfaceFrame, parse_blueprint, patch::MountedBlueprint,
-};
+use fret_data::{DataStore, UiValue, frame::SurfaceFrame, parse_blueprint, runtime::MountedBundle};
 
 struct TestUi {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl TestUi {

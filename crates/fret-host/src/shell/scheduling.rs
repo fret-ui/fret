@@ -255,9 +255,8 @@ impl HostedSurface {
         {
             return true;
         }
-        let (mut mounts, mut bundles) = app.frame_mount_group(id);
-        mounts.any(|mount| mount.has_pending_container_feedback(&self.tree, self.root))
-            || bundles.any(|bundle| bundle.has_pending_container_feedback(&self.tree, self.root))
+        app.frame_mounts(id)
+            .any(|mount| mount.has_pending_container_feedback(&self.tree, self.root))
     }
 
     pub(super) fn stage_pane(

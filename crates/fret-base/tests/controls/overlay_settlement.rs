@@ -20,7 +20,8 @@ use fret_data::{
     DataStore, UiValue,
     frame::{SurfaceFrame, SurfaceFrameInput},
     parse_blueprint,
-    patch::{MountOptions, MountedBlueprint},
+    patch::MountOptions,
+    runtime::MountedBundle,
 };
 use fret_render::DrawList;
 
@@ -93,7 +94,7 @@ export component Main() {
             },
             &mut base,
         )
-        .publish_with_bundles([&mut blueprint], [&mut mounted], |_, _, _, _| {})
+        .publish([&mut blueprint, &mut mounted], |_, _, _, _| {})
         .unwrap();
         assert!(batch.actions.is_empty());
         assert_eq!(
@@ -108,7 +109,7 @@ struct Scene {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl Scene {

@@ -14,11 +14,11 @@ use fret_core::{
 use fret_data::{
     DataStore, UiValue, ValueKey,
     patch::{
-        MountedBlueprint, VirtualAdapterError, VirtualAxis as AdapterAxis, VirtualAxisSize,
-        VirtualAxisWindow, VirtualKeyOracle, VirtualRevision, VirtualWindowItem,
-        VirtualWindowSnapshot,
+        VirtualAdapterError, VirtualAxis as AdapterAxis, VirtualAxisSize, VirtualAxisWindow,
+        VirtualKeyOracle, VirtualRevision, VirtualWindowItem, VirtualWindowSnapshot,
     },
     reflect::SmolStr,
+    runtime::MountedBundle,
 };
 use fret_render::Rect;
 
@@ -147,7 +147,7 @@ impl Marquee {
 impl Browser {
     pub(super) fn attach(
         tree: &mut UiTree,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         root: NodeId,
         row_height: f32,
     ) -> Result<Self, AssetPickerError> {
@@ -195,7 +195,7 @@ impl Browser {
         })
     }
 
-    pub(super) fn is_live(&self, tree: &UiTree, mount: &MountedBlueprint) -> bool {
+    pub(super) fn is_live(&self, tree: &UiTree, mount: &MountedBundle) -> bool {
         mount.part(self.content) == Some("result_rows")
             && tree.parent(self.content) == Some(self.root)
     }
@@ -251,7 +251,7 @@ impl Browser {
     pub(super) fn stage_window(
         &mut self,
         tree: &UiTree,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
         adapter: &str,
     ) -> Result<Option<BrowserWindow>, VirtualAdapterError> {
         let axis = self.axis();
@@ -323,7 +323,7 @@ impl Browser {
             )),
             fields: Vec::new(),
         });
-        mount.set_virtual_adapter(
+        mount.stage_virtual_adapter(
             adapter,
             VirtualWindowSnapshot::new(revision, keys, rows, None, values)?,
         )?;
@@ -335,7 +335,7 @@ impl Browser {
         &mut self,
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         window: BrowserWindow,
     ) -> Result<(), AssetPickerError> {
         self.rows.clear();

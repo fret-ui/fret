@@ -10,8 +10,7 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
 };
 use fret_data::{
-    DataStore, UiValue, ValueKey, parse_blueprint,
-    patch::{MountOptions, MountedBlueprint},
+    DataStore, UiValue, ValueKey, parse_blueprint, patch::MountOptions, runtime::MountedBundle,
 };
 
 #[derive(Debug)]
@@ -75,7 +74,7 @@ pub(super) fn window(
     .unwrap()
 }
 
-pub(super) fn mount_virtual(source: &str) -> (BaseRuntime, UiTree, DataStore, MountedBlueprint) {
+pub(super) fn mount_virtual(source: &str) -> (BaseRuntime, UiTree, DataStore, MountedBundle) {
     let program = parse_blueprint(source)
         .unwrap()
         .compile(CONTROL_TAGS)

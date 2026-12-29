@@ -1931,6 +1931,7 @@ export component Main() {
         .mounted()
         .unwrap()
         .module()
+        .unwrap()
         .fretb_bytes()
         .expect("compiled module must carry .fretb bytes")
         .to_vec();

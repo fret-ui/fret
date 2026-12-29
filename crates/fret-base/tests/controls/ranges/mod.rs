@@ -17,17 +17,15 @@ use fret_core::{
     text::TextLayoutCache,
 };
 use fret_data::{
-    DataStore, UiBlueprint, UiValue,
-    blueprint::parse_blueprint_with_tags,
-    parse_blueprint,
-    patch::{MountOptions, MountedBlueprint},
+    DataStore, UiBlueprint, UiValue, blueprint::parse_blueprint_with_tags, parse_blueprint,
+    patch::MountOptions, runtime::MountedBundle,
 };
 
 struct Surface {
     tree: UiTree,
     store: DataStore,
     runtime: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
 }
 

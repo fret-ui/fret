@@ -375,7 +375,7 @@ fn plan79_log_console_variable_scroll_filmstrip() {
         if next_visible != last_visible {
             adapter.set_visible(next_visible.clone()).unwrap();
             let next = adapter.snapshot().unwrap();
-            ui.with_mount(|_, _, _, mount| mount.set_virtual_adapter("plan79.logs", next))
+            ui.with_mount(|_, _, _, mount| mount.stage_virtual_adapter("plan79.logs", next))
                 .unwrap()
                 .unwrap();
             last_visible = next_visible;

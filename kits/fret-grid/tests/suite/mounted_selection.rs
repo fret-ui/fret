@@ -8,17 +8,15 @@ use fret_core::{
     semantics::{SemanticActionRequest, SemanticsActions, SemanticsFlags},
 };
 use fret_data::{
-    DataStore,
-    blueprint::parse_blueprint_with_tags,
-    frame::PublishedAction,
-    patch::{MountOptions, MountedBlueprint},
+    DataStore, blueprint::parse_blueprint_with_tags, frame::PublishedAction, patch::MountOptions,
+    runtime::MountedBundle,
 };
 use fret_grid::{DATA_GRID_TAG, GridItem, GridMounts, GridSection, GridSlot, RowKey};
 
 struct MountedGrid {
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     grids: GridMounts,
     node: NodeId,
     picked: PathId,

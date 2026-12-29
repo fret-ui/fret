@@ -10,7 +10,7 @@ use std::{
 
 use fret_data::{
     BlueprintError, DataStore, PathOrigin, PathPrivacy, SourceSpan, UiBlueprint, UiValue,
-    patch::{CompiledModule, MountedBlueprint},
+    patch::CompiledModule, runtime::MountedBundle,
 };
 use fret_syntax::{
     SyntaxKind as K,
@@ -127,7 +127,7 @@ impl StressFixture {
     /// ordinary flush settles these writes. Instances mounted later use authored defaults.
     pub fn install_local_state(
         &self,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         store: &mut DataStore,
     ) -> Vec<StressLimit> {
         let live: Vec<_> = mounted

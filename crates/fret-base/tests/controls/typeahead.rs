@@ -4,7 +4,7 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
     text::TextLayoutCache,
 };
-use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, parse_blueprint, runtime::MountedBundle};
 
 const SOURCE: &str = r#"
 @fret(1)
@@ -87,7 +87,7 @@ struct Scene {
     runtime: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
 }
 

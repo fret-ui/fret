@@ -6,7 +6,7 @@ use fret_core::{
     UiTree,
     layout::{LayoutPass, ViewportMetrics},
 };
-use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, runtime::MountedBundle};
 
 const NUMBER: &str = r#"
 @fret(1)
@@ -33,7 +33,7 @@ struct Ui {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl Ui {

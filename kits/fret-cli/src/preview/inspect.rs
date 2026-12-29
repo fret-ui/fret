@@ -7,7 +7,7 @@ use std::{
 
 use fret_base::BaseRuntime;
 use fret_core::{NodeId, NodeKind, UiTree, text::TextLayoutCache};
-use fret_data::{DataStore, UiBlueprint, patch::MountedBlueprint, runtime::FretBundle};
+use fret_data::{DataStore, UiBlueprint, runtime::FretBundle, runtime::MountedBundle};
 use fret_render::{Color, DrawList, Rect};
 use fret_tooling::catalog::ProjectCatalog;
 use fret_tooling::oracle::{
@@ -81,7 +81,7 @@ pub(super) fn collect_layout(
     report: &mut PreviewReport,
     tree: &UiTree,
     store: &DataStore,
-    mounted: &MountedBlueprint,
+    mounted: &MountedBundle,
     base: &BaseRuntime,
     text: &mut TextLayoutCache,
     fixture: LayoutFixture<'_>,
@@ -271,7 +271,7 @@ fn host_limits(
     report: &mut PreviewReport,
     tree: &UiTree,
     store: &DataStore,
-    mounted: &MountedBlueprint,
+    mounted: &MountedBundle,
     base: &BaseRuntime,
     catalog: &ProjectCatalog,
     resources: &Resources<'_>,
@@ -288,12 +288,7 @@ fn host_limits(
             report.limit(RUNTIME_PHASES, "host_slot", name, Some(location.clone()));
         }
         if base.control(node).is_none() {
-            let controller = if mounted
-                .module()
-                .custom_tags()
-                .iter()
-                .any(|spec| spec.tag == tag)
-            {
+            let controller = if mounted.registered_tags().iter().any(|spec| spec.tag == tag) {
                 Some(tag)
             } else {
                 mounted
@@ -348,7 +343,7 @@ fn host_limits(
 
 fn authored_texture_path<'a>(
     resources: &Resources<'a>,
-    mounted: &MountedBlueprint,
+    mounted: &MountedBundle,
     store: &DataStore,
     node: NodeId,
 ) -> Option<&'a str> {

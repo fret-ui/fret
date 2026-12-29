@@ -315,7 +315,7 @@ fn submit(
             r#"
 #[allow(dead_code)]
 impl Bindings {{
-    pub fn submit_{ident}(grant: &mut ::fret_data::patch::SubmitGrant, mount: &::fret_data::patch::MountedBlueprint,
+    pub fn submit_{ident}(grant: &mut ::fret_data::patch::SubmitGrant, mount: &::fret_data::runtime::MountedBundle,
         tree: &::fret_data::UiTree, store: &mut ::fret_data::DataStore, action: &::fret_data::UiAction, recipient: &str,
     ) -> Result<{rust}, ::fret_data::patch::SubmitReceiptError> {{
         use ::fret_data::patch::SubmitReceiptError::Mismatch;
@@ -377,7 +377,7 @@ const RECEIPT: &str = r#"
 #[allow(dead_code)]
 impl Bindings {
     /// Issue a one-use receipt for a payload-free submit trigger under a trusted grant.
-    pub fn submit_receipt(&self, grant: &mut ::fret_data::patch::SubmitGrant, mount: &::fret_data::patch::MountedBlueprint,
+    pub fn submit_receipt(&self, grant: &mut ::fret_data::patch::SubmitGrant, mount: &::fret_data::runtime::MountedBundle,
         tree: &::fret_data::UiTree, store: &mut ::fret_data::DataStore, event: &::fret_data::UiAction,
     ) -> Result<::fret_data::patch::SubmitReceipt, ::fret_data::patch::SubmitReceiptError> {
         use ::fret_data::patch::SubmitReceiptError::Mismatch;

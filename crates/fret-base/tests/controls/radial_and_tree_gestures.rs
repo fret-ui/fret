@@ -8,7 +8,7 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
     semantics::{SemanticsActions, SemanticsFlags, SemanticsRole},
 };
-use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, runtime::MountedBundle};
 
 const MOUSE: PointerId = PointerId::Mouse;
 const PRIMARY: PointerButton = PointerButton::Primary;
@@ -57,7 +57,7 @@ struct Ui {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl Ui {

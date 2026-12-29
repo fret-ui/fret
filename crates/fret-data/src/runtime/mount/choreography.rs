@@ -254,7 +254,7 @@ impl MountedBundle {
         Ok(prepared)
     }
 
-    pub(crate) fn set_choreography_clock_domain(
+    pub(crate) fn set_instance_clock_domain(
         &self,
         tree: &UiTree,
         store: &mut DataStore,
@@ -1195,7 +1195,7 @@ export component Main() {
         let instance = mount
             .scoped_instance_id(root, mount.instances[declaration.instance].state_scope)
             .ok_or(rom::INVALID)?;
-        assert!(mount.set_choreography_clock_domain(
+        assert!(mount.set_instance_clock_domain(
             &tree,
             &mut store,
             root,
@@ -1205,7 +1205,7 @@ export component Main() {
         ));
         assert!(store.set(paths[0], true.into()));
         mount.flush(&mut tree, &mut store)?;
-        assert!(mount.set_choreography_clock_domain(
+        assert!(mount.set_instance_clock_domain(
             &tree,
             &mut store,
             root,

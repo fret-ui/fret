@@ -45,7 +45,7 @@ export component Main() {
         }
         assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
         let actions: Vec<_> = store
-            .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+            .publish_frame(&mut tree, [&mut mount])
             .unwrap()
             .into_actions()
             .collect();
@@ -99,6 +99,6 @@ export component Main() {
             ),
             "{actions:?}"
         );
-        assert_eq!(mount.output("clicks"), Some(&UiValue::I64(expected)));
+        assert_eq!(mount.named_output("clicks"), Some(&UiValue::I64(expected)));
     }
 }

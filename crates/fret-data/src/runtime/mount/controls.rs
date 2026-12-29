@@ -541,18 +541,29 @@ impl MountedBundle {
     }
 
     /// Drains coalesced attachment and property changes in node ID order.
-    pub fn take_delta(&mut self) -> MountDelta {
+    pub(crate) fn take_control_delta(&mut self) -> MountDelta {
         let mut delta = MountDelta::default();
-        self.take_delta_into(&mut delta);
+        self.drain_control_changes(&mut delta);
         delta
     }
 
     /// Replaces a previously drained delta, retaining all output buffers.
-    pub fn take_delta_into(&self, delta: &mut MountDelta) {
+    pub(crate) fn drain_control_changes(&self, delta: &mut MountDelta) {
         delta.clear();
         self.lifecycle
             .control_changes
             .take_delta_into(self.root, delta);
+    }
+
+    /// Lets controllers release node state without consuming the host's final delta.
+    #[doc(hidden)]
+    pub fn pending_removals(&mut self) -> impl Iterator<Item = NodeId> + '_ {
+        self.lifecycle
+            .control_changes
+            .pending()
+            .removed
+            .iter()
+            .copied()
     }
 
     pub(super) fn take_pending_removals(&mut self) -> FxHashSet<NodeId> {

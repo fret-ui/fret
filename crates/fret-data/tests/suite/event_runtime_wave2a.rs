@@ -117,8 +117,8 @@ export component Main() {
         .mount(&mut tree, &mut store, "Main", MountOptions::default())
         .unwrap();
     let run = mount.named_node("run").unwrap();
-    assert_eq!(mount.output("clicks"), Some(&0_i64.into()));
-    assert_eq!(mount.output("finished"), Some(&false.into()));
+    assert_eq!(mount.named_output("clicks"), Some(&0_i64.into()));
+    assert_eq!(mount.named_output("finished"), Some(&false.into()));
     let checkpoint = store.action_interner().checkpoint();
 
     for (denominator, count, expected_values) in [(0, 1, vec![2]), (2, 2, vec![4, 1])] {
@@ -151,8 +151,8 @@ export component Main() {
                 ])
             );
         }
-        assert_eq!(mount.output("clicks"), Some(&UiValue::I64(count)));
-        assert_eq!(mount.output("finished"), Some(&true.into()));
+        assert_eq!(mount.named_output("clicks"), Some(&UiValue::I64(count)));
+        assert_eq!(mount.named_output("finished"), Some(&true.into()));
         assert_eq!(store.action_interner().checkpoint(), checkpoint);
     }
     assert!(

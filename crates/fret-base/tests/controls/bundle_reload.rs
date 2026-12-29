@@ -687,7 +687,7 @@ export component Main() {{
                   value| {
         let proposal = UiValue::F64(value);
         let key = send(base, tree, store, ControlEvent::Commit(proposal.clone())).unwrap();
-        let batch = store.publish_frame_with_bundles(tree, [], [mount]).unwrap();
+        let batch = store.publish_frame(tree, [mount]).unwrap();
         let commits: Vec<_> = batch
             .actions
             .iter()
@@ -864,4 +864,208 @@ export component Main() {{
         base.state(id).unwrap().port(),
         ValuePort::AuthoredControlled { .. }
     ));
+}
+
+#[test]
+fn tracked_attachment_requires_binary_property_capture() {
+    let bundle = FretBundle::compile_single_module_with_tags(
+        r#"@fret(1)
+extern readonly locked: Bool
+export component Main() { toggle &switch(disabled: locked) { frame @wire(headless::Toggle::Trigger) as part trigger } }"#,
+        CONTROL_TAGS,
+    ).unwrap();
+    for capture in [false, true] {
+        let (mut tree, mut store, mut base) =
+            (UiTree::new(), DataStore::new(), BaseRuntime::default());
+        let locked = store.path("locked");
+        assert!(store.set(locked, false.into()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_tags(CONTROL_TAGS)
+                    .with_extern_paths(&[locked])
+                    .with(|options| options.capture_properties = capture),
+            )
+            .unwrap();
+        let switch = mount.named_node("switch").unwrap();
+        assert_eq!(mount.tracks_changes(&store), capture);
+        assert_eq!(base.attach(&mut tree, &mut store, &mount).is_ok(), capture);
+        assert_eq!(base.control(switch).is_some(), capture);
+        assert!(mount.take_delta(&mut store).spawned.contains(&switch));
+        if capture {
+            assert!(store.set(locked, true.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert!(mount.take_delta(&mut store).props_changed.contains(&switch));
+        }
+    }
+}
+
+#[test]
+fn reload_refreshes_open_portal_placement_before_the_next_frame() {
+    let source = r#"@fret(1)
+export component Main() {
+    stack(w: 480dp, h: 360dp) {
+        frame &plane(w: 480dp, h: 360dp) @portal_host(space: .local, clip: .surface, modal: .surface)
+        popover(open: true) {
+            button &trigger(w: 60dp, h: 26dp) @wire(headless::Popover::Trigger) as export part trigger
+            row &panel(w: 104dp, h: 36dp) @wire(headless::Popover::Content) as export part content
+                @portal(to: &plane) @anchor_to(&trigger, placement: .bottom_start, collision: .shift, gap: 8dp)
+        }
+    }
+}"#;
+    let compile =
+        |source| FretBundle::compile_single_module_with_tags(source, CONTROL_TAGS).unwrap();
+    let (mut tree, mut store, mut base) = (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let options = BundleMountOptions::default()
+        .with_tags(CONTROL_TAGS)
+        .with(|o| o.capture_properties = true);
+    let mut mount = compile(source)
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let panel = mount.named_node("panel").unwrap();
+    let root = mount.root();
+    let layout = || {
+        LayoutPass::new(ViewportMetrics::new([480.0, 360.0])).for_root(root, RootSizing::Surface)
+    };
+    tree.layout(layout());
+    base.attach_bundle(&mut tree, &mut store, &mount).unwrap();
+    base.flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    tree.layout(layout());
+    base.sync_overlay_layout(&mut tree, root);
+    tree.layout(layout());
+    let opening = tree.opening_id(panel).unwrap();
+    let top = tree.layer_placement(panel).unwrap().bounds.y;
+    let replacement = compile(&source.replace("gap: 8dp", "gap: 28dp"));
+    base.reload_bundle(
+        &mut tree,
+        &mut store,
+        &mut mount,
+        &replacement,
+        "Main",
+        options,
+    )
+    .unwrap();
+    assert_eq!(tree.opening_id(panel), Some(opening));
+    tree.layout(layout());
+    assert_eq!(tree.layer_placement(panel).unwrap().bounds.y, top + 20.0);
+}
+
+fn bounded_sibling(
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    controls: &mut BaseRuntime,
+) -> (MountedBundle, PathId) {
+    let rows = store.path("items");
+    assert!(store.set(rows, vec![UiValue::I64(1)].into()));
+    let sibling = controls
+        .mount(
+            tree,
+            store,
+            fret_data::parse_blueprint(
+                r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() {
+    toggle &live { row @wire(headless::Toggle::Trigger) as part trigger }
+    col {
+        for group in [0] key group {
+            for item in items key item @bounded(max: 1) { frame() }
+        }
+    }
+}"#,
+            )
+            .unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    (sibling, rows)
+}
+
+#[test]
+fn retired_bundle_keeps_final_removals_until_the_next_successful_flush() {
+    let Scene {
+        mut tree,
+        mut store,
+        mut base,
+        mut mount,
+        toggle,
+        control,
+        ..
+    } = Scene::new(1, None, None);
+    let (mut sibling, rows) = bounded_sibling(&mut tree, &mut store, &mut base);
+    assert!(tree.remove_subtree(mount.root()));
+    assert!(store.set(rows, vec![UiValue::I64(1), UiValue::I64(2)].into()));
+    let mut text = fret_core::text::TextLayoutCache::new();
+    let mut paint_cache = Default::default();
+    let mut draw_list = fret_render::DrawList::new();
+    let mut surface = fret_base::UiSurfaceRuntime::new(
+        fret_data::frame::SurfaceFrame {
+            tree: &mut tree,
+            store: &mut store,
+            text: &mut text,
+            paint_cache: &mut paint_cache,
+            draw_list: &mut draw_list,
+        },
+        &mut base,
+    );
+    let error = surface
+        .flush_with_mount_deltas([&mut mount, &mut sibling], |_, _, _, _| {
+            panic!("rejected batch delivered a delta")
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("@bounded maximum"), "{error}");
+    assert!(surface.controls.state(control).is_none());
+    assert!(surface.frame.store.set(rows, vec![UiValue::I64(1)].into()));
+    let retired = mount.root_instance();
+    let mut deliveries = 0;
+    surface
+        .flush_with_mount_deltas([&mut mount, &mut sibling], |_, _, owner, delta| {
+            if owner.root_instance() == retired {
+                assert!(delta.removed.contains(&toggle));
+                deliveries += 1;
+            }
+        })
+        .unwrap();
+    assert_eq!(deliveries, 1);
+    assert!(mount.take_delta(surface.frame.store).removed.is_empty());
+}
+
+#[test]
+fn rejected_flush_retires_the_additional_controllers_in_their_own_runtime() {
+    let Scene {
+        mut tree,
+        mut store,
+        base: mut additional,
+        mut mount,
+        toggle,
+        control,
+        ..
+    } = Scene::new(1, None, None);
+    let mut primary = BaseRuntime::default();
+    let (mut sibling, rows) = bounded_sibling(&mut tree, &mut store, &mut primary);
+    let live = sibling.named_node("live").unwrap();
+    let primary_control = primary.control(live).unwrap();
+    assert!(tree.remove_subtree(mount.root()));
+    assert!(store.set(rows, vec![UiValue::I64(1), UiValue::I64(2)].into()));
+    let error = fret_base::UiSurfaceRuntime::new(
+        fret_data::frame::SurfaceFrame {
+            tree: &mut tree,
+            store: &mut store,
+            text: &mut fret_core::text::TextLayoutCache::new(),
+            paint_cache: &mut Default::default(),
+            draw_list: &mut fret_render::DrawList::new(),
+        },
+        &mut primary,
+    )
+    .flush_with_controller_mount([&mut sibling], (&mut mount, &mut additional))
+    .unwrap_err();
+    assert!(error.to_string().contains("@bounded maximum"), "{error}");
+    assert!(additional.control(toggle).is_none());
+    assert!(additional.state(control).is_none());
+    assert_eq!(primary.control(live), Some(primary_control));
+    assert!(mount.take_delta(&mut store).removed.contains(&toggle));
 }

@@ -16,7 +16,7 @@ fn render_dsl_to_rgba(
     source: &str,
     width: u32,
     height: u32,
-) -> (UiTree, fret_data::patch::MountedBlueprint, Vec<u8>) {
+) -> (UiTree, fret_data::runtime::MountedBundle, Vec<u8>) {
     let blueprint = parse_blueprint(source).expect("compile @fret(1) visual showcase");
     let mut tree = UiTree::new();
     let mut store = DataStore::new();

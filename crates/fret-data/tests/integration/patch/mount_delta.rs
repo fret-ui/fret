@@ -69,7 +69,7 @@ export component Main() {
         }
     );
     assert_eq!(
-        mounted.flush(&mut tree, &mut store).unwrap(),
+        mounted.flush_with_stats(&mut tree, &mut store).unwrap(),
         FlushStats::default()
     );
     assert_eq!(mounted.take_delta(&mut store), MountDelta::default());

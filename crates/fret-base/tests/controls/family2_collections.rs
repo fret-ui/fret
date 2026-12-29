@@ -15,7 +15,7 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, UiValue, VirtualRowPool, frame::SettlementOutcome, parse_blueprint,
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
 };
 use fret_render::Rect;
 
@@ -23,7 +23,7 @@ struct Fixture {
     tree: UiTree,
     store: DataStore,
     runtime: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl Fixture {
@@ -2267,7 +2267,7 @@ export component Main() {
         );
     };
     layout(&mut tree);
-    let find = |tree: &UiTree, store: &DataStore, mount: &MountedBlueprint, key: &str| {
+    let find = |tree: &UiTree, store: &DataStore, mount: &MountedBundle, key: &str| {
         mount
             .live_nodes()
             .find(|&n| crate::fixture::matches_key(tree, store, mount, n, key))

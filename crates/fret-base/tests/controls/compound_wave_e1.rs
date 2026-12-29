@@ -10,17 +10,12 @@ use fret_core::{
     semantics::{HasPopup, SemanticActionRequest, SemanticsActions},
     text::TextContent,
 };
-use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, runtime::MountedBundle};
 
 use super::common::{center, click_events, key_down, mount};
 use super::fixture::find_by_key;
 
-fn node(
-    tree: &UiTree,
-    store: &DataStore,
-    mounted: &MountedBlueprint,
-    key: &str,
-) -> fret_core::NodeId {
+fn node(tree: &UiTree, store: &DataStore, mounted: &MountedBundle, key: &str) -> fret_core::NodeId {
     find_by_key(tree, store, mounted, mounted.root(), key)
         .unwrap_or_else(|| panic!("missing node `{key}`"))
 }
@@ -33,7 +28,7 @@ fn flush_all(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
 ) -> Vec<UiAction> {
     let mut actions = Vec::new();
     for _ in 0..3 {
@@ -81,7 +76,7 @@ fn send_event(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
     event: InputEvent,
 ) -> Vec<UiAction> {
     base.dispatch(tree, store, mounted.root(), event, Default::default());
@@ -92,7 +87,7 @@ fn click_node(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
     target: fret_core::NodeId,
 ) -> Vec<UiAction> {
     let pt = center(tree, target);
@@ -108,7 +103,7 @@ fn set_query(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
     query_path: fret_data::PathId,
     text: &str,
 ) {

@@ -1039,14 +1039,8 @@ pub(super) fn publish_accessibility(
     bridge.begin_virtual_viewport_publish();
     app.publish_virtual_viewports(surface, ui, bridge);
     ui.publish_mounted_virtual_viewports_inner(bridge);
-    {
-        let (mounts, bundles) = app.frame_mount_group(surface);
-        for mount in mounts {
-            ui.publish_blueprint_virtual_viewports(mount, bridge);
-        }
-        for bundle in bundles {
-            ui.publish_bundle_virtual_viewports(bundle, bridge);
-        }
+    for mount in app.frame_mounts(surface) {
+        ui.publish_bundle_virtual_viewports(mount, bridge);
     }
     bridge.finish_auto_virtual_viewport_pass();
     let target = GraftTarget {

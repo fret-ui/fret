@@ -165,7 +165,7 @@ impl Scene {
     fn flush(&mut self) -> PublishedBatch {
         let batch = self
             .store
-            .publish_frame_with_bundles(&mut self.tree, [], [&mut self.mount])
+            .publish_frame(&mut self.tree, [&mut self.mount])
             .unwrap();
         self.base
             .flush_bundle(&mut self.tree, &mut self.store, &mut self.mount)

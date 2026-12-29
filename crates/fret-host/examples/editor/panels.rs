@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use super::{
     CONSOLE, CONTROL_TAGS, DataStore, HistoryDirection, HostedSurface, InputEvent, InputResponse,
-    MountedBlueprint, PREVIEW, SCENE, SurfaceId, TextLayoutCache, UiBlueprint, WorkbenchInspector,
+    MountedBundle, PREVIEW, SCENE, SurfaceId, TextLayoutCache, UiBlueprint, WorkbenchInspector,
     find,
     model::{AssetUse, DOCUMENT, Document, DocumentStore},
     mount_surface, set_label, studio,
@@ -348,7 +348,7 @@ pub struct Instance {
     pub key: ExternalKey,
     pub title: String,
     pub binding: DocumentBinding,
-    pub mount: MountedBlueprint,
+    pub mount: MountedBundle,
     pub content: Content,
     published: Option<(DocumentId, u64, u64, (u64, u64))>,
     pub parked: Option<Box<HostedSurface>>,
@@ -395,7 +395,7 @@ impl Instance {
         }
     }
 
-    pub fn mounts(&mut self) -> [Option<&mut MountedBlueprint>; 3] {
+    pub fn mounts(&mut self) -> [Option<&mut MountedBundle>; 3] {
         let skin = match &mut self.content {
             Content::Inspector(inspector) => Some(inspector.skin_mount()),
             _ => None,

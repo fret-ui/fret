@@ -134,7 +134,7 @@ pub fn compile_fixture(
             return Ok(hit);
         }
         // Binary `.fretb` disk reloads strip source-module provenance needed by
-        // `MountedBlueprint::state_path(None, ...)` for module-level state/computed items.
+        // `MountedBundle::state_path(None, ...)` for module-level state/computed items.
         // Keep those fixtures on the source-backed RAM cache instead of degrading on disk hit.
         let disk_cache = !has_module_state_or_computed(files);
         let entry = disk_cache

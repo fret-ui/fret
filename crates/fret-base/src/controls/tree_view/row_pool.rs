@@ -353,7 +353,7 @@ impl TreeView {
     }
 
     /// Borrows the blueprint mount currently serving the row's text address.
-    pub fn row_mount(&self, key: &TextRowKey) -> Option<&MountedBlueprint> {
+    pub fn row_mount(&self, key: &TextRowKey) -> Option<&MountedBundle> {
         self.rows
             .as_ref()?
             .pool
@@ -361,7 +361,7 @@ impl TreeView {
     }
 
     /// Iterates resident template mounts, including parked slots with no key.
-    pub fn row_slots(&self) -> impl Iterator<Item = (Option<&TextRowKey>, &MountedBlueprint)> + '_ {
+    pub fn row_slots(&self) -> impl Iterator<Item = (Option<&TextRowKey>, &MountedBundle)> + '_ {
         self.rows.iter().flat_map(|rows| {
             rows.pool.slots().map(|(key, mount)| {
                 (

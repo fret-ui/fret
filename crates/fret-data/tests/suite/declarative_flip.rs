@@ -76,7 +76,7 @@ impl Scene {
             paint_cache: &mut self.paint,
             draw_list: &mut self.draw,
         }
-        .finish_with_bundle_context(
+        .finish_with_mount_context(
             SurfaceFrameInput::new(
                 self.mount.root(),
                 ViewportMetrics::new([400.0, 300.0]),

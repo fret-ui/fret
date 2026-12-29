@@ -185,9 +185,7 @@ fn exercise_consumer(fretb: &[u8]) -> Result<(), Box<dyn Error>> {
             SurfaceFrameInput::new(mount.root(), ViewportMetrics::new(logical_size), scale, dt);
         ui.step_bundle(&mut mount, input)?;
 
-        let published = ui
-            .runtime()
-            .publish_with_bundles([], [&mut mount], |_, _, _, _| {})?;
+        let published = ui.publish_bundle(&mut mount)?;
         for raw in published.into_actions() {
             if let Some(Action::HudCast(slot_id)) = bindings.decode_action(&raw) {
                 game_world.try_cast(slot_id);

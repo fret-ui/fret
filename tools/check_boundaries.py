@@ -313,10 +313,14 @@ AMBIENT_METHODS = {
 RUNTIME_API = re.compile(r"\b(?:Instant|SystemTime|fs|" + "|".join(sorted(AMBIENT_METHODS)) + r")\b")
 
 
-def source_tokens(source: str, pattern: re.Pattern[str], position: int = 0) -> Iterator[tuple[str, int]]:
+def source_tokens(
+    source: str, pattern: re.Pattern[str], position: int = 0, *, include_docs: bool = False,
+) -> Iterator[tuple[str, int]]:
     while (match := pattern.search(source, position)) is not None:
         position = match.end()
         if match.lastgroup == "line":
+            if include_docs and match[0].startswith(("///", "//!")) and not match[0].startswith("////"):
+                yield match[0], match.start()
             continue
         if match.lastgroup == "block":
             depth = 1
@@ -339,8 +343,8 @@ def source_tokens(source: str, pattern: re.Pattern[str], position: int = 0) -> I
         yield source[match.start():position], match.start()
 
 
-def rust_tokens(source: str) -> Iterator[tuple[str, int]]:
-    for token, offset in source_tokens(source, RUST_TOKEN):
+def rust_tokens(source: str, *, include_docs: bool = False) -> Iterator[tuple[str, int]]:
+    for token, offset in source_tokens(source, RUST_TOKEN, include_docs=include_docs):
         if token.startswith("r#") and token[2:].isidentifier():
             token = token[2:]
         yield token, offset
@@ -4011,7 +4015,7 @@ EXISTING_LITERAL_SEAMS = {
         "LayoutIssue": "node : NodeId, kind : LayoutIssueKind, finding : OracleFinding",
         "LayoutNode": "node : NodeId, position : LayoutPosition, bounds : Option < Rect >",
         "LayoutSource": (
-            "store : & ' a DataStore, mount : & ' a MountedBlueprint, blueprint : Option < & ' a UiBlueprint "
+            "store : & ' a DataStore, mount : & ' a MountedBundle, blueprint : Option < & ' a UiBlueprint "
             ">, uri : & ' a str"
         ),
     },
@@ -4082,7 +4086,7 @@ EXISTING_LITERAL_SEAMS = {
             ": Vec < PrivacyChange >, privacy_generation : Change < u64 >, gpu_quota : Option < Change < "
             "GpuAdmissionBudget > >"
         ),
-        "PatchPreview": "tree : UiTree, store : DataStore, mount : MountedBlueprint",
+        "PatchPreview": "tree : UiTree, store : DataStore, mount : MountedBundle",
         "PresentationChange": "node : NodeId, property : String, change : Change < Option < PresentationProperty > >",
         "PresentationProperty": "origin : & ' static str, value_digest : String, dependencies : Vec < String >",
         "PrivacyChange": "path : String, change : Change < Option < bool > >",
@@ -6283,7 +6287,37 @@ def check_node_lifecycle(sources: Mapping[Path, str], errors: list[str]) -> None
             errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {message}")
 
 
+def check_mounted_bundle(sources: Mapping[Path, str], errors: list[str]) -> None:
+    """Keep the retired mount name confined to its alias and accessibility tests."""
+    exceptions = {
+        "crates/fret-data/src/patch/reconcile.rs": "pub type MountedBlueprint = MountedBundle;",
+        "crates/fret-data/src/patch/mod.rs": "pub use reconcile::MountedBlueprint;",
+    }
+    consumers = {
+        "crates/fret-a11y/tests/suite/base_controls.rs",
+        "crates/fret-a11y/tests/suite/live_controls.rs",
+    }
+    for path, source in sources.items():
+        if path.suffix != ".rs" or "MountedBlueprint" not in source:
+            continue
+        name = path.relative_to(ROOT).as_posix()
+        allowed = exceptions.get(name)
+        previous = None
+        for token, offset in rust_tokens(source, include_docs=True):
+            # Include rustdoc references and Rust literals used to generate binding code.
+            if "MountedBlueprint" in token and (match := re.search(r"\bMountedBlueprint\b", token)):
+                line = source.count("\n", 0, offset + match.start()) + 1
+                if previous == "struct" and token == "MountedBlueprint":
+                    errors.append(f"{name}:{line}: struct MountedBlueprint must not be restored")
+                elif allowed and source.splitlines()[line - 1].strip() == allowed:
+                    allowed = None
+                elif name not in consumers:
+                    errors.append(f"{name}:{line}: use MountedBundle instead of MountedBlueprint")
+            previous = token
+
+
 def check_rust_sources(files: SourceFiles, errors: list[str]) -> None:
+    check_mounted_bundle({path: files.read(path) for path in files.walk((".",)) if path.suffix == ".rs"}, errors)
     check_node_lifecycle(files.rust_sources(ROOT / "crates/fret-data/src/runtime/mount"), errors)
     check_editor_contracts({**files.rust_sources(ROOT / "crates"), **files.rust_sources(ROOT / "kits")}, errors)
     check_compiler_cst(files.rust_sources(ROOT / "crates/fret-compiler/src"), errors)

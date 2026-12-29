@@ -18,7 +18,8 @@ use fret_core::{
 use fret_data::{
     BlueprintError, ColorScheme, DataStore, IntoCanonical, SurfaceEnvironment, UiBlueprint,
     frame::SurfaceFrameInput,
-    patch::{CustomTagSpec, MountDelta, MountOptions, MountedBlueprint},
+    patch::{CustomTagSpec, MountDelta, MountOptions},
+    runtime::MountedBundle,
 };
 use fret_host::{
     AppHost, HostWindowId, LiveMount, SurfaceId,
@@ -242,7 +243,7 @@ impl TableShowcaseApp {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         delta: &MountDelta,
     ) {
         self.tables
@@ -1314,7 +1315,7 @@ impl HostApp for TableShowcaseApp {
         runtime: &mut UiSurfaceRuntime<'_>,
         mount: &mut LiveMount,
     ) -> std::result::Result<(), BlueprintError> {
-        mount.flush_with_mount_deltas(runtime, ([], []), |tree, store, source, delta| {
+        mount.flush_with_mount_deltas(runtime, [], |tree, store, source, delta| {
             self.apply_mount_delta(tree, store, source, delta);
         })?;
         if runtime.is_layout_feedback() {
@@ -1791,7 +1792,7 @@ fn build_showcase() -> Result<(TableShowcaseApp, Box<HostedSurface>)> {
     let bindings = Bindings::bind_mount(&mount, &tree, &mut store)?;
     let mut ui = Box::new(HostedSurface::from_live_mount(tree, store, controls, mount));
     let mut app = TableShowcaseApp::new(bindings);
-    let (tree, store, _, source) = ui.source_parts_mut().ok_or("missing table source")?;
+    let (tree, store, _, source) = ui.mount_parts_mut().ok_or("missing table source")?;
     let delta = source.take_delta(store);
     app.apply_mount_delta(tree, store, source, &delta);
     app.configure_initial_table()?;

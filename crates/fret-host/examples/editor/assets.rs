@@ -8,10 +8,7 @@ use fret_core::{
     paint::{PaintOverlay, PaintOverlayContext},
     runtime::ThemeContextId,
 };
-use fret_data::{
-    DataStore,
-    patch::{MountedBlueprint, VirtualRowPool},
-};
+use fret_data::{DataStore, patch::VirtualRowPool, runtime::MountedBundle};
 use fret_grid::{Cell, Grid, GridItem, GridLayout, GridSection, RowKey};
 use fret_host::session::HostedSurface;
 use fret_render::{BorderWidths, Color, DrawList, QuadPaint, Rect};
@@ -203,7 +200,7 @@ impl AssetBrowser {
         tree: &mut UiTree,
         store: &mut DataStore,
         controls: &mut BaseRuntime,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
     ) -> Result<()> {
         // This also runs between Core dispatch and delivery of a captured Up.
         // A retired capture alone cannot distinguish that release from a cancel.

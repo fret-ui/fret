@@ -12,7 +12,6 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, UiBlueprint, UiValue,
-    patch::MountedBlueprint,
     runtime::{BundleMountOptions, FretBundle, MountedBundle},
 };
 
@@ -30,7 +29,7 @@ fn layout(tree: &mut UiTree) {
     tree.layout(LayoutPass::new(ViewportMetrics::new([640.0, 480.0])));
 }
 
-fn node(tree: &UiTree, store: &DataStore, mounted: &MountedBlueprint, key: &str) -> NodeId {
+fn node(tree: &UiTree, store: &DataStore, mounted: &MountedBundle, key: &str) -> NodeId {
     find_by_key(tree, store, mounted, mounted.root(), key)
         .unwrap_or_else(|| panic!("missing node `{key}`"))
 }
@@ -39,7 +38,7 @@ fn flush_all(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
 ) -> Vec<UiAction> {
     let root = mounted.root();
     let mut actions = Vec::new();
@@ -61,7 +60,7 @@ fn click_node(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
     target: NodeId,
 ) -> Vec<UiAction> {
     let root = mounted.root();
@@ -76,7 +75,7 @@ fn press_key(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
     key: KeyCode,
 ) -> Vec<UiAction> {
     let root = mounted.root();
@@ -117,7 +116,7 @@ fn advance_until_settled(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
     frame: &mut u64,
     step: Duration,
     steps: usize,
@@ -165,7 +164,7 @@ fn text_of(tree: &UiTree, id: NodeId) -> Option<String> {
 pub(super) fn mount_app_source(
     source: &str,
     store: DataStore,
-) -> (BaseRuntime, UiTree, DataStore, MountedBlueprint) {
+) -> (BaseRuntime, UiTree, DataStore, MountedBundle) {
     let blueprint = app_package_blueprint(source);
     let mut tree = UiTree::new();
     let mut store = store;

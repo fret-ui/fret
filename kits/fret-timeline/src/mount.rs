@@ -6,7 +6,7 @@ use fret_base::BaseRuntime;
 use fret_core::{
     EditPhase, NodeId, OccupantId, PathId, TransactionId, UiTree, UiValue, layout::Length,
 };
-use fret_data::{BlueprintError, DataStore, patch::MountedBlueprint, store::StoreId};
+use fret_data::{BlueprintError, DataStore, runtime::MountedBundle, store::StoreId};
 use fret_render::Rect;
 
 use crate::{
@@ -29,7 +29,7 @@ pub struct TimelinePanes {
 impl TimelinePanes {
     pub fn bind(
         tree: &UiTree,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         dope_sheet: Option<NodeId>,
         curve_editor: Option<NodeId>,
     ) -> Self {
@@ -349,7 +349,7 @@ impl TimelineMount {
         runtime: &mut BaseRuntime,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounted: &mut MountedBlueprint,
+        mounted: &mut MountedBundle,
     ) -> Result<(), BlueprintError> {
         self.publish(timeline, store, pane);
         runtime.flush(tree, store, mounted)

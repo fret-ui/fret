@@ -275,8 +275,8 @@ fn mounted_authored_tree_heap() {
         for (part, bytes, limit) in [
             ("UiTree before layout", tree_before_layout, 8_350_000),
             ("UiTree after layout", tree_after_layout, 8_600_000),
-            ("MountedBlueprint", mounted_release_bytes, 20_800_000), // 20_734_284 B
-            ("DataStore", store_release_bytes, 9_600_000),           // 9_539_364 B
+            ("MountedBundle", mounted_release_bytes, 20_800_000), // 20_734_284 B
+            ("DataStore", store_release_bytes, 9_600_000),        // 9_539_364 B
             (
                 "Compiled module and source",
                 module_release_bytes,
@@ -294,7 +294,7 @@ fn mounted_authored_tree_heap() {
         tree_after_layout as f64 / NODE_COUNT as f64,
     );
     println!(
-        "Full mount: {full_before_layout} B before layout, {full_after_layout} B after layout (UiTree {tree_after_layout}, MountedBlueprint {mounted_release_bytes}, DataStore {store_release_bytes}, compiled module and source {module_release_bytes})",
+        "Full mount: {full_before_layout} B before layout, {full_after_layout} B after layout (UiTree {tree_after_layout}, MountedBundle {mounted_release_bytes}, DataStore {store_release_bytes}, compiled module and source {module_release_bytes})",
     );
     for (column, bytes) in &compact_heap.columns {
         println!("  {column:36} {bytes:>10} B");
@@ -378,10 +378,10 @@ export component Main() {
             )
             .unwrap();
             assert!(!draws.glyphs().is_empty());
-            assert_eq!(mounted.output("value"), Some(&"0.00 ms".into()));
+            assert_eq!(mounted.named_output("value"), Some(&"0.00 ms".into()));
             let label = mounted.named_node("label").unwrap();
             mounted.unmount(&mut tree, &mut store);
-            assert!(mounted.output("value").is_none());
+            assert!(mounted.named_output("value").is_none());
             assert!(tree.kind(label).is_none());
             assert!(tree.is_empty());
             text.prune_removed(&tree);

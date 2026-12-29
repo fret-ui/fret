@@ -29,7 +29,18 @@ fn cross_process_source_fidelity_and_recovery() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     fs::create_dir(root.join("fret-ui-icons")).unwrap();
-    let cache = root.join("fret-test-blueprint-cache");
+    let namespaces = || {
+        fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("fret-example-blueprints-")
+            })
+            .collect::<Vec<_>>()
+    };
     let run = |flag: Option<&str>| {
         let mut cmd = Command::new(env::current_exe().unwrap());
         cmd.env(CHILD, "1")
@@ -54,15 +65,27 @@ fn cross_process_source_fidelity_and_recovery() {
     };
     for flag in ["FRET_NO_TEST_CACHE", "FRET_WORKBENCH_STACK_CHILD"] {
         run(Some(flag));
-        assert!(!cache.exists());
+        assert!(namespaces().is_empty());
     }
     run(None);
     if !package::cache_enabled() {
-        assert!(!cache.exists());
+        assert!(namespaces().is_empty());
         return;
     }
+    let namespaces = namespaces();
+    let [namespace] = namespaces.as_slice() else {
+        panic!("expected one cache namespace, got {namespaces:?}");
+    };
+    let generations: Vec<_> = fs::read_dir(namespace)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    let [cache] = generations.as_slice() else {
+        panic!("expected one executable generation, got {generations:?}");
+    };
     let entries = || {
-        fs::read_dir(&cache)
+        fs::read_dir(cache)
             .unwrap()
             .map(|e| e.unwrap().path())
             .filter(|p| p.extension().is_some_and(|e| e == "fretb"))

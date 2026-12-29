@@ -227,7 +227,7 @@ fn wire_reload_retires_only_editors_whose_role_changes() {
         let mut mount = editors(before)
             .mount("Main", &mut tree, &mut store, options)
             .unwrap();
-        mount.take_delta();
+        mount.take_delta(&mut store);
         let nodes = ["first", "second", "other"].map(|name| {
             let node = mount.named_node(name).unwrap();
             assert_eq!(mount.wire_attachment(node).is_some(), before == Some(name));
@@ -261,7 +261,7 @@ fn wire_reload_retires_only_editors_whose_role_changes() {
         mount
             .reload(&editors(after), "Main", &mut tree, &mut store, options)
             .unwrap();
-        let delta = mount.take_delta();
+        let delta = mount.take_delta(&mut store);
         let changed = |name| (before == Some(name)) != (after == Some(name));
         for (name, node, occupant) in nodes {
             assert_eq!(mount.named_node(name), Some(node));

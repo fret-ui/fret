@@ -11,7 +11,7 @@ use fret_core::{
     layout::{AxisSizing, LayoutPass, Length, ViewportMetrics},
     text::TextLayoutCache,
 };
-use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, parse_blueprint, runtime::MountedBundle};
 
 const TABS: &str = r#"
 @fret(1)
@@ -59,7 +59,7 @@ struct Ui {
     tree: UiTree,
     store: DataStore,
     runtime: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
 }
 

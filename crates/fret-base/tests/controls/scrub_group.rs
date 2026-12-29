@@ -7,7 +7,7 @@ use fret_core::{
     input::PointerPhase,
     layout::{LayoutPass, ViewportMetrics},
 };
-use fret_data::{DataStore, UiValue, expr::VectorChannel, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, expr::VectorChannel, runtime::MountedBundle};
 
 const SKIN: &str = r#"
 @fret(1)
@@ -49,7 +49,7 @@ struct Ui {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     controls: [ControlId; 4],
 }
 

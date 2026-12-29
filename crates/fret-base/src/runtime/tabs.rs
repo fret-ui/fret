@@ -13,9 +13,8 @@ use fret_data::{
     DataStore, PathId, PathOrigin, UiValue, WriterAuthority,
     expr::VectorChannel,
     frame::SettlementOutcome,
-    patch::{
-        ControllerCandidate, ControllerProjections, MountDelta, MountedBlueprint, SubtreeBindings,
-    },
+    patch::{ControllerCandidate, ControllerProjections, MountDelta, SubtreeBindings},
+    runtime::MountedBundle,
 };
 use smallvec::SmallVec;
 
@@ -485,7 +484,7 @@ impl BaseRuntime {
     pub(super) fn release_mount_tab_close_widths(
         &mut self,
         tree: &mut UiTree,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
     ) {
         let Some(controls) = self.mount_controls.get(&mount.root_instance()) else {
             return;

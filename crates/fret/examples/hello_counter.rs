@@ -10,7 +10,6 @@ use fret::{
     base::{BaseRuntime, CONTROL_TAGS},
     data::{
         DataStore,
-        patch::MountedBlueprint,
         runtime::{BundleMountOptions, FretBundle, MountedBundle},
     },
     host::{
@@ -135,14 +134,8 @@ struct CounterApp {
 }
 
 impl HostApp for CounterApp {
-    fn frame_mount_group(
-        &mut self,
-        _id: SurfaceId,
-    ) -> (
-        impl Iterator<Item = &mut MountedBlueprint>,
-        impl Iterator<Item = &mut MountedBundle>,
-    ) {
-        (std::iter::empty(), std::iter::once(&mut self.bundle))
+    fn frame_mounts(&mut self, _id: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
+        std::iter::once(&mut self.bundle)
     }
 }
 

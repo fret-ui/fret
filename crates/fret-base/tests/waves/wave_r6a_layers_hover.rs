@@ -10,7 +10,7 @@ use fret_core::{
     input::PointerPhase,
     layout::{LayoutPass, ViewportMetrics},
 };
-use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, runtime::MountedBundle};
 
 const PRIMARY_MOUSE: InputDeviceId = InputDeviceId(41);
 const SECONDARY_MOUSE: InputDeviceId = InputDeviceId(42);
@@ -31,7 +31,7 @@ struct Scene {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl Scene {

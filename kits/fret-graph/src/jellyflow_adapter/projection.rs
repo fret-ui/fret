@@ -25,8 +25,7 @@ use super::JellyflowFretBridge;
 use fret_base::{ControlProjector, MountedParts, Projection};
 use fret_core::{NodeId, UiTree};
 use fret_data::{
-    DataStore, PathId, PathOrigin, UiValue,
-    patch::{InstanceId, MountedBlueprint},
+    DataStore, PathId, PathOrigin, UiValue, patch::InstanceId, runtime::MountedBundle,
     store::StoreId,
 };
 use jellyflow::{CanvasPoint, ConnectionRejection, PathCommand};
@@ -297,7 +296,7 @@ impl GraphBinding {
     pub fn bind(
         tree: &mut UiTree,
         store: &DataStore,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         node: NodeId,
         path: PathId,
     ) -> Option<Self> {
@@ -305,8 +304,7 @@ impl GraphBinding {
             || store.origin(path) != Some(PathOrigin::Host)
             || store.public_value(path).is_none()
             || !mounted
-                .module()
-                .custom_tags()
+                .registered_tags()
                 .iter()
                 .any(|tag| tag.is_compatible_with(&GRAPH_CANVAS_TAG))
         {
@@ -327,7 +325,7 @@ impl GraphBinding {
         bridge: &JellyflowFretBridge<N, E, P>,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
     ) -> bool {
         let root = self.parts.root();
         if bridge.pane.node != root

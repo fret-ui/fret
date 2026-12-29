@@ -13,7 +13,7 @@ use fret_core::{
     semantics::{SemanticActionRequest, SemanticsActions, SemanticsNode, SemanticsNumeric},
     text::{Blob, GenericFamily, TextLayoutCache},
 };
-use fret_data::{DataStore, frame::SurfaceFrameInput, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, frame::SurfaceFrameInput, parse_blueprint, runtime::MountedBundle};
 use fret_host::{
     SurfaceId,
     a11y::{Accessibility, GraftTarget},
@@ -244,7 +244,7 @@ impl HostApp for SemanticHost {
 
 struct HostedAccessibility {
     ui: HostedSurface,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     bridge: Accessibility,
     text: TextLayoutCache,
 }
@@ -1852,7 +1852,7 @@ export component Main() {
     // Scroll to 100..104 with sticky row 0 and pinned focused row 1!
     let _ = ui.tree.set_scroll_offset(list, [0.0, 100.0 * 32.0]);
     {
-        let (tree, store, _, bundle) = ui.bundle_parts_mut().unwrap();
+        let (tree, store, _, bundle) = ui.mount_parts_mut().unwrap();
         bundle
             .set_virtual_adapter(
                 tree,
@@ -1889,7 +1889,7 @@ export component Main() {
     }
     let old_stub_id = *items_parent.children().last().unwrap();
     {
-        let (tree, store, _, bundle) = ui.bundle_parts_mut().unwrap();
+        let (tree, store, _, bundle) = ui.mount_parts_mut().unwrap();
         bundle
             .set_virtual_adapter(
                 tree,

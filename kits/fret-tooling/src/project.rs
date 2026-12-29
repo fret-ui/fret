@@ -471,7 +471,7 @@ impl ProjectCompilation {
         self.sources.get(&root.join(manifest.exports.get(&export)?))
     }
 
-    /// Builds a source-backed adapter for consumers needing `MountedBlueprint` and bindgen metadata.
+    /// Builds a source-backed adapter for consumers needing `MountedBundle` and bindgen metadata.
     pub fn blueprint(&self) -> Result<Option<UiBlueprint>, BlueprintError> {
         let Some(bundle) = self.bundle().filter(|_| self.abi.is_some()) else {
             return Ok(None);

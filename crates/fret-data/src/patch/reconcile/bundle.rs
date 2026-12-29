@@ -1,7 +1,7 @@
 use super::*;
 use crate::patch::BundleHostBindings;
 use crate::runtime::{
-    BundleAction, BundleEntryPort, BundleError, BundleMountOptions, FretBundle,
+    BundleAction, BundleError, BundleMountOptions, FretBundle,
     mount::{BundleReconcile, PreparedBundleUpdate, ReconcileAdmission, ReloadInputSeats},
 };
 use fret_loader::{EntryPortDesc, EntryPortKind, NominalTypeKind, blake3_64};
@@ -241,7 +241,7 @@ impl HostTypeView<'_> {
     }
 }
 
-impl MountedBlueprint {
+impl MountedBundle {
     /// Selects the clock for future choreography edges in a live template instance.
     #[must_use]
     pub fn set_choreography_clock_domain(
@@ -252,73 +252,11 @@ impl MountedBlueprint {
         name: &str,
         clock: fret_core::ClockDomain,
     ) -> bool {
-        self.mounted_bundle().is_some_and(|mount| {
-            mount.set_choreography_clock_domain(
-                tree,
-                store,
-                self.root_instance(),
-                instance,
-                name,
-                clock,
-            )
-        })
+        self.set_instance_clock_domain(tree, store, self.root_instance(), instance, name, clock)
     }
-    /// Publishes bindings resumed when a controller reactivates a panel or reverses an exit.
-    #[doc(hidden)]
-    pub fn publish_resumed_bindings(&mut self, tree: &mut UiTree, store: &mut DataStore) -> bool {
-        if self.check_owner(tree, store).is_err() || self.ensure_mounted(store).is_err() {
-            return false;
-        }
-        let Some(mount) = self.mounted_bundle_mut() else {
-            return false;
-        };
-        if !mount.needs_resumption(tree, store) {
-            return false;
-        }
-        self.source_info_mut().bundle_projection_error = mount.flush_projection(tree, store).err();
-        self.inner.finish_control_update(store);
-        true
-    }
-
-    /// Publishes style resumed by an admitted controller change.
-    #[doc(hidden)]
-    pub fn commit_resumed_bindings(&mut self, tree: &mut UiTree, store: &mut DataStore) -> bool {
-        if self.ensure_mounted(store).is_err()
-            || !self
-                .mounted_bundle_mut()
-                .is_some_and(|mount| mount.commit_resumed_bindings(tree, store))
-        {
-            return false;
-        }
-        self.inner.finish_control_update(store);
-        true
-    }
-
     /// Returns the most recent bundle projection failure, if any.
     pub fn bundle_projection_error(&self) -> Option<&BundleError> {
-        self.source_info().bundle_projection_error.as_ref()
-    }
-
-    /// The retained binary mount for runtime inspection, if still live.
-    pub(super) fn mounted_bundle_mut(&mut self) -> Option<&mut MountedBundle> {
-        (self.inner.root() != NodeId::default()).then_some(&mut self.inner)
-    }
-    /// Borrows the retained runtime while the entry is mounted.
-    pub fn mounted_bundle(&self) -> Option<&MountedBundle> {
-        (self.inner.root() != NodeId::default()).then_some(&self.inner)
-    }
-
-    /// The host ABI fingerprint of the mounted image, if still live.
-    pub fn host_schema_hash(&self) -> Option<[u8; 16]> {
-        self.mounted_bundle().map(MountedBundle::host_schema_hash)
-    }
-
-    /// Names and type information for the mounted entry's ABI ports.
-    pub fn reflected_entry_ports(
-        &self,
-    ) -> std::result::Result<Vec<BundleEntryPort<'_>>, BundleError> {
-        self.mounted_bundle()
-            .map_or_else(|| Ok(Vec::new()), MountedBundle::reflected_entry_ports)
+        self.source_mount.as_ref()?.bundle_projection_error.as_ref()
     }
 
     /// Looks up an entry port by its authored name and direction.
@@ -331,20 +269,9 @@ impl MountedBlueprint {
     }
 
     /// Reads the last projected value of a named entry output.
-    pub fn output(&self, name: &str) -> Option<&UiValue> {
+    pub fn named_output(&self, name: &str) -> Option<&UiValue> {
         let port = self.entry_port(name, EntryPortKind::Out)?;
-        self.mounted_bundle()?.output(port.port_id)
-    }
-
-    pub(super) fn bundle_error(&self, error: impl std::fmt::Display) -> crate::BlueprintError {
-        self.source_info().bundle_error(error)
-    }
-    pub(super) fn bundle_source_error(
-        &self,
-        source: &UiBlueprint,
-        error: impl std::fmt::Display,
-    ) -> crate::BlueprintError {
-        self.source_info().bundle_source_error(source, error)
+        self.output(port.port_id)
     }
 }
 
@@ -499,7 +426,7 @@ export component Main() {
             .mount(&mut tree, &mut store, "Main", MountOptions::default())
             .unwrap();
         view.flush(&mut tree, &mut store).unwrap();
-        let generation = view.mounted_bundle().unwrap().structure_generation();
+        let generation = view.structure_generation();
         let nodes = ["direct", "skin_reader", "same_schema", "other", "masked"]
             .map(|name| view.named_node(name).unwrap());
 
@@ -510,7 +437,7 @@ export component Main() {
         ] {
             view.set_themes(&mut tree, &mut store, theme.map(SmolStr::new))
                 .unwrap();
-            let bundle = view.mounted_bundle().unwrap();
+            let bundle = &view;
             assert_eq!(bundle.structure_generation(), generation);
             assert_eq!(bundle.last_flush_node_count(), 2);
             assert_eq!(
@@ -529,10 +456,7 @@ export component Main() {
         view.set_themes(&mut tree, &mut store, ["pale".into(), "reveal".into()])
             .unwrap();
         assert!(view.named_node("revealed").is_some());
-        assert_ne!(
-            view.mounted_bundle().unwrap().structure_generation(),
-            generation
-        );
+        assert_ne!(view.structure_generation(), generation);
         assert_eq!(view.named_node("direct"), Some(nodes[0]));
     }
 
@@ -890,7 +814,7 @@ export component Main() {
         use crate::{ColorScheme, SurfaceEnvironment};
         use fret_core::layout::ViewportMetrics;
 
-        // 1. Inherited theme switch via `MountedBlueprint::set_themes` snaps immediately!
+        // 1. Inherited theme switch via `MountedBundle::set_themes` snaps immediately!
         let theme_src = r##"@fret(1)
 tokens Palette { bg: Color = #ffffff }
 theme night for Palette { bg = #0d1117 }
@@ -912,7 +836,7 @@ export component Main() {
         assert_eq!(
             tree.style(node).unwrap().background,
             Color::from_hex("#0d1117").unwrap(),
-            "MountedBlueprint::set_themes must snap color transition immediately"
+            "MountedBundle::set_themes must snap color transition immediately"
         );
         assert!(!tree.has_active_animations());
 
@@ -1034,16 +958,14 @@ impl SourceMount {
         self: Box<Self>,
         mut mount: MountedBundle,
         store: &mut DataStore,
-    ) -> MountedBlueprint {
+    ) -> MountedBundle {
+        let token = self.registration.token;
         mount.source_mount = Some(self);
-        let mut handle = MountedBlueprint {
-            inner: Box::new(mount),
-        };
-        for (node, host) in handle.tracked_nodes() {
-            store.track_mount_node(handle.token(), node, host);
+        for (node, host) in mount.tracked_nodes() {
+            store.track_mount_node(token, node, host);
         }
-        handle.inner.finish_control_update(store);
-        handle
+        mount.finish_control_update(store);
+        mount
     }
     pub(super) fn mount_bundle(
         mut self: Box<Self>,
@@ -1051,7 +973,7 @@ impl SourceMount {
         initial: InitialMount,
         tree: &mut UiTree,
         store: &mut DataStore,
-    ) -> Checked<MountedBlueprint> {
+    ) -> Checked<MountedBundle> {
         let InitialMount {
             virtual_adapters,
             environment,
@@ -1235,9 +1157,8 @@ impl MountedBundle {
             |(token, surface)| store.mount_presentation_surface(token).unwrap_or(surface),
         );
         let environment = self.presentation_environment(tree, store, surface);
-        let mount = self;
         let sandbox = match replacement {
-            Some(next) => Sandbox::for_reload(mount.sandbox(), next.sandbox.as_ref())?,
+            Some(next) => Sandbox::for_reload(self.sandbox(), next.sandbox.as_ref())?,
             None => None,
         };
         if let (Some(replacement), Some(metadata), Some(input)) =
@@ -1248,7 +1169,7 @@ impl MountedBundle {
                 sandbox.validate_module(replacement, store)?;
             }
             let roles = input.roles();
-            let materials: Vec<_> = mount.material_bindings().cloned().collect();
+            let materials: Vec<_> = self.material_bindings().cloned().collect();
             let bundle = replacement
                 .bundle
                 .as_ref()
@@ -1258,19 +1179,19 @@ impl MountedBundle {
                 store,
                 BundleMountOptions {
                     environment,
-                    inherited_row_themes: mount.inherited_themes(),
+                    inherited_row_themes: self.inherited_themes(),
                     input_roles: &roles,
                     presentation_seat: input.presentation.0,
                     virtual_adapters: Some(self.requested_adapters()),
                     materials: &materials,
-                    allow_incomplete_parameters: mount.allows_incomplete_parameters(),
+                    allow_incomplete_parameters: self.allows_incomplete_parameters(),
                     capture_properties: store
                         .mount_changes(metadata.registration.token)
                         .is_some_and(|changes| changes.track_changes),
                     ..Default::default()
                 },
                 |store, options| {
-                    mount.prepare_replacement(
+                    self.prepare_replacement(
                         bundle,
                         &metadata.template,
                         tree,
@@ -1283,7 +1204,7 @@ impl MountedBundle {
             .map(Some)
             .map_err(|error| metadata.bundle_runtime_issue(&replacement.source, &error))
         } else {
-            let prepared = mount
+            let prepared = self
                 .prepare_bundle_structure(
                     tree,
                     store,
@@ -1293,8 +1214,7 @@ impl MountedBundle {
                 )
                 .map_err(|error| self.publication_issue(None, error))?;
             if prepared.is_none() {
-                mount
-                    .admit_sandbox_surface(tree, store, surface, environment)
+                self.admit_sandbox_surface(tree, store, surface, environment)
                     .map_err(|error| self.publication_issue(None, error))?;
             }
             Ok(prepared)
@@ -1317,7 +1237,7 @@ impl MountedBundle {
     }
 
     pub(crate) fn finish_control_update(&mut self, store: &DataStore) {
-        if !self.tracks_changes(store) {
+        if self.source_mount.is_some() && !self.tracks_changes(store) {
             self.discard_control_changes();
         }
     }
@@ -1403,14 +1323,13 @@ impl MountedBundle {
             .map_err(publication::bundle_issue)?;
         self.ensure_mounted(store)?;
         let names: SmallVec<[SmolStr; 4]> = names.into_iter().collect();
-        let mount = &*self;
         let hashes = crate::runtime::mount::row_pool::theme_hashes(&names);
         for (name, &hash) in names.iter().zip(&hashes) {
-            if !mount.has_bundle_theme(hash) {
+            if !self.has_bundle_theme(hash) {
                 return Err(invalid(Span::default(), format!("unknown theme `{name}`")));
             }
         }
-        if hashes.as_slice() != mount.inherited_themes() {
+        if hashes.as_slice() != self.inherited_themes() {
             apply_bundle(
                 self,
                 tree,
@@ -1426,18 +1345,17 @@ impl MountedBundle {
     }
 }
 
-pub(super) fn apply_bundle<H: BundleAccess>(
-    handle: &mut H,
+pub(super) fn apply_bundle(
+    mount: &mut MountedBundle,
     tree: &mut UiTree,
     store: &mut DataStore,
     reconcile: BundleReconcile<'_>,
-    settle: Option<&mut PresenceSettlement<'_, H>>,
+    settle: Option<&mut PresenceSettlement<'_>>,
 ) -> Checked<FlushStats> {
-    let mount = handle.bundle_mut();
-    let token = mount.binding_owner().unwrap_or_default();
+    let owner = mount.binding_owner();
     let root = mount.root();
     let mut publication = store.begin_publication()?;
-    let prepared = publication.prepare_mount(token, |store| {
+    let prepared = publication.prepare_mount(owner.unwrap_or_default(), |store| {
         let derived = store.settle_on(Some(tree));
         let mut bundle = mount.prepare_bundle_update(
             tree,
@@ -1473,7 +1391,6 @@ pub(super) fn apply_bundle<H: BundleAccess>(
     };
     publication.start_projection(closing);
     let result = tree.defer_observer_invalidations(|tree| {
-        let mount = handle.bundle_mut();
         if !tree.is_applying_layout_feedback() {
             let before = tree.frame_generation();
             tree.begin_mount_frame(None);
@@ -1489,9 +1406,15 @@ pub(super) fn apply_bundle<H: BundleAccess>(
         let presence = mount.publish_bundle_update(tree, &mut publication, None, prepared)?;
         publication.commit_publication_inputs();
         mount.clear_consumed_bundle_changes(&publication);
-        let stats = publication.flush_bindings(tree, derived, Some(token)).0;
+        let stats = match owner {
+            Some(token) => publication.flush_bindings(tree, derived, Some(token)).0,
+            None => FlushStats {
+                derived_evaluated: derived,
+                ..Default::default()
+            },
+        };
         if let Some(settle) = settle {
-            settle(tree, &mut publication, handle, &presence);
+            settle(tree, &mut publication, mount, &presence);
         }
         publication.settle_focus_requests(tree, Some(tree.interaction_root(root)));
         Ok(stats)

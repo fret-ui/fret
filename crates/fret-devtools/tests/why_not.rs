@@ -10,12 +10,8 @@ use fret_core::{
     },
 };
 use fret_data::{
-    DataStore, PathPrivacy, UiValue,
-    blueprint::parse_blueprint_with_tags,
-    expr::CompiledExpr,
-    parse_blueprint,
-    patch::{MountOptions, MountedBlueprint},
-    store::InspectedValue,
+    DataStore, PathPrivacy, UiValue, blueprint::parse_blueprint_with_tags, expr::CompiledExpr,
+    parse_blueprint, patch::MountOptions, runtime::MountedBundle, store::InspectedValue,
 };
 use fret_devtools::{
     DevTools, DevToolsAction, DevToolsParts, DevToolsSkin, DevToolsView, InputDiagnostic,
@@ -89,7 +85,7 @@ impl Scene {
             .unwrap();
     }
 
-    fn mount(&mut self, source: &str) -> MountedBlueprint {
+    fn mount(&mut self, source: &str) -> MountedBundle {
         let mount = parse_blueprint(source)
             .unwrap()
             .compile(&[])
@@ -987,7 +983,7 @@ fn split_pane_container_diagnostics_track_settled_metrics_collapse_and_clip() {
             Some(content),
         )
         .unwrap();
-    let settle = |scene: &mut Scene, mount: &mut MountedBlueprint| {
+    let settle = |scene: &mut Scene, mount: &mut MountedBundle| {
         let layout = |scene: &mut Scene| {
             scene
                 .tree

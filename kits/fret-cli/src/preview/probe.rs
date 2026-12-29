@@ -6,7 +6,7 @@ use fret_core::{
 use fret_data::{
     BlueprintError,
     frame::{PublishedAction, PublishedBatch, SurfaceFrame, SurfaceFrameInput},
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
 };
 use fret_render::DrawList;
 use fret_tooling::oracle::{OracleFinding, WakeObservation, presents_public_text, wake_finding};
@@ -16,7 +16,7 @@ use super::metrics::FrameWork;
 pub(super) struct PreviewProbe<'a> {
     pub(super) runtime: SurfaceFrame<'a>,
     pub(super) base: &'a mut BaseRuntime,
-    pub(super) mounted: &'a mut MountedBlueprint,
+    pub(super) mounted: &'a mut MountedBundle,
     pub(super) input: SurfaceFrameInput,
     pub(super) work: Option<FrameWork>,
     pub(super) seat: SeatId,

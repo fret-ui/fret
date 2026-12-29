@@ -1,6 +1,6 @@
 use super::*;
 use crate::{BaseRuntime, runtime::value_outputs::BasePublication};
-use fret_data::{BlueprintError, DataStore, patch::MountedBlueprint};
+use fret_data::{BlueprintError, DataStore, runtime::MountedBundle};
 
 /// Host-only authority for one displayed leave prompt. Keep a copy with the
 /// opening's action handler so delayed replies cannot approve a later prompt.
@@ -78,7 +78,7 @@ impl<'a, M> RouteOutlet<'a, M> {
     }
 }
 
-impl<'m, M: IntoIterator<Item = &'m mut MountedBlueprint>> RouteOutlet<'_, M> {
+impl<'m, M: IntoIterator<Item = &'m mut MountedBundle>> RouteOutlet<'_, M> {
     /// Publishes a prompt or another projection without changing history.
     pub fn flush(
         self,
@@ -96,7 +96,7 @@ fn flush_projection<'m>(
     tree: &mut UiTree,
     store: &mut DataStore,
     controls: &mut BaseRuntime,
-    mounts: impl IntoIterator<Item = &'m mut MountedBlueprint>,
+    mounts: impl IntoIterator<Item = &'m mut MountedBundle>,
     stage: impl FnOnce(&mut DataStore) -> Result<(), BlueprintError>,
 ) -> Result<(), BlueprintError> {
     controls.check_owner(tree, store)?;
@@ -236,7 +236,7 @@ impl<R> RouteHost<R> {
         project: impl FnOnce(&mut DataStore, NavigationEntryId, &R) -> Result<(), BlueprintError>,
     ) -> Result<NavigationOutcome<R>, BlueprintError>
     where
-        M: IntoIterator<Item = &'m mut MountedBlueprint>,
+        M: IntoIterator<Item = &'m mut MountedBundle>,
     {
         let RouteOutlet {
             tree,
@@ -290,7 +290,7 @@ impl<R> RouteHost<R> {
         project: impl FnOnce(&mut DataStore, NavigationEntryId, &R) -> Result<(), BlueprintError>,
     ) -> Result<NavigationOutcome<R>, BlueprintError>
     where
-        M: IntoIterator<Item = &'m mut MountedBlueprint>,
+        M: IntoIterator<Item = &'m mut MountedBundle>,
     {
         let RouteOutlet {
             tree,
@@ -321,7 +321,7 @@ impl<R> RouteHost<R> {
         tree: &mut UiTree,
         store: &mut DataStore,
         controls: &mut BaseRuntime,
-        mounts: impl IntoIterator<Item = &'m mut MountedBlueprint>,
+        mounts: impl IntoIterator<Item = &'m mut MountedBundle>,
         project: impl FnOnce(&mut DataStore, NavigationEntryId, &R) -> Result<(), BlueprintError>,
     ) -> Result<NavigationOutcome<R>, BlueprintError> {
         if let NavigationPreparation::Ready(tx) = &prepared {

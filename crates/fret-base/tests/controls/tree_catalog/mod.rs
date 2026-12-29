@@ -26,7 +26,8 @@ use fret_data::{
     SurfaceEnvironment, UiValue,
     frame::{SurfaceFrame, SurfaceFrameInput},
     parse_blueprint,
-    patch::{EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{EnvironmentScope, MountOptions},
+    runtime::MountedBundle,
 };
 use fret_render::DrawList;
 
@@ -98,7 +99,7 @@ struct Scene {
     tree: UiTree,
     store: DataStore,
     runtime: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     source: String,
     id: ControlId,
     root: NodeId,
@@ -259,7 +260,7 @@ impl Scene {
     }
 }
 
-fn scene_nodes(tree: &UiTree, store: &DataStore, mount: &MountedBlueprint) -> (NodeId, NodeId) {
+fn scene_nodes(tree: &UiTree, store: &DataStore, mount: &MountedBundle) -> (NodeId, NodeId) {
     let node = |key| {
         mount
             .live_nodes()

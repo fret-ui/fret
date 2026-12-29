@@ -59,7 +59,7 @@ fn fixture() -> (
     Materials,
     UiTree,
     DataStore,
-    fret_data::patch::MountedBlueprint,
+    fret_data::runtime::MountedBundle,
 ) {
     let mut controller = InspectorController::default();
     let targets = Materials([Material(FIRST), Material(SECOND)]);

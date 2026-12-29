@@ -1,7 +1,7 @@
 use core::marker::PhantomData;
 use fret_core::NodeId;
 
-use crate::patch::MountedBlueprint;
+use crate::runtime::MountedBundle;
 use crate::{DataStore, InstanceId, PathId, UiValue, UiValueCodec, expr::VectorChannel};
 
 mod channel_scalar {
@@ -112,14 +112,14 @@ impl UntypedLocalPath {
     }
 
     /// Resolves the handle in the specified live template instance.
-    pub fn path(self, mounted: &MountedBlueprint, instance: InstanceId) -> Option<PathId> {
+    pub fn path(self, mounted: &MountedBundle, instance: InstanceId) -> Option<PathId> {
         mounted.local_path_for(self.template, instance, self.name)
     }
 
     /// Reads state from the specified live template instance.
     pub fn get<'a>(
         self,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         store: &'a DataStore,
         instance: InstanceId,
     ) -> Option<&'a UiValue> {
@@ -130,7 +130,7 @@ impl UntypedLocalPath {
     /// Writes state in the specified live template instance.
     pub fn set(
         self,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         store: &mut DataStore,
         instance: InstanceId,
         value: UiValue,
@@ -157,17 +157,12 @@ impl<T> LocalPath<T> {
     }
 
     /// Resolves the handle in the specified live template instance.
-    pub fn path(self, mounted: &MountedBlueprint, instance: InstanceId) -> Option<PathId> {
+    pub fn path(self, mounted: &MountedBundle, instance: InstanceId) -> Option<PathId> {
         self.0.path(mounted, instance)
     }
 
     /// Reads scalar state when the path and value kind match.
-    pub fn get(
-        self,
-        mounted: &MountedBlueprint,
-        store: &DataStore,
-        instance: InstanceId,
-    ) -> Option<T>
+    pub fn get(self, mounted: &MountedBundle, store: &DataStore, instance: InstanceId) -> Option<T>
     where
         T: UiValueCodec,
     {
@@ -178,7 +173,7 @@ impl<T> LocalPath<T> {
     /// Writes scalar state in the specified live template instance.
     pub fn set(
         self,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         store: &mut DataStore,
         instance: InstanceId,
         value: T,
@@ -214,7 +209,7 @@ impl<T: ChannelScalar> LocalChannelPath<T> {
     }
 
     /// Resolves the vector or color path for this live instance.
-    pub fn path(self, mounted: &MountedBlueprint, instance: InstanceId) -> Option<PathId> {
+    pub fn path(self, mounted: &MountedBundle, instance: InstanceId) -> Option<PathId> {
         self.0.path(mounted, instance)
     }
 
@@ -226,7 +221,7 @@ impl<T: ChannelScalar> LocalChannelPath<T> {
     /// Reads one channel from the specified live template instance.
     pub fn get(
         self,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         store: &DataStore,
         instance: InstanceId,
     ) -> Option<T> {
@@ -237,7 +232,7 @@ impl<T: ChannelScalar> LocalChannelPath<T> {
     /// Writes one channel without replacing the other components.
     pub fn set(
         self,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         store: &mut DataStore,
         instance: InstanceId,
         value: T,
@@ -293,17 +288,12 @@ impl<T> ReadScopedPath<T> {
     }
 
     /// Resolves the token for the mounted root.
-    pub fn id(self, store: &DataStore, mounted: &MountedBlueprint) -> Option<PathId> {
+    pub fn id(self, store: &DataStore, mounted: &MountedBundle) -> Option<PathId> {
         self.id_at(store, mounted, mounted.root())
     }
 
     /// Resolves the source for a node owned by this mount. For a vector component this is the base path.
-    pub fn id_at(
-        self,
-        store: &DataStore,
-        mounted: &MountedBlueprint,
-        node: NodeId,
-    ) -> Option<PathId> {
+    pub fn id_at(self, store: &DataStore, mounted: &MountedBundle, node: NodeId) -> Option<PathId> {
         match self.scope {
             TokenScope::Environment => mounted.surface_token_path(store, node, self.name),
             TokenScope::Theme { fallback } => {
@@ -323,7 +313,7 @@ impl<T: ChannelScalar> ReadScopedPath<T> {
 
 impl ReadScopedPath {
     /// Reads the resolved value in the default scope of the mount.
-    pub fn get<'a>(self, store: &'a DataStore, mounted: &MountedBlueprint) -> Option<&'a UiValue> {
+    pub fn get<'a>(self, store: &'a DataStore, mounted: &MountedBundle) -> Option<&'a UiValue> {
         self.get_at(store, mounted, mounted.root())
     }
 
@@ -331,7 +321,7 @@ impl ReadScopedPath {
     pub fn get_at<'a>(
         self,
         store: &'a DataStore,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         node: NodeId,
     ) -> Option<&'a UiValue> {
         store.get(self.id_at(store, mounted, node)?)
@@ -340,12 +330,12 @@ impl ReadScopedPath {
 
 impl<T: UiValueCodec> ReadScopedPath<T> {
     /// Reads a scalar in the default scope of the mount.
-    pub fn get(self, store: &DataStore, mounted: &MountedBlueprint) -> Option<T> {
+    pub fn get(self, store: &DataStore, mounted: &MountedBundle) -> Option<T> {
         self.get_at(store, mounted, mounted.root())
     }
 
     /// Reads a scalar in the scope of the supplied node.
-    pub fn get_at(self, store: &DataStore, mounted: &MountedBlueprint, node: NodeId) -> Option<T> {
+    pub fn get_at(self, store: &DataStore, mounted: &MountedBundle, node: NodeId) -> Option<T> {
         let value = store.get(self.id_at(store, mounted, node)?)?;
         match self.channel {
             Some(channel) => T::decode(&channel.project(value)?),

@@ -6,7 +6,7 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
     semantics::{HasPopup, SemanticActionRequest, SemanticsActions, SemanticsFlags, SemanticsRole},
 };
-use fret_data::{DataStore, UiBlueprint, UiValue, frame::SurfaceFrame, patch::MountedBlueprint};
+use fret_data::{DataStore, UiBlueprint, UiValue, frame::SurfaceFrame, runtime::MountedBundle};
 
 use crate::common::{center, click_events, key_down};
 
@@ -91,7 +91,7 @@ struct Scene {
     base: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     actions: Vec<UiAction>,
 }
 

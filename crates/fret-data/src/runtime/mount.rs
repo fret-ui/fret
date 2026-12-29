@@ -1300,7 +1300,7 @@ pub struct MountedBundle {
     computed_readbacks_dirty: SmallVec<[u16; 4]>,
     computed_faults: FxHashMap<u16, vm::VmFault>,
     token_readbacks: token_readback::Readbacks,
-    capture_properties: bool,
+    pub(crate) capture_properties: bool,
     property_scratch: Vec<inspection::PropertySample>,
     preview_paint: Vec<fret_core::MotionSampleLease>,
     keyed_capture: dirty::KeyedCapture,
@@ -2685,7 +2685,7 @@ impl MountedBundle {
     }
 
     /// Resolves a uniquely named public module-level state or computed readback in the image.
-    /// Use source-scoped lookup on `MountedBlueprint` to disambiguate names across modules.
+    /// Use source-scoped lookup on `MountedBundle` to disambiguate names across modules.
     pub fn public_global_path(&self, name: &str) -> Option<PathId> {
         self.global_path(None, name, true)
     }
@@ -2910,9 +2910,9 @@ impl MountedBundle {
     /// as doing so clears Mod quota diagnostics before `flush` runs.
     pub fn flush(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<(), BundleError> {
         if self.source_mount.is_some() {
-            self.check_owner_identity(tree, store)?;
             return self
-                .flush_registered(tree, store)
+                .flush_retained(tree, store, None)
+                .map(|_| ())
                 .map_err(BundleError::Sandbox);
         }
         self.check_owner(tree, store)?;
@@ -3256,6 +3256,7 @@ impl MountedBundle {
             return Ok(false);
         }
         self.flush_projection(tree, store)?;
+        self.finish_control_update(store);
         Ok(true)
     }
 
@@ -3271,6 +3272,7 @@ impl MountedBundle {
         }
         self.refresh_event_environment();
         self.publish_motion_faults(store);
+        self.finish_control_update(store);
         true
     }
 
@@ -3442,9 +3444,13 @@ impl MountedBundle {
         Ok(true)
     }
 
-    /// Removes the mounted subtree and its Mod ledger registrations.
-    pub fn unmount(mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<(), BundleError> {
-        self.retire(tree, store).map(|_| ())
+    /// Removes this mount and returns its final changes. A mismatched owner leaves it intact.
+    pub fn unmount(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> crate::patch::MountDelta {
+        self.unmount_with_delta(tree, store).unwrap_or_default()
     }
 
     /// Retires the subtree and drains the final changes for its controllers.
@@ -3456,7 +3462,7 @@ impl MountedBundle {
         if !self.retire(tree, store)? {
             return Ok(Default::default());
         }
-        Ok(self.take_delta())
+        Ok(self.take_control_delta())
     }
 
     /// Releases this mount after its root was removed by the host or an enclosing mount.

@@ -1263,16 +1263,16 @@ fn disabling_a_scrubber_in_the_admitted_batch_releases_its_native_lock() {
     use fret_base::CONTROL_TAGS;
     use fret_core::UiValue;
     use fret_core::layout::{LayoutPass, ViewportMetrics};
-    use fret_data::patch::{MountOptions, MountedBlueprint};
     use fret_data::{DataStore, parse_blueprint};
+    use fret_data::{patch::MountOptions, runtime::MountedBundle};
 
     use super::super::super::window::{CursorGrab, apply_cursor_lock};
     use crate::session::ClipboardService;
 
-    struct App(MountedBlueprint);
+    struct App(MountedBundle);
 
     impl HostApp for App {
-        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
             std::iter::once(&mut self.0)
         }
     }

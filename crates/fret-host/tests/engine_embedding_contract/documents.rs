@@ -7,13 +7,13 @@ mod dual_inspector;
 fn rejected_save_keeps_confirmation_until_host_writeback() {
     use fret_host::{HostApp, HostWindowId, SurfaceId};
     struct SaveHost {
-        mount: MountedBlueprint,
+        mount: MountedBundle,
         action: ActionId,
         history: EditHistory<&'static str>,
         request: Option<fret_core::behaviors::SaveTicket>,
     }
     impl HostApp for SaveHost {
-        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
             std::iter::once(&mut self.mount)
         }
         fn unhandled_action(&mut self, id: SurfaceId, event: UiAction) {
@@ -115,10 +115,10 @@ fn prepare_input_layout_preserves_deferred_ime_announcement_until_publication() 
     use fret_host::{HostApp, SurfaceId};
 
     struct ComboApp {
-        mount: MountedBlueprint,
+        mount: MountedBundle,
     }
     impl HostApp for ComboApp {
-        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
             std::iter::once(&mut self.mount)
         }
     }

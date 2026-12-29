@@ -2,7 +2,7 @@ use fret_base::{BaseRuntime, UiSurfaceRuntime, WriteRejection};
 use fret_core::{
     ChangeSource, EditMode, EditPhase, NodeId, PathId, UiAction, UiTree, text::TextLayoutCache,
 };
-use fret_data::{UiValue, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{UiValue, parse_blueprint, runtime::MountedBundle};
 use fret_inspector::HistorySink;
 use fret_inspector::{
     DocumentEdit, DocumentId, EditHistory, EditReceipt, EditValue, TargetEdit, TargetId, TargetRef,
@@ -44,7 +44,7 @@ impl TransactionSink<DocumentEdit> for Sink {
 }
 
 struct App {
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     source: NodeId,
     host_path: PathId,
     sink: Sink,
@@ -55,7 +55,7 @@ struct App {
 }
 
 impl HostApp for App {
-    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
         std::iter::once(&mut self.mount)
     }
 
@@ -197,14 +197,14 @@ fn confirmation_runs_after_admission_and_its_decision_survives_rejection() {
     use fret_data::{ActionPermission, BlueprintDraft, MountId, SandboxPolicy};
 
     struct ConfirmApp {
-        mounts: [MountedBlueprint; 2],
+        mounts: [MountedBundle; 2],
         confirmations: usize,
         actions: usize,
         errors: usize,
     }
 
     impl HostApp for ConfirmApp {
-        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
             self.mounts.iter_mut()
         }
 
@@ -414,11 +414,11 @@ fn native_publisher_keeps_a_transactional_row_projection_as_a_host_intent() {
     use fret_core::SeatId;
 
     struct ProjectedApp {
-        mount: MountedBlueprint,
+        mount: MountedBundle,
         delivered: Vec<PublishedAction>,
     }
     impl HostApp for ProjectedApp {
-        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
             std::iter::once(&mut self.mount)
         }
 
@@ -533,13 +533,13 @@ fn host_veto_leaves_modal_open_and_acceptance_settles_its_base_port() {
     struct App {
         accept: bool,
         checked: usize,
-        mount: fret_data::patch::MountedBlueprint,
+        mount: fret_data::runtime::MountedBundle,
     }
     impl HostApp for App {
         fn frame_mounts(
             &mut self,
             _: SurfaceId,
-        ) -> impl Iterator<Item = &mut fret_data::patch::MountedBlueprint> {
+        ) -> impl Iterator<Item = &mut fret_data::runtime::MountedBundle> {
             std::iter::once(&mut self.mount)
         }
 

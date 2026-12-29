@@ -14,7 +14,7 @@ use fret_core::{
 use fret_data::{
     DataStore, UiValue,
     frame::{SurfaceFrame, SurfaceFrameInput, SurfaceFrameResult},
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
 };
 use fret_render::Rect;
 
@@ -22,7 +22,7 @@ struct Scene {
     base: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
 }
 

@@ -180,9 +180,8 @@ use fret_core::{
 use fret_data::frame::{
     PublishedAction, PublishedBatch, SurfaceFrame, SurfaceFrameInput, SurfaceFrameResult,
 };
-use fret_data::patch::{MountDelta, MountedBlueprint};
-use fret_data::runtime::MountedBundle;
 use fret_data::{BlueprintError, DataStore};
+use fret_data::{patch::MountDelta, runtime::MountedBundle};
 use fret_render::{Color, DrawList, UiSurface};
 #[cfg(feature = "backend-wgpu")]
 use fret_wgpu::FrameStats;
@@ -1134,13 +1133,13 @@ impl HostedSurface {
     ///
     /// Enable [`fret_data::patch::MountOptions::track_changes`] to record changes.
     /// The runtime retires mounts whose roots have already been removed.
-    /// Explicitly unmounting a blueprint returns its final delta from [`MountedBlueprint::unmount`].
+    /// Explicitly unmounting a blueprint returns its final delta from [`MountedBundle::unmount`].
     /// Dispatch that delta to the external controllers at the point of unmount.
     pub fn flush_with_mount_deltas<'mount>(
         &mut self,
         text: &mut TextLayoutCache,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
-        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
+        mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
+        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta),
     ) -> Result<(), HostError> {
         self.control_frame(text)
             .flush_with_mount_deltas(mounts, receive)?;
@@ -1151,8 +1150,8 @@ impl HostedSurface {
     pub fn publish_with_mount_deltas<'mount>(
         &mut self,
         text: &mut TextLayoutCache,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
-        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
+        mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
+        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta),
     ) -> Result<PublishedBatch, HostError> {
         Ok(self.control_frame(text).publish(mounts, receive)?)
     }
@@ -1161,8 +1160,8 @@ impl HostedSurface {
     pub fn publish_with_controller_mount<'mount>(
         &mut self,
         text: &mut TextLayoutCache,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
-        controller_mount: (&'mount mut MountedBlueprint, &mut BaseRuntime),
+        mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
+        controller_mount: (&'mount mut MountedBundle, &mut BaseRuntime),
     ) -> Result<PublishedBatch, HostError> {
         Ok(self
             .control_frame(text)
@@ -1195,7 +1194,7 @@ impl HostedSurface {
         &mut self,
         input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
     ) -> Result<SurfaceFrameResult, HostError> {
         self.step_manually(input, text, |runtime, input| runtime.step(input, mounts))
     }
@@ -1206,7 +1205,7 @@ impl HostedSurface {
         input: SurfaceFrameInput,
         clock: FrameClockSample,
         text: &mut TextLayoutCache,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
     ) -> Result<SurfaceFrameResult, HostError> {
         self.step(input.with_clock(clock), text, mounts)
     }
@@ -1216,7 +1215,7 @@ impl HostedSurface {
         &mut self,
         input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
         overlay: &mut dyn PaintOverlay,
     ) -> Result<SurfaceFrameResult, HostError> {
         self.step_manually(input, text, |runtime, input| {
@@ -1229,8 +1228,8 @@ impl HostedSurface {
         &mut self,
         input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
-        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
+        mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
+        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta),
     ) -> Result<SurfaceFrameResult, HostError> {
         self.step_manually(input, text, |runtime, input| {
             runtime.step_with_mount_deltas(input, mounts, receive)
@@ -1242,9 +1241,9 @@ impl HostedSurface {
         &mut self,
         input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
         overlay: &mut dyn PaintOverlay,
-        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
+        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta),
     ) -> Result<SurfaceFrameResult, HostError> {
         self.step_manually(input, text, |runtime, input| {
             runtime.step_with_overlay_and_mount_deltas(input, mounts, overlay, receive)
@@ -2040,21 +2039,8 @@ pub trait HostApp {
     }
 
     /// Mounts for the default surface flush and DevTools.
-    fn frame_mounts(&mut self, _id: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+    fn frame_mounts(&mut self, _id: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
         std::iter::empty()
-    }
-
-    /// Borrows source mounts and verified `.fretb` mounts together for the default flush.
-    /// Override this to supply direct bundles, and attach their controllers with
-    /// [`BaseRuntime::attach_bundle`] when creating the surface.
-    fn frame_mount_group(
-        &mut self,
-        id: SurfaceId,
-    ) -> (
-        impl Iterator<Item = &mut MountedBlueprint>,
-        impl Iterator<Item = &mut MountedBundle>,
-    ) {
-        (self.frame_mounts(id), std::iter::empty())
     }
 
     /// Supplies mounts for surfaces without a builder mount. Surfaces created with
@@ -2063,8 +2049,8 @@ pub trait HostApp {
     /// Override this to call [`UiSurfaceRuntime::flush_with_mount_deltas`] for external kit
     /// controllers. Supply all interdependent mounts in a single runtime flush. See
     /// [`HostedSurface::flush_with_mount_deltas`] for tracking and unmount
-    /// behavior. Include any direct mounts through [`UiSurfaceRuntime::flush_with_bundles`].
-    /// Expose the mounts through [`Self::frame_mount_group`] for DevTools. This hook also runs
+    /// behavior. Include any direct mounts through [`UiSurfaceRuntime::flush`].
+    /// Expose the mounts through [`Self::frame_mounts`] for DevTools. This hook also runs
     /// during layout feedback and can check [`UiSurfaceRuntime::is_layout_feedback`] before
     /// collecting input or other frame-only work.
     fn flush_surface_mounts(
@@ -2072,14 +2058,13 @@ pub trait HostApp {
         id: SurfaceId,
         runtime: &mut UiSurfaceRuntime<'_>,
     ) -> Result<(), BlueprintError> {
-        let (mounts, bundles) = self.frame_mount_group(id);
-        runtime.flush_with_bundles(mounts, bundles, |_, _, _, _| {})
+        runtime.flush(self.frame_mounts(id))
     }
 
     /// Publishes a builder mount together with all application mounts, including layout feedback.
     /// Override this hook for external controllers. Call [crate::LiveMount::flush_with_mount_deltas]
-    /// once with the other mounts and the controller's receiver. Pass ([], []) when the
-    /// builder owns the only mount. Expose application mounts in [Self::frame_mount_group]
+    /// once with the other mounts and the controller's receiver. Pass [] when the
+    /// builder owns the only mount. Expose application mounts in [Self::frame_mounts]
     /// for DevTools and check [UiSurfaceRuntime::is_layout_feedback] for frame-only work.
     fn flush_live_mounts(
         &mut self,
@@ -2087,7 +2072,7 @@ pub trait HostApp {
         runtime: &mut UiSurfaceRuntime<'_>,
         mount: &mut crate::LiveMount,
     ) -> Result<(), BlueprintError> {
-        mount.flush_with_mount_deltas(runtime, self.frame_mount_group(id), |_, _, _, _| {})
+        mount.flush_with_mount_deltas(runtime, self.frame_mounts(id), |_, _, _, _| {})
     }
 
     /// Runs after a builder-owned source mount flush, including layout feedback.
@@ -2096,7 +2081,7 @@ pub trait HostApp {
         &mut self,
         _id: SurfaceId,
         _runtime: &mut UiSurfaceRuntime<'_>,
-        _mount: &mut MountedBlueprint,
+        _mount: &mut MountedBundle,
     ) -> Result<(), BlueprintError> {
         Ok(())
     }

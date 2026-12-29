@@ -62,7 +62,7 @@ fn same_image_reload_reports_the_sessions_reset_by_a_recycled_window() {
     assert_eq!(instance, mount.root_instance());
 
     mount
-        .set_virtual_adapter("rows", snapshot(2, 20, "Second"))
+        .stage_virtual_adapter("rows", snapshot(2, 20, "Second"))
         .unwrap();
     mount
         .reload_module(&mut tree, &mut store, module(bytes, Default::default()))
@@ -110,8 +110,7 @@ fn immediate_window_publication_respects_source_tracking() {
             MountOptions::default(),
             adapters,
         )
-        .unwrap()
-        .into_bundle();
+        .unwrap();
     let list = mount.named_node("list").unwrap();
     let before = tree.occupant_id(tree.children(list)[0]).unwrap();
     mount
@@ -119,5 +118,5 @@ fn immediate_window_publication_respects_source_tracking() {
         .unwrap();
     assert!(!before.is_live_in(&tree));
     assert_eq!(mount.virtual_viewport_snapshot(list).unwrap().revision(), 2);
-    assert_eq!(mount.take_delta(), Default::default());
+    assert_eq!(mount.take_delta(&mut store), Default::default());
 }

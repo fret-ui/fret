@@ -65,7 +65,7 @@ impl Surface {
             paint_cache: &mut self.paint_cache,
             draw_list: &mut self.draw_list,
         }
-        .finish_with_bundle_context(
+        .finish_with_mount_context(
             input,
             &mut [mount],
             (),

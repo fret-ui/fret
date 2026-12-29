@@ -24,7 +24,8 @@ use fret_core::{
 use fret_data::{
     DataStore, PathId, PathOrigin, UiValue, ValueKind, ValueStep,
     frame::{AuthoredEdit, SettlementOutcome},
-    patch::{CustomPropSpec, CustomTagSpec, EventRoute, MountDelta, MountedBlueprint},
+    patch::{CustomPropSpec, CustomTagSpec, EventRoute, MountDelta},
+    runtime::MountedBundle,
     schema::{ControlPortSpec, PartSpec, PortKind, PortPhase, PropSpec, PropType},
     store::StoreId,
 };
@@ -184,7 +185,7 @@ impl ColorPickerParts {
     fn resolve(
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         root: NodeId,
     ) -> Result<Self, ColorSkinError> {
         if mount.tree_id() != tree.id()
@@ -347,7 +348,7 @@ impl ColorPickerParts {
             && self.wide.is_none_or(|path| local_record(store, path))
     }
 
-    fn owns(&self, tree: &UiTree, mount: &MountedBlueprint, source: NodeId) -> bool {
+    fn owns(&self, tree: &UiTree, mount: &MountedBundle, source: NodeId) -> bool {
         mount.tree_id() == self.tree
             && mount.is_live_node(source)
             && mount.is_live_node(self.root)
@@ -357,7 +358,7 @@ impl ColorPickerParts {
                 .any(|node| node == self.root)
     }
 
-    fn owns_channel_source(&self, tree: &UiTree, mount: &MountedBlueprint, source: NodeId) -> bool {
+    fn owns_channel_source(&self, tree: &UiTree, mount: &MountedBundle, source: NodeId) -> bool {
         mount.tree_id() == self.tree
             && mount.is_live_node(source)
             && mount.is_live_node(self.root)
@@ -383,7 +384,7 @@ impl ColorPickerParts {
         }
     }
 
-    fn sync_read_only(&mut self, tree: &mut UiTree, store: &DataStore, mount: &MountedBlueprint) {
+    fn sync_read_only(&mut self, tree: &mut UiTree, store: &DataStore, mount: &MountedBundle) {
         if mount.tree_id() != self.tree
             || store.id() != self.store
             || !mount.is_live_node(self.root)
@@ -401,17 +402,16 @@ impl ColorPickerParts {
     }
 }
 
-fn picker_tag(mount: &MountedBlueprint, node: NodeId) -> bool {
+fn picker_tag(mount: &MountedBundle, node: NodeId) -> bool {
     mount.tag(node) == Some("popover")
-        || mount.module().custom_tags().iter().any(|spec| {
+        || mount.registered_tags().iter().any(|spec| {
             mount.tag(node) == Some(spec.tag) && spec.parts() == ColorPickerParts::SPECS
         })
 }
 
-fn part_boundary(mount: &MountedBlueprint, node: NodeId) -> bool {
+fn part_boundary(mount: &MountedBundle, node: NodeId) -> bool {
     mount
-        .module()
-        .custom_tags()
+        .registered_tags()
         .iter()
         .any(|spec| mount.tag(node) == Some(spec.tag) && spec.is_part_boundary())
 }
@@ -429,16 +429,16 @@ fn local_record(store: &DataStore, path: PathId) -> bool {
         )
 }
 
-fn picker_port(mount: &MountedBlueprint, root: NodeId, name: &str) -> Option<PathId> {
+fn picker_port(mount: &MountedBundle, root: NodeId, name: &str) -> Option<PathId> {
     mount
         .write_binding(root, name)
         .map(|binding| binding.path)
-        .or_else(|| mount.binding_path(root, name))
+        .or_else(|| mount.public_binding_path(root, name))
 }
 
 pub(crate) fn studio_picker_view(
     store: &DataStore,
-    mount: &MountedBlueprint,
+    mount: &MountedBundle,
     root: NodeId,
 ) -> Option<UiValue> {
     studio_view_if_open(store, picker_port(mount, root, VIEW)?)
@@ -634,7 +634,7 @@ impl ColorPickerController {
     pub fn attach(
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         root: NodeId,
         picker: ColorPicker,
     ) -> Result<Self, ColorSkinError> {
@@ -647,7 +647,7 @@ impl ColorPickerController {
     fn bind_parts(
         tree: &mut UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         mut parts: ColorPickerParts,
         picker: ColorPicker,
     ) -> Self {
@@ -735,7 +735,7 @@ impl ColorPickerController {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         controller: &mut crate::InspectorController,
         target: &crate::ColorEditTarget,
         sink: &mut crate::DocumentEditSink<'_>,
@@ -820,7 +820,7 @@ impl ColorPickerController {
     pub fn dispatch_authored_edit(
         &self,
         tree: &mut UiTree,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         edit: ColorEdit,
         source_kind: ChangeSource,
         seat: SeatId,
@@ -908,7 +908,7 @@ impl ColorPickerController {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         delta: &MountDelta,
     ) -> Result<(), ColorSkinError> {
         self.parts.sync_read_only(tree, store, mount);
@@ -977,7 +977,7 @@ impl ColorPickerController {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         root: NodeId,
     ) -> Result<(), ColorSkinError> {
         if self.parts.tree != tree.id() || self.parts.store != store.id() {
@@ -1050,7 +1050,7 @@ impl ColorPickerController {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         published: &fret_data::frame::PublishedAction,
     ) -> Result<bool, ColorSkinError> {
         let UiAction::Trigger {
@@ -1087,7 +1087,7 @@ impl ColorPickerController {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         published: &fret_data::frame::PublishedAction,
         field: ColorNumber,
     ) -> Result<bool, ColorSkinError> {
@@ -1510,7 +1510,7 @@ impl ColorPickerController {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
     ) -> Result<bool, ColorSkinError> {
         let pending = std::mem::take(&mut self.pending_text_commits);
         if pending.is_empty() || !self.open || !self.parts.live(tree, store) {
@@ -1607,7 +1607,7 @@ impl ColorPickerController {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         action: &UiAction,
     ) -> Result<bool, ColorSkinError> {
         let surface = action.surface();
@@ -1994,7 +1994,7 @@ impl ColorPickerController {
         &mut self,
         tree: &UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         surface: SurfaceOrigin,
         seat: SeatId,
     ) -> Result<(), ColorSkinError> {
@@ -2674,7 +2674,7 @@ struct TextPort {
 }
 
 impl TextPort {
-    fn matches_binding(self, mount: &MountedBlueprint) -> bool {
+    fn matches_binding(self, mount: &MountedBundle) -> bool {
         mount
             .write_binding(self.node, "value")
             .is_some_and(|write| write.path == self.path && write.commit == CommitPolicy::Enter)

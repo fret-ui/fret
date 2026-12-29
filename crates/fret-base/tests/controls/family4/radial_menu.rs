@@ -23,11 +23,11 @@ export component Main() {
 
 fn assert_sample(ui: &Ui, expected: Option<(&str, i64)>) {
     assert_eq!(
-        ui.mount.output("aimed"),
+        ui.mount.named_output("aimed"),
         Some(&expected.map_or(UiValue::Null, |(key, _)| key.into()))
     );
     assert_eq!(
-        ui.mount.output("position"),
+        ui.mount.named_output("position"),
         Some(&expected.map_or(UiValue::Null, |(_, index)| index.into()))
     );
 }
@@ -453,16 +453,16 @@ fn radial_dedicated_seat_owns_both_outputs_and_active_descendant() {
         Some(east)
     );
     base.flush(&mut tree, &mut store, &mut mount).unwrap();
-    assert_eq!(mount.output("aimed"), Some(&UiValue::from("east")));
-    assert_eq!(mount.output("position"), Some(&UiValue::I64(0)));
+    assert_eq!(mount.named_output("aimed"), Some(&UiValue::from("east")));
+    assert_eq!(mount.named_output("position"), Some(&UiValue::I64(0)));
     assert_eq!(
         tree.control_semantics(dial).unwrap().active_descendant,
         Some(east)
     );
     assert!(store.set(path, false.into()));
     base.flush(&mut tree, &mut store, &mut mount).unwrap();
-    assert_eq!(mount.output("aimed"), Some(&UiValue::Null));
-    assert_eq!(mount.output("position"), Some(&UiValue::Null));
+    assert_eq!(mount.named_output("aimed"), Some(&UiValue::Null));
+    assert_eq!(mount.named_output("position"), Some(&UiValue::Null));
 }
 
 #[test]

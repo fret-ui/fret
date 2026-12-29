@@ -8,9 +8,7 @@ use fret_core::{behaviors::KeepLifecycle, text::TextLayoutCache};
 #[cfg(feature = "hot-reload")]
 use fret_data::asset::{AssetBytes, AssetUri, MemoryAssetProvider};
 use fret_data::{
-    BlueprintError,
-    blueprint::parse_blueprint_with_tags,
-    patch::{MountDelta, MountedBlueprint},
+    BlueprintError, blueprint::parse_blueprint_with_tags, patch::MountDelta, runtime::MountedBundle,
 };
 use std::collections::HashMap;
 
@@ -20,13 +18,13 @@ use panels::{KIT_PANEL, Panels, SOURCE, fixture};
 const SURFACE: SurfaceId = SurfaceId(42);
 
 struct PanelApp {
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     panels: Panels,
     final_delta: Option<MountDelta>,
 }
 
 impl HostApp for PanelApp {
-    fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+    fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
         (id == SURFACE).then_some(&mut self.mount).into_iter()
     }
 

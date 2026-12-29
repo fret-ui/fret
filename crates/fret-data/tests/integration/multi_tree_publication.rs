@@ -8,15 +8,11 @@ use fret_core::{
 use fret_data::patch::patch_blueprint;
 use fret_data::{
     DataStore, MountId, UiValue, parse_blueprint,
-    patch::{MountDelta, MountOptions, MountedBlueprint},
+    patch::{MountDelta, MountOptions},
+    runtime::MountedBundle,
 };
 
-fn mount(
-    tree: &mut UiTree,
-    store: &mut DataStore,
-    namespace: &str,
-    source: &str,
-) -> MountedBlueprint {
+fn mount(tree: &mut UiTree, store: &mut DataStore, namespace: &str, source: &str) -> MountedBundle {
     parse_blueprint(source)
         .unwrap()
         .compile(&[])
@@ -248,7 +244,7 @@ export component Main() {
             assert!(!ingress.is_empty());
             for ((tree, view), path) in [(&left, &a), (&right, &b)].into_iter().zip(counts) {
                 assert_eq!(store.get(path), Some(&"0".into()));
-                assert_eq!(view.output("value"), Some(&"0".into()));
+                assert_eq!(view.named_output("value"), Some(&"0".into()));
                 assert!(view.named_node("detail").is_none());
                 assert!(tree.has_input_output());
                 assert_eq!(view.take_delta(&mut store), MountDelta::default());
@@ -276,7 +272,7 @@ export component Main() {
         assert_eq!(store.get(shown), Some(&true.into()));
         for (index, (tree, view)) in [(&left, &a), (&right, &b)].into_iter().enumerate() {
             assert_eq!(store.get(counts[index]), Some(&"1".into()));
-            assert_eq!(view.output("value"), Some(&"1".into()));
+            assert_eq!(view.named_output("value"), Some(&"1".into()));
             assert_eq!(
                 store.revision(counts[index]),
                 revisions[index + 1].map(|revision| revision + 1)
@@ -330,7 +326,7 @@ export component Main() {
         let root = child.root();
         let mut authored = child.live_nodes().collect::<Vec<_>>();
         authored.sort_unstable();
-        assert_eq!(child.output("caption"), Some(&"draft".into()));
+        assert_eq!(child.named_output("caption"), Some(&"draft".into()));
         let old = parent.named_node("old").unwrap();
         let kept = parent.named_node("kept").unwrap();
         let wrapper = tree
@@ -357,7 +353,7 @@ export component Main() {
         if moved {
             assert_eq!(tree.parent(root), Some(kept));
             assert!(child.tracks_changes(&store));
-            assert_eq!(child.output("caption"), Some(&"draft".into()));
+            assert_eq!(child.named_output("caption"), Some(&"draft".into()));
             assert!(child.take_delta(&mut store).removed.is_empty());
         } else {
             assert!(tree.kind(root).is_none());
@@ -432,7 +428,7 @@ export component Main() {
         assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Mouse));
     }
     let error = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap_err();
     assert!(error.to_string().contains("@bounded maximum"), "{error}");
     assert_eq!(store.value_revision(), revision);
@@ -446,7 +442,7 @@ export component Main() {
 
     ingress.submit(rows, UiValue::from(vec![1_i64.into(), 2_i64.into()]));
     let published = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
     let names: Vec<_> = published
         .into_actions()
@@ -511,7 +507,7 @@ export component Main() {
     assert!(tree.reserve_theme_scope_replacement(1, |_| false));
     assert!(!tree.reserve_theme_scope_replacement(2, |_| false));
     let _ = source.take_delta(&mut store);
-    let _ = binary.take_delta();
+    let _ = binary.take_delta(&mut store);
 
     let panels = [
         source.named_node("panel").unwrap(),
@@ -529,14 +525,14 @@ export component Main() {
     ingress.submit(shown, true.into());
     ingress.submit(binary_shown, true.into());
     let error = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap_err();
     assert!(error.to_string().contains("quota"), "{error}");
     assert_eq!(panels.map(|panel| tree.children(panel).to_vec()), before);
     assert!(source.named_node("themed").is_none());
     assert!(binary.named_node("themed").is_none());
     assert_eq!(source.take_delta(&mut store), MountDelta::default());
-    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert_eq!(binary.take_delta(&mut store), MountDelta::default());
     assert_eq!(store.get(shown), Some(&false.into()));
     assert_eq!(store.get(binary_shown), Some(&false.into()));
     assert!(tree.has_input_output());
@@ -544,7 +540,7 @@ export component Main() {
 
     assert!(tree.unmount_theme_scope(reserved));
     let actions = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap()
         .into_actions()
         .map(|action| match action {
@@ -566,7 +562,7 @@ export component Main() {
     assert!(!tree.has_input_output());
     assert!(
         store
-            .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+            .publish_frame(&mut tree, [&mut source, &mut binary])
             .unwrap()
             .actions
             .is_empty()
@@ -574,7 +570,7 @@ export component Main() {
 
     assert!(store.set(shown, false.into()));
     store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
     assert!(
         tree.mount_theme_scope(reserved, ThemeContextId(0), [0; 4])
@@ -584,7 +580,7 @@ export component Main() {
     assert!(store.set(shown, true.into()));
     assert!(store.set(binary_shown, false.into()));
     store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
     assert!(source.named_node("themed").is_some());
     assert!(binary.named_node("themed").is_none());
@@ -649,13 +645,13 @@ export component Main() {
     let queued = tree.pending_actions().len();
     let occupants = buttons.map(|button| tree.occupant_id(button));
     let _ = source.take_delta(&mut store);
-    let _ = binary.take_delta();
+    let _ = binary.take_delta(&mut store);
     let ingress = store.enable_ingress();
     ingress.submit(shown, true.into());
     let revision = store.value_revision();
 
     let error = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap_err();
     assert!(
         error
@@ -672,7 +668,7 @@ export component Main() {
     assert_eq!(source.named_node("detail"), None);
     assert_eq!(binary.named_node("detail"), None);
     assert_eq!(source.take_delta(&mut store), MountDelta::default());
-    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert_eq!(binary.take_delta(&mut store), MountDelta::default());
     assert_eq!(store.publication_stage(), None);
     assert_eq!(store.value_revision(), revision);
     assert_eq!(store.get(shown), Some(&false.into()));
@@ -682,7 +678,7 @@ export component Main() {
 
     assert!(tree.cancel_exit_snapshot(exit));
     let accepted = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
     let actions = accepted
         .into_actions()
@@ -760,13 +756,13 @@ export component Main() {
     assert!(tree.bounds(panel).is_some());
     assert!(tree.can_retain_exit(panel));
     let _ = source.take_delta(&mut store);
-    let _ = binary.take_delta();
+    let _ = binary.take_delta(&mut store);
     let ingress = store.enable_ingress();
     ingress.submit(keep_panel, false.into());
     ingress.submit(shown, true.into());
 
     let error = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap_err();
     assert_eq!(source.named_node("panel"), Some(panel), "{error}");
     assert!(
@@ -780,14 +776,14 @@ export component Main() {
     assert!(tree.children(binary.root()).is_empty());
     assert!(!tree.is_exiting_snapshot(panel));
     assert_eq!(source.take_delta(&mut store), MountDelta::default());
-    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert_eq!(binary.take_delta(&mut store), MountDelta::default());
     assert_eq!(store.get(shown), Some(&false.into()));
     assert_eq!(store.get(keep_panel), Some(&true.into()));
     assert!(!ingress.is_empty());
 
     ingress.submit(shown, false.into());
     store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
     assert!(tree.is_exiting_snapshot(panel));
     assert_eq!(tree.parent(binary.root()), Some(panel));
@@ -796,7 +792,7 @@ export component Main() {
     ingress.submit(keep_panel, true.into());
     ingress.submit(shown, true.into());
     store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
     assert_eq!(source.named_node("panel"), Some(panel));
     assert!(!tree.is_exiting_snapshot(panel));
@@ -862,7 +858,7 @@ export component Main() {
     .unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 120.0])));
     let _ = source.take_delta(&mut store);
-    let _ = binary.take_delta();
+    let _ = binary.take_delta(&mut store);
     let openings = [outer, inner].map(|id| tree.opening_id(id).unwrap());
     assert_eq!(
         tree.presentation_layer(openings[1]).unwrap().parent_layer,
@@ -879,7 +875,7 @@ export component Main() {
     let revision = store.value_revision();
 
     let error = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap_err();
     assert!(
         error
@@ -894,7 +890,7 @@ export component Main() {
     );
     assert!(!tree.is_exiting_snapshot(inner));
     assert_eq!(source.take_delta(&mut store), MountDelta::default());
-    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert_eq!(binary.take_delta(&mut store), MountDelta::default());
     assert_eq!(store.value_revision(), revision);
     assert_eq!(store.get(open), Some(&true.into()));
     assert_eq!(store.get(shown), Some(&false.into()));
@@ -903,7 +899,7 @@ export component Main() {
 
     ingress.submit(shown, false.into());
     let published = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
     assert_eq!(published.actions.len(), 1);
     assert!(tree.layer_surface(outer).is_none());
@@ -926,7 +922,7 @@ fn resident_theme_rows_wait_for_their_exiting_container_to_reopen() {
     }
 
     impl MountPublication for Resident {
-        fn has_resident_mounts(&self, _: &MountedBlueprint, _: bool) -> bool {
+        fn has_resident_mounts(&self, _: &MountedBundle, _: bool) -> bool {
             true
         }
 
@@ -934,7 +930,7 @@ fn resident_theme_rows_wait_for_their_exiting_container_to_reopen() {
             &mut self,
             tree: &mut UiTree,
             store: &mut DataStore,
-            _: &MountedBlueprint,
+            _: &MountedBundle,
             _: &ResidentMountCandidate<'_>,
         ) -> Result<SmallVec<[NodeId; 4]>, BlueprintError> {
             self.plan = Some(
@@ -955,7 +951,7 @@ fn resident_theme_rows_wait_for_their_exiting_container_to_reopen() {
             &mut self,
             tree: &mut UiTree,
             store: &mut DataStore,
-            _: &MountedBlueprint,
+            _: &MountedBundle,
         ) {
             self.pool
                 .publish_window(tree, store, self.plan.take().unwrap());
@@ -977,7 +973,7 @@ export component Main() { col &panel }
     let container = source.named_node("panel").unwrap();
     let mut resident = Resident {
         container,
-        pool: VirtualRowPool::new(source.module().clone(), "Row", 2, [] as [&str; 0]),
+        pool: VirtualRowPool::new(source.module().unwrap().clone(), "Row", 2, [] as [&str; 0]),
         plan: None,
     };
     resident
@@ -1037,7 +1033,7 @@ fn initial_theme_rows_wait_for_their_exiting_ancestor_to_reopen() {
     }
 
     impl MountPublication for Resident {
-        fn has_resident_mounts(&self, _: &MountedBlueprint, _: bool) -> bool {
+        fn has_resident_mounts(&self, _: &MountedBundle, _: bool) -> bool {
             true
         }
 
@@ -1045,7 +1041,7 @@ fn initial_theme_rows_wait_for_their_exiting_ancestor_to_reopen() {
             &mut self,
             tree: &mut UiTree,
             store: &mut DataStore,
-            _: &MountedBlueprint,
+            _: &MountedBundle,
             _: &ResidentMountCandidate<'_>,
         ) -> Result<SmallVec<[NodeId; 4]>, BlueprintError> {
             self.plan = Some(
@@ -1067,7 +1063,7 @@ fn initial_theme_rows_wait_for_their_exiting_ancestor_to_reopen() {
             &mut self,
             tree: &mut UiTree,
             store: &mut DataStore,
-            _: &MountedBlueprint,
+            _: &MountedBundle,
         ) {
             self.pool.publish_initial_window(
                 tree,
@@ -1093,7 +1089,7 @@ export component Main() { col &ancestor { col &panel } }
     let [ancestor, container] = ["ancestor", "panel"].map(|name| source.named_node(name).unwrap());
     let mut resident = Resident {
         container,
-        pool: VirtualRowPool::new(source.module().clone(), "Row", 1, [] as [&str; 0])
+        pool: VirtualRowPool::new(source.module().unwrap().clone(), "Row", 1, [] as [&str; 0])
             .with_presenting_surface(source.presenting_surface()),
         plan: None,
     };
@@ -1175,7 +1171,7 @@ export component Main() {
         assert!(!tree.reserve_theme_scope_replacement(1, |_| false));
         assert!(store.set(changed, true.into()));
         store
-            .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+            .publish_frame(&mut tree, [&mut source, &mut binary])
             .unwrap();
         assert!(before.into_iter().all(|node| tree.kind(node).is_none()));
         for node in [
@@ -1237,7 +1233,7 @@ export component Main() {
             ingress.submit(source_open, source_wins.into());
             ingress.submit(binary_open, (!source_wins).into());
             store
-                .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+                .publish_frame(&mut tree, [&mut source, &mut binary])
                 .unwrap();
             let nodes = [source.named_node("popup"), binary.named_node("popup")];
             let winner = nodes[usize::from(!source_wins)].unwrap();
@@ -1303,20 +1299,20 @@ export component Main() {
         let before = [source.named_node("popup"), binary.named_node("popup")];
         assert_eq!(before.map(|node| node.is_some()), [initially_present; 2]);
         let _ = source.take_delta(&mut store);
-        let _ = binary.take_delta();
+        let _ = binary.take_delta(&mut store);
         let ingress = store.enable_ingress();
         for path in paths {
             ingress.submit(path, true.into());
         }
         let error = store
-            .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+            .publish_frame(&mut tree, [&mut source, &mut binary])
             .unwrap_err();
         assert!(
             error.to_string().contains("Overlays limit of 1 exceeded"),
             "{error}"
         );
         assert_eq!(source.take_delta(&mut store), MountDelta::default());
-        assert_eq!(binary.take_delta(), MountDelta::default());
+        assert_eq!(binary.take_delta(&mut store), MountDelta::default());
         assert!(tree.layers().paint_order().next().is_none());
         assert_eq!(
             [source.named_node("popup"), binary.named_node("popup")],
@@ -1332,7 +1328,7 @@ export component Main() {
         tree.set_mount_interaction_limits(root, std::sync::Arc::downgrade(&lifetime), 2, 0)
             .unwrap();
         store
-            .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+            .publish_frame(&mut tree, [&mut source, &mut binary])
             .unwrap();
         assert!(ingress.is_empty());
         let popups = [
@@ -1397,19 +1393,19 @@ export component Main() {
     let button = source.named_node("button").unwrap();
     assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Mouse));
     let _ = source.take_delta(&mut store);
-    let _ = binary.take_delta();
+    let _ = binary.take_delta(&mut store);
     let ingress = store.enable_ingress();
     ingress.submit(shown, true.into());
     ingress.submit(playing, true.into());
     let error = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap_err();
     assert!(error.to_string().contains("exclusive writer"), "{error}");
     assert_eq!(tree.children(source.root()), [button]);
     assert_eq!(binary.named_node("card"), Some(card));
     assert!(tree.motion_sample_lease_live(lease));
     assert_eq!(source.take_delta(&mut store), MountDelta::default());
-    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert_eq!(binary.take_delta(&mut store), MountDelta::default());
     assert!(tree.has_input_output());
     assert!(!ingress.is_empty());
     assert_eq!(store.get(shown), Some(&false.into()));
@@ -1417,7 +1413,7 @@ export component Main() {
 
     assert!(tree.release_motion_sample(lease));
     let published = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
     assert_eq!(published.actions.len(), 1);
     assert!(source.named_node("entered").is_some());
@@ -1497,10 +1493,10 @@ export component Main() {
         .unwrap();
     tree.append_child(binary.root(), source.root()).unwrap();
     store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
     let _ = source.take_delta(&mut store);
-    let _ = binary.take_delta();
+    let _ = binary.take_delta(&mut store);
     let list = source.named_node("list").unwrap();
     let [first, second]: [_; 2] = tree.children(list).try_into().unwrap();
     let card = source.named_node("card").unwrap();
@@ -1509,20 +1505,20 @@ export component Main() {
         .unwrap();
     assert!(tree.trigger(card, &EventKind::Click, ChangeSource::Mouse));
     source
-        .set_virtual_adapter("items", snapshot(2, [8, 7]))
+        .stage_virtual_adapter("items", snapshot(2, [8, 7]))
         .unwrap();
     let ingress = store.enable_ingress();
     ingress.submit(shown, true.into());
     ingress.submit(playing, true.into());
 
     let error = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap_err();
     assert!(error.to_string().contains("exclusive writer"), "{error}");
     assert_eq!(tree.children(list), [first, second]);
     assert!(binary.named_node("detail").is_none());
     assert_eq!(source.take_delta(&mut store), MountDelta::default());
-    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert_eq!(binary.take_delta(&mut store), MountDelta::default());
     assert!(tree.has_input_output());
     assert!(!ingress.is_empty());
     assert_eq!(store.get(shown), Some(&false.into()));
@@ -1530,7 +1526,7 @@ export component Main() {
 
     assert!(tree.release_motion_sample(lease));
     let published = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
     assert_eq!(published.actions.len(), 1);
     assert_eq!(tree.children(list), [second, first]);
@@ -1634,7 +1630,7 @@ export component Main() {
     tree.append_child(root, binary.root()).unwrap();
     assert!(store.set(busy, true.into()));
     store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
     let [list, button] = ["list", "button"].map(|name| source.named_node(name).unwrap());
     let [row]: [_; 1] = tree.children(list).try_into().unwrap();
@@ -1644,17 +1640,17 @@ export component Main() {
     let occupant = tree.occupant_id(row).unwrap();
     assert!(tree.opening_id(popup).is_none());
     let _ = source.take_delta(&mut store);
-    let _ = binary.take_delta();
+    let _ = binary.take_delta(&mut store);
     assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Mouse));
     source
-        .set_virtual_adapter("rows", snapshot(2, true))
+        .stage_virtual_adapter("rows", snapshot(2, true))
         .unwrap();
     let ingress = store.enable_ingress();
     ingress.submit(shown, true.into());
     let revision = store.value_revision();
 
     let error = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap_err();
     assert!(
         error.message.contains("Overlays limit of 1 exceeded"),
@@ -1666,7 +1662,7 @@ export component Main() {
     assert!(tree.opening_id(popup).is_none());
     assert!(binary.named_node("detail").is_none());
     assert_eq!(source.take_delta(&mut store), MountDelta::default());
-    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert_eq!(binary.take_delta(&mut store), MountDelta::default());
     assert_eq!(store.value_revision(), revision);
     assert_eq!(store.get(shown), Some(&false.into()));
     assert!(tree.has_input_output());
@@ -1674,7 +1670,7 @@ export component Main() {
 
     ingress.submit(busy, false.into());
     let published = store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
     assert_eq!(published.actions.len(), 1);
     assert_eq!(tree.occupant_id(row), Some(occupant));
@@ -1702,7 +1698,7 @@ fn retained_pooled_row_and_peer_swap_portals_at_the_shared_limit() {
     }
 
     impl MountPublication for Resident {
-        fn has_resident_mounts(&self, _: &MountedBlueprint, _: bool) -> bool {
+        fn has_resident_mounts(&self, _: &MountedBundle, _: bool) -> bool {
             true
         }
 
@@ -1710,7 +1706,7 @@ fn retained_pooled_row_and_peer_swap_portals_at_the_shared_limit() {
             &mut self,
             tree: &mut UiTree,
             store: &mut DataStore,
-            _: &MountedBlueprint,
+            _: &MountedBundle,
             _: &ResidentMountCandidate<'_>,
         ) -> Result<SmallVec<[NodeId; 4]>, BlueprintError> {
             let fields = [self.shown.into()];
@@ -1727,7 +1723,7 @@ fn retained_pooled_row_and_peer_swap_portals_at_the_shared_limit() {
             &mut self,
             tree: &mut UiTree,
             store: &mut DataStore,
-            _: &MountedBlueprint,
+            _: &MountedBundle,
         ) {
             self.pool
                 .publish_window(tree, store, self.plan.take().unwrap());
@@ -1781,7 +1777,7 @@ export component Main() {
     let container = source.named_node("list").unwrap();
     let mut resident = Resident {
         container,
-        pool: VirtualRowPool::new(source.module().clone(), "Row", 1, ["shown"]),
+        pool: VirtualRowPool::new(source.module().unwrap().clone(), "Row", 1, ["shown"]),
         shown: true,
         plan: None,
     };
@@ -1808,10 +1804,9 @@ export component Main() {
         resident.shown = row_shown;
         ingress.submit(shown, (!row_shown).into());
         store
-            .publish_mounts_and_bundles_with(
+            .publish_mounts_with(
                 &mut tree,
-                [&mut source],
-                [&mut peer],
+                [&mut source, &mut peer],
                 None,
                 true,
                 &mut resident,
@@ -1860,7 +1855,7 @@ export component Main() { col &list }
         .unwrap();
     tree.append_child(root, mount.root()).unwrap();
     let list = mount.named_node("list").unwrap();
-    let mut pool = VirtualRowPool::new(mount.module().clone(), "Row", 2, ["shown"]);
+    let mut pool = VirtualRowPool::new(mount.module().unwrap().clone(), "Row", 2, ["shown"]);
     let shown = [true.into()];
     pool.reconcile(&mut tree, &mut store, list, [(1, &shown[..])])
         .unwrap();
@@ -1927,17 +1922,17 @@ export component Main() {
         .unwrap();
     tree.append_child(restricted, binary.root()).unwrap();
     let _ = source.take_delta(&mut store);
-    let _ = binary.take_delta();
+    let _ = binary.take_delta(&mut store);
     let ingress = store.enable_ingress();
     ingress.submit(shown, true.into());
 
     assert!(
         store
-            .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+            .publish_frame(&mut tree, [&mut source, &mut binary])
             .is_err()
     );
     assert_eq!(source.take_delta(&mut store), MountDelta::default());
-    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert_eq!(binary.take_delta(&mut store), MountDelta::default());
     assert!(source.named_node("detail").is_none());
     assert!(binary.named_node("popup").is_none());
     assert!(tree.layers().paint_order().next().is_none());
@@ -1946,7 +1941,7 @@ export component Main() {
 
     tree.detach_subtree(binary.root()).unwrap();
     store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
     assert!(source.named_node("detail").is_some());
     assert_eq!(
@@ -1997,7 +1992,7 @@ export component Main() {
     let ingress = store.enable_ingress();
     ingress.submit(shown, true.into());
     store
-        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
 
     assert!(ingress.is_empty());
@@ -2038,7 +2033,7 @@ fn direct_bundle_batch_keeps_the_frame_mod_quota_diagnostic() {
         Some(ModRuntimeState::Quarantined)
     );
     store
-        .publish_frame_with_bundles(&mut tree, [], [&mut first, &mut second])
+        .publish_frame(&mut tree, [&mut first, &mut second])
         .unwrap();
     let diagnostics = tree.last_mod_frame_diagnostics();
     assert_eq!(diagnostics.len(), 1);
@@ -2095,7 +2090,7 @@ export component Main() {
     assert_eq!(child.host_slots("child"), [a, b]);
     assert_eq!(child.host_slot_in(second, "child"), Some(b));
     assert_eq!(child.host_slot_in(parent_owner, "child"), None);
-    child.take_delta();
+    child.take_delta(&mut store);
     assert!(!child.retire_if_root_lost(&mut tree, &mut store).unwrap());
     let foreign_tree = child.retire_if_root_lost(&mut UiTree::new(), &mut store);
     let foreign_store = child.retire_if_root_lost(&mut tree, &mut DataStore::new());
@@ -2110,7 +2105,7 @@ export component Main() {
     parent.flush(&mut tree, &mut store).unwrap();
     assert!(tree.kind(button).is_none());
     assert!(child.retire_if_root_lost(&mut tree, &mut store).unwrap());
-    let mut removed = child.take_delta().removed;
+    let mut removed = child.take_delta(&mut store).removed;
     removed.sort_unstable();
     let mut expected = [a, b, first, second, button];
     expected.sort_unstable();
@@ -2120,10 +2115,10 @@ export component Main() {
             .all(|node| removed.binary_search(node).is_ok())
     );
     assert!(!child.retire_if_root_lost(&mut tree, &mut store).unwrap());
-    assert!(child.take_delta().removed.is_empty());
+    assert!(child.take_delta(&mut store).removed.is_empty());
     assert!(child.host_slots("child").is_empty());
     assert_eq!(parent.host_slots("child").len(), 1);
-    child.unmount(&mut tree, &mut store).unwrap();
+    child.unmount_with_delta(&mut tree, &mut store).unwrap();
 }
 
 #[test]
@@ -2369,13 +2364,12 @@ export component Main() {
     col &list { for group in [0] key group { for entry in rows key entry @bounded(max: 2) { text(f"{entry}") } } }
 }
 "#;
-    let handle = mount(
+    let mut a: MountedBundle = mount(
         &mut left,
         &mut store,
         "left",
         &source.replace("max: 2", "max: 4"),
     );
-    let mut a: MountedBundle = handle.into_bundle();
     let mut b = FretBundle::compile_single_module(source)
         .unwrap()
         .mount(
@@ -2387,8 +2381,8 @@ export component Main() {
         .unwrap();
     let (one, two) = (a.named_node("list").unwrap(), b.named_node("list").unwrap());
     let prior = [left.children(one)[0], right.children(two)[0]];
-    a.take_delta();
-    b.take_delta();
+    a.take_delta(&mut store);
+    b.take_delta(&mut store);
     let ingress = store.enable_ingress();
     ingress.submit(rows, values(3));
     let err = store
@@ -2398,8 +2392,8 @@ export component Main() {
     assert_eq!(store.get(rows), Some(&values(1)));
     assert_eq!(left.children(one), [prior[0]]);
     assert_eq!(right.children(two), [prior[1]]);
-    assert_eq!(a.take_delta(), MountDelta::default());
-    assert_eq!(b.take_delta(), MountDelta::default());
+    assert_eq!(a.take_delta(&mut store), MountDelta::default());
+    assert_eq!(b.take_delta(&mut store), MountDelta::default());
     assert!(!ingress.is_empty());
     ingress.submit(rows, values(2));
     let batches = store

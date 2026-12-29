@@ -1,5 +1,5 @@
 use fret_core::{InputEvent, InputResponse, NodeId, UiTree, semantics::SemanticActionRequest};
-use fret_data::{DataStore, frame::PublishedAction, patch::MountedBlueprint};
+use fret_data::{DataStore, frame::PublishedAction, runtime::MountedBundle};
 use fret_host::session::HostedSurface;
 use fret_inspector::{ColorPickerSession, color::ColorPickerPopover};
 use fret_render::Color;
@@ -21,7 +21,7 @@ impl GalleryTint {
     pub(super) fn open(
         &mut self,
         ui: &mut HostedSurface,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         trigger: NodeId,
         color: Color,
     ) -> Result<()> {
@@ -81,7 +81,7 @@ impl GalleryTint {
     pub(super) fn action(
         &mut self,
         ui: &mut HostedSurface,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         published: &PublishedAction,
     ) -> Result<bool> {
         let handled = self.0.handle_action(
@@ -97,11 +97,7 @@ impl GalleryTint {
         Ok(handled)
     }
 
-    pub(super) fn settle(
-        &mut self,
-        ui: &mut HostedSurface,
-        mount: &MountedBlueprint,
-    ) -> Result<()> {
+    pub(super) fn settle(&mut self, ui: &mut HostedSurface, mount: &MountedBundle) -> Result<()> {
         Ok(self.0.settle_value(&mut ui.tree, &mut ui.store, mount)?)
     }
 }

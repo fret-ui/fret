@@ -12,22 +12,16 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, UiValue, parse_blueprint,
-    patch::MountedBlueprint,
     runtime::{BundleMountOptions, FretBundle, MountedBundle},
 };
 
 use crate::common::{center, click_events, key_down};
 
-enum Mount {
-    Source(Box<MountedBlueprint>),
-    Bundle(Box<MountedBundle>),
-}
-
 struct Scene {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: Mount,
+    mount: Box<MountedBundle>,
     root: NodeId,
 }
 
@@ -50,7 +44,7 @@ fn for_each_mount(source: &str, actions: &[&str], check: impl Fn(&mut Scene)) {
                 .unwrap();
             base.attach_bundle(&mut tree, &mut store, &mount).unwrap();
             let root = mount.root();
-            (Mount::Bundle(Box::new(mount)), root)
+            (Box::new(mount), root)
         } else {
             let mount = base
                 .mount(
@@ -62,7 +56,7 @@ fn for_each_mount(source: &str, actions: &[&str], check: impl Fn(&mut Scene)) {
                 )
                 .unwrap();
             let root = mount.root();
-            (Mount::Source(Box::new(mount)), root)
+            (Box::new(mount), root)
         };
         let mut scene = Scene {
             tree,
@@ -78,15 +72,14 @@ fn for_each_mount(source: &str, actions: &[&str], check: impl Fn(&mut Scene)) {
 
 impl Scene {
     fn flush(&mut self) {
-        match &mut self.mount {
-            Mount::Source(mount) => self
-                .base
-                .flush(&mut self.tree, &mut self.store, mount)
-                .unwrap(),
-            Mount::Bundle(mount) => self
-                .base
-                .flush_bundle(&mut self.tree, &mut self.store, mount)
-                .unwrap(),
+        if self.mount.module().is_some() {
+            self.base
+                .flush(&mut self.tree, &mut self.store, &mut self.mount)
+                .unwrap();
+        } else {
+            self.base
+                .flush_bundle(&mut self.tree, &mut self.store, &mut self.mount)
+                .unwrap();
         }
         self.layout();
     }
@@ -98,11 +91,9 @@ impl Scene {
     }
 
     fn node(&self, name: &str) -> NodeId {
-        match &self.mount {
-            Mount::Source(mount) => mount.named_node(name),
-            Mount::Bundle(mount) => mount.named_node(name),
-        }
-        .unwrap_or_else(|| panic!("missing node {name}"))
+        self.mount
+            .named_node(name)
+            .unwrap_or_else(|| panic!("missing node {name}"))
     }
 
     fn control(&self, name: &str) -> ControlId {
@@ -494,11 +485,7 @@ fn exiting_wire_detaches_without_clearing_snapshot_state() {
         let choice = scene.node("choice");
         let other = scene.node("other");
         let owner = scene.base.part_owner(choice).unwrap();
-        let shown = match &scene.mount {
-            Mount::Source(mount) => mount.state_path(None, "shown"),
-            Mount::Bundle(mount) => mount.state_path(None, "shown"),
-        }
-        .unwrap();
+        let shown = scene.mount.state_path(None, "shown").unwrap();
         let selected = scene
             .tree
             .state_attr(choice, "data-selected")

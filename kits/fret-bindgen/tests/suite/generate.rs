@@ -162,7 +162,10 @@ fn top_level_length_checks_store_reads_and_host_writes() {
         assert_eq!(model.sync_to_store(&mut store), Ok(1));
         assert_eq!(width.get(&store), Some(next));
     }
-    mount.unwrap().unmount(&mut tree, &mut store).unwrap();
+    mount
+        .unwrap()
+        .unmount_with_delta(&mut tree, &mut store)
+        .unwrap();
 }
 
 #[test]

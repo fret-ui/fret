@@ -203,7 +203,7 @@ fn assert_allocation_free_authoritative_updates(count: usize, parked: usize) {
                 assert_eq!(pool.slot_token(&key), Some(token));
                 let text = tree.children(token.occupant().node)[0];
                 assert_eq!(tree.text_content(text).unwrap().as_str(), label);
-                let mount = pool.row_mount(&key).unwrap().mounted_bundle().unwrap();
+                let mount = pool.row_mount(&key).unwrap();
                 assert_eq!(mount.active_property(&store, text, "text"), Some(&row[0]));
             }
         }
@@ -576,6 +576,7 @@ fn recycled_row_sources_are_excluded_from_capture_and_hydration() {
         .row_mount(&"first")
         .unwrap()
         .namespace()
+        .unwrap()
         .qualify("title");
     let incoming: DataSnapshot = serde_json::from_value(serde_json::json!({ "paths": {
         name.as_str(): { "origin": "MountedLocal", "value": UiValue::from("saved under the same name") }

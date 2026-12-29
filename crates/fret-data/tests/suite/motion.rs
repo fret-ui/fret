@@ -5,16 +5,17 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, SurfaceEnvironment, UiValue, parse_blueprint,
-    patch::{MountOptions, MountedBlueprint, mount_blueprint, patch_blueprint},
+    patch::{MountOptions, mount_blueprint, patch_blueprint},
+    runtime::MountedBundle,
     runtime::{BundleMountOptions, FretBundle},
 };
 use fret_render::Color;
 
-fn mount(source: &str, tree: &mut UiTree, store: &mut DataStore) -> MountedBlueprint {
+fn mount(source: &str, tree: &mut UiTree, store: &mut DataStore) -> MountedBundle {
     mount_blueprint(tree, store, parse_blueprint(source).unwrap(), "Main", None).unwrap()
 }
 
-fn reload(source: &str, tree: &mut UiTree, store: &mut DataStore, mounted: &mut MountedBlueprint) {
+fn reload(source: &str, tree: &mut UiTree, store: &mut DataStore, mounted: &mut MountedBundle) {
     patch_blueprint(tree, store, mounted, parse_blueprint(source).unwrap()).unwrap();
 }
 

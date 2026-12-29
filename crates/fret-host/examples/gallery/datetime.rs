@@ -5,10 +5,7 @@ use fret_core::{
     InputDeviceId, InputEvent, InputResponse, KeyCode, NodeId, OccupantId, PointerButton,
     PointerId, SeatId, UiTree, semantics::SemanticActionRequest,
 };
-use fret_data::{
-    DataStore,
-    patch::{MountDelta, MountedBlueprint},
-};
+use fret_data::{DataStore, patch::MountDelta, runtime::MountedBundle};
 use fret_datetime::{
     CalendarKeyAction, CalendarLocaleLabels, CalendarOptions, CalendarState, CalendarView, Date,
     DateFieldState, DateFormatSpec, DatePickerState, DateTimePickerState, Time, TimePickerOptions,
@@ -89,7 +86,7 @@ pub(super) struct ScheduleMount {
 }
 
 impl ScheduleMount {
-    pub(super) fn new(tree: &mut UiTree, mount: &MountedBlueprint) -> Result<Self> {
+    pub(super) fn new(tree: &mut UiTree, mount: &MountedBundle) -> Result<Self> {
         let mut bind = |tag, standalone| {
             let node = mount
                 .live_nodes()
@@ -115,7 +112,7 @@ impl ScheduleMount {
         })
     }
 
-    pub(super) fn sync(&mut self, tree: &mut UiTree, mount: &MountedBlueprint, delta: &MountDelta) {
+    pub(super) fn sync(&mut self, tree: &mut UiTree, mount: &MountedBundle, delta: &MountDelta) {
         for control in [
             &mut self.calendar,
             &mut self.popup,
@@ -128,12 +125,7 @@ impl ScheduleMount {
         }
     }
 
-    pub(super) fn project(
-        &mut self,
-        tree: &mut UiTree,
-        store: &DataStore,
-        mount: &MountedBlueprint,
-    ) {
+    pub(super) fn project(&mut self, tree: &mut UiTree, store: &DataStore, mount: &MountedBundle) {
         let state = &self.state;
         self.calendar
             .project_calendar(tree, store, mount, &state.calendar, &state.labels);
@@ -169,7 +161,7 @@ impl ScheduleMount {
     fn activate(
         &mut self,
         ui: &mut HostedSurface,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         node: NodeId,
         keyboard: bool,
         seat: SeatId,
@@ -219,7 +211,7 @@ impl ScheduleMount {
     pub(super) fn input(
         &mut self,
         ui: &mut HostedSurface,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         event: &InputEvent,
         response: &mut InputResponse,
     ) {
@@ -352,7 +344,7 @@ impl ScheduleMount {
     fn calendar_key(
         &mut self,
         ui: &mut HostedSurface,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         node: NodeId,
         stroke: &fret_core::KeyStroke,
         rtl: bool,
@@ -475,7 +467,7 @@ impl ScheduleMount {
     pub(super) fn semantic(
         &mut self,
         ui: &mut HostedSurface,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         request: SemanticActionRequest,
     ) -> bool {
         let handled = if let Some(target) = self

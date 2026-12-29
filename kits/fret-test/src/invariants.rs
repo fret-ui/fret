@@ -15,7 +15,7 @@ use fret_core::{
     semantics::{A11yAnnouncementCursor, LiveAnnouncement, LiveRegion, SemanticsFlags},
     text::TextLayoutCache,
 };
-use fret_data::patch::MountedBlueprint;
+use fret_data::runtime::MountedBundle;
 
 use crate::FretTester;
 
@@ -316,7 +316,7 @@ pub fn assert_retained_topology(tree: &UiTree) {
 }
 
 /// Checks the live references of a document mount or a bound virtual row mount.
-pub fn assert_mount_invariants(tree: &UiTree, mount: &MountedBlueprint) {
+pub fn assert_mount_invariants(tree: &UiTree, mount: &MountedBundle) {
     assert_eq!(mount.tree_id(), tree.id());
     live(tree, mount.root(), "mount root");
     live(tree, mount.presenting_surface(), "mount surface");

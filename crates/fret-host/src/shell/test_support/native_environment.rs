@@ -2,16 +2,16 @@ use super::*;
 use fret_core::UiTree;
 use fret_core::layout::{Direction, ViewportMetrics};
 use fret_core::text::TextLayoutCache;
-use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, parse_blueprint, runtime::MountedBundle};
 use fret_render::Color;
 
 struct App {
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     breakpoints: Breakpoints,
 }
 
 impl HostApp for App {
-    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
         std::iter::once(&mut self.mount)
     }
 

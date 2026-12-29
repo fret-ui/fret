@@ -8,7 +8,8 @@ use crate::{
         AssetDirectory, AssetLoaderConfig, AssetProvider, AssetUri, AssetWatches, LoadOutcome,
         LoadProvenance,
     },
-    patch::{MountedBlueprint, patch_blueprint},
+    patch::patch_blueprint,
+    runtime::MountedBundle,
 };
 use fret_core::{NodeId, TreeError, UiTree};
 use thiserror::Error;
@@ -121,7 +122,7 @@ impl LiveBlueprint {
         tree: &mut UiTree,
         surface: NodeId,
         store: &mut DataStore,
-        mounted: &mut MountedBlueprint,
+        mounted: &mut MountedBundle,
     ) -> Result<ReloadOutcome, ReloadError> {
         self.reload_with(provider, tree, surface, store, mounted, patch_blueprint)
     }
@@ -134,18 +135,20 @@ impl LiveBlueprint {
         tree: &mut UiTree,
         surface: NodeId,
         store: &mut DataStore,
-        mounted: &mut MountedBlueprint,
+        mounted: &mut MountedBundle,
         publish: impl FnOnce(
             &mut UiTree,
             &mut DataStore,
-            &mut MountedBlueprint,
+            &mut MountedBundle,
             UiBlueprint,
         ) -> Result<(), BlueprintError>,
     ) -> Result<ReloadOutcome, ReloadError> {
-        mounted.retire_if_lost(tree, store);
         if mounted.tree_id() != tree.id() || tree.kind(surface).is_none() {
             return Err(TreeError::MissingNode.into());
         }
+        mounted
+            .retire_if_root_lost(tree, store)
+            .map_err(BlueprintError::from)?;
         let loaded = self.load_config.load(
             provider,
             &self.root,

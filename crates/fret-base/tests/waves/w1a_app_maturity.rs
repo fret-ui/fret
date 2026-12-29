@@ -4,7 +4,7 @@ use fret_core::{
     input::{KeyCode, PointerButton},
     semantics::{HasPopup, SemanticsFlags},
 };
-use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, runtime::MountedBundle};
 
 use crate::{
     common::{center, key_down},
@@ -15,7 +15,7 @@ struct Scene {
     base: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     epoch: u64,
 }
 

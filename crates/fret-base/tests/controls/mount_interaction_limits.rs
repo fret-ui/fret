@@ -12,7 +12,8 @@ use fret_core::{
 use fret_data::{
     ActionPermission, BlueprintDraft, DataStore, MountId, SandboxLimit, SandboxPolicy,
     ValidationKind, parse_blueprint,
-    patch::{EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{EnvironmentScope, MountOptions},
+    runtime::MountedBundle,
 };
 
 const SOURCE: &str = r#"
@@ -67,11 +68,11 @@ impl Scene {
         }
     }
 
-    fn mount(&mut self, id: &str) -> MountedBlueprint {
+    fn mount(&mut self, id: &str) -> MountedBundle {
         self.mount_source(id, SOURCE)
     }
 
-    fn mount_source(&mut self, id: &str, source: &str) -> MountedBlueprint {
+    fn mount_source(&mut self, id: &str, source: &str) -> MountedBundle {
         let namespace = MountId(id.into());
         let mut policy = SandboxPolicy::for_mount(namespace.clone());
         policy.limits.max_overlays = 1;
@@ -102,7 +103,7 @@ impl Scene {
         mount
     }
 
-    fn node(&self, mount: &MountedBlueprint, key: &str) -> NodeId {
+    fn node(&self, mount: &MountedBundle, key: &str) -> NodeId {
         find_by_key(&self.tree, &self.store, mount, mount.root(), key).unwrap()
     }
 
@@ -183,7 +184,7 @@ fn restricted_mounts_share_a_surface_without_sharing_modal_input_or_overlay_slot
             )),
         Err(TreeError::MountOverlayLimit(1))
     );
-    let draft = BlueprintDraft::from_mounted(&a);
+    let draft = BlueprintDraft::from_mounted(&a).unwrap();
     let mut tighter = a.sandbox_policy().unwrap().clone();
     tighter.limits.max_overlays = 0;
     let issues = draft

@@ -24,7 +24,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, SandboxTags, SlotToken, UiValue, ValueKind, VirtualRowPool, VirtualRowPoolError,
-    patch::{CompiledModule, MountedBlueprint},
+    patch::CompiledModule,
+    runtime::MountedBundle,
     schema::{PartSpec, PropSpec, PropType, PropertyCoercion, PropertyCoercionSpec},
 };
 use rustc_hash::{FxHashMap, FxHashSet};

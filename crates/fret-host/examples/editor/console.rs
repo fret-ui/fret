@@ -4,7 +4,7 @@ use fret_base::{BandInsert, ReadingAnchor, ScrollAnchor, SegmentTree, SizeModel,
 use fret_core::behaviors::Interaction;
 use fret_core::layout::{AxisSizing, Length, OverflowAnchor, Position};
 use fret_core::{InputEvent, InputResponse, NodeId, NodeKind, NodeStyle, PathId, UiTree, UiValue};
-use fret_data::{DataStore, VirtualRowPool, patch::MountedBlueprint};
+use fret_data::{DataStore, VirtualRowPool, runtime::MountedBundle};
 use fret_host::session::HostedSurface;
 
 use super::{Result, compile_module, set_label, set_value};
@@ -49,7 +49,7 @@ impl Console {
         set_value(store, COLLAPSE_PATH, false.into());
     }
 
-    pub fn new(ui: &HostedSurface, mount: &MountedBlueprint, content: NodeId) -> Result<Self> {
+    pub fn new(ui: &HostedSurface, mount: &MountedBundle, content: NodeId) -> Result<Self> {
         let Some(panel) = successors(ui.tree.parent(content), |&node| ui.tree.parent(node))
             .find(|&parent| mount.is_host_container(content) && ui.tree.scroll_axes(parent)[1])
         else {
@@ -843,7 +843,7 @@ mod tests {
     struct Fixture {
         console: Console,
         ui: HostedSurface,
-        mount: MountedBlueprint,
+        mount: MountedBundle,
         text: TextLayoutCache,
     }
 

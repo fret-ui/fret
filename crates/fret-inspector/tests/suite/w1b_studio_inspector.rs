@@ -7,9 +7,8 @@ use fret_core::{
     text::TextLayoutCache,
 };
 use fret_data::{
-    DataStore, FieldKind, FieldMeta, UiReflect, UiSchema,
-    blueprint::parse_blueprint_with_tags,
-    patch::{MountOptions, MountedBlueprint},
+    DataStore, FieldKind, FieldMeta, UiReflect, UiSchema, blueprint::parse_blueprint_with_tags,
+    patch::MountOptions, runtime::MountedBundle,
 };
 use fret_inspector::{
     Consensus, DocumentId, GroupId, InspectorController, InspectorTargets, ReflectedSink, SchemaId,
@@ -366,7 +365,7 @@ fn asset_browser_marquee_selects_offscreen_virtual_rows_across_scroll() {
                   store: &mut DataStore,
                   runtime: &mut BaseRuntime,
                   picker: &mut AssetPicker,
-                  mount: &mut MountedBlueprint,
+                  mount: &mut MountedBundle,
                   text: &mut TextLayoutCache| {
         tree.layout(LayoutPass::new(ViewportMetrics::new([420.0, 250.0])).with_text(text, 1.0));
         picker.refresh_layout(tree, store, runtime, mount).unwrap();

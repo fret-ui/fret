@@ -21,8 +21,8 @@ use fret_core::{
     ActionId, EventKind, FocusMode, InputDeviceId, InputEvent, KeyCode, KeyStroke, NodeId,
     NodeKind, NodeStyle, PointerButton, PointerId, UiTree,
 };
-use fret_data::patch::{MountedBlueprint, mount_blueprint};
 use fret_data::{BlueprintError, DataStore, UiValue, parse_blueprint};
+use fret_data::{patch::mount_blueprint, runtime::MountedBundle};
 use fret_render::{Color, Rect, UiSurface};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 
@@ -813,7 +813,7 @@ fn a_measured_popup_can_outgrow_its_owner_and_fit_a_negative_coordinate_monitor(
 fn popup_measurement_flushes_conditional_content_before_sizing() {
     const POPUP: SurfaceId = SurfaceId(4);
     struct App {
-        mount: MountedBlueprint,
+        mount: MountedBundle,
         fail_next: bool,
     }
     impl HostApp for App {

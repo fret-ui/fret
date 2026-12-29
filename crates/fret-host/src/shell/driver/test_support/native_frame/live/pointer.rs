@@ -122,12 +122,12 @@ export component Main() {
     assert_eq!(store.get(clicks), Some(&fret_data::UiValue::I64(0)));
     let ui = HostedSurface::new(tree, store, controls, root);
 
-    struct RawReleaseApp(fret_data::patch::MountedBlueprint);
+    struct RawReleaseApp(fret_data::runtime::MountedBundle);
     impl HostApp for RawReleaseApp {
         fn frame_mounts(
             &mut self,
             _: SurfaceId,
-        ) -> impl Iterator<Item = &mut fret_data::patch::MountedBlueprint> {
+        ) -> impl Iterator<Item = &mut fret_data::runtime::MountedBundle> {
             std::iter::once(&mut self.0)
         }
     }

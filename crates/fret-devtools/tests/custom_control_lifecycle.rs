@@ -2,7 +2,8 @@ use fret_core::{EditPhase, PointerButton, PointerId, UiTree, UiValue, input::Poi
 use fret_data::{
     DataStore,
     blueprint::parse_blueprint_with_tags,
-    patch::{CustomTagSpec, MountDelta, MountOptions, MountedBlueprint, patch_blueprint},
+    patch::{CustomTagSpec, MountDelta, MountOptions, patch_blueprint},
+    runtime::MountedBundle,
 };
 
 use fret_canvas::test_support::{
@@ -21,7 +22,7 @@ const SOURCE: &str = r#"
 const TAG: CustomTagSpec = CustomTagSpec::new("timeline", &[]);
 const PRIMARY: PointerButton = PointerButton::Primary;
 
-fn receive(scene: &mut Scene, mount: &MountedBlueprint, delta: &MountDelta) {
+fn receive(scene: &mut Scene, mount: &MountedBundle, delta: &MountDelta) {
     let tracks = delta
         .spawned
         .iter()
@@ -30,7 +31,7 @@ fn receive(scene: &mut Scene, mount: &MountedBlueprint, delta: &MountDelta) {
     scene.reconcile(&delta.removed, &delta.sessions_reset, tracks);
 }
 
-fn mounted_scene() -> (Scene, DataStore, MountedBlueprint) {
+fn mounted_scene() -> (Scene, DataStore, MountedBundle) {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let path = store.path("key_time");

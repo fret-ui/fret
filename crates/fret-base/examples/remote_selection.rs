@@ -10,7 +10,7 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
     semantics::SemanticsActions,
 };
-use fret_data::{DataStore, PathId, UiBlueprint, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, PathId, UiBlueprint, UiValue, runtime::MountedBundle};
 
 const TEMPLATE: &str = r#"@fret(1)
 struct Tag { id: String; label: String; removable: Bool; reason: String }
@@ -107,7 +107,7 @@ struct RemoteHost {
     tree: UiTree,
     store: DataStore,
     runtime: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     control: ControlId,
     search: NodeId,
     paths: StorePaths,

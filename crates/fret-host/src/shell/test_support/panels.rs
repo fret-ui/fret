@@ -6,7 +6,8 @@ use fret_core::{
 use fret_data::{
     DataStore, UiBlueprint, UiValue, ValueKind,
     frame::SurfaceFrameInput,
-    patch::{CustomPropSpec, MountDelta, MountOptions, MountedBlueprint, TagSpec},
+    patch::{CustomPropSpec, MountDelta, MountOptions, TagSpec},
+    runtime::MountedBundle,
 };
 use std::collections::HashMap;
 
@@ -39,7 +40,7 @@ pub(super) struct Panels {
 impl Panels {
     pub(super) fn receive(
         &mut self,
-    ) -> impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta) + '_ {
+    ) -> impl FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta) + '_ {
         move |tree, store, mount, delta| {
             for id in &delta.removed {
                 self.heights.remove(id);
@@ -63,7 +64,7 @@ impl Panels {
 
 pub(super) fn fixture(
     blueprint: UiBlueprint,
-) -> (HostedSurface, MountedBlueprint, SurfaceFrameInput, NodeId) {
+) -> (HostedSurface, MountedBundle, SurfaceFrameInput, NodeId) {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let height = store.key::<i64>("height");

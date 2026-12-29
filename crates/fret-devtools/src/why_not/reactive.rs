@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use fret_core::{NodeId, PathId, TreeId, UiTree};
-use fret_data::{DataStore, UiValue, patch::MountedBlueprint, store::BindingSubscriber};
+use fret_data::{DataStore, UiValue, runtime::MountedBundle, store::BindingSubscriber};
 use smol_str::SmolStr;
 
 use crate::{
@@ -227,7 +227,7 @@ impl NodeDependencyTrace {
         tree: &UiTree,
         store: &DataStore,
         node: NodeId,
-        mount: Option<&MountedBlueprint>,
+        mount: Option<&MountedBundle>,
     ) -> Option<Self> {
         tree.kind(node)?;
         let mut seen = HashSet::new();

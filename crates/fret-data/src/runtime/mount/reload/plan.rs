@@ -230,7 +230,7 @@ impl ReloadImpact {
 }
 
 impl MountedBundle {
-    pub(crate) fn set_children_mounted(&mut self, node: NodeId, mounted: bool) -> bool {
+    pub(crate) fn stage_children_mounted(&mut self, node: NodeId, mounted: bool) -> bool {
         let Some(index) = self.live_node_index(node) else {
             return false;
         };

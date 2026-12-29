@@ -2,8 +2,8 @@ use std::hash::Hash;
 
 use fret_data::{
     VirtualRowPool, VirtualRowPoolError,
-    patch::FrameMount,
     patch::{VirtualAdapterError, VirtualWindowSnapshot},
+    runtime::MountedBundle,
 };
 
 use crate::virtual_axis::{VirtualFocusOutcome, VirtualFocusRequest};
@@ -241,18 +241,14 @@ impl Collection {
 impl BaseRuntime {
     /// Stages an authored collection window with its current keyboard targets pinned.
     /// Include the pinned row payloads in `snapshot`; mount admission checks the complete window.
-    pub fn stage_collection_window<'a, M: 'a>(
+    pub fn stage_collection_window(
         &self,
         tree: &UiTree,
-        mount: &'a mut M,
+        mount: &mut MountedBundle,
         id: ControlId,
         adapter: &str,
         snapshot: VirtualWindowSnapshot,
-    ) -> Result<bool, VirtualAdapterError>
-    where
-        &'a mut M: Into<FrameMount<'a>>,
-    {
-        let mut mount = mount.into();
+    ) -> Result<bool, VirtualAdapterError> {
         let Some(collection) = self.collection(id) else {
             return Ok(false);
         };

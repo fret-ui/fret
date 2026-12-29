@@ -15,8 +15,11 @@ use fret_data::asset::{AssetBytes, AssetProvider, AssetStatus, AssetUri};
 use fret_data::atlas::{AtlasPage, AtlasRect, ResourceMap};
 use fret_data::blueprint::SourceSpan;
 use fret_data::frame::{SurfaceFrame, SurfaceFrameInput};
-use fret_data::patch::{MountOptions, MountedBlueprint, ReloadDecision};
 use fret_data::{DataStore, UiValue};
+use fret_data::{
+    patch::{MountOptions, ReloadDecision},
+    runtime::MountedBundle,
+};
 use fret_devtools::{
     BatchTrace, DevTools, DevToolsAction, FrameTiming, RendererStatsSnapshot, StageTiming,
     TimingStage,
@@ -86,7 +89,7 @@ pub(super) struct Hud {
     pub text: TextLayoutCache,
     paint_cache: PaintCache,
     pub list: DrawList,
-    mounted: MountedBlueprint,
+    mounted: MountedBundle,
     panel: Option<NodeId>,
     panel_texture: NonZeroU32,
     cooldown: Option<NodeId>,

@@ -2,7 +2,8 @@ use std::sync::{Arc, Weak};
 
 use fret_core::{NodeId, OccupantEpoch, OccupantId, TreeId, UiTree};
 use fret_data::{
-    patch::{CompiledModule, CustomTagSpec, MountDelta, MountedBlueprint},
+    patch::{CompiledModule, CustomTagSpec, MountDelta},
+    runtime::MountedBundle,
     schema::PartSpec,
 };
 use smallvec::SmallVec;
@@ -19,17 +20,12 @@ pub struct MountedParts {
     bindings: SmallVec<[(PartId, OccupantId); 6]>,
     generation: u32,
     source: Option<OccupantId>,
-    module: Weak<CompiledModule>,
+    module: Option<Weak<CompiledModule>>,
 }
 
 impl MountedParts {
     /// Resolve parts once for a new instance, including a consumer attached after the first delta.
-    pub fn new(
-        tree: &UiTree,
-        mount: &MountedBlueprint,
-        root: NodeId,
-        spec: &CustomTagSpec,
-    ) -> Self {
+    pub fn new(tree: &UiTree, mount: &MountedBundle, root: NodeId, spec: &CustomTagSpec) -> Self {
         let source = (mount.tree_id() == tree.id()
             && mount.is_live_node(root)
             && mount.live_tag(root) == Some(spec.tag))
@@ -43,7 +39,7 @@ impl MountedParts {
             bindings: SmallVec::new(),
             generation: 0,
             source,
-            module: Arc::downgrade(mount.module()),
+            module: mount.module().map(Arc::downgrade),
         };
         if source.is_some() {
             for node in owned_descendants(tree, mount, root, root) {
@@ -103,7 +99,7 @@ impl MountedParts {
     /// Return the nominal role only if this instance owns the endpoint.
     pub fn wire_attachment(
         &self,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         node: NodeId,
     ) -> Option<fret_data::WireAttachment> {
         self.source.as_ref()?;
@@ -116,7 +112,7 @@ impl MountedParts {
     /// Enumerate nominal endpoints for this controller instance.
     pub fn wire_nodes<'a>(
         &'a self,
-        mount: &'a MountedBlueprint,
+        mount: &'a MountedBundle,
         wire: fret_data::WireAttachment,
     ) -> impl Iterator<Item = NodeId> + 'a {
         let live = self.source.is_some();
@@ -142,16 +138,16 @@ impl MountedParts {
     pub fn sync(
         &mut self,
         tree: &mut UiTree,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         delta: &MountDelta,
         projector: &ControlProjector,
     ) -> bool {
         if mount.tree_id() != tree.id() || self.tree != tree.id() {
             return false;
         }
-        let reloaded = self.module.as_ptr() != Arc::as_ptr(mount.module());
+        let reloaded = self.module.as_ref().map(Weak::as_ptr) != mount.module().map(Arc::as_ptr);
         if reloaded {
-            self.module = Arc::downgrade(mount.module());
+            self.module = mount.module().map(Arc::downgrade);
         }
         let source = (mount.is_live_node(self.root) && mount.live_tag(self.root) == Some(self.tag))
             .then(|| tree.occupant_id(self.root))
@@ -233,7 +229,7 @@ impl MountedParts {
     fn update(
         &mut self,
         tree: &UiTree,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         node: NodeId,
         release: impl FnOnce(OccupantId),
     ) -> bool {
@@ -290,7 +286,7 @@ impl MountedParts {
 
 fn owned_descendants<'a>(
     tree: &'a UiTree,
-    mount: &'a MountedBlueprint,
+    mount: &'a MountedBundle,
     start: NodeId,
     owner: NodeId,
 ) -> impl Iterator<Item = NodeId> + 'a {
@@ -317,7 +313,7 @@ fn owned_descendants<'a>(
 
 pub(crate) fn owned_children<'a>(
     tree: &'a UiTree,
-    mount: &'a MountedBlueprint,
+    mount: &'a MountedBundle,
     node: NodeId,
 ) -> impl Iterator<Item = NodeId> + 'a {
     tree.children(node)

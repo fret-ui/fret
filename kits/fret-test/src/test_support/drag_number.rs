@@ -13,7 +13,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, ValueKind,
-    patch::{CustomPropSpec, CustomTagSpec, MountDelta, MountedBlueprint},
+    patch::{CustomPropSpec, CustomTagSpec, MountDelta},
+    runtime::MountedBundle,
 };
 
 pub fn center(tree: &UiTree, node: NodeId) -> [f32; 2] {
@@ -189,7 +190,7 @@ impl DragNumber {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         delta: &MountDelta,
     ) {
         if let Some(Nodes { container, field }) = self.nodes {

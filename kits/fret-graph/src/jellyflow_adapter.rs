@@ -11,7 +11,10 @@ use fret_core::{
     input::PointerLease,
     paint::{PaintOverlay, PaintOverlayContext},
 };
-use fret_data::patch::{InstanceId, MountDelta, MountedBlueprint};
+use fret_data::{
+    patch::{InstanceId, MountDelta},
+    runtime::MountedBundle,
+};
 use fret_render::{Color, DrawList, Rect};
 use jellyflow::{
     ApplyOutcome, CanvasA11yFormatter, CanvasEffects, CanvasEngine, CanvasInput, CanvasPoint,
@@ -269,7 +272,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
     /// focusable and admit pointer hits. Retained interactive children own their own input.
     pub fn mount(
         tree: &mut UiTree,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         pane: NodeId,
         mut engine: CanvasEngine,
         store: GraphStore<N, E, P>,
@@ -479,7 +482,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
     pub fn sync_mount(
         &mut self,
         tree: &mut UiTree,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         delta: &MountDelta,
     ) -> CanvasEffects {
         if mounted.tree_id() == tree.id()

@@ -9,13 +9,13 @@ use fret_core::{
     semantics::SemanticsFlags,
     text::TextLayoutCache,
 };
-use fret_data::{DataStore, PathPrivacy, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, PathPrivacy, UiValue, runtime::MountedBundle};
 
 struct Harness {
     base: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
 }
 

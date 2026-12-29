@@ -12,14 +12,15 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, PathPrivacy, UiValue, parse_blueprint,
-    patch::{MountedBlueprint, mount_blueprint, patch_blueprint},
+    patch::{mount_blueprint, patch_blueprint},
+    runtime::MountedBundle,
 };
 
-fn mount(source: &str, tree: &mut UiTree, store: &mut DataStore) -> MountedBlueprint {
+fn mount(source: &str, tree: &mut UiTree, store: &mut DataStore) -> MountedBundle {
     mount_blueprint(tree, store, parse_blueprint(source).unwrap(), "Main", None).unwrap()
 }
 
-fn reload(tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBlueprint, source: &str) {
+fn reload(tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBundle, source: &str) {
     patch_blueprint(tree, store, mount, parse_blueprint(source).unwrap()).unwrap();
 }
 

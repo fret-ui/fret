@@ -74,7 +74,7 @@ export component Main() {
         let input = SurfaceFrameInput::new(root, ViewportMetrics::new([100.0, height]), 1.0, 0.0);
         scene
             .surface()
-            .step_with_bundles(input, [], [&mut mount], SurfaceFrameInput::layout)
+            .step_with_bundles(input, [&mut mount], SurfaceFrameInput::layout)
             .unwrap();
         assert_eq!(scene.tree.style(indicator).unwrap().opacity, progress);
         if height == 100.0 {
@@ -118,7 +118,7 @@ export component Main() {
         |height| SurfaceFrameInput::new(root, ViewportMetrics::new([100.0, height]), 1.0, 0.0);
     scene
         .surface()
-        .step_with_bundles(frame(300.0), [], [&mut mount], SurfaceFrameInput::layout)
+        .step_with_bundles(frame(300.0), [&mut mount], SurfaceFrameInput::layout)
         .unwrap();
     assert_eq!(scene.tree.scroll_limit(scroll)[1], 0.0);
     assert_eq!(scene.tree.style(indicator).unwrap().opacity, 0.0);
@@ -126,7 +126,7 @@ export component Main() {
     let mut layouts = 0;
     scene
         .surface()
-        .step_with_bundles(frame(80.0), [], [&mut mount], |input, tree, text| {
+        .step_with_bundles(frame(80.0), [&mut mount], |input, tree, text| {
             layouts += 1;
             input.layout(tree, text);
         })
@@ -173,7 +173,7 @@ export component Main() {
             |width| SurfaceFrameInput::new(root, ViewportMetrics::new([width, 40.0]), 1.0, 0.0);
         scene
             .surface()
-            .step_with_bundles(frame(80.0), [], [&mut mount], SurfaceFrameInput::layout)
+            .step_with_bundles(frame(80.0), [&mut mount], SurfaceFrameInput::layout)
             .unwrap();
         scene.tree.set_event_actions(
             button,
@@ -207,7 +207,7 @@ export component Main() {
         let wide = frame(160.0);
         runtime.set_frame_metrics(wide);
         runtime
-            .flush_with_bundles([], [&mut mount], |_, _, _, _| {})
+            .flush_with_mount_deltas([&mut mount], |_, _, _, _| {})
             .unwrap();
         let mut saw_transient = false;
         let result = runtime.layout_for_input_with_feedback(
@@ -221,7 +221,7 @@ export component Main() {
                 if reject {
                     Err(BlueprintError::new(Default::default(), "feedback rejected"))
                 } else {
-                    runtime.flush_with_bundles([], [mount], |_, _, _, _| {})
+                    runtime.flush_with_mount_deltas([mount], |_, _, _, _| {})
                 }
             },
         );
@@ -265,7 +265,7 @@ export component Main() {
     let frame = |width| SurfaceFrameInput::new(root, ViewportMetrics::new([width, 40.0]), 1.0, 0.0);
     scene
         .surface()
-        .step_with_bundles(frame(80.0), [], [&mut mount], SurfaceFrameInput::layout)
+        .step_with_bundles(frame(80.0), [&mut mount], SurfaceFrameInput::layout)
         .unwrap();
     let leave = ActionId(7);
     scene
@@ -303,7 +303,7 @@ export component Main() {
     let mut runtime = scene.surface();
     runtime.set_frame_metrics(wide);
     runtime
-        .flush_with_bundles([], [&mut mount], |_, _, _, _| {})
+        .flush_with_mount_deltas([&mut mount], |_, _, _, _| {})
         .unwrap();
     let mut passes = 0;
     runtime
@@ -322,7 +322,7 @@ export component Main() {
                     tree.pseudo_state(target)
                         .contains(PseudoState::HOVERED | PseudoState::DRAG_OVER)
                 );
-                runtime.flush_with_bundles([], [mount], |_, _, _, _| {})
+                runtime.flush_with_mount_deltas([mount], |_, _, _, _| {})
             },
         )
         .unwrap();
@@ -344,7 +344,7 @@ export component Main() {
 fn candidate_reduced_motion_completes_the_typewriter_only_after_admission() {
     use fret_base::WakeDemand;
     use fret_core::FrameClockSample;
-    use fret_data::{SurfaceEnvironment, frame::FrameEnvironment, patch::MountedBlueprint};
+    use fret_data::{SurfaceEnvironment, frame::FrameEnvironment, runtime::MountedBundle};
 
     let mut scene = Scene::default();
     let rows = scene.store.path("rows");
@@ -407,7 +407,7 @@ export component Main() {
     );
 
     let now = 2_000_000_000;
-    let publish_preferences = |scene: &mut Scene, mount: &mut MountedBlueprint, epoch| {
+    let publish_preferences = |scene: &mut Scene, mount: &mut MountedBundle, epoch| {
         let mut runtime = scene.surface();
         runtime.set_frame_metrics(frame.with_clock(FrameClockSample {
             frame_epoch: epoch,
@@ -541,7 +541,7 @@ export component Main() {
         }
         let frame = scene
             .surface()
-            .step_with_bundles(input, [&mut source], [&mut bundle], |input, tree, text| {
+            .step_with_bundles(input, [&mut source, &mut bundle], |input, tree, text| {
                 layouts += 1;
                 if layouts == 1 {
                     scratch = tree.push_scratch_str("surface layout sample");
@@ -608,7 +608,7 @@ export component Main() {
         assert_eq!(scene.tree.queued_authored_input().0.len(), 2);
         let delivered = scene
             .surface()
-            .publish_with_bundles([&mut source], [&mut bundle], |_, _, _, _| {})
+            .publish([&mut source, &mut bundle], |_, _, _, _| {})
             .unwrap();
         let triggers = delivered
             .into_actions()
@@ -629,7 +629,7 @@ export component Main() {
     }
     let idle = scene
         .surface()
-        .publish_with_bundles([&mut source], [&mut bundle], |_, _, _, _| {})
+        .publish([&mut source, &mut bundle], |_, _, _, _| {})
         .unwrap();
     assert!(idle.actions.is_empty());
     assert!(!scene.tree.has_input_output());
@@ -662,9 +662,7 @@ export component Main() {
 
     let mut surface = scene.surface();
     surface.set_frame_metrics(input);
-    let batch = surface
-        .publish_with_bundles([], [&mut mount], |_, _, _, _| {})
-        .unwrap();
+    let batch = surface.publish([&mut mount], |_, _, _, _| {}).unwrap();
     assert!(batch.actions.is_empty());
     let mut layouts = 0;
     surface
@@ -692,7 +690,7 @@ export component Main() {
 
     let batch = scene
         .surface()
-        .publish_with_bundles([], [&mut mount], |_, _, _, _| {})
+        .publish([&mut mount], |_, _, _, _| {})
         .unwrap();
     assert!(matches!(
         batch.actions.as_slice(),
@@ -734,7 +732,7 @@ export component Main() {
         let mut layouts = 0;
         scene
             .surface()
-            .step_with_bundles(input, [], [&mut bundle], |input, tree, text| {
+            .step_with_bundles(input, [&mut bundle], |input, tree, text| {
                 layouts += 1;
                 input.layout(tree, text);
             })
@@ -768,7 +766,7 @@ export component Main() {
     let mut layouts = 0;
     scene
         .surface()
-        .step_with_bundles(input, [], [&mut mount], |input, tree, text| {
+        .step_with_bundles(input, [&mut mount], |input, tree, text| {
             layouts += 1;
             let width = if layouts % 2 == 1 { 160.0 } else { 80.0 };
             tree.node_mut(host)
@@ -787,9 +785,9 @@ export component Main() {
 fn typewriter_completion_keeps_wake_until_drained_and_parks_after_publish() {
     use fret_base::WakeDemand;
     use fret_core::{FrameClockSample, NodeId};
-    use fret_data::patch::MountedBlueprint;
+    use fret_data::runtime::MountedBundle;
 
-    let mount_case = |scene: &mut Scene| -> (MountedBlueprint, NodeId, NodeId) {
+    let mount_case = |scene: &mut Scene| -> (MountedBundle, NodeId, NodeId) {
         let rows = scene.store.path("rows");
         assert!(scene.store.set(rows, UiValue::from(vec![1.into()])));
         let app = parse_blueprint(

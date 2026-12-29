@@ -306,7 +306,7 @@ export component Main() {
     assert_eq!(mounted.part(grip), Some("thumb"));
     assert!(
         store
-            .find_path(&mounted.namespace().qualify("discarded"))
+            .find_path(&mounted.namespace().unwrap().qualify("discarded"))
             .is_none()
     );
     assert!(mounted.take_delta(&mut store).sessions_reset.is_empty());

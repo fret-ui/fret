@@ -177,7 +177,7 @@ export component Main() {
         Some(&UiValue::F64(42.0))
     );
     mount
-        .set_virtual_adapter("rows", window(2, 1..2, 1..2))
+        .stage_virtual_adapter("rows", window(2, 1..2, 1..2))
         .unwrap();
     runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
     assert_eq!(tree.children(viewport), &[row]);
@@ -432,7 +432,7 @@ export component Main() {
 
     // Reconcile the virtual window so the retired hidden slot is recycled in-place for key 9.
     mount
-        .set_virtual_adapter("rows", window(2, 1..3, 1..3))
+        .stage_virtual_adapter("rows", window(2, 1..3, 1..3))
         .unwrap();
     runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
     layout(&mut tree);

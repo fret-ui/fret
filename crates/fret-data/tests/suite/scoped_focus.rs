@@ -4,11 +4,10 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
 };
 use fret_data::{
-    DataStore, UiValue, parse_blueprint,
-    patch::{MountedBlueprint, mount_blueprint},
+    DataStore, UiValue, parse_blueprint, patch::mount_blueprint, runtime::MountedBundle,
 };
 
-fn mount(tree: &mut UiTree, store: &mut DataStore, source: &str) -> MountedBlueprint {
+fn mount(tree: &mut UiTree, store: &mut DataStore, source: &str) -> MountedBundle {
     let mounted =
         mount_blueprint(tree, store, parse_blueprint(source).unwrap(), "Main", None).unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 200.0])));

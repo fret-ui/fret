@@ -4,9 +4,8 @@ use fret_base::{
 use fret_core::{InputEvent, KeyCode, NavDirection, NodeEligibility, NodeId, SeatId, UiAction};
 use fret_data::{
     DataStore, PathId, UiValue, ValueKey, parse_blueprint,
-    patch::{
-        MountedBlueprint, VirtualAdapterSnapshot, VirtualAdapters, VirtualItemKey, VirtualRowSize,
-    },
+    patch::{VirtualAdapterSnapshot, VirtualAdapters, VirtualItemKey, VirtualRowSize},
+    runtime::MountedBundle,
 };
 
 use super::{
@@ -260,7 +259,7 @@ impl Palette {
         let window = snapshot(&self.ranked, self.revision, self.window_start);
         self.ui
             .with_mount(|_, _, _, mount| {
-                mount.set_virtual_adapter(COMMAND_PALETTE_OPTIONS_ADAPTER, window)
+                mount.stage_virtual_adapter(COMMAND_PALETTE_OPTIONS_ADAPTER, window)
             })
             .unwrap()
             .unwrap();
@@ -319,7 +318,7 @@ fn assert_frame(ui: &FretTester, ranked: &[&str]) {
     }
 }
 
-fn option_key<'a>(ui: &FretTester, mount: &'a MountedBlueprint, node: NodeId) -> &'a str {
+fn option_key<'a>(ui: &FretTester, mount: &'a MountedBundle, node: NodeId) -> &'a str {
     let lease = mount
         .virtual_row_lease_for_node(&ui.tree, node)
         .expect("retained option lease");

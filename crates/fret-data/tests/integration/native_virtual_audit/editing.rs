@@ -237,17 +237,17 @@ export component Main() {
         .consumed
     );
     mounted
-        .set_virtual_adapter("rows", window(1, 2, 10..16, 1..2, vec![], vec![]))
+        .stage_virtual_adapter("rows", window(1, 2, 10..16, 1..2, vec![], vec![]))
         .unwrap();
     mounted.flush(&mut tree, &mut store).unwrap();
     assert!(old.is_live_in(&tree));
     assert!(tree.text_commit_is_ime(editor));
 
     mounted
-        .set_virtual_adapter("rows", window(1, 3, 11..16, 0..1, vec![], vec![]))
+        .stage_virtual_adapter("rows", window(1, 3, 11..16, 0..1, vec![], vec![]))
         .unwrap();
     mounted
-        .set_virtual_adapter("rows", window(1, 4, 10..16, 0..2, vec![], vec![]))
+        .stage_virtual_adapter("rows", window(1, 4, 10..16, 0..2, vec![], vec![]))
         .unwrap();
     assert!(old.is_live_in(&tree));
     mounted.flush(&mut tree, &mut store).unwrap();

@@ -2,9 +2,10 @@ use fret_core::{ChangeSource, EventKind, NodeId, TransactionId, UiAction, UiTree
 use fret_data::{
     DataStore, PathId, PathPrivacy, UiValue,
     patch::{
-        BundleHostBindings, CompiledBundleOptions, MountOptions, MountedBlueprint, SubmitGrant,
-        SubmitReceipt, SubmitReceiptError,
+        BundleHostBindings, CompiledBundleOptions, MountOptions, SubmitGrant, SubmitReceipt,
+        SubmitReceiptError,
     },
+    runtime::MountedBundle,
 };
 
 use super::module;
@@ -14,7 +15,7 @@ const IMAGE: &[u8] = include_bytes!("fixtures/submit.fretb");
 struct Form {
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     editor: NodeId,
     submit: NodeId,
     path: PathId,

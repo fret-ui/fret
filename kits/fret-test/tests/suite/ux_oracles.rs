@@ -1404,7 +1404,7 @@ export component Scene() {
 
     let pump_allocs = measure_warmed_pump_allocations(&mut ui, 3, 6).unwrap();
     assert_eq!(pump_allocs, 0, "warmed steady pump should allocate 0 times");
-    let mount = ui.mounted().unwrap().mounted_bundle().unwrap();
+    let mount = ui.mounted().unwrap();
     assert!(
         mount.lower_faults().is_empty(),
         "{:?}",

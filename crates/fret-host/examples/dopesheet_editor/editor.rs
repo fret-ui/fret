@@ -9,9 +9,8 @@ use fret_core::{
     text::{Blob, TextLayoutCache},
 };
 use fret_data::{
-    BlueprintError, DataStore,
-    frame::SurfaceFrameInput,
-    patch::{MountOptions, MountedBlueprint},
+    BlueprintError, DataStore, frame::SurfaceFrameInput, patch::MountOptions,
+    runtime::MountedBundle,
 };
 use fret_dopesheet::{
     DOPESHEET_TAGS, DopesheetInput, DopesheetMount, DopesheetPanes, DopesheetRenderer,
@@ -157,7 +156,7 @@ impl KeyPreset {
 
 struct Pane {
     id: SessionId,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     publisher: DopesheetMount,
     binding: DopesheetPanes,
     target: OccupantId,
@@ -806,7 +805,7 @@ impl HostApp for Editor {
         )
     }
 
-    fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+    fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
         std::iter::once(&mut self.panes[index(id)].mount)
     }
     fn flush_surface_mounts(

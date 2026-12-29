@@ -21,9 +21,10 @@ use fret_core::{
 use fret_data::{
     DataStore, FieldKind, PathId, UiBlueprint, UiReflect,
     frame::PublishedAction,
-    patch::{EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{EnvironmentScope, MountOptions},
     reflect::SmolStr,
     runtime::FretBundle,
+    runtime::MountedBundle,
 };
 use fret_host::services::{
     FileDialogKind, FileDialogOutcome, FileDialogRequest, FileDialogRequestId, FileFilter,
@@ -1155,8 +1156,8 @@ fn list(items: impl IntoIterator<Item = UiValue>) -> UiValue {
 pub(super) struct Preview {
     document: fret_inspector::DocumentId,
     catalog_revision: (u64, u64),
-    pub mount: MountedBlueprint,
-    skin: MountedBlueprint,
+    pub mount: MountedBundle,
+    skin: MountedBundle,
     inspector: InspectorController,
     pub(super) picker: AssetPicker,
     browser_row_height: f32,
@@ -1263,7 +1264,7 @@ impl Preview {
         Ok((preview, ui))
     }
 
-    pub fn mounts(&mut self) -> [&mut MountedBlueprint; 2] {
+    pub fn mounts(&mut self) -> [&mut MountedBundle; 2] {
         [&mut self.mount, &mut self.skin]
     }
 

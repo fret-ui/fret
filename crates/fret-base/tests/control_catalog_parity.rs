@@ -7,13 +7,13 @@ use fret_base::{
     builtin_descriptor_catalog,
 };
 use fret_core::{
-    ChangeSource, CommitPolicy, InputEvent, KeyCode, KeyStroke, NavDirection, NodeId, SeatId,
-    UiAction, UiTree, WriteBinding,
+    ChangeSource, CommitPolicy, InputEvent, KeyCode, KeyStroke, NavDirection, SeatId, UiAction,
+    UiTree,
     layout::{LayoutPass, ViewportMetrics},
 };
 use fret_data::{
     BlueprintError, DataStore, UiBlueprint, UiValue, parse_blueprint,
-    patch::{MountOptions, MountedBlueprint},
+    patch::MountOptions,
     runtime::{BundleMountOptions, FretBundle, MountedBundle},
     schema::{BindingMode, Placement, TagDescriptor},
 };
@@ -571,43 +571,6 @@ const PARTS: &[(&str, &str, ExpectedParts)] = &[
     ),
 ];
 
-enum Mount {
-    Source(Box<MountedBlueprint>),
-    Bundle(Box<MountedBundle>),
-}
-
-impl Mount {
-    fn root(&self) -> NodeId {
-        match self {
-            Self::Source(mount) => mount.root(),
-            Self::Bundle(mount) => mount.root(),
-        }
-    }
-
-    fn node(&self, name: &str) -> NodeId {
-        match self {
-            Self::Source(mount) => mount.named_node(name),
-            Self::Bundle(mount) => mount.named_node(name),
-        }
-        .unwrap_or_else(|| panic!("missing &{name}"))
-    }
-
-    fn property(&self, store: &DataStore, node: NodeId, name: &str) -> Option<UiValue> {
-        match self {
-            Self::Source(mount) => mount.active_prop(store, node, name),
-            Self::Bundle(mount) => mount.active_property(store, node, name).cloned(),
-        }
-    }
-
-    fn write_binding(&self, node: NodeId, name: &str) -> WriteBinding {
-        match self {
-            Self::Source(mount) => mount.write_binding(node, name),
-            Self::Bundle(mount) => mount.node_write_binding(node, name),
-        }
-        .unwrap_or_else(|| panic!("missing write binding for `{name}`"))
-    }
-}
-
 #[test]
 fn representative_families_attach_discover_parts_and_write_back_in_both_mounts() {
     let program = parse_blueprint(FAMILIES)
@@ -634,7 +597,7 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
                 )
                 .unwrap();
             base.attach(&mut tree, &mut store, &mount).unwrap();
-            Mount::Source(Box::new(mount))
+            mount
         } else {
             let mount = bundle
                 .mount(
@@ -648,14 +611,14 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
                 )
                 .unwrap();
             base.attach_bundle(&mut tree, &mut store, &mount).unwrap();
-            Mount::Bundle(Box::new(mount))
+            mount
         };
         tree.layout(LayoutPass::new(ViewportMetrics::new([360.0, 900.0])));
         base.sync_layout(&mut tree);
         let root = mount.root();
         let mut observed = Vec::new();
         for &(handle, tag, parts) in PARTS {
-            let node = mount.node(handle);
+            let node = mount.named_node(handle).unwrap();
             let id = base
                 .control(node)
                 .unwrap_or_else(|| panic!("{label}: missing controller for {tag}"));
@@ -665,7 +628,7 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
             for &(name, handle) in parts {
                 assert_eq!(
                     state.part(PartId(name)),
-                    Some(mount.node(handle)),
+                    Some(mount.named_node(handle).unwrap()),
                     "{label}: {tag}.{name}"
                 );
             }
@@ -683,15 +646,15 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
             ("toast", "swipe-direction", "right".into()),
         ] {
             assert_eq!(
-                mount.property(&store, mount.node(handle), property),
+                mount.active_prop(&store, mount.named_node(handle).unwrap(), property),
                 Some(expected),
                 "{label}: {handle}.{property}"
             );
         }
 
         for (handle, target) in [("switch", "switch_trigger"), ("check", "check_trigger")] {
-            let node = mount.node(handle);
-            let write = mount.write_binding(node, "value");
+            let node = mount.named_node(handle).unwrap();
+            let write = mount.write_binding(node, "value").unwrap();
             let id = base.control(node).unwrap();
             assert_eq!(
                 base.state(id).unwrap().port().mode(),
@@ -710,7 +673,7 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
                     &mut store,
                     root,
                     ControlInput {
-                        target: mount.node(target),
+                        target: mount.named_node(target).unwrap(),
                         source: ChangeSource::Keyboard,
                         seat: SeatId::PRIMARY,
                         event: ControlEvent::Activate,
@@ -730,19 +693,19 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
                 &true.into(),
                 "{label}: settled {handle}"
             );
-            assert_eq!(mount.property(&store, node, "value"), Some(true.into()));
+            assert_eq!(mount.active_prop(&store, node, "value"), Some(true.into()));
         }
 
-        let slider = mount.node("range");
+        let slider = mount.named_node("range").unwrap();
         let slider_id = base.control(slider).unwrap();
-        let write = mount.write_binding(slider, "value");
+        let write = mount.write_binding(slider, "value").unwrap();
         assert_eq!(
             base.state(slider_id).unwrap().port().mode(),
             PortMode::TwoWay
         );
         assert_eq!(write.commit, CommitPolicy::Change);
         assert_eq!(store.get(write.path), Some(&2.0.into()));
-        assert!(tree.set_focus_in(root, mount.node("range_thumb")));
+        assert!(tree.set_focus_in(root, mount.named_node("range_thumb").unwrap()));
         assert!(
             base.dispatch(
                 &mut tree,
@@ -761,9 +724,9 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
             "{label}: slider writeback"
         );
         assert_eq!(base.state(slider_id).unwrap().accepted_value(), &4.0.into());
-        assert_eq!(mount.property(&store, slider, "value"), Some(4.0.into()));
+        assert_eq!(mount.active_prop(&store, slider, "value"), Some(4.0.into()));
 
-        assert!(tree.set_focus_in(root, mount.node("button_trigger")));
+        assert!(tree.set_focus_in(root, mount.named_node("button_trigger").unwrap()));
         assert!(
             base.dispatch(
                 &mut tree,
@@ -788,8 +751,8 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
         };
         assert_eq!(store.action_interner().resolve(*action), Some("pressed"));
 
-        let editor = mount.node("editor");
-        let write = mount.write_binding(editor, "value");
+        let editor = mount.named_node("editor").unwrap();
+        let write = mount.write_binding(editor, "value").unwrap();
         assert_eq!(
             tree.text_edit(editor).unwrap().draft(),
             "start",
@@ -832,23 +795,20 @@ fn publish(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mount: &mut Mount,
+    mount: &mut MountedBundle,
 ) -> Vec<UiAction> {
-    match mount {
-        Mount::Source(mount) => {
-            base.flush(tree, store, mount).unwrap();
-            store
-                .publish_frame(tree, [&mut **mount])
-                .unwrap()
-                .into_actions()
-                .collect()
-        }
-        Mount::Bundle(mount) => {
-            let batch = store.publish_frame(tree, []).unwrap();
-            base.flush_bundle(tree, store, mount).unwrap();
-            base.settle_bundle_edits(tree, store, mount, &batch.settlements);
-            batch.into_actions().collect()
-        }
+    if mount.module().is_some() {
+        base.flush(tree, store, mount).unwrap();
+        store
+            .publish_frame(tree, [mount])
+            .unwrap()
+            .into_actions()
+            .collect()
+    } else {
+        let batch = store.publish_frame(tree, []).unwrap();
+        base.flush_bundle(tree, store, mount).unwrap();
+        base.settle_bundle_edits(tree, store, mount, &batch.settlements);
+        batch.into_actions().collect()
     }
 }
 

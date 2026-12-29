@@ -34,8 +34,7 @@ use fret_core::{
     semantics::{SemanticActionRequest, SemanticsActions},
 };
 use fret_data::{
-    BlueprintError, DataStore, UiValue, VirtualRowPoolError, patch::MountedBlueprint,
-    store::StoreId,
+    BlueprintError, DataStore, UiValue, VirtualRowPoolError, runtime::MountedBundle, store::StoreId,
 };
 use fret_render::Rect;
 use thiserror::Error;
@@ -144,6 +143,8 @@ pub enum DevToolsAction {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum DevToolsError {
+    #[error(transparent)]
+    Bundle(#[from] fret_data::runtime::BundleError),
     #[error("devtools already has an open panel")]
     AlreadyOpen,
     #[error("devtools is closed")]
@@ -288,7 +289,7 @@ impl DevTools {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
         skin: &DevToolsSkin,
     ) -> Result<(), DevToolsError> {
         let session = self.session.as_mut().ok_or(DevToolsError::Closed)?;
@@ -318,7 +319,7 @@ impl DevTools {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
     ) -> Result<bool, DevToolsError> {
         let Some(session) = &mut self.session else {
             return Ok(false);
@@ -380,7 +381,7 @@ impl DevTools {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
         surface: NodeId,
         event: &InputEvent,
     ) -> Result<bool, DevToolsError> {
@@ -392,7 +393,7 @@ impl DevTools {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
         surface: NodeId,
         device: InputDeviceId,
         event: &InputEvent,
@@ -638,7 +639,7 @@ impl DevTools {
         &self,
         tree: &UiTree,
         store: &DataStore,
-        mounts: &[&MountedBlueprint],
+        mounts: &[&MountedBundle],
     ) -> Option<NodeDependencyTrace> {
         self.session
             .as_ref()?
@@ -685,7 +686,7 @@ impl DevTools {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
         node: Option<NodeId>,
     ) -> Result<(), DevToolsError> {
         let session = self.session.as_mut().ok_or(DevToolsError::Closed)?;
@@ -701,7 +702,7 @@ impl DevTools {
         tree: &mut UiTree,
         store: &mut DataStore,
         controls: &mut BaseRuntime,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
     ) -> Result<(), DevToolsError> {
         let session = self.session.as_ref().ok_or(DevToolsError::Closed)?;
         session.check_owner(tree, store)?;
@@ -716,7 +717,7 @@ impl DevTools {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
         states: PseudoState,
     ) -> Result<(), DevToolsError> {
         let session = self.session.as_mut().ok_or(DevToolsError::Closed)?;
@@ -829,7 +830,7 @@ impl DevTools {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
     ) -> Result<(), DevToolsError> {
         let Some(session) = &mut self.session else {
             return Ok(());
@@ -885,7 +886,7 @@ impl DevTools {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
         action: GuardedElementAction,
     ) -> Result<DevToolsAction, DevToolsError> {
         let action = self
@@ -904,7 +905,7 @@ impl DevTools {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
         action: &UiAction,
     ) -> Result<DevToolsAction, DevToolsError> {
         let (
@@ -1091,7 +1092,7 @@ impl Session {
         &self,
         tree: &UiTree,
         store: &DataStore,
-        mounts: impl Iterator<Item = &'a MountedBlueprint>,
+        mounts: impl Iterator<Item = &'a MountedBundle>,
     ) -> Option<NodeDependencyTrace> {
         self.check_owner(tree, store).ok()?;
         let node = self.selected_subject(tree)?;
@@ -1118,11 +1119,11 @@ impl Session {
         }
     }
 
-    fn is_subject_mount(&self, tree: &UiTree, mount: &MountedBlueprint) -> bool {
+    fn is_subject_mount(&self, tree: &UiTree, mount: &MountedBundle) -> bool {
         mount.tree_id() == self.tree && is_subject(tree, self.surface, mount.root())
     }
 
-    fn selected_mount(&self, tree: &UiTree, mounts: &[&mut MountedBlueprint]) -> Option<NodeId> {
+    fn selected_mount(&self, tree: &UiTree, mounts: &[&mut MountedBundle]) -> Option<NodeId> {
         let node = self.selected_subject(tree)?;
         mounts.iter().find_map(|mount| {
             ((mount.root() == node || mount.is_live_node(node))
@@ -1135,7 +1136,7 @@ impl Session {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
         node: Option<NodeId>,
     ) -> Result<(), DevToolsError> {
         if node.is_some_and(|id| !is_subject(tree, self.surface, id)) {
@@ -1160,7 +1161,7 @@ impl Session {
         &self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
         next: Option<NodeId>,
     ) -> Result<(), DevToolsError> {
         let previous = self.selected_occupant().map(|id| id.node);
@@ -1246,7 +1247,7 @@ impl Session {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
         mask: PseudoState,
     ) -> Result<(), DevToolsError> {
         if mask.is_empty() {
@@ -1288,7 +1289,7 @@ impl Session {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
     ) -> Result<(), DevToolsError> {
         if self
             .preview()
@@ -1303,7 +1304,7 @@ impl Session {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
     ) -> Result<(), DevToolsError> {
         if let Some(preview) = self.preview()
             && preview.owner.is_live_in(tree)
@@ -1340,7 +1341,7 @@ impl Session {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &[&mut MountedBlueprint],
+        mounts: &[&mut MountedBundle],
     ) -> Result<UiValue, DevToolsError> {
         let query = store
             .public_value(self.panel.ports.element_query)

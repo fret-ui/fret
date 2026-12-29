@@ -20,7 +20,7 @@ use fret_data::{
     DataStore, UiValue,
     frame::{SurfaceFrame, SurfaceFrameInput, SurfaceFrameResult},
     parse_blueprint,
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
 };
 
 const QUARRY: &str = r#"
@@ -322,7 +322,7 @@ struct Harness {
     tree: UiTree,
     store: DataStore,
     runtime: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
     frame: u64,
 }

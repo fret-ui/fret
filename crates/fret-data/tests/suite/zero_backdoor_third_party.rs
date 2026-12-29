@@ -141,7 +141,7 @@ fn third_party_registration_projects_its_defaults_parts_and_write_channel() {
     assert!(store.set(caption, "Playback".into()));
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.text_content(label).unwrap().as_str(), "Caller track");
-    mount.unmount(&mut tree, &mut store).unwrap();
+    mount.unmount_with_delta(&mut tree, &mut store).unwrap();
     assert!(tree.is_empty());
 }
 

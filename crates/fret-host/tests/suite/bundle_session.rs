@@ -66,19 +66,10 @@ struct App {
 }
 
 impl HostApp for App {
-    fn frame_mount_group(
-        &mut self,
-        id: SurfaceId,
-    ) -> (
-        impl Iterator<Item = &mut fret_data::patch::MountedBlueprint>,
-        impl Iterator<Item = &mut MountedBundle>,
-    ) {
-        (
-            std::iter::empty(),
-            (id == SurfaceId::ROOT)
-                .then_some(&mut self.mount)
-                .into_iter(),
-        )
+    fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
+        (id == SurfaceId::ROOT)
+            .then_some(&mut self.mount)
+            .into_iter()
     }
 
     fn on_actions(

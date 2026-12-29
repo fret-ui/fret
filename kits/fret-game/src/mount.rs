@@ -14,7 +14,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, InstanceId, PathKey,
-    patch::{CustomTagSpec, MountDelta, MountedBlueprint},
+    patch::{CustomTagSpec, MountDelta},
+    runtime::MountedBundle,
     schema::PartId,
     store::{StoreError, StoreId},
 };
@@ -153,7 +154,7 @@ impl PaintParts {
     fn read(
         tree: &UiTree,
         store: &DataStore,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         parts: &MountedParts,
         spec: &CustomTagSpec,
     ) -> Result<Self, HudMountError> {
@@ -350,7 +351,7 @@ impl PaintParts {
     }
 }
 
-fn authored_aria_hidden(mounted: &MountedBlueprint, store: &DataStore, node: NodeId) -> bool {
+fn authored_aria_hidden(mounted: &MountedBundle, store: &DataStore, node: NodeId) -> bool {
     mounted.authored_decorative(store, node).unwrap_or_else(|| {
         matches!(
             mounted.active_prop(store, node, "aria_hidden"),
@@ -359,7 +360,7 @@ fn authored_aria_hidden(mounted: &MountedBlueprint, store: &DataStore, node: Nod
     })
 }
 
-fn authored_opacity(mounted: &MountedBlueprint, store: &DataStore, node: NodeId) -> f32 {
+fn authored_opacity(mounted: &MountedBundle, store: &DataStore, node: NodeId) -> f32 {
     match mounted
         .active_prop(store, node, "opacity")
         .and_then(|value| value.length())
@@ -379,12 +380,7 @@ fn marker_palette(tree: &UiTree, root: NodeId, spec: &CustomTagSpec) -> Option<O
         .flatten()
 }
 
-fn high_contrast(
-    tree: &UiTree,
-    store: &DataStore,
-    mounted: &MountedBlueprint,
-    root: NodeId,
-) -> bool {
+fn high_contrast(tree: &UiTree, store: &DataStore, mounted: &MountedBundle, root: NodeId) -> bool {
     matches!(
         mounted.active_prop(store, root, "high_contrast"),
         Some(UiValue::Bool(true))
@@ -396,7 +392,7 @@ fn high_contrast(
     )
 }
 
-fn find_slot_text(tree: &UiTree, mounted: &MountedBlueprint, root: NodeId) -> Option<NodeId> {
+fn find_slot_text(tree: &UiTree, mounted: &MountedBundle, root: NodeId) -> Option<NodeId> {
     if matches!(tree.text_content(root), Some(TextContent::Plain(_))) {
         return Some(root);
     }
@@ -474,7 +470,7 @@ impl GameHudMount {
     pub fn attach(
         tree: &mut UiTree,
         store: &DataStore,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         node: NodeId,
     ) -> Result<Self, HudMountError> {
         if mounted.tree_id() != tree.id() || !mounted.tracks_changes(store) {
@@ -488,8 +484,7 @@ impl GameHudMount {
             .find(|spec| {
                 mounted.tag(node) == Some(spec.tag)
                     && mounted
-                        .module()
-                        .custom_tags()
+                        .registered_tags()
                         .iter()
                         .any(|tag| tag.is_compatible_with(spec))
             })
@@ -526,7 +521,7 @@ impl GameHudMount {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         delta: &MountDelta,
     ) -> Result<(), HudMountError> {
         if self.root.tree != tree.id()
@@ -1329,7 +1324,7 @@ pub struct HoldProgressMount {
 
 impl HoldProgressMount {
     /// Reattach after replacing the hold or switching back from controlled progress.
-    pub fn attach(tree: &UiTree, mounted: &MountedBlueprint, root: NodeId) -> Option<Self> {
+    pub fn attach(tree: &UiTree, mounted: &MountedBundle, root: NodeId) -> Option<Self> {
         if !mounted.owns_live_node(tree, root) {
             return None;
         }

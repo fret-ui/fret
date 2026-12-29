@@ -1,5 +1,5 @@
 use fret_core::{NodeId, UiTree};
-use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, runtime::MountedBundle};
 
 pub(crate) fn seed_externs(store: &mut DataStore, source: &str, values: &[(&str, UiValue)]) {
     for (name, value) in values {
@@ -19,7 +19,7 @@ pub(crate) fn seed_externs(store: &mut DataStore, source: &str, values: &[(&str,
 pub(crate) fn matches_key(
     tree: &UiTree,
     store: &DataStore,
-    mount: &MountedBlueprint,
+    mount: &MountedBundle,
     node: NodeId,
     key: &str,
 ) -> bool {
@@ -34,7 +34,7 @@ pub(crate) fn matches_key(
 pub(crate) fn find_by_key(
     tree: &UiTree,
     store: &DataStore,
-    mount: &MountedBlueprint,
+    mount: &MountedBundle,
     root: NodeId,
     key: &str,
 ) -> Option<NodeId> {

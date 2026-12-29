@@ -168,7 +168,7 @@ fn action_payloads(
     mount: &mut MountedBundle,
 ) -> Vec<(String, Option<UiValue>)> {
     store
-        .publish_frame_with_bundles(tree, [], [mount])
+        .publish_frame(tree, [mount])
         .unwrap()
         .into_actions()
         .map(|event| match event {

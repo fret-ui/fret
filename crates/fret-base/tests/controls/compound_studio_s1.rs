@@ -14,7 +14,8 @@ use fret_core::{
 use fret_data::{
     DataStore, SurfaceEnvironment, UiBlueprint,
     frame::SurfaceFrame,
-    patch::{EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{EnvironmentScope, MountOptions},
+    runtime::MountedBundle,
 };
 use std::{path::Path, time::Duration};
 
@@ -52,7 +53,7 @@ struct Workbench {
     base: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     actions: Vec<UiAction>,
     viewport: [f32; 2],
     frame: u64,

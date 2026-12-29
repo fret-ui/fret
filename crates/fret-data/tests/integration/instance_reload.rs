@@ -1,15 +1,16 @@
 use fret_core::{FocusMode, InputEvent, NodeId, PseudoState, UiTree};
 use fret_data::{
     DataStore, PathPrivacy, UiValue, parse_blueprint,
-    patch::{MountOptions, MountedBlueprint, mount_blueprint, patch_blueprint},
+    patch::{MountOptions, mount_blueprint, patch_blueprint},
+    runtime::MountedBundle,
 };
 use fret_render::Color;
 
-fn mount(source: &str, tree: &mut UiTree, store: &mut DataStore) -> MountedBlueprint {
+fn mount(source: &str, tree: &mut UiTree, store: &mut DataStore) -> MountedBundle {
     mount_blueprint(tree, store, parse_blueprint(source).unwrap(), "Main", None).unwrap()
 }
 
-fn reload(source: &str, tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBlueprint) {
+fn reload(source: &str, tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBundle) {
     patch_blueprint(tree, store, mount, parse_blueprint(source).unwrap()).unwrap();
 }
 
@@ -771,7 +772,7 @@ export component Main() {{
     );
     assert_eq!(mounted.named_node("label"), Some(label));
     assert_eq!(text(&tree, label), "default keep");
-    assert_eq!(mounted.output("kept"), Some(&"keep".into()));
+    assert_eq!(mounted.named_output("kept"), Some(&"keep".into()));
 }
 
 #[test]
@@ -790,17 +791,17 @@ export component Main() {
     assert!(store.set_typed(seed, 10));
     let mut mounted = mount(source, &mut tree, &mut store);
     let label = mounted.named_node("label").unwrap();
-    assert_eq!(mounted.output("old"), Some(&11_i64.into()));
+    assert_eq!(mounted.named_output("old"), Some(&11_i64.into()));
     assert!(store.set_typed(seed, 20));
     reload(source, &mut tree, &mut store, &mut mounted);
-    assert_eq!(mounted.output("old"), Some(&11_i64.into()));
+    assert_eq!(mounted.named_output("old"), Some(&11_i64.into()));
 
     let revised = source.replace("    out old: Int = initial", "    state added: Int = seed + 4\n    out old: Int = initial\n    out new_value: Int = added");
     reload(&revised, &mut tree, &mut store, &mut mounted);
     assert_eq!(mounted.named_node("label"), Some(label));
     assert_eq!(text(&tree, label), "11");
-    assert_eq!(mounted.output("old"), Some(&11_i64.into()));
-    assert_eq!(mounted.output("new_value"), Some(&24_i64.into()));
+    assert_eq!(mounted.named_output("old"), Some(&11_i64.into()));
+    assert_eq!(mounted.named_output("new_value"), Some(&24_i64.into()));
 }
 
 #[test]
@@ -856,17 +857,17 @@ export component Main() {
     let peer = mount(source, &mut tree, &mut store);
     let peer_label = peer.named_node("label").unwrap();
     let selected_label = selected.named_node("label").unwrap();
-    assert_eq!(selected.output("count"), Some(&3_i64.into()));
-    assert_eq!(peer.output("count"), Some(&5_i64.into()));
+    assert_eq!(selected.named_output("count"), Some(&3_i64.into()));
+    assert_eq!(peer.named_output("count"), Some(&5_i64.into()));
 
     assert!(store.set_typed(seed, 7));
     let host_revision = store.revision(seed.id());
     selected.unmount(&mut tree, &mut store);
     let mounted = mount(source, &mut tree, &mut store);
     assert!(tree.kind(selected_label).is_none());
-    assert_eq!(mounted.output("count"), Some(&7_i64.into()));
+    assert_eq!(mounted.named_output("count"), Some(&7_i64.into()));
     assert_eq!(text(&tree, peer_label), "5");
-    assert_eq!(peer.output("count"), Some(&5_i64.into()));
+    assert_eq!(peer.named_output("count"), Some(&5_i64.into()));
     assert_eq!(store.revision(seed.id()), host_revision);
     assert_eq!(store.get_typed(seed), Some(7));
 }

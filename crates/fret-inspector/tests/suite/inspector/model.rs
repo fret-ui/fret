@@ -147,7 +147,7 @@ fn studio_blueprint_with_source(imports: &str, body: &str) -> UiBlueprint {
 struct StudioInspector {
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     parts: ModelInspectorParts,
     base: BaseRuntime,
     inspector: InspectorController,

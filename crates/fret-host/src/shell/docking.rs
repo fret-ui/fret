@@ -3009,14 +3009,8 @@ impl DockAccessibility {
             a11y.bridge.begin_virtual_viewport_publish();
             app.publish_virtual_viewports(surface, ui, &mut a11y.bridge);
             ui.publish_mounted_virtual_viewports_inner(&mut a11y.bridge);
-            {
-                let (mounts, bundles) = app.frame_mount_group(surface);
-                for mount in mounts {
-                    ui.publish_blueprint_virtual_viewports(mount, &mut a11y.bridge);
-                }
-                for bundle in bundles {
-                    ui.publish_bundle_virtual_viewports(bundle, &mut a11y.bridge);
-                }
+            for mount in app.frame_mounts(surface) {
+                ui.publish_bundle_virtual_viewports(mount, &mut a11y.bridge);
             }
             a11y.bridge.finish_auto_virtual_viewport_pass();
             let frame = sample_accessibility_scroll(ui, &mut a11y.sampled_at, now);

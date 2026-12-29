@@ -17,8 +17,9 @@ use fret_data::{
     blueprint::parse_blueprint_with_tags,
     frame::{AuthoredEdit, EditSettlement, SettlementOutcome},
     fret_schema, parse_blueprint,
-    patch::{MountOptions, MountedBlueprint, patch_blueprint},
+    patch::{MountOptions, patch_blueprint},
     runtime::BundleMaterialBinding,
+    runtime::MountedBundle,
     schema::{UniformDescriptor, UniformType},
 };
 use fret_inspector::{ColorPickerSession, HistorySink};
@@ -68,7 +69,7 @@ fn close_to(actual: f64, expected: f64, tolerance: f64) {
 struct Skin {
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     picker: ColorPickerController,
     forwarded: Vec<UiAction>,
 }
@@ -357,7 +358,7 @@ fn value_session_releases_the_sampling_press_when_the_picker_cancels() {
 struct ValueSkin {
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     session: ColorPickerSession,
     path: fret_data::PathId,
     popover: ColorPickerPopover,
@@ -881,7 +882,7 @@ fn value_commit_requires_color_readback_before_recording_recent() {
     }
 }
 
-fn studio_pair() -> (UiTree, DataStore, MountedBlueprint) {
+fn studio_pair() -> (UiTree, DataStore, MountedBundle) {
     let tags = [ColorPickerParts::STUDIO_TAG];
     let source = r#"@fret(1)
         component Picker() {

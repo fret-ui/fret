@@ -10,7 +10,8 @@ use fret_core::{
 };
 use fret_data::{
     UiValue, parse_blueprint,
-    patch::{MountedBlueprint, SlotToken, VirtualRowPool},
+    patch::{SlotToken, VirtualRowPool},
+    runtime::MountedBundle,
 };
 
 use super::{
@@ -499,7 +500,7 @@ export component ListRow() {
 fn pool_slots<'a, K>(
     ui: &FretTester,
     container: NodeId,
-    slots: impl Iterator<Item = (Option<&'a K>, &'a MountedBlueprint)>,
+    slots: impl Iterator<Item = (Option<&'a K>, &'a MountedBundle)>,
 ) -> HashMap<NodeId, Option<&'a K>> {
     let mut roots = HashMap::new();
     for (key, mount) in slots {

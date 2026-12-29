@@ -13,7 +13,6 @@ use fret_core::{
 use fret_data::{
     DataStore,
     frame::SurfaceFrameInput,
-    patch::MountedBlueprint,
     runtime::{BundleMountOptions, FretBundle, MountedBundle},
 };
 use fret_host::{
@@ -373,17 +372,8 @@ impl Planner {
 }
 
 impl HostApp for Planner {
-    fn frame_mount_group(
-        &mut self,
-        _: SurfaceId,
-    ) -> (
-        impl Iterator<Item = &mut MountedBlueprint>,
-        impl Iterator<Item = &mut MountedBundle>,
-    ) {
-        (
-            std::iter::empty(),
-            std::iter::once(&mut self.chrome).chain(self.content.iter_mut()),
-        )
+    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
+        std::iter::once(&mut self.chrome).chain(self.content.iter_mut())
     }
 
     fn before_frame(

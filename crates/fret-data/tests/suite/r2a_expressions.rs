@@ -85,8 +85,8 @@ export component Main() {
         None,
     )
     .unwrap();
-    assert_eq!(mount.output("result"), Some(&4.into()));
+    assert_eq!(mount.named_output("result"), Some(&4.into()));
     assert!(store.set_typed(count, 9));
     mount.flush(&mut tree, &mut store).unwrap();
-    assert_eq!(mount.output("result"), Some(&18.into()));
+    assert_eq!(mount.named_output("result"), Some(&18.into()));
 }

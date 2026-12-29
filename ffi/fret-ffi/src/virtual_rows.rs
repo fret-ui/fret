@@ -510,7 +510,7 @@ export component Main() {
                 4,
             )
             .unwrap();
-        mounted.set_virtual_adapter(id, snapshot).unwrap();
+        mounted.stage_virtual_adapter(id, snapshot).unwrap();
         mounted.flush(&mut tree, &mut store).unwrap();
         assert_eq!(tree.children(viewport).len(), 3);
         assert_eq!(tree.children(viewport)[0], one);

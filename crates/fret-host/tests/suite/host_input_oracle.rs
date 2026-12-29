@@ -24,7 +24,7 @@ use fret_core::{
     semantics::{SemanticsFlags, SemanticsNode, SemanticsRole},
     text::{TextLayoutCache, Utf16Range},
 };
-use fret_data::{DataStore, frame::SurfaceFrameInput, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, frame::SurfaceFrameInput, parse_blueprint, runtime::MountedBundle};
 use fret_host::{
     ContinuousGrab, ContinuousGrabMode, CursorGrab,
     a11y::{Accessibility, GraftTarget},
@@ -45,7 +45,7 @@ fn mount_drag_number_surface(
     logical: [f64; 2],
     dpi: f64,
     hide_scrub_cursor: bool,
-) -> (HostedSurface, MountedBlueprint, NodeId, NodeId, NodeId) {
+) -> (HostedSurface, MountedBundle, NodeId, NodeId, NodeId) {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mut controls = BaseRuntime::default();

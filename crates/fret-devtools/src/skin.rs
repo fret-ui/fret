@@ -8,7 +8,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, UiValue, ValueKind,
-    patch::{CompiledModule, CustomTagSpec, EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{CompiledModule, CustomTagSpec, EnvironmentScope, MountOptions},
+    runtime::MountedBundle,
     schema::{PartPlacement, PartSpec, PropSpec, PropType},
 };
 use fret_render::Color;
@@ -91,7 +92,7 @@ impl DevToolsParts {
         CustomTagSpec::new(ROW, &[]).with_parts(&[one(ITEM)]),
     ];
 
-    fn read(tree: &UiTree, mount: &MountedBlueprint) -> Result<Self, DevToolsError> {
+    fn read(tree: &UiTree, mount: &MountedBundle) -> Result<Self, DevToolsError> {
         let panel = controller(mount, PANEL)?;
         let part = |name| part(tree, mount, panel, name)?.ok_or(DevToolsError::MissingPart(name));
         let parts = Self {
@@ -140,14 +141,14 @@ impl DevToolsParts {
     }
 }
 
-pub(crate) fn validate_row(tree: &UiTree, mount: &MountedBlueprint) -> Result<(), DevToolsError> {
+pub(crate) fn validate_row(tree: &UiTree, mount: &MountedBundle) -> Result<(), DevToolsError> {
     let root = controller(mount, ROW)?;
     part(tree, mount, root, ITEM)?
         .map(drop)
         .ok_or(DevToolsError::MissingPart(ITEM))
 }
 
-fn controller(mount: &MountedBlueprint, tag: &'static str) -> Result<NodeId, DevToolsError> {
+fn controller(mount: &MountedBundle, tag: &'static str) -> Result<NodeId, DevToolsError> {
     unique(
         mount
             .live_nodes()
@@ -159,7 +160,7 @@ fn controller(mount: &MountedBlueprint, tag: &'static str) -> Result<NodeId, Dev
 
 fn part(
     tree: &UiTree,
-    mount: &MountedBlueprint,
+    mount: &MountedBundle,
     controller: NodeId,
     name: &'static str,
 ) -> Result<Option<NodeId>, DevToolsError> {
@@ -228,7 +229,7 @@ pub(crate) struct Ports {
 
 impl Ports {
     fn read(
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         store: &DataStore,
         mounting: bool,
     ) -> Result<Self, DevToolsError> {
@@ -274,7 +275,7 @@ impl Ports {
 }
 
 pub(crate) struct Panel {
-    pub mount: MountedBlueprint,
+    pub mount: MountedBundle,
     pub controls: BaseRuntime,
     pub parts: DevToolsParts,
     pub ports: Ports,

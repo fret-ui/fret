@@ -46,7 +46,7 @@ export component Row() {
 "#;
 
 struct Editor {
-    active_mount: fret_data::patch::MountedBlueprint,
+    active_mount: fret_data::runtime::MountedBundle,
 }
 
 impl HostApp for Editor {
@@ -57,7 +57,7 @@ impl HostApp for Editor {
     fn frame_mounts(
         &mut self,
         id: SurfaceId,
-    ) -> impl Iterator<Item = &mut fret_data::patch::MountedBlueprint> {
+    ) -> impl Iterator<Item = &mut fret_data::runtime::MountedBundle> {
         (id == SurfaceId::ROOT)
             .then_some(&mut self.active_mount)
             .into_iter()

@@ -14,7 +14,7 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, UiBlueprint, UiValue,
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
     runtime::{BundleMountOptions, FretBundle},
 };
 
@@ -22,7 +22,7 @@ use super::common::{center, click_events, key_down, mount as mount_common};
 use super::fixture::find_by_key;
 use crate::menu_trigger_activation::collect_files;
 
-fn mount_main(source: &str) -> (UiTree, DataStore, MountedBlueprint, BaseRuntime) {
+fn mount_main(source: &str) -> (UiTree, DataStore, MountedBundle, BaseRuntime) {
     let (base, tree, store, mounted) = mount_common(source, "Main", DataStore::default());
     (tree, store, mounted, base)
 }
@@ -48,7 +48,7 @@ fn layout(tree: &mut UiTree) {
     tree.layout(LayoutPass::new(ViewportMetrics::new([720.0, 560.0])));
 }
 
-fn node(tree: &UiTree, store: &DataStore, mounted: &MountedBlueprint, key: &str) -> NodeId {
+fn node(tree: &UiTree, store: &DataStore, mounted: &MountedBundle, key: &str) -> NodeId {
     find_by_key(tree, store, mounted, mounted.root(), key)
         .unwrap_or_else(|| panic!("missing node `{key}`"))
 }
@@ -57,7 +57,7 @@ fn flush_all(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
 ) -> Vec<UiAction> {
     let root = mounted.root();
     let mut actions = Vec::new();
@@ -79,7 +79,7 @@ fn step_frame(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
     frame: u64,
     dt_ms: u64,
 ) -> Vec<UiAction> {
@@ -106,7 +106,7 @@ fn press_key(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
     key: KeyCode,
 ) -> Vec<UiAction> {
     let root = mounted.root();
@@ -119,7 +119,7 @@ fn pointer_drag(
     base: &mut BaseRuntime,
     tree: &mut UiTree,
     store: &mut DataStore,
-    mounted: &mut MountedBlueprint,
+    mounted: &mut MountedBundle,
     from: [f32; 2],
     to: [f32; 2],
     drop: bool,
@@ -1339,9 +1339,7 @@ export component Main() {
             for _ in 0..3 {
                 tree.admit_anim_frame_requests(root);
                 base.flush_bundle(tree, store, mounted).unwrap();
-                let batch = store
-                    .publish_frame_with_bundles(tree, [], [&mut *mounted])
-                    .unwrap();
+                let batch = store.publish_frame(tree, [&mut *mounted]).unwrap();
                 actions.extend(batch.into_actions());
                 base.flush_bundle(tree, store, mounted).unwrap();
                 layout(tree);
@@ -1429,9 +1427,7 @@ export component Main() {
             tree.admit_anim_frame_requests(root);
             base.flush_bundle(&mut tree, &mut store, &mut mounted)
                 .unwrap();
-            let _ = store
-                .publish_frame_with_bundles(&mut tree, [], [&mut mounted])
-                .unwrap();
+            let _ = store.publish_frame(&mut tree, [&mut mounted]).unwrap();
             base.flush_bundle(&mut tree, &mut store, &mut mounted)
                 .unwrap();
             layout(&mut tree);

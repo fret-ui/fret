@@ -144,17 +144,13 @@ export component Main() {
             paint_cache: &mut paint,
             draw_list: &mut draw,
         }
-        .finish_with_bundle_context(
+        .finish_with_mount_context(
             SurfaceFrameInput::new(root, ViewportMetrics::new([300.0, 120.0]), 1.0, 0.0),
             &mut [mount],
             (),
             |(), input, tree, text| input.layout(tree, text),
             |(), tree, store, bundles| {
-                store.publish_frame_with_bundles(
-                    tree,
-                    [],
-                    bundles.iter_mut().map(|bundle| &mut **bundle),
-                )?;
+                store.publish_frame(tree, bundles.iter_mut().map(|bundle| &mut **bundle))?;
                 Ok(())
             },
             |()| None,

@@ -327,9 +327,7 @@ fn live_bundle_emits_portable_size_payloads_through_both_wire_paths() {
     ] {
         let node = mount.named_node(handle).unwrap();
         assert!(tree.trigger(node, &EventKind::Click, ChangeSource::Programmatic));
-        let batch = store
-            .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-            .unwrap();
+        let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
         let mut actions = batch.into_actions();
         let Some(length) = expected else {
             assert!(actions.next().is_none(), "{handle}");
@@ -393,7 +391,7 @@ fn nested_schema_and_bindgen_emit_identical_json() {
         ChangeSource::Programmatic
     ));
     let events = store
-        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+        .publish_frame(&mut tree, [&mut mount])
         .unwrap()
         .into_actions()
         .collect::<Vec<_>>();

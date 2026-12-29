@@ -5,7 +5,7 @@ use fret_core::{
     UiTree,
     paint::{PaintOverlay, PaintOverlayContext},
 };
-use fret_data::{DataStore, patch::MountedBlueprint};
+use fret_data::{DataStore, runtime::MountedBundle};
 use fret_devtools::{
     BatchTrace, DevTools, DevToolsAction, DevToolsError, DevToolsView, OverlayDescriptor,
     RouteKind, RouteTrace, TimingDevice,
@@ -45,7 +45,7 @@ impl Diagnostics {
     pub(super) fn toggle(
         &mut self,
         ui: &mut HostedSurface,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
     ) -> std::result::Result<(), DevToolsError> {
         if self.tools.is_open() {
             self.tools.close(&mut ui.tree, &mut ui.store, mounts)?;
@@ -81,7 +81,7 @@ impl Diagnostics {
     pub(super) fn pick_input(
         &mut self,
         ui: &mut HostedSurface,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
         device: InputDeviceId,
         event: &InputEvent,
     ) -> std::result::Result<bool, DevToolsError> {
@@ -191,7 +191,7 @@ impl Diagnostics {
     pub(super) fn handle_action(
         &mut self,
         ui: &mut HostedSurface,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
         action: &UiAction,
     ) -> std::result::Result<bool, DevToolsError> {
         let handled = self
@@ -208,7 +208,7 @@ impl Diagnostics {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
     ) -> std::result::Result<(), DevToolsError> {
         let Some(surface) = self.surface else {
             return Ok(());
@@ -310,7 +310,7 @@ mod tests {
 
     struct Scene {
         ui: HostedSurface,
-        subject: MountedBlueprint,
+        subject: MountedBundle,
         diagnostics: Diagnostics,
     }
 

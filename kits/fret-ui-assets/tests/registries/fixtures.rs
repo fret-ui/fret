@@ -211,13 +211,17 @@ pub(super) fn mounted_path(tester: &FretTester, name: &str) -> fret_data::PathId
             return path;
         }
     }
-    if let Some(path) = tester.store.find_path(&mount.namespace().qualify(name)) {
+    if let Some(path) = tester
+        .store
+        .find_path(&mount.namespace().unwrap().qualify(name))
+    {
         return path;
     }
     let manifest = mount
         .module()
+        .unwrap()
         .manifest("Fixture")
-        .or_else(|_| mount.module().manifest("Main"))
+        .or_else(|_| mount.module().unwrap().manifest("Main"))
         .unwrap();
     let local = name.rsplit("::").next().unwrap();
     let suffix = format!("::{local}");
@@ -229,7 +233,7 @@ pub(super) fn mounted_path(tester: &FretTester, name: &str) -> fret_data::PathId
         .find_map(|entry| {
             tester
                 .store
-                .find_path(&mount.namespace().qualify(&entry.name))
+                .find_path(&mount.namespace().unwrap().qualify(&entry.name))
         })
         .unwrap_or_else(|| panic!("missing mounted path {name}"))
 }

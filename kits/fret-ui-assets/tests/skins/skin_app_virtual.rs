@@ -13,11 +13,12 @@ use fret_core::{
 use fret_data::{
     DataStore, SurfaceEnvironment, UiBlueprint, UiValue, ValueKey,
     patch::{
-        EnvironmentScope, MountOptions, MountedBlueprint, VirtualAdapterError,
-        VirtualAdapterSnapshot, VirtualAdapters, VirtualAxis, VirtualAxisSize, VirtualAxisWindow,
-        VirtualItemKey, VirtualKeyOracle, VirtualRevision, VirtualRowSize, VirtualWindowItem,
+        EnvironmentScope, MountOptions, VirtualAdapterError, VirtualAdapterSnapshot,
+        VirtualAdapters, VirtualAxis, VirtualAxisSize, VirtualAxisWindow, VirtualItemKey,
+        VirtualKeyOracle, VirtualRevision, VirtualRowSize, VirtualWindowItem,
         VirtualWindowSnapshot,
     },
+    runtime::MountedBundle,
 };
 use fret_test::FretTester;
 use fret_tooling::{
@@ -176,7 +177,7 @@ struct Scene {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     viewport: ViewportMetrics,
 }
 

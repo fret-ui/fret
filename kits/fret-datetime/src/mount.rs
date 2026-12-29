@@ -18,7 +18,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, PathId, UiValue,
-    patch::{CustomTagSpec, InstanceId, MountDelta, MountedBlueprint},
+    patch::{CustomTagSpec, InstanceId, MountDelta},
+    runtime::MountedBundle,
     schema::PartSpec,
 };
 use fret_render::Rect;
@@ -743,11 +744,10 @@ pub struct DateTimeMount {
 
 impl DateTimeMount {
     /// Binds a live instance with the kit's registered tag descriptor.
-    pub fn bind(tree: &mut UiTree, mount: &MountedBlueprint, root: NodeId) -> Option<Self> {
+    pub fn bind(tree: &mut UiTree, mount: &MountedBundle, root: NodeId) -> Option<Self> {
         let tag = mount.tag(root)?;
         let descriptor = mount
-            .module()
-            .custom_tags()
+            .registered_tags()
             .iter()
             .find(|spec| spec.tag == tag)?;
         let spec = DATETIME_TAGS
@@ -775,12 +775,7 @@ impl DateTimeMount {
 
     /// Apply every delta from `BaseRuntime::flush_with_mount_deltas`. A changed binding
     /// invalidates interactions tied to the retired parts.
-    pub fn sync(
-        &mut self,
-        tree: &mut UiTree,
-        mount: &MountedBlueprint,
-        delta: &MountDelta,
-    ) -> bool {
+    pub fn sync(&mut self, tree: &mut UiTree, mount: &MountedBundle, delta: &MountDelta) -> bool {
         if self.instance != mount.root_instance() {
             return false;
         }
@@ -1012,7 +1007,7 @@ impl DateTimeMount {
         &self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         state: &CalendarState,
         labels: &CalendarLocaleLabels,
     ) -> bool {
@@ -1243,7 +1238,7 @@ impl DateTimeMount {
         &self,
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         node: NodeId,
     ) -> Option<CalendarTarget> {
         self.calendar_target_for_seat(tree, store, mount, node, tree.event_seat())
@@ -1254,7 +1249,7 @@ impl DateTimeMount {
         &self,
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         node: NodeId,
         seat: SeatId,
     ) -> Option<CalendarTarget> {
@@ -1331,7 +1326,7 @@ impl DateTimeMount {
         &self,
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         request: SemanticActionRequest,
     ) -> Option<CalendarTarget> {
         if request.action != SemanticsActions::ACTIVATE || !self.valid_action(tree, request) {
@@ -1501,7 +1496,7 @@ impl DateTimeMount {
         &self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         state: &DateTimePickerState,
         labels: &CalendarLocaleLabels,
     ) -> bool {
@@ -2000,7 +1995,7 @@ impl DateTimeMount {
         &self,
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         state: &mut DateTimePickerState,
         request: SemanticActionRequest,
     ) -> PickerUpdate<DateTime> {
@@ -2055,7 +2050,7 @@ impl DateTimeMount {
             && self.valid_action(tree, request)
     }
 
-    fn owns_calendar_part(&self, tree: &UiTree, mount: &MountedBlueprint, node: NodeId) -> bool {
+    fn owns_calendar_part(&self, tree: &UiTree, mount: &MountedBundle, node: NodeId) -> bool {
         (self.spec.tag == CALENDAR_TAG.tag || self.spec.tag == DATE_TIME_PICKER_TAG.tag)
             && self.instance == mount.root_instance()
             && mount.tree_id() == tree.id()
@@ -2363,14 +2358,14 @@ fn edit_time_segment(
     }
 }
 
-fn part_key(store: &DataStore, mount: &MountedBlueprint, node: NodeId) -> Option<UiValue> {
+fn part_key(store: &DataStore, mount: &MountedBundle, node: NodeId) -> Option<UiValue> {
     mount.active_prop(store, node, "item_key")
 }
 
 fn calendar_cell_keys(
     tree: &UiTree,
     store: &DataStore,
-    mount: &MountedBlueprint,
+    mount: &MountedBundle,
     node: NodeId,
 ) -> Option<(UiValue, UiValue)> {
     let cell = part_key(store, mount, node)?;

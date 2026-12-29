@@ -8,9 +8,7 @@ use fret_core::{
     text::TextVerticalAlign,
 };
 use fret_data::{
-    BlueprintError, DataStore,
-    frame::SurfaceFrameInput,
-    patch::{MountDelta, MountedBlueprint},
+    BlueprintError, DataStore, frame::SurfaceFrameInput, patch::MountDelta, runtime::MountedBundle,
 };
 use fret_grid::{DATA_GRID_TAG, GridItem, GridMounts, GridSection, GridSlot, PoolChange};
 use fret_render::{BoxShadow, Color};
@@ -100,7 +98,7 @@ struct Palette {
 }
 
 impl Palette {
-    fn read(tree: &UiTree, mount: &MountedBlueprint) -> Result<Self> {
+    fn read(tree: &UiTree, mount: &MountedBundle) -> Result<Self> {
         let style = |name| {
             mount
                 .named_node(name)
@@ -144,7 +142,7 @@ impl GalleryCollections {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         delta: &MountDelta,
     ) -> std::result::Result<(), BlueprintError> {
         self.tables
@@ -200,7 +198,7 @@ impl GalleryCollections {
     pub(super) fn sync(
         &mut self,
         runtime: &mut UiSurfaceRuntime<'_>,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
     ) -> Result<()> {
         let (Some(table_id), Some(grid_id), Some(input)) =
             (self.table_node, self.grid_node, self.input)

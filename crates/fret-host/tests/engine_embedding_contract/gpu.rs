@@ -26,7 +26,7 @@ impl ProfilerSink for Shared {
 const SIZE: [f32; 2] = [128., 64.];
 fn frame(
     ui: &mut HostedSurface,
-    mount: &mut MountedBlueprint,
+    mount: &mut MountedBundle,
     text: &mut TextLayoutCache,
     paint: &mut PaintCache,
     list: &mut DrawList,

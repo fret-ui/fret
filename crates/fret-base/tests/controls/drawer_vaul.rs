@@ -12,7 +12,7 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, SurfaceEnvironment, UiValue, parse_blueprint,
-    patch::{EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{EnvironmentScope, MountOptions},
     runtime::{BundleMountOptions, FretBundle, MountedBundle},
 };
 use fret_render::{DrawCmd, DrawList};
@@ -29,7 +29,7 @@ struct Scene {
     base: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     viewport: [f32; 2],
     font_scale: f32,
     frame: u64,
@@ -647,7 +647,7 @@ export component Main() {
             NodeId,
             NodeId,
             NodeId,
-            Option<MountedBlueprint>,
+            Option<MountedBundle>,
             Option<MountedBundle>,
         ) = if !is_bundle {
             let mount = program
@@ -692,7 +692,7 @@ export component Main() {
         let sync = |base: &mut BaseRuntime,
                     tree: &mut UiTree,
                     store: &mut DataStore,
-                    src: &mut Option<MountedBlueprint>,
+                    src: &mut Option<MountedBundle>,
                     bnd: &mut Option<MountedBundle>| {
             for _ in 0..3 {
                 if let Some(m) = src.as_mut() {
@@ -1543,7 +1543,7 @@ export component Main() {
                     NodeId,
                     NodeId,
                     NodeId,
-                    Option<MountedBlueprint>,
+                    Option<MountedBundle>,
                     Option<MountedBundle>,
                 ) = if !is_bundle {
                     let mount = program
@@ -1592,7 +1592,7 @@ export component Main() {
                 let sync = |base: &mut BaseRuntime,
                             tree: &mut UiTree,
                             store: &mut DataStore,
-                            src: &mut Option<MountedBlueprint>,
+                            src: &mut Option<MountedBundle>,
                             bnd: &mut Option<MountedBundle>|
                  -> Vec<UiAction> {
                     let mut actions = Vec::new();

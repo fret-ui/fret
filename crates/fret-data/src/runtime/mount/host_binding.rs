@@ -8,7 +8,7 @@ use fret_loader::{
 };
 use fret_render::Color;
 
-use crate::{DataStore, MountId, PathId, UiValue, patch::MountedBlueprint};
+use crate::{DataStore, MountId, PathId, UiValue};
 
 use super::{ExternType, MountedBundle, build, pools, vm};
 
@@ -295,68 +295,13 @@ impl MountedBundle {
     }
 }
 
-impl MountedBlueprint {
+impl MountedBundle {
     /// Looks up a source token by its qualified name. Resolution checks the scalar type
     /// and revalidates the name against the live schema after a reload.
     pub fn token_handle<T: TokenValue>(&self, key: &'static str) -> Option<TokenHandle<T>> {
-        let pools = &self.mounted_bundle()?.style_image().pools;
+        self.mounted_entry_name()?;
+        let pools = &self.style_image().pools;
         let &(schema, slot) = pools.token_names.get(key.trim_start_matches('$'))?;
         Some(TokenHandle::new(schema, slot, key))
-    }
-}
-
-impl HostBindableMount for MountedBlueprint {
-    fn mounted_entry_name(&self) -> Option<&str> {
-        self.mounted_bundle()?.mounted_entry_name()
-    }
-
-    fn mount_id(&self) -> MountId {
-        self.namespace().clone()
-    }
-    fn host_schema_hash(&self) -> Option<[u8; 16]> {
-        MountedBlueprint::host_schema_hash(self)
-    }
-    fn named_node(&self, name: &str) -> Option<NodeId> {
-        MountedBundle::named_node(self, name)
-    }
-
-    fn resolve_raw_token(
-        &self,
-        tree: &UiTree,
-        scope_node: NodeId,
-        handle: RawTokenHandle,
-    ) -> Option<UiValue> {
-        self.mounted_bundle()?
-            .resolve_raw_token(tree, scope_node, handle)
-    }
-
-    fn owns_extern(&self, tree: &UiTree, store: &DataStore, path: PathId) -> bool {
-        self.mounted_bundle()
-            .is_some_and(|mount| mount.owns_extern(tree, store, path))
-    }
-
-    fn owns_published_write(
-        &self,
-        tree: &UiTree,
-        store: &DataStore,
-        source: NodeId,
-        path: PathId,
-    ) -> bool {
-        self.mounted_bundle()
-            .is_some_and(|mount| mount.owns_published_write(tree, store, source, path))
-    }
-
-    fn entry_port_path(&self, tree: &UiTree, store: &DataStore, port_id: u16) -> Option<PathId> {
-        self.mounted_bundle()?.entry_port_path(tree, store, port_id)
-    }
-
-    fn claim_entry_port(
-        &self,
-        tree: &UiTree,
-        store: &mut DataStore,
-        port_id: u16,
-    ) -> Option<PathId> {
-        self.mounted_bundle()?
-            .claim_entry_port(tree, store, port_id)
     }
 }

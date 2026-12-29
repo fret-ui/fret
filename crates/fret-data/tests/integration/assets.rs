@@ -175,7 +175,7 @@ export component Second() { button { on click => set count = count + 2; text(lab
         fret_data::patch::mount_blueprint(&mut tree, &mut store, blueprint, "Main", None).unwrap();
     let [first, second]: [_; 2] = tree.children(mounted.root()).try_into().unwrap();
     let paths =
-        |mounted: &fret_data::patch::MountedBlueprint, store: &fret_data::DataStore, node| {
+        |mounted: &fret_data::runtime::MountedBundle, store: &fret_data::DataStore, node| {
             ["count", "label"].map(|name| mounted.module_local_path(store, node, name).unwrap())
         };
     let [first_paths, second_paths] = [first, second].map(|node| paths(&mounted, &store, node));
@@ -584,7 +584,8 @@ mod reload_config {
         asset::AssetLoaderConfig,
         expr::{CatalogSignature, LocalizationProfile},
         hot_reload::{LiveBlueprint, ReloadError, ReloadOutcome},
-        patch::{MountedBlueprint, mount_blueprint},
+        patch::mount_blueprint,
+        runtime::MountedBundle,
         runtime::{BundleMountOptions, FretBundle},
     };
 
@@ -605,7 +606,7 @@ mod reload_config {
         tree: UiTree,
         surface: NodeId,
         store: DataStore,
-        mounted: MountedBlueprint,
+        mounted: MountedBundle,
     }
 
     impl ReloadMount {
@@ -636,7 +637,7 @@ mod reload_config {
         }
 
         fn assert_rejected(&mut self, provider: &mut Provider, expected: &BlueprintError) {
-            let previous = Arc::clone(self.mounted.module());
+            let previous = Arc::clone(self.mounted.module().unwrap());
             let error = self.reload(provider).expect_err(&expected.to_string());
             let ReloadError::Blueprint(error) = error else {
                 panic!("expected source diagnostic, got {error}");
@@ -648,7 +649,7 @@ mod reload_config {
                 self.watcher.banner_diagnostic(),
                 expected.diagnostics.first()
             );
-            assert!(Arc::ptr_eq(self.mounted.module(), &previous));
+            assert!(Arc::ptr_eq(self.mounted.module().unwrap(), &previous));
         }
 
         fn texts(&self) -> Vec<&str> {
@@ -934,6 +935,31 @@ export component Extra() { text(t("label")) }
             let mut live = ReloadMount::new(ready(load(&mut provider).unwrap()));
             assert_parse_limit_diagnostics(&mut live, &mut provider, load);
         }
+    }
+
+    #[test]
+    fn foreign_tree_reload_reports_a_missing_node_without_retiring_the_mount() {
+        let root = AssetUri::new(ENTRY).unwrap();
+        let mut provider = reload_provider();
+        let mut live = ReloadMount::new(ready(load_blueprint(&mut provider, &root).unwrap()));
+        let mut other = UiTree::new();
+        let surface = other.spawn(NodeKind::Box, NodeStyle::default());
+        let result = live.watcher.reload(
+            &mut provider,
+            &mut other,
+            surface,
+            &mut live.store,
+            &mut live.mounted,
+        );
+        assert!(matches!(
+            result,
+            Err(ReloadError::Tree(fret_core::TreeError::MissingNode))
+        ));
+        assert_eq!(live.texts(), ["entry", "part"]);
+        assert!(matches!(
+            live.reload(&mut provider),
+            Ok(ReloadOutcome::Applied)
+        ));
     }
 
     #[test]

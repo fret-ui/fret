@@ -15,7 +15,8 @@ use fret_core::{
 };
 use fret_data::{
     BlueprintError, DataStore,
-    patch::{MountOptions, MountedBlueprint, VirtualAdapters},
+    patch::{MountOptions, VirtualAdapters},
+    runtime::MountedBundle,
 };
 use fret_host::{
     AppHost, ClipboardService, HostApp, HostCommand, HostConfig, SurfaceId, session::HostedSurface,
@@ -55,7 +56,7 @@ fn discard_button(tree: &UiTree, root: NodeId) -> Option<NodeId> {
 }
 
 struct Dashboard {
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     routes: RouteHost<Page>,
     saved: Settings,
     tasks: Tasks,
@@ -399,7 +400,7 @@ impl Dashboard {
 }
 
 impl HostApp for Dashboard {
-    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
         std::iter::once(&mut self.mount)
     }
 
@@ -421,7 +422,7 @@ impl HostApp for Dashboard {
                     .map_err(|e| BlueprintError::new(Default::default(), e.to_string()))?
             {
                 self.mount
-                    .set_virtual_adapter(ADAPTER, snapshot)
+                    .stage_virtual_adapter(ADAPTER, snapshot)
                     .map_err(|e| BlueprintError::new(Default::default(), e.to_string()))?;
             }
         }

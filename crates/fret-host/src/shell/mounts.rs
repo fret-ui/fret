@@ -5,7 +5,6 @@ use fret_core::{FrameStage, UiAction, UiTree, text::TextLayoutCache};
 use fret_data::{
     DataStore, HostBindableMount, UiValue,
     frame::{FrameEnvironment, PublishedBatch, SettlementOutcome, SurfaceFrameInput},
-    patch::MountedBlueprint,
     runtime::{BundleError, MountedBundle},
     settle::{
         MountSettleContext, PathStep, SettleBackend, TargetSlot, WriteReceipt, WriteRejection,
@@ -81,18 +80,7 @@ impl HostedSurface {
         }
     }
 
-    /// Publishes every active `@virtual` viewport from a source/compiled blueprint mount into `bridge`.
-    pub fn publish_blueprint_virtual_viewports(
-        &self,
-        mount: &MountedBlueprint,
-        bridge: &mut crate::a11y::Accessibility,
-    ) {
-        mount.visit_virtual_viewports(&self.tree, |summary| {
-            publish_virtual_viewport_summary(&self.tree, &summary, bridge);
-        });
-    }
-
-    /// Publishes every active `@virtual` viewport from a direct `.fretb` bundle mount into `bridge`.
+    /// Publishes active virtual viewports from a retained mount.
     pub fn publish_bundle_virtual_viewports(
         &self,
         mount: &MountedBundle,
@@ -103,21 +91,8 @@ impl HostedSurface {
         });
     }
 
-    /// Borrows the builder-owned source mount and its surface for atomic route publication.
-    pub fn source_parts_mut(
-        &mut self,
-    ) -> Option<(
-        &mut UiTree,
-        &mut DataStore,
-        &mut BaseRuntime,
-        &mut MountedBlueprint,
-    )> {
-        let mount = self.live_mount.as_mut()?.mounts_mut().0?;
-        Some((&mut self.tree, &mut self.store, &mut self.controls, mount))
-    }
-
-    /// Borrows the builder-owned bundle mount and its surface for atomic route publication.
-    pub fn bundle_parts_mut(
+    /// Borrows the builder-owned mount and its surface for atomic route publication.
+    pub fn mount_parts_mut(
         &mut self,
     ) -> Option<(
         &mut UiTree,
@@ -125,7 +100,7 @@ impl HostedSurface {
         &mut BaseRuntime,
         &mut MountedBundle,
     )> {
-        let mount = self.live_mount.as_mut()?.mounts_mut().1?;
+        let mount = self.live_mount.as_mut()?.mount_mut();
         Some((&mut self.tree, &mut self.store, &mut self.controls, mount))
     }
 
@@ -376,14 +351,17 @@ pub(super) fn flush_surface_mounts(
         None => app.flush_surface_mounts(surface, runtime)?,
     }
     if !runtime.has_flushed() && !runtime.has_checked_feedback() {
-        let group = app.frame_mount_group(surface);
+        let group = app.frame_mounts(surface);
         if let Some(mount) = live_mount.as_deref_mut() {
             mount.flush_with_mount_deltas(runtime, group, |_, _, _, _| {})?;
         } else {
-            runtime.flush_with_bundles(group.0, group.1, |_, _, _, _| {})?;
+            runtime.flush(group)?;
         }
     }
-    if let Some(source) = live_mount.and_then(|mount| mount.mounts_mut().0) {
+    if let Some(source) = live_mount
+        .map(LiveMount::mount_mut)
+        .filter(|mount| mount.module().is_some())
+    {
         app.after_source_flush(surface, runtime, source)?;
     }
     Ok(())

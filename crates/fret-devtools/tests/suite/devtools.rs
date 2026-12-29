@@ -22,7 +22,8 @@ use fret_data::{
     blueprint::parse_blueprint_with_tags,
     expr::CompiledExpr,
     parse_blueprint,
-    patch::{EnvironmentScope, MountOptions, MountedBlueprint, mount_blueprint},
+    patch::{EnvironmentScope, MountOptions, mount_blueprint},
+    runtime::MountedBundle,
     store::InspectedValue,
 };
 use fret_devtools::{
@@ -71,9 +72,7 @@ fn binary_subject_inspection_keeps_value_and_dependency_traces_without_source_ma
     assert_eq!(mount.source_span(node), None);
     assert_eq!(mount.property_source(node, "content"), None);
     assert_eq!(tree.text_content(node).unwrap().as_str(), "Ada");
-    mount
-        .inspect_style(&mut tree, &mut store, Some(node))
-        .unwrap();
+    mount.inspect_style(&mut tree, &store, Some(node)).unwrap();
     let trace = NodeDependencyTrace::inspect(&tree, &store, node, Some(&mount)).unwrap();
     assert!(
         trace
@@ -144,7 +143,7 @@ fn viewport() -> ViewportMetrics {
 struct Scene {
     tree: UiTree,
     store: DataStore,
-    subject: MountedBlueprint,
+    subject: MountedBundle,
     leaf: NodeId,
     tools: DevTools,
 }

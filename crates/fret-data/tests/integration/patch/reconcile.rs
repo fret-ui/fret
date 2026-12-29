@@ -34,6 +34,7 @@ export component Main() {
     let button = tree.children(mount.root())[0];
     let span = mount
         .module()
+        .unwrap()
         .documents()
         .declarations("component")
         .next()
@@ -56,6 +57,7 @@ export component Main() {
     assert_eq!(mount.named_node("save_button"), Some(button));
     let next = mount
         .module()
+        .unwrap()
         .documents()
         .declarations("component")
         .next()
@@ -195,7 +197,7 @@ export component Main() { text(f"{tab}") }
     );
     assert!(
         store
-            .find_path(&mounted.namespace().qualify("discarded"))
+            .find_path(&mounted.namespace().unwrap().qualify("discarded"))
             .is_none()
     );
     assert_eq!(tree.children(panel), &reordered);
@@ -205,7 +207,7 @@ export component Main() { text(f"{tab}") }
     mounted.flush(&mut tree, &mut store).unwrap();
     assert!(
         store
-            .find_path(&mounted.namespace().qualify("current"))
+            .find_path(&mounted.namespace().unwrap().qualify("current"))
             .is_none()
     );
     assert_eq!(

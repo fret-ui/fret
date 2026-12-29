@@ -26,7 +26,8 @@ use fret_core::{
 use fret_data::{
     BlueprintError, ColorScheme, DataStore, SurfaceEnvironment, UiBlueprint,
     frame::SurfaceFrameInput,
-    patch::{CustomTagSpec, EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{CustomTagSpec, EnvironmentScope, MountOptions},
+    runtime::MountedBundle,
 };
 use fret_grid::DATA_GRID_TAG;
 #[cfg(test)]
@@ -393,7 +394,7 @@ fn mount_showcase(
     theme: GalleryTheme,
     blueprint: UiBlueprint,
     tags: &[CustomTagSpec],
-    mounts: &mut BTreeMap<SurfaceId, MountedBlueprint>,
+    mounts: &mut BTreeMap<SurfaceId, MountedBundle>,
 ) -> Result<GallerySurface> {
     let mut ui = showcase_surface(id);
     set_str(&mut ui.store, "showcase.theme", theme.name());
@@ -434,7 +435,7 @@ fn mount_gallery(
     entry: &str,
     store: DataStore,
     environment: EnvironmentScope,
-) -> Result<(Box<HostedSurface>, MountedBlueprint)> {
+) -> Result<(Box<HostedSurface>, MountedBundle)> {
     let mut ui = new_gallery_surface(store);
     let mount = mount_gallery_blueprint(
         id,
@@ -457,7 +458,7 @@ fn mount_gallery_blueprint(
     entry: &str,
     ui: &mut HostedSurface,
     mut options: MountOptions,
-) -> Result<MountedBlueprint> {
+) -> Result<MountedBundle> {
     register_gallery_commands(ui, id);
     let HostedSurface { tree, store, .. } = ui;
     let compiled = blueprint.compile(tags)?;
@@ -818,7 +819,7 @@ struct GalleryApp {
     watch_enabled: bool,
     #[cfg(feature = "hot-reload")]
     watch: Option<Box<watch::Watch>>,
-    mounts: BTreeMap<SurfaceId, MountedBlueprint>,
+    mounts: BTreeMap<SurfaceId, MountedBundle>,
     palette_contexts: BTreeMap<SurfaceId, PaletteSession>,
     theme: GalleryTheme,
     density: GalleryDensity,
@@ -1390,7 +1391,7 @@ impl HostApp for GalleryApp {
         }
     }
 
-    fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+    fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
         self.mounts.get_mut(&id).into_iter()
     }
 
@@ -2393,7 +2394,7 @@ fn build_showcases(
 }
 
 fn gallery_app(
-    mounts: BTreeMap<SurfaceId, MountedBlueprint>,
+    mounts: BTreeMap<SurfaceId, MountedBundle>,
     surfaces: &GallerySurfaces,
 ) -> Result<Box<GalleryApp>> {
     let app_mount = &mounts[&APP_SURFACE];
@@ -2447,7 +2448,7 @@ fn gallery_app(
 fn mount_story(
     id: SurfaceId,
     story: &stories::Story,
-) -> Result<(Box<HostedSurface>, MountedBlueprint)> {
+) -> Result<(Box<HostedSurface>, MountedBundle)> {
     mount_story_blueprint(id, story, compile_story(story)?)
 }
 
@@ -2455,7 +2456,7 @@ fn mount_story_blueprint(
     id: SurfaceId,
     story: &stories::Story,
     blueprint: UiBlueprint,
-) -> Result<(Box<HostedSurface>, MountedBlueprint)> {
+) -> Result<(Box<HostedSurface>, MountedBundle)> {
     let studio_workspace = story.header.fixture == Some(StoryFixture::StudioWorkspace);
     let mut ui = story_surface(story)?;
     let viewport = fret_core::layout::ViewportMetrics::new(story.header.viewport.map(|n| n as f32));
@@ -2640,7 +2641,7 @@ fn story_surface(story: &stories::Story) -> Result<Box<HostedSurface>> {
     Ok(new_gallery_surface(store))
 }
 
-fn attach_outliner_rows(ui: &mut HostedSurface, mount: &MountedBlueprint) -> Result<()> {
+fn attach_outliner_rows(ui: &mut HostedSurface, mount: &MountedBundle) -> Result<()> {
     let control = mount
         .live_nodes()
         .find(|&node| mount.tag(node) == Some("tree_view"))
@@ -2660,7 +2661,16 @@ fn attach_outliner_rows(ui: &mut HostedSurface, mount: &MountedBlueprint) -> Res
         &mut ui.store,
         mount,
         control,
-        TreeViewSkin::new(Arc::clone(mount.module()), "GalleryOutlinerRow", 32).with_overscan(2),
+        TreeViewSkin::new(
+            Arc::clone(
+                mount
+                    .module()
+                    .ok_or("Outliner requires a compiled module")?,
+            ),
+            "GalleryOutlinerRow",
+            32,
+        )
+        .with_overscan(2),
     )?;
     Ok(())
 }
@@ -2684,7 +2694,7 @@ fn attach_story_state(
     id: SurfaceId,
     story: &stories::Story,
     ui: &mut HostedSurface,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 ) -> Result<()> {
     if matches!(
         story.header.id.as_str(),
@@ -2772,7 +2782,7 @@ fn mount_stories<'a>(
     showcases: &mut GallerySurfaces,
     catalog: &StoryCatalog,
     stories: impl Iterator<Item = (usize, &'a stories::Story)>,
-    mut mount: impl FnMut(SurfaceId, &stories::Story) -> Result<(Box<HostedSurface>, MountedBlueprint)>,
+    mut mount: impl FnMut(SurfaceId, &stories::Story) -> Result<(Box<HostedSurface>, MountedBundle)>,
 ) -> Result<Vec<GallerySurface>> {
     let mut views = Vec::new();
     for (index, story) in stories {
@@ -6307,7 +6317,9 @@ export component Story() {
     #[test]
     fn dual_chrome_switches_the_theme_on_showcases_and_a_catalog_story() -> Result<()> {
         let (mut gallery, [mut app, mut studio, (id, mut dual)]) = HeadlessGallery::new()?;
-        let module = gallery.app.mounts[&APP_SURFACE].module();
+        let module = gallery.app.mounts[&APP_SURFACE]
+            .module()
+            .ok_or("expected showcase module")?;
         let (_, read_only, ty) = module
             .public_bundle_externs()?
             .into_iter()

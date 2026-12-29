@@ -184,7 +184,7 @@ export component Main() {
         matches!(actions.as_slice(), [UiAction::Trigger { action, payload: None, .. }] if *action == *absent),
         "{actions:?}"
     );
-    assert_eq!(mounted.output("changed"), Some(&UiValue::Bool(true)));
+    assert_eq!(mounted.named_output("changed"), Some(&UiValue::Bool(true)));
 }
 
 #[test]

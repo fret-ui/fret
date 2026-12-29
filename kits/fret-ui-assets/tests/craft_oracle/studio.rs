@@ -801,7 +801,7 @@ export component Scene() {
         let mut ui = SceneBuilder::new(&source.replace("PALETTE", palette), [320, 68])
             .high_contrast(palette == "studio_high_contrast")
             .mount();
-        let module = Arc::clone(ui.mounted().unwrap().module());
+        let module = Arc::clone(ui.mounted().unwrap().module().unwrap());
         let options = MountOptions {
             environment: EnvironmentScope::Shared(ui.root()),
             ..Default::default()

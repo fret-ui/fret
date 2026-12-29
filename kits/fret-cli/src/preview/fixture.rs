@@ -12,8 +12,8 @@ use fret_data::{
     ColorScheme, DataStore, PathOrigin, SurfaceEnvironment,
     blueprint::BlueprintManifest,
     i18n::{InputPrompt, L10nRequest, Localizer},
-    patch::MountedBlueprint,
     runtime::FretBundle,
+    runtime::MountedBundle,
 };
 use fret_tooling::oracle::OracleRepro;
 use serde::Serialize;
@@ -220,7 +220,7 @@ impl Localizer for FixtureLocalizer {
 
 pub(super) fn missing_host_data<'a>(
     manifest: &'a BlueprintManifest,
-    mounted: &MountedBlueprint,
+    mounted: &MountedBundle,
     store: &DataStore,
     mock: &BTreeSet<String>,
 ) -> BTreeSet<&'a str> {

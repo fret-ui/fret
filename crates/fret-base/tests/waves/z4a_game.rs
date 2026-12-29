@@ -14,7 +14,7 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
     observe::{CoreFrameStats, UiObserver},
 };
-use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, runtime::MountedBundle};
 
 const PLAYER: SeatId = SeatId(2);
 const FIRST_MOUSE: InputDeviceId = InputDeviceId(41);
@@ -72,7 +72,7 @@ struct Scene {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl Scene {

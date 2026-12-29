@@ -10,8 +10,9 @@ use fret_core::{
 use fret_data::{
     BlueprintError, DataStore, UiBlueprint,
     frame::PublishedAction,
-    patch::{CompiledModule, EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{CompiledModule, EnvironmentScope, MountOptions},
     runtime::BundleMaterialBinding,
+    runtime::MountedBundle,
     schema::{UniformDescriptor, UniformType},
 };
 use fret_host::{
@@ -164,7 +165,7 @@ impl WorkbenchInspector {
         Ok(())
     }
 
-    pub fn skin_mount(&mut self) -> &mut MountedBlueprint {
+    pub fn skin_mount(&mut self) -> &mut MountedBundle {
         self.session.mount_mut()
     }
 
@@ -839,7 +840,7 @@ mod tests {
             &mut self,
             ui: &mut HostedSurface,
             document: &mut Document,
-            mut peers: [&mut MountedBlueprint; N],
+            mut peers: [&mut MountedBundle; N],
         ) -> Result<(bool, Vec<UiAction>)> {
             self.capture_color_text_commits(&ui.tree, &ui.store);
             let batch = ui.publish_with_mount_deltas(

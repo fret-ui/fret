@@ -12,7 +12,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore,
-    patch::{CustomPropSpec, CustomTagSpec, MountDelta, MountedBlueprint},
+    patch::{CustomPropSpec, CustomTagSpec, MountDelta},
+    runtime::MountedBundle,
     schema::{ControlPortSpec, PartSpec, PortKind, PortPhase, PropSpec, PropType},
     value::ValueKind,
 };
@@ -209,7 +210,7 @@ impl Entry {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         delta: &MountDelta,
     ) {
         let projector = ControlProjector::with_channel(tree, "fret.grid");
@@ -491,7 +492,7 @@ impl GridMounts {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mounted: Option<&MountedBlueprint>,
+        mounted: Option<&MountedBundle>,
         delta: &MountDelta,
         mut on_remove: impl FnMut(&UiTree, NodeId),
     ) -> Vec<(NodeId, GridError)> {
@@ -577,7 +578,7 @@ impl GridMounts {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounted: Option<&MountedBlueprint>,
+        mounted: Option<&MountedBundle>,
         delta: &MountDelta,
         on_remove: impl FnMut(&UiTree, NodeId),
     ) -> Vec<(NodeId, GridError)> {
@@ -618,7 +619,7 @@ impl GridMounts {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mounted: &MountedBlueprint,
+        mounted: &MountedBundle,
         delta: &MountDelta,
         node: NodeId,
     ) -> Result<(), GridError> {
@@ -713,7 +714,7 @@ fn detach(tree: &mut UiTree, grid: &mut Grid, on_remove: &mut impl FnMut(&UiTree
 
 fn read_props(
     store: &DataStore,
-    mounted: &MountedBlueprint,
+    mounted: &MountedBundle,
     node: NodeId,
 ) -> Result<(GridLayout, GridOptions, bool), GridError> {
     let read = |name| mounted.active_prop(store, node, name);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::patch::ThemeStack;
 use crate::runtime::mount::BundleCandidate;
 use fret_core::NodeStyle;
 
@@ -38,11 +39,11 @@ pub trait MountPublication {
         None
     }
 
-    fn admission(&mut self, _mount: &MountedBlueprint) -> Option<&mut dyn MountAdmission> {
+    fn admission(&mut self, _mount: &MountedBundle) -> Option<&mut dyn MountAdmission> {
         None
     }
 
-    fn has_resident_mounts(&self, _mount: &MountedBlueprint, _reloading: bool) -> bool {
+    fn has_resident_mounts(&self, _mount: &MountedBundle, _reloading: bool) -> bool {
         false
     }
 
@@ -50,7 +51,7 @@ pub trait MountPublication {
         &mut self,
         _tree: &mut UiTree,
         _store: &mut DataStore,
-        _mount: &MountedBlueprint,
+        _mount: &MountedBundle,
         _candidate: &ResidentMountCandidate<'_>,
     ) -> Result<SmallVec<[NodeId; 4]>> {
         Ok(SmallVec::new())
@@ -60,7 +61,7 @@ pub trait MountPublication {
         &mut self,
         _tree: &mut UiTree,
         _store: &mut DataStore,
-        _mount: &MountedBlueprint,
+        _mount: &MountedBundle,
     ) {
     }
 
@@ -68,7 +69,7 @@ pub trait MountPublication {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
     ) -> Result<()> {
         self.publish_resident_mounts(tree, store, mount);
         Ok(())
@@ -78,7 +79,7 @@ pub trait MountPublication {
         &mut self,
         _tree: &mut UiTree,
         _store: &mut DataStore,
-        _mount: &mut MountedBlueprint,
+        _mount: &mut MountedBundle,
         _retirements: &[NodeId],
         _settlements: &[crate::frame::EditSettlement],
     ) {
@@ -88,22 +89,12 @@ pub trait MountPublication {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
         retirements: &[NodeId],
         settlements: &[crate::frame::EditSettlement],
     ) -> Result<()> {
         self.commit(tree, store, mount, retirements, settlements);
         Ok(())
-    }
-
-    fn commit_bundle(
-        &mut self,
-        _tree: &mut UiTree,
-        _store: &mut DataStore,
-        _mount: &mut crate::runtime::MountedBundle,
-        _presence: &[NodeId],
-        _settlements: &[crate::frame::EditSettlement],
-    ) {
     }
 }
 
@@ -117,7 +108,7 @@ pub trait MountAdmission {
         &mut self,
         tree: &UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         candidate: &ResidentMountCandidate<'_>,
     ) -> Result<()>;
 
@@ -126,7 +117,7 @@ pub trait MountAdmission {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         delta: &MountDelta,
     );
 }
@@ -191,9 +182,9 @@ impl ResidentMountCandidate<'_> {
         self.mount.resolve_entry_template(id, name)
     }
 
-    pub fn row_themes(&self, id: NodeId, module: &CompiledModule) -> ThemeStack {
+    pub fn row_themes(&self, id: NodeId) -> ThemeStack {
         self.bundle.map_or_else(
-            || self.mount.row_theme_overrides(id, module),
+            || self.mount.row_theme_names(id),
             |bundle| {
                 bundle
                     .staged(id)
@@ -485,7 +476,7 @@ impl<'a> ControllerCandidate<'a> {
         resolve_bundle_row_template(self.program?, self.bundle.mount(), self.id, name)
     }
 
-    pub fn row_themes(&self, _mount: &MountedBundle, _module: &CompiledModule) -> ThemeStack {
+    pub fn row_themes(&self) -> ThemeStack {
         self.bundle.mount().row_theme_names(self.id)
     }
 

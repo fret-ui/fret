@@ -7,7 +7,7 @@ use fret_core::{
     semantics::{SemanticsActions, SemanticsFlags, SemanticsRole},
     text::{FullTextMetrics, TextContent, TextLayoutCache, TextOverflow},
 };
-use fret_data::{DataStore, UiBlueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, UiBlueprint, runtime::MountedBundle};
 use fret_render::Rect;
 
 use super::{
@@ -67,7 +67,7 @@ pub struct LayoutInspection {
 #[derive(Debug, Clone, Copy)]
 pub struct LayoutSource<'a> {
     pub store: &'a DataStore,
-    pub mount: &'a MountedBlueprint,
+    pub mount: &'a MountedBundle,
     /// Used to resolve the source URI of imported spans.
     pub blueprint: Option<&'a UiBlueprint>,
     pub uri: &'a str,

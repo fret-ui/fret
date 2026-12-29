@@ -2211,7 +2211,7 @@ mod publication_fixture;
 #[cfg(test)]
 mod publication_tests {
     use fret_core::{ChangeSource, EditMode, EditPhase, text::TextLayoutCache};
-    use fret_data::{UiValue, patch::MountedBlueprint};
+    use fret_data::{UiValue, runtime::MountedBundle};
 
     use super::publication_fixture::{
         PublicationFixture, entries, publication_fixture, queue_edit,
@@ -2221,17 +2221,14 @@ mod publication_tests {
     #[test]
     fn rejected_terminal_retries_or_cancels_on_destroy_with_the_delivered_begin_identity() {
         struct TerminalApp {
-            mount: MountedBlueprint,
+            mount: MountedBundle,
             actions: Vec<PublishedAction>,
             changes: usize,
             errors: usize,
         }
 
         impl HostApp for TerminalApp {
-            fn frame_mounts(
-                &mut self,
-                _: SurfaceId,
-            ) -> impl Iterator<Item = &mut MountedBlueprint> {
+            fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
                 std::iter::once(&mut self.mount)
             }
 

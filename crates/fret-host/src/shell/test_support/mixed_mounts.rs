@@ -10,7 +10,7 @@ use fret_data::{
     BlueprintError, DataStore, UiValue,
     frame::SettlementOutcome,
     parse_blueprint,
-    patch::{MountOptions, MountedBlueprint},
+    patch::MountOptions,
     runtime::{BundleMountOptions, MountedBundle},
 };
 
@@ -19,27 +19,18 @@ use crate::session::{HostEnvironment, SurfaceCoordinates, bundle_fixture};
 use crate::{ClipboardService, HostWindowId};
 
 struct App {
-    source: MountedBlueprint,
+    source: MountedBundle,
     bundle: MountedBundle,
     flushes: usize,
-    deltas: usize,
+    delta_roots: Vec<NodeId>,
     wrote_at_commit: bool,
     delivered: Vec<UiAction>,
     errors: Vec<String>,
 }
 
 impl HostApp for App {
-    fn frame_mount_group(
-        &mut self,
-        _: SurfaceId,
-    ) -> (
-        impl Iterator<Item = &mut MountedBlueprint>,
-        impl Iterator<Item = &mut MountedBundle>,
-    ) {
-        (
-            [&mut self.source].into_iter(),
-            [&mut self.bundle].into_iter(),
-        )
+    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
+        [&mut self.source, &mut self.bundle].into_iter()
     }
 
     fn flush_surface_mounts(
@@ -48,9 +39,12 @@ impl HostApp for App {
         runtime: &mut UiSurfaceRuntime<'_>,
     ) -> Result<(), BlueprintError> {
         self.flushes += usize::from(!runtime.is_layout_feedback());
-        runtime.flush_with_bundles([&mut self.source], [&mut self.bundle], |_, _, _, _| {
-            self.deltas += 1
-        })?;
+        runtime.flush_with_mount_deltas(
+            [&mut self.source, &mut self.bundle],
+            |_, _, mount, _| {
+                self.delta_roots.push(mount.root());
+            },
+        )?;
         self.wrote_at_commit = self.bundle.named_node("written").is_some();
         Ok(())
     }
@@ -141,7 +135,7 @@ export component Main() {
         source,
         bundle,
         flushes: 0,
-        deltas: 0,
+        delta_roots: Vec::new(),
         wrote_at_commit: false,
         delivered: Vec::new(),
         errors: Vec::new(),
@@ -230,7 +224,8 @@ fn mixed_hook_rolls_back_metrics_writes_and_tree_then_commits_the_same_edit_once
     );
     let ingress = ui.store.enable_ingress();
     ingress.submit(rows, UiValue::from(vec![1.into(), 2.into(), 3.into()]));
-    let (flushes, deltas) = (app.flushes, app.deltas);
+    let flushes = app.flushes;
+    app.delta_roots.clear();
     let revision = ui.store.value_revision();
     let mut resized = input(&ui, 160.0);
     HostEnvironment {
@@ -266,7 +261,8 @@ fn mixed_hook_rolls_back_metrics_writes_and_tree_then_commits_the_same_edit_once
         .publish_mounts_with_app(SurfaceId::ROOT, &mut text, &mut app, (Some(resized), epoch))
         .unwrap_err();
     assert!(error.to_string().contains("@bounded maximum"), "{error}");
-    assert_eq!((app.flushes, app.deltas), (flushes + 2, deltas));
+    assert_eq!(app.flushes, flushes + 2);
+    assert!(app.delta_roots.is_empty());
     assert_eq!(ui.store.value_revision(), revision);
     assert_eq!(ui.store.get(width), Some(&80.0.into()));
     assert_eq!(ui.store.get(scheme), Some(&"light".into()));
@@ -287,7 +283,8 @@ fn mixed_hook_rolls_back_metrics_writes_and_tree_then_commits_the_same_edit_once
         .unwrap();
     assert!(hook_error.is_none());
     let batch = batch.expect("mount hook published a batch");
-    assert_eq!((app.flushes, app.deltas), (flushes + 3, deltas + 1));
+    assert_eq!(app.flushes, flushes + 3);
+    assert_eq!(app.delta_roots, [app.source.root(), app.bundle.root()]);
     assert!(ingress.is_empty());
     assert_eq!(ui.store.get(width), Some(&160.0.into()));
     assert_eq!(ui.store.get(scheme), Some(&"dark".into()));
@@ -332,17 +329,11 @@ fn frame_mounts_can_read_direct_bundle_during_publication() {
     }
 
     impl HostApp for DefaultApp {
-        fn frame_mount_group(
-            &mut self,
-            surface: SurfaceId,
-        ) -> (
-            impl Iterator<Item = &mut MountedBlueprint>,
-            impl Iterator<Item = &mut MountedBundle>,
-        ) {
+        fn frame_mounts(&mut self, surface: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
             assert_eq!(self.app.bundle.root(), self.identities.0);
             assert_eq!(self.app.bundle.host_slot("child"), Some(self.identities.1));
             self.reads += 1;
-            self.app.frame_mount_group(surface)
+            self.app.frame_mounts(surface)
         }
     }
 
@@ -360,8 +351,8 @@ fn frame_mounts_can_read_direct_bundle_during_publication() {
             runtime: &mut UiSurfaceRuntime<'_>,
         ) -> Result<(), BlueprintError> {
             let flush = |app: &mut Self, runtime: &mut UiSurfaceRuntime<'_>| {
-                let (mounts, bundles) = app.app.frame_mount_group(surface);
-                runtime.flush_with_bundles(mounts, bundles, |_, _, _, _| {})
+                let mounts = app.app.frame_mounts(surface);
+                runtime.flush_with_mount_deltas(mounts, |_, _, _, _| {})
             };
             if runtime.is_layout_feedback() {
                 self.feedback += 1;
@@ -465,9 +456,8 @@ fn custom_publish_preserves_host_effects_exactly_once() {
             _: SurfaceId,
             runtime: &mut UiSurfaceRuntime<'_>,
         ) -> Result<(), BlueprintError> {
-            let batch = runtime.publish_with_bundles(
-                [&mut self.app.source],
-                [&mut self.app.bundle],
+            let batch = runtime.publish(
+                [&mut self.app.source, &mut self.app.bundle],
                 |_, _, _, _| {},
             )?;
             assert!(
@@ -535,17 +525,14 @@ fn second_successful_flush_cannot_split_host_publication() {
             _: SurfaceId,
             runtime: &mut UiSurfaceRuntime<'_>,
         ) -> Result<(), BlueprintError> {
-            runtime.publish_with_bundles(
-                [&mut self.0.source],
-                [&mut self.0.bundle],
-                |_, _, _, _| {},
-            )?;
+            runtime.publish([&mut self.0.source, &mut self.0.bundle], |_, _, _, _| {})?;
             assert!(runtime.frame.tree.trigger(
                 self.0.bundle.named_node("write").unwrap(),
                 &EventKind::Click,
                 ChangeSource::Programmatic,
             ));
-            runtime.flush_with_bundles([&mut self.0.source], [&mut self.0.bundle], |_, _, _, _| {})
+            runtime
+                .flush_with_mount_deltas([&mut self.0.source, &mut self.0.bundle], |_, _, _, _| {})
         }
     }
 
@@ -711,9 +698,9 @@ export component Main() {
 fn candidate_reduced_motion_suppresses_due_carousel_autoplay() {
     use std::time::Duration;
 
-    struct CarouselApp(MountedBlueprint);
+    struct CarouselApp(MountedBundle);
     impl HostApp for CarouselApp {
-        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
             std::iter::once(&mut self.0)
         }
     }
@@ -927,10 +914,10 @@ fn manual_presentation_closes_the_input_epoch_even_on_admission_failure() {
 
             let step = |ui: &mut HostedSurface,
                         text: &mut TextLayoutCache,
-                        mount: &mut MountedBlueprint| {
+                        mount: &mut MountedBundle| {
                 let deltas = |_: &mut UiTree,
                               _: &DataStore,
-                              _: &MountedBlueprint,
+                              _: &MountedBundle,
                               _: &fret_data::patch::MountDelta| {};
                 match entry {
                     "step" => ui.step(frame, text, [mount]),

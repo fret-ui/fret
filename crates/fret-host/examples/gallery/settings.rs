@@ -1,5 +1,5 @@
 use fret_core::UiValue;
-use fret_data::{DataStore, patch::MountedBlueprint};
+use fret_data::{DataStore, runtime::MountedBundle};
 
 use super::{record, text};
 
@@ -58,7 +58,7 @@ impl SettingsForm {
         .write(store);
     }
 
-    pub(super) fn open(&mut self, store: &mut DataStore, mount: &MountedBlueprint) {
+    pub(super) fn open(&mut self, store: &mut DataStore, mount: &MountedBundle) {
         let Some((baseline, revision)) = Settings::read(store) else {
             return;
         };
@@ -77,14 +77,14 @@ impl SettingsForm {
         set(store, mount, "settings_open", true.into());
     }
 
-    pub(super) fn close(&mut self, store: &mut DataStore, mount: &MountedBlueprint) {
+    pub(super) fn close(&mut self, store: &mut DataStore, mount: &MountedBundle) {
         self.draft = None;
         set(store, mount, "settings_open", false.into());
         set(store, mount, "draft_name", text(""));
         set(store, mount, "draft_samples", text(""));
     }
 
-    pub(super) fn save(&mut self, store: &mut DataStore, mount: &MountedBlueprint) -> bool {
+    pub(super) fn save(&mut self, store: &mut DataStore, mount: &MountedBundle) -> bool {
         let Some(draft) = &mut self.draft else {
             return false;
         };
@@ -134,7 +134,7 @@ impl SettingsForm {
         !self.undo.is_empty() && revision(store) == self.undo_revision
     }
 
-    pub(super) fn refresh(&self, store: &mut DataStore, mount: &MountedBlueprint) {
+    pub(super) fn refresh(&self, store: &mut DataStore, mount: &MountedBundle) {
         let (mut dirty, mut stale, mut error) = (false, false, "");
         if let Some(draft) = &self.draft {
             let name = draft_text(store, mount, "draft_name");
@@ -161,7 +161,7 @@ fn parse_samples(text: &str) -> Option<u8> {
         .filter(|value| (1..=64).contains(value))
 }
 
-fn draft_text<'a>(store: &'a DataStore, mount: &MountedBlueprint, name: &str) -> &'a str {
+fn draft_text<'a>(store: &'a DataStore, mount: &MountedBundle, name: &str) -> &'a str {
     mount
         .state_path(None, name)
         .and_then(|path| store.get(path))
@@ -169,7 +169,7 @@ fn draft_text<'a>(store: &'a DataStore, mount: &MountedBlueprint, name: &str) ->
         .unwrap_or_default()
 }
 
-fn set(store: &mut DataStore, mount: &MountedBlueprint, name: &str, value: UiValue) {
+fn set(store: &mut DataStore, mount: &MountedBundle, name: &str, value: UiValue) {
     if let Some(path) = mount.state_path(None, name) {
         let _ = store.set(path, value);
     }

@@ -90,7 +90,7 @@ pub(super) fn inspect(
         smoke.report.blueprint_error(
             Phase::Interaction,
             &error,
-            smoke.probe.mounted.module().custom_tags(),
+            smoke.probe.mounted.registered_tags(),
         );
     }
     inspect_preview_oracles(smoke.report, smoke.probe);
@@ -101,11 +101,7 @@ pub(super) fn inspect_preview_oracles(report: &mut PreviewReport, probe: &mut Pr
     if let Err(error) =
         probe_overlays(report, probe).and_then(|()| probe_mixed_scrub(report, probe))
     {
-        report.blueprint_error(
-            Phase::Interaction,
-            &error,
-            probe.mounted.module().custom_tags(),
-        );
+        report.blueprint_error(Phase::Interaction, &error, probe.mounted.registered_tags());
     }
 }
 

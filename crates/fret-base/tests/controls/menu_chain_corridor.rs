@@ -8,7 +8,7 @@ use fret_core::{
     input::{PointerPhase, ScrollPhase},
     layout::{LayoutPass, ViewportMetrics},
 };
-use fret_data::{DataStore, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, parse_blueprint, runtime::MountedBundle};
 
 const SOURCE: &str = r#"
 @fret(1)
@@ -61,7 +61,7 @@ struct MenuChain {
     tree: UiTree,
     controls: BaseRuntime,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl MenuChain {

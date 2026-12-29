@@ -168,17 +168,13 @@ export component Main() { col {
     let generation = mount.structure_generation();
     for hovered in [true, false, true, false] {
         tree.set_pseudo_state(target, PseudoState::HOVERED, hovered);
-        store
-            .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-            .unwrap();
+        store.publish_frame(&mut tree, [&mut mount]).unwrap();
         tree.clear_dirty();
     }
     for hovered in [true, false].into_iter().cycle().take(32) {
         tree.set_pseudo_state(target, PseudoState::HOVERED, hovered);
         let info = measure(|| {
-            store
-                .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-                .unwrap();
+            store.publish_frame(&mut tree, [&mut mount]).unwrap();
         });
         assert_eq!(info.bytes_total, 0, "{info:?}");
         assert_eq!(mount.last_flush_node_count(), 1);
@@ -241,9 +237,7 @@ export component Main() { col &panel {
     let after_occupant = tree.occupant_id(after);
 
     assert!(store.set(rows, items(&[2, 3, 1])));
-    store
-        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-        .unwrap();
+    store.publish_frame(&mut tree, [&mut mount]).unwrap();
     let three = tree.children(panel)[2];
     assert_eq!(tree.children(panel)[..5], [before, two, three, one, after]);
     assert_eq!(mount.last_flush_node_count(), 3);
@@ -252,9 +246,7 @@ export component Main() { col &panel {
 
     assert!(store.set(open, true.into()));
     assert!(store.set(alternate, true.into()));
-    store
-        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-        .unwrap();
+    store.publish_frame(&mut tree, [&mut mount]).unwrap();
     let [label, alternate_label] =
         ["label", "alternate_label"].map(|name| mount.named_node(name).unwrap());
     assert_eq!(
@@ -265,9 +257,7 @@ export component Main() { col &panel {
 
     assert!(store.set(open, false.into()));
     assert!(store.set(rows, items(&[1])));
-    store
-        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-        .unwrap();
+    store.publish_frame(&mut tree, [&mut mount]).unwrap();
     assert_eq!(
         tree.children(panel)[..4],
         [before, alternate_label, one, after]
@@ -389,17 +379,13 @@ export component Main() { col &panel {
     for nodes in [&counter_nodes, &sibling_nodes] {
         assert!(tree.trigger(nodes[1], &EventKind::Click, ChangeSource::Mouse));
     }
-    store
-        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-        .unwrap();
+    store.publish_frame(&mut tree, [&mut mount]).unwrap();
     assert_eq!(text(&tree, counter_nodes[0]), "2");
     assert_eq!(text(&tree, sibling_nodes[0]), "11");
 
     assert!(store.set(rows, items(&[3, 1, 4])));
     assert!(store.set(caption, "after".into()));
-    store
-        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-        .unwrap();
+    store.publish_frame(&mut tree, [&mut mount]).unwrap();
     assert_eq!(tree.children(panel)[1], counter);
     assert_eq!(tree.children(panel)[3], sibling);
     assert_eq!(mount.last_flush_node_count(), 10);
@@ -409,9 +395,7 @@ export component Main() { col &panel {
     for nodes in [&counter_nodes, &sibling_nodes] {
         assert!(tree.trigger(nodes[1], &EventKind::Click, ChangeSource::Mouse));
     }
-    store
-        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-        .unwrap();
+    store.publish_frame(&mut tree, [&mut mount]).unwrap();
     assert_eq!(text(&tree, counter_nodes[0]), "3");
     assert_eq!(text(&tree, sibling_nodes[0]), "12");
 }
@@ -497,16 +481,12 @@ export component Main() {
     let opening = tree.opening_id(popup).unwrap();
 
     assert!(store.set(detail, true.into()));
-    store
-        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-        .unwrap();
+    store.publish_frame(&mut tree, [&mut mount]).unwrap();
     assert_eq!(mount.last_flush_node_count(), 1);
     assert_eq!(tree.opening_id(popup), Some(opening));
 
     assert!(store.set(popup_open, false.into()));
-    store
-        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-        .unwrap();
+    store.publish_frame(&mut tree, [&mut mount]).unwrap();
     assert!(tree.opening_id(popup).is_none());
     assert!(mount.named_node("detail_panel").is_some());
 }
@@ -891,7 +871,7 @@ export component Main() {
         .map(|node| tree.occupant_id(node).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(tree.len(), 5_000);
-    mount.take_delta();
+    mount.take_delta(&mut store);
     let mut times = Vec::with_capacity(101);
     let mut max_bytes = 0;
     for target in [&new, &old].into_iter().cycle().take(101) {
@@ -926,7 +906,7 @@ export component Main() {
     assert_eq!(tree.scroll_offset(scroll), [0.0, 12.0]);
     assert_eq!(store.get(state), Some(&"retained".into()));
     assert!(occupants.iter().all(|id| id.is_live_in(&tree)));
-    let delta = mount.take_delta();
+    let delta = mount.take_delta(&mut store);
     assert!(
         delta.spawned.is_empty() && delta.removed.is_empty() && delta.sessions_reset.is_empty()
     );
@@ -939,7 +919,7 @@ export component Main() {
         .unwrap();
     println!("5,000-node structural reload {:?}", start.elapsed());
     assert_eq!(
-        mount.take_delta().spawned,
+        mount.take_delta(&mut store).spawned,
         [mount.named_node("added").unwrap()]
     );
     let namespace = MountId("wave-r2".into());
@@ -963,7 +943,7 @@ export component Main() {
     assert_eq!(tree.len(), 5_001);
     assert_eq!(tree.style(accent), before);
     assert!(occupants.iter().all(|id| id.is_live_in(&tree)));
-    assert!(mount.take_delta().removed.is_empty());
+    assert!(mount.take_delta(&mut store).removed.is_empty());
 
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let mut source_mount = parse_blueprint(&source)
@@ -1046,7 +1026,7 @@ fn hud_reload_5000_updates_one_keyed_cell() {
         .collect();
     assert_eq!(occupants.len(), 5_000);
     tree.layout(LayoutPass::new(ViewportMetrics::new([1_000.0, 900.0])));
-    mount.take_delta();
+    mount.take_delta(&mut store);
 
     let mut times = [Duration::ZERO; 101];
     let mut max_bytes = 0;
@@ -1079,7 +1059,7 @@ fn hud_reload_5000_updates_one_keyed_cell() {
             .iter()
             .all(|(node, id)| tree.occupant_id(*node) == Some(*id))
     );
-    assert_eq!(mount.take_delta(), Default::default());
+    assert_eq!(mount.take_delta(&mut store), Default::default());
 
     times.sort_unstable();
     println!(
@@ -1296,7 +1276,7 @@ export component Main() { frame &sample(bg: $Palette.ink, opacity: level) @theme
     let occupant = tree.occupant_id(sample).unwrap();
     let style = tree.style(sample).unwrap();
     let watermark = mount.pool_watermark();
-    mount.take_delta();
+    mount.take_delta(&mut store);
     tree.clear_dirty();
     let error = mount
         .reload(&bad, "Main", &mut tree, &mut store, options)
@@ -1306,7 +1286,7 @@ export component Main() { frame &sample(bg: $Palette.ink, opacity: level) @theme
     assert_eq!(tree.style(sample).unwrap(), style);
     assert_eq!(mount.pool_watermark(), watermark);
     assert!(tree.dirty_nodes().is_empty());
-    assert_eq!(mount.take_delta(), Default::default());
+    assert_eq!(mount.take_delta(&mut store), Default::default());
     assert!(store.set(level, 0.7.into()));
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.style(sample).unwrap().opacity, 0.7);

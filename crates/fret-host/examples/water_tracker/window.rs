@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use fret_core::{InputEvent, InputResponse, NodeId, Transform2d, UiAction, text::TextLayoutCache};
-use fret_data::{DataStore, PathId, frame::SurfaceFrameInput, patch::MountedBlueprint};
+use fret_data::{DataStore, PathId, frame::SurfaceFrameInput, runtime::MountedBundle};
 use fret_host::{
     AppHost, HostCommand, HostConfig, HostWindowId, SurfaceId,
     session::{
@@ -68,7 +68,7 @@ pub(super) fn redraw_policy(reduced_motion: bool) -> RedrawPolicy {
 }
 
 struct WaterTrackerApp {
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     pond: Pond,
     inertia: WindowInertia,
     amount: PathId,
@@ -115,7 +115,7 @@ impl HostApp for WaterTrackerApp {
         }
     }
 
-    fn frame_mounts(&mut self, _id: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+    fn frame_mounts(&mut self, _id: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
         std::iter::once(&mut self.mount)
     }
 

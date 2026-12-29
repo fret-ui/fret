@@ -7,7 +7,7 @@ use fret_core::{
 use fret_data::{
     BlueprintError, DataStore, PathId, UiValue, WriterAuthority,
     frame::{EditSettlement, SettlementOutcome},
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
     store::StoreId,
 };
 use slotmap::Key;
@@ -162,7 +162,7 @@ impl PortValueState {
     fn published_readback(
         &self,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         root: NodeId,
         revision: u64,
     ) -> (UiValue, u64) {
@@ -827,7 +827,7 @@ impl ControlledPort {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         parts: &MountedParts,
     ) -> bool {
         let owner = (tree.id(), store.id());
@@ -1292,7 +1292,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         settlements: &[EditSettlement],
     ) {
         let cached: SmallVec<[_; 4]> = self
@@ -1821,7 +1821,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         key: EditKey,
         outcome: SettlementOutcome,
     ) -> bool {
@@ -2241,7 +2241,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         key: EditKey,
         outcome: SettlementOutcome,
     ) -> bool {
@@ -2682,7 +2682,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
     ) -> Result<(), BlueprintError> {
         let attached = self.owns(tree, store) && mount.tracks_changes(store);
         if attached {
@@ -2716,7 +2716,7 @@ impl BaseRuntime {
     }
 
     /// Cancels controller edits and invalidates pending receipts before resetting this mount.
-    pub fn cancel_mount_edits(&mut self, tree: &mut UiTree, mount: &MountedBlueprint) {
+    pub fn cancel_mount_edits(&mut self, tree: &mut UiTree, mount: &MountedBundle) {
         if self.owner.is_none_or(|owner| owner.0 != tree.id()) || mount.tree_id() != tree.id() {
             return;
         }

@@ -34,7 +34,7 @@ extern count: Int = "count"; export component Main() { text(f"{count}") }"#;
     assert!(tree.remove_subtree(mounted.root()));
     assert!(
         mounted
-            .flush(&mut tree, &mut store)
+            .flush_with_stats(&mut tree, &mut store)
             .unwrap_err()
             .message
             .contains("no longer exists")
@@ -47,7 +47,7 @@ state pending: Int = 7; export component Main() { text("replacement") }"#,
     assert!(patch_blueprint(&mut tree, &mut store, &mut mounted, replacement).is_err());
     assert!(tree.is_empty());
     assert_eq!(
-        store.find_path(&mounted.namespace().qualify("pending")),
+        store.find_path(&mounted.namespace().unwrap().qualify("pending")),
         None
     );
     assert_eq!(store.get_typed(key), Some(3));
@@ -100,8 +100,8 @@ export component Main() { Counter(label: label) }
         .mount(&mut right, &mut store, "Main", MountOptions::default())
         .unwrap();
     assert!(std::sync::Arc::ptr_eq(
-        left_mount.module(),
-        right_mount.module()
+        left_mount.module().unwrap(),
+        right_mount.module().unwrap()
     ));
     let bump = left.children(left_mount.root())[0];
     assert!(left.trigger(
@@ -256,11 +256,11 @@ export component Main() {{
     assert_eq!(tree.text_content(b).unwrap().as_str(), "13 after");
     peer.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.text_content(c).unwrap().as_str(), "5 after");
-    let namespace = left.namespace().clone();
+    let namespace = left.namespace().unwrap().clone();
     left.unmount(&mut tree, &mut store);
     assert!(tree.kind(a).is_none());
     assert_eq!(
-        right.flush(&mut tree, &mut store).unwrap(),
+        right.flush_with_stats(&mut tree, &mut store).unwrap(),
         FlushStats::default()
     );
     let fresh = mount_blueprint(
@@ -385,7 +385,7 @@ export component Main() {{
     )
     .unwrap();
     let stale = tree.children(mount.root())[0];
-    assert_eq!(mount.output("total"), Some(&UiValue::I64(4)));
+    assert_eq!(mount.named_output("total"), Some(&UiValue::I64(4)));
     let children = tree.children(mount.root());
     assert_eq!(tree.text_content(children[1]).unwrap().as_str(), "1");
     assert_eq!(tree.text_content(children[2]).unwrap().as_str(), "5");
@@ -443,7 +443,7 @@ export component Main() { text(label) }"#,
 
     let fresh =
         mount_blueprint(&mut tree, &mut store, document(9), "Main", Some(namespace)).unwrap();
-    assert_eq!(fresh.output("total"), Some(&UiValue::I64(18)));
+    assert_eq!(fresh.named_output("total"), Some(&UiValue::I64(18)));
     let fresh_editor = tree.children(fresh.root())[0];
     assert_eq!(tree.text_content(fresh_editor).unwrap().as_str(), "after");
 }
@@ -479,7 +479,7 @@ export component Main() { state count: Int = 2; out initial: Int = count; text(f
         )
         .unwrap();
     let mut live = mount_blueprint(&mut other, &mut store, document(), "Main", None).unwrap();
-    assert_eq!(retired.output("initial"), Some(&UiValue::I64(2)));
+    assert_eq!(retired.named_output("initial"), Some(&UiValue::I64(2)));
     let stale = tree.children(retired.root())[0];
     let kept = other.children(live.root())[0];
     assert!(store.set_typed(score, 9));
@@ -507,7 +507,7 @@ export component Main() { state count: Int = 2; out initial: Int = count; text(f
     assert!(store.try_key::<bool>("score").is_ok());
     let fresh =
         mount_blueprint(&mut other, &mut store, document(), "Main", Some(namespace)).unwrap();
-    assert_eq!(fresh.output("initial"), Some(&UiValue::I64(2)));
+    assert_eq!(fresh.named_output("initial"), Some(&UiValue::I64(2)));
 }
 
 #[test]

@@ -296,7 +296,7 @@ fn enterprise_dashboard_virtualizes_tasks_and_preserves_toolbar_geometry() {
         || {
             let first = 1 + (last - 1) * sample / (WINDOWS - 1);
             let snapshot = dashboard::snapshot(&rows, sample as u64 + 2, first..first + VISIBLE);
-            ui.with_mount(|_, _, _, mount| mount.set_virtual_adapter(ADAPTER, snapshot).unwrap())
+            ui.with_mount(|_, _, _, mount| mount.stage_virtual_adapter(ADAPTER, snapshot).unwrap())
                 .unwrap();
             assert!(
                 ui.tree

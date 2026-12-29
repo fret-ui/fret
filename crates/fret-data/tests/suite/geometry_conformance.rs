@@ -12,7 +12,8 @@ use fret_data::{
     ValidationKind,
     frame::{SurfaceFrame, SurfaceFrameInput},
     parse_blueprint,
-    patch::{GpuAdmissionBudget, MountedBlueprint, mount_blueprint, patch_blueprint},
+    patch::{GpuAdmissionBudget, mount_blueprint, patch_blueprint},
+    runtime::MountedBundle,
 };
 use fret_render::{DrawCmd, DrawList, Isolation};
 
@@ -70,18 +71,17 @@ export component Main() {{
         let mut paint_cache = PaintCache::default();
         let mut draw_list = DrawList::default();
         let input = SurfaceFrameInput::new(root, ViewportMetrics::new([320.0, 120.0]), 1.0, 0.0);
-        let mut present =
-            |tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBlueprint| {
-                SurfaceFrame {
-                    tree,
-                    store,
-                    text: &mut text,
-                    paint_cache: &mut paint_cache,
-                    draw_list: &mut draw_list,
-                }
-                .step(input, [mount], |_| {})
-                .unwrap();
-            };
+        let mut present = |tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBundle| {
+            SurfaceFrame {
+                tree,
+                store,
+                text: &mut text,
+                paint_cache: &mut paint_cache,
+                draw_list: &mut draw_list,
+            }
+            .step(input, [mount], |_| {})
+            .unwrap();
+        };
         present(&mut tree, &mut store, &mut mounted);
         let before = tree.bounds(cancel).unwrap();
         assert_eq!(before.x, 140.0);

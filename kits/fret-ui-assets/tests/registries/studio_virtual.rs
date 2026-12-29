@@ -209,7 +209,7 @@ fn replay(item: &str, body: &str, extent: f32, capacity: usize) {
     let page = (ui.tree.bounds(viewport).unwrap().height / extent).ceil() as usize;
     ui.with_mount(|_, _, _, mount| {
         mount
-            .set_virtual_adapter(SOURCE, snapshot(item, extent, 2, COUNT - page..COUNT))
+            .stage_virtual_adapter(SOURCE, snapshot(item, extent, 2, COUNT - page..COUNT))
             .unwrap();
     })
     .unwrap();
@@ -348,7 +348,7 @@ const PALETTE: &str = "CommandPalette(open <=> show, virtualized: true, adapter:
 const PICKER: &str = "AssetPickerPopover(open: true, adapter: window)";
 
 fn publish(ui: &mut FretTester, next: VirtualAdapterSnapshot) {
-    ui.with_mount(|_, _, _, mount| mount.set_virtual_adapter(SOURCE, next).unwrap())
+    ui.with_mount(|_, _, _, mount| mount.stage_virtual_adapter(SOURCE, next).unwrap())
         .unwrap();
     ui.pump_until_settled().unwrap();
 }

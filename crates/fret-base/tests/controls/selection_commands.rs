@@ -11,7 +11,7 @@ use fret_core::{
     semantics::{HasPopup, SemanticActionRequest, SemanticsActions, SemanticsFlags, SemanticsRole},
     text::TextLayoutCache,
 };
-use fret_data::{DataStore, UiValue, VirtualRowPool, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, VirtualRowPool, parse_blueprint, runtime::MountedBundle};
 use smol_str::SmolStr;
 
 #[derive(Clone, Copy)]
@@ -182,7 +182,7 @@ struct Harness {
     tree: UiTree,
     store: DataStore,
     runtime: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
 }
 

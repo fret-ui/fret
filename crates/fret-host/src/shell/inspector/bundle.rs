@@ -134,14 +134,8 @@ mod tests {
     struct BundleApp(MountedBundle);
 
     impl HostApp for BundleApp {
-        fn frame_mount_group(
-            &mut self,
-            _: SurfaceId,
-        ) -> (
-            impl Iterator<Item = &mut fret_data::patch::MountedBlueprint>,
-            impl Iterator<Item = &mut MountedBundle>,
-        ) {
-            (std::iter::empty(), std::iter::once(&mut self.0))
+        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
+            std::iter::once(&mut self.0)
         }
     }
 
@@ -390,7 +384,7 @@ export component App() {
             );
             assert!(!ui.inspector.is_open());
             if direct {
-                let bundle = ui.live_mount.as_mut().unwrap().mounts_mut().1.unwrap();
+                let bundle = ui.live_mount.as_mut().unwrap().mount_mut();
                 assert!(bundle.style_trace(&ui.tree, &ui.store, sample).is_none());
                 assert_eq!(ui.store.get(style), Some(&UiValue::Null));
             }
@@ -534,20 +528,11 @@ export component App() {
             show_a: bool,
         }
         impl HostApp for Mounts {
-            fn frame_mount_group(
-                &mut self,
-                _: SurfaceId,
-            ) -> (
-                impl Iterator<Item = &mut fret_data::patch::MountedBlueprint>,
-                impl Iterator<Item = &mut MountedBundle>,
-            ) {
-                (
-                    std::iter::empty(),
-                    self.show_a
-                        .then_some(&mut self.a)
-                        .into_iter()
-                        .chain(std::iter::once(&mut self.b)),
-                )
+            fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
+                self.show_a
+                    .then_some(&mut self.a)
+                    .into_iter()
+                    .chain(std::iter::once(&mut self.b))
             }
         }
 
@@ -629,26 +614,20 @@ export component App() {
     fn removing_a_host_slot_retires_the_direct_bundle_and_forgets_its_capture() {
         use fret_base::{BaseRuntime, CONTROL_TAGS};
         use fret_core::PointerId;
-        use fret_data::{parse_blueprint, patch::MountedBlueprint};
+        use fret_data::{parse_blueprint, runtime::MountedBundle};
 
         struct Mounts {
-            source: Option<MountedBlueprint>,
+            source: Option<MountedBundle>,
             parent: Option<MountedBundle>,
             child: Option<MountedBundle>,
         }
 
         impl HostApp for Mounts {
-            fn frame_mount_group(
-                &mut self,
-                _: SurfaceId,
-            ) -> (
-                impl Iterator<Item = &mut MountedBlueprint>,
-                impl Iterator<Item = &mut MountedBundle>,
-            ) {
-                (
-                    self.source.iter_mut(),
-                    self.parent.iter_mut().chain(self.child.iter_mut()),
-                )
+            fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
+                self.source
+                    .iter_mut()
+                    .chain(self.parent.iter_mut())
+                    .chain(self.child.iter_mut())
             }
         }
 
@@ -835,7 +814,7 @@ export component App() {
             .sync(&mut tree, &mut store, root, std::iter::empty(), None)
             .unwrap();
         assert!(inspection.has_pending_release());
-        mount.unmount(&mut tree, &mut store).unwrap();
+        mount.unmount_with_delta(&mut tree, &mut store).unwrap();
         inspection
             .sync(&mut tree, &mut store, root, std::iter::empty(), None)
             .unwrap();

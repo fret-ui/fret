@@ -1079,7 +1079,7 @@ studio::ColorPickerPopover(open <=> open, picker_view <=> picker_view, hdr: true
                     let path = mount
                         .write_binding(root, name)
                         .map(|b| b.path)
-                        .or_else(|| mount.binding_path(root, name))
+                        .or_else(|| mount.public_binding_path(root, name))
                         .unwrap();
                     ui.store.public_value(path).unwrap().as_object().unwrap()
                 };

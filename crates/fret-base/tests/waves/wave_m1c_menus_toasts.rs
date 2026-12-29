@@ -14,13 +14,13 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
     semantics::LiveRegion,
 };
-use fret_data::{DataStore, patch::MountedBlueprint};
+use fret_data::{DataStore, runtime::MountedBundle};
 
 struct Scene {
     base: BaseRuntime,
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl Scene {

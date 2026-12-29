@@ -242,7 +242,7 @@ export component Main() {
         }
         assert_eq!(mount.named_node("popup"), Some(popup));
         assert_eq!(tree.opening_id(popup), Some(opening));
-        assert!(mount.set_choreography_clock_domain(
+        assert!(mount.set_instance_clock_domain(
             &tree,
             &mut store,
             root,
@@ -378,7 +378,7 @@ fn global_survivors_build_one_index_and_probe_linearly() {
         let image = || FretBundle::compile_single_module(&source).unwrap();
         let (mut tree, mut store) = (UiTree::new(), DataStore::new());
         let options = BundleMountOptions::default();
-        let mount = image()
+        let mut mount = image()
             .mount("Main", &mut tree, &mut store, options)
             .unwrap();
         assert_eq!(mount.rom.global_owners.len(), count);
@@ -405,7 +405,7 @@ fn global_survivors_build_one_index_and_probe_linearly() {
         assert_eq!(INDEX_BUILDS.get(), 1);
         assert!((count..=count * 4).contains(&GLOBAL_PROBES.get()));
         assert!((count..=count * 4).contains(&SLOT_COMPARISONS.get()));
-        mount.unmount(&mut tree, &mut store).unwrap();
+        mount.unmount_with_delta(&mut tree, &mut store).unwrap();
     }
 }
 
@@ -521,7 +521,7 @@ export component Main() { col &panel {
         assert!(!mount.lifecycle.tables.drag.contains_key(&drag));
         assert!(tree.kind(exiting).is_none());
         assert!(!mount.exit_removals.contains(&exiting));
-        let removed = mount.take_delta().removed;
+        let removed = mount.take_delta(&mut store).removed;
         assert!(removed.contains(&slot));
         assert!(!removed.contains(&empty));
     }
@@ -703,7 +703,7 @@ export component Main() {
                 BundleMountOptions::default().with_extern_paths(&[shown]),
             )
             .unwrap();
-        let _ = mount.take_delta();
+        let _ = mount.take_delta(&mut store);
         let reconcile =
             |mount: &mut MountedBundle, tree: &mut UiTree, store: &mut DataStore, open| {
                 assert!(store.set(shown, UiValue::Bool(open)));
@@ -742,7 +742,7 @@ export component Main() {
         reconcile(&mut mount, &mut tree, &mut store, false);
         assert!(tree.kind(child).is_none());
         assert!(tree.kind(authored_only).is_none());
-        let delta = mount.take_delta();
+        let delta = mount.take_delta(&mut store);
         assert_eq!(delta.removed, [slot]);
         assert!(delta.spawned.is_empty());
         delta
@@ -1243,7 +1243,7 @@ export component Main() {
     assert_eq!(mount.nodes.live_len(), 21_003);
     let survivor = mount.node_index(old[102]).unwrap();
     let survivor_address = std::ptr::from_ref(&mount.nodes[survivor]);
-    let _ = mount.take_delta();
+    let _ = mount.take_delta(&mut store);
     for (i, next) in [reverse.clone(), all.clone(), reverse, all.clone()]
         .into_iter()
         .enumerate()
@@ -1255,7 +1255,7 @@ export component Main() {
                     panic!("no row controllers")
                 })
                 .unwrap();
-            let delta = mount.take_delta();
+            let delta = mount.take_delta(&mut store);
             assert_eq!(delta.reordered, [parent]);
             assert!(
                 delta.props_changed.is_empty()
@@ -1370,9 +1370,7 @@ export component Main() {
         (&[4, 5, 6, 7], 8),
     ] {
         assert!(store.set(orders, list(items)));
-        store
-            .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-            .unwrap();
+        store.publish_frame(&mut tree, [&mut mount]).unwrap();
         assert_eq!(mount.last_flush_node_count(), expected, "{items:?}");
         if items == [12, 1, 21] {
             assert_eq!(tree.children(parent), [old[1], old[0], old[2]]);
@@ -1389,9 +1387,7 @@ export component Main() {
                 &fret_core::EventKind::Click,
                 fret_core::ChangeSource::Mouse
             ));
-            store
-                .publish_frame_with_bundles(&mut tree, [], [&mut mount])
-                .unwrap();
+            store.publish_frame(&mut tree, [&mut mount]).unwrap();
             assert_eq!(
                 tree.text_content(result).unwrap().as_str(),
                 (item * 10 + i as i64).to_string()
@@ -1644,10 +1640,10 @@ export component Main() { col { for item in items key item { host_slot(key: "edi
     let slot = mount.host_slots("editor")[1];
     let host = tree.spawn(fret_core::NodeKind::Box, Default::default());
     tree.append_child(slot, host).unwrap();
-    let _ = mount.take_delta();
+    let _ = mount.take_delta(&mut store);
     assert!(store.set(items, int_items(&[1])));
     mount.flush(&mut tree, &mut store).unwrap();
-    assert_eq!(mount.take_delta().removed, vec![slot]);
+    assert_eq!(mount.take_delta(&mut store).removed, vec![slot]);
     assert!(tree.kind(host).is_none());
 }
 
@@ -1711,7 +1707,7 @@ export component Main() {
     let parent = mount.named_node("table").unwrap();
     let before = tree.children(parent).to_vec();
     let generation = mount.structure_generation();
-    let _ = mount.take_delta();
+    let _ = mount.take_delta(&mut store);
     assert!(store.set(items, int_items(&[2, 3])));
     for disable_events in [false, true] {
         let plan = mount
@@ -1737,7 +1733,7 @@ export component Main() {
         assert!(mount.scopes[0].keyed.is_some() && mount.lifecycle.invalidation.is_some());
         assert_eq!(mount.nodes.live_len(), 3);
         assert_eq!(mount.instances.live_len(), 3);
-        assert!(mount.take_delta().removed.is_empty());
+        assert!(mount.take_delta(&mut store).removed.is_empty());
         if disable_events {
             mount.lifecycle.events.event_scope = events;
         } else {
@@ -1817,7 +1813,7 @@ export component Main() {
         )
         .unwrap();
     let parent = mount.named_node("list").unwrap();
-    let _ = mount.take_delta();
+    let _ = mount.take_delta(&mut store);
     for round in 0..6 {
         for items in [&[4, 3, 2, 1][..], &[4, 3], &[1, 2, 3, 4]] {
             assert!(store.set(rows, list(items)));
@@ -1838,7 +1834,7 @@ export component Main() {
                     .unwrap();
             });
             assert_eq!(tree.children(parent).len(), items.len());
-            let delta = mount.take_delta();
+            let delta = mount.take_delta(&mut store);
             if round >= 2 && items[0] == 4 {
                 assert_eq!(delta.removed.len(), 4 - items.len());
                 assert_eq!(measured.bytes_total, 0, "{items:?} {measured:?}");

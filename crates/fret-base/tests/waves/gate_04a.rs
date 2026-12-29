@@ -15,8 +15,7 @@ use fret_core::{
     text::TextLayoutCache,
 };
 use fret_data::{
-    DataStore, PathPrivacy, UiValue, parse_blueprint,
-    patch::{MountOptions, MountedBlueprint},
+    DataStore, PathPrivacy, UiValue, parse_blueprint, patch::MountOptions, runtime::MountedBundle,
 };
 
 const SKIN: &str = r#"
@@ -143,7 +142,7 @@ struct Harness {
     tree: UiTree,
     store: DataStore,
     runtime: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
 }
 

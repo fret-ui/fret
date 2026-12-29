@@ -22,7 +22,7 @@ use super::reconcile::pool::{
 use super::virtual_adapter::{
     VirtualAdapterError, VirtualItemKey, VirtualRowLease, VirtualWindowItem,
 };
-use super::{CompiledModule, MountedBlueprint, PublicationStage, PublishBatchId, ThemeStack};
+use super::{CompiledModule, MountedBundle, PublicationStage, PublishBatchId, ThemeStack};
 use crate::runtime::mount::row_pool::RetainedRowLayout;
 use crate::{
     BlueprintError, DataStore, PathId, SourceSpan, UiValue,
@@ -174,7 +174,7 @@ struct VirtualDropEndpoint {
 
 impl VirtualDropEndpoint {
     fn capture(
-        (mount, tree): (&MountedBlueprint, &UiTree),
+        (mount, tree): (&MountedBundle, &UiTree),
         surface: SurfaceOrigin,
         node: NodeId,
     ) -> Option<Self> {
@@ -196,8 +196,8 @@ impl GuardedVirtualDrop {
     /// Captures a `DragEnd` from the input drain. Either endpoint may be in a virtual row.
     pub fn capture(
         action: UiAction,
-        source_owner: (&MountedBlueprint, &UiTree),
-        target_owner: (&MountedBlueprint, &UiTree),
+        source_owner: (&MountedBundle, &UiTree),
+        target_owner: (&MountedBundle, &UiTree),
     ) -> Option<Self> {
         let (source, target) = Self::endpoints(&action, source_owner, target_owner)?;
         (source.occupant.is_some() || target.occupant.is_some()).then_some(Self {
@@ -210,8 +210,8 @@ impl GuardedVirtualDrop {
     /// Releases the action if both logical occupants still own their endpoints.
     pub fn into_valid_action(
         self,
-        source_owner: (&MountedBlueprint, &UiTree),
-        target_owner: (&MountedBlueprint, &UiTree),
+        source_owner: (&MountedBundle, &UiTree),
+        target_owner: (&MountedBundle, &UiTree),
     ) -> Option<UiAction> {
         let (source, target) = Self::endpoints(&self.action, source_owner, target_owner)?;
         (self.source == source && self.target == target).then_some(self.action)
@@ -219,8 +219,8 @@ impl GuardedVirtualDrop {
 
     fn endpoints(
         action: &UiAction,
-        source_owner: (&MountedBlueprint, &UiTree),
-        target_owner: (&MountedBlueprint, &UiTree),
+        source_owner: (&MountedBundle, &UiTree),
+        target_owner: (&MountedBundle, &UiTree),
     ) -> Option<(VirtualDropEndpoint, VirtualDropEndpoint)> {
         let UiAction::DragEnd {
             source,
@@ -394,7 +394,7 @@ impl From<VirtualRowPoolError> for BlueprintError {
 
 #[derive(Debug)]
 struct Slot<K> {
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     current_key: Option<K>,
     template: usize,
     epoch: OccupantEpoch,
@@ -781,7 +781,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         {
             return Err(VirtualRowPoolError::ForeignOwner);
         }
-        let themes = parent.row_theme_overrides(container, &self.module);
+        let themes = parent.row_theme_names(container);
         if self.has_theme_overrides(store, &themes) {
             return Ok(());
         }
@@ -803,14 +803,14 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
     }
 
     /// Iterates resident mounts in physical slot order. Parked slots have no key.
-    pub fn slots(&self) -> impl Iterator<Item = (Option<&K>, &MountedBlueprint)> + '_ {
+    pub fn slots(&self) -> impl Iterator<Item = (Option<&K>, &MountedBundle)> + '_ {
         self.slots
             .iter()
             .map(|slot| (slot.current_key.as_ref(), &slot.mount))
     }
 
     /// Returns the live blueprint mount currently serving the key.
-    pub fn row_mount(&self, key: &K) -> Option<&MountedBlueprint> {
+    pub fn row_mount(&self, key: &K) -> Option<&MountedBundle> {
         Some(&self.slots[*self.live.get(key)?].mount)
     }
 
@@ -1534,11 +1534,8 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         for &index in retiring.iter() {
             let slot = &mut self.slots[index];
             // Keep host-configured focus constraints through parking and occupant retirement.
-            slot.focus_policies = slot
-                .mount
-                .mounted_bundle()
-                .map_or_else(BTreeMap::new, |mount| mount.row_focus_policies(tree));
-            slot.mount.suspend_pool_slot(tree, store);
+            slot.focus_policies = slot.mount.row_focus_policies(tree);
+            slot.mount.suspend_row(tree, store);
         }
         tree.reset_virtual_subtrees(retiring.iter().map(|&index| self.slots[index].mount.root()));
         store.retire_pooled_edits(
@@ -1572,13 +1569,12 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                     let slot = &mut self.slots[index];
                     if rebind {
                         set_visible(tree, slot.mount.root(), true)?;
-                        slot.mount.rebase_pool_effects(tree, store);
+                        slot.mount.rebase_row_effects(tree);
                     }
                     slot.mount.publish_pool_slot(tree, store, plan)?;
                     if rebind {
-                        if let Some(mount) = slot.mount.mounted_bundle() {
-                            mount.restore_row_focus_policies(tree, store, &slot.focus_policies);
-                        }
+                        slot.mount
+                            .restore_row_focus_policies(tree, store, &slot.focus_policies);
                         slot.focus_policies.clear();
                         self.live.insert(key.clone(), index);
                         slot.current_key = Some(key);
@@ -1708,7 +1704,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
     #[doc(hidden)]
     pub fn stage_retirement(&self, tree: &UiTree, store: &mut DataStore) {
         for slot in &self.slots {
-            slot.mount.stage_pool_retirement(tree, store);
+            slot.mount.stage_row_retirement(tree, store);
         }
     }
 
@@ -1786,7 +1782,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         if let Some(key) = &key {
             self.live.insert(key.clone(), index);
         } else {
-            mount.suspend_pool_slot(tree, store);
+            mount.suspend_row(tree, store);
             set_visible(tree, root, false)?;
         }
         self.roots.insert(root, index);
@@ -2035,7 +2031,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 plan,
             )?;
             if slot.current_key.is_none() {
-                slot.mount.suspend_pool_slot(tree, store);
+                slot.mount.suspend_row(tree, store);
             }
         }
         self.module = prepared.module;

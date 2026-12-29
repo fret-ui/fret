@@ -2,20 +2,19 @@ use super::*;
 
 impl MountedBundle {
     /// Includes privacy invalidations and retirements delivered by the owning store.
-    #[doc(hidden)]
-    pub fn take_store_delta_into(&self, store: &mut DataStore, delta: &mut MountDelta) {
+    pub fn take_delta_into(&self, store: &mut DataStore, delta: &mut MountDelta) {
         delta.clear();
         if self.store != store.id() {
             return;
         }
         let Some((token, _)) = self.registered_source() else {
-            return self.take_delta_into(delta);
+            return self.drain_control_changes(delta);
         };
         if let Some(changes) = store.mount_changes_mut(token) {
             if !changes.track_changes {
                 return;
             }
-            self.take_delta_into(delta);
+            self.drain_control_changes(delta);
             if !changes.invalidated.is_empty() {
                 delta
                     .props_changed
@@ -26,7 +25,7 @@ impl MountedBundle {
                 delta.props_changed.dedup();
             }
         } else {
-            self.take_delta_into(delta);
+            self.drain_control_changes(delta);
             // Only removals can be delivered after the registration has gone away.
             let mut removed = std::mem::take(&mut delta.removed);
             delta.clear();
@@ -204,9 +203,13 @@ impl MountedBundle {
         };
         /// Returns the identity of the tree that owns the mount.
         pub fn tree_id(&self) -> TreeId = self.tree;
-        /// Reports whether this mount records controller deltas in the supplied store.
-        pub fn tracks_changes(&self, store: &DataStore) -> bool =
-            self.ensure_mounted(store).is_ok() && self.source_mount.as_ref().is_none_or(|s| store.mount_changes(s.registration.token).is_some_and(|changes| changes.track_changes));
+        /// Reports whether this mount tracks both structural and authored property changes.
+        /// Direct bundles without property capture still report structural deltas.
+        pub fn tracks_changes(&self, store: &DataStore) -> bool = {
+            self.ensure_mounted(store).is_ok() && self.source_mount.as_ref().map_or(self.capture_properties, |source| {
+                store.mount_changes(source.registration.token).is_some_and(|changes| changes.track_changes)
+            })
+        };
         /// Resolves the authored provenance of a mounted node.
         pub fn source_span(&self, id: NodeId) -> Option<Span> = {
             let key = self.node_source_key(id)?;
@@ -271,10 +274,9 @@ impl MountedBundle {
     pub(super) fn bundle_source_module(&self, node: Option<NodeId>) -> Option<&str> {
         #[cfg(feature = "source")]
         {
-            let mount = self;
             let key = match node {
-                Some(node) => mount.node_source_key(node)?,
-                None => mount.entry_source_key()?,
+                Some(node) => self.node_source_key(node)?,
+                None => self.entry_source_key()?,
             };
             self.module()?
                 .source

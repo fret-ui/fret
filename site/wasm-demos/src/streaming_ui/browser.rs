@@ -157,7 +157,7 @@ impl App {
             },
             &mut ui.controls,
         )
-        .publish_with_bundles([], self.planner.bundles(), |_, _, _, _| {})?;
+        .publish(self.planner.bundles(), |_, _, _, _| {})?;
         self.planner.update_previews(ui);
         // The scroll view and replay buttons can also capture a pointer. Count only
         // a live slider edit, including drags that started on the track.
@@ -221,7 +221,7 @@ impl App {
             },
             &mut ui.controls,
         )
-        .step_with_bundles(input, [], self.planner.bundles(), SurfaceFrameInput::layout)?;
+        .step_with_bundles(input, self.planner.bundles(), SurfaceFrameInput::layout)?;
         ui.tree.drain_cues().for_each(drop);
         if let Some(id) = self.pointer {
             if capture.is_some() && ui.tree.pointer_capture(id) == capture {

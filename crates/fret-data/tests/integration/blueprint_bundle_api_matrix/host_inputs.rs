@@ -24,10 +24,17 @@ export component Main() { col &panel { text &label(label) } }
     view.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.text_content(label).unwrap().as_str(), "initial");
     assert!(view.set_subtree_bindings(&mut store, panel, SubtreeBindings::FollowVisibility));
-    assert!(view.publish_resumed_bindings(&mut tree, &mut store));
+    assert!(
+        view.publish_resumed_bindings(&mut tree, &mut store)
+            .unwrap()
+    );
     assert!(view.bundle_projection_error().is_none());
     assert_eq!(tree.text_content(label).unwrap().as_str(), "current");
-    assert!(!view.publish_resumed_bindings(&mut tree, &mut store));
+    assert!(
+        !view
+            .publish_resumed_bindings(&mut tree, &mut store)
+            .unwrap()
+    );
 }
 
 #[test]

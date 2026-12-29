@@ -9,7 +9,8 @@ use crate::{
     asset::{AssetUri, PackageRoots, binding_uri, valid_scheme},
     blueprint::{invalid, namespace_segment},
     macros::{accessors, data_records},
-    patch::{CompiledModule, CustomTagSpec, MountedBlueprint},
+    patch::{CompiledModule, CustomTagSpec},
+    runtime::MountedBundle,
     schema::builtin_tag,
     value::is_system_token,
 };
@@ -617,21 +618,6 @@ impl From<SandboxPolicy> for MountProfile {
     }
 }
 
-impl MountedBlueprint {
-    /// Returns the policy that must authorize source reads when reloading a sandboxed mount.
-    pub fn sandbox_policy(&self) -> Option<&SandboxPolicy> {
-        Some(&self.sandbox()?.policy)
-    }
-
-    /// Returns the active trust profile for this mount.
-    pub fn mount_profile(&self) -> MountProfile {
-        match self.sandbox() {
-            None => MountProfile::Trusted,
-            Some(sandbox) => MountProfile::sandboxed(sandbox.policy.as_ref().clone()),
-        }
-    }
-}
-
 impl Sandbox {
     pub(crate) fn for_reload(
         previous: Option<&Self>,
@@ -940,46 +926,46 @@ pub(crate) fn intersect_parse_limits(left: ParseLimits, right: ParseLimits) -> P
 impl BlueprintDraft {
     accessors! {
         pub fn new(source: UiBlueprint) -> Self = Self { source: Arc::new(source) };
-        pub fn from_mounted(mounted: &MountedBlueprint) -> Self = Self { source: mounted.source().clone() };
+        pub fn from_mounted(mounted: &MountedBundle) -> Option<Self> = Some(Self { source: mounted.source()?.clone() });
         pub fn source(&self) -> &UiBlueprint = &self.source;
         #[cfg(feature = "source")]
         /// Validates and mounts this draft without tracking deltas.
-        pub fn mount(&self, tree: &mut UiTree, store: &mut DataStore, template: &str, namespace: Option<MountId>, policy: &SandboxPolicy) -> Result<MountedBlueprint, Vec<ValidationIssue>> =
+        pub fn mount(&self, tree: &mut UiTree, store: &mut DataStore, template: &str, namespace: Option<MountId>, policy: &SandboxPolicy) -> Result<MountedBundle, Vec<ValidationIssue>> =
             self.mount_with_options(tree, store, template, MountOptions { namespace, ..Default::default() }, policy);
         #[cfg(feature = "source")]
         /// Validates and mounts this draft with the requested namespace and optional delta tracking.
-        pub fn mount_with_options(&self, tree: &mut UiTree, store: &mut DataStore, template: &str, options: MountOptions, policy: &SandboxPolicy) -> Result<MountedBlueprint, Vec<ValidationIssue>> =
+        pub fn mount_with_options(&self, tree: &mut UiTree, store: &mut DataStore, template: &str, options: MountOptions, policy: &SandboxPolicy) -> Result<MountedBundle, Vec<ValidationIssue>> =
             self.mount_with_tags(tree, store, template, options, policy, &[]);
         #[cfg(feature = "source")]
         /// Validates and mounts this draft with the host's registered extension tags.
         pub fn mount_with_tags(&self, tree: &mut UiTree, store: &mut DataStore, template: &str, options: MountOptions,
-            policy: &SandboxPolicy, custom_tags: &[CustomTagSpec]) -> Result<MountedBlueprint, Vec<ValidationIssue>> =
+            policy: &SandboxPolicy, custom_tags: &[CustomTagSpec]) -> Result<MountedBundle, Vec<ValidationIssue>> =
             Sandbox::new(policy, options.namespace.as_ref()).and_then(|sandbox| {
                 mount_internal(tree, store, self.source.clone(), template, options, custom_tags, sandbox)
             }).map_err(|issue| vec![issue]);
         #[cfg(feature = "source")]
         /// Validates and mounts this draft under an explicit [`MountProfile`].
         pub fn mount_with_profile(&self, tree: &mut UiTree, store: &mut DataStore, template: &str, options: MountOptions,
-            profile: &MountProfile, custom_tags: &[CustomTagSpec]) -> Result<MountedBlueprint, Vec<ValidationIssue>> = {
+            profile: &MountProfile, custom_tags: &[CustomTagSpec]) -> Result<MountedBundle, Vec<ValidationIssue>> = {
             let policy = profile.to_sandbox_policy();
             self.mount_with_tags(tree, store, template, options, &policy, custom_tags)
         };
         /// Applies a policy change atomically under an explicit [`MountProfile`].
-        pub fn apply_with_profile(&self, tree: &mut UiTree, store: &mut DataStore, mounted: &mut MountedBlueprint,
+        pub fn apply_with_profile(&self, tree: &mut UiTree, store: &mut DataStore, mounted: &mut MountedBundle,
             profile: &MountProfile) -> Result<(), Vec<ValidationIssue>> = {
             self.apply(tree, store, mounted, &profile.to_sandbox_policy())
         };
         /// Tightens the policy of a mount for this draft's source revision.
-        pub fn apply(&self, tree: &mut UiTree, store: &mut DataStore, mounted: &mut MountedBlueprint,
+        pub fn apply(&self, tree: &mut UiTree, store: &mut DataStore, mounted: &mut MountedBundle,
             policy: &SandboxPolicy) -> Result<(), Vec<ValidationIssue>> = {
             let mut stage = || -> Checked<()> {
                 mounted.ensure_mounted(store)?;
-                if !Arc::ptr_eq(&self.source, mounted.source()) {
+                let Some(module) = mounted.module().filter(|module| std::ptr::eq(&*self.source, module.documents())) else {
                     return Err(issue(ValidationKind::StaleDraft, Span::default(), "draft source has changed"));
-                }
-                let sandbox = Sandbox::for_bundle(mounted.sandbox(), Some(policy), Some(mounted.namespace()))?;
+                };
+                let sandbox = Sandbox::for_bundle(mounted.sandbox(), Some(policy), mounted.namespace())?;
                 if sandbox.as_ref() != mounted.sandbox() {
-                    let mut program = CompiledModule::clone(mounted.module());
+                    let mut program = CompiledModule::clone(module);
                     program.set_sandbox(sandbox);
                     mounted.reload_module(tree, store, Arc::new(program))?;
                 }

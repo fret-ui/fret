@@ -774,7 +774,13 @@ ToggleButton(key: "toggle_button", label: "Snap orbit", icon: $Icons.pin, checke
         store,
     );
     let bundle = FretBundle::from_fretb(
-        tester.mounted().unwrap().module().fretb_bytes().unwrap(),
+        tester
+            .mounted()
+            .unwrap()
+            .module()
+            .unwrap()
+            .fretb_bytes()
+            .unwrap(),
         &Default::default(),
     )
     .unwrap();

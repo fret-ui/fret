@@ -7,7 +7,7 @@ use fret_core::{
 use fret_data::{
     BlueprintError, DataStore, UiBlueprint,
     frame::{PublishedBatch, SurfaceFrame, SurfaceFrameInput, SurfaceFrameResult},
-    patch::{MountOptions, MountedBlueprint},
+    patch::MountOptions,
     runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
 };
 use fret_render::DrawList;
@@ -28,11 +28,6 @@ impl UnmountBundleError {
     /// Returns the underlying bundle ownership error.
     pub fn error(&self) -> &BundleError {
         &self.error
-    }
-
-    /// Recovers the unmounted bundle handle.
-    pub fn into_bundle(self) -> MountedBundle {
-        *self.mount
     }
 
     /// Splits this error into its underlying [`BundleError`] and recovered [`MountedBundle`].
@@ -120,12 +115,12 @@ impl UiSession {
         if options.tags.is_empty() {
             options.tags = CONTROL_TAGS;
         }
-        let mount = bundle.mount(entry, &mut self.tree, &mut self.store, options)?;
+        let mut mount = bundle.mount(entry, &mut self.tree, &mut self.store, options)?;
         if let Err(error) = self
             .controls
             .attach_bundle(&mut self.tree, &mut self.store, &mount)
         {
-            mount.unmount(&mut self.tree, &mut self.store)?;
+            mount.unmount_with_delta(&mut self.tree, &mut self.store)?;
             return Err(error);
         }
         Ok(mount)
@@ -163,7 +158,7 @@ impl UiSession {
         blueprint: UiBlueprint,
         template: &str,
         options: MountOptions,
-    ) -> Result<MountedBlueprint, BlueprintError> {
+    ) -> Result<MountedBundle, BlueprintError> {
         self.controls.mount(
             &mut self.tree,
             &mut self.store,
@@ -200,7 +195,7 @@ impl UiSession {
         mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
     ) -> Result<PublishedBatch, BundleError> {
         self.runtime()
-            .publish_with_bundles([], mounts, |_, _, _, _| {})
+            .publish(mounts, |_, _, _, _| {})
             .map_err(|error| BundleError::Sandbox(error.into()))
     }
 
@@ -224,7 +219,7 @@ impl UiSession {
     /// Steps all supplied bundle mounts together and paints the single presenting root.
     ///
     /// Host actions remain queued until publication through
-    /// [`UiSurfaceRuntime::publish_with_bundles`].
+    /// [`UiSurfaceRuntime::publish`].
     ///
     /// # Errors
     ///
@@ -236,22 +231,8 @@ impl UiSession {
         input: SurfaceFrameInput,
     ) -> Result<SurfaceFrameResult, BundleError> {
         self.runtime()
-            .step_with_bundles(input, [], mounts, SurfaceFrameInput::layout)
+            .step_with_bundles(input, mounts, SurfaceFrameInput::layout)
             .map_err(|error| BundleError::Sandbox(error.into()))
-    }
-
-    /// Advances one blueprint mount, lays out the surface, and updates its draw list.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if frame publication or layout feedback fails.
-    #[inline]
-    pub fn step_blueprint(
-        &mut self,
-        mount: &mut MountedBlueprint,
-        input: SurfaceFrameInput,
-    ) -> Result<SurfaceFrameResult, BlueprintError> {
-        self.runtime().step(input, [mount])
     }
 
     /// Routes a surface-local input event or sample to the given presenting root.

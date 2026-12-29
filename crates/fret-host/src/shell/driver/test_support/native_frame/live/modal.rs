@@ -216,10 +216,10 @@ pub(super) fn failed_publish_releases_captured_touch_and_blurs_the_inactive_pane
 ) {
     use crate::session::{HostApp, UiSurfaceRuntime};
     use fret_core::{KeyCode, KeyStroke, PseudoState};
-    use fret_data::{BlueprintError, DataStore, parse_blueprint, patch::MountedBlueprint};
+    use fret_data::{BlueprintError, DataStore, parse_blueprint, runtime::MountedBundle};
 
     struct App {
-        mount: MountedBlueprint,
+        mount: MountedBundle,
         fail_next: bool,
         failures: usize,
         intercepted_releases: usize,
@@ -934,10 +934,10 @@ fn release_does_not_activate(events: &dyn ActiveEventLoop, proxy: &HostEventProx
     use crate::session::{HostApp, UiSurfaceRuntime};
     use fret_core::behaviors::{Layer, LayerKind};
     use fret_core::{KeyCode, KeyStroke, PseudoState};
-    use fret_data::{BlueprintError, DataStore, parse_blueprint, patch::MountedBlueprint};
+    use fret_data::{BlueprintError, DataStore, parse_blueprint, runtime::MountedBundle};
 
     struct App {
-        mount: MountedBlueprint,
+        mount: MountedBundle,
         fail: bool,
         intercept: bool,
         errors: usize,

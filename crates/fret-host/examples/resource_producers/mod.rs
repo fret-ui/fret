@@ -9,10 +9,7 @@ use fret_core::{
     text::TextLayoutCache,
 };
 use fret_data::{
-    DataStore,
-    asset::AssetUri,
-    parse_blueprint,
-    patch::{MountedBlueprint, mount_blueprint},
+    DataStore, asset::AssetUri, parse_blueprint, patch::mount_blueprint, runtime::MountedBundle,
 };
 use fret_render::{DrawList, TextureId, UiSurface};
 use fret_wgpu::{PassTargetKey, Rgba8Readback, UiRenderPass};
@@ -24,7 +21,7 @@ const SIZE: [u32; 2] = [480, 320];
 struct Console {
     tree: UiTree,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     badge: AssetUri,
     panel: AssetUri,
     previews: [AssetUri; 2],

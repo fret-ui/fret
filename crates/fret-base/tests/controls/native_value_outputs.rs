@@ -438,7 +438,7 @@ export component Main() {
     base.flush(&mut tree, &mut store, &mut mount).unwrap();
 
     let slot_text =
-        |tree: &UiTree, store: &DataStore, mount: &fret_data::patch::MountedBlueprint, key| {
+        |tree: &UiTree, store: &DataStore, mount: &fret_data::runtime::MountedBundle, key| {
             let node = find_by_key(tree, store, mount, mount.root(), key).unwrap();
             tree.text_content(tree.children(node)[0])
                 .unwrap()

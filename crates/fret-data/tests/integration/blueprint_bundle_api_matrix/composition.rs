@@ -425,19 +425,19 @@ export component Main(start: Int = 2) {
             &policy,
         )
         .unwrap();
-    assert_eq!(view.namespace(), &namespace);
+    assert_eq!(view.namespace().unwrap(), &namespace);
     assert_eq!(
         view.sandbox_policy().unwrap().gpu_surface,
         policy.gpu_surface
     );
     assert_eq!(view.mount_profile().sandbox_policy(), view.sandbox_policy());
-    assert!(view.module().fretb_bytes().is_some());
+    assert!(view.module().unwrap().fretb_bytes().is_some());
     let start = view.entry_port("start", EntryPortKind::CompParam).unwrap();
     let total = view.entry_port("total", EntryPortKind::Out).unwrap();
     assert_eq!(view.entry_ports().len(), 2);
     assert!(view.entry_ports().contains(&start) && view.entry_ports().contains(&total));
     assert_eq!(view.entry_port("total", EntryPortKind::CompParam), None);
-    assert_eq!(view.output("total"), Some(&2_i64.into()));
+    assert_eq!(view.named_output("total"), Some(&2_i64.into()));
     assert!(matches!(
         view.gpu_admission_budget(),
         GpuAdmissionBudget {
@@ -452,7 +452,7 @@ export component Main(start: Int = 2) {
     assert!(tree.trigger(target, &EventKind::Click, ChangeSource::Programmatic));
     let frame = store.publish_frame(&mut tree, [&mut view]).unwrap();
     assert!(frame.actions.is_empty());
-    assert_eq!(view.output("total"), Some(&2_i64.into()));
+    assert_eq!(view.named_output("total"), Some(&2_i64.into()));
     let [confirmation] = frame.confirmations.as_slice() else {
         panic!("expected one confirmation")
     };
@@ -466,5 +466,5 @@ export component Main(start: Int = 2) {
             .len(),
         1
     );
-    assert_eq!(view.output("total"), Some(&3_i64.into()));
+    assert_eq!(view.named_output("total"), Some(&3_i64.into()));
 }

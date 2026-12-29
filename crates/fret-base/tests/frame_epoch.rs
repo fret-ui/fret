@@ -77,7 +77,7 @@ fn refresh_and_mixed_publication_keep_quota_diagnostics_for_one_tree_epoch() {
         surface.refresh_for_input(input, [&mut blueprint]).unwrap();
         check(surface.frame.tree);
         surface
-            .publish_with_bundles([&mut blueprint], [&mut bundle], |_, _, _, _| {})
+            .publish([&mut blueprint, &mut bundle], |_, _, _, _| {})
             .unwrap();
         check(surface.frame.tree);
         surface
@@ -160,7 +160,7 @@ export component Main() {
             &mut controls,
         );
         let batch = surface
-            .publish_with_bundles(&mut blueprints, &mut bundles, |_, _, _, _| {})
+            .publish(blueprints.iter_mut().chain(&mut bundles), |_, _, _, _| {})
             .unwrap();
         assert!(batch.actions.is_empty());
         for &(popup, opening) in &popups {

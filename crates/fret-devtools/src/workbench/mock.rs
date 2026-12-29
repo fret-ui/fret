@@ -14,7 +14,8 @@ use fret_core::{
 use fret_data::{
     BlueprintError, DataStore, PathOrigin, SurfaceEnvironment, UiBlueprint, UiValue,
     frame::{SurfaceFrame, SurfaceFrameInput, SurfaceFrameResult},
-    patch::{CompiledModule, EnvironmentScope, MountOptions, MountedBlueprint},
+    patch::{CompiledModule, EnvironmentScope, MountOptions},
+    runtime::MountedBundle,
 };
 use fret_render::DrawList;
 
@@ -34,7 +35,7 @@ pub struct AutoMock {
     tree: UiTree,
     store: DataStore,
     controls: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
     paint: PaintCache,
     draw_list: DrawList,

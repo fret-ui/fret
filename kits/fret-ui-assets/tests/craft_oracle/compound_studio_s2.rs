@@ -378,7 +378,7 @@ export component Scene() {{ col(w:400px,h:240px) {{ {body} }} }}"#
                 });
                 let (_, count) = fret_test::measure_allocations(|| {
                     if let Some(m) = &mut src {
-                        m.set_virtual_adapter("rows", snap).unwrap();
+                        m.stage_virtual_adapter("rows", snap).unwrap();
                         m.flush(&mut tree, &mut store).unwrap();
                     } else {
                         bin.as_mut()
@@ -411,9 +411,7 @@ export component Scene() {{ col(w:400px,h:240px) {{ {body} }} }}"#
                     m.lower_faults()
                 );
             }
-            if let Some(m) = &src
-                && let Some(bundle) = m.mounted_bundle()
-            {
+            if let Some(bundle) = &src {
                 assert_eq!(
                     bundle.lower_fault_count(),
                     0,

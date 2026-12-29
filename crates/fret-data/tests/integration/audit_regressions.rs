@@ -221,14 +221,14 @@ export component App() {
         .with(|options| options.presentation_seat = hud_seat);
     let mut mounted = v1.mount("App", &mut tree, &mut store, options).unwrap();
     let panel = mounted.named_node("panel").unwrap();
-    let _ = mounted.take_delta();
+    let _ = mounted.take_delta(&mut store);
     assert_eq!(mounted.input_scope_seat(&tree, panel), Some(hud_seat));
     assert_eq!(mounted.input_scope_seat(&other_tree, panel), None);
 
     mounted
         .reload(&v2, "App", &mut tree, &mut store, options)
         .unwrap();
-    let delta = mounted.take_delta();
+    let delta = mounted.take_delta(&mut store);
     assert!(
         delta.props_changed.contains(&panel),
         "retained node gaining @input_seat must appear in props_changed delta: {delta:?}"
@@ -293,7 +293,7 @@ export component App() {
     );
 
     mounted
-        .inspect_style(&mut tree, &mut store, Some(state_out))
+        .inspect_style(&mut tree, &store, Some(state_out))
         .unwrap();
     assert!(store.set(path, UiValue::from("Updated")));
     mounted.flush(&mut tree, &mut store).unwrap();

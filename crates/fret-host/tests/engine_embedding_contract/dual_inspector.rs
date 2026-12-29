@@ -20,7 +20,8 @@ use fret_core::{
 use fret_data::{
     DataStore, FieldKind, PathId, SharedReadStore, UiValue,
     frame::SurfaceFrameInput,
-    patch::{CompiledModule, MountOptions, MountedBlueprint},
+    patch::{CompiledModule, MountOptions},
+    runtime::MountedBundle,
 };
 use fret_host::session::HostedSurface;
 use fret_inspector::{
@@ -332,7 +333,7 @@ impl DeterministicClock {
     fn step(
         &mut self,
         ui: &mut HostedSurface,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
         ms: u64,
         text: &mut TextLayoutCache,
     ) {
@@ -420,7 +421,7 @@ struct CaptionRequest {
 struct Pane {
     controller: InspectorController,
     ui: HostedSurface,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     wakes: Arc<AtomicUsize>,
     clock: DeterministicClock,
     text: TextLayoutCache,
@@ -505,7 +506,7 @@ fn compile_right() -> Arc<CompiledModule> {
     .unwrap()
 }
 
-fn find_combobox(mount: &MountedBlueprint, controls: &BaseRuntime) -> ControlId {
+fn find_combobox(mount: &MountedBundle, controls: &BaseRuntime) -> ControlId {
     mount
         .live_nodes()
         .find_map(|node| {

@@ -19,5 +19,5 @@ pub fn evaluate(prelude: &str, ty: &str, expression: &str) -> UiValue {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mount = mount_blueprint(&mut tree, &mut store, blueprint, "Main", None).unwrap();
-    mount.output("result").unwrap().clone()
+    mount.named_output("result").unwrap().clone()
 }

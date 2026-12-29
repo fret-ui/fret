@@ -4,7 +4,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, PathPrivacy, UiValue, parse_blueprint,
-    patch::{MountOptions, MountedBlueprint},
+    patch::MountOptions,
+    runtime::MountedBundle,
     runtime::{BundleMountOptions, FretBundle},
 };
 
@@ -13,7 +14,7 @@ fn assert_secret_error(source: &str) {
     assert_eq!(error.diagnostic_code(), "E501", "{error:?}");
 }
 
-fn mount(source: &str, tree: &mut UiTree, store: &mut DataStore) -> MountedBlueprint {
+fn mount(source: &str, tree: &mut UiTree, store: &mut DataStore) -> MountedBundle {
     parse_blueprint(source)
         .unwrap()
         .compile(&[])

@@ -17,10 +17,8 @@ use fret_core::{
     text::{TextLayoutCache, TextStyle},
 };
 use fret_data::{
-    DataStore, UiValue,
-    frame::SurfaceFrame,
-    parse_blueprint,
-    patch::{MountOptions, MountedBlueprint},
+    DataStore, UiValue, frame::SurfaceFrame, parse_blueprint, patch::MountOptions,
+    runtime::MountedBundle,
 };
 use fret_dockspace::{
     DockChromeState, PanePlacement, SolvedSurface, TabLabelMeasurer, TabTextNodes,
@@ -1079,7 +1077,7 @@ struct DockUi {
 }
 
 impl DockUi {
-    fn mount(&mut self, template: &str) -> MountedBlueprint {
+    fn mount(&mut self, template: &str) -> MountedBundle {
         self.base
             .mount(
                 &mut self.tree,
@@ -1091,7 +1089,7 @@ impl DockUi {
             .unwrap()
     }
 
-    fn present(&mut self, mount: &mut MountedBlueprint, pane: PanePlacement, epoch: u64) {
+    fn present(&mut self, mount: &mut MountedBundle, pane: PanePlacement, epoch: u64) {
         let target = UiSurface::ScreenOverlay {
             width: pane.layout_bounds.width,
             height: pane.layout_bounds.height,

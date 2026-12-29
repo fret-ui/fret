@@ -10,9 +10,7 @@ use dopesheet::{
 use fret_base::BaseRuntime;
 use fret_core::{NodeId, OccupantId, PathId, UiTree, UiValue};
 use fret_data::{
-    BlueprintError, DataStore,
-    patch::{MountedBlueprint, TagSpec},
-    store::StoreId,
+    BlueprintError, DataStore, patch::TagSpec, runtime::MountedBundle, store::StoreId,
 };
 
 /// Projected canvas extension for a single timeline pane.
@@ -29,14 +27,13 @@ pub struct DopesheetPanes {
 
 impl DopesheetPanes {
     /// Bind only a registered dopesheet node from the issuing tree.
-    pub fn bind(tree: &UiTree, mounted: &MountedBlueprint, node: Option<NodeId>) -> Self {
+    pub fn bind(tree: &UiTree, mounted: &MountedBundle, node: Option<NodeId>) -> Self {
         let canvas = node
             .filter(|&id| {
                 mounted.tree_id() == tree.id()
                     && mounted.tag(id) == Some(DOPESHEET_TAG.tag)
                     && mounted
-                        .module()
-                        .custom_tags()
+                        .registered_tags()
                         .iter()
                         .any(|tag| tag.is_compatible_with(&DOPESHEET_TAG))
             })
@@ -343,14 +340,13 @@ impl DopesheetMount {
         runtime: &mut BaseRuntime,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounted: &mut MountedBlueprint,
+        mounted: &mut MountedBundle,
     ) -> Result<bool, BlueprintError> {
         runtime.check_owner(tree, store)?;
         if self.store != store.id()
             || mounted.tree_id() != tree.id()
-            || mounted
-                .mounted_bundle()
-                .is_none_or(|bundle| bundle.check_owner_identity(tree, store).is_err())
+            || mounted.check_owner_identity(tree, store).is_err()
+            || tree.kind(mounted.root()).is_none()
         {
             return Err(owner_error());
         }

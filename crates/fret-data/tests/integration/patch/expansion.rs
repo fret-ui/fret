@@ -227,7 +227,7 @@ export component Main() {
     let _ = store.set(selected, UiValue::I64(11));
     let _ = store.set(selected, UiValue::I64(9_999));
     assert_eq!(
-        mount.flush(&mut tree, &mut store).unwrap(),
+        mount.flush_with_stats(&mut tree, &mut store).unwrap(),
         FlushStats::default()
     );
     assert!(tree.dirty_nodes().is_empty());

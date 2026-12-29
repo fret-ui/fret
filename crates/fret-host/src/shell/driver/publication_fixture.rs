@@ -1,12 +1,12 @@
 use fret_base::BaseRuntime;
 use fret_core::{ChangeSource, EditMode, EditPhase, NodeId, PathId, UiTree};
-use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, parse_blueprint, runtime::MountedBundle};
 
 use super::HostedSurface;
 
 pub(super) struct PublicationFixture {
     pub(super) ui: HostedSurface,
-    pub(super) mount: MountedBlueprint,
+    pub(super) mount: MountedBundle,
     pub(super) source: NodeId,
     pub(super) host_path: PathId,
     pub(super) rows: PathId,

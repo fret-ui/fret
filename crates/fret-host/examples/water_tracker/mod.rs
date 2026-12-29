@@ -16,7 +16,7 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, PathId, blueprint::parse_blueprint_with_tags, frame::SurfaceFrameInput,
-    patch::MountedBlueprint,
+    runtime::MountedBundle,
 };
 use fret_render::{DrawList, TextureId, UiSurface, UvRect};
 
@@ -39,7 +39,7 @@ struct Tracker {
     paint: PaintCache,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     pond: Pond,
     inertia: pond::WindowInertia,
     amount: PathId,

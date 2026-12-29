@@ -10,10 +10,11 @@ use fret_core::{
 use fret_data::{
     DataStore, UiValue, ValueKey, parse_blueprint,
     patch::{
-        CompiledModule, CustomTagSpec, MountOptions, MountedBlueprint, VirtualAdapterError,
-        VirtualAdapters, VirtualAxis, VirtualAxisSize, VirtualAxisWindow, VirtualKeyOracle,
-        VirtualRevision, VirtualWindowItem, VirtualWindowSnapshot,
+        CompiledModule, CustomTagSpec, MountOptions, VirtualAdapterError, VirtualAdapters,
+        VirtualAxis, VirtualAxisSize, VirtualAxisWindow, VirtualKeyOracle, VirtualRevision,
+        VirtualWindowItem, VirtualWindowSnapshot,
     },
+    runtime::MountedBundle,
 };
 use fret_render::{Color, DrawList};
 
@@ -217,7 +218,7 @@ pub struct WindowedList {
     pub rows: usize,
     pub visible: Range<usize>,
     store: DataStore,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     revision: u64,
 }
 
@@ -303,7 +304,7 @@ export component Main() {{
         if self.visible != visible {
             self.revision += 1;
             self.mount
-                .set_virtual_adapter(ADAPTER, snapshot(self.rows, visible.clone(), self.revision))
+                .stage_virtual_adapter(ADAPTER, snapshot(self.rows, visible.clone(), self.revision))
                 .unwrap();
             self.mount
                 .flush(&mut self.tree, &mut self.store)

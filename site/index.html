@@ -302,7 +302,7 @@ for raw in actions {
 }
 let _ = bindings.paths.writer(ui.store_mut()).set_player_mana(player.mana);
 
-ui.step_blueprint(&amp;mut mount, frame_input)?;
+ui.step_bundle(&amp;mut mount, frame_input)?;
 renderer.prepare_with_resolver(
     &amp;mut pass_state, &amp;queue, ui.draw_list(), target, surface, ui.text(),
 )?;

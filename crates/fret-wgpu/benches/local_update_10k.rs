@@ -55,7 +55,8 @@ mod native {
             "#,
         )
         .unwrap();
-        let mount = mount_blueprint(&mut tree, &mut store, source, "Main", None).unwrap();
+        let mount: fret_data::runtime::MountedBundle =
+            mount_blueprint(&mut tree, &mut store, source, "Main", None).unwrap();
         let grid = tree.children(mount.root())[0];
         tree.node_mut(grid)
             .and_then(|mut node| {

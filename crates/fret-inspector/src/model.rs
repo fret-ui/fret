@@ -7,8 +7,9 @@ use fret_core::{
 use fret_data::{
     DataStore, PathId, PathOrigin, UiValue, ValueKind,
     frame::PublishedAction,
-    patch::{CustomTagSpec, MountedBlueprint},
+    patch::CustomTagSpec,
     reflect::FieldKind,
+    runtime::MountedBundle,
     schema::{
         FieldDescriptor, PartSpec, PropSpec, PropType, PublicCardinality, PublicPartDescriptor,
         TagDescriptor, TypeDescriptor,
@@ -316,7 +317,7 @@ impl ModelInspectorParts {
     pub fn attach(
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         root: NodeId,
     ) -> Result<Self, InspectorSkinError> {
         if mount.tree_id() != tree.id()
@@ -327,12 +328,12 @@ impl ModelInspectorParts {
             return Err(InspectorSkinError::ForeignMount);
         }
         let selection = mount
-            .binding_path(root, MODEL)
+            .public_binding_path(root, MODEL)
             .filter(|&path| store.public_value(path).is_some())
             .ok_or(InspectorSkinError::Port(MODEL))?;
         let output = |name| {
             mount
-                .binding_path(root, name)
+                .public_binding_path(root, name)
                 .filter(|&path| {
                     store.origin(path) == Some(PathOrigin::Host)
                         && store.public_value(path).is_some()
@@ -376,7 +377,7 @@ impl ModelInspectorParts {
         targets: &dyn crate::InspectorTargets,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
     ) -> Result<(), InspectorSkinError> {
         if !self.belongs_to(tree, store, mount) {
             return Err(InspectorSkinError::ForeignMount);
@@ -400,7 +401,7 @@ impl ModelInspectorParts {
         controller: &mut InspectorController,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
     ) -> Result<(), InspectorSkinError> {
         let targets = controller.targets();
         let model = InspectorModel {
@@ -417,7 +418,7 @@ impl ModelInspectorParts {
         controller: &mut InspectorController,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &mut MountedBlueprint,
+        mount: &mut MountedBundle,
         model: UiValue,
     ) -> Result<(), InspectorSkinError> {
         let request = action_name(mount, store, self.root, EDIT_REQUEST);
@@ -428,7 +429,7 @@ impl ModelInspectorParts {
         });
 
         let has_request =
-            request.as_str().is_some() || mount.binding_path(self.root, "editors").is_some();
+            request.as_str().is_some() || mount.public_binding_path(self.root, "editors").is_some();
         loop {
             let mut rows = Vec::new();
             let mut routes = HashMap::new();
@@ -470,7 +471,7 @@ impl ModelInspectorParts {
             }
             if let Some(studio) = &mut self.studio {
                 let editors = mount
-                    .binding_path(self.root, "editors")
+                    .public_binding_path(self.root, "editors")
                     .and_then(|path| store.public_value(path))
                     .and_then(UiValue::as_list)
                     .unwrap_or_default();
@@ -494,7 +495,7 @@ impl ModelInspectorParts {
                 )?;
             }
             set_projection(store, self.rows, UiValue::List(rows.into()), ROWS)?;
-            mount.flush(tree, store)?;
+            mount.flush_with_stats(tree, store)?;
             self.routes = routes;
             if !controller.retire_dead_input(tree, |node| {
                 mount.is_live_node(node) && within(tree, self.sections, node)
@@ -515,7 +516,7 @@ impl ModelInspectorParts {
         controller: &mut InspectorController,
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         published: &PublishedAction,
         sink: &mut DocumentEditSink<'_>,
     ) -> InspectorAction {
@@ -534,7 +535,7 @@ impl ModelInspectorParts {
         controller: &mut InspectorController,
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         published: &PublishedAction,
         sink: &mut DocumentEditSink<'_>,
     ) -> InspectorAction {
@@ -680,7 +681,7 @@ impl ModelInspectorParts {
         ))
     }
 
-    fn color_request_names(&self, mount: &MountedBlueprint, store: &DataStore) -> [UiValue; 2] {
+    fn color_request_names(&self, mount: &MountedBundle, store: &DataStore) -> [UiValue; 2] {
         [COLOR_PREVIEW_REQUEST, COLOR_EDIT_REQUEST]
             .map(|key| action_name(mount, store, self.root, key))
     }
@@ -691,7 +692,7 @@ impl ModelInspectorParts {
         controller: &mut InspectorController,
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: &MountedBundle,
         published: &PublishedAction,
         commit: bool,
         sink: &mut DocumentEditSink<'_>,
@@ -774,15 +775,15 @@ impl ModelInspectorParts {
         ))
     }
 
-    fn belongs_to(&self, tree: &UiTree, store: &DataStore, mount: &MountedBlueprint) -> bool {
+    fn belongs_to(&self, tree: &UiTree, store: &DataStore, mount: &MountedBundle) -> bool {
         self.tree == tree.id()
             && self.store == store.id()
             && mount.tree_id() == self.tree
             && mount.tag(self.root) == Some(TAG)
-            && mount.binding_path(self.root, MODEL) == Some(self.selection)
-            && mount.binding_path(self.root, ROWS) == Some(self.rows)
+            && mount.public_binding_path(self.root, MODEL) == Some(self.selection)
+            && mount.public_binding_path(self.root, ROWS) == Some(self.rows)
             && self.studio.as_ref().is_none_or(|studio| {
-                mount.binding_path(self.root, STUDIO_MODEL) == Some(studio.path)
+                mount.public_binding_path(self.root, STUDIO_MODEL) == Some(studio.path)
             })
             && mount.is_live_node(self.sections)
             && mount.part(self.sections) == Some("sections")
@@ -859,8 +860,8 @@ impl ChannelRoute {
     }
 }
 
-fn action_name(mount: &MountedBlueprint, store: &DataStore, root: NodeId, key: &str) -> UiValue {
-    let value = match mount.binding_path(root, key) {
+fn action_name(mount: &MountedBundle, store: &DataStore, root: NodeId, key: &str) -> UiValue {
+    let value = match mount.public_binding_path(root, key) {
         Some(path) => store.public_value(path).cloned(),
         None => mount.active_prop(store, root, key),
     };
@@ -955,7 +956,7 @@ fn resolve_active_color_picker(
     controller: &InspectorController,
     tree: &UiTree,
     store: &DataStore,
-    mount: &MountedBlueprint,
+    mount: &MountedBundle,
     sections: NodeId,
     studio: &mut StudioProjection,
 ) -> Option<ActivePickerMatch> {
@@ -1041,7 +1042,7 @@ fn resolve_active_color_picker(
 fn find_open_studio_color_picker(
     tree: &UiTree,
     store: &DataStore,
-    mount: &MountedBlueprint,
+    mount: &MountedBundle,
     root: NodeId,
 ) -> Option<(u64, UiValue)> {
     let mut stack = vec![root];
@@ -1059,8 +1060,7 @@ fn find_open_studio_color_picker(
         }
         if node != root
             && mount
-                .module()
-                .custom_tags()
+                .registered_tags()
                 .iter()
                 .any(|spec| spec.is_part_boundary() && mount.tag(node) == Some(spec.tag))
         {

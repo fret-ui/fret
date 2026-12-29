@@ -56,7 +56,7 @@ export component Main() {
         .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
         .unwrap();
     let id = tree.children(mounted.root())[0];
-    assert_eq!(mounted.output("current"), Some(&UiValue::I64(3)));
+    assert_eq!(mounted.named_output("current"), Some(&UiValue::I64(3)));
     assert_eq!(mounted.take_delta(&mut store).spawned, [id]);
     let invalid = r#"@fret(1)
 state discarded: Int = 1
@@ -79,7 +79,7 @@ export component Main() {
     assert!(
         invalid[error.span.start..error.span.start + error.span.len].starts_with("gauge &stable")
     );
-    assert_eq!(mounted.output("current"), Some(&UiValue::I64(3)));
+    assert_eq!(mounted.named_output("current"), Some(&UiValue::I64(3)));
     assert_eq!(tree.children(mounted.root()), &[id]);
     assert_eq!(
         mounted.active_prop(&store, id, "level"),

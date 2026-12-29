@@ -1,8 +1,8 @@
 use fret_base::UiSession;
-use fret_data::{BlueprintError, UiBlueprint, patch::MountedBlueprint};
+use fret_data::{BlueprintError, UiBlueprint, runtime::MountedBundle};
 
 // Keep the session and mount alive across frames.
-pub fn mount_story(source: &str, ui: &mut UiSession) -> Result<MountedBlueprint, BlueprintError> {
+pub fn mount_story(source: &str, ui: &mut UiSession) -> Result<MountedBundle, BlueprintError> {
     let blueprint = UiBlueprint::from_package_files(
         "",
         [

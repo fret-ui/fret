@@ -24,7 +24,8 @@ use fret_core::{NodeKind, RichTokenVisual, UiTree, layout::Direction};
 use fret_data::{
     DataStore, UiValue,
     i18n::{InputPrompt, L10nRequest, LocalizedPart, Localizer},
-    patch::{MountOptions, MountedBlueprint},
+    patch::MountOptions,
+    runtime::MountedBundle,
     runtime::{BundleMountOptions, FretBundle},
 };
 use fret_loader::MountProfile;
@@ -213,7 +214,7 @@ fn scalar(id: &'static str) -> Report {
         .unwrap();
     let root = mount.root();
     let bars = tree.children(tree.children(root)[0]).to_vec();
-    let publish = |tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBlueprint| {
+    let publish = |tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBundle| {
         if id == "ScalarDirect" {
             store.publish_frame(tree, [mount])
         } else {

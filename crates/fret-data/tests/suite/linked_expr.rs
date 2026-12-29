@@ -154,6 +154,6 @@ fn match_checks_closed_and_nullable_domains_and_evaluates_one_arm() {
     for (value, expected) in [(UiValue::Null, 3), (true.into(), 1), (false.into(), 2)] {
         let _ = store.set(flag, value);
         mount.flush(&mut tree, &mut store).unwrap();
-        assert_eq!(mount.output("result"), Some(&UiValue::I64(expected)));
+        assert_eq!(mount.named_output("result"), Some(&UiValue::I64(expected)));
     }
 }

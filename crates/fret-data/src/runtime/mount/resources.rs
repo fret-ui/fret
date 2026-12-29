@@ -539,12 +539,9 @@ impl MountedBundle {
         }
     }
 
-    pub(crate) fn asset_uri<'a>(
-        &self,
-        store: &'a DataStore,
-        node: NodeId,
-        name: &str,
-    ) -> Option<&'a str> {
+    /// Returns the canonical asset URI for the winning declaration.
+    pub fn asset_uri<'a>(&self, store: &'a DataStore, node: NodeId, name: &str) -> Option<&'a str> {
+        self.ensure_mounted(store).ok()?;
         let textures = self.lifecycle.tables.published_textures.get(&node)?;
         let tag = self.tag(node)?;
         let name = super::style::property_key(tag, name);
@@ -561,7 +558,7 @@ impl MountedBundle {
         )
     }
 
-    pub(crate) fn resource_status(&self, node: NodeId) -> Option<fret_core::ResourceStatus> {
+    pub(crate) fn node_resource_status(&self, node: NodeId) -> Option<fret_core::ResourceStatus> {
         self.node_index(node)?;
         if let Some(inputs) = &self.lifecycle.resources.texture_inputs
             && let Some(binding) = inputs.work().bindings.get(&node)

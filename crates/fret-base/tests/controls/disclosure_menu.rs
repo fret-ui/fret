@@ -93,7 +93,7 @@ use fret_core::{
     semantics::{SemanticsActions, SemanticsFlags, SemanticsRole},
     text::TextLayoutCache,
 };
-use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, parse_blueprint, runtime::MountedBundle};
 
 const SOURCE: &str = r#"
 @fret(1)
@@ -241,7 +241,7 @@ struct Harness {
     tree: UiTree,
     store: DataStore,
     runtime: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
     text: TextLayoutCache,
 }
 

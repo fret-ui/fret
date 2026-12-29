@@ -1199,7 +1199,7 @@ fn replay_library_windows(module: Arc<CompiledModule>, direction: Direction) {
     pump(&mut ui);
     ui.with_mount(|_, _, _, mount| {
         mount
-            .set_virtual_adapter("list_detail.items", asset_window(2, 9988..10_000, 136.0))
+            .stage_virtual_adapter("list_detail.items", asset_window(2, 9988..10_000, 136.0))
             .unwrap()
     })
     .unwrap();

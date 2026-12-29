@@ -127,7 +127,7 @@ impl BaseRuntime {
             let Some(skin) = skin.filter(|skin| rows.skin.shares_pool_layout(skin)) else {
                 continue;
             };
-            let themes = candidate.row_themes(rows.host.content, &skin.module);
+            let themes = candidate.row_themes(rows.host.content);
             let same_source = Arc::ptr_eq(&rows.skin.module, &skin.module)
                 && rows.pool.has_theme_overrides(store, &themes);
             let row_height = row_height(length_px_or_scalar(
@@ -286,7 +286,7 @@ impl BaseRuntime {
                         "tree view `content` must be in a vertical scroll viewport",
                     )
                 })?;
-            let themes = content.row_themes(mount, &skin.module);
+            let themes = content.row_themes();
             let old_rows = view.and_then(|view| view.rows.as_ref());
             if old_rows.is_some_and(|rows| {
                 content.previous() == Some(rows.host.content)

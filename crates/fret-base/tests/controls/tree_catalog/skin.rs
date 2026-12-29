@@ -496,7 +496,10 @@ fn declarative_skin_prebuilt_and_later_rows_use_the_shared_environment() {
     for key in ["a".into(), "b".into()] {
         let row = runtime.tree_view(id).unwrap().row_mount(&key).unwrap();
         assert_eq!(row.presenting_surface(), surface);
-        assert_eq!(row.output("initial_view_width"), Some(&UiValue::F64(640.0)));
+        assert_eq!(
+            row.named_output("initial_view_width"),
+            Some(&UiValue::F64(640.0))
+        );
     }
 }
 
@@ -801,7 +804,7 @@ fn compatible_tree_skin_reload_admits_all_resident_slots_with_the_parent() {
     runtime
         .refresh_tree_view(&mut tree, &mut store, id)
         .unwrap();
-    let module = Arc::clone(mount.module());
+    let module = Arc::clone(mount.module().unwrap());
     let keys = ["oak".into(), "ash".into()];
     let tokens = keys
         .each_ref()
@@ -820,7 +823,7 @@ fn compatible_tree_skin_reload_admits_all_resident_slots_with_the_parent() {
         error.message.contains("IsolatedLayers demand of 2"),
         "{error}"
     );
-    assert!(Arc::ptr_eq(mount.module(), &module));
+    assert!(Arc::ptr_eq(mount.module().unwrap(), &module));
     let view = runtime.tree_view(id).unwrap();
     assert_eq!(
         keys.each_ref().map(|key| view.slot_token(key)),
@@ -828,7 +831,7 @@ fn compatible_tree_skin_reload_admits_all_resident_slots_with_the_parent() {
     );
     for key in &keys {
         let row = view.row_mount(key).unwrap();
-        assert!(Arc::ptr_eq(row.module(), &module));
+        assert!(Arc::ptr_eq(row.module().unwrap(), &module));
         assert_eq!(row.gpu_admission_budget().isolated_layers, 0);
     }
     tree.flush_diagnostics(1, FrameStage::Publication);
@@ -847,7 +850,7 @@ fn compatible_tree_skin_reload_admits_all_resident_slots_with_the_parent() {
     for (key, token) in keys.each_ref().into_iter().zip(tokens) {
         assert_eq!(view.slot_token(key), Some(token));
         let row = view.row_mount(key).unwrap();
-        assert!(Arc::ptr_eq(row.module(), mount.module()));
+        assert!(Arc::ptr_eq(row.module().unwrap(), mount.module().unwrap()));
         assert_eq!(row.gpu_admission_budget().isolated_layers, 1);
     }
     tree.flush_diagnostics(2, FrameStage::Publication);
@@ -983,7 +986,7 @@ fn incompatible_tree_skin_reload_validates_new_slots_before_replacing_the_old_po
     let slot = scene.view().slot_token(&key).unwrap();
     let row = scene.view().row_node(&key).unwrap();
     let semantic = scene.tree.semantics_id(row);
-    let admitted = Arc::clone(scene.mount.module());
+    let admitted = Arc::clone(scene.mount.module().unwrap());
     let reload = |scene: &mut Scene, source: &str| {
         scene.runtime.reload(
             &mut scene.tree,
@@ -1000,7 +1003,7 @@ fn incompatible_tree_skin_reload_validates_new_slots_before_replacing_the_old_po
         .replace("as export part item", "as export part unused");
     let error = reload(&mut scene, &invalid).unwrap_err();
     assert!(error.message.contains("`item`"), "{error}");
-    assert!(Arc::ptr_eq(scene.mount.module(), &admitted));
+    assert!(Arc::ptr_eq(scene.mount.module().unwrap(), &admitted));
     assert_eq!(scene.view().slot_token(&key), Some(slot));
     assert_eq!(scene.tree.semantics_id(row), semantic);
     assert!(scene.store.publication_stage().is_none());
@@ -1010,7 +1013,10 @@ fn incompatible_tree_skin_reload_validates_new_slots_before_replacing_the_old_po
     assert!(!scene.view().accepts_slot_token(slot));
     assert!(scene.view().row_node(&key).is_some());
     let mounted_row = scene.view().row_mount(&key).unwrap();
-    assert!(Arc::ptr_eq(mounted_row.module(), scene.mount.module()));
+    assert!(Arc::ptr_eq(
+        mounted_row.module().unwrap(),
+        scene.mount.module().unwrap()
+    ));
 }
 
 #[test]

@@ -5585,7 +5585,7 @@ mod tests {
 
     fn check_layout_anomalies(
         scene: &HostedSurface,
-        mount: &fret_data::patch::MountedBlueprint,
+        mount: &fret_data::runtime::MountedBundle,
         text: &mut TextLayoutCache,
     ) {
         use fret_tooling::oracle::{

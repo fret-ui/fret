@@ -9,9 +9,8 @@ use fret_core::{
     paint::{PaintOverlay, PaintOverlayContext},
 };
 use fret_data::{
-    BlueprintError, DataStore, UiValue,
-    blueprint::parse_blueprint_with_tags,
-    patch::{CompiledModule, MountedBlueprint},
+    BlueprintError, DataStore, UiValue, blueprint::parse_blueprint_with_tags,
+    patch::CompiledModule, runtime::MountedBundle,
 };
 use fret_devtools::{DevTools, DevToolsError, DevToolsParts, DevToolsSkin, OverlayDescriptor};
 use fret_render::{BorderWidths, ClipShape, Color, DrawCmd, DrawList, QuadPaint, Rect};
@@ -152,7 +151,7 @@ impl Appearance {
         tree: &mut UiTree,
         store: &mut DataStore,
         root: NodeId,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
     ) -> Result<(), DevToolsError> {
         tools.check_owner(tree, store)?;
         let appearance = Self::read(tree, store, root);
@@ -171,7 +170,7 @@ impl Appearance {
         tree: &mut UiTree,
         store: &mut DataStore,
         root: NodeId,
-        mounts: &mut [&mut MountedBlueprint],
+        mounts: &mut [&mut MountedBundle],
         skin: &DevToolsSkin,
     ) -> Result<(), DevToolsError> {
         tools.check_owner(tree, store)?;

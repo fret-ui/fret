@@ -589,9 +589,9 @@ constructing its format result.
 
 Attach Rust-owned children to a trusted `host_slot` or a container registered through
 `CustomTagSpec`. Give each `host_slot` a nonempty string literal such as `key: "scene-tools"` and
-look it up with `MountedBlueprint::host_slot`. Use the numeric `id` on `render_slot` to identify
+look it up with `MountedBundle::host_slot`. Use the numeric `id` on `render_slot` to identify
 an in-pass rendering hook. To receive controller deltas, compile with `UiBlueprint::compile(&tags)` and set
-`MountOptions::track_changes` when mounting the compiled module. Use `MountedBlueprint::check_ownership`
+`MountOptions::track_changes` when mounting the compiled module. Use `MountedBundle::check_ownership`
 to find attachments to ordinary blueprint nodes. After each reconciliation, use `take_delta`, `tag`,
 and `active_prop` to initialize and update controllers. Cancel transient edits, drags, scroll, and
 capture for `sessions_reset` before rebinding those nodes, including any affected Rust-owned controls.
@@ -615,7 +615,7 @@ light or dark preference as typed input and let the scope layer on a contrast
 theme when `$env.prefers_high_contrast` is true. [Registry guide](../registries/README.md) · [Dual-skin example](../registries/stories/src/coexistence.fret)
 
 Implement `AssetProvider::supports_scheme` to opt in to a URI scheme. For a mounted sprite or
-viewport, `MountedBlueprint::asset_uri` returns the winning declared texture reference. The host
+viewport, `MountedBundle::asset_uri` returns the winning declared texture reference. The host
 can poll the provider, load the bytes, and register the resulting texture before publishing
 `TextureResolution::Ready(id)` through `DataStore::set_texture_resolution`. Publish `Loading` or
 `Error` to display the authored fallback. The regular mounted frame flush applies the result.

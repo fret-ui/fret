@@ -117,8 +117,8 @@ impl HostedSurface {
             if !detached && matches!(event, InputEvent::KeyDown { repeat: false, .. }) {
                 if self.inspector.tools.is_open() {
                     let mut mounts: Vec<_> =
-                        mount_group(app.frame_mount_group(surface), self.live_mount.as_mut())
-                            .0
+                        mount_group(app.frame_mounts(surface), self.live_mount.as_mut())
+                            .filter(|mount| mount.module().is_some())
                             .collect();
                     self.inspector
                         .tools
@@ -142,7 +142,10 @@ impl HostedSurface {
         // DevTools owns the matched release even if F12 closed the panel between press and release.
         let mut mounts = Vec::new();
         if self.inspector.tools.is_open() {
-            mounts.extend(mount_group(app.frame_mount_group(surface), self.live_mount.as_mut()).0);
+            mounts.extend(
+                mount_group(app.frame_mounts(surface), self.live_mount.as_mut())
+                    .filter(|mount| mount.module().is_some()),
+            );
         }
         let consumed = self.inspector.tools.pick_input_for_device(
             &mut self.tree,
@@ -182,10 +185,9 @@ impl HostedSurface {
         if actions.is_empty() {
             return Ok(());
         }
-        let mut mounts: Vec<_> =
-            mount_group(app.frame_mount_group(surface), self.live_mount.as_mut())
-                .0
-                .collect();
+        let mut mounts: Vec<_> = mount_group(app.frame_mounts(surface), self.live_mount.as_mut())
+            .filter(|mount| mount.module().is_some())
+            .collect();
         let mut result = Ok(());
         let mut resets = Vec::new();
         actions.retain(|item| {
@@ -330,8 +332,8 @@ impl HostInspector {
             if tree.occupant_id(root) == Some(owner.root) {
                 return false;
             }
-            let mut mounts: Vec<_> = mount_group(app.frame_mount_group(surface), live_mount)
-                .0
+            let mut mounts: Vec<_> = mount_group(app.frame_mounts(surface), live_mount)
+                .filter(|mount| mount.module().is_some())
                 .collect();
             if self.tools.close(tree, store, &mut mounts).is_ok() {
                 self.clear();
@@ -394,7 +396,8 @@ impl HostInspector {
                 tree,
                 store,
                 root,
-                mount_group(app.frame_mount_group(surface), live_mount).1,
+                mount_group(app.frame_mounts(surface), live_mount)
+                    .filter(|mount| mount.module().is_none()),
                 None,
             )?;
         }
@@ -543,10 +546,12 @@ impl HostInspector {
         } else {
             None
         };
-        let (mounts, bundles) = mount_group(app.frame_mount_group(surface), live_mount);
+        let (mut sources, bundles): (Vec<_>, Vec<_>) =
+            mount_group(app.frame_mounts(surface), live_mount)
+                .partition(|mount| mount.module().is_some());
         self.bundle
-            .sync(frame.tree, frame.store, root, bundles, selected)?;
-        let mounts = &mut mounts.collect::<Vec<_>>();
+            .sync(frame.tree, frame.store, root, bundles.into_iter(), selected)?;
+        let mounts = &mut sources;
         if self.tools.is_open() {
             self.appearance
                 .refresh(&mut self.tools, frame.tree, frame.store, root, mounts)?;
@@ -602,10 +607,8 @@ mod tests {
         UiAction, input::PointerPhase, layout::ViewportMetrics, text::TextLayoutCache,
     };
     use fret_data::{
-        BlueprintError, UiValue,
-        frame::SurfaceFrameInput,
-        parse_blueprint,
-        patch::{MountOptions, MountedBlueprint},
+        BlueprintError, UiValue, frame::SurfaceFrameInput, parse_blueprint, patch::MountOptions,
+        runtime::MountedBundle,
     };
 
     use super::super::{ClipboardService, driver::drain_actions, input::surface_input};
@@ -863,13 +866,13 @@ mod tests {
     }
 
     struct App {
-        mount: MountedBlueprint,
+        mount: MountedBundle,
         resets: Vec<NodeId>,
         actions: Vec<UiAction>,
     }
 
     impl HostApp for App {
-        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
             std::iter::once(&mut self.mount)
         }
 

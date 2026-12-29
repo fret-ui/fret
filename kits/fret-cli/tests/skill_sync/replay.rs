@@ -3,10 +3,7 @@ use fret_core::{
     InputEvent, KeyCode, KeyStroke, NodeId, PointerButton, PointerId, UiAction, UiTree,
     layout::{LayoutPass, ViewportMetrics},
 };
-use fret_data::{
-    DataStore, UiValue, parse_blueprint,
-    patch::{MountOptions, MountedBlueprint},
-};
+use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountOptions, runtime::MountedBundle};
 
 use super::{BEST_PRACTICES, COOKBOOK, RECIPES, SKILL, fenced_blocks};
 
@@ -14,7 +11,7 @@ struct Panel {
     tree: UiTree,
     store: DataStore,
     base: BaseRuntime,
-    mount: MountedBlueprint,
+    mount: MountedBundle,
 }
 
 impl Panel {

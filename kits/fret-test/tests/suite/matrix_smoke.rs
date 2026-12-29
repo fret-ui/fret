@@ -276,7 +276,7 @@ fn prepared_reload_validates_the_live_mount_tags_in_either_order() {
             let result = runner.run_prepared("live tags", &mut skins, |session| {
                 if remove_vendor {
                     session.step_and_audit("remove vendor tag", |ui| {
-                        let original = ui.mounted().unwrap().module().documents().clone();
+                        let original = ui.mounted().unwrap().module().unwrap().documents().clone();
                         *ui = fret_test::FretTester::mount(
                             original,
                             "Main",

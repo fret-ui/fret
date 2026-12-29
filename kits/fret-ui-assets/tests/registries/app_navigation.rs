@@ -1208,7 +1208,7 @@ export component Fixture() {
     source.push_str("}}\n");
     let mut ui = mount_registry_fixture("app", "Fixture", source, (768., 648.), DataStore::new());
     ui.pump(Duration::ZERO).unwrap();
-    let bundle = ui.mounted().unwrap().mounted_bundle().unwrap();
+    let bundle = ui.mounted().unwrap();
     assert_eq!(bundle.lower_fault_count(), 0, "{:?}", bundle.lower_faults());
     capture_fixture(&mut ui, "app-theme-axes.png");
     for (scheme, base, minimum) in schemes {

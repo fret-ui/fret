@@ -21,7 +21,7 @@ fn surface_flush<'a>(
     tree: &mut UiTree,
     store: &mut DataStore,
     controls: &mut BaseRuntime,
-    mounts: impl IntoIterator<Item = &'a mut MountedBlueprint>,
+    mounts: impl IntoIterator<Item = &'a mut MountedBundle>,
 ) {
     let mut text = TextLayoutCache::new();
     let mut paint_cache = PaintCache::default();
@@ -108,7 +108,7 @@ fn mount_prefixed(
     store: &mut DataStore,
     runtime: &mut BaseRuntime,
     prefix: &str,
-) -> (MountedBlueprint, ControlId, NodeId) {
+) -> (MountedBundle, ControlId, NodeId) {
     let mount = runtime
         .mount(
             tree,
@@ -756,7 +756,7 @@ fn ime_standalone_reconcile_and_bundle_flush_settle_announcements() {
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].text, "1 result available");
 
-    // Direct MountedBundle flushed via flush_bundle, reconcile_bundle, and flush_with_bundles.
+    // Direct MountedBundle flushed via flush_bundle, reconcile_bundle, and flush_with_mount_deltas.
     let source = r#"@fret(1)
 export component Main() {
     combobox(key: "combo", local_filter: false) {
@@ -850,7 +850,7 @@ export component Main() {
                     },
                     &mut runtime,
                 )
-                .flush_with_bundles([], [&mut mount], |_, _, _, _| {})
+                .flush_with_mount_deltas([&mut mount], |_, _, _, _| {})
                 .unwrap();
             }
         }

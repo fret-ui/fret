@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use fret_core::{NodeId, UiTree};
 use fret_data::{
     DataStore,
-    patch::{CompiledModule, GpuAdmissionBudget, MountedBlueprint},
+    patch::{CompiledModule, GpuAdmissionBudget},
     runtime::FretBundle,
+    runtime::MountedBundle,
 };
 use serde::Serialize;
 
@@ -66,7 +67,7 @@ pub struct PatchImpactReport {
 pub struct PatchPreview {
     pub tree: UiTree,
     pub store: DataStore,
-    pub mount: MountedBlueprint,
+    pub mount: MountedBundle,
 }
 
 /// Consume an isolated preview mount and apply the planned draft through the normal reload
@@ -127,7 +128,8 @@ pub fn preview_patch_impact_with(
     } = preview;
     let restricted = mount.sandbox_policy().is_some();
     let baseline = load(None).map_err(PatchError::Conflict)?;
-    let mounted = mount.module().documents();
+    let before = mount.module().ok_or(PatchError::Stale)?;
+    let mounted = before.documents();
     if baseline
         .source_snapshots
         .iter()
@@ -146,8 +148,8 @@ pub fn preview_patch_impact_with(
     }
     let candidate = load(Some(&plan.drafts)).map_err(PatchError::Conflict)?;
     let presentation_before = presentation(&mount, &tree, &store);
-    let bundle_before = bundle_hash(mount.module())?;
-    let abi_before = bindgen(mount.module()).map_err(PatchError::Conflict)?;
+    let bundle_before = bundle_hash(before)?;
+    let abi_before = bindgen(before).map_err(PatchError::Conflict)?;
     let gpu_before = mount.gpu_admission_budget();
     let privacy_before = privacy(&store);
     let generation_before = store.privacy_generation();
@@ -159,8 +161,9 @@ pub fn preview_patch_impact_with(
         .reload_impact()
         .ok_or_else(|| PatchError::Conflict("reload omitted survivor decisions".into()))?;
     let presentation_after = presentation(&mount, &tree, &store);
-    let bundle_after = bundle_hash(mount.module())?;
-    let abi_after = bindgen(mount.module()).map_err(PatchError::Conflict)?;
+    let after = mount.module().ok_or(PatchError::Stale)?;
+    let bundle_after = bundle_hash(after)?;
+    let abi_after = bindgen(after).map_err(PatchError::Conflict)?;
     let gpu_after = mount.gpu_admission_budget();
 
     Ok(PatchImpactReport {
@@ -227,7 +230,7 @@ fn bundle_hash(module: &CompiledModule) -> Result<String, PatchError> {
 }
 
 fn presentation(
-    mount: &MountedBlueprint,
+    mount: &MountedBundle,
     tree: &UiTree,
     store: &DataStore,
 ) -> BTreeMap<(NodeId, String), PresentationProperty> {
