@@ -1,6 +1,6 @@
 # Plan 97 — End-to-End Frame-Time Profiling, Cross-Framework Benchmark Parity, and 120 Hz Performance Hardening
 
-**Status:** In Progress (`97-W1` Unified Stage-Breakdown Perf Harness, Chrome Trace exporter, and RTX 4090 `--release` baselines merged to `main` in [docs/benchmarks.md](../benchmarks.md); `97-W2B` Core/Base spatial/hit/resize optimization + P1 fixes and `97-W2C` Render/WGPU 2D-translation folding & lazy pipelines + P1 fixes merged to `main`; `97-W2A` Data keyed-`for` in-place reconciler queued next)  
+**Status:** Completed (Merged to `main` — `97-W1` unified stage-breakdown harness & Chrome Trace exporter; `97-W2A` in-place keyed-`for` reconciler, paged stable slots, batched subtree removal & oversized-row reveal parity; `97-W2B` Core/Base spatial `ClipChildBands` hit-testing & resize optimization; `97-W2C` Render/WGPU 2D-translation folding & lazy pipelines; `97-W3` cached `MeasuredTextEnvelope` for `ClipChildBands` culling + hardware-independent complexity & GPU batching CI ratchets; verified RTX 4090 `--release` before/after comparison recorded in [docs/benchmarks.md](../benchmarks.md))
 **Specs:** [Core Contracts](../contracts.md), [Architecture](../architecture.md), [ADR-0021](../adr/0021-shared-drawlist.md), [ADR-0023](../adr/0023-measured-cache-admission.md), [ADR-0028](../adr/0028-arena-ir-compiler-and-query-engine.md), [ADR-0032](../adr/0032-intrinsic-schema-emit-firewall-and-pso-cache-abi.md)
 
 ## Goal
