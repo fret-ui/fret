@@ -1945,3 +1945,37 @@ fn spring_load_requires_a_live_drag_and_delivers_once_per_dwell() {
     assert_eq!(wake(&tree), None);
     assert_eq!(tree.take_spring_load(root), None);
 }
+
+#[test]
+fn modal_revokes_detached_source_leases_without_uninstalling_drag_sources() {
+    let (mut tree, root, source, _) = fixture();
+    let key = PointerSequenceKey {
+        device: InputDeviceId(1),
+        pointer: PointerId::Mouse,
+        button: PointerButton::Primary,
+        sequence: PhysicalSequenceId(1),
+    };
+    start_keyed_drag(&mut tree, root, source, key, SeatId::PRIMARY);
+    let (_, detached) = tree.take_transfer_drag(key).unwrap();
+    assert!(detached.is_live());
+    let second = PointerSequenceKey {
+        device: InputDeviceId(2),
+        ..key
+    };
+    start_keyed_drag(&mut tree, root, source, second, SeatId::PRIMARY);
+    let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
+    assert!(!detached.is_live());
+    assert!(tree.transfer_drag(second).is_none());
+    assert!(tree.gesture_arena().active_id(second).is_none());
+    assert!(tree.close_layer(modal));
+    let next = PointerSequenceKey {
+        sequence: PhysicalSequenceId(2),
+        ..key
+    };
+    start_keyed_drag(&mut tree, root, source, next, SeatId::PRIMARY);
+}

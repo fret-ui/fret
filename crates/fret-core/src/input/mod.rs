@@ -1607,6 +1607,33 @@ impl InputEvent {
 }
 
 type InputPath = SmallVec<[NodeId; 16]>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReconcileScope {
+    RoutePolicy,
+    Unavailable,
+    Target { root: NodeId, subtree: bool },
+}
+
+impl ReconcileScope {
+    fn targets(self, tree: &UiTree, node: NodeId) -> bool {
+        matches!(self, Self::Target { root, subtree } if node == root || subtree && tree.is_within(node, root))
+    }
+
+    fn rejects_pointer(self, tree: &UiTree, surface: NodeId, seat: SeatId, node: NodeId) -> bool {
+        match self {
+            Self::Target { .. } => self.targets(tree, node),
+            Self::RoutePolicy | Self::Unavailable => {
+                !tree
+                    .input_route_policy_for_seat(surface, seat, node)
+                    .allows_ui()
+                    || self == Self::Unavailable
+                        && !tree.can_interact_for_seat(surface, seat, node, Interaction::Pointer)
+            }
+        }
+    }
+}
+
 const MAX_PENDING_CUES: usize = 1024;
 type DropHit = (NodeId, DropZone);
 /// A dispatch-time veto over a proposed drop, given source, target, payload, and zone.

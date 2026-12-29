@@ -2936,3 +2936,253 @@ fn scale_ratio_uses_begin_value_and_merges_only_the_active_channel() {
         Some(UiValue::Bool(true))
     );
 }
+
+#[test]
+fn hover_stops_at_input_boundaries_but_bubbles_through_ignore_self() {
+    use fret_core::{
+        InputRoutePolicy,
+        behaviors::{FocusScope, OpenPresentation},
+    };
+    for boundary in ["engine", "trap", "modal", "disabled", "ignore-self"] {
+        let mut tree = UiTree::new();
+        tree.set_cue_capacity(8);
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let bounds = Rect::new(0.0, 0.0, 60.0, 60.0);
+        tree.node_mut(root).unwrap().set_bounds(bounds).unwrap();
+        let outer = child(&mut tree, root, bounds);
+        let inner = child(&mut tree, outer, bounds);
+        let leaf = child(&mut tree, inner, bounds);
+        for (node, action) in [(outer, 1), (leaf, 2)] {
+            tree.set_event_actions(node, &[(EventKind::PointerEnter, ActionId(action))]);
+            tree.set_cue(
+                node,
+                CueTrigger::Hover,
+                Some(CueSpec {
+                    cue: CueId("hover".into()),
+                    haptic: HapticKind::Light,
+                    param: None,
+                }),
+            );
+        }
+        match boundary {
+            "engine" => {
+                tree.set_active_stack_scope(outer, Some(InputRoutePolicy::EngineOnly));
+                tree.set_active_stack_scope(inner, Some(InputRoutePolicy::UiOnly));
+            }
+            "trap" => {
+                tree.set_focus_scope(
+                    inner,
+                    Some(FocusScope {
+                        trap_pointer: true,
+                        ..Default::default()
+                    }),
+                );
+                assert!(tree.set_focus_in(root, leaf));
+            }
+            "modal" => tree
+                .open_presentation(OpenPresentation::surface(
+                    root,
+                    Layer::new(inner, LayerKind::Modal)
+                        .with(|layer| layer.initial_focus = Some(leaf)),
+                ))
+                .map(|_| ())
+                .unwrap(),
+            "disabled" => tree.set_pseudo_state(outer, PseudoState::DISABLED, true),
+            _ => tree
+                .node_mut(outer)
+                .unwrap()
+                .edit_style(|style| style.pointer_filter = PointerFilter::IgnoreSelf)
+                .unwrap(),
+        }
+        let _ = tree.dispatch(
+            root,
+            PointerPhase::Move([10.0, 0.0]).at(PointerId::Mouse, [10.0; 2]),
+            Default::default(),
+        );
+        let expected = match boundary {
+            "disabled" => vec![],
+            "ignore-self" => vec![leaf, outer],
+            _ => vec![leaf],
+        };
+        for node in [outer, leaf] {
+            assert_eq!(
+                tree.pseudo_state(node).contains(PseudoState::HOVERED),
+                expected.contains(&node),
+                "{boundary}"
+            );
+        }
+        let entries: Vec<_> = tree
+            .drain_actions()
+            .map(|action| match action {
+                UiAction::Trigger { source, .. } => source,
+                unexpected => panic!("{unexpected:?}"),
+            })
+            .collect();
+        assert_eq!(entries, expected, "{boundary}");
+        assert_eq!(
+            tree.drain_cues().map(|cue| cue.source).collect::<Vec<_>>(),
+            expected,
+            "{boundary}"
+        );
+    }
+}
+
+#[test]
+fn changing_an_ancestor_policy_prunes_only_the_blocked_hover_suffix() {
+    use fret_core::InputRoutePolicy;
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let bounds = Rect::new(0.0, 0.0, 60.0, 60.0);
+    tree.node_mut(root).unwrap().set_bounds(bounds).unwrap();
+    let outer = child(&mut tree, root, bounds);
+    let leaf = child(&mut tree, outer, bounds);
+    tree.set_active_stack_scope(leaf, Some(InputRoutePolicy::UiOnly));
+    tree.set_event_actions(leaf, &[(EventKind::PointerLeave, ActionId(1))]);
+    let _ = tree.dispatch(
+        root,
+        PointerPhase::Move([10.0, 0.0]).at(PointerId::Mouse, [10.0; 2]),
+        Default::default(),
+    );
+    assert!(tree.pointer_hovers(PointerId::Mouse, outer));
+    tree.set_active_stack_scope(outer, Some(InputRoutePolicy::EngineOnly));
+    assert!(!tree.pointer_hovers(PointerId::Mouse, outer));
+    assert!(tree.pointer_hovers(PointerId::Mouse, leaf));
+    assert!(tree.pending_actions().is_empty());
+    tree.reconcile_pointer_hover(root);
+    let work = allocation_counter::measure(|| {
+        for _ in 0..32 {
+            tree.reconcile_pointer_hover(root);
+        }
+    });
+    assert_eq!(work.count_total, 0);
+}
+
+#[test]
+fn disabled_cursor_hit_is_forgotten_when_the_branch_becomes_engine_only() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let target = child(&mut tree, root, Rect::new(0.0, 0.0, 60.0, 60.0));
+    let mouse = PointerId::Mouse;
+    let _ = tree.dispatch(
+        root,
+        PointerPhase::Move([10.0, 0.0]).at(mouse, [10.0; 2]),
+        Default::default(),
+    );
+    tree.set_pseudo_state(target, PseudoState::DISABLED, true);
+    assert!(!tree.pointer_hovers(mouse, target));
+    assert_eq!(tree.pointer_hit_in(root, mouse), Some(target));
+    tree.set_active_stack_scope(target, Some(fret_core::InputRoutePolicy::EngineOnly));
+    assert_eq!(tree.pointer_hit_in(root, mouse), None);
+}
+
+#[test]
+fn pinch_retirement_swallows_the_tail_after_policy_restoration_or_reuse() {
+    use fret_core::{InputDeviceId, InputRoutePolicy, RoutingVerdict, ScrollPhase};
+    for reuse in [false, true] {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let target = child(&mut tree, root, Rect::new(0.0, 0.0, 60.0, 60.0));
+        tree.set_event_actions(target, &[(EventKind::Pinch, ActionId(1))]);
+        let pinch = |phase| PointerPhase::Pinch(0.1, phase).at(PointerId::Mouse, [10.0; 2]);
+        let active = |tree: &UiTree| {
+            tree.active_pinch_target(root, InputDeviceId::DEFAULT, PointerId::Mouse)
+        };
+        let _ = tree.dispatch(root, pinch(ScrollPhase::Started), Default::default());
+        assert_eq!(active(&tree), Some(target));
+        assert_eq!(tree.drain_actions().count(), 1);
+        if reuse {
+            tree.reset_interactive_state(target);
+        } else {
+            tree.set_active_stack_scope(target, Some(InputRoutePolicy::EngineOnly));
+            assert_eq!(active(&tree), None);
+            tree.set_active_stack_scope(target, None);
+        }
+        assert_eq!(active(&tree), None);
+        for phase in [ScrollPhase::Moved, ScrollPhase::Ended] {
+            assert_eq!(
+                tree.dispatch(root, pinch(phase), Default::default())
+                    .verdict,
+                RoutingVerdict::CleanupOnly
+            );
+        }
+        assert!(tree.pending_actions().is_empty());
+    }
+}
+
+#[test]
+fn middle_click_never_survives_retirement_of_its_pressed_target() {
+    use fret_core::{InputRoutePolicy, behaviors::OpenPresentation};
+    for change in ["disable", "reuse", "remove", "policy", "modal"] {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let bounds = Rect::new(0.0, 0.0, 60.0, 60.0);
+        tree.node_mut(root).unwrap().set_bounds(bounds).unwrap();
+        let target = child(&mut tree, root, bounds);
+        let mouse = PointerId::Mouse;
+        let middle = PointerButton::Middle;
+        let _ = tree.dispatch(
+            root,
+            PointerPhase::Down(middle).at(mouse, [10.0; 2]),
+            Default::default(),
+        );
+        match change {
+            "disable" => {
+                tree.set_pseudo_state(target, PseudoState::DISABLED, true);
+                tree.set_pseudo_state(target, PseudoState::DISABLED, false);
+            }
+            "reuse" => tree.reset_interactive_state(target),
+            "remove" => assert!(tree.remove_subtree(target)),
+            "policy" => {
+                tree.set_active_stack_scope(target, Some(InputRoutePolicy::EngineOnly));
+                tree.set_active_stack_scope(target, None);
+            }
+            _ => {
+                let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
+                tree.open_presentation(OpenPresentation::surface(
+                    root,
+                    Layer::new(modal, LayerKind::Modal),
+                ))
+                .unwrap();
+                assert!(tree.close_layer(modal));
+            }
+        }
+        let _ = tree.dispatch(
+            root,
+            PointerPhase::Up(middle).at(mouse, [10.0; 2]),
+            Default::default(),
+        );
+        assert_eq!(tree.take_middle_click(root, mouse), None, "{change}");
+    }
+}
+
+#[test]
+fn reparenting_a_space_press_into_an_engine_stack_disarms_it_until_release() {
+    use fret_core::{InputRoutePolicy, input::ControlKeys};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let bounds = Rect::new(0.0, 0.0, 60.0, 60.0);
+    let engine = child(&mut tree, root, bounds);
+    let target = child(&mut tree, root, bounds);
+    tree.set_active_stack_scope(engine, Some(InputRoutePolicy::EngineOnly));
+    tree.set_control_keys(target, ControlKeys::SPACE);
+    assert!(tree.set_focus_in(root, target));
+    let stroke = KeyStroke::logical(KeyCode::Space, Default::default());
+    let _ = tree.dispatch(
+        root,
+        InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: false,
+        },
+        Default::default(),
+    );
+    assert!(tree.begin_control_space_press(root, target, &stroke));
+    assert!(tree.pseudo_state(target).contains(PseudoState::ACTIVE));
+    tree.append_child(engine, target).unwrap();
+    assert_eq!(tree.focused(), Some(target));
+    assert!(!tree.control_space_pressed(target));
+    assert!(!tree.pseudo_state(target).contains(PseudoState::ACTIVE));
+    tree.append_child(root, target).unwrap();
+    let release = tree.dispatch(root, InputEvent::KeyUp { stroke }, Default::default());
+    assert!(release.consumed);
+    assert_eq!(tree.input_control_key(), None);
+}

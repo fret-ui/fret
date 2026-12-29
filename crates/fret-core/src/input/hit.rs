@@ -168,16 +168,44 @@ impl UiTree {
         {
             return (None, None);
         }
-        let scope = if INSPECT {
-            None
-        } else {
-            self.pointer_scope_for_seat(root, seat).filter(|&scope| {
-                let scope_root = self.routed_root(scope);
-                skipped_menu.is_none_or(|menu| self.layers().menu_group(scope_root) != Some(menu))
-            })
+        let boundary = |target| {
+            if INSPECT {
+                return (None, None);
+            }
+            let (layer, trap) = self.pointer_boundary(root, seat, target);
+            let included = |node| {
+                skipped_menu.is_none_or(|menu| {
+                    self.layers().menu_group(self.routed_root(node)) != Some(menu)
+                })
+            };
+            (
+                layer.filter(|layer| included(layer.root)),
+                trap.filter(|&scope| included(scope)),
+            )
         };
-        let hit =
-            |id| self.hit_branch_in::<INSPECT, TRACE>(id, point, filter, scope, skipped, visit);
+        let scope = boundary(None).1;
+        let hit = |id, trap| {
+            let pick = |scope| {
+                self.hit_branch_in::<INSPECT, TRACE>(id, point, filter, scope, skipped, visit)
+            };
+            let target = pick(trap);
+            // A mount can start inside a surface or a layer. Once the pick identifies
+            // it, narrow the search so an overlapping sibling cannot hide a trap.
+            if !INSPECT
+                && let Some(node) = target
+                && self.mount_scope(node).is_some()
+                && let Some(local) = boundary(Some(node)).1
+                && Some(local) != trap
+            {
+                let target = if self.scope_contains(local, node) {
+                    target
+                } else {
+                    pick(Some(local))
+                };
+                return (target, Some(local));
+            }
+            (target, trap)
+        };
         let modal = if INSPECT {
             None
         } else {
@@ -197,15 +225,13 @@ impl UiTree {
             }
         };
         let scoped_shield = |target| {
-            self.interactive_layers(root).rfind(|layer| {
+            self.mount_scope(target)?;
+            boundary(Some(target)).0.filter(|layer| {
                 self.layer_mount(layer.root).is_some()
                     && self.portal_modal_panel(layer.root).is_none()
-                    && self.layer_matches_mount(*layer, Some(target))
                     && self
                         .layer_scope_policy(layer.root)
                         .is_some_and(|policy| policy.pointer)
-                    && skipped_menu
-                        .is_none_or(|menu| self.layers().menu_group(layer.root) != Some(menu))
             })
         };
         let mut shield = None;
@@ -260,7 +286,12 @@ impl UiTree {
                 shield.get_or_insert(layer.root);
                 menu_group = self.layers().menu_group(layer.root);
             }
-            if let Some(target) = hit(layer.root) {
+            let layer_trap = boundary(Some(layer.root)).1;
+            let (target, trap) = hit(layer.root, layer_trap);
+            if trap != layer_trap && target.is_none() {
+                return (None, trap);
+            }
+            if let Some(target) = target {
                 if !INSPECT && let Some(local) = scoped_shield(target) {
                     if !self.layer_contains_hit(local, target) {
                         continue;
@@ -288,7 +319,7 @@ impl UiTree {
         if shield.is_some() {
             return (None, shield);
         }
-        let target = hit(root);
+        let (target, trap) = hit(root, scope);
         if let Some(panel) = target.map_or(panel_modal, panel_for) {
             return (None, Some(panel.root));
         }
@@ -299,7 +330,7 @@ impl UiTree {
         {
             return (None, Some(local.root));
         }
-        (target, scope)
+        (target, trap)
     }
     pub(super) fn hit_branch<const INSPECT: bool>(
         &self,
@@ -331,7 +362,8 @@ impl UiTree {
             Target(NodeId, [f32; 2], Rect, TransformSpace),
         }
         let mut scope_path = SmallVec::<[NodeId; 16]>::new();
-        if let Some(mut descendant) = scope {
+        // A portaled branch can belong to a trap without a physical path back to it.
+        if let Some(mut descendant) = scope.filter(|&trap| !self.scope_contains(trap, root)) {
             while descendant != root {
                 scope_path.push(descendant);
                 descendant = self.route_parent(descendant)?;

@@ -1136,3 +1136,58 @@ fn catalog_joint_sat_proves_distributive_when_exclusion_without_false_positives(
         assert_eq!(catalog.conflicts().len(), expected);
     }
 }
+
+#[test]
+fn retiring_the_sampled_route_clears_axes_and_chord_even_after_focus_recovery() {
+    use fret_core::{GamepadAxis, InputRoutePolicy, PseudoState, layout::Display};
+    for change in ["disabled", "hidden", "modal", "engine"] {
+        let (mut tree, surface, focused) = setup();
+        let action = ActionId(1);
+        commands(&mut tree, &[action]);
+        assert!(tree.install_keymap(
+            surface,
+            vec![KeyBinding::new(
+                shortcut(&[KeyCode::Function(2), KeyCode::Function(3)]),
+                action,
+            )]
+        ));
+        assert!(key(&mut tree, surface, KeyCode::Function(2)).consumed);
+        let seat = SeatId::PRIMARY;
+        let axis = GamepadAxis::LeftStickX;
+        let _ = tree.dispatch(
+            surface,
+            InputEvent::GamepadAxis {
+                seat,
+                axis,
+                value: 1.0,
+            },
+            Default::default(),
+        );
+        assert!(tree.pending_key_chord().is_some());
+        assert_eq!(tree.gamepad_axis(seat, axis), 1.0);
+        match change {
+            "disabled" => tree.set_pseudo_state(focused, PseudoState::DISABLED, true),
+            "hidden" => tree
+                .node_mut(focused)
+                .unwrap()
+                .edit_style(|style| style.display = Display::None)
+                .unwrap(),
+            "modal" => {
+                let modal = focusable(&mut tree, surface);
+                tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                    surface,
+                    Layer::new(modal, LayerKind::Modal)
+                        .with(|layer| layer.initial_focus = Some(modal)),
+                ))
+                .unwrap();
+            }
+            _ => {
+                tree.set_active_stack_scope(focused, Some(InputRoutePolicy::EngineOnly));
+            }
+        }
+        assert_eq!(tree.gamepad_axis(seat, axis), 0.0, "{change}");
+        assert!(tree.pending_key_chord().is_none(), "{change}");
+        let _ = tree.tick_animations(1.0);
+        assert!(action_ids(&mut tree).is_empty());
+    }
+}

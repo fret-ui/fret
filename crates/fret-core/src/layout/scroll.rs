@@ -2874,6 +2874,13 @@ impl UiTree {
         });
     }
 
+    pub(crate) fn retire_unavailable_scroll_tracks(&mut self) {
+        self.retire_scroll_axes_where(|tree, id, owner, seat| {
+            !tree.is_seat_stamp_live(seat)
+                || !tree.scroll_target_eligible(owner.root(), seat.seat, id)
+        });
+    }
+
     pub(crate) fn retire_engine_only_scroll_tracks(&mut self) {
         self.retire_scroll_axes_where(|tree, node, owner, seat| {
             !tree
@@ -3419,12 +3426,6 @@ impl UiTree {
         for id in nodes {
             self.stop_inertial_scroll_at(id);
         }
-    }
-
-    pub(crate) fn stop_blocked_scroll(&mut self, root: NodeId) {
-        self.retire_scroll_axes_where(|tree, id, owner, seat| {
-            owner.root() == root && !tree.scroll_target_eligible(root, seat.seat, id)
-        });
     }
 
     fn retire_scroll_axes_where(

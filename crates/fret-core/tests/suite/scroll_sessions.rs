@@ -761,3 +761,113 @@ fn explicit_pan_uses_its_seat_and_rejects_a_conflicting_device_mapping() {
     );
     assert_eq!(tree.scroll_offset(root), before);
 }
+
+#[test]
+fn pointer_trap_retires_controller_scroll_lease_only_for_the_blocked_seat() {
+    use fret_core::{FocusMode, behaviors::FocusScope};
+    let (mut tree, root) = page();
+    let trap = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            sized(10.0, 10.0).with(|style| style.focus_mode = FocusMode::All),
+        )
+        .unwrap();
+    layout(&mut tree);
+    let lease = tree.acquire_scroll_write_lease(root, root, 1).unwrap();
+    tree.set_focus_scope(
+        trap,
+        Some(FocusScope {
+            trap_pointer: true,
+            ..Default::default()
+        }),
+    );
+    assert!(tree.set_focus_for_seat(root, SeatId(2), trap));
+    tree.reconcile_pointer_hover(root);
+    assert_eq!(tree.scroll_write_lease(root, 1), Some(lease));
+    assert!(tree.set_focus_in(root, trap));
+    tree.reconcile_pointer_hover(root);
+    assert_eq!(tree.scroll_write_lease(root, 1), None);
+    assert!(!tree.write_leased_scroll(lease, 10.0));
+}
+
+#[test]
+fn unfocused_secondary_surface_loses_its_scroll_lease_when_a_persistent_trap_opens() {
+    use fret_core::behaviors::{FocusScope, OpenPresentation};
+    let (mut tree, secondary) = page();
+    layout(&mut tree);
+    let primary = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let _ = tree.dispatch(
+        primary,
+        PointerPhase::Move([8.0, 0.0]).at(PointerId::Mouse, [5.0; 2]),
+        Default::default(),
+    );
+    let lease = tree
+        .acquire_scroll_write_lease(secondary, secondary, 1)
+        .unwrap();
+    let overlay = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.set_focus_scope(
+        overlay,
+        Some(FocusScope {
+            trap_pointer: true,
+            ..Default::default()
+        }),
+    );
+    tree.open_presentation(OpenPresentation::surface(
+        secondary,
+        Layer::new(overlay, LayerKind::Persistent),
+    ))
+    .unwrap();
+    assert!(tree.focused_seats().next().is_none());
+    assert_eq!(tree.scroll_write_lease(secondary, 1), None);
+    assert!(!tree.write_leased_scroll(lease, 20.0));
+}
+
+#[test]
+fn warmed_reconciliation_keeps_live_input_and_scroll_routes_without_allocations() {
+    use fret_core::{ActionId, EventKind, GamepadAxis};
+    let (mut tree, root) = page();
+    layout(&mut tree);
+    let target = tree.children(root)[0];
+    tree.set_event_actions(target, &[(EventKind::Pinch, ActionId(1))]);
+    let mouse = PointerId::Mouse;
+    for phase in [
+        PointerPhase::Move([10.0, 0.0]),
+        PointerPhase::Down(PointerButton::Middle),
+        PointerPhase::Pinch(0.1, ScrollPhase::Started),
+    ] {
+        let _ = tree.dispatch(root, phase.at(mouse, [10.0; 2]), Default::default());
+    }
+    let seat = SeatId(2);
+    let axis = GamepadAxis::LeftStickX;
+    let _ = tree.dispatch(
+        root,
+        InputEvent::GamepadAxis {
+            seat,
+            axis,
+            value: 1.0,
+        },
+        Default::default(),
+    );
+    let lease = tree.acquire_scroll_write_lease(root, root, 1).unwrap();
+    tree.reconcile_pointer_hover(root);
+    let measured = allocation_counter::measure(|| {
+        for _ in 0..32 {
+            tree.reconcile_pointer_hover(root);
+        }
+    });
+    assert_eq!(measured.count_total, 0);
+    assert_eq!(tree.scroll_write_lease(root, 1), Some(lease));
+    assert_eq!(tree.gamepad_axis(seat, axis), 1.0);
+    assert_eq!(
+        tree.active_pinch_target(root, InputDeviceId::DEFAULT, mouse),
+        Some(target)
+    );
+    assert!(tree.pointer_hovers(mouse, target));
+    let _ = tree.dispatch(
+        root,
+        PointerPhase::Up(PointerButton::Middle).at(mouse, [10.0; 2]),
+        Default::default(),
+    );
+    assert_eq!(tree.take_middle_click(root, mouse), Some(target));
+}

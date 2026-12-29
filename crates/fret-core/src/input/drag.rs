@@ -664,7 +664,7 @@ impl UiTree {
         } else {
             self.input.spring_load_targets.remove(&target);
         }
-        self.clear_spring_loads(|_, node| node == target);
+        self.clear_spring_loads(|_, _, node| node == target);
     }
 
     fn spring_target(
@@ -850,19 +850,16 @@ impl UiTree {
         None
     }
 
-    fn clear_spring_loads(&mut self, matches: impl Fn(&Self, NodeId) -> bool) {
+    fn clear_spring_loads(&mut self, matches: impl Fn(&Self, &ActiveTransfer, NodeId) -> bool) {
         if self.input.spring_load_targets.is_empty()
             && self.input.arena.transfers().next().is_none()
         {
             return;
         }
         for id in self.transfer_ids() {
-            if let Some(spring) = self
-                .input
-                .arena
-                .transfer(id)
-                .and_then(|transfer| transfer.spring)
-                && matches(self, spring.event.target.node)
+            if let Some(transfer) = self.input.arena.transfer(id)
+                && let Some(spring) = transfer.spring
+                && matches(self, transfer, spring.event.target.node)
                 && let Some(transfer) = self.input.arena.transfer_mut(id)
             {
                 transfer.spring = None;
@@ -1199,7 +1196,7 @@ impl UiTree {
         self.cancel_transfers_where(|tree, transfer| {
             tree.local_drag_source(&transfer.session) == Some(id)
         });
-        self.retire_drag_sources(id, false);
+        self.retire_drag_sources_where(|_, _, _, source| source == id);
         if let Some(payload) = payload {
             let kind = payload.kind;
             self.input
@@ -1319,7 +1316,7 @@ impl UiTree {
         };
         self.invalidate_auto_hit(id);
         self.invalidate_drop_destination(id);
-        self.clear_transfer_overs(|_, target| target == id);
+        self.clear_transfer_overs(|_, _, target| target == id);
         if self.input.file_hover.is_some() {
             self.invalidate_pointer_geometry();
             self.reconcile_active_pointer_hover();
@@ -1727,24 +1724,15 @@ impl UiTree {
         if let Some(source) = self.input.drag_sources.get_mut(&id) {
             source.registration = next_identity();
         }
-        self.retire_drag_sources(id, false);
+        self.retire_drag_sources_where(|_, _, _, source| source == id);
     }
 
-    pub(super) fn retire_drag_sources(&mut self, root: NodeId, subtree: bool) {
+    pub(super) fn retire_drag_sources_where(
+        &self,
+        retire: impl Fn(&Self, NodeId, SeatId, NodeId) -> bool,
+    ) {
         if let Some(inbox) = &self.input.drag_completions {
-            inbox.retire(|lease| {
-                lease.source.node == root || subtree && self.is_within(lease.source.node, root)
-            });
-        }
-    }
-
-    pub(super) fn retire_engine_only_drag_sources(&self) {
-        if let Some(inbox) = &self.input.drag_completions {
-            inbox.retire(|lease| {
-                !self
-                    .input_route_policy_for_seat(lease.surface, lease.seat, lease.source.node)
-                    .allows_ui()
-            });
+            inbox.retire(|lease| retire(self, lease.surface, lease.seat, lease.source.node));
         }
     }
 
@@ -1827,13 +1815,16 @@ impl UiTree {
         !ids.is_empty()
     }
 
-    pub(super) fn clear_transfer_overs(&mut self, matches: impl Fn(&Self, NodeId) -> bool) {
+    pub(super) fn clear_transfer_overs(
+        &mut self,
+        matches: impl Fn(&Self, &ActiveTransfer, NodeId) -> bool,
+    ) {
         self.clear_spring_loads(&matches);
         let ids: SmallVec<[_; GestureArena::MAX_SEQUENCES]> = self
             .input
             .arena
             .transfers()
-            .filter_map(|(id, transfer)| matches(self, transfer.over?.0).then_some(id))
+            .filter_map(|(id, transfer)| matches(self, transfer, transfer.over?.0).then_some(id))
             .collect();
         for id in ids {
             self.set_transfer_over(id, None);

@@ -4,10 +4,13 @@ use smallvec::SmallVec;
 
 use crate::{
     ActiveInputDevice, NavDirection, NodeId, SeatId, UiTree,
-    behaviors::wake::{InputClock, OneShotDeadline},
+    behaviors::{
+        scope::FocusRoute,
+        wake::{InputClock, OneShotDeadline},
+    },
 };
 
-use super::{InputEvent, InputResponse};
+use super::{InputEvent, InputResponse, ReconcileScope};
 
 /// Normalized stick axes (positive Y points down) and analog triggers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -131,6 +134,9 @@ pub(super) struct Gamepads {
 #[derive(Debug, Default)]
 struct AxisState {
     surface: NodeId,
+    // Intentional navigation transfers the hold. Lifecycle recovery leaves the
+    // retiring route here until reconciliation cancels its outstanding samples.
+    target: Option<FocusRoute>,
     values: [f32; 6],
     stick: Option<NavDirection>,
     stick_pending: bool,
@@ -320,10 +326,11 @@ impl UiTree {
         &mut self,
         root: NodeId,
         seat: SeatId,
-    ) -> Option<crate::InputRoutePolicy> {
-        let policy = self.focused_input_route_policy(root, seat);
+    ) -> Option<(FocusRoute, crate::InputRoutePolicy)> {
+        let route = self.focused_input_route(root, seat);
+        let policy = self.input_route_policy_for_seat(root, seat, route.node());
         if self.is_available(root) && self.window_has_focus(root) && policy.allows_ui() {
-            return Some(policy);
+            return Some((route, policy));
         }
         if let Some(state) = self
             .input
@@ -337,12 +344,31 @@ impl UiTree {
         None
     }
 
-    fn gamepad_state_on(&mut self, root: NodeId, seat: SeatId) -> &mut AxisState {
+    pub(crate) fn retarget_gamepad_navigation(&mut self, root: NodeId, seat: SeatId) {
+        if self.input.gamepads.states.is_empty() {
+            return;
+        }
+        let target = self.focused_input_route(root, seat);
+        if let Some(state) = self.input.gamepads.states.get_mut(&seat)
+            && state.surface == root
+            && state.target.is_some()
+        {
+            state.target = Some(target);
+        }
+    }
+
+    fn gamepad_state_on(
+        &mut self,
+        root: NodeId,
+        seat: SeatId,
+        target: FocusRoute,
+    ) -> &mut AxisState {
         let state = self.input.gamepads.states.entry(seat).or_default();
         if state.surface != root {
             state.surface = root;
             state.reset();
         }
+        state.target = Some(target);
         state
     }
 
@@ -353,13 +379,13 @@ impl UiTree {
         axis: GamepadAxis,
         value: f32,
     ) -> InputResponse {
-        let Some(policy) = self.gamepad_sample_policy(root, seat) else {
+        let Some((target, policy)) = self.gamepad_sample_policy(root, seat) else {
             return InputResponse::default();
         };
         let value = axis.sanitize(value);
         // A fresh identical sample can be intentional after snap-back suppression.
         if value != 0.0 || self.input.gamepads.states.contains_key(&seat) {
-            let state = self.gamepad_state_on(root, seat);
+            let state = self.gamepad_state_on(root, seat, target);
             state.stick_pending |= axis.navigates()
                 && (state.values[axis as usize] != value || state.snap_back.is_some());
             state.values[axis as usize] = value;
@@ -373,7 +399,7 @@ impl UiTree {
         seat: SeatId,
         direction: Option<NavDirection>,
     ) -> InputResponse {
-        let Some(policy) = self.gamepad_sample_policy(root, seat) else {
+        let Some((target, policy)) = self.gamepad_sample_policy(root, seat) else {
             return InputResponse::default();
         };
         if direction.is_some()
@@ -384,7 +410,7 @@ impl UiTree {
                 .get(&seat)
                 .is_some_and(|state| state.surface == root)
         {
-            let state = self.gamepad_state_on(root, seat);
+            let state = self.gamepad_state_on(root, seat, target);
             if state.digital != direction {
                 state.digital = direction;
                 state.hold = None;
@@ -452,7 +478,7 @@ impl UiTree {
         frame_delta: Duration,
         mut dispatch: impl FnMut(&mut Self, NodeId, InputEvent) -> InputResponse,
     ) -> bool {
-        self.retire_engine_only_gamepad_axes();
+        self.reconcile_gamepad_axes(ReconcileScope::Unavailable);
         let clock = NavigationClock {
             sample: self.input_clock(),
             frame_delta,
@@ -492,20 +518,32 @@ impl UiTree {
                         seat,
                     },
                 );
+                self.retarget_gamepad_navigation(root, seat);
                 changed |= response.consumed || switched;
             }
         }
         changed
     }
 
-    pub(crate) fn retire_engine_only_gamepad_axes(&mut self) {
+    pub(super) fn reconcile_gamepad_axes(&mut self, scope: ReconcileScope) {
         let mut states = std::mem::take(&mut self.input.gamepads.states);
         for (&seat, state) in &mut states {
-            if (state.pending() || state.values != [0.0; 6] || state.hold.is_some())
-                && !self
-                    .focused_input_route_policy(state.surface, seat)
-                    .allows_ui()
-            {
+            let Some(target) = state.target else { continue };
+            let root = state.surface;
+            let invalid = match scope {
+                ReconcileScope::Target { .. } => {
+                    scope.targets(self, root) || scope.targets(self, target.node())
+                }
+                ReconcileScope::RoutePolicy | ReconcileScope::Unavailable => {
+                    !self.focused_input_route_policy(root, seat).allows_ui()
+                        || !self
+                            .input_route_policy_for_seat(root, seat, target.node())
+                            .allows_ui()
+                        || scope == ReconcileScope::Unavailable
+                            && (!self.window_has_focus(root) || !target.available(self, root, seat))
+                }
+            };
+            if invalid {
                 state.reset();
             }
         }

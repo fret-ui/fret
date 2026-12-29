@@ -1,6 +1,6 @@
 use super::{
     CueTrigger, CursorIcon, HitFilter, HoverKey, InputDeviceId, InputPath, PointerId,
-    PointerPosition, take_by,
+    PointerPosition, ReconcileScope, take_by,
 };
 use crate::EventKind;
 use crate::{NodeId, OccupantId, PseudoState, SeatId, UiTree, behaviors::Interaction};
@@ -489,16 +489,19 @@ impl UiTree {
         {
             position.hit = hit;
         }
-        let target = hit.filter(|&hit| {
-            self.pointer_hover_eligible_for_device(device, id)
-                && (self.can_interact_for_seat(root, seat, hit, Interaction::Pointer)
-                    || self.is_corridor_menu_anchor(key, hit))
-        });
         let mut path = std::mem::take(&mut self.input.hover_path);
         path.clear();
-        if let Some(target) = target {
+        if let Some(target) = hit.filter(|_| self.pointer_hover_eligible_for_device(device, id)) {
+            // Pickability controls the leaf only. Ignore-self containers still receive
+            // hover, but propagation cannot cross a trap or an engine-owned ancestor.
             self.route(root, target, &mut path);
             self.stop_pointer_bubble(&mut path);
+            if let Some(end) = path
+                .iter()
+                .position(|&node| !self.hover_node_allowed(key, seat, node))
+            {
+                path.truncate(end);
+            }
         }
         self.update_hover(key, path, point);
     }
@@ -669,17 +672,72 @@ impl UiTree {
         }
     }
 
-    pub(super) fn clear_engine_only_hovers(&mut self) {
-        while let Some(key) = self.input.hovers.iter().find_map(|(key, path)| {
-            let target = *path.first()?;
-            let seat = self.pointer_device_seat(key.device);
-            (!self
-                .input_route_policy_for_seat(key.root, seat, target)
-                .allows_ui())
-            .then_some(*key)
-        }) {
+    fn hover_node_allowed(&self, key: HoverKey, seat: SeatId, node: NodeId) -> bool {
+        self.input_route_policy_for_seat(key.root, seat, node)
+            .allows_ui()
+            && (self.can_interact_for_seat(key.root, seat, node, Interaction::Pointer)
+                || self.is_corridor_menu_anchor(key, node))
+    }
+
+    /// Revoke stale routes even while capture or a filtered hit defers picking.
+    /// Never synthesize a new hit here. Geometry reconciliation owns entry.
+    pub(super) fn reconcile_hover_routes(&mut self, scope: ReconcileScope) {
+        while let Some((index, keep)) =
+            self.input
+                .hovers
+                .iter()
+                .enumerate()
+                .find_map(|(index, (key, path))| {
+                    let seat = self.pointer_device_seat(key.device);
+                    let keep = match scope {
+                        ReconcileScope::Target { .. } => (scope.targets(self, key.root)
+                            || path.iter().any(|&node| scope.targets(self, node)))
+                        .then_some(0)?,
+                        ReconcileScope::RoutePolicy | ReconcileScope::Unavailable => path
+                            .iter()
+                            .position(|&node| !self.hover_node_allowed(*key, seat, node))?,
+                    };
+                    Some((index, keep))
+                })
+        {
+            let (key, old) = &self.input.hovers[index];
+            let key = *key;
             let point = self.pointer_point_for(key).unwrap_or_default();
-            self.hover_at_for(key, point, None);
+            // Disabled geometry still supplies the cursor. Only an engine handoff
+            // discards the accepted hit along with the UI route.
+            let seat = self.pointer_device_seat(key.device);
+            if keep == 0
+                && !self
+                    .input_route_policy_for_seat(key.root, seat, old[0])
+                    .allows_ui()
+            {
+                self.hover_at_for(key, point, None);
+            } else {
+                let mut path = std::mem::take(&mut self.input.hover_path);
+                path.clear();
+                path.extend_from_slice(&old[..keep]);
+                self.update_hover(key, path, point);
+            }
+        }
+        // A disabled hit can still supply a cursor without an active hover path.
+        if matches!(
+            scope,
+            ReconcileScope::RoutePolicy | ReconcileScope::Unavailable
+        ) {
+            for index in 0..self.input.pointer_positions.len() {
+                let position = &self.input.pointer_positions[index];
+                if let Some(hit) = position.hit
+                    && !self
+                        .input_route_policy_for_seat(
+                            position.root,
+                            self.pointer_device_seat(position.device),
+                            hit,
+                        )
+                        .allows_ui()
+                {
+                    self.input.pointer_positions[index].hit = None;
+                }
+            }
         }
     }
 

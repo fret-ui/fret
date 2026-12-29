@@ -7,7 +7,7 @@ use crate::{
 };
 
 use super::hover::FilteredHoverTarget;
-use super::{DragKindId, HitFilter, InputResponse, UiAction};
+use super::{DragKindId, HitFilter, InputResponse, ReconcileScope, UiAction};
 
 /// Metadata supplied before the host requests any drag payload.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -242,14 +242,22 @@ impl UiTree {
         }
     }
 
-    pub(super) fn clear_file_hover_in(&mut self, contains: impl Fn(&Self, NodeId) -> bool) {
-        if let Some(mut hover) = self.input.file_hover.clone() {
-            if contains(self, hover.root) {
-                self.set_file_hover(None);
-            } else if hover.target.is_some_and(|target| contains(self, target)) {
-                hover.target = None;
-                self.set_file_hover(Some(hover));
-            }
+    pub(super) fn reconcile_file_target(&mut self, scope: ReconcileScope) {
+        let Some(hover) = &self.input.file_hover else {
+            return;
+        };
+        // Keep the offer and its filtered position when only the receiver is lost.
+        if scope.targets(self, hover.root)
+            || scope == ReconcileScope::Unavailable && !self.is_available(hover.root)
+        {
+            self.set_file_hover(None);
+        } else if hover
+            .target
+            .is_some_and(|node| scope.rejects_pointer(self, hover.root, SeatId::PRIMARY, node))
+        {
+            let mut over = hover.clone();
+            over.target = None;
+            self.set_file_hover(Some(over));
         }
     }
 

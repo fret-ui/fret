@@ -1064,12 +1064,7 @@ impl UiTree {
     pub(crate) fn prune_key_chord(&mut self) -> bool {
         let mut changed = false;
         for index in (0..self.input.keymap.pending.len()).rev() {
-            let context_live = {
-                let context = &self.input.keymap.pending[index].context;
-                self.shortcuts_accept_input(context.surface, context.seat)
-                    && self.can_restore_command_target(context.surface, context.target, &[])
-                    && context.is_valid_in(self)
-            };
+            let context_live = self.chord_route_live(&self.input.keymap.pending[index].context);
             if !context_live {
                 let removed = self.remove_pending_chord(index);
                 self.request_anim_frame(removed.context.surface);
@@ -1117,7 +1112,9 @@ impl UiTree {
     pub(crate) fn cancel_key_chord_in_route(&mut self, node: NodeId) {
         self.discard_key_chords(|tree, pending| {
             let context = &pending.context;
-            context.focus() == Some(node) || tree.keymap_route(context).any(|routed| node == routed)
+            context.focus() == Some(node)
+                || context.surface == node
+                || tree.keymap_ancestors(context).any(|routed| node == routed)
         });
     }
 
@@ -1162,14 +1159,19 @@ impl UiTree {
         }
     }
 
-    fn keymap_route(&self, context: &CommandContext) -> impl Iterator<Item = NodeId> {
+    // Route membership needs no visited set. Only ranking candidates requires
+    // deduplication when several portal openers share ancestors.
+    fn keymap_ancestors(&self, context: &CommandContext) -> impl Iterator<Item = NodeId> {
         let surface = context.surface;
+        successors(Some(context), |context| context.opener()).flat_map(move |context| {
+            self.routed_ancestors(surface, context.target)
+                .take_while(move |&node| node != surface)
+        })
+    }
+
+    fn keymap_route(&self, context: &CommandContext) -> impl Iterator<Item = NodeId> {
         let mut visited = InputPath::new();
-        successors(Some(context), |context| context.opener())
-            .flat_map(move |context| {
-                self.routed_ancestors(surface, context.target)
-                    .take_while(move |&node| node != surface)
-            })
+        self.keymap_ancestors(context)
             .filter(move |&node| {
                 if visited.contains(&node) {
                     return false;
@@ -1177,7 +1179,7 @@ impl UiTree {
                 visited.push(node);
                 true
             })
-            .chain(std::iter::once(surface))
+            .chain(std::iter::once(context.surface))
     }
 
     fn key_candidates<'tree, 'context>(
@@ -1188,6 +1190,16 @@ impl UiTree {
         editing: bool,
     ) -> impl Iterator<Item = Candidate<'tree>> + use<'tree, 'context> {
         let ShortcutSource { map, commands, .. } = source;
+        // An overlay can display a route captured before it opened. Never widen
+        // a scoped snapshot when the current blocker belongs to another opening.
+        let boundary = context.layer.map(|layer| {
+            self.shortcut_boundary(context.surface, Some(context.target))
+                .filter(|&root| self.scope_contains(root, layer))
+                .unwrap_or(layer)
+        });
+        let in_scope = move |node| {
+            context.global_shortcuts || boundary.is_some_and(|root| self.scope_contains(root, node))
+        };
         let build =
             move |binding: &'tree KeyBinding, id: BindingId, mount_depth, unscoped, registered| {
                 if editing && !binding.allow_in_text_input
@@ -1206,13 +1218,7 @@ impl UiTree {
                         .tags
                         .iter()
                         .zip(&context.tag_sources)
-                        .position(|(candidate, source)| {
-                            candidate == tag
-                                && (context.global_shortcuts
-                                    || context
-                                        .layer
-                                        .is_some_and(|layer| self.scope_contains(layer, source.0)))
-                        })
+                        .position(|(candidate, source)| candidate == tag && in_scope(source.0))
                         .map(|index| context.tags.len() - index)?,
                     None if unscoped => 0,
                     None => return None,
@@ -1249,10 +1255,7 @@ impl UiTree {
                     .mounts
                     .get(&node)
                     .filter(|installed| installed.is_live())?;
-                let unscoped = context.global_shortcuts
-                    || context
-                        .layer
-                        .is_some_and(|layer| self.scope_contains(layer, node));
+                let unscoped = in_scope(node);
                 Some((depth, node, installed, unscoped))
             })
             .flat_map(move |(depth, node, installed, unscoped)| {
@@ -1921,11 +1924,19 @@ impl UiTree {
         .then_some(binding)
     }
 
-    fn pending_chord_is_live(&self, pending: &PendingChord) -> bool {
-        let context = &pending.context;
+    fn chord_route_live(&self, context: &CommandContext) -> bool {
         self.shortcuts_accept_input(context.surface, context.seat)
+            && self
+                .input_route_policy_for_seat(context.surface, context.seat, context.target)
+                .allows_ui()
+            && self.global_shortcuts_allowed(context.surface, Some(context.target))
+                == context.global_shortcuts
             && self.can_restore_command_target(context.surface, context.target, &[])
             && context.is_valid_in(self)
+    }
+
+    fn pending_chord_is_live(&self, pending: &PendingChord) -> bool {
+        self.chord_route_live(&pending.context)
             && pending
                 .candidates
                 .iter()

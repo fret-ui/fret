@@ -1063,7 +1063,7 @@ impl UiTree {
         occupant.is_live_in(self).then_some(occupant.node)
     }
 
-    fn focus_scope_policy(&self, node: NodeId) -> ScopePolicy {
+    pub(super) fn focus_scope_policy(&self, node: NodeId) -> ScopePolicy {
         self.live_scope_at(node, ScopeKind::FocusScope)
             .map_or_else(ScopePolicy::default, |scope| scope.policy)
     }
@@ -1414,7 +1414,8 @@ impl UiTree {
         } else {
             None
         };
-        let pointer_scope = self.pointer_scope_for_seat(root, seat);
+        let old_surface = self.focus_surface(seat).unwrap_or(root);
+        let pointer_scopes = self.focus_pointer_scopes(old_surface, seat);
         let live_root = self.kind(root).is_some();
         if id.is_some()
             && self
@@ -1516,9 +1517,13 @@ impl UiTree {
         if changed {
             self.clear_space_press_where(|_, _, press_seat, _| press_seat.seat == seat);
         }
-        if (changed || surface_changed) && pointer_scope != self.pointer_scope_for_seat(root, seat)
-        {
-            self.invalidate_pointer_geometry();
+        if changed || surface_changed {
+            if cause != FocusCause::Restored {
+                self.retarget_gamepad_navigation(root, seat);
+            }
+            if pointer_scopes != self.focus_pointer_scopes(root, seat) {
+                self.invalidate_pointer_geometry();
+            }
         }
         if changed
             && cause != FocusCause::Restored
@@ -1640,7 +1645,7 @@ impl UiTree {
             let scope = match intent {
                 Interaction::Pointer => None,
                 Interaction::Restore => self.keyboard_layer_after_close(root, Some(id), &[]),
-                _ => self.focus_trap_in(root, self.keyboard_layer_after_close(root, Some(id), &[]), self.focused_for_seat(seat), Some(id)),
+                _ => self.focus_boundary(root, seat, Some(id)),
             };
             if intent == Interaction::Pointer && !self.pointer_layer_allows(root, seat, id) { return false; }
             let opener = intent == Interaction::Activate && self.top_interactive_overlay_for(root, Some(id))
@@ -1657,33 +1662,8 @@ impl UiTree {
                     && (!self.layers.is_layer_root(node) || self.layer_interaction_is_live(node))
             }) && reachable && scope.is_none_or(|scope| self.scope_contains(scope, id))
         };
-        fn pointer_layer_allows(&self, root: NodeId, seat: SeatId, id: NodeId) -> bool = {
-            let overlay = self.interactive_layers(root).rfind(|layer| self.layer_matches_mount(*layer, Some(id))
-                && self.layer_applies_with_global_scope(root, *layer)
-                && (self.layer_scope_policy(layer.root).is_some_and(|policy| policy.pointer) || self.is_within(id, layer.root)));
-            overlay.is_none_or(|layer| self.layer_contains_hit(layer, id)
-                || layer.kind == LayerKind::Menu && self.is_menu_toggle_opener(layer.root, id))
-                && self.pointer_scope_for_seat(root, seat).is_none_or(|scope| self.is_within(id, scope))
-        };
-        pub(crate) fn pointer_scope_for_seat(&self, root: NodeId, seat: SeatId) -> Option<NodeId> = {
-            let blocking = self.interactive_layers(root).rfind(|layer| self.layer_local_extent(layer.root).is_none()
-                && (self.layer_scope_policy(layer.root).is_some_and(|policy| policy.pointer) || self.scope_traps_pointer(layer.root)));
-            let scope = self.focused_for_seat(seat).filter(|&id| {
-                (self.is_within(id, root) || self.layers.surface(self.routed_root(id)) == Some(root))
-                    && self.is_available(id) && blocking.is_none_or(|layer| self.layer_contains_hit(layer, id))
-                    && !self.layers.is_placement_hidden(self.routed_root(id))
-                    && self.mount_scope(id).is_none()
-                    && self.portal_modal_panel(self.routed_root(id)).is_none()
-            }).and_then(|id| self.scopes(id).find(|&(scope, _)| self.scope_traps_pointer(scope)
-                && (self.is_within(scope, root) || self.layers.surface(self.routed_root(scope)) == Some(root)))).map(|(id, _)| id);
-            scope.or_else(|| blocking.filter(|layer| self.scope_traps_pointer(layer.root)).map(|layer| layer.root))
-        };
-        fn scope_traps_pointer(&self, id: NodeId) -> bool = self.focus_scope_policy(id).pointer;
-        pub(crate) fn focus_trap(&self, root: NodeId, seat: SeatId) -> Option<NodeId> = {
-            let focused = self.focused_for_seat(seat);
-            let target = self.seat_scope_target(root, seat);
-            self.focus_trap_in(root, self.keyboard_layer_after_close(root, target, &[]), focused, target)
-        };
+        pub(crate) fn focus_trap(&self, root: NodeId, seat: SeatId) -> Option<NodeId> =
+            self.focus_boundary(root, seat, self.seat_scope_target(root, seat));
         pub(crate) fn can_restore_command_target(&self, root: NodeId, target: NodeId, closing: &[NodeId]) -> bool = {
             if !closing.is_empty()
                 && (self.surface_ancestors(target).chain(self.surface_ancestors(root)).any(|node| closing.contains(&node))
@@ -1692,20 +1672,6 @@ impl UiTree {
             }
             self.can_interact_in_scope(root, target, Interaction::Restore,
                 self.keyboard_layer_after_close(root, Some(target), closing))
-        };
-        fn focus_trap_in(&self, root: NodeId, layer: Option<NodeId>, focused: Option<NodeId>, target: Option<NodeId>) -> Option<NodeId> = {
-            if !self.is_available(root) { return None; }
-            focused.filter(|&id| self.anchor_presents_on(root, id))
-                .filter(|&id| layer.is_none_or(|scope| self.scope_contains(scope, id)))
-                .filter(|&id| !self.layers.is_placement_hidden(self.routed_root(id)))
-                .filter(|&id| self.ancestors(id).all(|node| self.available_style(node).is_some()))
-                .and_then(|id| self.scopes(id).find(|&(scope, _)| self.focus_scope_policy(scope).traps_tab
-                    && self.layers.layer(self.routed_root(scope)).is_none_or(|owner| {
-                        self.portal_modal_panel(owner.root).is_none() || self.layer_matches_mount(owner, target)
-                    })
-                    && self.mount_scope(scope).is_none_or(|owner| target.and_then(|node| self.mount_scope(node)) == Some(owner))
-                    && self.anchor_presents_on(root, scope)))
-                .map(|(id, _)| id).or(layer)
         };
         fn available_style(&self, id: NodeId) -> Option<&NodeFlags> =
             self.styles.flags.get(id).filter(|_| self.eligibility(id).is_interaction_branch());
@@ -1806,12 +1772,7 @@ impl UiTree {
                 .filter(|&id| !self.is_within(id, panel))
                 .and_then(|id| self.top_popover(root, Some(id)));
         }
-        let trap = self.focus_trap_in(
-            root,
-            self.layer_input_scope_for(root, current),
-            focused,
-            current,
-        );
+        let trap = self.focus_boundary(root, seat, current);
         let scope = trap.unwrap_or(root);
         let current = current.filter(|&id| {
             self.is_within(id, scope)

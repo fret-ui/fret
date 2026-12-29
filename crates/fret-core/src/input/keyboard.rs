@@ -7,7 +7,7 @@ use super::{
 use crate::EventKind;
 use crate::{
     InputRoutePolicy, NodeId, OccupantId, RoutingVerdict, UiTree,
-    behaviors::{DismissReason, Interaction, LayerKind},
+    behaviors::{DismissReason, Interaction, LayerKind, scope::FocusRoute},
     semantics::SemanticsRole,
     text::ImeCommitStamp,
     tree::accessors,
@@ -586,9 +586,12 @@ impl UiTree {
             self.switch_device(seat, device);
         }
         let scope = self.focus_trap(root, seat);
-        let allowed = |id| self.can_interact_for_seat(root, seat, id, Interaction::Focus);
-        let target = self.focused_for_seat(seat).filter(|&id| allowed(id));
-        let route_policy = self.focused_input_route_policy(root, seat);
+        let route = self.focused_input_route(root, seat);
+        let target = match route {
+            FocusRoute::Focused(node) => Some(node),
+            FocusRoute::Boundary(_) => None,
+        };
+        let route_policy = self.input_route_policy_for_seat(root, seat, route.node());
         if !route_policy.allows_ui()
             && scope.is_none()
             && matches!(
@@ -609,8 +612,16 @@ impl UiTree {
             };
         }
         let source = self.active_input_device_for_seat(seat).source();
-        if let Some(id) = target.or(scope).or(Some(root)).filter(|&id| allowed(id)) {
-            self.route(root, id, path);
+        // Navigation can enter a boxless boundary without making it an activation target.
+        if matches!(event, Navigate { .. }) {
+            if route_policy.allows_ui() && route.available(self, root, seat) {
+                self.route(root, route.node(), path);
+            }
+        } else {
+            let id = target.or(scope).unwrap_or(root);
+            if self.can_interact_for_seat(root, seat, id, Interaction::Focus) {
+                self.route(root, id, path);
+            }
         }
         if TRACE {
             self.trace_path(path);

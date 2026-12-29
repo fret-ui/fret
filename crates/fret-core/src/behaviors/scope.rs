@@ -34,6 +34,30 @@ pub enum ScopeKind {
     ActiveStack,
 }
 
+/// Navigation may start at a boxless boundary before the seat has a tab stop.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum FocusRoute {
+    Focused(NodeId),
+    Boundary(NodeId),
+}
+
+impl FocusRoute {
+    pub(crate) fn node(self) -> NodeId {
+        match self {
+            Self::Focused(node) | Self::Boundary(node) => node,
+        }
+    }
+
+    pub(crate) fn available(self, tree: &UiTree, surface: NodeId, seat: SeatId) -> bool {
+        let intent = match self {
+            Self::Focused(_) => super::Interaction::Restore,
+            Self::Boundary(_) => super::Interaction::Read,
+        };
+        !tree.eligibility(self.node()).is_disabled()
+            && tree.can_interact_for_seat(surface, seat, self.node(), intent)
+    }
+}
+
 /// Determines when the host may route input to its engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InputRoutePolicy {
@@ -853,17 +877,21 @@ impl UiTree {
         let mut next = self.nearest_scope(target);
         // A retained reparent cannot authorize a cycle through an old presentation edge.
         for _ in 0..self.scope_tree.len() {
-            let Some(scope) = next.and_then(|id| self.live_scope_record(id)) else {
+            let Some(scope) = next.and_then(|id| self.scope_record_for_seat(id, seat)) else {
                 break;
             };
             if scope.surface_root != Some(surface) {
                 break;
             }
-            if scope.active && scope.kind == ScopeKind::ActiveStack {
-                return self
-                    .scope_tree
-                    .seat_active_policy(scope.id, seat)
-                    .unwrap_or(scope.policy.input_route_policy);
+            // Disabled geometry can still own a cursor hit. A registered engine
+            // handoff must revoke that hit even when the stack cannot accept UI input.
+            if scope.kind == ScopeKind::ActiveStack
+                && (scope.active
+                    || scope.policy.input_route_policy == InputRoutePolicy::EngineOnly
+                        && self.interaction_mount_live(scope.node)
+                        && self.live_scope_at(scope.node, scope.kind).is_some())
+            {
+                return scope.policy.input_route_policy;
             }
             next = if scope.kind.is_presentation() {
                 // Policy follows the opener's current stack even if that stack was registered
@@ -885,22 +913,28 @@ impl UiTree {
         )
     }
 
+    pub(crate) fn focused_input_route(&self, surface: NodeId, seat: SeatId) -> FocusRoute {
+        if let Some(node) = self.focused_for_seat(seat).filter(|&node| {
+            self.can_interact_for_seat(surface, seat, node, super::Interaction::Focus)
+        }) {
+            return FocusRoute::Focused(node);
+        }
+        FocusRoute::Boundary(
+            self.focus_trap(surface, seat)
+                .or_else(|| self.seat_scope_target(surface, seat))
+                .unwrap_or(surface),
+        )
+    }
+
     pub(crate) fn focused_input_route_policy(
         &self,
         surface: NodeId,
         seat: SeatId,
     ) -> InputRoutePolicy {
-        let target = self.focused_for_seat(seat).filter(|&node| {
-            self.can_interact_for_seat(surface, seat, node, super::Interaction::Focus)
-        });
-        let trap = self.focus_trap(surface, seat);
         self.input_route_policy_for_seat(
             surface,
             seat,
-            target
-                .or(trap)
-                .or_else(|| self.seat_scope_target(surface, seat))
-                .unwrap_or(surface),
+            self.focused_input_route(surface, seat).node(),
         )
     }
 
@@ -1221,13 +1255,15 @@ impl UiTree {
             .flatten()
     }
 
+    fn mount_contains_target(&self, mount: Option<NodeId>, target: Option<NodeId>) -> bool {
+        mount.is_none_or(|owner| target.and_then(|node| self.mount_scope(node)) == Some(owner))
+    }
+
     pub(crate) fn layer_matches_mount(&self, layer: Layer, target: Option<NodeId>) -> bool {
         let Some(scope) = self.scope_tree.presentation(layer.root) else {
             return true;
         };
-        scope
-            .mount_scope
-            .is_none_or(|owner| target.and_then(|node| self.mount_scope(node)) == Some(owner))
+        self.mount_contains_target(scope.mount_scope, target)
             && scope.modal_panel.is_none_or(|panel| {
                 target.is_some_and(|node| {
                     self.surface_ancestors(node)
@@ -1424,9 +1460,128 @@ impl UiTree {
         .then_some(scope.node)
     }
 
+    /// Focus can narrow the presentation boundary. A surface-wide pick without a
+    /// target must never lift a local trap onto a sibling mount or panel.
+    fn focused_boundary(
+        &self,
+        surface: NodeId,
+        seat: SeatId,
+        target: Option<NodeId>,
+        boundary: Option<NodeId>,
+        traps: impl Fn(ScopePolicy) -> bool,
+    ) -> Option<NodeId> {
+        let focused = self.focused_for_seat(seat)?;
+        if !self.anchor_presents_on(surface, focused)
+            || !self.is_available(focused)
+            || !self.interaction_mount_live(focused)
+            || self.layers().is_placement_hidden(self.routed_root(focused))
+            || boundary.is_some_and(|root| !self.scope_contains(root, focused))
+        {
+            return None;
+        }
+        self.ancestors(focused).find(|&node| {
+            self.live_scope_at(node, ScopeKind::FocusScope)
+                .is_some_and(|scope| {
+                    traps(scope.policy)
+                        && self.anchor_presents_on(surface, node)
+                        && self.mount_contains_target(self.mount_scope(node), target)
+                        && self
+                            .layers()
+                            .layer(self.routed_root(node))
+                            .is_none_or(|layer| self.layer_matches_mount(layer, target))
+                })
+        })
+    }
+
+    pub(super) fn focus_boundary(
+        &self,
+        surface: NodeId,
+        seat: SeatId,
+        target: Option<NodeId>,
+    ) -> Option<NodeId> {
+        if !self.is_available(surface) {
+            return None;
+        }
+        let layer = self.keyboard_layer_after_close(surface, target, &[]);
+        self.focused_boundary(surface, seat, target, layer, |policy| policy.traps_tab)
+            .or(layer)
+    }
+
+    pub(crate) fn pointer_boundary(
+        &self,
+        surface: NodeId,
+        seat: SeatId,
+        target: Option<NodeId>,
+    ) -> (Option<Layer>, Option<NodeId>) {
+        let layer = self.blocking_layer(surface, target, &[], |layer, policy| {
+            policy.pointer || self.focus_scope_policy(layer.root).pointer
+        });
+        // Picking walks interactive layers front to back. A containing layer can
+        // supersede a shield only if it is painted strictly above that shield.
+        if let (Some(blocker), Some(node)) = (layer, target)
+            && !self.layer_contains_hit(blocker, node)
+            && let Some(owner) = self.containing_layer(node)
+            && self
+                .interactive_layers(surface)
+                .rev()
+                .take_while(|candidate| candidate.root != blocker.root)
+                .any(|candidate| {
+                    candidate.root == owner
+                        && candidate.occlude
+                        && self.layer_matches_mount(candidate, target)
+                        && self.layer_applies_with_global_scope(surface, candidate)
+                        && self
+                            .portal_parent(candidate.root)
+                            .is_none_or(|_| self.modal_allows(surface, node))
+                })
+        {
+            return (None, None);
+        }
+        let trap = self
+            .focused_boundary(surface, seat, target, layer.map(|l| l.root), |policy| {
+                policy.pointer
+            })
+            .or_else(|| {
+                layer
+                    .filter(|l| self.focus_scope_policy(l.root).pointer)
+                    .map(|l| l.root)
+            });
+        (layer, trap)
+    }
+
+    /// Picking starts surface-wide, then narrows to the hit's mount or portal panel.
+    pub(super) fn focus_pointer_scopes(
+        &self,
+        surface: NodeId,
+        seat: SeatId,
+    ) -> [Option<NodeId>; 2] {
+        let global = self.pointer_boundary(surface, seat, None).1;
+        let local = self
+            .focused_for_seat(seat)
+            .and_then(|node| self.pointer_boundary(surface, seat, Some(node)).1);
+        [global, local]
+    }
+
+    pub(super) fn pointer_layer_allows(&self, surface: NodeId, seat: SeatId, node: NodeId) -> bool {
+        let (layer, trap) = self.pointer_boundary(surface, seat, Some(node));
+        layer.is_none_or(|layer| {
+            self.layer_contains_hit(layer, node)
+                || layer.kind == LayerKind::Menu && self.is_menu_toggle_opener(layer.root, node)
+        }) && trap.is_none_or(|scope| self.scope_contains(scope, node))
+    }
+
     pub(crate) fn global_shortcuts_allowed(&self, surface: NodeId, target: Option<NodeId>) -> bool {
+        self.shortcut_boundary(surface, target).is_none()
+    }
+
+    /// The governing layer may be an ancestor of the routed popover.
+    pub(crate) fn shortcut_boundary(
+        &self,
+        surface: NodeId,
+        target: Option<NodeId>,
+    ) -> Option<NodeId> {
         self.blocking_layer(surface, target, &[], |_, policy| policy.shortcut)
-            .is_none()
+            .map(|layer| layer.root)
     }
 
     pub(super) fn layer_is_blocking(

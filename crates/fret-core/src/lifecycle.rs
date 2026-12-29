@@ -141,10 +141,6 @@ impl UiTree {
                     self.recover_focus(root);
                     self.retire_node_input(root);
                 } else if matches!(transition, Transition::ModalOpened { .. }) {
-                    if let Some(surface) = self.layer_surface(root) {
-                        self.cancel_blocked_gestures(surface);
-                        self.stop_blocked_scroll(surface);
-                    }
                     self.cancel_unavailable_input();
                     if let Some(panel) = self.portal_modal_panel(root) {
                         self.clear_hovers(Some(panel));
@@ -199,10 +195,8 @@ impl UiTree {
     }
 
     pub(crate) fn retire_node_input(&mut self, root: NodeId) {
-        self.cancel_key_chord_in_route(root);
         self.remove_subtree_input(root);
         self.break_click_sequence_in(root);
-        self.cancel_surface_scroll(root);
         self.retire_tooltip_surface(root);
         self.invalidate_pointer_geometry();
     }
@@ -236,7 +230,6 @@ impl UiTree {
         if old_parent.is_some() {
             self.invalidate_command_scope(root);
         }
-        self.cancel_key_chord_in_route(root);
         let previous = self.routed_root(root);
         let next = new_parent
             .filter(|_| !self.layers.is_layer_root(root))
@@ -263,6 +256,7 @@ impl UiTree {
             self.cancel_text_edits_in(root);
             self.retire_node_input(root);
         } else {
+            self.cancel_key_chord_in_route(root);
             if old_parent.is_some() {
                 self.cancel_presses_in(root);
                 self.break_click_sequence_in(root);

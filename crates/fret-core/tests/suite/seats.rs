@@ -1311,3 +1311,101 @@ fn nested_popover_pending_outside_press_shields_ancestor_layer_from_blur_dismiss
     );
     let _ = dialog_btn;
 }
+
+#[test]
+fn stick_and_digital_navigation_can_enter_an_unfocused_boundary() {
+    use fret_core::{GamepadAxis, behaviors::OpenPresentation, layout::Display};
+    for layer in [Some(LayerKind::Modal), Some(LayerKind::Menu), None] {
+        for (seat, digital) in [(P1, false), (P1, true), (P2, false), (P2, true)] {
+            let mut tree = UiTree::new();
+            let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+            let scope = if let Some(kind) = layer {
+                let overlay = tree.spawn(NodeKind::Box, NodeStyle::default());
+                tree.open_presentation(OpenPresentation::surface(
+                    surface,
+                    Layer::new(overlay, kind),
+                ))
+                .unwrap();
+                overlay
+            } else {
+                tree.node_mut(surface)
+                    .unwrap()
+                    .edit_style(|style| style.display = Display::Contents)
+                    .unwrap();
+                surface
+            };
+            // Realize a tab stop after opening, when the seat still has no focus.
+            let item = child(&mut tree, scope, 10.0);
+            tree.clear_focus_for_seat(seat);
+            assert_eq!(tree.focused_for_seat(seat), None);
+            let sample = if digital {
+                InputEvent::GamepadNavigationHold {
+                    seat,
+                    direction: Some(NavDirection::Right),
+                }
+            } else {
+                InputEvent::GamepadAxis {
+                    seat,
+                    axis: GamepadAxis::LeftStickX,
+                    value: 1.0,
+                }
+            };
+            let _ = tree.dispatch(surface, sample, Default::default());
+            tree.reconcile_pointer_hover(surface);
+            let _ = tree.tick_animations(0.0);
+            assert_eq!(
+                tree.focused_for_seat(seat),
+                Some(item),
+                "{layer:?} {seat:?} digital={digital}"
+            );
+        }
+    }
+}
+
+#[test]
+fn held_navigation_follows_intentional_focus_but_stops_at_recovery() {
+    use fret_core::GamepadAxis;
+    for programmatic in [false, true] {
+        let mut tree = UiTree::new();
+        let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+        tree.node_mut(surface)
+            .unwrap()
+            .set_bounds(Rect::new(0.0, 0.0, 100.0, 20.0))
+            .unwrap();
+        let [a, b, c, recovery] = [0.0, 20.0, 40.0, 60.0].map(|x| child(&mut tree, surface, x));
+        let axis = GamepadAxis::LeftStickX;
+        assert!(tree.set_focus_for_seat(surface, P2, a));
+        tree.sample_frame_time(0);
+        let _ = tree.dispatch(
+            surface,
+            InputEvent::GamepadAxis {
+                seat: P2,
+                axis,
+                value: 1.0,
+            },
+            Default::default(),
+        );
+        if programmatic {
+            assert!(tree.set_focus_for_seat(surface, P2, b));
+        } else {
+            let _ = tree.tick_animations(0.0);
+        }
+        assert_eq!(tree.focused_for_seat(P2), Some(b));
+        tree.set_pseudo_state(a, PseudoState::DISABLED, true);
+        assert_eq!(tree.gamepad_axis(P2, axis), 1.0);
+        tree.sample_frame_time(400_000_000);
+        let _ = tree.tick_animations(0.0);
+        assert_eq!(tree.focused_for_seat(P2), Some(c));
+        tree.set_pseudo_state(b, PseudoState::DISABLED, true);
+        assert_eq!(tree.gamepad_axis(P2, axis), 1.0);
+        tree.set_focus_recovery(
+            c,
+            FocusRecovery {
+                target: Some(recovery),
+            },
+        );
+        tree.set_pseudo_state(c, PseudoState::DISABLED, true);
+        assert_eq!(tree.focused_for_seat(P2), Some(recovery));
+        assert_eq!(tree.gamepad_axis(P2, axis), 0.0);
+    }
+}

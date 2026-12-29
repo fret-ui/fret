@@ -4,7 +4,7 @@ use super::{
     ButtonPress, ButtonState, Capture, CaptureIntercept, CaptureMode, ChangeReason, CueTrigger,
     GestureSlop, HoverKey, HoverTracking, InputDeviceId, InputEvent, InputFilters, InputOrigin,
     InputPath, InputResponse, PhysicalSequenceId, PointerButton, PointerCapture, PointerId,
-    PointerInput, PointerLockCursor, PointerPhase, PointerSequenceKey, Press,
+    PointerInput, PointerLockCursor, PointerPhase, PointerSequenceKey, Press, ReconcileScope,
     ReleasedPointerCapture, RoutingReason, ScrollDecision, ScrollPhase,
     arena::{
         ArenaCandidateId, CandidateState, GestureDelivery, GestureEvents, GestureId, GestureSpec,
@@ -196,7 +196,7 @@ pub(super) struct PointerPress {
 enum PointerPressKind {
     Dismiss(DismissPress),
     Middle {
-        target: NodeId,
+        target: OccupantId,
         start: [f32; 2],
         released: bool,
     },
@@ -447,9 +447,43 @@ impl UiTree {
                 target,
                 released: true,
                 ..
-            } => Some(target),
+            } if self.middle_target_live(surface, device, target) => Some(target.node),
             _ => None,
         }
+    }
+
+    fn middle_target_live(
+        &self,
+        surface: NodeId,
+        device: InputDeviceId,
+        target: OccupantId,
+    ) -> bool {
+        target.is_live_in(self)
+            && !ReconcileScope::Unavailable.rejects_pointer(
+                self,
+                surface,
+                self.pointer_device_seat(device),
+                target.node,
+            )
+    }
+
+    fn reconcile_middle_presses(&mut self, scope: ReconcileScope) {
+        // Dismissal presses are owned by the opening until its dismissal settles.
+        let mut presses = std::mem::take(&mut self.input.outside_presses);
+        presses.retain(|press| match press.kind {
+            PointerPressKind::Dismiss(_) => true,
+            PointerPressKind::Middle { target, .. } => {
+                target.is_live_in(self)
+                    && !scope.targets(self, press.surface)
+                    && !scope.rejects_pointer(
+                        self,
+                        press.surface,
+                        self.pointer_device_seat(press.device),
+                        target.node,
+                    )
+            }
+        });
+        self.input.outside_presses = presses;
     }
 
     fn take_middle_press(
@@ -1471,7 +1505,7 @@ impl UiTree {
                 || match press.kind {
                     PointerPressKind::Dismiss(press) => self.layer_mount(press.root) != Some(mount),
                     PointerPressKind::Middle { target, .. } => {
-                        self.mount_scope(target) != Some(mount)
+                        self.mount_scope(target.node) != Some(mount)
                     }
                 }
         });
@@ -1504,16 +1538,20 @@ impl UiTree {
             session.surface == surface && session.device == device && session.pointer == pointer
         })?;
         let target = session.target?;
-        (target.is_live_in(self)
+        self.pinch_target_live(session, target)
+            .then_some(target.node)
+    }
+
+    fn pinch_target_live(&self, session: &PinchSession, target: OccupantId) -> bool {
+        target.is_live_in(self)
             && self.is_seat_stamp_live(session.seat)
-            && self.pointer_device_seat(device) == session.seat.seat
-            && self.can_interact_for_seat(
-                surface,
+            && self.pointer_device_seat(session.device) == session.seat.seat
+            && !ReconcileScope::Unavailable.rejects_pointer(
+                self,
+                session.surface,
                 session.seat.seat,
                 target.node,
-                Interaction::Pointer,
-            ))
-        .then_some(target.node)
+            )
     }
 
     /// Cancels all active pinch target locks owned by `surface`, keeping retired tombstones
@@ -1528,46 +1566,41 @@ impl UiTree {
         cancelled
     }
 
-    pub(super) fn retire_pinch_sessions_in(&mut self, root: NodeId) {
+    pub(super) fn cancel_blocked_pinch_sessions(&mut self, surface: NodeId) -> usize {
+        self.reconcile_pinch_sessions(ReconcileScope::Unavailable, Some(surface))
+    }
+
+    fn reconcile_pinch_sessions(
+        &mut self,
+        scope: ReconcileScope,
+        surface: Option<NodeId>,
+    ) -> usize {
+        let mut cancelled = 0;
         let mut sessions = std::mem::take(&mut self.input.pinch_sessions);
         sessions.retain_mut(|session| {
-            if session.surface == root {
+            if surface.is_some_and(|root| root != session.surface) {
+                return true;
+            }
+            // A removed surface cannot receive a tail. On a surviving surface
+            // leave a tombstone so a replacement occupant never gets the tail.
+            if matches!(scope, ReconcileScope::Target { root, subtree: true } if root == session.surface) {
                 return false;
             }
-            if let Some(target) = session.target
-                && (target.node == root || self.is_within(target.node, root))
-            {
-                session.target = None;
+            if let Some(target) = session.target {
+                let revoked = match scope {
+                    ReconcileScope::Unavailable => !self.pinch_target_live(session, target),
+                    ReconcileScope::RoutePolicy | ReconcileScope::Target { .. } => {
+                        scope.targets(self, session.surface)
+                            || scope.rejects_pointer(self, session.surface, session.seat.seat, target.node)
+                    }
+                };
+                if revoked {
+                    session.target = None;
+                    cancelled += 1;
+                }
             }
             true
         });
-        self.input.pinch_sessions = sessions;
-    }
-
-    pub(super) fn cancel_blocked_pinch_sessions(&mut self, surface: NodeId) -> usize {
-        let mut cancelled = 0;
-        let mut sessions = std::mem::take(&mut self.input.pinch_sessions);
-        for session in &mut sessions {
-            if session.surface != surface {
-                continue;
-            }
-            let Some(target) = session.target else {
-                continue;
-            };
-            let live = target.is_live_in(self)
-                && self.is_seat_stamp_live(session.seat)
-                && self.pointer_device_seat(session.device) == session.seat.seat
-                && self.can_interact_for_seat(
-                    surface,
-                    session.seat.seat,
-                    target.node,
-                    Interaction::Pointer,
-                );
-            if !live {
-                session.target = None;
-                cancelled += 1;
-            }
-        }
         self.input.pinch_sessions = sessions;
         cancelled
     }
@@ -1784,7 +1817,6 @@ impl UiTree {
         });
     }
     pub(crate) fn remove_subtree_input(&mut self, root: NodeId) {
-        self.retire_pinch_sessions_in(root);
         self.remove_transfer_preview(root);
         if !self.input.arena.strict_taps.is_empty() {
             let mut removed: smallvec::SmallVec<[NodeId; 16]> = smallvec::smallvec![root];
@@ -1855,78 +1887,156 @@ impl UiTree {
     }
 
     pub(crate) fn reconcile_input_route_policy(&mut self) {
-        let blocked = |tree: &Self, surface, seat, target| {
-            !tree
-                .input_route_policy_for_seat(surface, seat, target)
-                .allows_ui()
-        };
-        while let Some(capture) =
-            self.input
-                .captures
-                .iter()
-                .map(|entry| entry.route)
-                .find(|capture| {
-                    blocked(
-                        self,
-                        capture.surface,
-                        capture.seat.seat,
-                        capture.spec.target,
-                    )
-                })
-        {
-            self.cancel_pointer_routes(
-                capture.device,
-                capture.spec.id,
-                Some(capture.spec.button),
-                ChangeReason::CaptureLost,
-            );
+        self.reconcile_live_interactions(ReconcileScope::RoutePolicy);
+    }
+
+    pub(crate) fn cancel_unavailable_input(&mut self) {
+        self.reconcile_live_interactions(ReconcileScope::Unavailable);
+    }
+
+    pub(crate) fn cancel_target_input(&mut self, root: NodeId, subtree: bool) {
+        self.reconcile_live_interactions(ReconcileScope::Target { root, subtree });
+    }
+
+    /// Revoke live routes, preserving registrations and release suppression records.
+    /// Target retirement is structural, even while the retiring node is still eligible.
+    fn reconcile_live_interactions(&mut self, scope: ReconcileScope) {
+        use ReconcileScope::*;
+
+        // Lifecycle recovery runs before target retirement. Policy changes leave logical
+        // focus intact. Only a lost projection needs focus recovery here.
+        match scope {
+            Unavailable => self.reconcile_unprojectable_focus(),
+            Target { root, .. } => self.prune_retired_command_opener(root),
+            RoutePolicy => self.invalidate_pointer_geometry(),
         }
-        self.prune_visual_press_where(|tree, capture, visual| {
-            !visual.is_live_in(tree)
-                || blocked(tree, capture.surface, capture.seat.seat, visual.node)
-        });
+
+        self.reconcile_pinch_sessions(scope, None);
+        self.reconcile_middle_presses(scope);
+
+        // A transfer's source belongs to its origin tree. Losing a destination only
+        // removes its highlight and spring timer, not a still-valid source lease.
         self.cancel_transfers_where(|tree, transfer| {
-            let target = if transfer.session.origin().tree == tree.id() {
-                transfer.session.source()
-            } else {
-                transfer.over.map_or(transfer.root, |(target, _)| target)
+            let session = &transfer.session;
+            let local = session.origin().tree == tree.id();
+            let seat = session.seat();
+            let surface_lost = match scope {
+                Target { subtree, .. } => subtree && scope.targets(tree, transfer.root),
+                Unavailable => !tree.is_available(transfer.root),
+                RoutePolicy => {
+                    !local
+                        && scope.rejects_pointer(
+                            tree,
+                            transfer.root,
+                            seat,
+                            transfer.over.map_or(transfer.root, |(node, _)| node),
+                        )
+                }
             };
-            blocked(tree, transfer.root, transfer.session.seat(), target)
+            surface_lost
+                || local
+                    && scope.rejects_pointer(tree, session.origin().root, seat, session.source())
         });
-        self.retire_engine_only_drag_sources();
-        self.revoke_gestures_where(|tree, sequence, owner, foreign| {
-            !foreign && blocked(tree, sequence.surface, sequence.seat, owner.node)
+        self.clear_transfer_overs(|tree, transfer, node| {
+            scope.rejects_pointer(tree, transfer.root, transfer.session.seat(), node)
         });
-        self.retire_unavailable_wheel_targets();
-        self.retire_engine_only_scroll_tracks();
-        self.retire_engine_only_gamepad_axes();
-        self.cancel_engine_only_space_press();
-        self.prune_key_chord();
-        self.clear_engine_only_hovers();
-        self.invalidate_pointer_geometry();
+        self.retire_drag_sources_where(|tree, surface, seat, source| {
+            scope.rejects_pointer(tree, surface, seat, source)
+        });
+        if let Target {
+            root,
+            subtree: true,
+        } = scope
+        {
+            self.cancel_gestures_for_node(root, true);
+        } else {
+            self.revoke_gestures_where(|tree, sequence, owner, foreign| {
+                !foreign && scope.rejects_pointer(tree, sequence.surface, sequence.seat, owner.node)
+            });
+        }
+
+        let invalid_capture = |tree: &Self| {
+            tree.captures().find(|capture| match scope {
+                Unavailable => !tree.capture_available(*capture),
+                RoutePolicy | Target { .. } => scope.rejects_pointer(
+                    tree,
+                    capture.surface,
+                    capture.seat.seat,
+                    capture.spec.target,
+                ),
+            })
+        };
+        let reason = match scope {
+            Target { .. } => ChangeReason::Programmatic,
+            RoutePolicy | Unavailable => ChangeReason::CaptureLost,
+        };
+        while let Some(capture) = invalid_capture(self) {
+            // Policy revocation is specific to the owned button. Other buttons can
+            // still have independent sequences on the same device and pointer.
+            let button = (scope == RoutePolicy).then_some(capture.spec.button);
+            self.cancel_pointer_routes(capture.device, capture.spec.id, button, reason);
+        }
+        self.prune_visual_press_where(|tree, capture, visual| match scope {
+            Unavailable => !tree.visual_press_available(capture, visual),
+            _ => {
+                !visual.is_live_in(tree)
+                    || scope.rejects_pointer(tree, capture.surface, capture.seat.seat, visual.node)
+            }
+        });
+
+        // Retire wheel ownership before stopping individual axes. A retired tail
+        // must keep swallowing samples until the physical gesture ends.
+        match scope {
+            Target { root, subtree } => {
+                self.retire_edge_scroll_overrides_in(root, subtree);
+                self.retire_wheel_targets_in(root, subtree);
+                if subtree {
+                    self.cancel_surface_scroll(root);
+                } else {
+                    self.stop_scroll_motion(root);
+                }
+            }
+            RoutePolicy | Unavailable => {
+                self.retire_invalid_edge_scroll_overrides();
+                self.retire_unavailable_wheel_targets();
+                if scope == Unavailable {
+                    self.retire_unavailable_scroll_tracks();
+                } else {
+                    self.retire_engine_only_scroll_tracks();
+                }
+            }
+        }
+        self.reconcile_gamepad_axes(scope);
+
+        // Engine-only Space presses keep a cancelled credential until key-up,
+        // including when reparenting changed the policy without a stack edit.
+        if matches!(scope, RoutePolicy | Unavailable) {
+            self.cancel_engine_only_space_press();
+        }
+        if scope != RoutePolicy {
+            self.clear_space_press_where(|tree, surface, stamp, node| {
+                scope.targets(tree, node)
+                    || scope == Unavailable
+                        && (!tree.is_seat_stamp_live(stamp)
+                            || !tree.can_interact_for_seat(
+                                surface,
+                                stamp.seat,
+                                node,
+                                Interaction::Edit,
+                            ))
+            });
+        }
+        match scope {
+            Target { root, .. } => self.cancel_key_chord_in_route(root),
+            RoutePolicy | Unavailable => {
+                self.prune_key_chord();
+            }
+        }
+        self.reconcile_hover_routes(scope);
+        self.reconcile_file_target(scope);
     }
 
     accessors! {
-        pub(crate) fn cancel_unavailable_input(&mut self) -> () = {
-            self.reconcile_unprojectable_focus();
-            self.cancel_transfers_where(|tree, transfer| !tree.is_available(transfer.root)
-                || transfer.session.handoff().source.is_live_in(tree)
-                    && !tree.can_interact_for_seat(transfer.root, transfer.session.seat(), transfer.session.source(), Interaction::Pointer));
-            self.revoke_gestures_where(|tree, sequence, owner, foreign| {
-                !foreign && !tree.can_interact_for_seat(sequence.surface, sequence.seat, owner.node, Interaction::Pointer)
-            });
-            self.clear_transfer_overs(|tree, target| !tree.is_available(target));
-            self.cancel_captures(|tree, capture| !tree.capture_available(capture), ChangeReason::CaptureLost);
-            self.retire_invalid_edge_scroll_overrides();
-            self.prune_visual_press_where(|tree, capture, visual| {
-                !tree.visual_press_available(capture, visual)
-            });
-            self.clear_space_press_where(|tree, surface, press_seat, target| {
-                !tree.is_seat_stamp_live(press_seat)
-                    || !tree.can_interact_for_seat(surface, press_seat.seat, target, Interaction::Edit)
-            });
-            self.retire_unavailable_wheel_targets();
-        };
         pub(super) fn capture_available(&self, capture: Capture) -> bool = {
             let seat = capture.seat.seat;
             self.is_seat_stamp_live(capture.seat) && self.pointer_device_seat(capture.device) == seat
@@ -1938,36 +2048,6 @@ impl UiTree {
             self.capture_for(device, id).is_some_and(|capture| capture.surface != root)
                 || self.pointer_transfer_for(device, id).is_some_and(|(_, transfer)| transfer.root != root)
         };
-    }
-    pub(crate) fn cancel_target_input(&mut self, root: NodeId, subtree: bool) {
-        self.prune_retired_command_opener(root);
-        let matches = |tree: &Self, id| id == root || subtree && tree.is_within(id, root);
-        self.clear_space_press_where(|tree, _, _, target| matches(tree, target));
-        self.cancel_transfers_where(|tree, transfer| {
-            subtree && matches(tree, transfer.root)
-                || transfer.session.handoff().source.is_live_in(tree)
-                    && matches(tree, transfer.session.source())
-        });
-        self.clear_transfer_overs(matches);
-        if subtree {
-            self.cancel_gestures_for_node(root, true);
-        } else {
-            self.revoke_gestures_where(|tree, _, owner, foreign| {
-                !foreign && matches(tree, owner.node)
-            });
-        }
-        self.retire_drag_sources(root, subtree);
-        self.cancel_captures(
-            |tree, c| matches(tree, c.spec.target),
-            ChangeReason::Programmatic,
-        );
-        self.retire_edge_scroll_overrides_in(root, subtree);
-        self.prune_visual_press_where(|tree, _, visual| {
-            !visual.is_live_in(tree) || matches(tree, visual.node)
-        });
-        self.retire_wheel_targets_in(root, subtree);
-        self.clear_file_hover_in(matches);
-        self.clear_hovers(Some(root));
     }
     fn advance_capture_gesture(
         &mut self,
@@ -3032,7 +3112,9 @@ impl UiTree {
             response.consumed = true;
             return response;
         }
-        if matches!(phase, Down(PointerButton::Middle)) {
+        if matches!(phase, Down(PointerButton::Middle))
+            && let Some(target) = self.occupant_id(target)
+        {
             self.input.outside_presses.push(PointerPress {
                 device,
                 pointer: id,
@@ -3047,8 +3129,11 @@ impl UiTree {
         } else if matches!(phase, Up(PointerButton::Middle))
             && let Some(mut press) = self.take_middle_press(root, device, id)
             && let PointerPressKind::Middle {
-                start, released, ..
+                target,
+                start,
+                released,
             } = &mut press.kind
+            && self.middle_target_live(root, device, *target)
             && within_pointer_slop(*start, point, self.tap_slop(id))
         {
             *released = true;

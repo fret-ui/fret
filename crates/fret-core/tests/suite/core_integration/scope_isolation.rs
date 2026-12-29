@@ -1309,3 +1309,203 @@ fn a_restricted_surface_opening_cannot_present_on_another_surface() {
         }
     }
 }
+
+#[test]
+fn modal_shortcuts_and_traps_follow_the_logical_portal_inside_a_mount() {
+    use fret_core::behaviors::{FocusScope, Interaction};
+    let mut tree = UiTree::new();
+    let surface = box_at(&mut tree, None, VIEWPORT, false);
+    let left = box_at(&mut tree, Some(surface), LEFT, false);
+    let sibling = box_at(&mut tree, Some(surface), RIGHT, true);
+    let lifetime = Arc::new(());
+    restrict(&mut tree, left, &lifetime);
+    let dialog = box_at(
+        &mut tree,
+        Some(left),
+        Rect::new(10.0, 10.0, 50.0, 50.0),
+        true,
+    );
+    let popup = box_at(
+        &mut tree,
+        Some(left),
+        Rect::new(65.0, 10.0, 40.0, 40.0),
+        true,
+    );
+    let [global, local] = [ActionId(81), ActionId(82)];
+    for (root, action, code) in [(surface, global, 5), (dialog, local, 6)] {
+        tree.commands_mut()
+            .register(CommandDescriptor::new(action, "Scoped command"));
+        assert!(tree.install_keymap(
+            root,
+            vec![KeyBinding::new(
+                KeyChord::single(KeyStroke::logical(
+                    KeyCode::Function(code),
+                    Default::default()
+                )),
+                action,
+            )]
+        ));
+    }
+    tree.set_focus_scope(
+        dialog,
+        Some(FocusScope {
+            trap: true,
+            trap_pointer: true,
+            ..Default::default()
+        }),
+    );
+    tree.open_presentation(OpenPresentation::surface(
+        surface,
+        modal(dialog).with(|layer| layer.initial_focus = Some(dialog)),
+    ))
+    .unwrap();
+    assert!(tree.tab_focus(surface, false));
+    assert_eq!(tree.focused(), Some(dialog));
+    let host = tree
+        .capture_portal_host(surface, left, PortalClip::Panel, PortalModal::Local)
+        .unwrap();
+    tree.open_presentation(OpenPresentation::portal_panel(
+        host,
+        Layer::new(popup, LayerKind::Popover).with(|layer| {
+            layer.parent_layer = Some(dialog);
+            layer.anchor = Some(dialog);
+            layer.initial_focus = Some(popup);
+        }),
+        tree.capture_presentation_seat(SeatId::PRIMARY),
+    ))
+    .unwrap();
+    assert_eq!(tree.focused(), Some(popup));
+    for intent in [Interaction::Pointer, Interaction::Focus] {
+        assert!(tree.can_interact_in(surface, popup, intent));
+        assert!(!tree.can_interact_in(surface, left, intent));
+        assert!(tree.can_interact_in(surface, sibling, intent));
+    }
+    assert_eq!(tree.hit_test(surface, RIGHT_PRESS), Some(sibling));
+    let _ = key(&mut tree, surface, KeyCode::Function(5));
+    assert!(tree.pending_actions().is_empty());
+    assert!(key(&mut tree, surface, KeyCode::Function(6)).consumed);
+    assert!(
+        matches!(tree.drain_actions().next(), Some(UiAction::Trigger { action, .. }) if action == local)
+    );
+    assert!(tree.tab_focus(surface, false));
+    assert!(matches!(tree.focused(), Some(node) if node == dialog || node == popup));
+    assert!(tree.set_focus_in(surface, sibling));
+    assert!(key(&mut tree, surface, KeyCode::Function(5)).consumed);
+    assert!(
+        matches!(tree.drain_actions().next(), Some(UiAction::Trigger { action, .. }) if action == global)
+    );
+}
+
+#[test]
+fn interactive_persistent_layer_above_a_shield_receives_the_picked_pointer() {
+    use fret_core::behaviors::Interaction;
+    for kind in [LayerKind::Modal, LayerKind::Menu] {
+        let mut tree = UiTree::new();
+        let surface = box_at(&mut tree, None, VIEWPORT, false);
+        let shield = box_at(&mut tree, None, VIEWPORT, false);
+        let persistent = box_at(&mut tree, None, LEFT, false);
+        let button = box_at(&mut tree, Some(persistent), LEFT, true);
+        tree.set_click_action(button, Some(ActionId(1)));
+        // Open in the opposite order to paint rank. The button has no logical
+        // ancestry inside the modal or menu.
+        tree.open_presentation(OpenPresentation::surface(
+            surface,
+            Layer::new(persistent, LayerKind::Persistent),
+        ))
+        .unwrap();
+        tree.open_presentation(OpenPresentation::surface(surface, Layer::new(shield, kind)))
+            .unwrap();
+        assert!(!tree.can_interact_in(surface, surface, Interaction::Pointer));
+        assert_eq!(tree.hit_test(surface, LEFT_BACKDROP), Some(button));
+        assert!(tree.can_interact_in(surface, button, Interaction::Pointer));
+        click(&mut tree, surface, LEFT_BACKDROP);
+        assert!(
+            matches!(tree.drain_actions().next(), Some(UiAction::Trigger { source, action: ActionId(1), .. }) if source == button)
+        );
+    }
+}
+
+#[test]
+fn mount_pointer_trap_reconciles_stationary_hover_and_preserves_sibling_picking() {
+    let mut tree = UiTree::new();
+    let surface = box_at(&mut tree, None, VIEWPORT, false);
+    let mount = box_at(&mut tree, Some(surface), LEFT, false);
+    let lifetime = Arc::new(());
+    restrict(&mut tree, mount, &lifetime);
+    check_stationary_hover(tree, surface, mount);
+}
+
+#[test]
+fn a_mount_inside_a_persistent_layer_narrows_the_pick_to_its_pointer_trap() {
+    let mut tree = UiTree::new();
+    let surface = box_at(&mut tree, None, VIEWPORT, false);
+    let layer = box_at(&mut tree, None, LEFT, false);
+    let mount = box_at(&mut tree, Some(layer), LEFT, false);
+    let lifetime = Arc::new(());
+    restrict(&mut tree, mount, &lifetime);
+    tree.open_presentation(OpenPresentation::surface(
+        surface,
+        Layer::new(layer, LayerKind::Persistent),
+    ))
+    .unwrap();
+    check_stationary_hover(tree, surface, mount);
+}
+
+#[test]
+fn portal_panel_pointer_trap_reconciles_stationary_hover_inside_the_dialog() {
+    let mut tree = UiTree::new();
+    let surface = box_at(&mut tree, None, VIEWPORT, false);
+    let panel = box_at(&mut tree, Some(surface), LEFT, false);
+    let dialog = box_at(&mut tree, Some(panel), LEFT, true);
+    let host = tree
+        .capture_portal_host(surface, panel, PortalClip::Panel, PortalModal::Local)
+        .unwrap();
+    tree.open_presentation(OpenPresentation::portal_panel(
+        host,
+        modal(dialog).with(|layer| layer.initial_focus = Some(dialog)),
+        tree.capture_presentation_seat(SeatId::PRIMARY),
+    ))
+    .unwrap();
+    check_stationary_hover(tree, surface, dialog);
+}
+
+fn check_stationary_hover(mut tree: UiTree, surface: NodeId, container: NodeId) {
+    use fret_core::behaviors::{FocusScope, Interaction};
+    let trap = box_at(
+        &mut tree,
+        Some(container),
+        Rect::new(0.0, 0.0, 40.0, 40.0),
+        true,
+    );
+    let outside = box_at(&mut tree, Some(container), LEFT, true);
+    let sibling = box_at(&mut tree, Some(surface), RIGHT, true);
+    tree.set_focus_scope(
+        trap,
+        Some(FocusScope {
+            trap_pointer: true,
+            ..Default::default()
+        }),
+    );
+    let point = [80.0, 50.0];
+    let _ = tree.dispatch(
+        surface,
+        PointerPhase::Move([8.0, 0.0]).at(PointerId::Mouse, point),
+        Default::default(),
+    );
+    assert!(tree.pointer_hovers(PointerId::Mouse, outside));
+    assert!(tree.set_focus_in(surface, trap));
+    assert!(tree.has_pending_pointer_hover());
+    tree.reconcile_active_pointer_hover();
+    assert!(
+        !tree
+            .pseudo_state(outside)
+            .contains(fret_core::PseudoState::HOVERED)
+    );
+    assert!(!tree.can_interact_in(surface, outside, Interaction::Pointer));
+    assert_eq!(tree.hit_test(surface, point), None);
+    assert_eq!(tree.hit_test(surface, LEFT_BACKDROP), Some(trap));
+    assert_eq!(tree.hit_test(surface, RIGHT_PRESS), Some(sibling));
+    assert!(tree.set_focus_in(surface, sibling));
+    tree.reconcile_active_pointer_hover();
+    assert!(tree.pointer_hovers(PointerId::Mouse, outside));
+}
