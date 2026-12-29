@@ -865,8 +865,285 @@ fn contour_planes(
 
 const ANCHOR_CLIP_VERTICES: usize = 64;
 
+pub(crate) const BAND_THRESHOLD: usize = 32;
+
+/// Conservative sibling intervals in traversal order. Exceptional subtrees are
+/// kept separately so a moving child cannot widen every subsequent prefix.
+#[derive(Debug, Default)]
+pub(crate) struct ChildBands {
+    edges: Vec<[f32; 2]>,
+    always: Vec<usize>,
+}
+
+impl ChildBands {
+    pub(crate) fn clear(&mut self) {
+        self.edges.clear();
+        self.always.clear();
+    }
+
+    pub(crate) fn push(&mut self, envelope: Option<[f32; 2]>) {
+        let [top, bottom] = envelope
+            .filter(|[a, b]| a.is_finite() && b.is_finite())
+            .unwrap_or_else(|| {
+                self.always.push(self.edges.len());
+                [f32::INFINITY, f32::NEG_INFINITY]
+            });
+        let previous = self.edges.last().map_or(f32::NEG_INFINITY, |e| e[1]);
+        self.edges.push([top, previous.max(bottom)]);
+    }
+
+    pub(crate) fn finish(&mut self) {
+        shrink_sparse(&mut self.edges);
+        shrink_sparse(&mut self.always);
+        let mut top = f32::INFINITY;
+        for edge in self.edges.iter_mut().rev() {
+            top = top.min(edge[0]);
+            edge[0] = top;
+        }
+    }
+
+    pub(crate) fn window(&self, top: f32, bottom: f32) -> std::ops::Range<usize> {
+        let first = self.edges.partition_point(|edge| edge[1] < top);
+        let last = self.edges.partition_point(|edge| edge[0] <= bottom);
+        first..last.max(first)
+    }
+
+    pub(crate) fn exceptions(&self) -> &[usize] {
+        &self.always
+    }
+}
+
+pub(crate) fn shrink_sparse<T>(items: &mut Vec<T>) {
+    if items.capacity() > items.len().max(8).saturating_mul(4) {
+        items.shrink_to_fit();
+    }
+}
+
+/// Coordinates are relative to the parent. A single unbounded descendant
+/// makes this branch exceptional, without widening the adjacent siblings.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Envelope {
+    pub(crate) y: f32,
+    pub(crate) edges: Option<[f32; 2]>,
+}
+
+impl Envelope {
+    pub(crate) fn include(&mut self, child: Self) {
+        self.edges = self
+            .edges
+            .zip(child.edges)
+            .map(|([a, b], [c, d])| [a.min(self.y + c), b.max(self.y + d)]);
+    }
+}
+
+#[derive(Debug)]
+struct HitFrame {
+    id: NodeId,
+    next: usize,
+    clipped: bool,
+    indexed: bool,
+    envelope: Envelope,
+}
+
+#[derive(Debug, Default)]
+struct HitGroup {
+    intervals: ChildBands,
+    // Empty for ordinary siblings, whose retained child list is already ordered.
+    ordered: Vec<NodeId>,
+}
+
+#[derive(Debug, Default)]
+struct HitBands {
+    order: Option<u64>,
+    groups: SparseSecondaryMap<NodeId, HitGroup>,
+    stack: Vec<HitFrame>,
+    sort: Vec<(NodeId, usize)>,
+    peak_sort: usize,
+    dirty_root: Option<NodeId>,
+}
+
+impl HitBands {
+    fn enter(&mut self, tree: &UiTree, id: NodeId, clipped: bool) {
+        let clipped = clipped || tree.styles.clip_axes(id).contains(&true) || tree.node_scrolls(id);
+        let children = tree.children(id);
+        let slot = (clipped && children.len() >= BAND_THRESHOLD)
+            .then(|| self.groups.entry(id))
+            .flatten();
+        let indexed = slot.is_some();
+        if let Some(slot) = slot {
+            let group = slot.or_default();
+            group.intervals.clear();
+            group.ordered.clear();
+            if tree.has_non_zero_z(id) {
+                self.peak_sort = self.peak_sort.max(children.len());
+                self.sort.clear();
+                self.sort.extend(children.iter().copied().zip(0..));
+                self.sort
+                    .sort_unstable_by_key(|&(child, idx)| (tree.styles.flags[child].z_index, idx));
+                group
+                    .ordered
+                    .extend(self.sort.iter().map(|&(child, _)| child));
+            }
+            shrink_sparse(&mut group.ordered);
+        } else if children.len() >= BAND_THRESHOLD {
+            self.groups.remove(id);
+        }
+        let rect = tree.spatial.bounds[id];
+        let edges = (!tree.dynamic_band_node(id) && !tree.styles.hit_slops.contains_key(id))
+            .then_some([rect.y, rect.y + rect.height]);
+        self.stack.push(HitFrame {
+            id,
+            next: 0,
+            clipped,
+            indexed,
+            envelope: Envelope { y: rect.y, edges },
+        });
+    }
+
+    fn rebuild(&mut self, tree: &UiTree, root: NodeId) {
+        self.enter(tree, root, false);
+        while let Some(frame) = self.stack.last_mut() {
+            let children = if frame.indexed && !self.groups[frame.id].ordered.is_empty() {
+                self.groups[frame.id].ordered.as_slice()
+            } else {
+                tree.children(frame.id)
+            };
+            if let Some(&child) = children.get(frame.next) {
+                frame.next += 1;
+                let clipped = frame.clipped;
+                if tree.layers().is_layer_root(child) {
+                    if frame.indexed {
+                        self.groups[frame.id].intervals.push(None);
+                    }
+                } else {
+                    self.enter(tree, child, clipped);
+                }
+                continue;
+            }
+            let Some(frame) = self.stack.pop() else { break };
+            if frame.indexed {
+                self.groups[frame.id].intervals.finish();
+            }
+            if let Some(parent) = self.stack.last_mut() {
+                if parent.indexed {
+                    self.groups[parent.id].intervals.push(frame.envelope.edges);
+                }
+                parent.envelope.include(frame.envelope);
+            }
+        }
+    }
+}
+
+impl UiTree {
+    pub(crate) fn dynamic_band_node(&self, id: NodeId) -> bool {
+        self.transforms.contains_key(id)
+            || self.layer_projections.contains_key(id)
+            || self.spatial.paint_transforms.contains_key(id)
+            || self.is_exiting_snapshot(id)
+            || self.styles.layout[id].position == crate::layout::Position::Sticky
+            || self.portal_host(id).is_some()
+            || self.layers().is_layer_root(id)
+            || self.motion.flips.contains(id)
+            || self.translation_motion_endpoints(id).is_some()
+            || self.node_scrolls(id)
+            || self.scroll_scene_origins.contains_key(id)
+    }
+
+    pub(crate) fn band_geometry_changed(&mut self, id: NodeId) {
+        if self
+            .ancestors(id)
+            .skip(1)
+            .any(|p| self.children(p).len() >= BAND_THRESHOLD)
+        {
+            self.dirty_hit_branch(id);
+            self.publish_manual_geometry(id);
+        }
+    }
+
+    pub(crate) fn dirty_hit_bands(&mut self) {
+        self.spatial.hit.order = None;
+    }
+
+    pub(crate) fn dirty_hit_branch(&mut self, id: NodeId) {
+        if self.spatial.hit.groups.is_empty()
+            || self.spatial.hit.order != Some(self.paint_order_revision())
+        {
+            return;
+        }
+        let root = self.ancestors(id).last().unwrap_or(id);
+        if self
+            .spatial
+            .hit
+            .dirty_root
+            .is_some_and(|other| other != root)
+        {
+            self.dirty_hit_bands();
+        } else {
+            self.spatial.hit.dirty_root = Some(root);
+        }
+    }
+
+    pub(crate) fn refresh_hit_bands(&mut self) {
+        let order = Some(self.paint_order_revision());
+        let full = self.spatial.hit.order != order;
+        if !full && self.spatial.hit.dirty_root.is_none() {
+            return;
+        }
+        let mut hit = std::mem::take(&mut self.spatial.hit);
+        let dirty = hit.dirty_root.take();
+        hit.peak_sort = 0;
+        if full {
+            hit.groups
+                .retain(|id, _| self.children(id).len() >= BAND_THRESHOLD);
+        }
+        if full {
+            if self.child_lists.values().any(|c| c.len() >= BAND_THRESHOLD)
+                && self
+                    .child_lists
+                    .keys()
+                    .any(|id| self.styles.clip_axes(id).contains(&true) || self.node_scrolls(id))
+            {
+                for root in self
+                    .links
+                    .keys()
+                    .filter(|&id| self.route_parent(id).is_none())
+                {
+                    hit.rebuild(self, root);
+                }
+            } else {
+                hit.groups.clear();
+            }
+        } else if let Some(root) = dirty {
+            hit.rebuild(self, root);
+        }
+        if hit.groups.is_empty() {
+            hit = HitBands::default();
+        } else if full && hit.sort.capacity() > hit.peak_sort.saturating_mul(4) {
+            hit.sort.clear();
+            hit.sort.shrink_to(hit.peak_sort);
+        }
+        hit.order = order;
+        self.spatial.hit = hit;
+    }
+
+    pub(crate) fn hit_bands(&self, id: NodeId) -> Option<(&ChildBands, &[NodeId])> {
+        let hit = &self.spatial.hit;
+        if hit.order != Some(self.paint_order_revision()) || hit.dirty_root.is_some() {
+            return None;
+        }
+        let group = hit.groups.get(id)?;
+        let children = if group.ordered.is_empty() {
+            self.children(id)
+        } else {
+            &group.ordered
+        };
+        Some((&group.intervals, children))
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct SpatialCache {
+    hit: HitBands,
     bounds: DenseColumn<Rect>,
     transformed: SparseSecondaryMap<NodeId, TransformSpace>,
     paint_transforms: SparseSecondaryMap<NodeId, Affine2d>,
@@ -891,6 +1168,7 @@ impl SpatialCache {
         self,
         record: &mut dyn FnMut(&'static str, &mut dyn FnMut()),
     ) {
+        release_column(record, "spatial.hit", self.hit);
         release_column(record, "spatial.bounds", self.bounds);
         release_column(record, "spatial.transformed", self.transformed);
         release_column(record, "spatial.paint_transforms", self.paint_transforms);
@@ -1002,6 +1280,7 @@ impl UiTree {
                 transform.filter(|&t| t != Affine2d::IDENTITY),
             )
         {
+            self.band_geometry_changed(id);
             self.mark_dirty(id, DirtyFlags::PAINT);
         }
     }
@@ -1018,6 +1297,9 @@ impl UiTree {
         grid: Option<PixelGrid>,
         domain: Option<ProjectionDomain>,
     ) -> ProjectedBox {
+        let mut parent = parent;
+        parent.preserve_pixel_edges |= self.styles.preserves_pixel_edges(id);
+        let grid = grid.filter(|_| !parent.preserve_pixel_edges);
         let project = |flip, translation| {
             domain.map_or((bounds, None), |domain| {
                 self.project_sample(id, bounds, flip, translation, domain)
@@ -1222,6 +1504,7 @@ impl UiTree {
         }
         let changed = self.spatial.write(id, local);
         if changed {
+            self.dirty_hit_branch(id);
             self.mark_subtree_paint(id);
         }
         self.note_shared_element_layout(id, old, local);
@@ -1878,7 +2161,15 @@ impl UiTree {
     }
 
     pub(crate) fn clip_snap(&self, id: NodeId, world: Affine2d) -> Option<PixelSnap> {
-        snap_world(self.screen_snap(id)?, world)
+        let grid = self.screen_snap(id)?;
+        if !self.styles.pixel_snaps.is_empty()
+            && self
+                .ancestors(id)
+                .any(|node| self.styles.preserves_pixel_edges(node))
+        {
+            return None;
+        }
+        snap_world(grid, world)
     }
 
     pub(crate) fn clip_in_surface(&self, id: NodeId) -> Option<Rect> {
@@ -2379,6 +2670,37 @@ mod tests {
 
     thread_local! {
         pub(super) static PARENT_SPACE_VISITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn hit_bands_release_peak_storage_and_defer_hover_work() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| s.clip_children = true),
+        );
+        for i in 0..1024 {
+            tree.spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| s.z_index = (i % 2) + 1),
+            )
+            .unwrap();
+        }
+        tree.refresh_hit_bands();
+        assert!(tree.spatial.hit.groups[root].ordered.capacity() >= 1024);
+        while let Some(&child) = tree.children(root).get(32) {
+            assert!(tree.remove_subtree(child));
+        }
+        tree.with_deferred_pointer_hover(|tree| {
+            tree.reconcile_active_pointer_hover();
+            assert!(tree.hit_bands(root).is_none());
+        });
+        tree.refresh_hit_bands();
+        let group = &tree.spatial.hit.groups[root];
+        assert!(group.intervals.edges.capacity() <= 128);
+        assert!(group.ordered.capacity() <= 128);
+        assert!(tree.spatial.hit.sort.capacity() <= 128);
     }
 
     #[test]

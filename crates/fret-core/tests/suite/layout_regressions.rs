@@ -1685,3 +1685,143 @@ fn overflow_clip_and_scrolled_containers_preserve_strict_clip_bounds() {
     let clip = tree.snapped_child_clip_rect(scroller).unwrap();
     assert_eq!(clip.height, 100.0);
 }
+
+#[test]
+fn pending_layout_tracks_deep_row_content_and_ancestors() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, fixed(400., 200.));
+    let row = tree
+        .spawn_child(root, NodeKind::Box, fixed(100., 40.))
+        .unwrap();
+    let early = tree
+        .spawn_child(row, NodeKind::Box, fixed(20., 20.))
+        .unwrap();
+    let inner = tree
+        .spawn_child(early, NodeKind::Box, fixed(2., 2.))
+        .unwrap();
+    for _ in 0..300 {
+        tree.spawn_child(row, NodeKind::Box, fixed(1., 1.)).unwrap();
+    }
+    tree.layout(pass());
+    assert!(!tree.subtree_layout_pending(row));
+    tree.node_mut(inner)
+        .unwrap()
+        .edit_style(|s| s.height = Length::Px(4.))
+        .unwrap();
+    assert!(!tree.node_layout_pending(row));
+    assert!(tree.subtree_layout_pending(row));
+    tree.layout(pass());
+    assert!(!tree.subtree_layout_pending(row));
+    tree.node_mut(root)
+        .unwrap()
+        .edit_style(|s| s.gap = Length::Px(1.))
+        .unwrap();
+    assert!(tree.subtree_layout_pending(inner));
+}
+
+#[test]
+fn unrelated_baseline_toolbar_keeps_sibling_relayout_boundary() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, fixed(400., 200.));
+    let mut toolbar = fixed(100., 80.);
+    assert!(toolbar.apply_property("align-items", &UiValue::from("baseline")));
+    let toolbar = tree.spawn_child(root, NodeKind::Box, toolbar).unwrap();
+    tree.spawn_child(toolbar, NodeKind::Text("File".into()), NodeStyle::default())
+        .unwrap();
+    let panel = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            fixed(100., 80.).with(|s| s.flex_shrink = 0.),
+        )
+        .unwrap();
+    let inner = tree
+        .spawn_child(panel, NodeKind::Box, fixed(12., 12.))
+        .unwrap();
+    tree.layout(pass());
+    tree.track_layout_solves(true);
+    tree.node_mut(inner)
+        .unwrap()
+        .edit_style(|s| s.width = Length::Px(24.))
+        .unwrap();
+    tree.layout(pass());
+    assert_eq!(tree.bounds(inner).unwrap().width, 24.);
+    assert_eq!(tree.layout_root_solve_count(panel), 1);
+    assert_eq!(tree.layout_root_solve_count(root), 0);
+}
+
+#[test]
+fn custom_text_measurement_keeps_definite_available_height() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(200.);
+            s.height = Length::Percent(100.);
+            s.align_items = fret_core::layout::AlignItems::START;
+        }),
+    );
+    let leaf = tree
+        .spawn_child(root, NodeKind::Text("custom".into()), NodeStyle::default())
+        .unwrap();
+    for height in [80., 120., 80.] {
+        let mut seen = false;
+        let mut measure = |id,
+                           _: &NodeKind,
+                           _: ResolvedTextStyle<'_>,
+                           _: Size<Option<f32>>,
+                           available: Size<AvailableSpace>| {
+            assert_eq!(id, leaf);
+            seen |= available.height == AvailableSpace::Definite(height);
+            Size {
+                width: 20.,
+                height: available.height.into_option().unwrap_or(2.) / 2.,
+            }
+        };
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([200., height])).with_measure(&mut measure),
+        );
+        assert!(seen || height == 80.);
+        assert_eq!(tree.bounds(leaf).unwrap().height, height / 2.);
+    }
+}
+
+#[test]
+fn reveal_leaf_restores_natural_height_after_toggle_resize() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Percent(100.);
+            s.height = Length::Px(300.);
+            s.flex_direction = FlexDirection::Column;
+        }),
+    );
+    let leaf = tree
+        .spawn_child(
+            root,
+            NodeKind::Text("aa aa aa aa".into()),
+            NodeStyle::default().with(|s| {
+                s.reveal_height = Some(0.5);
+                s.flex_shrink = 0.;
+            }),
+        )
+        .unwrap();
+    let mut text = TextLayoutCache::new();
+    text.register_font_bytes(font_test_data::AHEM);
+    tree.node_mut(leaf)
+        .unwrap()
+        .set_text_style(Some(TextStyle::default().with(|s| {
+            s.font_family = "Ahem".into();
+            s.line_height = fret_core::text::LineHeight::Absolute(16.);
+        })))
+        .unwrap();
+    let sizes = [240., 48., 240.].map(|width| {
+        tree.layout(LayoutPass::new(ViewportMetrics::new([width, 300.])).with_text(&mut text, 1.));
+        let natural = tree.reveal_natural_extent(leaf, 1).unwrap();
+        assert_eq!(tree.bounds(leaf).unwrap().height, natural * 0.5);
+        natural
+    });
+    assert!(sizes[1] > sizes[0]);
+    assert_eq!(sizes[0], sizes[2]);
+}

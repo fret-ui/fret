@@ -598,6 +598,7 @@ bitflags::bitflags! {
         const IN_CHANGED_PASS = 1024;
         const PROVISIONAL_LAYOUT = 2048;
         const RESET_AUTO_GUTTERS = 4096;
+        const PENDING_SUBTREE = 8192;
     }
 }
 
@@ -640,7 +641,15 @@ impl LayoutNode {
         }
     }
 
-    pub(super) fn reads_parent(&mut self, style: &Style) {
+    pub(super) fn sync_dependencies(&mut self, style: &Style) {
+        let baseline = style.display != taffy::Display::None
+            && !self.contents
+            && (style.align_items == taffy::AlignItems::BASELINE
+                || style.align_self == Some(taffy::AlignSelf::BASELINE)
+                || style.justify_items == taffy::JustifyItems::BASELINE
+                || style.justify_self == Some(taffy::JustifySelf::BASELINE));
+        self.flags.set(LayoutFlags::BASELINE, baseline);
+
         let depends = LengthData::uses_percentage;
         let width = [style.size.width, style.min_size.width, style.max_size.width];
         let height = [
@@ -669,7 +678,7 @@ impl LayoutNode {
             .set(LayoutFlags::PARENT_HEIGHT, height.into_iter().any(depends));
     }
 
-    fn cache_input(&self, mut input: LayoutInput, reveal: bool) -> LayoutInput {
+    fn cache_input(&self, mut input: LayoutInput, reveal: bool, text: bool) -> LayoutInput {
         // A reveal may discard a known dimension and resolve a flex basis against
         // the parent before reusing the original available space.
         if reveal {
@@ -680,6 +689,9 @@ impl LayoutNode {
         }
         if !self.flags.contains(LayoutFlags::PARENT_HEIGHT) {
             input.parent_size.height = None;
+            if text && input.known_dimensions.height.is_none() {
+                input.available_space.height = AvailableSpace::MaxContent;
+            }
         }
         normalize_available(input)
     }
@@ -733,6 +745,7 @@ pub(super) struct LayoutCaches {
     fixed: SecondaryMap<NodeId, FixedResults>,
     results: Interned<LeafResult>,
     entries: Pool<LayoutCache>,
+    pub(super) single_lines: SparseSecondaryMap<NodeId, super::LeafMeasurement>,
     details: SparseSecondaryMap<NodeId, DetailedLayoutInfo>,
     pub(super) contained: SparseSecondaryMap<NodeId, LayoutInput>,
 }
@@ -742,6 +755,7 @@ impl LayoutCaches {
         self,
         record: &mut dyn FnMut(&'static str, &mut dyn FnMut()),
     ) {
+        release_column(record, "layout.caches.single_lines", self.single_lines);
         release_column(record, "layout.caches.entries", self.entries);
         release_column(record, "layout.caches.fixed", self.fixed);
         release_column(record, "layout.caches.fixed_results", self.results.entries);
@@ -751,6 +765,7 @@ impl LayoutCaches {
     }
 
     pub(super) fn clear(&mut self, id: NodeId, node: &mut LayoutNode) {
+        self.single_lines.remove(id);
         self.remove_fixed(id);
         self.entries.clear(&mut node.cache_id);
         node.flags
@@ -891,6 +906,24 @@ impl crate::UiTree {
 }
 
 impl LayoutNodes {
+    pub(super) fn mark_pending_path(&mut self, node: NodeId, dirty: bool) {
+        let mut next = Some(node);
+        while let Some(id) = next {
+            let Some(entry) = self.get_mut(id) else { break };
+            if entry.flags.contains(LayoutFlags::PENDING_SUBTREE) == dirty {
+                break;
+            }
+            entry.flags.set(LayoutFlags::PENDING_SUBTREE, dirty);
+            next = entry.parent;
+        }
+    }
+
+    // A baseline can be forwarded through intermediate formatting contexts.
+    pub(super) fn baseline_dependency(&self, node: NodeId) -> bool {
+        std::iter::successors(Some(node), |&id| self[id].parent)
+            .any(|id| self[id].flags.contains(LayoutFlags::BASELINE))
+    }
+
     pub(super) fn insert(&mut self, id: NodeId, value: LayoutNode) {
         self.rows
             .insert_with_fill(id, (id, value), Default::default());
@@ -947,8 +980,13 @@ impl IndexMut<NodeId> for LayoutNodes {
 
 pub(super) type Children = SparseSecondaryMap<NodeId, SmallVec<[NodeId; 4]>>;
 type GutterChanges = FxHashMap<NodeId, [bool; 2]>;
-type Measure<'a> =
-    dyn FnMut(LayoutInput, NodeId, &Style, &dyn Fn(CalcHandle, f32) -> f32) -> LayoutOutput + 'a;
+type Measure<'a> = dyn FnMut(
+        LayoutInput,
+        super::LeafProbe<'_>,
+        &Style,
+        &dyn Fn(CalcHandle, f32) -> f32,
+    ) -> LayoutOutput
+    + 'a;
 
 #[derive(Debug, PartialEq)]
 pub(super) struct RevealBox {
@@ -1051,6 +1089,7 @@ fn extend_scroll_content(layout: &mut Layout, extent: [f32; 2], axes: [bool; 2])
 }
 
 pub(super) struct Solve<'a> {
+    pub(super) native_text: bool,
     pub(super) nodes: &'a mut LayoutNodes,
     pub(super) children: &'a Children,
     pub(super) flattened: &'a Children,
@@ -1080,7 +1119,6 @@ pub(super) struct Solve<'a> {
     pub(super) scroll_content_extents: &'a SparseSecondaryMap<NodeId, [f32; 2]>,
     pub(super) gutter_changes: Option<&'a mut GutterChanges>,
     pub(super) measure: &'a mut Measure<'a>,
-    pub(super) baselines: bool,
     pub(super) a11y_changes: &'a mut A11yChanges,
     pub(super) overlay_scroll_geometry: Option<&'a mut FxHashMap<NodeId, ScrollGeometry>>,
     pub(super) work: LayoutWork,
@@ -1300,7 +1338,7 @@ impl Solve<'_> {
             .update_parents(self.nodes, entry.parent, before, after);
         let style = Style::from_layout(style, shared_tracks);
         let row = &mut self.nodes[node];
-        row.reads_parent(&style);
+        row.sync_dependencies(&style);
         let (id, changed) = self.styles.sync(node, row.style, style, true);
         row.style = id;
         self.styles
@@ -1658,9 +1696,17 @@ impl Solve<'_> {
             _ => {
                 let (resolved, calcs) = (&*self.styles, self.layout_calcs);
                 let style = resolved.solver_style(node, self.nodes[node].style, self.root);
-                (self.measure)(input, node, style, &|handle, basis| {
-                    resolved.calc(calcs, handle, basis)
-                })
+                (self.measure)(
+                    input,
+                    super::LeafProbe {
+                        id: node,
+                        validating: false,
+                        flags: self.nodes[node].flags,
+                        single_lines: &mut self.caches.single_lines,
+                    },
+                    style,
+                    &|handle, basis| resolved.calc(calcs, handle, basis),
+                )
             }
         };
         sanitize_output(&mut result);
@@ -1852,7 +1898,7 @@ impl Solve<'_> {
         if style.contain == Contain::LAYOUT {
             return true;
         }
-        if self.baselines
+        if self.nodes.baseline_dependency(node)
             || self.flags[node].auto_scroll_axes().contains(&true)
             || !self.reveals_absent(node)
             || !fixed_size(style)
@@ -1866,6 +1912,16 @@ impl Solve<'_> {
                 && style.flex_shrink == 0.0
                 && style.flex_grow == 0.0
                 && style.flex_basis.is_auto()
+    }
+
+    fn cache_key(&self, node: NodeId, input: LayoutInput) -> LayoutInput {
+        self.nodes[node].cache_input(
+            input,
+            !self.reveals_absent(node),
+            self.native_text
+                && matches!(self.kinds[node], NodeKind::Text(_))
+                && !self.children.contains_key(node),
+        )
     }
 
     fn reveals_absent(&self, node: NodeId) -> bool {
@@ -2083,7 +2139,7 @@ impl Solve<'_> {
         if previous.border != border {
             let mut style = previous.clone();
             style.border = border;
-            row.reads_parent(&style);
+            row.sync_dependencies(&style);
             row.style = self.styles.sync(node, row.style, style, true).0;
         }
     }
@@ -2262,12 +2318,9 @@ impl CacheTree for Solve<'_> {
     fn cache_get(&self, id: TaffyId, input: &LayoutInput) -> Option<LayoutOutput> {
         let node = node_id(id);
         let entry = &self.nodes[node];
-        let input = entry.cache_input(*input, !self.reveals_absent(node));
+        let input = self.cache_key(node, *input);
         if entry.cache_id != NO_SLOT {
-            return self
-                .caches
-                .entries
-                .find(entry.cache_id, input, self.baselines);
+            return self.caches.entries.find(entry.cache_id, input);
         }
         self.caches.get_fixed(node, input)
     }
@@ -2279,7 +2332,8 @@ impl CacheTree for Solve<'_> {
         let node = node_id(id);
         let fixed = self.fixed_box(node);
         let leaf = self.child_count(id) == 0 && !self.nodes[node].contents;
-        let input = self.nodes[node].cache_input(*input, !self.reveals_absent(node));
+        let can_replay_final = leaf && self.reveals_absent(node);
+        let input = self.cache_key(node, *input);
         let entry = &mut self.nodes[node];
         if fixed {
             self.caches.entries.clear(&mut entry.cache_id);
@@ -2290,7 +2344,7 @@ impl CacheTree for Solve<'_> {
             if self
                 .caches
                 .entries
-                .store(&mut entry.cache_id, input, &output, self.baselines)
+                .store(&mut entry.cache_id, input, &output, can_replay_final)
             {
                 entry.flags.insert(LayoutFlags::PROBES_DISCARDED);
             }

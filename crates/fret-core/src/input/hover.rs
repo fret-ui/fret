@@ -198,6 +198,7 @@ impl UiTree {
         if self.pointer_hover_is_deferred() || !self.has_pending_pointer_hover() {
             return;
         }
+        self.refresh_hit_bands();
         let mut roots = smallvec::SmallVec::<[NodeId; 4]>::new();
         for root in self
             .input

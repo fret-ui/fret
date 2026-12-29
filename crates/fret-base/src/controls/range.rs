@@ -7,8 +7,8 @@ use fret_core::{
     SeatId, TransactionId, UiTree,
     behaviors::Interaction,
     input::{
-        ArenaCandidateId, CandidateState, ControlKeys, DragAxis, GestureCollector,
-        GestureRegistration, GestureSpec, OwnerStamp, PointerLockCursor, SequencePhase,
+        ArenaCandidateId, CandidateState, ControlKeys, DragAxis, GestureCollector, GestureSpec,
+        OwnerStamp, PointerLockCursor, SequencePhase,
     },
     layout::{AxisSizing, Length, Position},
     semantics::{
@@ -646,7 +646,7 @@ impl Scroll {
         };
         let index = axis_index(axis);
         Self {
-            offset: f64::from(tree.scroll_offset(viewport)[index]),
+            offset: tree.scroll_offset_f64(viewport)[index],
             limit: f64::from(tree.scroll_limit(viewport)[index]),
             page: f64::from(segment(rect, axis)[1]),
         }
@@ -2440,21 +2440,15 @@ impl BaseRuntime {
         else {
             return;
         };
-        let depth = std::iter::successors(Some(target), |&node| tree.parent(node))
-            .take_while(|&node| node != sequence.surface)
-            .count()
-            + 1;
-        let Ok(candidate) = collect.register(GestureRegistration {
-            owner: OwnerStamp {
+        let Ok(candidate) = collect.register_controller(
+            OwnerStamp {
                 node: target,
                 occupant: lease.owner().epoch,
                 registration_gen: control.generation,
             },
-            spec: press.spec,
-            depth,
-            immediate: press.immediate,
-            strict_tap: false,
-        }) else {
+            press.spec,
+            press.immediate,
+        ) else {
             return;
         };
         self.store_range_drag(id, press.drag(lease, sequence.down, candidate));
@@ -2880,7 +2874,7 @@ impl BaseRuntime {
         }
         if let Some(lease) = drag.scroll_lease {
             if let Some(value) = scalar(&value) {
-                input.tree.write_leased_scroll(lease, value as f32);
+                input.tree.write_leased_scroll_f64(lease, value);
             }
         } else if self
             .preview_edit(
@@ -2963,7 +2957,7 @@ impl BaseRuntime {
         };
         if let Some(lease) = drag.scroll_lease {
             if self.valid_range_drag(tree, id, drag) {
-                tree.write_leased_scroll(lease, drag.base as f32);
+                tree.write_leased_scroll_f64(lease, drag.base);
             }
             tree.release_scroll_write_lease(lease);
         }
@@ -3036,7 +3030,7 @@ impl BaseRuntime {
                 seat,
                 None,
             )?;
-            let applied = tree.write_leased_scroll(lease, value as f32);
+            let applied = tree.write_leased_scroll_f64(lease, value);
             tree.release_scroll_write_lease(lease);
             let key = EditKey {
                 control: id,

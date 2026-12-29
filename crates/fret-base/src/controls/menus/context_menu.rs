@@ -543,10 +543,6 @@ impl BaseRuntime {
         let Some(occupant) = tree.occupant_epoch(trigger) else {
             return;
         };
-        let depth = std::iter::successors(Some(trigger), |&node| tree.parent(node))
-            .take_while(|&node| node != sequence.surface)
-            .count()
-            + 1;
         let owner = OwnerStamp {
             node: trigger,
             occupant,
@@ -568,7 +564,6 @@ impl BaseRuntime {
         }
         let Ok(candidate) = collector.register_controller_hold(
             owner,
-            depth,
             CONTEXT_HOLD_DELAY.as_millis() as u64,
             excursion,
             false,

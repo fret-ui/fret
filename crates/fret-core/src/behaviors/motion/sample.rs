@@ -270,6 +270,10 @@ impl UiTree {
             super::TransitionSnap::None
         };
         let starting = self.pseudo_state(id).contains(PseudoState::STARTING);
+        // Outer shadows and compositing scopes stay exceptional while present.
+        // Only entering or leaving that set changes the spatial proof.
+        let scope = (prop.shadow().is_some() || prop == MotionProperty::Opacity)
+            .then(|| self.emits_paint_scope(id));
         let mut transform = self.transform(id).unwrap_or_default();
         let channel = prop
             .transform(&mut transform)
@@ -290,6 +294,9 @@ impl UiTree {
                 self.mark_dirty(id, DirtyFlags::PAINT);
             }
             return false;
+        }
+        if scope.is_some_and(|old| old != self.emits_paint_scope(id)) {
+            self.ink_extent_changed(id);
         }
         if prop.spatial() {
             return self.write_transform(id, transform);

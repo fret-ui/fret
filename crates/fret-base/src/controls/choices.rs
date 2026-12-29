@@ -8,8 +8,8 @@ use fret_core::{
     behaviors::{FocusScope, Interaction, SelectionMode},
     input::{
         ArenaCandidateId, CandidateState, ControlKeys, CueTrigger, DragAxis, GamepadAxis,
-        GestureCollector, GestureId, GestureRegistration, GestureSpec, InputDeviceId, NavDirection,
-        OwnerStamp, PhysicalKey, SequencePhase,
+        GestureCollector, GestureId, GestureSpec, InputDeviceId, NavDirection, OwnerStamp,
+        PhysicalKey, SequencePhase,
     },
     layout::Display,
     semantics::{Orientation, SemanticsActions as A, SemanticsFlags, SemanticsRole as Role},
@@ -3180,23 +3180,13 @@ impl BaseRuntime {
             occupant,
             registration_gen: control.generation,
         };
-        let depth = std::iter::successors(Some(target), |&node| tree.parent(node))
-            .take_while(|&node| node != surface)
-            .count()
-            + 1;
         match choices.kind {
             ControlKind::Switch if control.can_write(store) => {
                 let spec = GestureSpec::AxisDrag {
                     axis: DragAxis::Horizontal,
                     slop: tree.gesture_slop(pointer),
                 };
-                let _ = collect.register(GestureRegistration {
-                    owner,
-                    spec,
-                    depth,
-                    immediate: false,
-                    strict_tap: false,
-                });
+                let _ = collect.register_controller(owner, spec, false);
             }
             ControlKind::HoldButton
                 if choices.hold.is_none_or(|hold| {
@@ -3239,13 +3229,9 @@ impl BaseRuntime {
                 let remaining = duration.saturating_sub(resumed);
                 let millis =
                     u64::try_from(remaining.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX);
-                let Ok(candidate) = collect.register_controller_hold(
-                    owner,
-                    depth,
-                    millis,
-                    choices.cancel_threshold,
-                    true,
-                ) else {
+                let Ok(candidate) =
+                    collect.register_controller_hold(owner, millis, choices.cancel_threshold, true)
+                else {
                     return;
                 };
                 let hold = Hold {

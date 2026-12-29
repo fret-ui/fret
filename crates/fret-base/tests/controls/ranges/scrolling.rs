@@ -562,3 +562,30 @@ fn continuous_wheel_and_thumb_drag_publish_new_offsets_without_allocations() {
     assert_active_drag(SCROLL, "latitude-grip", "porthole", [0., 2.], Some("shelf"));
     assert_active_drag(SCROLL, "carriage", "strip", [2., 0.], None);
 }
+
+#[test]
+fn cancelling_a_large_scrollbar_drag_restores_the_fractional_lease() {
+    let mut ui = Surface::new(SCROLL, &[]);
+    let viewport = ui.node("shelf");
+    ui.tree
+        .node_mut(viewport)
+        .unwrap()
+        .set_scroll_content_extent([560., 64_250_000.])
+        .unwrap();
+    ui.layout();
+    let initial = 32_125_000.062_5;
+    assert!(
+        ui.tree
+            .set_scroll_offset_for_reveal_f64(viewport, [0., initial])
+    );
+    ui.layout();
+    assert_eq!(ui.tree.scroll_offset_f64(viewport)[1], initial);
+    let from = ui.center("latitude-grip");
+    assert!(ui.pointer(PointerButton::Primary, from, true));
+    assert!(ui.motion(from, [from[0], from[1] + 13.]));
+    assert!(ui.tree.scroll_offset_f64(viewport)[1] > initial);
+    ui.dispatch(InputEvent::PointerCancel {
+        id: PointerId::Mouse,
+    });
+    assert_eq!(ui.tree.scroll_offset_f64(viewport)[1], initial);
+}

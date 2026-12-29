@@ -200,6 +200,15 @@ impl UiTree {
         self.layout.pending.contains_key(&id)
     }
 
+    /// Whether this node, an ancestor or any descendant awaits layout.
+    pub fn subtree_layout_pending(&self, id: NodeId) -> bool {
+        self.layout.nodes.get(id).is_some_and(|node| {
+            node.flags.contains(super::LayoutFlags::PENDING_SUBTREE)
+                || std::iter::successors(node.parent, |&id| self.layout.parent(id))
+                    .any(|id| self.node_layout_pending(id))
+        })
+    }
+
     /// Returns the most recent settled layout pass revision for the node's layout surface.
     #[doc(hidden)]
     pub fn surface_layout_revision(&self, node: NodeId) -> u64 {

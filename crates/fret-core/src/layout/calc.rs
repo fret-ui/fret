@@ -707,6 +707,8 @@ impl crate::UiTree {
             let size = layout.measured.size;
             let bounds = [size.width, size.height];
             let mut text = None;
+            let old_ink = self.band_ink_key(id);
+            let mut stroke_changed = false;
             let mut blurs = [None; 2];
             let mut translate = [None; 2];
             for expr in table.slots.iter().flatten() {
@@ -820,7 +822,7 @@ impl crate::UiTree {
                     }
                     PaintLength::StrokeWidth => {
                         if let Some(crate::NodeKind::Icon(icon)) = self.kinds.get_mut(id) {
-                            let _ = icon.set_stroke_width(px);
+                            stroke_changed |= icon.set_stroke_width(px);
                         }
                     }
                     PaintLength::FilterBlur => blurs[0] = Some(px),
@@ -862,6 +864,9 @@ impl crate::UiTree {
                 {
                     self.mark_dirty(id, crate::DirtyFlags::PAINT);
                 }
+            }
+            if stroke_changed || old_ink != self.band_ink_key(id) {
+                self.ink_extent_changed(id);
             }
         }
     }

@@ -546,6 +546,7 @@ pub struct BaseRuntime {
     seat_scope_candidates: FxHashMap<SeatId, OccupantId>,
     projector: Option<ControlProjector>,
     controls: SlotMap<ControlId, ControlState>,
+    drag_number_count: usize,
     roots: FxHashMap<NodeId, ControlId>,
     mount_controls: FxHashMap<InstanceId, MountedControls>,
     publication_deltas: SmallVec<[(InstanceId, MountDelta); 4]>,
@@ -2232,6 +2233,7 @@ impl BaseRuntime {
             if let Behavior::Collection(collection) = &mut behavior {
                 collection.set_matcher(self.command_matcher.clone());
             }
+            self.drag_number_count += usize::from(matches!(behavior, Behavior::DragNumber(_)));
             let id = self.controls.insert_with_key(|id| ControlState {
                 root,
                 spec,
@@ -2523,6 +2525,11 @@ impl BaseRuntime {
             if let Behavior::Collection(collection) = &mut behavior {
                 collection.set_matcher(self.command_matcher.clone());
             }
+            self.drag_number_count -= usize::from(matches!(
+                self.controls[id].behavior,
+                Behavior::DragNumber(_)
+            ));
+            self.drag_number_count += usize::from(matches!(behavior, Behavior::DragNumber(_)));
             self.controls[id].behavior = behavior;
             for (wrapper, target) in previous_wrapped_disclosure {
                 self.cancel_delegated_gestures_for_target(tree, id, wrapper, Some(target.node));
@@ -2561,6 +2568,7 @@ impl BaseRuntime {
         }
         self.pending_collection_reveals.remove(&id);
         let control = self.controls.remove(id).expect("attached control");
+        self.drag_number_count -= usize::from(matches!(control.behavior, Behavior::DragNumber(_)));
         if self.controls.is_empty() {
             self.numbers.clear();
             self.tabs.clear();

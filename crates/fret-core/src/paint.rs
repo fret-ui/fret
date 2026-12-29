@@ -208,6 +208,7 @@ pub struct PaintCache {
     previews: PreviewCache,
     stack: Vec<Visit>,
     scopes: Vec<PaintScope>,
+    cursors: Vec<subtree_cache::ranges::ClipCursor>,
     focus_clips: Vec<FocusClip>,
     concentric: Vec<ConcentricFrame>,
     scrims: Vec<ModalScrim>,
@@ -435,6 +436,8 @@ impl ScrollPaint {
 
 #[derive(Debug, Default)]
 struct PaintOrder {
+    bands: subtree_cache::ranges::ClipChildBands,
+    disable_culling: bool,
     revision: Option<u64>,
     nodes: Vec<PaintNode>,
     subtrees: SubtreeCache,
@@ -1204,6 +1207,7 @@ fn extract_impl<const PUBLIC: bool>(
         previews,
         stack,
         scopes,
+        cursors,
         focus_clips,
         concentric,
         scrims,
@@ -1228,6 +1232,18 @@ fn extract_impl<const PUBLIC: bool>(
     }
     let order = orders.entry(key).or_default();
     order.refresh(tree, root, stack, true);
+    let cull = !order.disable_culling
+        && !*bypass_subtrees
+        && hooks.overlay.is_none()
+        && scroll_paint.is_none();
+    let indexed = if cull {
+        order.bands.refresh(tree, root, &order.nodes)
+    } else {
+        0
+    };
+    let bands = &order.bands;
+    cursors.clear();
+    let (mut visited, mut culled) = (0, 0);
     let (mut order, subtrees) = (order.nodes.as_slice(), &mut order.subtrees);
     previews.refresh(tree, root, stack);
     if let Some(scroll) = &mut scroll_paint
@@ -1273,7 +1289,15 @@ fn extract_impl<const PUBLIC: bool>(
         || tree.has_translation_motion()
         || tree.has_active_layer_slides();
     let plain_geometry = scroll_paint.is_none()
-        && !has_transforms
+        && tree.scroll_scene_origins.is_empty()
+        && tree.transforms.is_empty()
+        && tree.layer_projections.is_empty()
+        && !tree.has_sticky_nodes()
+        && !tree.motion.flips.running()
+        && !tree.has_frozen_exit_transforms()
+        && !tree.has_paint_transforms()
+        && !tree.has_translation_motion()
+        && !tree.has_active_layer_slides()
         && hooks.overlay.is_none()
         && previews.active.is_empty();
     let has_clip_paths = !styles.clip_paths.is_empty();
@@ -1382,6 +1406,24 @@ fn extract_impl<const PUBLIC: bool>(
                 out.push(PopClip);
             }
         }
+        if cull && preview.is_none() {
+            while cursors.last().is_some_and(|cursor| index >= cursor.end) {
+                cursors.pop();
+            }
+            if ctx.clip.is_some()
+                && let Some(cursor) = bands.enter(index, ctx, 2.0 / scale_factor)
+            {
+                cursors.push(cursor);
+            }
+            if let Some(cursor) = cursors.last_mut() {
+                let (next, count) = cursor.advance(bands, index);
+                culled += count;
+                index = next;
+                if index == cursor.end {
+                    continue;
+                }
+            }
+        }
         let Some(&node) = order.get(index) else {
             if let Some(next) = remaining_previews.next() {
                 let nodes = previews.orders[next.order].1.nodes.as_slice();
@@ -1404,6 +1446,7 @@ fn extract_impl<const PUBLIC: bool>(
             }
             break;
         };
+        visited += 1;
         let PaintNode { id, end, .. } = node;
         if node.cache_candidate && !*bypass_subtrees && preview.is_none() && capture.is_none() {
             if let Some(reason) = subtree_block {
@@ -1440,11 +1483,13 @@ fn extract_impl<const PUBLIC: bool>(
                         last_stats,
                     ) {
                         Outcome::Hit => {
+                            visited += end - index - 1;
                             last_stats.subtree_hits += 1;
                             index = end;
                             continue;
                         }
                         Outcome::Rebuilt(reason) => {
+                            visited += end - index - 1;
                             last_stats.miss(reason);
                             index = end;
                             continue;
@@ -1771,17 +1816,35 @@ fn extract_impl<const PUBLIC: bool>(
             [false; 2]
         };
         if plain_geometry
+            && (!has_transforms || tree.visual_scroll_offset(id) == [0.; 2])
             && !ctx.subpixel
             && !styles.preserves_pixel_edges(id)
-            && ctx.space.world == TransformSpace::IDENTITY
+            && (focus_clips.is_empty() || styles.decoration(id).is_none())
             && !clips
             && path.is_none()
-            && ctx.clip.is_none()
+            && let Some([1., 0., 0., 1., tx, ty]) =
+                ctx.space.world.affine().map(Affine2d::to_cols_array)
+            && ctx
+                .clip
+                .is_none_or(|clip| clip.intersection(bounds.translated([tx, ty])).is_some())
             && opacity == 1.0
             && flags.isolation == Isolation::Auto
             && blend_mode == BlendMode::SrcOver
             && effect.is_none()
         {
+            let snap = if tx == 0. && ty == 0. {
+                plain_snap
+            } else {
+                grid.and_then(|grid| snap_world(grid, Affine2d::translation([tx, ty])))
+            };
+            let projected = ProjectedBox {
+                outer: bounds,
+                local: None,
+                space: ctx.space,
+                glide: None,
+                snap,
+                endpoints: [bounds; 2],
+            };
             let node_corners = if has_concentric {
                 Some(resolve_concentric_corners(
                     tree,
@@ -1838,8 +1901,8 @@ fn extract_impl<const PUBLIC: bool>(
                         text_cache.paint(
                             tree,
                             root,
-                            (id, bounds, None),
-                            (content, scale_factor, root_font_size, plain_snap),
+                            (id, bounds, ctx.clip.map(|_| projected)),
+                            (content, scale_factor, root_font_size, snap),
                             opacity,
                             out,
                         );
@@ -1855,7 +1918,7 @@ fn extract_impl<const PUBLIC: bool>(
                         id,
                         (&style, bounds, bounds, opacity, true, text_allowed),
                         (&mut *text_cache, scale_factor, root_font_size),
-                        None,
+                        Some(projected),
                         (out, capture.as_ref().map(|_| &mut subtrees.rich)),
                     );
                 }
@@ -2234,6 +2297,7 @@ fn extract_impl<const PUBLIC: bool>(
             };
         }
     }
+    last_stats.account(visited, culled, indexed);
     if mapped_clip.is_some() {
         out.extend_commands([PopClip, PopTransform]);
     }
@@ -2700,13 +2764,10 @@ fn project_paint_box(
     tree: &UiTree,
     id: NodeId,
     bounds: Rect,
-    mut parent: ProjectionSpace,
+    parent: ProjectionSpace,
     grid: Option<PixelGrid>,
     transforms: bool,
 ) -> ProjectedBox {
-    parent.preserve_pixel_edges |= tree.styles.preserves_pixel_edges(id);
-    // A disabled grid also bypasses the snapped endpoints of an animated box.
-    let grid = grid.filter(|_| !parent.preserve_pixel_edges);
     tree.project_box(
         id,
         bounds,

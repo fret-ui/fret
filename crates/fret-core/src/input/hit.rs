@@ -319,9 +319,15 @@ impl UiTree {
         skipped: &impl Fn(NodeId, RoutingReason),
         count_visit: &impl Fn(),
     ) -> Option<NodeId> {
-        enum Visit {
+        enum Visit<'a> {
             Branch(NodeId, Rect, ProjectionSpace),
-            Sibling(NodeId, usize, [f32; 2], ProjectionSpace),
+            Sibling(
+                &'a [NodeId],
+                std::ops::Range<usize>,
+                &'a [usize],
+                [f32; 2],
+                ProjectionSpace,
+            ),
             Target(NodeId, [f32; 2], Rect, TransformSpace),
         }
         let mut scope_path = SmallVec::<[NodeId; 16]>::new();
@@ -352,12 +358,22 @@ impl UiTree {
             count_visit();
             let (id, layout, parent) = match visit {
                 Visit::Branch(id, bounds, world) => (id, bounds, world),
-                Visit::Sibling(parent, end, origin, space) => {
-                    let Some(index) = end.checked_sub(1) else {
+                Visit::Sibling(children, mut range, mut exceptions, origin, space) => {
+                    let ordinary = (!range.is_empty()).then(|| range.end - 1);
+                    let exceptional = exceptions.last().copied();
+                    let Some(index) = ordinary.max(exceptional) else {
                         continue;
                     };
-                    pending.push(Visit::Sibling(parent, index, origin, space));
-                    let child = self.children(parent)[index];
+                    if ordinary == Some(index) {
+                        range.end -= 1;
+                    }
+                    if exceptional == Some(index) {
+                        exceptions = &exceptions[..exceptions.len() - 1];
+                    }
+                    if !range.is_empty() || !exceptions.is_empty() {
+                        pending.push(Visit::Sibling(children, range, exceptions, origin, space));
+                    }
+                    let child = children[index];
                     if !self.layers().is_layer_root(child)
                         && let Some(branch) = child_branch(child, origin, space)
                     {
@@ -444,6 +460,8 @@ impl UiTree {
             if scope_path.is_empty()
                 && (INSPECT || eligibility.is_pointer_hittable())
                 && let Some(layout_point) = layout_point
+                && (bounds.contains(layout_point[0], layout_point[1])
+                    || self.styles.hit_slops.contains_key(id))
             {
                 let local = [layout_point[0] - bounds.x, layout_point[1] - bounds.y];
                 pending.push(Visit::Target(id, local, bounds, world));
@@ -464,6 +482,24 @@ impl UiTree {
             let space = self.scroll_projection(id, sample.space);
             if let Some(child) = scope_path.pop() {
                 pending.extend(child_branch(child, origin, space));
+            } else if self.children(id).len() >= crate::spatial::BAND_THRESHOLD
+                // Endpoint snapping happens in device space. Under non-unit
+                // projection its inverse displacement can exceed the local fringe.
+                && (!space.has_endpoints() || matches!(space.world.affine().map(|m| m.to_cols_array()), Some([1.,0.,0.,1.,_,_])))
+                && let Some((bands, children)) = self.hit_bands(id)
+                && let Some([_, y]) = space.world.unproject(point)
+            {
+                let local = y - origin[1];
+                let fringe =
+                    grid.map_or(0.0, |(scale, _)| 2.0 / scale) + y.abs() * f32::EPSILON * 4.0;
+                let range = bands.window(local - fringe, local + fringe);
+                pending.push(Visit::Sibling(
+                    children,
+                    range,
+                    bands.exceptions(),
+                    origin,
+                    space,
+                ));
             } else if self.has_non_zero_z(id) {
                 siblings.clear();
                 siblings.extend(
@@ -479,7 +515,14 @@ impl UiTree {
                         .filter_map(|&(child, _)| child_branch(child, origin, space)),
                 );
             } else if !self.children(id).is_empty() {
-                pending.push(Visit::Sibling(id, self.children(id).len(), origin, space));
+                let children = self.children(id);
+                pending.push(Visit::Sibling(
+                    children,
+                    0..children.len(),
+                    &[],
+                    origin,
+                    space,
+                ));
             }
         }
         nearest.map(|(id, _)| id)
@@ -499,6 +542,9 @@ impl UiTree {
         let inside = bounds.contains(local[0], local[1]);
         if INSPECT {
             return inside.then_some(Hit::Body);
+        }
+        if !inside && !self.styles.hit_slops.contains_key(id) {
+            return None;
         }
         let size = [bounds.width, bounds.height];
         let use_bounds_box = self.resolve_effective_hit_mode(id) == HitMode::Bounds;

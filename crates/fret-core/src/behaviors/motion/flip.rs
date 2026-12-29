@@ -544,6 +544,7 @@ impl UiTree {
         if let Some(spec) = spec.filter(|spec| valid_duration(spec.duration)) {
             let changed = self.motion.flips.specs.insert(id, (spec, mode)).is_none();
             if changed && self.shared_element_key(id).is_some() {
+                self.band_geometry_changed(id);
                 self.queue_pending_shared_arrival(id, false);
             }
         } else {
@@ -558,6 +559,7 @@ impl UiTree {
         if self.shared_element_key(id) == key || self.kind(id).is_none() {
             return;
         }
+        self.band_geometry_changed(id);
         self.capture_shared_element_departure(id);
         self.motion.flips.pending_arrivals.remove(&id);
         if let Some(key) = key
@@ -1230,6 +1232,7 @@ impl UiTree {
 
     pub(crate) fn retire_flip_occupant(&mut self, id: NodeId) {
         if self.motion.flips.tracks.remove(&id).is_some() {
+            self.band_geometry_changed(id);
             self.invalidate_flip(id);
         }
     }
@@ -1374,6 +1377,9 @@ impl UiTree {
         track: Option<CurveTrack>,
     ) {
         if let Some(track) = track {
+            if !self.motion.flips.contains(id) {
+                self.band_geometry_changed(id);
+            }
             self.motion.flips.tracks.insert(
                 id,
                 Flip {
@@ -1398,6 +1404,7 @@ impl UiTree {
             }
             self.invalidate_flip(id);
         } else if self.motion.flips.tracks.remove(&id).is_some() {
+            self.band_geometry_changed(id);
             self.invalidate_flip(id);
         }
     }
@@ -1427,6 +1434,7 @@ impl UiTree {
             self.invalidate_flip(id);
         }
         for (id, occupant) in completed.drain(..) {
+            self.band_geometry_changed(id);
             if self.occupant_epoch(id) == Some(occupant) {
                 let _ = self.trigger(id, &EventKind::TransitionEnd, ChangeSource::Programmatic);
             }

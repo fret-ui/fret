@@ -73,31 +73,7 @@ impl Collection {
         {
             return true;
         }
-        // Check ancestors from target row up to owning viewport/content container.
-        let mut cursor = Some(node);
-        while let Some(current) = cursor {
-            if tree.node_layout_pending(current) {
-                return true;
-            }
-            if current == content {
-                break;
-            }
-            cursor = tree.parent(current);
-        }
-        // Check descendants of the row root (catches reused slots whose inner text grew).
-        let mut stack: SmallVec<[NodeId; 16]> = SmallVec::new();
-        stack.extend_from_slice(tree.children(node));
-        let mut visited = 0usize;
-        while let Some(child) = stack.pop() {
-            if tree.node_layout_pending(child) {
-                return true;
-            }
-            visited += 1;
-            if visited < 256 {
-                stack.extend_from_slice(tree.children(child));
-            }
-        }
-        false
+        tree.subtree_layout_pending(node)
     }
     /// Logical item index to reveal in a caller-owned virtual window.
     /// The request is consumed when the window binds that item to a live row.

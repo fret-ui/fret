@@ -122,6 +122,29 @@ impl GestureCollector<'_> {
             .register_gesture_candidate(self.gesture, candidate)
     }
 
+    /// Registers a controller intent at its depth on the active input route.
+    pub fn register_controller(
+        &mut self,
+        owner: OwnerStamp,
+        spec: GestureSpec,
+        immediate: bool,
+    ) -> Result<ArenaCandidateId, GestureAdmissionError> {
+        let surface = self
+            .tree
+            .gesture_registration_surface(self.gesture, owner)?;
+        let depth = self.tree.routed_ancestors(surface, owner.node).count();
+        self.tree.input.arena.register(
+            self.gesture,
+            GestureRegistration {
+                owner,
+                spec,
+                depth,
+                immediate,
+                strict_tap: false,
+            },
+        )
+    }
+
     /// Registers a hold with the control's own maximum surface excursion.
     pub fn register_hold(
         &mut self,
@@ -145,16 +168,21 @@ impl GestureCollector<'_> {
     }
 
     /// Registers a controller hold whose cancellation is delivered only to its arena candidate.
+    /// Depth follows the routed path from the owner to this surface.
     /// With `cancel_on_leave`, a move outside the owner withdraws the hold before arbitration.
     pub fn register_controller_hold(
         &mut self,
         owner: OwnerStamp,
-        depth: usize,
         min_duration_ms: u64,
         max_excursion: f32,
         cancel_on_leave: bool,
     ) -> Result<ArenaCandidateId, GestureAdmissionError> {
-        let candidate = self.register_hold(owner, depth, min_duration_ms, max_excursion)?;
+        let candidate =
+            self.register_controller(owner, GestureSpec::Hold { min_duration_ms }, false)?;
+        self.tree
+            .input
+            .arena
+            .set_hold_slop(self.gesture, candidate, max_excursion.max(0.0));
         self.tree
             .input
             .arena

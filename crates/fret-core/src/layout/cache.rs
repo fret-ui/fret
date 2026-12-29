@@ -129,7 +129,6 @@ pub(super) struct LayoutCache {
     output: CachedOutput,
     next: u32,
     used: AtomicBool,
-    baselines: bool,
 }
 
 impl LayoutCache {
@@ -137,9 +136,9 @@ impl LayoutCache {
         self.input.run_mode == RunMode::PerformLayout
     }
 
-    fn matches(&self, mut input: LayoutInput, baselines: bool) -> bool {
+    fn matches(&self, mut input: LayoutInput) -> bool {
         if self.is_final() {
-            return self.input == input && self.baselines == baselines;
+            return self.input == input;
         }
         if self.input.axis == RequestedAxis::Both {
             input.axis = RequestedAxis::Both;
@@ -155,14 +154,19 @@ impl Pool<LayoutCache> {
         }
     }
 
-    pub(super) fn find(
-        &self,
-        mut head: u32,
-        input: LayoutInput,
-        baselines: bool,
-    ) -> Option<LayoutOutput> {
+    pub(super) fn find(&self, mut head: u32, input: LayoutInput) -> Option<LayoutOutput> {
+        let first = head;
         while let Some(entry) = self.get(head) {
-            if entry.matches(input, baselines) {
+            if entry.matches(input) {
+                if entry.is_final() && !entry.used.load(Relaxed) {
+                    let mut other = first;
+                    while let Some(slot) = self.get(other) {
+                        if slot.is_final() {
+                            slot.used.store(false, Relaxed);
+                        }
+                        other = slot.next;
+                    }
+                }
                 entry.used.store(true, Relaxed);
                 return Some(entry.output.layout());
             }
@@ -178,7 +182,7 @@ impl Pool<LayoutCache> {
         head: &mut u32,
         input: LayoutInput,
         output: &LayoutOutput,
-        baselines: bool,
+        can_replay_final: bool,
     ) -> bool {
         let Some(output) = CachedOutput::new(input, output) else {
             if input.run_mode == RunMode::PerformLayout {
@@ -191,12 +195,23 @@ impl Pool<LayoutCache> {
             output,
             next: NO_SLOT,
             used: AtomicBool::new(true),
-            baselines,
         };
         let mut ids = [NO_SLOT; CACHE_SLOTS];
         let (mut id, mut len) = (*head, 0);
+        // Containers publish descendant positions and reveals publish natural boxes.
+        // Only a leaf without either side effect can replay an older final.
+        let mut finals = 0;
+        let mut oldest = NO_SLOT;
         while let Some(previous) = self.get(id) {
-            if previous.input == input || previous.is_final() && entry.is_final() {
+            if previous.is_final() && entry.is_final() {
+                finals += 1;
+                if oldest == NO_SLOT || !previous.used.load(Relaxed) {
+                    oldest = id;
+                }
+            }
+            if previous.input == input
+                || !can_replay_final && previous.is_final() && entry.is_final()
+            {
                 let discarded = previous.input != input;
                 entry.next = previous.next;
                 *self.get_mut(id) = entry;
@@ -205,6 +220,19 @@ impl Pool<LayoutCache> {
             ids[len] = id;
             len += 1;
             id = previous.next;
+        }
+        if can_replay_final && entry.is_final() {
+            for &slot in &ids[..len] {
+                let other = self.get_mut(slot);
+                if other.is_final() {
+                    other.used.store(false, Relaxed);
+                }
+            }
+            if finals == 2 {
+                entry.next = self.get_mut(oldest).next;
+                *self.get_mut(oldest) = entry;
+                return true;
+            }
         }
         if len == 0 {
             *head = self.insert(entry);
@@ -218,7 +246,7 @@ impl Pool<LayoutCache> {
         }
 
         // Walk the clock from the front. A used size probe gets a second chance,
-        // and the single final layout is pinned because it owns current child geometry.
+        // and final layout entries stay pinned.
         let mut sizes = ids.into_iter().enumerate().filter_map(|(index, id)| {
             let probe = self.get(id).filter(|probe| !probe.is_final())?;
             Some((index, id, probe))

@@ -884,3 +884,41 @@ fn localized_expression_allows_unit_spaces_and_locale_aliases() {
         );
     }
 }
+
+#[test]
+fn direct_captured_input_offers_number_wheel_without_pre_dispatch() {
+    let mut ui = Surface::new(
+        &number_source(
+            "default_value: 20, wheel_adjust: true, wheel_focus_required: false",
+            BOUNDS,
+        ),
+        &[],
+    );
+    let point = ui.center("knurl");
+    let event = InputEvent::Wheel {
+        id: PointerId::Mouse,
+        point,
+        delta: [0.0, -20.0],
+        modifiers: Modifiers::default(),
+    };
+    let root = ui.mount.root();
+    let snapshot = ui.runtime.capture_input(&ui.tree, &event);
+    let mut response = ui.runtime.dispatch_captured_input(
+        &mut ui.tree,
+        &ui.store,
+        root,
+        event.clone().into(),
+        Default::default(),
+        snapshot,
+    );
+    ui.runtime.route_host_input_with_context(
+        &mut ui.tree,
+        &mut ui.store,
+        snapshot.context(root, None),
+        &event,
+        snapshot,
+        &mut response,
+    );
+    near(ui.state("caliper").accepted_value().as_f64().unwrap(), 22.0);
+    assert_eq!(ui.tree.scroll_offset(ui.node("case")), [0.0; 2]);
+}

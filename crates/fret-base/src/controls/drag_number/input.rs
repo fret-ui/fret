@@ -1337,7 +1337,10 @@ impl BaseRuntime {
             } => point,
             _ => return,
         };
-        let candidate = if self.owns(tree, store) && event.scroll_delta().is_some() {
+        let candidate = if self.drag_number_count != 0
+            && self.owns(tree, store)
+            && event.scroll_delta().is_some()
+        {
             context
                 .hit_at(tree, point)
                 .and_then(|hit| self.target(tree, hit))

@@ -6,7 +6,7 @@ use super::{PaintDamage, PaintExtractionStats, PaintKey, PaintNode, SubtreeMissR
 use crate::{NodeId, SurfaceMapping, UiTree, layout::ViewportMetrics, spatial::PixelGrid};
 
 mod inputs;
-mod ranges;
+pub(super) mod ranges;
 mod replay;
 pub(super) use inputs::{InheritedPaint, ProbeContext, supports_rich};
 pub(super) use replay::{Capture, RichCache, Stamp};
@@ -79,7 +79,7 @@ impl FrameInputs {
 /// Each subtree overwrites its own slice when its paint revision changes.
 #[derive(Debug, Default)]
 pub(super) struct SubtreeCache {
-    ranges: ranges::ScrollRanges,
+    ranges: ranges::ScrollStreamIndex,
     inputs: Option<FrameInputs>,
     invalidated: Option<SubtreeMissReason>,
     slices: FxHashMap<NodeId, Slice>,
@@ -122,7 +122,8 @@ impl BoxSample {
             || flags.isolation != fret_render::Isolation::Auto
             || tree.layer_blend_mode(id) != fret_render::BlendMode::SrcOver
             || tree.layer_effect(id).is_some()
-            || node.has_children && styles.clip_axes(id) != [false; 2]
+            || node.has_children
+                && (styles.clip_axes(id) != [false; 2] || tree.visual_scroll_offset(id) != [0.; 2])
             || visual.border_color.a != 0.0
             || visual.border_width != 0.0
             || visual.corners != Default::default()

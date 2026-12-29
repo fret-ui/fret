@@ -3050,6 +3050,7 @@ impl UiTree {
         event: InputEvent,
         filters: InputFilters<'_, '_>,
     ) -> InputResponse {
+        self.refresh_hit_bands();
         let hit_filter = filters.hit;
         let device = filters.pointer.device.unwrap_or_default();
         self.track_observation(|stats| stats.input_events += 1);

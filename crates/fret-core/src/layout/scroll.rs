@@ -1413,6 +1413,9 @@ impl UiTree {
             id,
             (origin != [0.0; 2]).then_some(origin),
         );
+        if changed {
+            self.band_geometry_changed(id);
+        }
         self.scroll_geometry_changed(id, changed)
     }
 
@@ -1577,11 +1580,16 @@ impl UiTree {
 
     /// Writes the leased axis if this lease still owns it. Other axes retain their motion.
     pub fn write_leased_scroll(&mut self, lease: ScrollWriteLease, value: f32) -> bool {
+        self.write_leased_scroll_f64(lease, f64::from(value))
+    }
+
+    /// Writes a leased axis without rounding a large logical offset to device precision.
+    pub fn write_leased_scroll_f64(&mut self, lease: ScrollWriteLease, value: f64) -> bool {
         if self.scroll_write_lease(lease.node, lease.axis) != Some(lease) || !value.is_finite() {
             return false;
         }
         let mut offset = self.scroll_offset_f64(lease.node);
-        offset[usize::from(lease.axis)] = f64::from(value);
+        offset[usize::from(lease.axis)] = value;
         self.write_scroll(lease.node, offset, self.scroll_limit(lease.node));
         true
     }

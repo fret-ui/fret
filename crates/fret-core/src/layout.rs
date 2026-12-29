@@ -1430,9 +1430,36 @@ struct LeafMeasureInput<'a> {
     presentation: TextPresentation,
     placeholder: Option<&'a str>,
     has_editor: bool,
+    single_lines: Option<&'a mut SparseSecondaryMap<NodeId, LeafMeasurement>>,
+}
+
+struct LeafProbe<'a> {
+    id: NodeId,
+    flags: LayoutFlags,
+    validating: bool,
+    single_lines: &'a mut SparseSecondaryMap<NodeId, LeafMeasurement>,
+}
+
+// Restrict the width shortcut to plain LTR runs without mandatory breaks,
+// bidi controls, glyph displacement, truncation or negative spacing. The live
+// source includes retained scratch strings even when the authored kind is stale.
+fn single_line_candidate(text: Option<TextContent<'_>>, style: ResolvedTextStyle<'_>) -> bool {
+    matches!(text, Some(TextContent::Plain(value)) if value.bytes().all(|c| (32..=126).contains(&c)))
+        && style.direction == crate::text::TextDirection::Ltr
+        && style.max_lines.is_none()
+        && style.text_overflow == crate::text::TextOverflow::Clip
+        && style.text_effect.is_none()
+        && style.text_modifier_range.is_none()
+        && style.shadow.is_none()
+        && style.stroke.is_none()
+        && style.decoration == Default::default()
+        && style.letter_spacing >= 0.
+        && style.word_spacing >= 0.
+        && style.reveal == crate::text::RevealLimit::All
 }
 
 struct LeafSources<'a> {
+    native_text: bool,
     kinds: &'a KindColumn,
     links: &'a SlotMap<NodeId, NodeLinks>,
     styles: &'a SparseSecondaryMap<NodeId, TextStyle>,
@@ -1443,19 +1470,19 @@ struct LeafSources<'a> {
     controls: &'a SparseSecondaryMap<NodeId, ControlSemantics>,
     locale: Option<&'a smol_str::SmolStr>,
     viewport: ViewportMetrics,
-    baselines: bool,
 }
 
 impl LeafSources<'_> {
     fn layout(
         &self,
         input: taffy::LayoutInput,
-        id: NodeId,
+        probe: LeafProbe<'_>,
         style: &SolverStyle,
         calc: &dyn Fn(CalcHandle, f32) -> f32,
         measures: &mut LeafMeasurements,
         measure: &mut impl FnMut(LeafMeasureInput<'_>) -> LeafMeasurement,
     ) -> taffy::LayoutOutput {
+        let id = probe.id;
         let kind = &self.kinds[id];
         let edit = self.edits.get(id);
         let text = if matches!(kind, NodeKind::Text(_))
@@ -1472,10 +1499,19 @@ impl LeafSources<'_> {
             (None, None)
         };
         let mut first_line = None;
-        let intrinsic = |known: SolverSize<Option<f32>>, space: SolverSize<SolverSpace>| {
+        let intrinsic = |known: SolverSize<Option<f32>>, mut space: SolverSize<SolverSpace>| {
+            let plain = self.native_text && matches!(kind, NodeKind::Text(_));
+            if plain
+                && !probe.flags.contains(LayoutFlags::PARENT_HEIGHT)
+                && input.known_dimensions.height.is_none()
+            {
+                space.height = SolverSpace::MaxContent;
+            }
             let bits = [known.width, known.height].map(|value| value.map(f32::to_bits));
             let key = (id, bits, [space.width, space.height].map(space_key));
             let (size, line) = *measures.entry(key).or_insert_with(|| {
+                // Keep the unconstrained content measurement, never a stretched
+                // border box. Taffy still computes padding and clamps each probe.
                 let authored = TextStyle::defaulted(self.styles.get(id));
                 let style = authored.resolve(
                     Direction::from_taffy(style.direction),
@@ -1503,6 +1539,22 @@ impl LeafSources<'_> {
                 } else {
                     TextPresentation::default()
                 };
+                let reusable = plain
+                    && !probe.validating
+                    && edit.is_none()
+                    && known.height.is_none()
+                    && presentation == TextPresentation::default()
+                    && !self.kinds.has_leaf_ink_effects(id)
+                    && single_line_candidate(text, style);
+                if reusable
+                    && let SolverSpace::Definite(width) = space.width
+                    && let Some(&(mut natural, line)) = probe.single_lines.get(id)
+                    && width >= natural.width
+                    && known.width.is_none_or(|w| w >= natural.width)
+                {
+                    natural.width = known.width.unwrap_or(natural.width);
+                    return (natural, line);
+                }
                 measure(LeafMeasureInput {
                     id,
                     kind,
@@ -1513,14 +1565,14 @@ impl LeafSources<'_> {
                     presentation,
                     placeholder: presentation.layout_placeholder(edit, semantic),
                     has_editor: edit.is_some(),
+                    single_lines: reusable.then_some(&mut *probe.single_lines),
                 })
             });
             first_line = line;
             size.map(|extent| node::solver_length(extent, true))
         };
         let mut output = compute_leaf_layout(input, style, calc, intrinsic);
-        if self.baselines
-            && input.run_mode == taffy::RunMode::PerformLayout
+        if input.run_mode == taffy::RunMode::PerformLayout
             && let Some(line) = first_line
         {
             use taffy::ResolveOrZero;
@@ -1568,7 +1620,6 @@ pub(crate) struct LayoutState {
     publication: Option<presentation::LayoutPublication>,
     solve_counts: Option<FxHashMap<NodeId, usize>>,
     gutter_changes: FxHashMap<NodeId, [bool; 2]>,
-    baseline_nodes: usize,
     roots: FxHashSet<NodeId>,
     pending: FxHashMap<NodeId, PendingLayout>,
     default_surface: SurfaceLayout,
@@ -1819,6 +1870,7 @@ impl LayoutState {
             self.nodes.get(node).and_then(|node| node.direction).unwrap_or(self.root_direction);
         pub(crate) fn invalidate(&mut self, id: NodeId, flags: DirtyFlags) -> () = {
             if flags.contains(DirtyFlags::LAYOUT) && !self.is_exiting(id) {
+                self.nodes.mark_pending_path(id, true);
                 let pending = self.pending.entry(id).or_default();
                 pending.style |= flags.contains(DirtyFlags::STYLE);
                 pending.external |= !self.applying_feedback;
@@ -1865,6 +1917,7 @@ impl LayoutState {
             .update_parents(&self.nodes, parent, before, Default::default());
         self.roots.remove(&id);
         self.pending.remove(&id);
+        self.nodes[id].flags.remove(LayoutFlags::PENDING_SUBTREE);
         self.relative.remove(&id);
         self.parent_placements.remove(id);
         if let Some(parent) = parent {
@@ -1976,7 +2029,6 @@ impl LayoutState {
             self.split.remove(id);
             self.queries.remove(id);
             self.styles.remove(id, node.style);
-            self.baseline_nodes -= usize::from(node.flags.contains(LayoutFlags::BASELINE));
             self.caches.remove(id, &mut node);
         }
         self.children.remove(id);
@@ -2027,6 +2079,7 @@ impl LayoutState {
         let mut stack = std::mem::take(&mut self.stack);
         stack.push(child);
         while let Some(id) = stack.pop() {
+            self.nodes.mark_pending_path(id, true);
             self.pending.entry(id).or_default().style = true;
             if self.nodes[id].contents {
                 stack.extend_from_slice(children_of(&self.children, id));
@@ -2035,6 +2088,7 @@ impl LayoutState {
         self.stack = stack;
         for parent in [old, parent].into_iter().flatten() {
             self.parent_placements.remove(parent);
+            self.nodes.mark_pending_path(parent, true);
             self.pending.entry(parent).or_default().style = true;
         }
         if crosses_surface || old != parent && self.queries.has_scopes() {
@@ -2325,16 +2379,7 @@ impl LayoutState {
                     );
                 }
                 let style = SolverStyle::from_layout(style, shared_tracks);
-                entry.reads_parent(&style);
-                let baseline = style.display != taffy::Display::None
-                    && !entry.contents
-                    && (style.align_items == taffy::AlignItems::BASELINE
-                        || style.align_self == Some(taffy::AlignSelf::BASELINE)
-                        || style.justify_items == taffy::JustifyItems::BASELINE
-                        || style.justify_self == Some(taffy::JustifySelf::BASELINE));
-                self.baseline_nodes = self.baseline_nodes + usize::from(baseline)
-                    - usize::from(entry.flags.contains(LayoutFlags::BASELINE));
-                entry.flags.set(LayoutFlags::BASELINE, baseline);
+                entry.sync_dependencies(&style);
                 let had_style = entry.style != Default::default();
                 let (id, changed) = resolved.sync(
                     node,
@@ -2407,6 +2452,9 @@ impl LayoutState {
                         .unwrap_or(node),
                 );
             while let Some(node) = next {
+                let depends = !resize
+                    && self.caches.contained.contains_key(node)
+                    && nodes.baseline_dependency(node);
                 let entry = &mut nodes[node];
                 self.caches.clear(node, entry);
                 next = entry.parent;
@@ -2415,8 +2463,7 @@ impl LayoutState {
                         || !positioned
                             && self.caches.contained.contains_key(node)
                             && !self.split.contains(node)
-                            && (self.baseline_nodes == 0
-                                || resolved.style(entry.style).contain == Contain::LAYOUT)
+                            && (!depends || resolved.style(entry.style).contain == Contain::LAYOUT)
                             && !pending.get(&node).is_some_and(|work| work.style)
                             && entry.measured.size != SolverSize::ZERO)
                 {
@@ -2745,13 +2792,17 @@ impl UiTree {
 
     /// Content box in layout coordinates before visual transforms and scrolling.
     pub fn content_bounds(&self, id: NodeId) -> Option<Rect> {
+        self.content_bounds_in(id, self.bounds(id)?)
+    }
+
+    pub(crate) fn content_bounds_in(&self, id: NodeId, outer: Rect) -> Option<Rect> {
         let entry = self.layout.nodes.get(id)?;
         if entry.contents {
             return None;
         }
         let layout = entry.measured;
         Some(inset_rect(
-            self.bounds(id)?,
+            outer,
             Edges::from_solver(layout.padding) + self.viewport_insets(id),
         ))
     }
@@ -3585,20 +3636,53 @@ fn text_leaf_measure<'a>(
               presentation,
               placeholder,
               has_editor,
+              single_lines,
           }| {
         if let (Some(width), Some(height)) = (known.width, known.height) {
             return (SolverSize { width, height }, None);
         }
         let (measured, first_line) = if let Some(content) = content {
             // Taffy derives this content width from the known border box and its insets.
-            let ((width, height), first_line) = text.measure_leaf(
-                (tree_id, id),
-                content,
-                style,
-                (AvailableSpace::from_solver(available.width), scale),
-                (presentation, placeholder, has_editor),
-            );
-            (SolverSize { width, height }, first_line)
+            let mut probe = |width| {
+                let ((width, height), first_line) = text.measure_leaf(
+                    (tree_id, id),
+                    content,
+                    style,
+                    (width, scale),
+                    (presentation, placeholder, has_editor),
+                );
+                (SolverSize { width, height }, first_line)
+            };
+            let width = AvailableSpace::from_solver(available.width);
+            if let Some(lines) = single_lines
+                && !lines.contains_key(id)
+                && width != AvailableSpace::MinContent
+            {
+                let natural = probe(AvailableSpace::MaxContent);
+                // Printable ASCII without forced breaks has one line at MaxContent.
+                // Reject empty, degenerate or inconsistent metrics.
+                let valid = natural.0.width.is_finite()
+                    && natural.0.width > 0.
+                    && natural.0.height.is_finite()
+                    && natural.0.height > 0.
+                    && natural.0.height <= 2. * style.font_size
+                    && natural
+                        .1
+                        .is_some_and(|line| line.block.height == natural.0.height);
+                if valid {
+                    lines.insert(id, natural);
+                }
+                if !valid
+                    || matches!(width, AvailableSpace::Definite(w) if w < natural.0.width)
+                    || known.width.is_some_and(|w| w < natural.0.width)
+                {
+                    probe(width)
+                } else {
+                    natural
+                }
+            } else {
+                probe(width)
+            }
         } else {
             (measure(id, kind, style, known, available), None)
         };
@@ -3639,6 +3723,7 @@ fn check_leaf_measurements(
     let layout = &mut tree.layout;
     let resolved = &layout.styles;
     let leaves = LeafSources {
+        native_text: layout.surface(scope.surface).text_input.is_some(),
         kinds: &tree.kinds,
         links: &tree.links,
         styles: &tree.text_styles,
@@ -3649,7 +3734,6 @@ fn check_leaf_measurements(
         controls: &tree.control_semantics,
         locale: tree.root_locale.as_ref(),
         viewport: metrics,
-        baselines: false,
     };
     for (&id, work) in &mut layout.pending {
         if work.style || !scope.includes(&layout.nodes, &tree.layers, id) {
@@ -3670,8 +3754,22 @@ fn check_leaf_measurements(
             .split_lead_style(id)
             .unwrap_or_else(|| resolved.style(node.style));
         let calc = |handle, basis| resolved.calc(&tree.styles.calcs, handle, basis);
+        // A content edit may preserve the old probes while changing natural width.
+        layout.caches.single_lines.remove(id);
         work.stable_measure = layout.caches.measures_as_before(node, |input| {
-            leaves.layout(input, id, style, &calc, &mut layout.measures, measure)
+            leaves.layout(
+                input,
+                LeafProbe {
+                    id,
+                    validating: true,
+                    flags: node.flags,
+                    single_lines: &mut Default::default(),
+                },
+                style,
+                &calc,
+                &mut layout.measures,
+                measure,
+            )
         });
     }
 }
@@ -3714,6 +3812,7 @@ fn layout_surface(
                 scope.includes(&tree.layout.nodes, &tree.layers, id)
             });
             if !tree.layout.has_placement_work(scope, true) {
+                tree.refresh_hit_bands();
                 tree.reconcile_active_pointer_hover();
                 return;
             }
@@ -3747,6 +3846,7 @@ fn layout_surface(
         tree.settle_shared_element_arrivals(|tree, id| {
             scope.includes(&tree.layout.nodes, &tree.layers, id)
         });
+        tree.refresh_hit_bands();
         tree.reconcile_active_pointer_hover();
         return;
     }
@@ -3773,7 +3873,7 @@ fn layout_surface(
         layout.surface_mut(scope).dirty_visuals = true;
     }
     tree.dirty_visuals |= viewport_changed || direction_changed;
-    if !viewport_changed && !direction_changed && layout.baseline_nodes == 0 {
+    if !viewport_changed && !direction_changed {
         check_leaf_measurements(tree, scope, metrics, &mut measure);
     }
     let layout = &mut tree.layout;
@@ -3838,9 +3938,15 @@ fn layout_surface(
             surface.dirty_visuals |= viewport_changed || direction_changed;
         }
     }
+    for &node in layout.pending.keys() {
+        layout.nodes.mark_pending_path(node, false);
+    }
     layout
         .pending
         .retain(|&node, _| !scope.includes(&layout.nodes, &tree.layers, node));
+    for &node in layout.pending.keys() {
+        layout.nodes.mark_pending_path(node, true);
+    }
     let warm_cap = WARM_SCRATCH_CAPACITY.max(tree.motion.flips.spec_count());
     layout.stack.shrink_to(warm_cap);
     layout.pending.shrink_to(warm_cap);
@@ -3897,6 +4003,7 @@ fn layout_surface(
     tree.publish_settled_layout(external);
     tree.record_surface_layout(scope);
     tree.publish_resizes(scope);
+    tree.refresh_hit_bands();
     tree.reconcile_active_pointer_hover();
     if solved {
         tree.record_layout_pass();
@@ -4133,6 +4240,7 @@ fn solve_layout_root(
     let [width, height] = metrics.size;
     let viewport = SolverSize { width, height };
     let scale_factor = tree.scroll_overflow_scale(root);
+    let native_text = tree.text_raster_scale(root).is_some();
     let layout = &mut tree.layout;
     let overlay = placement.is_some() && scratch_changes.is_none();
     let a11y_changes = scratch_changes.unwrap_or(&mut tree.a11y_changes);
@@ -4155,7 +4263,6 @@ fn solve_layout_root(
         root_sizing,
         measures,
         reveal_natural_boxes,
-        baseline_nodes,
         gutter_changes,
         overlay_scroll_geometry,
         ..
@@ -4182,6 +4289,7 @@ fn solve_layout_root(
         });
     }
     let leaves = LeafSources {
+        native_text,
         kinds: &tree.kinds,
         links: &tree.links,
         styles: &tree.text_styles,
@@ -4192,10 +4300,12 @@ fn solve_layout_root(
         controls: &tree.control_semantics,
         locale: tree.root_locale.as_ref(),
         viewport: metrics,
-        baselines: *baseline_nodes != 0,
     };
-    let mut leaf = |input, id, style: &SolverStyle, calc: &dyn Fn(CalcHandle, f32) -> f32| {
-        leaves.layout(input, id, style, calc, measures, measure)
+    let mut leaf = |input,
+                    probe: LeafProbe<'_>,
+                    style: &SolverStyle,
+                    calc: &dyn Fn(CalcHandle, f32) -> f32| {
+        leaves.layout(input, probe, style, calc, measures, measure)
     };
     let overlay_size = placement
         .and_then(|placement| placement.overlay_size)
@@ -4257,6 +4367,7 @@ fn solve_layout_root(
     // without applying another visibility change during this solve.
     for probe in [true, false] {
         let mut solve = Solve {
+            native_text,
             nodes,
             children,
             flattened,
@@ -4286,7 +4397,6 @@ fn solve_layout_root(
             scroll_content_extents: &tree.scroll_content_extents,
             gutter_changes: (probe && overlay_size.is_none()).then_some(&mut *gutter_changes),
             measure: &mut leaf,
-            baselines: leaves.baselines,
             a11y_changes,
             overlay_scroll_geometry: overlay.then_some(&mut *overlay_scroll_geometry),
             work: solve::LayoutWork::default(),
@@ -4530,6 +4640,104 @@ mod tests {
     };
 
     #[test]
+    fn query_reprojection_updates_baseline_dependency_both_ways() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Percent(100.);
+                s.height = Length::Px(60.);
+            }),
+        );
+        let row = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(80.);
+                    s.height = Length::Px(50.);
+                }),
+            )
+            .unwrap();
+        let child = tree
+            .spawn_child(row, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let layout = ContainerQueryLayout {
+            align_items: Some(AlignItems::BASELINE),
+            ..Default::default()
+        };
+        tree.set_container_query_scope(
+            root,
+            Some(ContainerQueryScope {
+                breakpoints: vec![ContainerBreakpoint {
+                    predicate: ContainerPredicate {
+                        axis: LayoutAxis::X,
+                        comparison: ContainerComparison::AtLeast,
+                        threshold: 200.,
+                    },
+                    and: None,
+                }],
+                rules: vec![ContainerQueryRule {
+                    breakpoint: 0,
+                    target: row,
+                    priority: 0,
+                    layout,
+                }],
+            }),
+        )
+        .unwrap();
+        for width in [120., 240., 120.] {
+            tree.layout(LayoutPass::new(ViewportMetrics::new([width, 60.])));
+            assert_eq!(
+                tree.container_query_matches(root),
+                Some(u8::from(width >= 200.))
+            );
+            assert_eq!(tree.layout.nodes.baseline_dependency(child), width >= 200.);
+        }
+    }
+
+    #[test]
+    fn scratch_multiline_and_line_limits_exclude_natural_width_reuse() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| s.flex_direction = FlexDirection::Column),
+        );
+        let node = tree
+            .spawn_child(root, NodeKind::Text("label".into()), NodeStyle::default())
+            .unwrap();
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(font_test_data::AHEM);
+        tree.set_text_style(
+            node,
+            Some(TextStyle::default().with(|s| s.font_family = "Ahem".into())),
+        )
+        .unwrap();
+        let mut layout = |tree: &mut UiTree, width| {
+            tree.layout(
+                LayoutPass::new(ViewportMetrics::new([width, 240.])).with_text(&mut cache, 1.),
+            )
+        };
+        layout(&mut tree, 120.);
+        assert!(tree.layout.caches.single_lines.contains_key(node));
+        let next = tree.push_scratch_str("a\nlong long long").unwrap();
+        assert!(tree.set_node_text_from_scratch(node, next));
+        for limit in [Some(1), None] {
+            tree.set_node_text_leaf_options(
+                node,
+                crate::runtime::TextLeafPayload {
+                    max_lines: limit.and_then(std::num::NonZeroU16::new),
+                    ..Default::default()
+                },
+            );
+            for width in [60., 320., 60.] {
+                layout(&mut tree, width);
+                assert!(!tree.layout.caches.single_lines.contains_key(node));
+            }
+        }
+    }
+
+    #[test]
     fn a_clean_overlay_pass_does_not_order_the_placement_graph() {
         use crate::behaviors::PlacementTarget;
 
@@ -4753,13 +4961,17 @@ mod tests {
         tree.layout(LayoutPass::new(ViewportMetrics::new([80.0, 40.0])));
 
         let layout = &mut tree.layout;
-        let mut measure = |input, _, style: &SolverStyle, calc: &dyn Fn(CalcHandle, f32) -> f32| {
+        let mut measure = |input,
+                           _: LeafProbe<'_>,
+                           style: &SolverStyle,
+                           calc: &dyn Fn(CalcHandle, f32) -> f32| {
             compute_leaf_layout(input, style, calc, |_, _| SolverSize {
                 width: 3.0,
                 height: 8.0,
             })
         };
         let mut solve = Solve {
+            native_text: false,
             nodes: &mut layout.nodes,
             children: &layout.children,
             flattened: &layout.flattened,
@@ -4789,7 +5001,6 @@ mod tests {
             scroll_content_extents: &tree.scroll_content_extents,
             gutter_changes: None,
             measure: &mut measure,
-            baselines: false,
             a11y_changes: &mut tree.a11y_changes,
             overlay_scroll_geometry: None,
             work: solve::LayoutWork::default(),

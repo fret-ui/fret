@@ -939,3 +939,71 @@ fn split_screen_local_dialog_pause_disconnect_and_reconnect() {
     assert!(!tree.resolve_dismiss_attempt(old_pause_receipt, true));
     assert!(tree.drain_dismiss_attempts().next().is_none());
 }
+
+#[test]
+fn controller_depth_starts_at_the_routed_root_in_a_portal() {
+    use fret_core::{GestureCollector, GestureSpec, OwnerStamp, PointerDispatchOptions};
+    for portal in [false, true] {
+        let mut tree = UiTree::new();
+        let surface = rect(&mut tree, [240., 200.]);
+        let root = if portal {
+            let panel = rect(&mut tree, [100., 100.]);
+            tree.append_child(surface, panel).unwrap();
+            let overlay = rect(&mut tree, [80., 80.]);
+            tree.append_child(surface, overlay).unwrap();
+            layout(&mut tree, surface, &mut TextLayoutCache::new());
+            let host = tree
+                .capture_portal_host(surface, panel, PortalClip::Panel, PortalModal::Local)
+                .unwrap();
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::portal_panel(
+                host,
+                Layer::new(overlay, LayerKind::Persistent),
+                tree.capture_presentation_seat(SeatId::PRIMARY),
+            ))
+            .unwrap();
+            overlay
+        } else {
+            surface
+        };
+        let target = rect(&mut tree, [40., 40.]);
+        tree.append_child(root, target).unwrap();
+        tree.set_click_action(target, Some(ActionId(1)));
+        layout(&mut tree, surface, &mut TextLayoutCache::new());
+        let mut press = None;
+        let mut collect = |collector: &mut GestureCollector<'_>| {
+            assert_eq!(collector.target(), target);
+            for node in [root, target] {
+                let owner = OwnerStamp {
+                    node,
+                    occupant: collector.tree().occupant_epoch(node).unwrap(),
+                    registration_gen: 1,
+                };
+                collector
+                    .register_controller(
+                        owner,
+                        GestureSpec::Hold {
+                            min_duration_ms: 100,
+                        },
+                        false,
+                    )
+                    .unwrap();
+            }
+            press = Some(collector.gesture());
+        };
+        let _ = tree.dispatch_with_pointer_options(
+            surface,
+            PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, [10.; 2]),
+            Default::default(),
+            PointerDispatchOptions {
+                collect_gestures: Some(&mut collect),
+                ..Default::default()
+            },
+        );
+        let _ = tree.advance_gestures(100_000_000);
+        let winner = tree
+            .gesture_arena()
+            .winner_registration(press.unwrap())
+            .unwrap();
+        assert_eq!((winner.owner.node, winner.depth), (target, 2));
+    }
+}

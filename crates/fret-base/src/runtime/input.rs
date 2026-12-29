@@ -925,12 +925,12 @@ impl BaseRuntime {
         let snapshot = self.capture_input_with_sequence(tree, event, sample.origin, pointer);
         if sample.origin != InputOrigin::TouchEmulated
             && let Some(response) =
-                self.prepare_input(tree, store, surface, event, options, snapshot)
+                self.pre_dispatch(tree, store, surface, event, options, snapshot)
         {
             return response;
         }
         let mut response =
-            self.dispatch_captured_input(tree, store, surface, sample.clone(), options, snapshot);
+            self.dispatch_prepared_input(tree, store, surface, sample.clone(), options, snapshot);
         self.route_input_with_context(
             tree,
             store,
@@ -979,6 +979,26 @@ impl BaseRuntime {
         tree: &mut UiTree,
         store: &DataStore,
         surface: NodeId,
+        sample: InputSample,
+        options: DispatchOptions<'_>,
+        snapshot: ControlInputSnapshot,
+    ) -> InputResponse {
+        if sample.origin != InputOrigin::TouchEmulated {
+            self.offer_number_wheel(
+                tree,
+                store,
+                snapshot.context(surface, options.hit_filter),
+                &sample.event,
+            );
+        }
+        self.dispatch_prepared_input(tree, store, surface, sample, options, snapshot)
+    }
+
+    fn dispatch_prepared_input(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        surface: NodeId,
         mut sample: InputSample,
         options: DispatchOptions<'_>,
         snapshot: ControlInputSnapshot,
@@ -992,9 +1012,6 @@ impl BaseRuntime {
             && let Some(response) = self.filter_pin_input_sample(tree, context, &mut sample)
         {
             return response;
-        }
-        if sample.origin != InputOrigin::TouchEmulated {
-            self.offer_number_wheel(tree, store, context, &sample.event);
         }
         let collect_primary = matches!(
             sample.event,

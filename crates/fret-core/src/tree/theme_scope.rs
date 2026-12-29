@@ -437,16 +437,24 @@ impl ThemeScopes {
             return [false; 2];
         };
         let mut uses = [false; 2];
-        for field in [metrics.font_size, metrics.letter_spacing] {
-            match field {
-                // Either kind of relative unit may appear after switching the context.
-                MetricField::Token(..) => return [true; 2],
-                MetricField::Literal(Length::Rem(_)) => uses[0] = true,
-                MetricField::Literal(
-                    Length::Vw(_) | Length::Vh(_) | Length::Vmin(_) | Length::Vmax(_),
-                ) => {
-                    uses[1] = true;
+        for (field, flag) in [
+            (metrics.font_size, Flags::OVERRIDE_FONT_SIZE),
+            (metrics.letter_spacing, Flags::OVERRIDE_LETTER_SPACING),
+        ] {
+            let length = match field {
+                MetricField::Literal(length) => length,
+                MetricField::Token(schema, slot) => {
+                    let scope = self.typography_token_scope(id, flag, links);
+                    let Some(ThemeMetricValue::Length(length)) = self.token(scope, (schema, slot))
+                    else {
+                        continue;
+                    };
+                    length
                 }
+            };
+            match length {
+                Length::Rem(_) => uses[0] = true,
+                Length::Vw(_) | Length::Vh(_) | Length::Vmin(_) | Length::Vmax(_) => uses[1] = true,
                 _ => {}
             }
         }
@@ -1508,6 +1516,7 @@ impl UiTree {
     }
 
     fn invalidate_text_geometry(&mut self, id: NodeId) {
+        self.band_geometry_changed(id);
         if let Some(edit) = self.text_edits.get_mut(id) {
             edit.invalidate_geometry();
         }

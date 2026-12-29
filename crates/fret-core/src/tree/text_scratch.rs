@@ -60,6 +60,14 @@ impl KindColumn {
         true
     }
 
+    pub(crate) fn has_leaf_ink_effects(&self, id: NodeId) -> bool {
+        self.text_leaves.get(id).is_some_and(|leaf| {
+            !leaf.effects.is_empty()
+                || leaf.payload.text_outline.is_some()
+                || leaf.payload.text_shadow.is_some()
+        })
+    }
+
     pub(crate) fn resolve_text_leaf<'a>(
         &'a self,
         id: NodeId,
@@ -228,6 +236,9 @@ impl UiTree {
         leaf.payload.max_lines = payload.max_lines;
         leaf.payload.text_outline = payload.text_outline;
         leaf.payload.text_shadow = payload.text_shadow;
+        if paint {
+            self.ink_extent_changed(id);
+        }
         if layout || paint {
             let mut dirty = DirtyFlags::PAINT;
             dirty.set(DirtyFlags::LAYOUT | DirtyFlags::A11Y, layout);
@@ -312,7 +323,14 @@ impl UiTree {
         if let Some(entry) = self.kinds.text_leaves.entry(id) {
             let leaf = entry.or_default();
             if leaf.effects != effects {
+                let old = leaf.effects;
                 leaf.effects = effects;
+                if old.stroke.map(|s| s.width) != stroke.map(|s| s.width)
+                    || old.shadow.map(|s| s.offset) != shadow.map(|s| s.offset)
+                    || old.shadow_blur != effects.shadow_blur
+                {
+                    self.ink_extent_changed(id);
+                }
                 self.mark_dirty(id, DirtyFlags::PAINT);
             }
         }

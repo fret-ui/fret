@@ -1864,3 +1864,40 @@ fn stationary_pointer_tracks_auto_registrations_in_both_directions() {
         }
     }
 }
+
+#[test]
+fn scoped_metric_dependencies_follow_resolved_units_across_switches() {
+    let (mut tree, _, host, fill) = projection();
+    let probe = |tree: &mut UiTree, width: f32| {
+        let mut sizes = Vec::new();
+        let mut measure = |id, _: &NodeKind, style: ResolvedTextStyle<'_>, _, _| {
+            if id == fill {
+                sizes.push(style.font_size);
+            }
+            Size::new(style.font_size, style.font_size)
+        };
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([width, 100.])).with_measure(&mut measure),
+        );
+        sizes
+    };
+    assert_eq!(probe(&mut tree, 300.).last(), Some(&18.));
+    assert!(probe(&mut tree, 400.).is_empty());
+    let scope = tree.node_theme_scope(host).unwrap();
+    let diff = ThemeScopeDiff {
+        metrics: MASK,
+        ..Default::default()
+    };
+    assert!(tree.set_theme_metric_token(
+        ThemeContextId(4),
+        SCHEMA,
+        TokenSlotId(1),
+        ThemeMetricValue::Length(Length::Vw(5.))
+    ));
+    assert!(tree.switch_theme_scope(scope, ThemeContextId(4), diff));
+    assert_eq!(probe(&mut tree, 400.).last(), Some(&20.));
+    assert_eq!(probe(&mut tree, 500.).last(), Some(&25.));
+    assert!(tree.switch_theme_scope(scope, ThemeContextId(2), diff));
+    assert_eq!(probe(&mut tree, 500.).last(), Some(&18.));
+    assert!(probe(&mut tree, 600.).is_empty());
+}

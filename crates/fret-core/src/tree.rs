@@ -679,6 +679,7 @@ struct KeyEntry {
 pub(crate) struct SurfacePaint {
     pub content: u64,
     pub ink: u64,
+    pub ink_extent: u64,
 }
 
 // Declare node columns and subtree cleanup together.
@@ -1193,6 +1194,7 @@ impl UiTree {
             let has_effect = style.as_ref().is_some_and(|style| style.text_effect.is_some());
             if update_sparse(&mut self.text_styles, id, style) {
                 self.track_text_effect(id, has_effect);
+                self.ink_extent_changed(id);
                 if needs_layout && let Some(edit) = self.text_edits.get_mut(id) { edit.invalidate_geometry(); }
                 self.mark_dirty(id, if needs_layout { TEXT_LAYOUT | Dirty::A11Y } else { Dirty::PAINT });
             }
@@ -1251,6 +1253,7 @@ impl UiTree {
             self.links.get(id).ok_or(TreeError::MissingNode)?;
             let visual = &mut self.styles.visual[id];
             if update(&mut visual.border_width, width.max(0.0)) {
+                self.ink_extent_changed(id);
                 self.invalidate(id, STYLE_LAYOUT, InvalidationCause::Property);
                 self.invalidate_pointer_geometry();
             }
@@ -2066,6 +2069,11 @@ impl UiTree {
                     }
                 }
             }
+            if was_text != is_text
+                || matches!(self.kinds[id], NodeKind::Icon(_) | NodeKind::RichText(_))
+            {
+                self.band_geometry_changed(id);
+            }
             if was_text != is_text {
                 self.refresh_typography_node(id, true);
             }
@@ -2080,6 +2088,7 @@ impl UiTree {
             );
             self.mark_dirty(id, flags);
         } else if icon_metadata_changed {
+            self.ink_extent_changed(id);
             // Draw lists retain the complete icon, including paint properties unused by its mask.
             self.mark_subtree_paint(id);
         }
@@ -2148,7 +2157,11 @@ impl UiTree {
             .retarget_style(id, &mut self.styles, &mut style, replace, snap, starting);
         let clip_changed = self.styles.clip_path(id) != style.clip_path.as_ref();
         let old = self.styles.keys(id, self.layout.direction(id));
+        let old_outset = self.band_ink_key(id);
         let flags = self.styles.replace(id, style);
+        if self.band_ink_key(id) != old_outset {
+            self.ink_extent_changed(id);
+        }
         if clip_changed {
             self.request_placement_refresh(id);
         }
@@ -2211,6 +2224,9 @@ impl UiTree {
             && !self.animate_property(id, property, &value)
             && let Some(flags) = self.styles.apply_property(id, name, &value)
         {
+            if !flags.is_empty() && property == MotionProperty::Opacity {
+                self.ink_extent_changed(id);
+            }
             if !flags.is_empty() && property == MotionProperty::TextColor {
                 self.invalidate_projected_foreground(id);
             }
@@ -2275,6 +2291,15 @@ impl UiTree {
             && let Some(parent) = self.parent(id)
         {
             self.update_child_z(parent, new.order.1 != 0);
+        }
+        if old.hit.3 != new.hit.3
+            || old.position != new.position
+            || old.scroll_axes != new.scroll_axes
+        {
+            self.band_geometry_changed(id);
+        }
+        if old.hit.4 != new.hit.4 {
+            self.dirty_hit_branch(id);
         }
         if old.hit.2 != new.hit.2 {
             self.request_placement_refresh(id);
@@ -2425,7 +2450,11 @@ impl UiTree {
         let old = self.styles.keys(id, self.layout.direction(id));
         let old_effective = self.styles.flags[id].display();
         let previous_focus = self.focus_mode(id);
+        let old_outset = self.band_ink_key(id);
         if let Some(flags) = self.styles.apply_property(id, prop, value) {
+            if self.band_ink_key(id) != old_outset {
+                self.ink_extent_changed(id);
+            }
             let new_effective = self.styles.flags[id].display();
             if old_effective == Display::None
                 && new_effective != Display::None
@@ -2504,6 +2533,7 @@ impl UiTree {
         }
         if prop == "text-effect" {
             self.track_text_effect(id, has_effect);
+            self.ink_extent_changed(id);
         }
         if flags.contains(TEXT_LAYOUT)
             && let Some(edit) = self.text_edits.get_mut(id)
@@ -2529,6 +2559,9 @@ impl UiTree {
         order_changed: bool,
         hit_shape_changed: bool,
     ) -> bool {
+        if flags.contains(DirtyFlags::LAYOUT) {
+            self.dirty_hit_branch(id);
+        }
         if order_changed {
             self.invalidate_paint_order();
         }
@@ -2579,6 +2612,10 @@ impl UiTree {
                     if let Some(entry) = self.surface_paint.entry(surface) {
                         let revision = entry.or_default();
                         revision.content = revision.content.wrapping_add(1);
+                        if flags.contains(Dirty::LAYOUT) && self.kinds[id].text_content().is_some()
+                        {
+                            revision.ink_extent = revision.ink_extent.wrapping_add(1);
+                        }
                         if ink {
                             revision.ink = revision.ink.wrapping_add(1);
                         }
@@ -2608,6 +2645,14 @@ impl UiTree {
             {
                 self.sync_shared_element_visibility_in(id);
             }
+        }
+    }
+
+    pub(crate) fn ink_extent_changed(&mut self, id: NodeId) {
+        let surface = self.layout_surface_root(id);
+        if let Some(entry) = self.surface_paint.entry(surface) {
+            let revision = entry.or_default();
+            revision.ink_extent = revision.ink_extent.wrapping_add(1);
         }
     }
 
@@ -2899,6 +2944,7 @@ impl UiTree {
                 || projection.origin != Transform2d::default().origin
         });
         if update_sparse(&mut self.layer_projections, id, projection) {
+            self.band_geometry_changed(id);
             self.publish_spatial_change(id);
         }
     }
@@ -2921,11 +2967,15 @@ impl UiTree {
     accessors! {
         pub(crate) fn write_transform(&mut self, id: NodeId, transform: Transform2d) -> bool = {
             if !transform.is_finite() { return false; }
+            let was_transformed = self.transforms.contains_key(id);
             let was_projective = self.transform(id).is_some_and(|old| !old.is_affine());
             let changed = if transform == Transform2d::default() {
                 self.clear_affine(id);
                 self.transforms.remove(id).is_some()
             } else { self.transforms.insert(id, transform) != Some(transform) };
+            if changed && was_transformed != self.transforms.contains_key(id) {
+                self.band_geometry_changed(id);
+            }
             self.transform_geometry_changed(id, changed, was_projective || !transform.is_affine())
         };
         pub(crate) fn set_transform(&mut self, id: NodeId, mut transform: Transform2d) -> Result<bool, TreeError> = {
@@ -3248,6 +3298,7 @@ impl UiTree {
         }
         let matrix = matrix.filter(|matrix| *matrix != ColorMatrix::IDENTITY);
         if update_sparse(&mut self.color_matrices, id, matrix) {
+            self.ink_extent_changed(id);
             self.mark_dirty(id, Dirty::PAINT);
         }
         Ok(())

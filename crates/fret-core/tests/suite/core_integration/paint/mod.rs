@@ -1438,3 +1438,47 @@ fn visible_boxes_and_persistent_layers_blur_without_duplicating_a_modal_backdrop
         [DrawCmd::BackdropBlur { .. }, DrawCmd::SdfQuad { .. }]
     ));
 }
+
+#[test]
+fn fractional_child_clip_inherits_disabled_pixel_snap_for_hit_and_geometry() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| s.pixel_snap = Some(false)),
+    );
+    let parent = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| s.clip_children = true),
+        )
+        .unwrap();
+    let child = tree
+        .spawn_child(
+            parent,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| s.background = Color::WHITE),
+        )
+        .unwrap();
+    let bounds = Rect::new(0.25, 0.25, 10., 10.);
+    let outer = Rect::new(0., 0., 20., 20.);
+    for (node, rect) in [(root, outer), (parent, bounds), (child, outer)] {
+        tree.node_mut(node).unwrap().set_bounds(rect).unwrap();
+    }
+    assert!(tree.set_screen_pixel_grid(root, 1., [0.; 2]));
+    assert_eq!(tree.snapped_child_clip_rect(parent), Some(bounds));
+    let mut out = DrawList::new();
+    extract_draw_list(
+        &tree,
+        root,
+        &mut TextLayoutCache::new(),
+        &mut PaintCache::new(),
+        1.,
+        &mut out,
+    );
+    assert!(out.commands().iter().any(|cmd|matches!(cmd,DrawCmd::PushClip(ClipShape::Box(shape)) if shape.resolve(None).bounds == bounds)));
+    for (x, inside) in [(0.125, false), (10.125, true)] {
+        assert_eq!(tree.point_passes_clips(child, [x, 5.]), inside);
+        assert_eq!(tree.hit_test(root, [x, 5.]) == Some(child), inside);
+    }
+}

@@ -7,7 +7,7 @@ use super::super::{
 };
 use crate::{
     NodeId, NodeKind, UiTree,
-    spatial::{PixelGrid, snap_world},
+    spatial::{BAND_THRESHOLD, ChildBands, Envelope, PixelGrid, snap_world},
     text::TextLayoutCache,
 };
 use fret_render::{
@@ -19,16 +19,217 @@ use std::ops::Range;
 mod tests;
 
 #[derive(Debug, Default)]
-pub(super) struct ScrollRanges {
+pub(in super::super) struct ClipChildBands {
+    stamp: Option<(u64, u64, u64)>,
+    stack: Vec<PaintFrame>,
+    groups: rustc_hash::FxHashMap<usize, ClipGroup>,
+}
+
+#[derive(Debug)]
+struct PaintFrame {
+    index: usize,
+    clipped: bool,
+    indexed: bool,
+    envelope: Envelope,
+}
+
+#[derive(Debug, Default)]
+struct ClipGroup {
+    starts: Vec<usize>,
+    intervals: ChildBands,
+}
+
+impl ClipChildBands {
+    pub(in super::super) fn refresh(
+        &mut self,
+        tree: &UiTree,
+        root: NodeId,
+        nodes: &[PaintNode],
+    ) -> usize {
+        let stamp = (
+            tree.paint_order_revision(),
+            tree.surface_geometry_revision(root),
+            tree.surface_paint_revision(root).ink_extent,
+        );
+        if self.stamp == Some(stamp) {
+            return 0;
+        }
+        if self.stamp.is_some_and(|old| old.0 != stamp.0) {
+            self.groups.retain(|&index, _| index < nodes.len());
+        }
+        self.stamp = Some(stamp);
+        let font = tree.layout_font_size(root);
+        // Preorder gives us the end of each branch. Close frames bottom-up so
+        // nested groups consume the same child envelope as their parent.
+        for (i, node) in nodes.iter().enumerate() {
+            let id = node.id;
+            let clipped = self.stack.last().is_some_and(|p| p.clipped)
+                || tree.styles.clip_axes(id).contains(&true)
+                || tree.node_scrolls(id);
+            let indexed = clipped && node.end > i + 1 && tree.children(id).len() >= BAND_THRESHOLD;
+            if indexed {
+                let group = self.groups.entry(i + 1).or_default();
+                group.starts.clear();
+                group.intervals.clear();
+            } else {
+                self.groups.remove(&(i + 1));
+            }
+            let rect = tree.local_bounds(id).unwrap_or_default();
+            let edges = if clipped {
+                paint_envelope(tree, id, rect, font)
+            } else {
+                None
+            };
+            self.stack.push(PaintFrame {
+                index: i,
+                clipped,
+                indexed,
+                envelope: Envelope { y: rect.y, edges },
+            });
+            while let Some(frame) = self.stack.pop_if(|frame| nodes[frame.index].end == i + 1) {
+                if frame.indexed {
+                    let group = self.groups.entry(frame.index + 1).or_default();
+                    group.starts.push(i + 1);
+                    crate::spatial::shrink_sparse(&mut group.starts);
+                    group.intervals.finish();
+                }
+                if let Some(parent) = self.stack.last_mut() {
+                    parent.envelope.include(frame.envelope);
+                    if parent.indexed {
+                        let group = self.groups.entry(parent.index + 1).or_default();
+                        group.starts.push(frame.index);
+                        group.intervals.push(frame.envelope.edges);
+                    }
+                }
+            }
+        }
+        if self.groups.capacity() > self.groups.len() * 4 {
+            self.groups.shrink_to_fit();
+        }
+        nodes.len()
+    }
+
+    pub(in super::super) fn enter(
+        &self,
+        index: usize,
+        ctx: super::super::PaintContext,
+        pad: f32,
+    ) -> Option<ClipCursor> {
+        let group = self.groups.get(&index)?;
+        let clip = ctx.clip?;
+        let [1., 0., 0., 1., _, dy] = ctx.space.world.affine()?.to_cols_array() else {
+            return None;
+        };
+        let y = clip.y - dy - ctx.layout_origin?[1];
+        let fringe = pad + y.abs() * f32::EPSILON * 4.;
+        let visible = group.intervals.window(y - fringe, y + clip.height + fringe);
+        Some(ClipCursor {
+            key: index,
+            end: *group.starts.last()?,
+            visible,
+            child: 0,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(in super::super) struct ClipCursor {
+    key: usize,
+    pub(in super::super) end: usize,
+    visible: Range<usize>,
+    child: usize,
+}
+
+impl ClipCursor {
+    /// Advance only at a direct child boundary. A skipped range cannot cross
+    /// an open paint scope, and exceptions keep their original paint order.
+    pub(in super::super) fn advance(
+        &mut self,
+        bands: &ClipChildBands,
+        index: usize,
+    ) -> (usize, usize) {
+        let group = &bands.groups[&self.key];
+        if group.starts[self.child] != index {
+            return (index, 0);
+        }
+        let mut next = self.child;
+        if !self.visible.contains(&next) {
+            let exceptions = group.intervals.exceptions();
+            let limit = if next < self.visible.start {
+                self.visible.start
+            } else {
+                group.starts.len() - 1
+            };
+            next = exceptions
+                .get(exceptions.partition_point(|&i| i < next))
+                .copied()
+                .unwrap_or(limit)
+                .min(limit);
+        }
+        let skipped = next - self.child;
+        self.child = (next + 1).min(group.starts.len() - 1);
+        (group.starts[next], skipped)
+    }
+}
+
+fn paint_envelope(tree: &UiTree, id: NodeId, rect: Rect, font: f32) -> Option<[f32; 2]> {
+    if tree.dynamic_band_node(id) || tree.emits_paint_scope(id) {
+        return None;
+    }
+    let style = PaintStyle::new(tree, id);
+    let ink = rect.outset(style.border.sanitized(), tree.band_decoration_outset(id));
+    let (mut top, mut bottom) = (ink.y, ink.y + ink.height);
+    if let NodeKind::Icon(icon) = &tree.kinds[id]
+        && icon.stroke_outset() > 0.
+    {
+        // A snapped fit can amplify a subpixel size change by the stroke/viewBox
+        // ratio. Its final translation is unknown until the scroll is sampled.
+        if tree.screen_snap(id).is_some() {
+            return None;
+        }
+        let content = tree.content_bounds_in(id, rect)?;
+        let paint = icon.paint_bounds(content, None);
+        top = top.min(paint.y);
+        bottom = bottom.max(paint.y + paint.height);
+    }
+    if let Some(content) = tree.text_content(id) {
+        if matches!(tree.kinds[id], NodeKind::RichText(_)) || tree.text_edit(id).is_some() {
+            return None;
+        }
+        let (bounds, text) = tree.text_layout_inputs_at(id, rect, font);
+        // Neither authored sizing nor the allocated height bounds overflowing
+        // lines. Only a single unbreakable word has a width-independent line count.
+        if !tree.styles.clip_axes(id)[1]
+            && !(content.as_str().bytes().all(|c| c.is_ascii_alphanumeric())
+                && text.overflow_wrap == crate::text::OverflowWrap::Normal
+                && text.word_break == crate::text::WordBreak::Normal
+                && text.line_height == crate::text::LineHeight::NORMAL)
+        {
+            return None;
+        }
+        if text.text_effect.is_some() || text.decoration != Default::default() {
+            return None;
+        }
+        let margin = 2. * text.font_size.max(crate::layout::DEFAULT_ROOT_FONT_SIZE)
+            + text.shadow.map_or(0., |s| s.offset[1].abs())
+            + tree.node_text_shadow_blur(id).unwrap_or_default() * 3.
+            + text.stroke.map_or(0., |s| s.width.abs());
+        top = top.min(bounds.y - margin);
+        bottom = bottom.max(bounds.y + bounds.height + margin);
+    }
+    Some([top, bottom])
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ScrollStreamIndex {
     has_scroll: bool,
     index: Option<(u64, u64)>,
     content: (u64, u64),
-    visits: usize,
     stamp: Option<Stamp>,
     port: Option<Port>,
+    stack: Vec<(usize, [f32; 2])>,
     bounds: Vec<Rect>,
     bands: Vec<Band>,
-    filtered: Vec<PaintNode>,
     stream: Option<Stream>,
 }
 
@@ -86,6 +287,41 @@ impl PaintOrder {
 }
 
 impl UiTree {
+    pub(crate) fn band_ink_key(&self, id: NodeId) -> (bool, f32) {
+        (self.emits_paint_scope(id), self.band_decoration_outset(id))
+    }
+
+    pub(crate) fn emits_paint_scope(&self, id: NodeId) -> bool {
+        let flags = self.styles.flags[id];
+        flags.isolation == Isolation::Isolate
+            || flags.opacity < 1.
+            || self.styles.preserves_pixel_edges(id)
+            || self.styles.clip_path(id).is_some()
+            || self.layer_blend_mode(id) != BlendMode::SrcOver
+            || self.layer_effect(id).is_some()
+            || self.styles.backdrop_blur(id).is_some()
+            || self
+                .styles
+                .decoration(id)
+                .is_some_and(|d| d.shadows.iter().any(|s| !s.inset))
+    }
+
+    // Reserve the entire ring even when its current ink is transparent. Color
+    // changes then have no bearing on the spatial index.
+    fn band_decoration_outset(&self, id: NodeId) -> f32 {
+        if self.styles.filter_blurs.contains_key(id)
+            || self.styles.drop_shadows.contains_key(id)
+            || self.styles.backdrop_blurs.contains_key(id)
+        {
+            return f32::INFINITY;
+        }
+        self.styles.decoration(id).map_or(0.0, |d| {
+            let (shadow, ring) =
+                super::super::quad_outsets([d.ring_width, d.ring_offset], 1.0, &d.shadows);
+            shadow.max(ring.unwrap_or_default())
+        })
+    }
+
     fn range_box(&self, id: NodeId) -> bool {
         let flags = self.styles.flags[id];
         matches!(self.kinds[id], NodeKind::Box)
@@ -111,7 +347,7 @@ impl UiTree {
     }
 }
 
-impl ScrollRanges {
+impl ScrollStreamIndex {
     fn invalidate_stream(&mut self) {
         if let Some(stream) = &mut self.stream {
             stream.paint.signature = None;
@@ -119,9 +355,9 @@ impl ScrollRanges {
     }
 
     fn release_storage(&mut self) {
+        self.stack = Vec::new();
         self.bounds = Vec::new();
         self.bands = Vec::new();
-        self.filtered = Vec::new();
         self.port = None;
         self.stream = None;
     }
@@ -135,7 +371,8 @@ impl ScrollRanges {
     ) -> Option<Port> {
         self.bounds.clear();
         self.bands.clear();
-        let mut stack = smallvec::SmallVec::<[(usize, [f32; 2]); 16]>::new();
+        let stack = &mut self.stack;
+        stack.clear();
         let mut port = None;
         let mut decorated = false;
         for (i, &node) in nodes.iter().enumerate() {
@@ -228,42 +465,6 @@ impl ScrollRanges {
         let start = |i: usize| self.bands.get(i).map_or(end, |b| b.start);
         (start(first)..start(last), first + self.bands.len() - last)
     }
-
-    fn filter(&mut self, tree: &UiTree, nodes: &[PaintNode]) -> usize {
-        let Some(port) = self.port else { return 0 };
-        let owner = nodes[port.index];
-        let y = tree.visual_scroll_offset(owner.id)[1];
-        let (visible, culled) = self.window(port, owner.end, y, 0.0);
-        if culled == 0 {
-            return 0;
-        }
-        // Retain one boundary subtree for an empty port so the walk still emits
-        // the exact clip and transform scopes of the full stream.
-        let first = self.bands[0].start;
-        let visible = if visible.is_empty() {
-            first..nodes[first].end
-        } else {
-            visible
-        };
-        self.filtered.clear();
-        let removed = owner.end - first - visible.len();
-        for mut node in nodes[..first].iter().copied() {
-            if node.end >= owner.end {
-                node.end -= removed;
-                node.cache_candidate = false;
-            }
-            self.filtered.push(node);
-        }
-        for mut node in nodes[visible.clone()].iter().copied() {
-            node.end -= visible.start - first;
-            self.filtered.push(node);
-        }
-        for mut node in nodes[owner.end..].iter().copied() {
-            node.end -= removed;
-            self.filtered.push(node);
-        }
-        culled - usize::from(culled == self.bands.len())
-    }
 }
 
 fn eligible(tree: &UiTree, root: NodeId) -> bool {
@@ -284,7 +485,7 @@ fn eligible(tree: &UiTree, root: NodeId) -> bool {
         && tree.drag_subtree_previews(root).next().is_none()
 }
 
-// One rect, at most one band and one filtered node per admitted node. Do not
+// One rect and at most one band per admitted node. Do not
 // retain a large list after a fourfold contraction.
 fn trim<T>(buffer: &mut Vec<T>, live: usize) {
     if buffer.capacity() > live.saturating_mul(4) {
@@ -299,64 +500,36 @@ impl PaintOrder {
         let ranges = &mut self.subtrees.ranges;
         let content = (revisions.content, tree.global_paint_revision());
         if ranges.content != content {
-            if ranges.visits < self.nodes.len() {
-                ranges.index = None;
-            }
             ranges.content = content;
             ranges.invalidate_stream();
-            if ranges.port.is_none() {
-                ranges.stamp = None;
-            }
         }
-        let index = (tree.paint_order_revision(), revisions.ink);
+        let index = (
+            tree.paint_order_revision(),
+            tree.surface_geometry_revision(root),
+        );
         if ranges.index == Some(index) {
             return;
         }
         ranges.index = Some(index);
         ranges.has_scroll = false;
-        ranges.visits = 0;
         let sizes = &mut self.subtrees.rich.sizes;
         sizes.clear();
-        let mut i = 0;
-        let mut candidate = None;
-        while let Some(node) = self.nodes.get(i) {
-            if node.cache_candidate {
-                candidate = Some((node.id, node.end, ranges.visits));
-            }
-            ranges.visits += 1;
+        for (i, node) in self.nodes.iter().enumerate() {
             ranges.has_scroll |= node.has_children && tree.node_scrolls(node.id);
-            let flags = tree.styles.flags[node.id];
-            if super::super::paint_opacity(flags.opacity) == 0.0
-                || tree
-                    .styles
-                    .box_clip_path(node.id)
-                    .is_some_and(|p| p.is_empty())
-            {
-                i = node.end;
-            } else {
-                i += 1;
-            }
-            if let Some((id, end, before)) = candidate
-                && end == i
-            {
-                sizes.insert(id, ranges.visits - before);
-                candidate = None;
+            if node.cache_candidate {
+                sizes.insert(node.id, node.end - i);
             }
         }
         if sizes.capacity() > sizes.len().saturating_mul(4) {
             sizes.shrink_to_fit();
         }
         let live = self.nodes.len();
-        if !ranges.has_scroll
-            || live > super::MAX_SURFACE_NODES
-            || (live <= super::MAX_NODES && ranges.bounds.len() > live)
-        {
+        if !ranges.has_scroll || (live <= super::MAX_NODES && ranges.bounds.len() > live) {
             ranges.release_storage();
             ranges.stamp = None;
         } else {
             trim(&mut ranges.bounds, live);
             trim(&mut ranges.bands, live);
-            trim(&mut ranges.filtered, live);
         }
     }
 }
@@ -383,7 +556,8 @@ impl PaintCache {
         }
         order.subtrees.rich.reused_nodes = 0;
         if !scroll {
-            order.subtrees.ranges.invalidate_stream();
+            order.subtrees.ranges.release_storage();
+            order.subtrees.ranges.stamp = None;
         }
     }
 
@@ -396,47 +570,10 @@ impl PaintCache {
     ) {
         self.begin_presentation(tree, root, false);
         let key = (tree.id(), root);
-        let mut indexed = 0;
-        let mut culled = 0;
-        if let Some(order) = self.orders.get_mut(&key)
-            && tree.kind(root).is_some()
-        {
-            if !eligible(tree, root) {
-                let ranges = &mut order.subtrees.ranges;
-                ranges.release_storage();
-                ranges.stamp = None;
-            } else if cull
-                && order.nodes.len() > super::MAX_NODES
-                && order.nodes.len() <= super::MAX_SURFACE_NODES
-                && order.subtrees.ranges.has_scroll
-            {
-                indexed = order.prepare_ranges(tree, root);
-                let ranges = &mut order.subtrees.ranges;
-                culled = ranges.filter(tree, &order.nodes);
-                if culled != 0 {
-                    std::mem::swap(&mut order.nodes, &mut ranges.filtered);
-                }
-            }
+        if let Some(order) = self.orders.get_mut(&key) {
+            order.disable_culling = !cull;
         }
         extract(self);
-        self.finish_presentation(tree, root, culled, indexed);
-    }
-
-    fn finish_presentation(&mut self, tree: &UiTree, root: NodeId, culled: usize, indexed: usize) {
-        if let Some(order) = self.orders.get_mut(&(tree.id(), root)) {
-            let ranges = &mut order.subtrees.ranges;
-            // Filtered rows have unit opacity and no path clips by admission.
-            let visits = if culled == 0 {
-                ranges.visits
-            } else {
-                order.nodes.len()
-            };
-            let visited = visits.saturating_sub(order.subtrees.rich.reused_nodes);
-            self.last_stats.account(visited, culled, indexed);
-            if culled != 0 {
-                std::mem::swap(&mut order.nodes, &mut ranges.filtered);
-            }
-        }
     }
 
     pub(crate) fn extract_scroll<'a>(
@@ -449,6 +586,9 @@ impl PaintCache {
         update: ScrollPaintUpdate,
     ) -> ScrollDrawList<'a> {
         self.begin_presentation(tree, root, true);
+        if let Some(order) = self.orders.get_mut(&(tree.id(), root)) {
+            order.disable_culling = false;
+        }
         if self.try_scroll_ranges(tree, root, text, surface, out, update) {
             return self.range_stream(root, tree, out);
         }
@@ -458,7 +598,11 @@ impl PaintCache {
         }
         super::super::extract_scroll_draw_list(tree, root, text, self, surface, out, update);
         if self.last_stats.scroll != ScrollPaintPath::Hit {
-            self.finish_presentation(tree, root, 0, indexed);
+            self.last_stats.account(
+                self.last_stats.visited_nodes(),
+                self.last_stats.culled_subtrees(),
+                indexed.max(self.last_stats.indexed_nodes()),
+            );
         }
         if let Some(scroll) = &self.scroll
             && scroll.signature.is_some()
@@ -487,7 +631,6 @@ impl PaintCache {
             return false;
         };
         if !eligible(tree, root)
-            || order.nodes.len() > super::MAX_SURFACE_NODES
             || !order.subtrees.ranges.has_scroll
             || matches!(surface, UiSurface::WorldSpace3D { .. })
             || ![scale, width * scale, height * scale]
@@ -532,9 +675,9 @@ impl PaintCache {
             .as_ref()
             .is_some_and(|d| d.has_visible_snapshot(key))
         {
-            self.with_visible_order(tree, root, true, |cache| {
-                super::super::extract_draw_list_unobserved(tree, root, text, cache, scale, out);
-            });
+            // This baseline belongs to the same scroll presentation. Keep the
+            // prepared port and its storage alive until the stream is published.
+            super::super::extract_draw_list_unobserved(tree, root, text, self, scale, out);
             if let Some(damage) = &mut self.damage {
                 damage.forget_surface(key);
             }
