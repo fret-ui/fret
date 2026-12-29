@@ -70,6 +70,36 @@ impl EditorView {
         }
         Err(TransactionError::InvalidHandle)
     }
+    fn retire_transient_layers(&mut self, doc: &Document) -> Vec<BlockBand> {
+        let mut transient = Vec::new();
+        for i in (0..self.extensions.layers.len()).rev() {
+            let (handle, _, layer) = &self.extensions.layers[i];
+            let Some(id) = layer.transient_line_anchor() else {
+                continue;
+            };
+            let survives = self.block_band(id).is_some_and(|mut band| {
+                let (BlockPlacement::BeforeLine(line) | BlockPlacement::AfterLine(line)) =
+                    &mut band.placement
+                else {
+                    return true;
+                };
+                let Some(mapped) = self
+                    .rope
+                    .line_range(*line)
+                    .and_then(|range| doc.revision_log().map_line_since(self.revision, range))
+                else {
+                    return false;
+                };
+                *line = doc.rope().byte_to_line(mapped.start);
+                transient.push(band);
+                true
+            });
+            if !survives {
+                self.remove_layer(*handle);
+            }
+        }
+        transient
+    }
     fn map_revision(&mut self, rope: Rope, revision: u64, desc: &ChangeDesc, mapping: EditMapping) {
         self.cancel_selection_drag();
         if let Some(folds) = self.input.ime_saved_folds.take() {
@@ -104,12 +134,19 @@ impl EditorView {
         let mut map = bands::line_mapper(&old, &new, desc, endings);
         self.restore_anchor(anchor, |line| map(line).line);
         self.work.invalidate_chunks();
-        self.max_content_width = 0.;
         self.needs_layout = true;
-        self.sync_ide_after_edit(&old, desc, mapping);
+        let retired = self.sync_ide_after_edit(&old, desc, mapping);
+        if !retired.is_empty() {
+            let mut map = bands::line_mapper(&old, &new, desc, endings);
+            for line in retired {
+                let line = map(line).line;
+                self.invalidate_owner_metrics(line..=line);
+            }
+        }
         self.remap_language(&old, desc, endings);
     }
-    pub(super) fn synchronize(&mut self) {
+    /// Refresh the retained document and selection before attaching revision-bound extensions.
+    pub fn synchronize(&mut self) {
         let shared = Rc::clone(&self.store);
         let Ok(store) = shared.try_borrow() else {
             return;
@@ -167,6 +204,9 @@ impl EditorView {
                 }
                 None => (EditMapping::Ordinary, None),
             };
+            // Composition can erase a deletion followed by an undo or reinsertion.
+            // Check transient reservations against the individual steps first.
+            let transient = self.retire_transient_layers(d);
             let rebase = d.revision_log().rebase_since(self.revision);
             let evicted = matches!(rebase, RebaseResult::Evicted { .. });
             let desc = match rebase {
@@ -174,6 +214,13 @@ impl EditorView {
                 _ => recover_mapping(&self.rope, d.rope()),
             };
             self.map_revision(d.rope().clone(), d.revision(), &desc, mapping);
+            // A join can preserve a line even if the composed deletion covers
+            // all its original bytes. The stepwise placement is authoritative.
+            for band in transient {
+                if self.block_band(band.id()) != Some(band) {
+                    self.upsert_block_band(band);
+                }
+            }
             if let Some((t, generations)) = transition {
                 self.apply_transition(t, generations);
             }
@@ -489,12 +536,18 @@ impl EditorView {
                 self.ide.completion = None;
                 self.set_ghost_text("");
             }
+            let transient = self.retire_transient_layers(doc);
             self.map_revision(
                 doc.rope().clone(),
                 doc.revision(),
                 delta.transaction().changes().desc(),
                 mapping,
             );
+            for band in transient {
+                if self.block_band(band.id()) != Some(band) {
+                    self.upsert_block_band(band);
+                }
+            }
         }
         drop(store);
         self.synchronize();
@@ -590,13 +643,18 @@ impl EditorView {
     ) -> EditorCommitResult {
         self.input.receipt = None;
         self.last_commit_result = None;
-        if !self
-            .try_document()
-            .is_some_and(|d| d.proposal_source(id) == Some(self.key))
+        let shared = Rc::clone(&self.store);
+        let Ok(mut store) = shared.try_borrow_mut() else {
+            return self.record(Err(TransactionError::InvalidHandle));
+        };
+        if id.store_id() != store.id()
+            || store.view(self.key).map(View::document) != Some(self.doc)
+            || store.document(self.doc).and_then(|d| d.proposal_source(id)) != Some(self.key)
         {
             return self.record(Err(TransactionError::InvalidHandle));
         }
-        let result = self.store.borrow_mut().settle_host_proposal(id, decision);
+        let result = store.settle_host_proposal(id, decision);
+        drop(store);
         self.synchronize();
         self.record(result)
     }

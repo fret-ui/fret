@@ -100,6 +100,10 @@ pub struct TreeSitterLanguageConfig {
     line: Option<&'static str>,
     block: Option<(&'static str, &'static str)>,
     pairs: &'static [(char, char)],
+    incremental_splice: bool,
+}
+fn query_is_local(query: &Query) -> bool {
+    (0..query.pattern_count()).all(|i| query.is_pattern_rooted(i) && !query.is_pattern_non_local(i))
 }
 impl fmt::Debug for TreeSitterLanguageConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -126,6 +130,7 @@ impl TreeSitterLanguageConfig {
             .iter()
             .map(|name| TreeSitterCaptureStyle::for_capture(name))
             .collect();
+        let incremental_splice = query_is_local(&highlights);
         Ok(Self {
             id,
             name,
@@ -139,13 +144,21 @@ impl TreeSitterLanguageConfig {
             line: None,
             block: None,
             pairs: &[('(', ')'), ('[', ']'), ('{', '}')],
+            incremental_splice,
         })
+    }
+    fn recompute_incremental_splice(&mut self) {
+        self.incremental_splice = query_is_local(&self.highlights)
+            && self.folds.as_ref().is_none_or(query_is_local)
+            && self.scopes.as_ref().is_none_or(query_is_local)
+            && self.brackets.as_ref().is_none_or(query_is_local);
     }
     /// Capture multiline declarations with `@scope` or a semantic `@scope.*` tag.
     pub fn with_scopes_query(mut self, source: &str) -> Result<Self, TreeSitterError> {
         self.scopes = Some(
             Query::new(&self.language, source).map_err(|e| TreeSitterError::Query("scopes", e))?,
         );
+        self.recompute_incremental_splice();
         Ok(self)
     }
     /// Compile `@fold` or `@fold.*` captures.
@@ -153,6 +166,7 @@ impl TreeSitterLanguageConfig {
         self.folds = Some(
             Query::new(&self.language, source).map_err(|e| TreeSitterError::Query("folds", e))?,
         );
+        self.recompute_incremental_splice();
         Ok(self)
     }
     /// Compile `@open` and `@close` captures paired in a single match.
@@ -161,6 +175,7 @@ impl TreeSitterLanguageConfig {
             Query::new(&self.language, source)
                 .map_err(|e| TreeSitterError::Query("brackets", e))?,
         );
+        self.recompute_incremental_splice();
         Ok(self)
     }
     /// Compile the host's lexical scope and definition patterns.
@@ -198,6 +213,11 @@ impl TreeSitterLanguageConfig {
             self.styles[index as usize] = Some(style);
         }
         self
+    }
+    /// Returns whether every configured query has only single-rooted, strictly local patterns,
+    /// permitting sound incremental subtree splicing across top-level AST child boundaries.
+    pub(crate) fn supports_incremental_splice(&self) -> bool {
+        self.incremental_splice
     }
 }
 

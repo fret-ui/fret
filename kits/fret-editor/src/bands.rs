@@ -85,7 +85,7 @@ pub(super) fn line_mapper<'a>(
         }
     }
 }
-type Order = (u8, i32, BlockId);
+type Order = (u8, i32, u64, BlockId);
 impl crate::prefix_tree::Key for Order {
     fn shifted(self, by: isize) -> Self {
         debug_assert_eq!(by, 0);
@@ -102,7 +102,7 @@ impl crate::prefix_tree::Weight<4> for AnchoredBand {
     }
 }
 fn key(b: BlockBand) -> Order {
-    (phase(&b), b.order, b.id)
+    (phase(&b), b.order, b.secondary_order, b.id)
 }
 fn source(b: BlockBand) -> usize {
     match b.placement {
@@ -526,6 +526,7 @@ impl BandIndex {
                         let clipped_rect =
                             Rect::new(code.x, clipped as f32, code.width, (limit - clipped) as f32);
                         f.bands.push(PreparedBand {
+                            top: y,
                             band,
                             rect,
                             clipped_rect,
@@ -541,6 +542,12 @@ impl BandIndex {
         }
     }
 }
+struct BandDelta {
+    old: Vec<BlockId>,
+    add: Vec<BlockBand>,
+    totals: BTreeMap<usize, (f64, bool)>,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum ReadingAnchor {
     Top,
@@ -655,7 +662,28 @@ impl EditorView {
     /// Insert or update one band. Reject out-of-range anchors and cross-owner ID collisions.
     /// Total reserved pixels must fit one row even after a fold or line join.
     pub fn upsert_block_band(&mut self, band: BlockBand) -> bool {
-        self.admits_band(band) && self.modify_bands(band.owner, Vec::new(), vec![band])
+        self.admits_band(band) && self.modify_bands(band.owner, &[], &[band])
+    }
+    pub(super) fn resize_compensated(&mut self, band: BlockBand, delta: f64) -> bool {
+        let Some(old) = self.block_band(band.id) else {
+            return false;
+        };
+        // Repeated sizing passes may report the same reservation. Apply the
+        // prefix shift exactly once, relative to the pre-resize scroll point.
+        if old == band {
+            return true;
+        }
+        let y = self.scroll_y;
+        let inside = self
+            .block_band_at_offset(y)
+            .is_some_and(|(b, _)| b.id == band.id);
+        if !self.upsert_block_band(band) {
+            return false;
+        }
+        if inside {
+            self.compensate_to((y + delta).clamp(0., self.current_scroll_limits().1));
+        }
+        true
     }
     /// Resolve a reservation by ID, including bands outside the viewport.
     pub fn block_band(&self, id: BlockId) -> Option<BlockBand> {
@@ -698,19 +726,29 @@ impl EditorView {
     /// Retire a reservation only if it still belongs to this owner.
     pub fn remove_owner_block_band(&mut self, owner: BlockOwnerId, id: BlockId) -> bool {
         self.block_band(id).is_some_and(|b| b.owner == owner)
-            && self.modify_bands(owner, vec![id], Vec::new())
+            && self.modify_bands(owner, &[id], &[])
     }
     /// Retire one band by ID.
     pub fn remove_block_band(&mut self, id: BlockId) -> bool {
         let Some(b) = self.work.bands.by_id.get(&id) else {
             return false;
         };
-        self.modify_bands(b.band.owner, vec![id], Vec::new())
+        self.modify_bands(b.band.owner, &[id], &[])
+    }
+    /// Atomically remove and upsert bands for one owner in a single transaction,
+    /// checking combined pixel and per-row budgets before mutating any state.
+    pub fn modify_owner_bands(
+        &mut self,
+        owner: BlockOwnerId,
+        remove: &[BlockId],
+        upsert: &[BlockBand],
+    ) -> bool {
+        owner != LEGACY && self.modify_bands(owner, remove, upsert)
     }
     /// Atomically replace one owner's bands, preserving unchanged measurements.
     pub fn replace_owner_bands(&mut self, owner: BlockOwnerId, bands: Vec<BlockBand>) -> bool {
-        let old = self.block_bands(owner).map(|b| b.id).collect();
-        owner != LEGACY && self.modify_bands(owner, old, bands)
+        let old: Vec<BlockId> = self.block_bands(owner).map(|b| b.id).collect();
+        owner != LEGACY && self.modify_bands(owner, &old, &bands)
     }
     /// Remove this owner's reservations only.
     pub fn clear_owner_bands(&mut self, owner: BlockOwnerId) {
@@ -719,7 +757,7 @@ impl EditorView {
     }
     /// Replace legacy before-line gaps. Each source line accepts one legacy gap.
     pub fn set_block_spacers(&mut self, spacers: Vec<BlockSpacer>) -> bool {
-        let bands = spacers
+        let bands: Vec<BlockBand> = spacers
             .into_iter()
             .map(|s| {
                 BlockBand::new(
@@ -731,20 +769,22 @@ impl EditorView {
                 .unwrap()
             })
             .collect();
-        let old = self.block_bands(LEGACY).map(|b| b.id).collect();
-        self.modify_bands(LEGACY, old, bands)
+        let old: Vec<BlockId> = self.block_bands(LEGACY).map(|b| b.id).collect();
+        self.modify_bands(LEGACY, &old, &bands)
     }
-    fn modify_bands(
-        &mut self,
+    fn prepare_band_delta(
+        &self,
         owner: BlockOwnerId,
-        mut old: Vec<BlockId>,
-        bands: Vec<BlockBand>,
-    ) -> bool {
+        remove: &[BlockId],
+        bands: &[BlockBand],
+    ) -> Option<BandDelta> {
         let count = self.rope.line_count();
-        let index = &mut self.work.bands;
+        let index = &self.work.bands;
         let mut ids = BTreeSet::new();
-        for b in &bands {
+        for b in bands {
             if b.owner != owner
+                || !b.height.is_finite()
+                || b.height < 0.
                 || !ids.insert(b.id)
                 || index
                     .by_id
@@ -752,12 +792,24 @@ impl EditorView {
                     .is_some_and(|prev| prev.band.owner != owner)
                 || matches!(b.placement,BlockPlacement::BeforeLine(l)|BlockPlacement::AfterLine(l) if l>=count)
             {
-                return false;
+                return None;
             }
         }
-        old.retain(|id| !ids.contains(id));
+        let mut seen_remove = BTreeSet::new();
+        let mut old: Vec<BlockId> = remove
+            .iter()
+            .copied()
+            .filter(|id| {
+                !ids.contains(id)
+                    && seen_remove.insert(*id)
+                    && index
+                        .by_id
+                        .get(id)
+                        .is_some_and(|prev| prev.band.owner == owner)
+            })
+            .collect();
         let mut add = Vec::new();
-        for b in bands {
+        for &b in bands {
             if let Some(prev) = index.by_id.get(&b.id) {
                 if prev.resolve() == b {
                     continue;
@@ -767,7 +819,11 @@ impl EditorView {
             add.push(b);
         }
         if old.is_empty() && add.is_empty() {
-            return true;
+            return Some(BandDelta {
+                old,
+                add,
+                totals: BTreeMap::new(),
+            });
         }
         let mut budget = index.reserved_pixels;
         for id in &old {
@@ -777,7 +833,7 @@ impl EditorView {
             budget = budget.saturating_add(b.height.ceil() as u128);
         }
         if budget > f32::MAX as u128 {
-            return false;
+            return None;
         }
         let mut totals = BTreeMap::new();
         for (b, sign) in old
@@ -798,8 +854,19 @@ impl EditorView {
             .values()
             .any(|(h, _)| !h.is_finite() || *h > f64::from(f32::MAX))
         {
-            return false;
+            return None;
         }
+        Some(BandDelta { old, add, totals })
+    }
+    fn modify_bands(&mut self, owner: BlockOwnerId, old: &[BlockId], bands: &[BlockBand]) -> bool {
+        let Some(BandDelta { old, add, totals }) = self.prepare_band_delta(owner, old, bands)
+        else {
+            return false;
+        };
+        if old.is_empty() && add.is_empty() {
+            return true;
+        }
+        let count = self.rope.line_count();
         let anchor = self.reading_anchor();
         let index = &mut self.work.bands;
         for (line, (_, intrinsic)) in totals {
@@ -966,5 +1033,26 @@ mod tests {
             assert_eq!(row.natural_content(), natural);
             assert!(view.remove_block_band(BlockId::new(0)));
         }
+    }
+
+    #[test]
+    fn modify_owner_bands_deduplicates_remove_ids_without_budget_underflow() {
+        let mut view = EditorView::from_text("a\nb\n");
+        let owner = view.fresh_band_owner();
+        let id_a = BlockId::new(10);
+        let id_b = BlockId::new(11);
+        let band_a = BlockBand::new(id_a, owner, BlockPlacement::AfterLine(0), 24.).unwrap();
+        let band_b = BlockBand::new(id_b, owner, BlockPlacement::AfterLine(1), 36.).unwrap();
+        assert!(view.modify_owner_bands(owner, &[], &[band_a]));
+        assert_eq!(view.work.bands.reserved_pixels, 24);
+        // Passing `id_a` twice in `remove` must not double-subtract from `reserved_pixels`
+        // or panic when removing the band.
+        assert!(view.modify_owner_bands(owner, &[id_a, id_a], &[band_b]));
+        assert_eq!(view.block_band(id_a), None);
+        assert_eq!(view.block_band(id_b), Some(band_b));
+        assert_eq!(view.work.bands.reserved_pixels, 36);
+        assert!(view.modify_owner_bands(owner, &[id_b, id_b], &[]));
+        assert_eq!(view.block_band(id_b), None);
+        assert_eq!(view.work.bands.reserved_pixels, 0);
     }
 }

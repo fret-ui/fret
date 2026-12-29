@@ -27,6 +27,10 @@ mod ide;
 mod input;
 #[path = "layout.rs"]
 mod layout;
+#[path = "owner_marks.rs"]
+mod owner_marks;
+pub(crate) use owner_marks::OwnerOverview;
+pub use owner_marks::SourceCoverage;
 #[path = "paint.rs"]
 mod paint;
 #[path = "target.rs"]
@@ -60,6 +64,14 @@ pub struct EditorAttachment {
     revision: u64,
 }
 impl EditorAttachment {
+    /// Store identity for rejecting same-numbered document keys in independent stores.
+    pub fn store_id(&self) -> Option<StoreId> {
+        self.store.upgrade()?.try_borrow().ok().map(|s| s.id())
+    }
+    /// Document revision captured by this attachment.
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
     /// The original view still exists and the live store has the same document revision.
     pub fn is_current(&self) -> bool {
         self.life.strong_count() != 0
@@ -133,7 +145,6 @@ pub struct EditorView {
     surface_bounds: Rect,
     scroll_x: f64,
     scroll_y: f64,
-    max_content_width: f64,
     mono_advance: f32,
     default_line_height: f32,
     node: Option<NodeId>,
@@ -255,6 +266,10 @@ impl EditorView {
                 preferred_eol: LineEnding::Lf,
                 diagnostic_counts: (0, 0),
                 diagnostics: Default::default(),
+                owner_decorations: Default::default(),
+                incremental: Default::default(),
+                reset_owners: Default::default(),
+                pending_ticks: Default::default(),
                 overview_markers: Vec::new(),
                 git_diffs: Vec::new(),
                 saved: rope.clone(),
@@ -286,7 +301,6 @@ impl EditorView {
             surface_bounds: Rect::new(0., 0., 800., 600.),
             scroll_x: 0.,
             scroll_y: 0.,
-            max_content_width: 0.,
             mono_advance: 8.,
             default_line_height,
             node: None,
@@ -366,6 +380,25 @@ impl EditorView {
     /// Current rope snapshot.
     pub fn rope(&self) -> &Rope {
         &self.rope
+    }
+    /// Copy the committed primary selection. Protected, stale and empty selections expose no bytes.
+    pub fn selected_text(&self) -> Option<String> {
+        let range = self.selection.primary().range();
+        if self.input.protected
+            || self.frame.protected
+            || range.is_empty()
+            || !self.attachment().is_current()
+        {
+            return None;
+        }
+        let store = self.store.try_borrow().ok()?;
+        let view = store.view(self.key)?;
+        if view.selection_generation() != self.store_selection_gen
+            || self.pending_selection.is_some() && !self.pending_matches(self.revision, view)
+        {
+            return None;
+        }
+        Some(self.rope.slice(range).ok()?.to_cow().into_owned())
     }
     /// Current view selection.
     pub fn selection(&self) -> &SelectionSet {
@@ -542,6 +575,68 @@ impl EditorView {
     /// Clears any custom before-input hook.
     pub fn clear_before_input_hook(&mut self) {
         self.before_input_hook = None;
+    }
+
+    /// Publish revision-local presentation marks without changing provider diagnostics.
+    /// Republish after a document edit. A layer's band owner also owns its marks.
+    pub fn set_owner_decorations(
+        &mut self,
+        owner: BlockOwnerId,
+        decorations: RangeSet<Decoration>,
+    ) {
+        let old = self
+            .ide
+            .owner_decorations
+            .remove(&owner)
+            .unwrap_or_default();
+        let mut before = old.iter().peekable();
+        let mut after = decorations.iter().peekable();
+        while before.peek().is_some() || after.peek().is_some() {
+            if before.peek() == after.peek() {
+                before.next();
+                after.next();
+                continue;
+            }
+            let (start, end, mark) = match (before.peek(), after.peek()) {
+                (Some(a), Some(b)) if a.0 <= b.0 => before.next(),
+                (_, Some(_)) => after.next(),
+                _ => before.next(),
+            }
+            .unwrap();
+            if mark.style_class() == StyleClass::MetricAffecting {
+                let lines = self.rope.byte_to_line(start)..=self.rope.byte_to_line(end);
+                if start == end {
+                    self.notify_inline_peers(owner, *lines.start());
+                }
+                self.invalidate_owner_metrics(lines);
+            }
+        }
+        if !decorations.is_empty() {
+            self.ide.owner_decorations.insert(owner, decorations);
+        }
+        self.needs_layout = true;
+    }
+    /// Remove just this extension's presentation marks.
+    pub fn clear_owner_decorations(&mut self, owner: BlockOwnerId) {
+        self.clear_incremental_marks(owner);
+        if self.ide.owner_decorations.contains_key(&owner) {
+            self.set_owner_decorations(owner, RangeSet::empty());
+        }
+    }
+    pub(crate) fn is_band_owner_in_use(&self, owner: BlockOwnerId) -> bool {
+        self.block_band(BlockId::new(owner.get())).is_some()
+            || self.block_bands(owner).next().is_some()
+            || self.work.bands.widths.contains_key(&owner)
+            || self.ide.owner_decorations.contains_key(&owner)
+            || self.ide.incremental.contains_key(&owner)
+            || self.ide.reset_owners.contains(&owner)
+            || self.ide.pending_ticks.keys().any(|&(_, o, _)| o == owner)
+            || self.frame.owner_overview.has_owner(owner)
+            || self
+                .extensions
+                .layers
+                .iter()
+                .any(|(_, _, l)| l.band_owner() == Some(owner))
     }
 
     /// Explicit overview markers supply severity counts. Without markers, wavy and
@@ -757,11 +852,7 @@ impl EditorView {
         } else {
             let code_w = f64::from(regions.code_rect.width.max(0.0));
             let content_w = if !self.frame.map.cache.slots.is_empty() {
-                self.work
-                    .line_widths
-                    .values()
-                    .copied()
-                    .fold(self.max_content_width, f64::max)
+                self.work.max_content_width()
             } else {
                 (self.rope().len_bytes() as f64) * f64::from(self.mono_advance.max(4.0))
             };
@@ -798,6 +889,8 @@ impl EditorView {
         let (max_x, max_y) = self.current_scroll_limits();
         self.scroll_x = if self.config.word_wrap || !self.scroll_x.is_finite() {
             0.0
+        } else if self.work.widths_pending_remeasure {
+            self.scroll_x.max(0.)
         } else {
             self.scroll_x.clamp(0.0, max_x)
         };

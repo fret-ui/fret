@@ -32,10 +32,47 @@ pub(super) struct IdeState {
     pub(super) preferred_eol: LineEnding,
     pub(super) diagnostic_counts: (usize, usize),
     pub(super) diagnostics: RangeSet<Decoration>,
+    pub(super) pending_ticks:
+        std::collections::BTreeMap<(usize, BlockOwnerId, u64), Option<OverviewMarker>>,
+    pub(super) incremental: std::collections::BTreeMap<BlockOwnerId, owner_marks::OwnerMarks>,
+    pub(super) reset_owners: std::collections::BTreeSet<BlockOwnerId>,
+    pub(super) owner_decorations: std::collections::BTreeMap<BlockOwnerId, RangeSet<Decoration>>,
     pub(super) overview_markers: Vec<OverviewMarker>,
     pub(super) git_diffs: Vec<GitDiffMarker>,
     pub(super) saved: Rope,
     pub(super) indent_label: String,
+}
+impl IdeState {
+    // Provider data is immutable during owner updates. Query just the paragraph
+    // window of each channel, preserving provider then owner paint precedence.
+    pub(super) fn owned_marks(
+        &self,
+        from: usize,
+        to: usize,
+    ) -> impl Iterator<Item = (Option<BlockOwnerId>, usize, usize, &Decoration)> {
+        std::iter::once((None, &self.diagnostics))
+            .chain(
+                self.owner_decorations
+                    .iter()
+                    .map(|(&owner, set)| (Some(owner), set)),
+            )
+            .flat_map(move |(owner, set)| {
+                set.iter_between(from, to)
+                    .map(move |(a, b, d)| (owner, a, b, d))
+            })
+            .chain(self.incremental.iter().flat_map(move |(&owner, marks)| {
+                marks
+                    .between(from, to)
+                    .map(move |(a, b, d)| (Some(owner), a, b, d))
+            }))
+    }
+    pub(super) fn marks(
+        &self,
+        from: usize,
+        to: usize,
+    ) -> impl Iterator<Item = (usize, usize, &Decoration)> {
+        self.owned_marks(from, to).map(|(_, a, b, d)| (a, b, d))
+    }
 }
 use crate::{
     DiagnosticSeverity, HistoryGroupKind, HoverCard, IdeKey, OverlaySnapshot, QuickFix,
@@ -182,6 +219,7 @@ impl EditorView {
     }
 
     pub(super) fn refresh_diagnostics(&mut self) {
+        self.work.minimap.invalidate_diagnostics();
         self.ide.diagnostic_counts = (0, 0);
         if self.ide.overview_markers.is_empty() {
             for (_, _, dec) in self.ide.diagnostics.iter() {
@@ -788,7 +826,9 @@ impl EditorView {
         old: &Rope,
         desc: &ChangeDesc,
         mapping: EditMapping,
-    ) {
+    ) -> std::collections::BTreeSet<usize> {
+        let endings = matches!(mapping, EditMapping::Endings(_));
+        let retired = self.remap_incremental_marks(old, desc, endings);
         self.ide.dirty = self.ide.saved != *self.rope();
         if let EditMapping::Endings(map) = &mapping {
             self.ide
@@ -805,7 +845,7 @@ impl EditorView {
             }
             self.ide.diagnostics = diagnostics.build();
             self.refresh_diagnostics();
-            return;
+            return retired;
         }
         self.ide.diagnostics = self.ide.diagnostics.map(desc);
         match mapping {
@@ -832,6 +872,7 @@ impl EditorView {
             }
         }
         self.refresh_diagnostics();
+        retired
     }
 }
 

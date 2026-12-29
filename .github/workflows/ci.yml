@@ -137,6 +137,10 @@ jobs:
           cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-diff --no-default-features --all-targets -- -D warnings
           cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-diff --features editor-view --all-targets -- -D warnings
           cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor-diff --features editor-view
+          cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-ai --no-default-features --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-ai --features editor-view --all-targets -- -D warnings
+          cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor-ai --no-default-features
+          cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor-ai --features editor-view
           cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-lsp --no-default-features --all-targets -- -D warnings
           cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-lsp --features editor-view --all-targets -- -D warnings
           cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor-lsp --no-default-features
@@ -154,6 +158,8 @@ jobs:
           cargo clippy --locked --manifest-path ffi/fret-ffi/tests/gpu/Cargo.toml --all-targets -- -D warnings
           cargo clippy --locked --manifest-path bridges/fret-bevy/Cargo.toml --all-targets -- -D warnings
           cargo check --locked --manifest-path benches/fret-bench/Cargo.toml --features fret
+          cargo clippy --locked --manifest-path benches/fret-bench/Cargo.toml --features editor --bin editor-bench --all-targets -- -D warnings
+          cargo test --locked --manifest-path benches/fret-bench/Cargo.toml --features editor --bin editor-bench
           # The Zed extension does not commit its lockfile.
           cargo generate-lockfile --manifest-path editors/zed/Cargo.toml
           cargo check --locked --manifest-path editors/zed/Cargo.toml
@@ -189,8 +195,10 @@ jobs:
           cargo check --locked --target wasm32-unknown-unknown -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-wgpu -p fret-a11y -p fret-driver
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --features vello
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --example embedded_3d_sandbox
-          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-datetime -p fret-dockspace -p fret-dopesheet -p fret-editor -p fret-editor-core -p fret-editor-diff -p fret-editor-lsp -p fret-game -p fret-graph -p fret-table -p fret-timeline -p fret-grid -p fret-fluent -p fret-tooling -p fret-ui-assets
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-datetime -p fret-dockspace -p fret-dopesheet -p fret-editor -p fret-editor-core -p fret-editor-ai -p fret-editor-diff -p fret-editor-lsp -p fret-game -p fret-graph -p fret-table -p fret-timeline -p fret-grid -p fret-fluent -p fret-tooling -p fret-ui-assets
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-diff --features editor-view
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-ai --no-default-features
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-ai --features editor-view
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-lsp --features editor-view
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-game --features graph
 
@@ -469,6 +477,11 @@ jobs:
           FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
         run: |
           cargo test --locked -p fret-wgpu --test gpu_regressions
+
+      - name: Compare AI editor scenes on CPU and GPU
+        env:
+          FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
+        run: cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor-ai --features gpu-tests --test render gpu_ai_ghost_diff_parity
 
       - name: Compare editor diff scenes on CPU and GPU
         env:

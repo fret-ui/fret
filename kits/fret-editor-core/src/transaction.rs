@@ -146,8 +146,15 @@ impl TransactionView<'_> {
     }
 }
 /// Reason supplied by an extension.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TransactionRejection(String);
+impl std::fmt::Debug for TransactionRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransactionRejection")
+            .field("reason_bytes", &self.0.len())
+            .finish()
+    }
+}
 impl TransactionRejection {
     /// Reject with a provider-supplied reason.
     pub fn new(reason: impl Into<String>) -> Self {
@@ -253,7 +260,13 @@ pub trait FollowUpReactor {
 }
 /// Identity of one pending proposal.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ProposalId(pub(crate) u64);
+pub struct ProposalId(pub(crate) crate::StoreId, pub(crate) u64);
+impl ProposalId {
+    /// Authority that minted this proposal.
+    pub fn store_id(self) -> crate::StoreId {
+        self.0
+    }
+}
 /// Validated candidate awaiting a host receipt.
 #[derive(Debug, Clone)]
 pub struct ProposedTransaction {
@@ -375,6 +388,10 @@ impl StoreDelta {
     /// Final committed transaction.
     pub fn transaction(&self) -> &Transaction {
         &self.tx
+    }
+    /// Actual published edits after rewriting, amendment or host settlement.
+    pub fn canonical_changes(&self) -> &ChangeSet {
+        self.tx.changes()
     }
     /// Entries removed during rebasing.
     pub fn conflict_barrier(&self) -> ConflictBarrier {

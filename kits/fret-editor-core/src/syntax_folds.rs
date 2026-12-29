@@ -308,6 +308,7 @@ struct ScopeEntry {
 pub struct ScopeHeaderIndex {
     rope_id: crate::RopeId,
     entries: std::sync::Arc<Vec<ScopeEntry>>,
+    max_end_line: usize,
 }
 impl ScopeHeaderIndex {
     /// Canonicalize arbitrary provider order, dropping duplicates and crossings.
@@ -376,81 +377,258 @@ impl ScopeHeaderIndex {
     }
     /// Rebase line anchors and discard deleted declarations and collapsed intervals.
     pub fn map(&self, old: &crate::Rope, new: &crate::Rope, desc: &crate::ChangeDesc) -> Self {
+        let runs = desc.line_runs_inline(old, new, false);
+        self.map_with_runs(old, new, desc, runs.as_deref())
+    }
+    pub(crate) fn map_with_runs(
+        &self,
+        old: &crate::Rope,
+        new: &crate::Rope,
+        desc: &crate::ChangeDesc,
+        runs: Option<&[(std::ops::Range<usize>, std::ops::Range<usize>)]>,
+    ) -> Self {
+        self.map_with_runs_budgeted(old, new, desc, runs, &mut || true)
+            .expect("unlimited scope remap cannot cancel")
+    }
+    pub(crate) fn map_with_runs_budgeted(
+        &self,
+        old: &crate::Rope,
+        new: &crate::Rope,
+        desc: &crate::ChangeDesc,
+        runs: Option<&[(std::ops::Range<usize>, std::ops::Range<usize>)]>,
+        checkpoint: &mut dyn FnMut() -> bool,
+    ) -> Option<Self> {
         use crate::MapAssoc::{After, Before};
+        if !checkpoint() {
+            return None;
+        }
         if self.rope_id != old.id()
             || desc.length() != old.len_bytes()
             || desc.new_length() != new.len_bytes()
         {
-            return Self::from_headers(new.id(), []);
+            return Some(Self::from_headers(new.id(), []));
         }
-        let mut changes = desc.iter_changed_ranges().peekable();
-        let mut starts = desc.map_cursor();
-        let mut ends = desc.map_cursor();
-        let mut closing_changes = desc.iter_changed_ranges().peekable();
+        if self.entries.is_empty() {
+            return Some(Self {
+                rope_id: new.id(),
+                entries: self.entries.clone(),
+                max_end_line: 0,
+            });
+        }
+        let old_lines = old.line_count();
+        // Zero-line-delta fast path: when every changed run preserves its exact
+        // line interval and covers only a few lines, check only the O(log N + depth)
+        // scopes whose header or closing line falls inside a changed run.
+        if let Some(runs) = runs
+            && self.max_end_line < old_lines
+            && desc.sections().len() <= 64
+            && runs.len() <= 16
+            && runs.iter().all(|(o, n)| o == n)
+            && runs.iter().map(|(o, _)| o.len()).sum::<usize>() <= 16
+        {
+            let mut unchanged = true;
+            'check: for (o, _) in runs {
+                if !checkpoint() {
+                    return None;
+                }
+                let first_idx = self
+                    .entries
+                    .partition_point(|e| e.header.header_line < o.start);
+                for (i, e) in self.entries[first_idx..].iter().enumerate() {
+                    if i & 63 == 63 && !checkpoint() {
+                        return None;
+                    }
+                    if e.header.header_line >= o.end {
+                        break;
+                    }
+                    let Some(header) = old.line_range(e.header.header_line) else {
+                        unchanged = false;
+                        break 'check;
+                    };
+                    let mut c_iter = desc.iter_changed_ranges();
+                    let covering = c_iter.find(|c| c.old_to > header.start);
+                    let mapped_first = if let Some(c) =
+                        covering.filter(|c| c.old_from <= header.start && c.old_to >= header.end)
+                    {
+                        let line = new.byte_to_line(c.new_from)
+                            + (e.header.header_line - old.byte_to_line(c.old_from));
+                        let Some(content) = new.line_content_range(line) else {
+                            unchanged = false;
+                            break 'check;
+                        };
+                        if content.start.max(c.new_from) >= content.end.min(c.new_to) {
+                            unchanged = false;
+                            break 'check;
+                        }
+                        line
+                    } else {
+                        new.byte_to_line(desc.map_pos(header.start, After))
+                    };
+                    if mapped_first != e.header.header_line {
+                        unchanged = false;
+                        break 'check;
+                    }
+                }
+                for line in o.clone() {
+                    let mut at = self
+                        .entries
+                        .partition_point(|e| e.header.header_line <= line)
+                        .checked_sub(1);
+                    let mut depth_steps = 0usize;
+                    while let Some(i) = at {
+                        if depth_steps & 63 == 63 && !checkpoint() {
+                            return None;
+                        }
+                        depth_steps += 1;
+                        let e = &self.entries[i];
+                        if e.header.end_line == line {
+                            let Some(content) = old.line_content_range(line) else {
+                                unchanged = false;
+                                break 'check;
+                            };
+                            let before = desc.map_pos(content.end, Before);
+                            let after = desc.map_pos(content.end, After);
+                            let last = new.byte_to_line(after);
+                            let covering =
+                                desc.iter_changed_ranges().find(|c| c.old_to > content.end);
+                            let ending = before < after
+                                && new.line_start_byte(last) == Some(after)
+                                && covering.is_some_and(|c| {
+                                    c.old_from <= content.end
+                                        && old.line_start_byte(line + 1) == Some(c.old_to)
+                                });
+                            if last - usize::from(ending) != line {
+                                unchanged = false;
+                                break 'check;
+                            }
+                        }
+                        at = e.parent.map(|j| j as usize);
+                    }
+                }
+            }
+            if unchanged {
+                return Some(Self {
+                    rope_id: new.id(),
+                    entries: self.entries.clone(),
+                    max_end_line: self.max_end_line,
+                });
+            }
+        }
+        let index = crate::ChangeMapIndex::from_desc_budgeted(desc, &mut *checkpoint)?;
+        let mut run_deltas: Vec<(usize, usize, isize)> = Vec::new();
+        if let Some(runs) = runs {
+            run_deltas.reserve(runs.len());
+            let mut delta = 0isize;
+            for (i, (o, n)) in runs.iter().enumerate() {
+                if i & 63 == 63 && !checkpoint() {
+                    return None;
+                }
+                delta += n.len() as isize - o.len() as isize;
+                run_deltas.push((o.start, o.end, delta));
+            }
+        }
+        let lookup_untouched_line = |line: usize| -> Option<usize> {
+            if run_deltas.is_empty() {
+                return None;
+            }
+            let i = run_deltas.partition_point(|&(_, end, _)| end <= line);
+            run_deltas
+                .get(i)
+                .is_none_or(|&(start, _, _)| line < start)
+                .then(|| {
+                    let delta = if i == 0 { 0 } else { run_deltas[i - 1].2 };
+                    line.wrapping_add_signed(delta)
+                })
+        };
         // Canonical intervals never cross. Popping in postorder sorts closing
         // anchors in linear time even for deeply nested declarations.
         let mut mapped = Vec::with_capacity(self.entries.len());
         let mut open: Vec<(usize, usize)> = Vec::new();
-        let mut close = |(line, index): (usize, usize), headers: &mut Vec<ScopeHeader>| {
+        let close = |(line, header_idx): (usize, usize), headers: &mut Vec<ScopeHeader>| {
+            if line >= old_lines {
+                return;
+            }
+            if let Some(shifted) = lookup_untouched_line(line) {
+                headers[header_idx].end_line = shifted;
+                return;
+            }
             let Some(content) = old.line_content_range(line) else {
                 return;
             };
-            let before = ends.map_pos(content.end, Before);
-            let after = ends.map_pos(content.end, After);
+            let before = index.map_pos(content.end, Before);
+            let after = index.map_pos(content.end, After);
             let last = new.byte_to_line(after);
             // A replacement ending in a line break may include the closing
             // content too. Keep the inclusive anchor on its last replaced line.
-            while closing_changes
-                .peek()
-                .is_some_and(|c| c.old_to <= content.end)
-            {
-                closing_changes.next();
-            }
+            let ci = index.ranges().partition_point(|c| c.old_to <= content.end);
             let ending = before < after
                 && new.line_start_byte(last) == Some(after)
-                && closing_changes.peek().is_some_and(|c| {
+                && index.ranges().get(ci).is_some_and(|c| {
                     c.old_from <= content.end && old.line_start_byte(line + 1) == Some(c.old_to)
                 });
-            headers[index].end_line = last - usize::from(ending);
+            headers[header_idx].end_line = last - usize::from(ending);
         };
-        for h in self.headers() {
+        let mut pop_ops = 0usize;
+        for (idx, h) in self.headers().enumerate() {
+            if idx & 63 == 63 && !checkpoint() {
+                return None;
+            }
             while open.last().is_some_and(|&(end, _)| end < h.header_line) {
+                pop_ops += 1;
+                if pop_ops & 63 == 0 && !checkpoint() {
+                    return None;
+                }
                 close(open.pop().unwrap(), &mut mapped);
             }
-            let Some(header) = old.line_range(h.header_line) else {
+            if h.header_line >= old_lines {
                 continue;
-            };
-            while changes.peek().is_some_and(|c| c.old_to <= header.start) {
-                changes.next();
             }
-            let first = if let Some(c) = changes
-                .peek()
-                .filter(|c| c.old_from <= header.start && c.old_to >= header.end)
-            {
-                // Adjacent replacements may coalesce a preceding terminator
-                // into the same section. Preserve the declaration's relative line.
-                let line =
-                    new.byte_to_line(c.new_from) + (h.header_line - old.byte_to_line(c.old_from));
-                let Some(content) = new.line_content_range(line) else {
-                    continue;
-                };
-                if content.start.max(c.new_from) >= content.end.min(c.new_to) {
-                    continue;
-                }
+            let first = if let Some(line) = lookup_untouched_line(h.header_line) {
                 line
             } else {
-                new.byte_to_line(starts.map_pos(header.start, After))
+                let Some(header) = old.line_range(h.header_line) else {
+                    continue;
+                };
+                let ci = index.ranges().partition_point(|c| c.old_to <= header.start);
+                if let Some(c) = index
+                    .ranges()
+                    .get(ci)
+                    .filter(|c| c.old_from <= header.start && c.old_to >= header.end)
+                {
+                    // Adjacent replacements may coalesce a preceding terminator
+                    // into the same section. Preserve the declaration's relative line.
+                    let line = new.byte_to_line(c.new_from)
+                        + (h.header_line - old.byte_to_line(c.old_from));
+                    let Some(content) = new.line_content_range(line) else {
+                        continue;
+                    };
+                    if content.start.max(c.new_from) >= content.end.min(c.new_to) {
+                        continue;
+                    }
+                    line
+                } else {
+                    new.byte_to_line(index.map_pos(header.start, After))
+                }
             };
             open.push((h.end_line, mapped.len()));
             mapped.push(ScopeHeader::new(first, 0, h.kind));
         }
-        for entry in open.into_iter().rev() {
+        for (idx, entry) in open.into_iter().rev().enumerate() {
+            if idx & 63 == 63 && !checkpoint() {
+                return None;
+            }
             close(entry, &mut mapped);
         }
         // Monotone rebasing preserves preorder for surviving intervals. Resolve
         // ties created by collapsed lines without sorting all headers again.
         let mut stack = ScopeStack::default();
-        for header in mapped.into_iter().filter(|h| h.header_line < h.end_line) {
+        for (idx, header) in mapped.into_iter().enumerate() {
+            if idx & 63 == 63 && !checkpoint() {
+                return None;
+            }
+            if header.header_line >= header.end_line {
+                continue;
+            }
             if let Some(last) = stack.entries.last_mut()
                 && last.header.header_line == header.header_line
                 && last.header.end_line == header.end_line
@@ -460,13 +638,116 @@ impl ScopeHeaderIndex {
                 stack.push(header);
             }
         }
-        stack.finish(new.id())
+        Some(stack.finish(new.id()))
     }
     pub(super) fn with_endings(&self, new: &crate::Rope) -> Self {
         Self {
             rope_id: new.id(),
             entries: self.entries.clone(),
+            max_end_line: self.max_end_line,
         }
+    }
+    /// Splices `patch` (strictly inside `line_range`) into `self` in linear entry copy time
+    /// without re-sorting. Returns `None` if any existing scope crosses `line_range` boundaries
+    /// or any patch scope escapes `line_range`.
+    pub(crate) fn splice_budgeted(
+        &self,
+        line_range: std::ops::Range<usize>,
+        patch: &Self,
+        checkpoint: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Self>, ()> {
+        if !checkpoint() {
+            return Err(());
+        }
+        if self.rope_id != patch.rope_id || line_range.start > line_range.end {
+            return Ok(None);
+        }
+        for (i, e) in patch.entries.iter().enumerate() {
+            if i & 255 == 255 && !checkpoint() {
+                return Err(());
+            }
+            if e.header.header_line < line_range.start || e.header.end_line >= line_range.end {
+                return Ok(None);
+            }
+        }
+        let prefix_len = self
+            .entries
+            .partition_point(|e| e.header.header_line < line_range.start);
+        // Any prefix scope crossing `line_range.start` must lie on the ancestor chain
+        // of the last entry before `line_range.start`.
+        let mut at = prefix_len.checked_sub(1);
+        let mut steps = 0usize;
+        while let Some(i) = at {
+            if steps & 255 == 255 && !checkpoint() {
+                return Err(());
+            }
+            steps += 1;
+            let e = &self.entries[i];
+            if e.header.end_line >= line_range.start {
+                return Ok(None);
+            }
+            at = e.parent.map(|p| p as usize);
+        }
+        let suffix_start = self
+            .entries
+            .partition_point(|e| e.header.header_line < line_range.end);
+        let mut at = suffix_start.checked_sub(1);
+        let mut steps = 0usize;
+        while let Some(i) = at {
+            if steps & 255 == 255 && !checkpoint() {
+                return Err(());
+            }
+            steps += 1;
+            let e = &self.entries[i];
+            if e.header.end_line >= line_range.end {
+                return Ok(None);
+            }
+            at = e.parent.map(|p| p as usize);
+        }
+        let total = prefix_len + patch.entries.len() + (self.entries.len() - suffix_start);
+        if u32::try_from(total).is_err() {
+            return Ok(None);
+        }
+        let mut entries = Vec::with_capacity(total);
+        let mut max_end_line = 0usize;
+        for (i, e) in self.entries[..prefix_len].iter().enumerate() {
+            if i & 255 == 255 && !checkpoint() {
+                return Err(());
+            }
+            max_end_line = max_end_line.max(e.header.end_line);
+            entries.push(e.clone());
+        }
+        let prefix_u32 = prefix_len as u32;
+        for (i, e) in patch.entries.iter().enumerate() {
+            if i & 255 == 255 && !checkpoint() {
+                return Err(());
+            }
+            max_end_line = max_end_line.max(e.header.end_line);
+            entries.push(ScopeEntry {
+                header: e.header,
+                parent: e.parent.map(|p| p + prefix_u32),
+                depth: e.depth,
+                line_depth: e.line_depth,
+            });
+        }
+        let shift = (prefix_len + patch.entries.len()) as isize - suffix_start as isize;
+        for (i, e) in self.entries[suffix_start..].iter().enumerate() {
+            if i & 255 == 255 && !checkpoint() {
+                return Err(());
+            }
+            max_end_line = max_end_line.max(e.header.end_line);
+            entries.push(ScopeEntry {
+                header: e.header,
+                parent: e.parent.map(|p| (p as isize + shift) as u32),
+                depth: e.depth,
+                line_depth: e.line_depth,
+            });
+        }
+        Ok(Some(Self {
+            rope_id: self.rope_id,
+            entries: std::sync::Arc::new(entries),
+            max_end_line,
+        }))
     }
 }
 
@@ -476,6 +757,7 @@ impl ScopeHeaderIndex {
 pub(super) struct ScopeStack {
     entries: Vec<ScopeEntry>,
     parent: Option<u32>,
+    max_end_line: usize,
 }
 impl ScopeStack {
     pub(super) fn push(&mut self, header: ScopeHeader) {
@@ -494,6 +776,7 @@ impl ScopeStack {
             self.parent = p.parent;
         }
         if let Ok(id) = u32::try_from(self.entries.len()) {
+            self.max_end_line = self.max_end_line.max(header.end_line);
             self.entries.push(ScopeEntry {
                 header,
                 parent: self.parent,
@@ -507,6 +790,7 @@ impl ScopeStack {
         ScopeHeaderIndex {
             rope_id,
             entries: std::sync::Arc::new(self.entries),
+            max_end_line: self.max_end_line,
         }
     }
 }
@@ -536,4 +820,101 @@ fn nested_scope_mapping_sweeps_sections_once_per_endpoint_stream() {
             .eq(index.headers())
     );
     assert!(SECTION_VISITS.with(|v| v.get()) <= 8 * n);
+}
+
+#[cfg(test)]
+#[test]
+fn scope_map_fast_paths_match_unaccelerated_reference() {
+    use crate::{ChangeSet, Rope, TextEdit};
+    let text = "mod a {\n    fn f() {\n        let x = 1;\n    }\n    fn g() {\n        let y = 2;\n    }\n}\n";
+    let old = Rope::from_text(text);
+    let headers = [
+        ScopeHeader::new(0, 7, ScopeHeaderKind::Module),
+        ScopeHeader::new(1, 3, ScopeHeaderKind::Function),
+        ScopeHeader::new(4, 6, ScopeHeaderKind::Function),
+    ];
+    let index = ScopeHeaderIndex::from_headers(old.id(), headers);
+    let cases = [
+        // Same-line interior edit -> zero-alloc Arc reuse fast path
+        vec![TextEdit::insert(text.find("let x").unwrap() + 5, "_v2")],
+        // Same-line edit on scope header line (content survives)
+        vec![TextEdit::insert(text.find("fn f").unwrap() + 4, "_renamed")],
+        // Same-line edit on closing brace line
+        vec![TextEdit::insert(
+            text.find("    }\n    fn g").unwrap() + 5,
+            " // end",
+        )],
+        // Full header line content wiped -> drops that scope
+        vec![TextEdit::replace(
+            old.line_range(1).unwrap().start,
+            old.line_range(1).unwrap().end,
+            "\n",
+        )],
+        // Multi-line insert before both functions -> shifts via line_runs cursor
+        vec![TextEdit::insert(
+            old.line_start_byte(1).unwrap(),
+            "// a\n// b\n",
+        )],
+        // Multi-line deletion collapsing first function
+        vec![TextEdit::delete(
+            old.line_start_byte(1).unwrap(),
+            old.line_start_byte(4).unwrap(),
+        )],
+        // Disjoint multi-edit across header and body
+        vec![
+            TextEdit::insert(old.line_start_byte(2).unwrap(), "    "),
+            TextEdit::insert(old.line_start_byte(5).unwrap(), "// note\n"),
+        ],
+    ];
+    for (idx, edits) in cases.into_iter().enumerate() {
+        let cs = ChangeSet::from_edits(old.len_bytes(), edits).unwrap();
+        let mut new = old.clone();
+        new.apply_change_set(&cs).unwrap();
+        let fast = index.map(&old, &new, cs.desc());
+        let reference = index.map_with_runs(&old, &new, cs.desc(), None);
+        assert_eq!(fast, reference, "case {idx} diverged from reference");
+        if idx <= 2 {
+            assert!(
+                std::sync::Arc::ptr_eq(&index.entries, &fast.entries),
+                "case {idx} should reuse ScopeEntry Arc on unchanged same-line edit"
+            );
+            let alloc = allocation_counter::measure(|| {
+                let mapped = index.map(&old, &new, cs.desc());
+                assert!(std::sync::Arc::ptr_eq(&index.entries, &mapped.entries));
+            });
+            assert_eq!(
+                alloc.bytes_total, 0,
+                "public ScopeHeaderIndex::map fast path case {idx} must allocate 0 bytes"
+            );
+        }
+    }
+    // Up to 16 disjoint same-line runs stay inline with zero heap allocation on ScopeHeaderIndex::map.
+    let mut wide = String::new();
+    for i in 0..40 {
+        wide.push_str(&format!("line_{i:02}_body\n"));
+    }
+    let wide_old = Rope::from_text(&wide);
+    let wide_index = ScopeHeaderIndex::from_headers(
+        wide_old.id(),
+        [ScopeHeader::new(0, 39, ScopeHeaderKind::Module)],
+    );
+    for run_count in [8usize, 9, 16] {
+        let edits: Vec<_> = (0..run_count)
+            .map(|i| {
+                let line = i * 2 + 1;
+                TextEdit::insert(wide_old.line_start_byte(line).unwrap() + 4, "X")
+            })
+            .collect();
+        let cs = ChangeSet::from_edits(wide_old.len_bytes(), edits).unwrap();
+        let mut wide_new = wide_old.clone();
+        wide_new.apply_change_set(&cs).unwrap();
+        let alloc = allocation_counter::measure(|| {
+            let mapped = wide_index.map(&wide_old, &wide_new, cs.desc());
+            assert!(std::sync::Arc::ptr_eq(&wide_index.entries, &mapped.entries));
+        });
+        assert_eq!(
+            alloc.bytes_total, 0,
+            "public ScopeHeaderIndex::map with {run_count} disjoint unchanged runs must allocate 0 bytes"
+        );
+    }
 }

@@ -589,3 +589,49 @@ fn host_receipt_distinguishes_same_caret_from_new_preedit_and_rebases_mirrors() 
         }
     }
 }
+
+#[test]
+fn proposal_authority_and_superseded_receipts_are_decision_independent() {
+    let open = || {
+        let mut store = EditorStore::new();
+        let doc = store.open_document("abc", SettlementMode::HostSettled);
+        let view = store.open_view(doc).unwrap();
+        let p = propose(&mut store, doc, view, EditOrigin::Paste, 0);
+        (store, doc, view, p)
+    };
+    let (_, d1, v1, foreign) = open();
+    let (mut store, d, v, a) = open();
+    assert_eq!((d1, v1), (d, v));
+    assert_ne!(foreign.proposal_id(), a.proposal_id());
+    let approve = HostSettlementDecision::Applied {
+        canonical: a.changes().clone(),
+        revision: 1,
+    };
+    assert!(matches!(
+        store.settle_host_proposal(foreign.proposal_id(), approve.clone()),
+        Err(TransactionError::InvalidHandle)
+    ));
+    assert_eq!(text(&store, d), "abc");
+    assert_eq!(store.document(d).unwrap().revision(), 0);
+    assert!(a.settlement().is_none());
+    let b = propose(&mut store, d, v, EditOrigin::Paste, 0);
+    store
+        .settle_host_proposal(b.proposal_id(), approve.clone())
+        .unwrap();
+    for decision in [
+        approve,
+        HostSettlementDecision::Rejected,
+        HostSettlementDecision::Cancelled,
+        HostSettlementDecision::Superseded,
+    ] {
+        assert!(matches!(
+            store.settle_host_proposal(a.proposal_id(), decision),
+            Err(TransactionError::StaleRevision)
+        ));
+        assert!(matches!(
+            a.settlement(),
+            Some(TransactionOutcome::Superseded)
+        ));
+        assert_eq!(text(&store, d), "xabc");
+    }
+}

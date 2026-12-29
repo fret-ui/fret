@@ -39,6 +39,7 @@ impl Namespace {
 }
 #[derive(Clone)]
 struct Chrome {
+    lifetime: std::rc::Weak<()>,
     doc: Rc<DiffDocument>,
     left: bool,
     inline: bool,
@@ -87,8 +88,8 @@ fn highlights(
     let i = spans.partition_point(|span| span.range.end <= start);
     for span in spans[i..].iter().take_while(|s| s.range.start < end) {
         if span.kind != IntraLineKind::Equal {
-            let range = map.interval(span.range.start.max(start)..span.range.end.min(end));
-            if !range.is_empty() {
+            for range in map.source_intervals(span.range.start.max(start)..span.range.end.min(end))
+            {
                 p.selection_rects(range, |mut r| {
                     if r.height >= 8. {
                         r.y += 1.5;
@@ -101,6 +102,12 @@ fn highlights(
     }
 }
 impl EditorLayer for Chrome {
+    fn is_retired(&self) -> bool {
+        self.lifetime.strong_count() == 0
+    }
+    fn band_owner(&self) -> Option<BlockOwnerId> {
+        Some(self.ns.owner())
+    }
     fn pass(&self) -> EditorLayerPass {
         EditorLayerPass::LineUnderlay
     }
@@ -178,6 +185,9 @@ impl EditorLayer for Chrome {
     }
 }
 impl GutterColumn for Chrome {
+    fn is_retired(&self) -> bool {
+        self.lifetime.strong_count() == 0
+    }
     fn width(&self, _: &PreparedViewportSnapshot) -> f32 {
         14.
     }
@@ -206,6 +216,9 @@ impl GutterColumn for Chrome {
     }
 }
 impl OverviewContributor for Chrome {
+    fn is_retired(&self) -> bool {
+        self.lifetime.strong_count() == 0
+    }
     fn is_dynamic(&self) -> bool {
         false
     }
@@ -232,6 +245,7 @@ impl OverviewContributor for Chrome {
 }
 #[derive(Debug)]
 struct Handles {
+    lifetime: Rc<()>,
     layer: LayerHandle,
     column: GutterColumnHandle,
     ticks: OverviewContributorHandle,
@@ -245,7 +259,9 @@ impl Handles {
         inline: bool,
         theme: Option<DiffTheme>,
     ) -> Self {
+        let lifetime = Rc::new(());
         let chrome = Chrome {
+            lifetime: Rc::downgrade(&lifetime),
             doc,
             left,
             ns,
@@ -254,6 +270,7 @@ impl Handles {
             binding: v.attachment(),
         };
         Self {
+            lifetime,
             layer: v.add_layer(chrome.clone()),
             column: v.add_gutter_column(chrome.clone()),
             ticks: v.add_overview_contributor(chrome),

@@ -255,6 +255,11 @@ impl EndIndex {
         }
         out
     }
+    fn shift_bytes(&mut self, delta: isize) {
+        for block in &mut self.blocks {
+            block.maximum.0 = block.maximum.0.wrapping_add_signed(delta);
+        }
+    }
     // One binary search per tier, then constant work per point-bearing slot.
     fn next_point(&self, start: usize, limit: usize, cursor: &mut Option<usize>) -> usize {
         let i =
@@ -477,6 +482,25 @@ impl<D: RangeValue> RangeSet<D> {
         }
         builder.build()
     }
+    /// Shifts every stored byte coordinate uniformly by `delta` in place without
+    /// cloning chunks or rescanning a [`ChangeDesc`]. Callers must only invoke this
+    /// when every interval in `self` lies strictly inside an untouched region shifted
+    /// by `delta`.
+    pub fn shift_bytes(&mut self, delta: isize) {
+        if delta == 0 || self.is_empty() {
+            return;
+        }
+        for pos in &mut self.chunk_pos {
+            *pos = pos.wrapping_add_signed(delta);
+        }
+        self.chunk_max_end.shift_bytes(delta);
+        for entry in &mut self.spanning {
+            entry.from = entry.from.wrapping_add_signed(delta);
+            entry.to = entry.to.wrapping_add_signed(delta);
+        }
+        self.spanning_max_end.shift_bytes(delta);
+    }
+
     /// Maps every range in `self` through `changes` with structural `Arc` sharing.
     ///
     /// Chunks strictly outside any edited range share their existing `Arc<Chunk<D>>` in `O(1)`

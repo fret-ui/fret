@@ -7,7 +7,7 @@
 //! [`UndoHistory::break_history_group`]. Enforces [`HistoryConfig::max_depth`] and
 //! [`HistoryConfig::max_bytes`] across BOTH undo and redo stacks on every transition.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, ops::Range};
 
 use crate::{
     BatchGroup, BatchGroupId, ChangeDesc, ChangeSpec, TrackedChannels,
@@ -647,11 +647,78 @@ pub enum RebaseResult {
     FutureRevision,
 }
 #[derive(Debug)]
+struct EditLineMap {
+    /// Post-edit range of the preceding CR-terminated line when its trailing CR merged
+    /// with an LF at `edit.new_from` to form a CRLF terminator.
+    prev_crlf: Option<Range<usize>>,
+    /// Post-edit range of the logical line containing `edit.old_from`.
+    start: Range<usize>,
+    /// Post-edit range of the logical line starting at `edit.new_to`.
+    end: Range<usize>,
+}
+
+#[derive(Debug)]
 struct RevisionEntry {
     base: u64,
     desc: ChangeDesc,
     source: Option<crate::RopeId>,
     equivalent: bool,
+    unterminated_eof: bool,
+    // Only the lines touching an edit boundary can acquire a different
+    // start or end.
+    lines: Box<[EditLineMap]>,
+}
+impl RevisionEntry {
+    fn retained_bytes(&self) -> usize {
+        self.desc.retained_bytes() + std::mem::size_of_val(&*self.lines)
+    }
+    fn map_line(&self, line: Range<usize>) -> Option<Range<usize>> {
+        if line.start > line.end || line.end > self.desc.length() {
+            return None;
+        }
+        let mut mapped = line.clone();
+        for (i, edit) in self.desc.iter_changed_ranges().enumerate() {
+            if edit.old_to <= line.start {
+                // A prefix inserted at the anchor belongs before the original text.
+                mapped = if edit.old_to == line.start {
+                    self.lines.get(i)?.end.clone()
+                } else {
+                    let start = edit.new_to + (line.start - edit.old_to);
+                    start..start + line.len()
+                };
+                continue;
+            }
+            if edit.old_from <= line.start
+                && !line.is_empty()
+                && edit.old_to >= line.end
+                && edit.new_from == edit.new_to
+            {
+                return None;
+            }
+            let bounds = self.lines.get(i)?;
+            // An edit touching the interior of `line` updates it to `bounds.start`,
+            // except when replacing a strict prefix starting at `line.start` while
+            // preserving a surviving suffix (`edit.old_to < line.end`), which follows
+            // the surviving suffix at `bounds.end` (matching delete + line-start insert).
+            // At `edit.old_from == line.end`, only a CR/LF join (`prev_crlf`) or an
+            // insertion at an unterminated EOF extends `line`.
+            if edit.old_from < line.end {
+                mapped = if edit.old_from == line.start && edit.old_to < line.end {
+                    bounds.end.clone()
+                } else {
+                    bounds.start.clone()
+                };
+            } else if edit.old_from == line.end {
+                if let Some(prev) = &bounds.prev_crlf {
+                    mapped = prev.clone();
+                } else if self.unterminated_eof && line.end == self.desc.length() {
+                    mapped = bounds.start.clone();
+                }
+            }
+            break;
+        }
+        Some(mapped)
+    }
 }
 /// Bounded chain of revisions. Host revisions may jump.
 #[derive(Debug)]
@@ -691,14 +758,15 @@ impl RevisionLog {
     }
     fn trim(&mut self) {
         while self.entries.len() > self.max_entries || self.bytes > self.max_retained_bytes {
-            self.bytes -= self.entries.pop_front().unwrap().desc.retained_bytes();
+            self.bytes -= self.entries.pop_front().unwrap().retained_bytes();
         }
     }
     /// Appends one contiguous transition, rejecting stale revisions and inconsistent lengths.
     pub fn push(&mut self, revision: u64, desc: ChangeDesc) -> bool {
         self.push_from(revision, desc, None)
     }
-    pub(crate) fn matches_snapshot(&self, rev: u64, id: crate::RopeId) -> bool {
+    /// Check the identity of a historical base. Compare current snapshots directly.
+    pub fn matches_snapshot(&self, rev: u64, id: crate::RopeId) -> bool {
         self.entries
             .iter()
             .any(|entry| entry.base == rev && entry.source == Some(id))
@@ -713,16 +781,68 @@ impl RevisionLog {
             return false;
         }
         self.latest_doc_len = Some(desc.new_length());
-        self.bytes += desc.retained_bytes();
-        self.entries.push_back(RevisionEntry {
+        let lines = snapshots
+            .map(|(before, after)| {
+                desc.iter_changed_ranges()
+                    .map(|r| {
+                        let crlf_join = !after.is_valid_cursor_boundary(r.new_from);
+                        let crlf_split = !before.is_valid_cursor_boundary(r.old_from);
+                        let prev_crlf = crlf_join.then(|| {
+                            after
+                                .line_range(after.byte_to_line(r.new_from.saturating_sub(1)))
+                                .unwrap()
+                        });
+                        let start_at = if crlf_split || (crlf_join && r.new_from == r.new_to) {
+                            r.new_from.saturating_sub(1)
+                        } else if crlf_join {
+                            (r.new_from + 1).min(after.len_bytes())
+                        } else {
+                            r.new_from
+                        };
+                        EditLineMap {
+                            prev_crlf,
+                            start: after.line_range(after.byte_to_line(start_at)).unwrap(),
+                            end: after.line_range(after.byte_to_line(r.new_to)).unwrap(),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let entry = RevisionEntry {
             base: self.latest,
             desc,
             source: snapshots.map(|(before, _)| before.id()),
             equivalent: snapshots.is_some_and(|(before, after)| before == after),
-        });
+            unterminated_eof: snapshots
+                .is_some_and(|(before, _)| before.summary().suffix_line_bytes > 0),
+            lines,
+        };
+        self.bytes += entry.retained_bytes();
+        self.entries.push_back(entry);
         self.latest = revision;
         self.trim();
         true
+    }
+    /// Individual edits from a retained base, including touches cancelled by later edits.
+    /// Each descriptor uses coordinates after its predecessor.
+    pub fn transitions_since(&self, base: u64) -> Option<impl Iterator<Item = &ChangeDesc>> {
+        Some(self.entries_since(base)?.map(|entry| &entry.desc))
+    }
+    /// Follow a complete logical line (including its terminator) through every
+    /// retained store transition. Deletion is permanent, even across undo.
+    pub fn map_line_since(&self, base: u64, line: Range<usize>) -> Option<Range<usize>> {
+        self.entries_since(base)?
+            .try_fold(line, |line, entry| entry.map_line(line))
+    }
+    fn entries_since(&self, base: u64) -> Option<impl Iterator<Item = &RevisionEntry>> {
+        let first = if base == self.latest {
+            self.entries.len()
+        } else {
+            self.entries
+                .binary_search_by_key(&base, |entry| entry.base)
+                .ok()?
+        };
+        Some(self.entries.range(first..))
     }
     /// Composes from an exact retained base, including across host revision jumps.
     pub fn rebase_since(&self, from_rev: u64) -> RebaseResult {
@@ -771,5 +891,136 @@ impl RevisionLog {
             result = result.compose(desc).expect("contiguous revision chain");
         }
         RebaseResult::Composed(result)
+    }
+}
+
+#[cfg(test)]
+mod crlf_line_tests {
+    use super::*;
+    use crate::{ChangeSet, Rope, TextEdit};
+
+    #[test]
+    fn map_line_since_extends_line_range_when_cr_joins_inserted_lf() {
+        let mut log = RevisionLog::new(0, 64, 64 * 1024);
+        let r0 = Rope::from_text("a\rb\n");
+        let line0 = r0.line_range(0).unwrap();
+        assert_eq!(line0, 0..2);
+
+        // Insert LF right after CR -> forms `a\r\nb\n`, so line 0 full range becomes 0..3.
+        let cs1 = ChangeSet::from_edits(r0.len_bytes(), [TextEdit::insert(2, "\n")]).unwrap();
+        let mut r1 = r0.clone();
+        r1.apply_change_set(&cs1).unwrap();
+        assert!(log.push_from(1, cs1.desc().clone(), Some((&r0, &r1))));
+        let mapped1 = log.map_line_since(0, line0.clone()).unwrap();
+        assert_eq!(mapped1, 0..3);
+        assert!(r1.is_valid_cursor_boundary(mapped1.end));
+
+        // Delete the joined LF (undoing the join) -> line 0 full range returns to 0..2.
+        let cs2 = ChangeSet::from_edits(r1.len_bytes(), [TextEdit::delete(2, 3)]).unwrap();
+        let mut r2 = r1.clone();
+        r2.apply_change_set(&cs2).unwrap();
+        assert!(log.push_from(2, cs2.desc().clone(), Some((&r1, &r2))));
+        assert_eq!(log.map_line_since(0, line0).unwrap(), 0..2);
+
+        // Deleting intervening bytes between CR and LF also merges into CRLF.
+        let mut log2 = RevisionLog::new(0, 64, 64 * 1024);
+        let s0 = Rope::from_text("a\rx\nb\n");
+        let l0 = s0.line_range(0).unwrap();
+        assert_eq!(l0, 0..2);
+        let cs = ChangeSet::from_edits(s0.len_bytes(), [TextEdit::delete(2, 3)]).unwrap();
+        let mut s1 = s0.clone();
+        s1.apply_change_set(&cs).unwrap();
+        assert!(log2.push_from(1, cs.desc().clone(), Some((&s0, &s1))));
+        assert_eq!(log2.map_line_since(0, l0).unwrap(), 0..3);
+
+        // Replacing line 1's leading byte with "\nx" joins line 0's CR with the inserted LF
+        // while keeping line 1 anchored on the successor line 3..6 (matching 2-step delete+insert).
+        let mut single = RevisionLog::new(0, 64, 64 * 1024);
+        let mut split = RevisionLog::new(0, 64, 64 * 1024);
+        let b0 = Rope::from_text("a\rbc\n");
+        let line_a = b0.line_range(0).unwrap();
+        let line_b = b0.line_range(1).unwrap();
+        assert_eq!((line_a.clone(), line_b.clone()), (0..2, 2..5));
+
+        let rep = ChangeSet::from_edits(b0.len_bytes(), [TextEdit::replace(2, 3, "\nx")]).unwrap();
+        let mut b1 = b0.clone();
+        b1.apply_change_set(&rep).unwrap();
+        assert!(single.push_from(1, rep.desc().clone(), Some((&b0, &b1))));
+
+        let d1 = ChangeSet::from_edits(b0.len_bytes(), [TextEdit::delete(2, 3)]).unwrap();
+        let mut m1 = b0.clone();
+        m1.apply_change_set(&d1).unwrap();
+        assert!(split.push_from(1, d1.desc().clone(), Some((&b0, &m1))));
+        let i2 = ChangeSet::from_edits(m1.len_bytes(), [TextEdit::insert(2, "\nx")]).unwrap();
+        let mut m2 = m1.clone();
+        m2.apply_change_set(&i2).unwrap();
+        assert!(split.push_from(2, i2.desc().clone(), Some((&m1, &m2))));
+        assert_eq!(b1, m2);
+
+        assert_eq!(single.map_line_since(0, line_a.clone()).unwrap(), 0..3);
+        assert_eq!(single.map_line_since(0, line_b.clone()).unwrap(), 3..6);
+        assert_eq!(
+            single.map_line_since(0, line_a.clone()),
+            split.map_line_since(0, line_a)
+        );
+        assert_eq!(
+            single.map_line_since(0, line_b.clone()),
+            split.map_line_since(0, line_b.clone())
+        );
+
+        // Deleting the successor line 3..6 retires the anchor cleanly.
+        let del_target = ChangeSet::from_edits(b1.len_bytes(), [TextEdit::delete(3, 6)]).unwrap();
+        let mut b2 = b1.clone();
+        b2.apply_change_set(&del_target).unwrap();
+        assert!(single.push_from(2, del_target.desc().clone(), Some((&b1, &b2))));
+        assert_eq!(single.map_line_since(0, line_b), None);
+
+        // Multi-line prefix replacements after CR ("\nx\n" and "\n\nx") must match
+        // 2-step delete+insert and anchor to the surviving suffix ("c\n"), so deleting
+        // the newly inserted "x\n" line leaves the original line anchor alive.
+        for replacement in ["\nx\n", "\n\nx"] {
+            let mut single_ml = RevisionLog::new(0, 64, 64 * 1024);
+            let mut split_ml = RevisionLog::new(0, 64, 64 * 1024);
+            let r0 = Rope::from_text("a\rbc\nz");
+            let l0 = r0.line_range(0).unwrap();
+            let l1 = r0.line_range(1).unwrap();
+            assert_eq!((l0.clone(), l1.clone()), (0..2, 2..5));
+
+            let cs = ChangeSet::from_edits(r0.len_bytes(), [TextEdit::replace(2, 3, replacement)])
+                .unwrap();
+            let mut r1 = r0.clone();
+            r1.apply_change_set(&cs).unwrap();
+            assert!(single_ml.push_from(1, cs.desc().clone(), Some((&r0, &r1))));
+
+            let d1 = ChangeSet::from_edits(r0.len_bytes(), [TextEdit::delete(2, 3)]).unwrap();
+            let mut rm = r0.clone();
+            rm.apply_change_set(&d1).unwrap();
+            assert!(split_ml.push_from(1, d1.desc().clone(), Some((&r0, &rm))));
+            let i2 =
+                ChangeSet::from_edits(rm.len_bytes(), [TextEdit::insert(2, replacement)]).unwrap();
+            let mut r2 = rm.clone();
+            r2.apply_change_set(&i2).unwrap();
+            assert!(split_ml.push_from(2, i2.desc().clone(), Some((&rm, &r2))));
+            assert_eq!(r1, r2);
+
+            assert_eq!(single_ml.map_line_since(0, l0.clone()), Some(0..3));
+            assert_eq!(
+                single_ml.map_line_since(0, l1.clone()),
+                split_ml.map_line_since(0, l1.clone()),
+                "mismatch for replacement={replacement:?}"
+            );
+            if replacement == "\nx\n" {
+                assert_eq!(single_ml.map_line_since(0, l1.clone()), Some(5..7));
+                // Deleting inserted "x\n" (3..5) must preserve the surviving "c\n" anchor at 3..5.
+                let del_x =
+                    ChangeSet::from_edits(r1.len_bytes(), [TextEdit::delete(3, 5)]).unwrap();
+                let mut r_after = r1.clone();
+                r_after.apply_change_set(&del_x).unwrap();
+                assert!(single_ml.push_from(2, del_x.desc().clone(), Some((&r1, &r_after))));
+                assert_eq!(single_ml.map_line_since(0, l1), Some(3..5));
+            } else {
+                assert_eq!(single_ml.map_line_since(0, l1), Some(4..7));
+            }
+        }
     }
 }

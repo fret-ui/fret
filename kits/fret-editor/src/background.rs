@@ -39,7 +39,6 @@ impl EditorView {
             || next.as_ref().is_some_and(SyntaxPassResult::affects_metrics)
         {
             self.work.invalidate_chunks();
-            self.max_content_width = 0.;
         }
         self.background.pass = next;
         self.work.bracket_key = None;
@@ -52,6 +51,9 @@ impl EditorView {
     }
     pub(super) fn remap_language(&mut self, old: &Rope, changes: &ChangeDesc, endings: bool) {
         self.background.revision = self.revision;
+        // Release any obsolete syntax stepper before remapping so unique Arc
+        // ownership lets `map_with_endings` mutate checkpoints and token bases in place.
+        self.background.syntax = None;
         if let Some(session) = &mut self.background.session {
             session.notify_edit(old, &self.rope, changes);
             // A changed ancestor may invalidate captures far from the edit.

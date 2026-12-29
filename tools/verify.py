@@ -19,15 +19,22 @@ DENY_WARNINGS = ("--", "-D", "warnings")
 WASM = ("--target", "wasm32-unknown-unknown")
 
 WASM_CHECKS = (
+    (*CHECK, *WASM, "-p", "fret", "--no-default-features",
+     "--features", "core,render,data,base,wgpu,a11y,canvas,inspector,devtools,source"),
     (*CHECK, *WASM, "-p", "fret-syntax", "-p", "fret-loader", "-p", "fret-compiler", "-p", "fret-render",
      "-p", "fret-core", "-p", "fret-cpu", "-p", "fret-data", "-p", "fret-base", "-p", "fret-canvas",
      "-p", "fret-inspector", "-p", "fret-devtools", "-p", "fret-wgpu", "-p", "fret-a11y", "-p", "fret-driver"),
     (*CHECK, *WASM, "-p", "fret-wgpu", "--features", "vello"),
     (*CHECK, *WASM, "-p", "fret-wgpu", "--example", "embedded_3d_sandbox"),
     (*CHECK, *KITS, *WASM, "-p", "fret-datetime", "-p", "fret-dockspace", "-p", "fret-dopesheet", "-p", "fret-editor",
+     "-p", "fret-editor-core", "-p", "fret-editor-ai", "-p", "fret-editor-diff", "-p", "fret-editor-lsp",
      "-p", "fret-game", "-p", "fret-graph",
      "-p", "fret-table", "-p", "fret-timeline", "-p", "fret-grid", "-p", "fret-fluent", "-p", "fret-tooling",
      "-p", "fret-ui-assets"),
+    (*CHECK, *KITS, *WASM, "-p", "fret-editor-diff", "--features", "editor-view"),
+    (*CHECK, *KITS, *WASM, "-p", "fret-editor-ai", "--no-default-features"),
+    (*CHECK, *KITS, *WASM, "-p", "fret-editor-ai", "--features", "editor-view"),
+    (*CHECK, *KITS, *WASM, "-p", "fret-editor-lsp", "--features", "editor-view"),
     (*CHECK, *KITS, *WASM, "-p", "fret-game", "--features", "graph"),
     (*CHECK, "--manifest-path", "site/wasm-demos/Cargo.toml", *WASM, "--all-targets"),
 )
@@ -65,20 +72,92 @@ GPU_CHECKS = (
 )
 
 
-def check_wasm_kits() -> None:
-    """Keep the default kit matrix independent of optional feature checks."""
-    prefix = (*CHECK, *KITS, *WASM)
+def _normalize_wasm_checks(commands) -> set[tuple]:
+    """Normalize cargo check wasm32 commands into comparable per-package records."""
+    records: set[tuple] = set()
+    for cmd in commands:
+        if len(cmd) < 2 or cmd[:2] != ("cargo", "check"):
+            continue
+        # Pre-scan target first so unknown flags BEFORE `--target` are rejected
+        # identically to flags AFTER `--target`.
+        target = None
+        for idx in range(2, len(cmd) - 1):
+            if cmd[idx] == "--target":
+                target = cmd[idx + 1]
+        if target != "wasm32-unknown-unknown":
+            continue
+        manifest = ""
+        locked = False
+        no_default_features = False
+        all_features = False
+        all_targets = False
+        features: list[str] = []
+        examples: list[str] = []
+        packages: list[str] = []
+        i = 2
+        while i < len(cmd):
+            arg = cmd[i]
+            if arg == "--locked":
+                locked = True
+                i += 1
+            elif arg == "--no-default-features":
+                no_default_features = True
+                i += 1
+            elif arg == "--all-features":
+                all_features = True
+                i += 1
+            elif arg == "--all-targets":
+                all_targets = True
+                i += 1
+            elif arg == "--manifest-path" and i + 1 < len(cmd):
+                manifest = cmd[i + 1]
+                i += 2
+            elif arg == "--target" and i + 1 < len(cmd):
+                i += 2
+            elif arg in ("-p", "--package") and i + 1 < len(cmd):
+                packages.append(cmd[i + 1])
+                i += 2
+            elif arg in ("--features", "-F") and i + 1 < len(cmd):
+                for token in cmd[i + 1].replace(",", " ").split():
+                    features.append(token)
+                i += 2
+            elif arg == "--example" and i + 1 < len(cmd):
+                examples.append(cmd[i + 1])
+                i += 2
+            else:
+                raise RuntimeError(f"Unsupported flag in WASM cargo check command: {arg!r} in {cmd!r}")
+        feat_key = tuple(sorted(set(features)))
+        ex_key = tuple(sorted(set(examples)))
+        if packages:
+            for pkg in packages:
+                records.add((manifest, target, locked, pkg, no_default_features, all_features, feat_key, all_targets, ex_key))
+        else:
+            records.add((manifest, target, locked, None, no_default_features, all_features, feat_key, all_targets, ex_key))
+    return records
 
-    def packages(commands):
-        return {name for cmd in commands if cmd[:len(prefix)] == prefix and "--features" not in cmd
-                for flag, name in zip(cmd, cmd[1:]) if flag == "-p"}
 
+def _extract_ci_cargo_checks(workflow: str) -> list[tuple[str, ...]]:
+    commands: list[tuple[str, ...]] = []
+    for raw_line in workflow.splitlines():
+        line = raw_line.strip()
+        if line.startswith("run: "):
+            line = line[5:].strip()
+        if line.startswith("cargo check "):
+            commands.append(tuple(shlex.split(line)))
+    return commands
+
+
+def check_wasm_kits(local_checks=WASM_CHECKS) -> None:
+    """Keep the full local wasm32 check matrix (packages, features, targets) aligned with CI."""
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    ci = packages(tuple(shlex.split(line)) for line in workflow.splitlines()
-                  if line.strip().startswith("cargo check "))
-    local = packages(WASM_CHECKS)
+    ci = _normalize_wasm_checks(_extract_ci_cargo_checks(workflow))
+    local = _normalize_wasm_checks(local_checks)
     if not ci or ci != local:
-        raise RuntimeError(f"WASM kit mismatch. CI only {sorted(ci - local)}, local only {sorted(local - ci)}")
+        raise RuntimeError(
+            f"WASM check matrix mismatch.\n"
+            f"  CI only:    {sorted(ci - local, key=str)}\n"
+            f"  local only: {sorted(local - ci, key=str)}"
+        )
 
 
 def boundary_python() -> str:

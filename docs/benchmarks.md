@@ -242,3 +242,63 @@ Nodes are the final retained count after the last interaction. Search can leave 
 | `ColdTextSpike.cold` | 38 | 41287 | 15449353 | 273711104 | 2 | 1 / 0 / 0 / 0 / 0 / 0 | 156912 | 48709 |
 | `ColdTextSpike.warm` | 38 | 51 | 9724 | 273944576 | 2 | 1 / 0 / 0 / 0 / 0 / 0 | 0 | 0 |
 | `StudioDcc` | 54 | 137 | 30252 | 279007232 | 5 | 3 / 0 / 1 / 0 / 0 / 0 | 4672 | 120 |
+
+## Editor stress benchmarks (`editor-bench`, Plan 98-W4)
+
+To stress Fret's retained text shaping, `BlockBand` indexing, Tree-sitter background syntax/scopes, side-by-side diff alignment, AI streaming ghost diffs, and real GPU submission under realistic IDE workloads, [Plan 98](plans/98-editor-ide-ecosystem-and-ai-primitives.md) adds the dedicated [editor-bench](../benches/fret-bench/src/bin/editor_bench.rs) harness (`--features editor`).
+
+On an Apple M4 Pro (macOS, Metal offscreen `1280 × 800`, `Rgba8Unorm`, `1×`, scale `1.0`, Rust `1.100.0` `--release`, `FRET_BENCH_WARMUP=16`, `FRET_BENCH_SAMPLES=64`), **all 7 editor stress workloads hit `0` missed deadlines** (`120 Hz` for 2 × 100k diff scroll, 200k wrapped Rust syntax scroll, 200k wrapped Rust burst typing with live Tree-sitter + Sticky Scroll + minimap, and resident ghost-diff scroll; `60 Hz` — and `< 5.1 ms` max — for 60 Hz AI streaming + concurrent edits + 1,000 static hunks):
+
+### Plan 98-W4 hot-path highlights (Apple M4 Pro Metal `--release`)
+
+| Workload | Metric | Before `98-W4` hot-path fixes | Final `98-W4` | Outcome |
+| --- | --- | ---: | ---: | --- |
+| `EditorSyntaxWrap200k.type_120hz` | Total p50 / p95 / p99 | 12.16 / 206.45 / 218.60 ms | 2.9067 / 4.5471 / 4.8718 ms | **44.9x p99 speedup** (`56 -> 0` missed 120 Hz; incremental `TreeSitterSession` + off-thread tree retirement + chunked lexical checkpoints) |
+| `EditorAiStream60Hz.stream_and_scroll` | Total p50 / p95 / p99 | 11.44 / 17.55 / 18.38 ms | 3.7850 / 4.7178 / 5.0888 ms | **3.61x p99 speedup** (`3 -> 0` missed 60 Hz; stays under 120 Hz budget via incremental `GhostDiffSession` + O(log N) disjoint shift + pre-validated atomic bands) |
+| `EditorDiff2x100k.resident_scroll_120hz` | CPU max alloc / Atlas upload / p99 | — | **0 B** / **0 B** / **4.5124 ms** | `0` missed 120 Hz, `4` draw calls, `0` alignment rounds, `WakeDemand::Parked` |
+| `EditorAiStream60Hz.resident_scroll_120hz` | CPU max alloc / Atlas upload / p99 | — | **0 B** / **0 B** / **3.6955 ms** | `0` missed 120 Hz, `4` draw calls, `64/64` Ready action pills verified, `WakeDemand::Parked` |
+
+### Reproduce the editor stress run
+
+Run in a POSIX shell (`zsh`/`bash`) at the repository root with locked dependencies cached:
+
+```bash
+CARGO_TARGET_DIR=../target-p98-bench \
+CARGO_INCREMENTAL=0 \
+CARGO_NET_OFFLINE=true \
+FRET_BENCH_WARMUP=16 \
+FRET_BENCH_SAMPLES=64 \
+FRET_BENCH_TRACE_PATH=../plan98-editor-trace.json \
+cargo run --manifest-path benches/fret-bench/Cargo.toml --release --features editor --bin editor-bench \
+  > ../plan98-editor-report.json
+```
+
+Set `FRET_BENCH_WORKLOAD` to select a single workload or prefix (for example `EditorDiff2x100k`, `EditorSyntaxWrap200k`, `EditorAiStream60Hz`, or `EditorSyntaxWrap200k.type_120hz`).
+
+### Editor frame times & stage breakdown (Apple M4 Pro, Metal, ms)
+
+All times are milliseconds (`p50 / p95 / p99`). With 64 measured frames, `p99` equals the maximum. `EditorDiff2x100k.cold` measures a single cold frame including `19.2199 ms` setup (2 × 100k-line diff + initial alignment).
+
+| Scenario | Frames | Total p50 | Total p95 | Total p99 | Target Hz | Missed | `controls` | `layout_text` | `paint_extract` | `wgpu_prepare` | `wgpu_render` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `EditorDiff2x100k.cold` | 1 | 43.4581 | 43.4581 | 43.4581 | — | — | 0.0000 / 0.0000 / 0.0000 | 6.1638 / 6.1638 / 6.1638 | 0.2816 / 0.2816 / 0.2816 | 10.8080 / 10.8080 / 10.8080 | 6.9836 / 6.9836 / 6.9836 |
+| `EditorDiff2x100k.scroll_120hz` | 64 | 4.3368 | 4.6864 | 5.5951 | 120 | 0 | 0.0000 / 0.0001 / 0.0001 | 0.8843 / 1.0116 / 1.0382 | 0.3778 / 0.4315 / 0.4347 | 2.0275 / 2.2334 / 3.4719 | 1.0265 / 1.1325 / 1.2432 |
+| `EditorDiff2x100k.resident_scroll_120hz` | 64 | 4.0172 | 4.3047 | 4.5124 | 120 | 0 | 0.0000 / 0.0001 / 0.0003 | 0.6150 / 0.6787 / 0.6837 | 0.3532 / 0.3870 / 0.4020 | 2.0254 / 2.2187 / 2.2857 | 0.9992 / 1.0988 / 1.1680 |
+| `EditorSyntaxWrap200k.scroll_120hz` | 64 | 3.3313 | 3.6896 | 3.8555 | 120 | 0 | 0.2652 / 0.3150 / 0.3432 | 0.5735 / 0.6938 / 0.8092 | 0.2510 / 0.2943 / 0.3350 | 1.3110 / 1.4871 / 1.5662 | 0.8443 / 0.9399 / 1.0973 |
+| `EditorSyntaxWrap200k.type_120hz` | 64 | 2.9067 | 4.5471 | 4.8718 | 120 | 0 | 0.4350 / 1.5420 / 1.5537 | 0.3480 / 0.7045 / 0.7974 | 0.0413 / 0.3350 / 0.3802 | 0.6302 / 1.3367 / 1.5125 | 0.8614 / 0.9660 / 1.0324 |
+| `EditorAiStream60Hz.stream_and_scroll` | 64 | 3.7850 | 4.7178 | 5.0888 | 60 | 0 | 0.2228 / 0.5361 / 0.7552 | 0.6017 / 0.8253 / 0.9269 | 0.3130 / 0.4206 / 0.5278 | 1.6052 / 2.0621 / 2.0760 | 0.9759 / 1.1162 / 1.2603 |
+| `EditorAiStream60Hz.resident_scroll_120hz` | 64 | 2.5982 | 3.5330 | 3.6955 | 120 | 0 | 0.0017 / 0.0033 / 0.0056 | 0.3144 / 0.4666 / 0.4743 | 0.1795 / 0.2737 / 0.2871 | 1.1135 / 1.6265 / 1.7808 | 0.9728 / 1.1756 / 1.2089 |
+
+### Editor memory, allocation & GPU counters (Apple M4 Pro, Metal)
+
+`CPU max alloc` measures peak measuring-thread CPU allocations across input, controls, layout, and paint extraction (excluding GPU command encoding/driver overhead). `Median alloc` is per-frame median total allocations including the renderer. `batch_breaks` follows `pipeline_kind / texture_or_atlas_page / overlap_order / transform_change / barrier / hardware_scissor`.
+
+| Scenario | Lines / Hunks | `CPU max alloc` | `Median alloc` | `rss_bytes` | `draw_calls` | `batch_breaks` | Instance upload | Atlas upload | Glyphs / Quads |
+| --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- |
+| `EditorDiff2x100k.cold` | 2 × 100k / 200 | 71,641,848 B | 89,469,451 B | 139,493,376 | 4 | 1 / 0 / 1 / 1 / 0 / 0 | 272,064 B | 15,435 B | 1,562 / 2,911 |
+| `EditorDiff2x100k.scroll_120hz` | 2 × 100k / 200 | 115,146 B | 41,944 B | 145,014,784 | 4 | 1 / 0 / 1 / 1 / 0 / 0 | 283,424 B | 990 B | 1,860 / 2,937 |
+| `EditorDiff2x100k.resident_scroll_120hz` | 2 × 100k / 200 | **0 B** | 12,528 B | 144,900,096 | 4 | 1 / 0 / 1 / 1 / 0 / 0 | 287,008 B | **0 B** | 1,884 / 2,906 |
+| `EditorSyntaxWrap200k.scroll_120hz` | 200k (3 sticky) | 80,048 B | 30,432 B | 475,529,216 | 4 | 2 / 0 / 1 / 0 / 0 / 0 | 141,120 B | 140 B | 1,155 / 1,245 |
+| `EditorSyntaxWrap200k.type_120hz` | 200k (3 sticky) | 30,122 B | 23,019 B | 494,567,424 | 5 | 3 / 0 / 1 / 0 / 0 / 0 | 132,368 B | **0 B** | 1,120 / 1,246 |
+| `EditorAiStream60Hz.stream_and_scroll` | 20k / 1,008 | 479,802 B | 68,916 B | 500,563,968 | 4 | 2 / 0 / 1 / 0 / 0 / 0 | 160,848 B | 140 B | 941 / 1,711 |
+| `EditorAiStream60Hz.resident_scroll_120hz` | 20k / 1,003 | **0 B** | 10,580 B | 500,678,656 | 4 | 2 / 0 / 1 / 0 / 0 / 0 | 154,960 B | **0 B** | 843 / 1,688 |

@@ -109,6 +109,9 @@ pub struct MetricStyle {
     pub features: Option<StyleTokenId>,
     /// Reserved inline width.
     pub inline_width: Option<f32>,
+    /// Caller-supplied identity recovered via `TransformMap::inline_boxes` / `inline_boxes_for_owner`
+    /// (underlying `ShapedParagraph::inline_boxes` carries internal slot indices). Defaults to the source byte.
+    pub inline_id: Option<u64>,
 }
 /// A text mark or point inlay.
 #[derive(Debug, Clone, PartialEq, Default)]

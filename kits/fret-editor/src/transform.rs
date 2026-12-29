@@ -13,7 +13,7 @@ pub(super) struct TransformInput<'a> {
     pub hints: &'a [InlayHint],
     pub ghost: Option<(usize, &'a str)>,
     pub fold: Option<FoldRange>,
-    pub marks: &'a RangeSet<Decoration>,
+    pub marks: &'a ide::IdeState,
     pub syntax: Option<&'a SyntaxPassResult>,
     pub tab: usize,
     pub start_col: usize,
@@ -36,20 +36,27 @@ pub(super) fn transform(input: TransformInput<'_>, w: &mut LayoutWork) {
     map.text.clear();
     map.runs.clear();
     map.preedit_tabs.clear();
+    map.inline_box_owners.clear();
     w.metrics.clear();
     let mut col = start_col;
     let mut next = hints.partition_point(|h| h.anchor < bytes.start);
     let mut at = bytes.start;
-    let mut inlays = marks
-        .iter_between(bytes.start, bytes.end)
-        .filter(|(_, _, d)| {
+    w.inlays.clear();
+    for (owner, at, _, mark) in marks
+        .owned_marks(bytes.start, bytes.end)
+        .filter(|(_, _, _, d)| {
             d.label.is_some()
                 || d.metrics
                     .as_ref()
                     .and_then(|m| m.inline_width)
                     .is_some_and(|v| v.is_finite() && v > 0.)
         })
-        .peekable();
+    {
+        // Stable at equal offsets, including across independent owners.
+        let i = w.inlays.partition_point(|(a, _, _)| *a <= at);
+        w.inlays.insert(i, (at, owner, mark.clone()));
+    }
+    let mut inlays = w.inlays.iter().peekable();
     let mut pending = pre.map(|p| DisplaySplice {
         replaced: p.replace_range(),
         inserted: &p.text[p.display_range(rope)],
@@ -87,12 +94,15 @@ pub(super) fn transform(input: TransformInput<'_>, w: &mut LayoutWork) {
                 }
                 next += 1;
             }
-            while let Some((a, _, d)) = inlays.next_if(|(a, _, _)| *a <= at) {
+            while let Some(&(a, owner, ref d)) = inlays.next_if(|(a, _, _)| *a <= at) {
                 if a == at {
                     let from = map.text.len();
                     if let Some(label) = d.label.as_deref() {
-                        map.text.push_str(label);
+                        for (_, ch) in grapheme_indices(label) {
+                            append_display(&mut map.text, ch, &mut col, tab);
+                        }
                     }
+                    let label_end = map.text.len();
                     // A label keeps its intrinsic advance. An optional inline box
                     // reserves additional logical pixels immediately after it.
                     let object = d
@@ -101,8 +111,15 @@ pub(super) fn transform(input: TransformInput<'_>, w: &mut LayoutWork) {
                         .and_then(|m| m.inline_width)
                         .filter(|w| w.is_finite() && *w > 0.)
                         .map(|width| {
+                            let user_id = d
+                                .metrics
+                                .as_ref()
+                                .and_then(|m| m.inline_id)
+                                .unwrap_or(a as u64);
+                            let slot = map.inline_box_owners.len() as u64;
+                            map.inline_box_owners.push((owner, user_id));
                             let mut object = fret_core::text::ParagraphInlineBox::default();
-                            object.id = a as u64;
+                            object.id = slot;
                             object.byte_index = map.text.len();
                             object.width = width;
                             object.height = w.probe.height();
@@ -115,7 +132,14 @@ pub(super) fn transform(input: TransformInput<'_>, w: &mut LayoutWork) {
                         w.metrics.push(m);
                     }
                     map.segment(a..a, TransformKind::Inlay, None, from);
-                    map.runs.last_mut().unwrap().decoration = Some(d.paint.clone());
+                    let run = map.runs.last_mut().unwrap();
+                    run.decoration = Some(d.paint.clone());
+                    run.inline_owner = owner;
+                    if from < label_end
+                        && let Some(id) = d.metrics.as_ref().and_then(|m| m.inline_id)
+                    {
+                        run.inline_label = Some((id, from..label_end));
+                    }
                 }
             }
             if let Some((p, g)) = ghost
@@ -169,29 +193,26 @@ pub(super) fn transform(input: TransformInput<'_>, w: &mut LayoutWork) {
     w.tokens.clear();
     if let Some(pass) = syntax {
         for token in pass.spans_in(bytes.clone()) {
-            let range = map.interval(token.range());
-            if range.is_empty() {
-                continue;
-            }
-            let mut display = HighlightSpan::new(range.start, range.end, token.kind);
-            display.style = token.style;
-            w.tokens.push(display);
-            if token.style == StyleClass::MetricAffecting {
-                // Metric captures opt into emphasis. Paint-only palette entries
-                // never enter the paragraph shape request or its cache key.
-                let mut metric = ParagraphMetricSpan::default();
-                metric.range = range;
-                metric.weight = Some(FontWeight::new(700.));
-                w.metrics.push(metric);
+            for range in map.source_intervals(token.range()) {
+                let mut display = HighlightSpan::new(range.start, range.end, token.kind);
+                display.style = token.style;
+                w.tokens.push(display);
+                if token.style == StyleClass::MetricAffecting {
+                    // Metric captures opt into emphasis. Paint-only palette entries
+                    // never enter the paragraph shape request or its cache key.
+                    let mut metric = ParagraphMetricSpan::default();
+                    metric.range = range;
+                    metric.weight = Some(FontWeight::new(700.));
+                    w.metrics.push(metric);
+                }
             }
         }
     }
-    marks.between(bytes.start, bytes.end, |a, b, d| {
+    marks.marks(bytes.start, bytes.end).for_each(|(a, b, d)| {
         if let Some(style) = &d.metrics
             && !d.is_point()
         {
-            let range = map.interval(a..b);
-            if !range.is_empty() {
+            for range in map.source_intervals(a..b) {
                 w.metrics.push(metric_span(style, range, &w.features));
             }
         }
@@ -226,7 +247,7 @@ pub(super) struct PaintScratch {
 }
 pub(super) fn paint_spans(
     s: &mut ParagraphSlot,
-    marks: &RangeSet<Decoration>,
+    marks: &ide::IdeState,
     hints: &[InlayHint],
     theme: &EditorTheme,
     scratch: &mut PaintScratch,
@@ -270,15 +291,19 @@ pub(super) fn paint_spans(
             _ => {}
         }
     }
-    marks.between(s.source.start, s.source.end, |a, b, d| {
-        if !d.is_point() {
-            add(
-                s.map.interval(a..b),
-                d.paint.foreground.map(ink),
-                d.paint.background.map(ink),
-            );
-        }
-    });
+    marks
+        .marks(s.source.start, s.source.end)
+        .for_each(|(a, b, d)| {
+            if !d.is_point() {
+                for range in s.map.source_intervals(a..b) {
+                    add(
+                        range,
+                        d.paint.foreground.map(ink),
+                        d.paint.background.map(ink),
+                    );
+                }
+            }
+        });
     if styles
         .windows(2)
         .all(|p| p[0].range.end <= p[1].range.start)
@@ -422,6 +447,35 @@ fn append_pill(buf: &mut String, hint: &InlayHint) {
 }
 
 impl TransformMap {
+    /// Display intervals backed by source text, excluding synthetic content.
+    /// A tab contributes its entire expanded display span.
+    pub fn source_intervals(
+        &self,
+        source: Range<usize>,
+    ) -> impl Iterator<Item = Range<usize>> + '_ {
+        let first = self.runs.partition_point(|r| r.doc.end <= source.start);
+        let mut spans = self.runs[first..]
+            .iter()
+            .take_while(move |r| r.doc.start < source.end)
+            .filter(move |r| r.is_source() && source.start < source.end)
+            .map(move |r| {
+                if r.kind == TransformKind::Tab {
+                    return r.display.clone();
+                }
+                let start = r.display.start + source.start.saturating_sub(r.doc.start);
+                let end = r.display.end - r.doc.end.saturating_sub(source.end);
+                start..end
+            })
+            .peekable();
+        std::iter::from_fn(move || {
+            let mut span = spans.next()?;
+            while let Some(next) = spans.next_if(|next| next.start == span.end) {
+                span.end = next.end;
+            }
+            Some(span)
+        })
+    }
+
     /// Expand one virtual source chunk using the editor's grapheme column and
     /// tab-stop rules. Return the absolute byte map and continuation column.
     pub fn expanded_tabs(

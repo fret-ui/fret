@@ -427,7 +427,8 @@ impl LineExtentIndex {
     pub fn set_line_height(&mut self, line: usize, height: f32) -> f64 {
         self.set_exact(line, height.into(), true)
     }
-    pub(crate) fn measured(&self, line: usize) -> bool {
+    /// Whether this row has a measured height, including the default height.
+    pub fn measured(&self, line: usize) -> bool {
         self.rows.get(line).is_some_and(|e| e.measured)
     }
     pub(crate) fn set_exact(&mut self, line: usize, h: f64, measured: bool) -> f64 {

@@ -1,6 +1,6 @@
 # Plan 98 — IDE Code Editor Ecosystem, AI-Native Streaming Primitives & Framework Stress Track
 
-**Status:** In Progress (`98-W0`, `98-W1`, `98-W2`, `98-W3` Completed → `98-W4` Next)
+**Status:** Completed (`98-W0`, `98-W1`, `98-W2`, `98-W3`, `98-W4` Completed and Merged to `main`; Apple M4 Pro Metal release benchmarks recorded in [docs/benchmarks.md](../benchmarks.md))
 **Depends On:** [Plan 95](./95-editor-ecosystem-fearless-refactor.md) (Phase I Completed on `main`)  
 **Profiling Integration:** Feeds editor-scale workloads into [Plan 97](./97-end-to-end-profiling-and-120hz-performance-hardening.md)  
 **Specs:** [Core Contracts](../contracts.md), [Architecture](../architecture.md), [ADR-0002](../adr/0002-capability-placement.md), [ADR-0011](../adr/0011-host-settled-edits.md), [ADR-0016](../adr/0016-retained-text-editing.md), [ADR-0021](../adr/0021-shared-drawlist.md), [ADR-0030](../adr/0030-live-code-editor-surface-and-viewport-projection.md)
@@ -69,7 +69,7 @@ Host / Gallery / Playground
 - **AI Streaming (`kits/fret-editor-ai`)**:
   - Explicit hunk state machine: `Streaming -> Ready -> PendingSettlement -> Accepted` and `Streaming | Ready -> Rejected | Conflicted | Stale`.
   - Precondition-verified conservative remapping (NEVER misusing `RevisionLog` as general OT or `EditOrigin::RemoteSync` for local user accepts): duplicate packets are idempotent, out-of-order packets handled explicitly, overlapping/touching user edits transition conflicting hunks to `Conflicted` (preserving user text), default Accept All rejects atomically if any unresolved conflict exists, single Accept All = one canonical `ChangeSet` + one isolated Undo step, and Citations retain metadata with explicit `Orphaned` state when their anchor collapses.
-  - Shared preview projection: deletions use background+strikethrough decorations, whole virtual inserted lines use owned `BlockBand`s + pre-shaped virtual paragraphs (single vertical height contributor!), inline replacements use ordered inline projections in `TransformMap`, and native IME/copy/primary A11y always read committed document text only.
+  - Shared preview projection: deletions use calm JetBrains/Cursor muted deletion fill + 2px left accent rail + dimmed foreground + intraline word highlight (no harsh strikethrough), whole virtual inserted lines use owned `BlockBand`s + pre-shaped virtual paragraphs (single vertical height contributor!), inline replacements use ordered inline projections in `TransformMap`, and native IME/copy/primary A11y always read committed document text only.
 
 ## Execution Waves & Integration Order (`arch-design-gate` Amendment E)
 

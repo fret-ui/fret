@@ -117,7 +117,11 @@ impl<K: Key, V: Weight<N>, const N: usize> Tree<K, V, N> {
         self.refresh();
     }
     pub fn set(&mut self, key: K, value: Option<V>) {
-        self.edit(key, value);
+        self.update(key, |_| value);
+    }
+    /// Single-descent insert, in-place update, or removal.
+    pub fn update(&mut self, key: K, f: impl FnOnce(Option<V>) -> Option<V>) {
+        self.edit_with(key, f);
         if self.len() > CAP {
             let right = self.split(CAP / 2);
             let left = std::mem::take(self);
@@ -131,23 +135,27 @@ impl<K: Key, V: Weight<N>, const N: usize> Tree<K, V, N> {
             *self = root;
         }
     }
-    fn edit(&mut self, key: K, value: Option<V>) {
+    fn edit_with(&mut self, key: K, f: impl FnOnce(Option<V>) -> Option<V>) {
         // Insertions can precede a lazily shifted subtree. Normalize before comparing keys.
         self.push_bias();
         match &mut self.items {
-            Leaf(v) => match (v.binary_search_by_key(&key, |e| e.0), value) {
-                (Ok(i), Some(x)) => v[i].1 = x,
-                (Ok(i), None) => {
-                    v.remove(i);
-                }
-                (Err(i), Some(x)) => v.insert(i, (key, x)),
-                _ => return,
+            Leaf(v) => match v.binary_search_by_key(&key, |e| e.0) {
+                Ok(i) => match f(Some(v[i].1.clone())) {
+                    Some(x) => v[i].1 = x,
+                    None => {
+                        v.remove(i);
+                    }
+                },
+                Err(i) => match f(None) {
+                    Some(x) => v.insert(i, (key, x)),
+                    None => return,
+                },
             },
             Branch(v) => {
                 let i = v
                     .partition_point(|c| c.high.unwrap() < key)
                     .min(v.len() - 1);
-                v[i].edit(key, value);
+                v[i].edit_with(key, f);
                 let mut j = i;
                 // Leave slack after a split so one deletion cannot immediately undo it.
                 if v[i].len() < CAP / 4 {
@@ -242,6 +250,174 @@ impl<K: Key, V: Weight<N>, const N: usize> Tree<K, V, N> {
             },
         );
         result
+    }
+    /// Seek once to the first key `>= start`, accumulating the exact prefix sum
+    /// of all keys `< start` with zero heap allocations.
+    pub fn cursor_from(&self, start: K) -> Cursor<'_, K, V, N> {
+        Cursor::new(self, start)
+    }
+}
+
+/// Zero-allocation forward cursor over a [`Tree`] starting at a sought key.
+pub(crate) struct Cursor<'a, K, V, const N: usize> {
+    parents: [&'a Tree<K, V, N>; 32],
+    indices: [u8; 32],
+    depth: usize,
+    node: &'a Tree<K, V, N>,
+    index: usize,
+    bias: isize,
+    sum_before: [f64; N],
+    inspected: usize,
+    done: bool,
+}
+
+impl<'a, K: Key, V: Weight<N>, const N: usize> Cursor<'a, K, V, N> {
+    fn new(root: &'a Tree<K, V, N>, start: K) -> Self {
+        let mut cursor = Self {
+            parents: [root; 32],
+            indices: [0; 32],
+            depth: 0,
+            node: root,
+            index: 0,
+            bias: root.bias,
+            sum_before: [0.; N],
+            inspected: 0,
+            done: root.is_empty(),
+        };
+        if cursor.done {
+            return cursor;
+        }
+        loop {
+            match &cursor.node.items {
+                Leaf(v) => {
+                    while cursor.index < v.len() {
+                        cursor.inspected += 1;
+                        let k = v[cursor.index].0.shifted(cursor.bias);
+                        if k < start {
+                            cursor.sum_before = add(cursor.sum_before, v[cursor.index].1.weight());
+                            cursor.index += 1;
+                        } else {
+                            return cursor;
+                        }
+                    }
+                    cursor.advance_to_next_leaf();
+                    return cursor;
+                }
+                Branch(v) => {
+                    let mut descended = false;
+                    while cursor.index < v.len() {
+                        let c = &v[cursor.index];
+                        cursor.index += 1;
+                        if c.high.unwrap().shifted(cursor.bias) < start {
+                            cursor.sum_before = add(cursor.sum_before, c.total);
+                            continue;
+                        }
+                        cursor.parents[cursor.depth] = cursor.node;
+                        cursor.indices[cursor.depth] = cursor.index as u8;
+                        cursor.depth += 1;
+                        cursor.node = c;
+                        cursor.index = 0;
+                        cursor.bias += c.bias;
+                        descended = true;
+                        break;
+                    }
+                    if !descended {
+                        cursor.done = true;
+                        return cursor;
+                    }
+                }
+            }
+        }
+    }
+
+    fn advance_to_next_leaf(&mut self) {
+        loop {
+            if self.depth == 0 {
+                self.done = true;
+                return;
+            }
+            self.depth -= 1;
+            self.bias -= self.node.bias;
+            self.node = self.parents[self.depth];
+            self.index = usize::from(self.indices[self.depth]);
+            if let Branch(v) = &self.node.items
+                && self.index < v.len()
+            {
+                let c = &v[self.index];
+                self.index += 1;
+                self.parents[self.depth] = self.node;
+                self.indices[self.depth] = self.index as u8;
+                self.depth += 1;
+                self.node = c;
+                self.index = 0;
+                self.bias += c.bias;
+                while let Branch(children) = &self.node.items {
+                    if children.is_empty() {
+                        self.done = true;
+                        return;
+                    }
+                    let first = &children[0];
+                    self.parents[self.depth] = self.node;
+                    self.indices[self.depth] = 1;
+                    self.depth += 1;
+                    self.node = first;
+                    self.index = 0;
+                    self.bias += first.bias;
+                }
+                if let Leaf(v) = &self.node.items
+                    && !v.is_empty()
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    pub fn sum_before(&self) -> [f64; N] {
+        self.sum_before
+    }
+
+    #[cfg(test)]
+    pub fn inspected(&self) -> usize {
+        self.inspected
+    }
+
+    pub fn peek_key(&self) -> Option<K> {
+        if self.done {
+            return None;
+        }
+        match &self.node.items {
+            Leaf(v) => v.get(self.index).map(|(k, _)| k.shifted(self.bias)),
+            Branch(_) => None,
+        }
+    }
+
+    pub fn next_entry(&mut self) -> Option<(K, &'a V)> {
+        if self.done {
+            return None;
+        }
+        let Leaf(v) = &self.node.items else {
+            self.done = true;
+            return None;
+        };
+        if self.index >= v.len() {
+            self.advance_to_next_leaf();
+            if self.done {
+                return None;
+            }
+        }
+        let Leaf(v) = &self.node.items else {
+            self.done = true;
+            return None;
+        };
+        let (k, val) = &v[self.index];
+        let key = k.shifted(self.bias);
+        self.index += 1;
+        self.inspected += 1;
+        if self.index >= v.len() {
+            self.advance_to_next_leaf();
+        }
+        Some((key, val))
     }
 }
 impl<V: Weight<N>, const N: usize> Tree<usize, V, N> {

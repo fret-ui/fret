@@ -1,5 +1,6 @@
 //! Nested line intervals with prefix counts for both coordinate systems.
 use crate::{ChangeDesc, MapAssoc, Rope};
+use std::ops::Range;
 
 /// Zero-based inclusive fold.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -239,25 +240,287 @@ pub(crate) fn remap_folds<T>(
     changes: &ChangeDesc,
     range: impl Fn(&mut T) -> &mut FoldRange,
 ) {
-    let mut headers = changes.map_cursor();
-    let mut ends = Vec::with_capacity(folds.len());
-    for (i, item) in folds.iter_mut().enumerate() {
+    let runs = changes.line_runs_inline(old, new, false);
+    remap_folds_with_runs(folds, old, new, changes, runs.as_deref(), range);
+}
+
+#[derive(Default)]
+struct LineRunCursor {
+    idx: usize,
+    delta: isize,
+}
+impl LineRunCursor {
+    /// Returns `Some(mapped_line)` without touching the ropes when `line` lies
+    /// strictly outside every changed run; returns `None` when inside a run.
+    fn map_untouched(
+        &mut self,
+        runs: &[(Range<usize>, Range<usize>)],
+        line: usize,
+    ) -> Option<usize> {
+        while let Some((o, n)) = runs.get(self.idx) {
+            if o.end <= line {
+                self.delta += n.len() as isize - o.len() as isize;
+                self.idx += 1;
+            } else {
+                break;
+            }
+        }
+        if let Some((o, _)) = runs.get(self.idx)
+            && line >= o.start
+        {
+            return None;
+        }
+        Some(line.wrapping_add_signed(self.delta))
+    }
+}
+
+/// Checks in pure integer arithmetic (with Rope lookups only for endpoints
+/// inside changed runs) whether `remap_folds_with_runs` would leave `folds`
+/// completely unchanged, allowing callers to skip `Arc::make_mut`.
+pub(crate) fn folds_unchanged_for_runs<T>(
+    folds: &[T],
+    old: &Rope,
+    new: &Rope,
+    changes: &ChangeDesc,
+    runs: &[(Range<usize>, Range<usize>)],
+    range: impl Fn(&T) -> FoldRange,
+) -> bool {
+    folds_unchanged_for_runs_budgeted(folds, old, new, changes, runs, range, &mut || true)
+        .unwrap_or(false)
+}
+
+pub(crate) fn folds_unchanged_for_runs_budgeted<T>(
+    folds: &[T],
+    old: &Rope,
+    new: &Rope,
+    changes: &ChangeDesc,
+    runs: &[(Range<usize>, Range<usize>)],
+    range: impl Fn(&T) -> FoldRange,
+    checkpoint: &mut dyn FnMut() -> bool,
+) -> Result<bool, ()> {
+    if !checkpoint() {
+        return Err(());
+    }
+    for (idx, (o, n)) in runs.iter().enumerate() {
+        if idx & 63 == 63 && !checkpoint() {
+            return Err(());
+        }
+        if o != n {
+            return Ok(false);
+        }
+    }
+    let Some(index) = crate::ChangeMapIndex::from_desc_budgeted(changes, &mut *checkpoint) else {
+        return Err(());
+    };
+    let old_lines = old.line_count();
+    for (idx, item) in folds.iter().enumerate() {
+        if idx & 63 == 63 && !checkpoint() {
+            return Err(());
+        }
         let r = range(item);
-        let Some(start) = old.line_start_byte(r.start_line) else {
-            r.end_line = 0;
+        if r.start_line >= old_lines || r.end_line >= old_lines || r.start_line >= r.end_line {
+            return Ok(false);
+        }
+        let start_idx = runs.partition_point(|(o, _)| o.end <= r.start_line);
+        if runs
+            .get(start_idx)
+            .is_some_and(|(o, _)| r.start_line >= o.start)
+        {
+            let Some(start) = old.line_start_byte(r.start_line) else {
+                return Ok(false);
+            };
+            if new.byte_to_line(index.map_pos(start, MapAssoc::After)) != r.start_line {
+                return Ok(false);
+            }
+        }
+        let end_idx = runs.partition_point(|(o, _)| o.end <= r.end_line);
+        if runs
+            .get(end_idx)
+            .is_some_and(|(o, _)| r.end_line >= o.start)
+        {
+            let end = old.line_start_byte(r.end_line).unwrap_or(old.len_bytes());
+            if new.byte_to_line(index.map_pos(end, MapAssoc::Before)) != r.end_line {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) fn remap_folds_with_runs<T>(
+    folds: &mut Vec<T>,
+    old: &Rope,
+    new: &Rope,
+    changes: &ChangeDesc,
+    runs: Option<&[(Range<usize>, Range<usize>)]>,
+    range: impl Fn(&mut T) -> &mut FoldRange,
+) {
+    let old_lines = old.line_count();
+    let index = changes.map_index();
+    let run_deltas: Vec<(usize, usize, isize)> = runs
+        .map(|rs| {
+            let mut delta = 0isize;
+            rs.iter()
+                .map(|(o, n)| {
+                    delta += n.len() as isize - o.len() as isize;
+                    (o.start, o.end, delta)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut start_runs = LineRunCursor::default();
+    let mut write = 0usize;
+    for read in 0..folds.len() {
+        let r = *range(&mut folds[read]);
+        if r.start_line >= old_lines {
             continue;
+        }
+        let mapped_start = runs
+            .and_then(|rs| start_runs.map_untouched(rs, r.start_line))
+            .unwrap_or_else(|| {
+                let start = old.line_start_byte(r.start_line).unwrap();
+                new.byte_to_line(index.map_pos(start, MapAssoc::After))
+            });
+        let mapped_end = map_end_line(r.end_line, old_lines, old, new, &index, &run_deltas);
+        if mapped_start < mapped_end {
+            let slot = range(&mut folds[read]);
+            slot.start_line = mapped_start;
+            slot.end_line = mapped_end;
+            if write != read {
+                folds.swap(write, read);
+            }
+            write += 1;
+        }
+    }
+    folds.truncate(write);
+}
+
+fn map_end_line(
+    line: usize,
+    old_lines: usize,
+    old: &Rope,
+    new: &Rope,
+    index: &crate::ChangeMapIndex,
+    run_deltas: &[(usize, usize, isize)],
+) -> usize {
+    if !run_deltas.is_empty() && line < old_lines {
+        let i = run_deltas.partition_point(|&(_, end, _)| end <= line);
+        if run_deltas.get(i).is_none_or(|&(start, _, _)| line < start) {
+            let delta = if i == 0 { 0 } else { run_deltas[i - 1].2 };
+            return line.wrapping_add_signed(delta);
+        }
+    }
+    let end = old.line_start_byte(line).unwrap_or(old.len_bytes());
+    new.byte_to_line(index.map_pos(end, MapAssoc::Before))
+}
+
+/// Cooperatively remaps `folds` into a newly built vector without unbudgeted whole-table
+/// clones, sorts, or retain passes. Returns `None` if cancelled by `checkpoint`.
+pub(crate) fn remap_folds_to_vec_budgeted<T: Clone>(
+    folds: &[T],
+    old: &Rope,
+    new: &Rope,
+    changes: &ChangeDesc,
+    runs: Option<&[(Range<usize>, Range<usize>)]>,
+    range: impl Fn(&mut T) -> &mut FoldRange,
+    checkpoint: &mut dyn FnMut() -> bool,
+) -> Option<Vec<T>> {
+    if !checkpoint() {
+        return None;
+    }
+    let index = crate::ChangeMapIndex::from_desc_budgeted(changes, &mut *checkpoint)?;
+    let mut run_deltas = Vec::new();
+    if let Some(rs) = runs {
+        run_deltas.reserve(rs.len());
+        let mut delta = 0isize;
+        for (i, (o, n)) in rs.iter().enumerate() {
+            if i & 63 == 63 && !checkpoint() {
+                return None;
+            }
+            delta += n.len() as isize - o.len() as isize;
+            run_deltas.push((o.start, o.end, delta));
+        }
+    }
+    let old_lines = old.line_count();
+    let mut out = Vec::with_capacity(folds.len().min(1024));
+    for (i, item) in folds.iter().enumerate() {
+        if i & 63 == 63 && !checkpoint() {
+            return None;
+        }
+        let mut next = item.clone();
+        let r = *range(&mut next);
+        if r.start_line >= old_lines {
+            continue;
+        }
+        let mapped_start = if !run_deltas.is_empty() {
+            let ri = run_deltas.partition_point(|&(_, end, _)| end <= r.start_line);
+            if run_deltas
+                .get(ri)
+                .is_none_or(|&(start, _, _)| r.start_line < start)
+            {
+                let delta = if ri == 0 { 0 } else { run_deltas[ri - 1].2 };
+                r.start_line.wrapping_add_signed(delta)
+            } else {
+                let start = old.line_start_byte(r.start_line).unwrap();
+                new.byte_to_line(index.map_pos(start, MapAssoc::After))
+            }
+        } else {
+            let start = old.line_start_byte(r.start_line).unwrap();
+            new.byte_to_line(index.map_pos(start, MapAssoc::After))
         };
-        r.start_line = new.byte_to_line(headers.map_pos(start, MapAssoc::After));
-        ends.push((r.end_line, i));
+        let mapped_end = map_end_line(r.end_line, old_lines, old, new, &index, &run_deltas);
+        if mapped_start < mapped_end {
+            let slot = range(&mut next);
+            slot.start_line = mapped_start;
+            slot.end_line = mapped_end;
+            out.push(next);
+        }
     }
-    ends.sort_unstable();
-    let mut cursor = changes.map_cursor();
-    for (line, i) in ends {
-        let end = old.line_start_byte(line).unwrap_or(old.len_bytes());
-        range(&mut folds[i]).end_line = new.byte_to_line(cursor.map_pos(end, MapAssoc::Before));
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ChangeSet, FoldKind, StructuralFold, TextEdit};
+
+    #[test]
+    fn folds_unchanged_fast_path_rejects_out_of_bounds_endpoints() {
+        let old = Rope::from_text("a\nb\nc");
+        let cs = ChangeSet::from_edits(old.len_bytes(), [TextEdit::insert(2, "x")]).unwrap();
+        let mut new = old.clone();
+        new.apply_change_set(&cs).unwrap();
+        let runs = cs.desc().line_runs(&old, &new, false).unwrap();
+
+        let oob_end = [StructuralFold::new(0, 99, FoldKind::Block)];
+        assert!(
+            !folds_unchanged_for_runs(&oob_end, &old, &new, cs.desc(), &runs, |f| f.range),
+            "out-of-bounds end_line must not bypass remapping"
+        );
+        let mut remapped = oob_end.to_vec();
+        remap_folds_with_runs(&mut remapped, &old, &new, cs.desc(), Some(&runs), |f| {
+            &mut f.range
+        });
+        assert_eq!(remapped, [StructuralFold::new(0, 2, FoldKind::Block)]);
+
+        let oob_start = [StructuralFold::new(10, 20, FoldKind::Block)];
+        assert!(!folds_unchanged_for_runs(
+            &oob_start,
+            &old,
+            &new,
+            cs.desc(),
+            &runs,
+            |f| f.range
+        ));
+
+        let valid = [StructuralFold::new(0, 2, FoldKind::Block)];
+        assert!(folds_unchanged_for_runs(
+            &valid,
+            &old,
+            &new,
+            cs.desc(),
+            &runs,
+            |f| f.range
+        ));
     }
-    folds.retain_mut(|item| {
-        let r = range(item);
-        r.start_line < r.end_line
-    });
 }

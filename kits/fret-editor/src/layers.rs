@@ -24,6 +24,13 @@ pub enum EditorLayerPass {
 pub enum LayerSizing {
     /// Create or resize an owned reservation.
     Resize(BlockBand),
+    /// Resize while preserving the reading position within an existing band.
+    ResizeCompensated {
+        /// Updated reservation.
+        band: BlockBand,
+        /// Change in prefix height above the visible content.
+        scroll_delta_y: f64,
+    },
     /// Remove an owned reservation.
     Remove(BlockOwnerId, BlockId),
     /// Update the layer's horizontal extent.
@@ -41,6 +48,8 @@ pub struct LayerPreparation<'a> {
     pub(crate) requests: &'a mut Vec<(usize, LayerSizing)>,
     pub(crate) layer: usize,
     pub(crate) read_only: bool,
+    pub(crate) offscreen_budget: &'a mut usize,
+    pub(crate) pending: &'a mut bool,
 }
 impl<'a> LayerPreparation<'a> {
     /// Lifetime fence for actions published during this preparation.
@@ -50,6 +59,10 @@ impl<'a> LayerPreparation<'a> {
     /// Current band rectangles and scroll position.
     pub fn snapshot(&self) -> &'a PreparedViewportSnapshot {
         self.frame
+    }
+    /// Whether shaped content must use private glyph storage.
+    pub fn is_protected(&self) -> bool {
+        self.frame.protected
     }
     /// Active editor options.
     pub fn config(&self) -> &'a EditorViewConfig {
@@ -72,6 +85,19 @@ impl<'a> LayerPreparation<'a> {
     pub fn is_read_only(&self) -> bool {
         self.read_only
     }
+    /// Claim one deferred measurement from the remaining budget shared by
+    /// layers and sizing passes. Read-only reprojections never grant work.
+    pub fn take_offscreen_measurement(&mut self) -> bool {
+        if self.read_only || *self.offscreen_budget == 0 {
+            return false;
+        }
+        *self.offscreen_budget -= 1;
+        true
+    }
+    /// Schedule another preparation while cooperative layout work remains.
+    pub fn request_frame(&mut self) {
+        *self.pending = true;
+    }
     fn request(&mut self, request: LayerSizing) {
         self.requests.push((self.layer, request));
     }
@@ -83,6 +109,15 @@ impl<'a> LayerPreparation<'a> {
     pub fn resize(&mut self, band: BlockBand) {
         self.request(LayerSizing::Resize(band));
     }
+    /// Preserve the first visible virtual row when earlier rows change height.
+    pub fn resize_compensated(&mut self, band: BlockBand, scroll_delta_y: f64) {
+        if scroll_delta_y.is_finite() {
+            self.request(LayerSizing::ResizeCompensated {
+                band,
+                scroll_delta_y,
+            });
+        }
+    }
     /// Publish an owner-scoped horizontal extent.
     pub fn reserve_width(&mut self, owner: BlockOwnerId, width: f32) {
         self.request(LayerSizing::Width(owner, width));
@@ -90,10 +125,21 @@ impl<'a> LayerPreparation<'a> {
 }
 /// Extension rendered after the built-ins in its declared pass.
 pub trait EditorLayer {
-    /// Exclusive reservations to retire when this layer is removed.
+    /// Retire this registration before the next layout when its external owner drops.
+    fn is_retired(&self) -> bool {
+        false
+    }
+    /// Exclusive reservations and presentation decorations retired with this layer.
     fn band_owner(&self) -> Option<BlockOwnerId> {
         None
     }
+    /// Close this layer when an intermediate edit deletes its entire source line,
+    /// including when the revision history can no longer prove survival.
+    fn transient_line_anchor(&self) -> Option<BlockId> {
+        None
+    }
+    /// Discard prepared virtual text immediately when the parent changes privacy mode.
+    fn invalidate_prepared_text(&mut self) {}
     /// Refresh bounded virtual content before hit regions and paint are published.
     fn prepare(
         &mut self,
@@ -122,6 +168,10 @@ pub trait EditorLayer {
 }
 /// Host-owned column between the fold gutter and text.
 pub trait GutterColumn {
+    /// Retire this column when its external owner drops.
+    fn is_retired(&self) -> bool {
+        false
+    }
     /// Measure against the previous complete publication (empty on the first frame).
     fn width(&self, snapshot: &PreparedViewportSnapshot) -> f32;
     /// Draw within the allotted band.
@@ -143,6 +193,10 @@ pub trait GutterColumn {
 }
 /// Append additional ticks to the right-hand ruler.
 pub trait OverviewContributor {
+    /// Retire this registration before the next layout when its external owner drops.
+    fn is_retired(&self) -> bool {
+        false
+    }
     /// Snapshot-dependent by default. Return false for data-only markers and
     /// call `EditorView::invalidate_overview_cache` on external changes.
     fn is_dynamic(&self) -> bool {

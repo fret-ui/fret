@@ -38,6 +38,7 @@ impl EditorView {
         let (_, _, layer) = self.extensions.layers.remove(i);
         if let Some(owner) = layer.band_owner() {
             self.clear_owner_bands(owner);
+            self.clear_owner_decorations(owner);
             self.frame.bands.retain(|b| b.band().owner() != owner);
         }
         self.frame.hits.retain(|r| r.layer() != Some(handle));
@@ -68,6 +69,9 @@ impl EditorView {
             return false;
         };
         self.extensions.columns.remove(i);
+        if i < self.work.column_widths.len() {
+            self.work.column_widths.remove(i);
+        }
         self.needs_layout = true;
         true
     }
@@ -138,6 +142,9 @@ impl EditorView {
         self.frame.hits = hits;
     }
     fn refresh_overview(&mut self) {
+        self.frame
+            .owner_overview
+            .publish(&mut self.ide.pending_ticks);
         let ext = &mut self.extensions;
         let dirty = ext.overview_cached_gen != ext.overview_data_gen;
         if dirty {
@@ -160,6 +167,7 @@ impl EditorView {
             }
             markers.sort_unstable_by_key(|m| m.line);
             self.frame.overview = markers;
+            self.frame.owner_overview.invalidate_slice();
             self.work.minimap.invalidate_ticks();
         }
     }
@@ -191,13 +199,19 @@ impl EditorView {
                 self.scroll_y,
             )
             .with_primary_caret_line(self.frame.active_line)
-            .with_decorations(std::slice::from_ref(&self.ide.diagnostics))
+            .with_decorations(if self.ide.overview_markers.is_empty() {
+                std::slice::from_ref(&self.ide.diagnostics)
+            } else {
+                &[]
+            })
             .with_overview_markers(&self.frame.overview)
             .with_git_diffs(&self.ide.git_diffs)
             .with_config(self.config.minimap)
             .with_theme(self.theme.minimap)
             .with_interaction(self.pointer.minimap_interaction);
-        self.work.minimap.prepare_cached(input, bars)
+        self.work
+            .minimap
+            .prepare_cached(input, bars, Some(&mut self.frame.owner_overview))
     }
     /// Paint a standalone overview at a host-selected location.
     pub fn paint_minimap(
@@ -250,6 +264,11 @@ impl EditorView {
         self.paint_frame(&mut ctx);
     }
     fn paint_frame(&self, ctx: &mut EditorPaintContext<'_>) {
+        // The complete layer stack, including extension-owned virtual rows,
+        // belongs to the privacy mode of the last finished projection.
+        if self.frame.prepared_privacy != Some(self.input.protected) {
+            return;
+        }
         self.extensions.paint(&self.frame, ctx);
         self.publish_completion();
     }
@@ -280,4 +299,44 @@ impl PaintOverlay for EditorView {
             self.paint_frame(&mut ctx);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn live_overview_reuses_bounded_underline_projection() {
+    use std::{cell::Cell, rc::Rc};
+    struct Live(Rc<Cell<usize>>);
+    impl OverviewContributor for Live {
+        fn contribute(&self, _: &PreparedViewportSnapshot, out: &mut Vec<OverviewMarker>) {
+            self.0.set(self.0.get() + 1);
+            out.push(OverviewMarker::new(self.0.get(), DiagnosticSeverity::Info));
+        }
+    }
+    let mut view = EditorView::from_text(&format!("{}{}", "x\n".repeat(512), "x".repeat(32_768)));
+    view.set_config(EditorViewConfig::default().with(|c| c.show_minimap = true));
+    let mut marks = RangeSetBuilder::new();
+    for at in (0..1024).step_by(2).chain(1024..1024 + 32_768) {
+        marks.add(at, at + 1, Decoration::wavy_underline(Default::default()));
+    }
+    view.set_diagnostics(marks.build(), vec![]);
+    let calls = Rc::new(Cell::new(0));
+    view.add_overview_contributor(Live(calls.clone()));
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let mut bounds = Rect::new(0., 0., 640., 640.);
+    for y in [0., 20., 60., 60., 140.] {
+        let before = calls.get();
+        view.set_scroll(0., y);
+        let frame = view.prepare_frame(bounds, &mut cache);
+        assert!(calls.get() > before);
+        assert_eq!(frame.overview_markers()[0].line, calls.get());
+        assert_eq!(view.work.minimap.underline_visits, 256);
+    }
+    bounds.height += 10.;
+    view.prepare_frame(bounds, &mut cache);
+    assert_eq!(view.work.minimap.underline_visits, 512);
+    let mut marks = RangeSetBuilder::new();
+    marks.add(0, 1, Decoration::wavy_underline(Default::default()));
+    view.set_diagnostics(marks.build(), vec![]);
+    view.prepare_frame(bounds, &mut cache);
+    assert_eq!(view.work.minimap.underline_visits, 513);
 }

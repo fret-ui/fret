@@ -1279,6 +1279,26 @@ impl Rope {
         Some(start..end)
     }
 
+    fn line_ending_of_range(&self, line: usize, range: &Range<usize>, total: usize) -> LineEnding {
+        if line + 1 == total {
+            return LineEnding::None;
+        }
+        let Some(last) = range.end.checked_sub(1).and_then(|i| self.byte_at(i)) else {
+            return LineEnding::None;
+        };
+        match last {
+            b'\n' => {
+                if range.len() >= 2 && self.byte_at(range.end - 2) == Some(b'\r') {
+                    LineEnding::CrLf
+                } else {
+                    LineEnding::Lf
+                }
+            }
+            b'\r' => LineEnding::Cr,
+            _ => LineEnding::None,
+        }
+    }
+
     /// Returns the [`LineEnding`] terminating logical `line` in `O(log N)` with `0 B` allocation.
     #[must_use]
     pub fn line_ending(&self, line: usize) -> Option<LineEnding> {
@@ -1290,26 +1310,19 @@ impl Rope {
             return Some(LineEnding::None);
         }
         let range = self.line_range(line)?;
-        let last = self.byte_at(range.end.checked_sub(1)?)?;
-        match last {
-            b'\n' => {
-                if range.len() >= 2 && self.byte_at(range.end - 2) == Some(b'\r') {
-                    Some(LineEnding::CrLf)
-                } else {
-                    Some(LineEnding::Lf)
-                }
-            }
-            b'\r' => Some(LineEnding::Cr),
-            _ => Some(LineEnding::None),
-        }
+        Some(self.line_ending_of_range(line, &range, total))
     }
 
     /// Returns the byte range of logical `line` EXCLUDING any trailing line terminator,
     /// in `O(log N)` with `0 B` allocation.
     #[must_use]
     pub fn line_content_range(&self, line: usize) -> Option<Range<usize>> {
+        let total = self.line_count();
+        if line >= total {
+            return None;
+        }
         let range = self.line_range(line)?;
-        let ending = self.line_ending(line)?;
+        let ending = self.line_ending_of_range(line, &range, total);
         Some(range.start..range.end.saturating_sub(ending.len_bytes()))
     }
 

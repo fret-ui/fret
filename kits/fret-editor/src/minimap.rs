@@ -553,7 +553,7 @@ impl<'a> MinimapPaintInput<'a> {
         self
     }
 
-    /// Attaches decoration layers scanned for diagnostic underlines when overview markers are empty.
+    /// Attaches decoration layers scanned for diagnostic underlines alongside contributed ticks.
     #[must_use]
     pub const fn with_decorations(mut self, decorations: &'a [RangeSet<Decoration>]) -> Self {
         self.decorations = decorations;
@@ -606,8 +606,12 @@ impl<'a> MinimapPaintInput<'a> {
 /// Zero-steady-state-allocation GPU minimap & overview ruler painter.
 #[derive(Debug, Clone, Default)]
 pub struct MinimapRenderer {
+    #[cfg(test)]
+    pub(crate) underline_visits: usize,
     ticks: Vec<(Rect, Color)>,
     tick_key: Option<(Rect, Rect, MinimapTheme, f32)>,
+    underline_ticks: Vec<(Rect, Color)>,
+    underline_key: Option<(Rect, Rect, MinimapTheme, f32)>,
     line_scratch: String,
 }
 
@@ -638,15 +642,21 @@ impl MinimapRenderer {
         out: &mut Vec<(Rect, Color)>,
     ) -> MinimapMetrics {
         self.invalidate_ticks();
-        self.prepare_cached(input, out)
+        self.invalidate_diagnostics();
+        self.prepare_cached(input, out, None)
     }
     pub(crate) fn invalidate_ticks(&mut self) {
         self.tick_key = None;
+    }
+    // Only a new diagnostic revision invalidates the fallback at fixed geometry.
+    pub(crate) fn invalidate_diagnostics(&mut self) {
+        self.underline_key = None;
     }
     pub(crate) fn prepare_cached(
         &mut self,
         input: MinimapPaintInput<'_>,
         out: &mut Vec<(Rect, Color)>,
+        owner_ticks: Option<&mut crate::OwnerOverview>,
     ) -> MinimapMetrics {
         let total_doc_lines = input.rope.line_count();
         let total_visible_rows = input.folds.visible_line_count(total_doc_lines);
@@ -659,6 +669,7 @@ impl MinimapRenderer {
             input.scroll_y,
         );
         if input.bounds.width <= 0.0 || input.bounds.height <= 0.0 || input.opacity <= 0.0 {
+            // A hidden embedded ruler leaves the last standalone projection reusable.
             return metrics;
         }
 
@@ -687,6 +698,10 @@ impl MinimapRenderer {
             out.push((metrics.thumb_rect, slider_fill.modulate_alpha(opacity)));
         }
 
+        // Keep owner information below diagnostic, search and caret ticks.
+        if let Some(ticks) = owner_ticks {
+            ticks.paint(metrics, total_doc_lines, out);
+        }
         // 4. Overview ruler ticks (git diffs, diagnostics, search hits, caret).
         if metrics.ruler_rect.width >= 2.0 {
             self.paint_overview_ruler(&input, &metrics, total_doc_lines, opacity, out);
@@ -804,10 +819,16 @@ impl MinimapRenderer {
         let key = (metrics.bounds, ruler, input.theme, opacity);
         if self.tick_key != Some(key) {
             self.ticks.clear();
-            Self::static_ticks(input, metrics, total_doc_lines, opacity, &mut self.ticks);
+            self.marker_ticks(input, metrics, total_doc_lines, opacity);
             self.tick_key = Some(key);
         }
         out.extend_from_slice(&self.ticks);
+        if self.underline_key != Some(key) {
+            self.underline_ticks.clear();
+            self.project_underlines(input, metrics, total_doc_lines, opacity);
+            self.underline_key = Some(key);
+        }
+        out.extend_from_slice(&self.underline_ticks);
         // Search hit ticks (prefer document-wide index; fall back to visible window matches).
         let search_matches = if !input.search.indexed_matches().is_empty() {
             input.search.indexed_matches()
@@ -841,12 +862,12 @@ impl MinimapRenderer {
             input.theme.caret_tick.modulate_alpha(opacity),
         ));
     }
-    fn static_ticks(
+    fn marker_ticks(
+        &mut self,
         input: &MinimapPaintInput<'_>,
         metrics: &MinimapMetrics,
         total_doc_lines: usize,
         opacity: f32,
-        out: &mut Vec<(Rect, Color)>,
     ) {
         let ruler = metrics.ruler_rect;
         let half_w = (ruler.width * 0.5).max(2.);
@@ -864,7 +885,7 @@ impl MinimapRenderer {
                 GitDiffKind::Modified => input.theme.git_modified,
                 GitDiffKind::Deleted => input.theme.git_deleted,
             };
-            out.push((
+            self.ticks.push((
                 Rect::new(ruler.x, y, 2.0f32.min(half_w), 2.0),
                 color.modulate_alpha(opacity),
             ));
@@ -884,47 +905,54 @@ impl MinimapRenderer {
                 DiagnosticSeverity::Warning => input.theme.warning_tick,
                 DiagnosticSeverity::Info | DiagnosticSeverity::Hint => input.theme.info_tick,
             });
-            out.push((
+            self.ticks.push((
                 Rect::new(ruler.x + ruler.width - half_w, y, half_w, 2.5),
                 color.modulate_alpha(opacity),
             ));
         }
+    }
 
-        // Also sample underline decorations directly from `RangeSet<Decoration>` layers when
-        // callers attached diagnostics as decorations without duplicating `OverviewMarker`s.
-        if input.overview_markers.is_empty() && !input.decorations.is_empty() {
-            let doc_len = input.rope.len_bytes();
-            let mut emitted = 0usize;
-            let mut last_dec_px = i32::MIN;
-            for layer in input.decorations {
-                if layer.is_empty() || emitted >= 256 {
-                    continue;
-                }
-                layer.between(0, doc_len, |from, _to, dec| {
-                    if emitted >= 256 {
-                        return;
-                    }
-                    if let Some(ul) = dec.paint.underline {
-                        let line = input.rope.byte_to_line(from.min(doc_len));
-                        let y = metrics.y_for_doc_line(line, total_doc_lines);
-                        let py = y.round() as i32;
-                        if py != last_dec_px {
-                            last_dec_px = py;
-                            emitted += 1;
-                            let color = dec.paint.foreground.map(crate::ink).unwrap_or(match ul {
-                                UnderlineStyle::Wavy => input.theme.error_tick,
-                                UnderlineStyle::Dotted => input.theme.warning_tick,
-                                UnderlineStyle::Dashed | UnderlineStyle::Solid => {
-                                    input.theme.info_tick
-                                }
-                            });
-                            out.push((
-                                Rect::new(ruler.x + ruler.width - half_w, y, half_w, 2.5),
-                                color.modulate_alpha(opacity),
-                            ));
-                        }
-                    }
-                });
+    fn project_underlines(
+        &mut self,
+        input: &MinimapPaintInput<'_>,
+        metrics: &MinimapMetrics,
+        total_doc_lines: usize,
+        opacity: f32,
+    ) {
+        let ruler = metrics.ruler_rect;
+        let half_w = (ruler.width * 0.5).max(2.);
+        let doc_len = input.rope.len_bytes();
+        let mut last_px = i32::MIN;
+        for (from, _, dec) in input
+            .decorations
+            .iter()
+            .flat_map(|layer| layer.iter_between(0, doc_len))
+        {
+            #[cfg(test)]
+            {
+                self.underline_visits += 1;
+            }
+            let Some(ul) = dec.paint.underline else {
+                continue;
+            };
+            let line = input.rope.byte_to_line(from.min(doc_len));
+            let y = metrics.y_for_doc_line(line, total_doc_lines);
+            let py = y.round() as i32;
+            if py == last_px {
+                continue;
+            }
+            last_px = py;
+            let color = dec.paint.foreground.map(crate::ink).unwrap_or(match ul {
+                UnderlineStyle::Wavy => input.theme.error_tick,
+                UnderlineStyle::Dotted => input.theme.warning_tick,
+                UnderlineStyle::Dashed | UnderlineStyle::Solid => input.theme.info_tick,
+            });
+            self.underline_ticks.push((
+                Rect::new(ruler.x + ruler.width - half_w, y, half_w, 2.5),
+                color.modulate_alpha(opacity),
+            ));
+            if self.underline_ticks.len() == 256 {
+                break;
             }
         }
     }

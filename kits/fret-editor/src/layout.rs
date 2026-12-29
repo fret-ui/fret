@@ -9,13 +9,15 @@ use fret_core::{
         ParagraphShapeRequest, WhiteSpace,
     },
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use transform::{leading_indent_columns, paint_spans, transform};
 #[derive(Default)]
 pub(super) struct LayoutWork {
     pub provider_scopes: Option<ScopeHeaderIndex>,
-    column_widths: Vec<f32>,
+    pub(super) column_widths: Vec<f32>,
     pub pending_sizing: bool,
+    offscreen_budget: usize,
+    draining_owner_chunks: BTreeSet<usize>,
     pub folds_dirty: bool,
     style: Option<TextStyle>,
     navigation: ShapedParagraphCache,
@@ -34,7 +36,13 @@ pub(super) struct LayoutWork {
     tokens: Vec<HighlightSpan>,
     features: BTreeMap<u32, fret_core::text::FontFeatureSettings>,
     probe: ShapedParagraph,
-    pub line_widths: BTreeMap<usize, f64>,
+    pub(super) widths_pending_remeasure: bool,
+    natural_width: f32,
+    width_progress: Option<WidthProgress>,
+    line_widths: BTreeMap<usize, u32>,
+    pub(super) pending_metrics: BTreeSet<usize>,
+    widths: BTreeSet<(u32, usize)>,
+    inlays: Vec<(usize, Option<BlockOwnerId>, Decoration)>,
     chunks: BTreeMap<usize, Vec<Chunk>>,
     pub queue: OffViewportMeasureQueue,
     width: Option<f32>,
@@ -43,6 +51,13 @@ pub(super) struct LayoutWork {
     pub standalone: Vec<(Rect, fret_render::Color)>,
     pub minimap: MinimapRenderer,
     paint: transform::PaintScratch,
+}
+// The last complete width remains authoritative until every intersecting slice is ready.
+struct WidthProgress {
+    line: usize,
+    next: usize,
+    dx: f32,
+    window: Range<f32>,
 }
 #[derive(Clone)]
 struct Chunk {
@@ -56,20 +71,89 @@ struct Chunk {
     plain: bool,
 }
 impl LayoutWork {
+    // Only sliced or owner-sized lines need individual retirement. Ordinary
+    // text shares a high-water mark so scrolling does not index the document.
+    // Nonnegative f32 widths sort in bit order.
+    fn record_width(&mut self, line: usize, width: f32) {
+        let bits = width.max(0.).to_bits();
+        if let Some(old) = self.line_widths.insert(line, bits) {
+            if old == bits {
+                return;
+            }
+            self.widths.remove(&(old, line));
+        }
+        self.widths.insert((bits, line));
+    }
+    pub(super) fn max_content_width(&self) -> f64 {
+        self.widths
+            .last()
+            .map_or(0., |&(bits, _)| f64::from(f32::from_bits(bits)))
+            .max(f64::from(self.natural_width))
+    }
+    pub(super) fn invalidate_lines(&mut self, lines: std::ops::RangeInclusive<usize>) {
+        self.width_progress.take_if(|p| lines.contains(&p.line));
+        // Retain each line's last width until its replacement is measured.
+        if self.chunks.range(lines.clone()).next().is_some() {
+            while let Some((&line, _)) = self.chunks.range(lines.clone()).next() {
+                self.chunks.remove(&line);
+                self.draining_owner_chunks.remove(&line);
+            }
+            self.queue.0.retain(|(line, _)| !lines.contains(line));
+        }
+    }
+
+    fn reset_extents(&mut self, viewport: &mut VirtualLineViewport) {
+        self.draining_owner_chunks.clear();
+        self.pending_metrics.clear();
+        self.bands.reset_metrics(viewport);
+    }
+
     pub fn invalidate_chunks(&mut self) {
+        self.widths_pending_remeasure |= !self.widths.is_empty() || self.natural_width > 0.;
+        self.natural_width = 0.;
+        self.widths.clear();
         self.line_widths.clear();
+        self.width_progress = None;
         self.chunks.clear();
         self.queue.0.clear();
+        // A long wrapped line may already have handed off to the chunk queue.
+        // Its provisional extent still needs replacing after a cache flush.
+        self.pending_metrics.append(&mut self.draining_owner_chunks);
     }
 }
 impl EditorView {
+    pub(super) fn invalidate_owner_metrics(&mut self, lines: std::ops::RangeInclusive<usize>) {
+        self.work.invalidate_lines(lines.clone());
+        self.needs_layout = true;
+        if !self.config.word_wrap {
+            // A previously measured inlay can be the horizontal high-water mark.
+            self.work
+                .pending_metrics
+                .extend(self.work.line_widths.range(lines).map(|(&line, _)| line));
+            return;
+        }
+        // Preserve the exact prefix until the replacement is measured. In
+        // particular the reading point may be deep inside this paragraph.
+        for line in lines {
+            let Some(old) = self.row_height_breakdown(line) else {
+                continue;
+            };
+            if !old.measured() && old.natural_content() == self.default_line_height {
+                continue;
+            }
+            let row = self.viewport.folds().doc_line_to_visible(line);
+            let h = self.work.bands.measure(line, old.natural_content(), false);
+            self.viewport.extents_mut().set_exact(row, h.total(), false);
+            self.work.bands.changed(line);
+            self.work.pending_metrics.insert(line);
+        }
+    }
     pub(super) fn reset_metrics(&mut self) {
         self.work.style = None;
         self.work.navigation = Default::default();
         self.work.probe = Default::default();
         self.work.invalidate_chunks();
-        self.work.bands.reset_metrics(&mut self.viewport);
-        self.max_content_width = 0.;
+        self.work.reset_extents(&mut self.viewport);
         self.needs_layout = true;
     }
     /// Resolve a kernel style token to OpenType features for shaping metric spans.
@@ -106,14 +190,38 @@ impl EditorView {
         self.publish_completion();
         &self.frame
     }
+    fn retire_dropped_extensions(&mut self) {
+        while let Some(handle) = self
+            .extensions
+            .layers
+            .iter()
+            .find_map(|(h, _, layer)| layer.is_retired().then_some(*h))
+        {
+            self.remove_layer(handle);
+        }
+        for i in (0..self.extensions.columns.len()).rev() {
+            if self.extensions.columns[i].1.is_retired() {
+                self.remove_gutter_column(self.extensions.columns[i].0);
+            }
+        }
+        let count = self.extensions.contributors.len();
+        self.extensions
+            .contributors
+            .retain(|(_, c)| !c.is_retired());
+        if count != self.extensions.contributors.len() {
+            self.invalidate_overview_cache();
+        }
+    }
     // Input also needs current geometry, but cannot publish a new menu to the host.
     fn layout_frame(&mut self, bounds: Rect, cache: &mut TextLayoutCache) {
+        self.retire_dropped_extensions();
         self.frame
             .provider_scopes
             .clone_from(&self.work.provider_scopes);
+        self.work.pending_sizing = false;
+        self.work.offscreen_budget = self.config.max_off_viewport_measurements_per_frame.min(16);
         self.prepare_pass(bounds, cache, false);
         if !self.detached {
-            self.work.pending_sizing = false;
             for _ in 0..2 {
                 self.prepare_layers(cache, false);
                 if !self.needs_layout {
@@ -164,6 +272,8 @@ impl EditorView {
             return;
         };
         let mut requests = Vec::new();
+        let budget = self.work.offscreen_budget;
+        let mut pending = false;
         let mut context = LayerPreparation {
             attachment: self.publication_attachment(),
             frame: &self.frame,
@@ -173,15 +283,22 @@ impl EditorView {
             requests: &mut requests,
             layer: 0,
             read_only,
+            offscreen_budget: &mut self.work.offscreen_budget,
+            pending: &mut pending,
         };
         for (i, (_, _, layer)) in self.extensions.layers.iter_mut().enumerate() {
             context.layer = i;
             layer.prepare(&mut context, cache);
         }
+        self.frame.measured += budget - self.work.offscreen_budget;
+        self.frame.telemetry.offscreen_measurements = self.frame.measured;
+        self.work.pending_sizing |= pending;
         if read_only {
             // Repeated no-ops and foreign IDs must not keep an idle editor awake.
-            self.work.pending_sizing = requests.iter().any(|(_, request)| match *request {
-                LayerSizing::Resize(b) => self.admits_band(b) && self.block_band(b.id()) != Some(b),
+            self.work.pending_sizing |= requests.iter().any(|(_, request)| match *request {
+                LayerSizing::Resize(b) | LayerSizing::ResizeCompensated { band: b, .. } => {
+                    self.admits_band(b) && self.block_band(b.id()) != Some(b)
+                }
                 LayerSizing::Remove(owner, id) => {
                     self.block_band(id).is_some_and(|b| b.owner() == owner)
                 }
@@ -194,6 +311,10 @@ impl EditorView {
         for (i, request) in requests {
             let accepted = match request {
                 LayerSizing::Resize(b) => self.upsert_block_band(b),
+                LayerSizing::ResizeCompensated {
+                    band,
+                    scroll_delta_y,
+                } => self.resize_compensated(band, scroll_delta_y),
                 LayerSizing::Remove(owner, id) => self.remove_owner_block_band(owner, id),
                 LayerSizing::Width(owner, w) => self.set_owner_min_content_width(owner, w),
             };
@@ -212,6 +333,8 @@ impl EditorView {
                 requests: &mut Vec::new(),
                 layer: 0,
                 read_only: true,
+                offscreen_budget: &mut 0,
+                pending: &mut false,
             };
             for (_, pass, layer) in &mut self.extensions.layers {
                 if *pass == EditorLayerPass::ForegroundOverlay {
@@ -229,6 +352,7 @@ impl EditorView {
             self.prepare_layers(cache, true);
         }
         self.freeze_hits();
+        self.frame.prepared_privacy = Some(self.frame.protected);
     }
     fn foreground_occlusion(&self) -> f32 {
         self.extensions
@@ -246,6 +370,7 @@ impl EditorView {
         bounds: Rect,
         cache: &mut TextLayoutCache,
     ) -> &PreparedViewportSnapshot {
+        self.retire_dropped_extensions();
         self.reproject(bounds, cache);
         if !self.detached {
             self.finish_projection(cache);
@@ -293,6 +418,7 @@ impl EditorView {
             && bounds == self.surface_bounds
             && self.work.probe.is_compatible_with(cache)
             && self.work.queue.0.is_empty()
+            && self.work.pending_metrics.is_empty()
             && self.extensions.columns.is_empty()
         {
             if self
@@ -330,7 +456,6 @@ impl EditorView {
             self.frame.map.visible.clear();
             self.frame.map.semantic.clear();
             self.frame.map.cache.slots.clear();
-            self.max_content_width = 0.;
             self.work.invalidate_chunks();
             cache.shape_paragraph(
                 &ParagraphShapeRequest::new("0", style.clone())
@@ -341,7 +466,7 @@ impl EditorView {
             self.default_line_height = self.work.probe.height().max(1.);
             self.viewport
                 .set_default_line_height(self.default_line_height);
-            self.work.bands.reset_metrics(&mut self.viewport);
+            self.work.reset_extents(&mut self.viewport);
         }
         self.frame.scope = Some(cache.font_scope());
         self.frame.theme = self.theme;
@@ -394,18 +519,74 @@ impl EditorView {
         if self.work.width != width {
             self.work.width = width;
             self.frame.incarnation = super::target::next_incarnation();
-            self.work.bands.reset_metrics(&mut self.viewport);
+            self.work.reset_extents(&mut self.viewport);
             self.work.invalidate_chunks();
         }
         self.frame.map.cache.begin(self.config.max_cached_lines);
         self.frame.measured = 0;
-        let anchor = (!frozen && !self.work.queue.0.is_empty()).then(|| self.reading_anchor());
+        let anchor = (!frozen
+            && (!self.work.queue.0.is_empty() || !self.work.pending_metrics.is_empty()))
+        .then(|| self.reading_anchor());
+        while !frozen && self.work.offscreen_budget > 0 {
+            let Some(&line) = self.work.pending_metrics.first() else {
+                break;
+            };
+            if self.viewport.folds().is_line_hidden(line) {
+                self.work.pending_metrics.remove(&line);
+                continue;
+            }
+            let row = self.viewport.folds().doc_line_to_visible(line);
+            let top = self.viewport.extents().line_offset(row);
+            if top < self.scroll_y + f64::from(code.height)
+                && top + self.viewport.extents().exact(row) > self.scroll_y
+            {
+                // The synchronous visible pass owns this measurement, even
+                // when the deferred grant is zero.
+                self.work.pending_metrics.remove(&line);
+                continue;
+            }
+            self.take_offscreen_measurement();
+            if !self.config.word_wrap {
+                let (_, complete) = self.prepare_line(None, line, &style, cache);
+                if !complete {
+                    break;
+                }
+                self.work.pending_metrics.remove(&line);
+                continue;
+            }
+            self.work.pending_metrics.remove(&line);
+            let bytes = self.rope.line_content_range(line).unwrap();
+            if bytes.len() > EXACT_WRAP_CEILING_BYTES {
+                self.ensure_chunks(line, bytes);
+                self.work.draining_owner_chunks.insert(line);
+                for (index, c) in self
+                    .work
+                    .chunks
+                    .get_mut(&line)
+                    .unwrap()
+                    .iter_mut()
+                    .enumerate()
+                {
+                    if c.estimated && !c.queued {
+                        c.queued = true;
+                        self.work.queue.0.push_back((line, index));
+                    }
+                }
+                continue;
+            }
+            let i = self.shape(line, 0, bytes, &style, cache);
+            let natural = self.frame.map.cache.slots[i]
+                .paragraph
+                .height()
+                .max(self.default_line_height);
+            let height = self.work.bands.measure(line, natural, true);
+            self.viewport
+                .extents_mut()
+                .set_exact(row, height.total(), true);
+            self.work.bands.changed(line);
+        }
         let mut within_shift = 0.;
-        for _ in 0..if frozen {
-            0
-        } else {
-            self.config.max_off_viewport_measurements_per_frame
-        } {
+        while !frozen && self.work.offscreen_budget > 0 {
             let Some((line, index)) = self.work.queue.0.pop_front() else {
                 break;
             };
@@ -421,7 +602,7 @@ impl EditorView {
                     if top == line && within_shift - screen_offset >= self.work.chunks[&line][..=index]
                         .iter().map(|c| f64::from(c.height)).sum::<f64>());
                 self.shape(line, index, bytes, &style, cache);
-                self.frame.measured += 1;
+                self.take_offscreen_measurement();
                 self.update_chunk_height(line);
                 if within {
                     within_shift += f64::from(self.work.chunks[&line][index].height - height);
@@ -432,7 +613,11 @@ impl EditorView {
             self.restore_anchor(anchor, |l| l);
             self.compensate(within_shift);
         }
-        self.clamp_scroll_to_extents();
+        // An invalidated owner width is unknown until the visible lines have
+        // been measured. Only the vertical limit is authoritative before that
+        // pass. Its final clamp reprojects if the horizontal offset changes.
+        let max_y = self.scroll_limits(&self.frame.regions).1;
+        self.compensate_to(self.scroll_y.clamp(0., max_y));
         for pass in 0..3 {
             self.project();
             let rows = self.viewport.window_lines();
@@ -449,10 +634,14 @@ impl EditorView {
             for (i, row) in rows.clone().enumerate() {
                 let slot = self.viewport.window_slot(row);
                 let line = slot.line_index();
+                let was_pending = self.work.pending_metrics.remove(&line);
                 let prior = (slot.height, slot.measured);
                 let y = (slot.y_offset() + shift + self.frame.heights[i].leading() - self.scroll_y
                     + f64::from(code.y)) as f32;
-                let (natural, measured) = self.prepare_line(y, line, &style, cache);
+                let (natural, measured) = self.prepare_line(Some(y), line, &style, cache);
+                if was_pending && !measured && self.config.word_wrap {
+                    self.work.draining_owner_chunks.insert(line);
+                }
                 self.frame.line_bounds.push(y..y + natural);
                 let h = &mut self.frame.heights[i];
                 h.natural_content = natural.into();
@@ -482,6 +671,7 @@ impl EditorView {
                     self.restore_anchor(anchor, |line| line);
                 }
             }
+            self.work.widths_pending_remeasure = false;
             self.clamp_scroll_to_extents();
             self.project();
             if pass == 2
@@ -494,7 +684,13 @@ impl EditorView {
         }
         self.frame.scroll = (self.scroll_x, self.scroll_y);
         self.work.bands.freeze(&self.viewport, &mut self.frame);
-        self.frame.pending = self.work.queue.0.len();
+        self.frame.pending = self.work.queue.0.len() + self.work.pending_metrics.len();
+        if self.work.queue.0.is_empty() {
+            self.work.draining_owner_chunks.clear();
+        }
+        self.work.pending_sizing |= (!self.work.pending_metrics.is_empty()
+            || !self.work.draining_owner_chunks.is_empty())
+            && self.config.max_off_viewport_measurements_per_frame > 0;
         let (mx, my) = self.scroll_limits(&self.frame.regions);
         self.frame.scroll_limits = (mx, my);
         let thumb = |length: f32, limit: f64, pos: f64| {
@@ -681,6 +877,9 @@ impl EditorView {
             .map(|c| c.height)
             .sum::<f32>();
         let measured = self.work.chunks[&line].iter().all(|c| !c.estimated);
+        if measured {
+            self.work.draining_owner_chunks.remove(&line);
+        }
         if self
             .row_height_breakdown(line)
             .is_some_and(|old| old.natural_content_f64() != f64::from(h))
@@ -753,13 +952,24 @@ impl EditorView {
         let origin = self.viewport.extents().line_offset(row) + self.work.bands.leading(line);
         (origin - self.scroll_y + f64::from(self.frame.regions.code_rect.y)) as f32
     }
+    fn take_offscreen_measurement(&mut self) -> bool {
+        if self.work.offscreen_budget == 0 {
+            return false;
+        }
+        self.work.offscreen_budget -= 1;
+        self.frame.measured += 1;
+        true
+    }
+    // None requests only a deferred no-wrap width, without publishing any slots.
     fn prepare_line(
         &mut self,
-        y: f32,
+        screen_y: Option<f32>,
         line: usize,
         style: &TextStyle,
         cache: &mut TextLayoutCache,
     ) -> (f32, bool) {
+        let deferred = screen_y.is_none();
+        let y = screen_y.unwrap_or_default();
         let mut bytes = self.rope.line_content_range(line).expect("projected line");
         let x =
             self.frame.regions.code_rect.x + self.config.code_padding_left - self.scroll_x as f32;
@@ -792,24 +1002,52 @@ impl EditorView {
             let s = &mut self.frame.map.cache.slots[i];
             s.origin = [x, y];
             let h = s.paragraph.height().max(self.default_line_height);
-            self.max_content_width = self.max_content_width.max(f64::from(s.paragraph.width()));
-            self.frame.map.visible.push(i);
+            if !wrap {
+                let width = s.paragraph.width();
+                if self.ide.incremental.values().any(|marks| {
+                    marks
+                        .between(s.source.start, s.source.end)
+                        .any(|(_, _, d)| d.style_class() == StyleClass::MetricAffecting)
+                }) || self.ide.owner_decorations.values().any(|owner| {
+                    owner
+                        .iter_between(s.source.start, s.source.end)
+                        .any(|(_, _, mark)| mark.style_class() == StyleClass::MetricAffecting)
+                }) {
+                    self.work.record_width(line, width);
+                } else {
+                    if let Some(old) = self.work.line_widths.remove(&line) {
+                        self.work.widths.remove(&(old, line));
+                    }
+                    self.work.natural_width = self.work.natural_width.max(width);
+                }
+            }
+            if !deferred {
+                self.frame.map.visible.push(i);
+            }
             return (h, true);
         }
         self.ensure_chunks(line, bytes);
-        let mut dy = 0.;
+        let code = self.frame.regions.code_rect;
+        let margin = self.config.horizontal_slice_margin_px.max(0.);
+        let window = (code.x - margin - x)..(code.x + code.width + margin - x);
+        if deferred {
+            return (
+                0.,
+                self.measure_offscreen_slices(line, window, style, cache),
+            );
+        }
+        self.work.width_progress.take_if(|p| p.line == line);
         let mut dx = 0.;
+        let mut dy = 0.;
         let mut height = self.default_line_height;
         let mut first = true;
         let mut visual_start = 0;
         for k in 0..self.work.chunks[&line].len() {
             let c = &self.work.chunks[&line][k];
-            let code = self.frame.regions.code_rect;
-            let margin = self.config.horizontal_slice_margin_px.max(0.);
             let visible = if wrap {
                 y + dy + c.height >= code.y && y + dy <= code.y + code.height
             } else {
-                x + dx + c.width >= code.x - margin && x + dx <= code.x + code.width + margin
+                dx + c.width >= window.start && dx <= window.end
             };
             if visible || (!wrap && self.work.seek.is_some_and(|b| c.bytes.contains(&b))) {
                 let i = self.shape(line, k, c.bytes.clone(), style, cache);
@@ -834,10 +1072,45 @@ impl EditorView {
             height = height.max(dy + self.default_line_height);
         }
         if !wrap {
-            self.work.line_widths.insert(line, f64::from(dx));
+            self.work.record_width(line, dx);
         }
         let measured = !wrap || self.work.chunks[&line].iter().all(|c| !c.estimated);
         (if wrap { dy } else { height }, measured)
+    }
+    fn measure_offscreen_slices(
+        &mut self,
+        line: usize,
+        window: Range<f32>,
+        style: &TextStyle,
+        cache: &mut TextLayoutCache,
+    ) -> bool {
+        // The first grant covers index construction even if horizontal scrolling
+        // has moved the entire line out of view. Each extra shape needs its own.
+        let progress = self.work.width_progress.take_if(|p| p.line == line);
+        let (start, mut dx) = progress
+            .filter(|p| p.window == window)
+            .map_or((0, 0.), |p| (p.next, p.dx));
+        let mut shaped = false;
+        for k in start..self.work.chunks[&line].len() {
+            let c = &self.work.chunks[&line][k];
+            if c.estimated && dx + c.width >= window.start && dx <= window.end {
+                let bytes = c.bytes.clone();
+                if shaped && !self.take_offscreen_measurement() {
+                    self.work.width_progress = Some(WidthProgress {
+                        line,
+                        next: k,
+                        dx,
+                        window,
+                    });
+                    return false;
+                }
+                self.shape(line, k, bytes, style, cache);
+                shaped = true;
+            }
+            dx += self.work.chunks[&line][k].width;
+        }
+        self.work.record_width(line, dx);
+        true
     }
     fn shape(
         &mut self,
@@ -959,7 +1232,7 @@ impl EditorView {
                 hints: &self.ide.hints,
                 ghost: ghost.map(|p| (p, self.ide.ghost.as_str())),
                 fold,
-                marks: &self.ide.diagnostics,
+                marks: &self.ide,
                 syntax: self.background.pass.as_ref(),
                 tab: self.config.effective_tab_width(),
                 start_col: w
@@ -999,8 +1272,7 @@ impl EditorView {
             / self.config.effective_tab_width();
         s.accent = self
             .ide
-            .diagnostics
-            .iter_between(bytes.start, bytes.end)
+            .marks(bytes.start, bytes.end)
             .find_map(|(a, b, d)| {
                 (a == b && d.label.is_none())
                     .then_some(d.paint.foreground)
@@ -1043,13 +1315,7 @@ impl EditorView {
                 .max(1.);
         }
         s.tokens.clone_from(&w.tokens);
-        paint_spans(
-            s,
-            &self.ide.diagnostics,
-            &self.ide.hints,
-            &self.theme,
-            &mut w.paint,
-        );
+        paint_spans(s, &self.ide, &self.ide.hints, &self.theme, &mut w.paint);
         i
     }
     fn build_code_text_style(&self, wrap: bool, tabular_nums: bool) -> TextStyle {
@@ -1308,8 +1574,8 @@ impl EditorView {
                 }
             }
             self.ide
-                .diagnostics
-                .between(s.source.start, s.source.end, |a, b, d| {
+                .marks(s.source.start, s.source.end)
+                .for_each(|(a, b, d)| {
                     if d.is_point() {
                         return;
                     }
@@ -1324,7 +1590,9 @@ impl EditorView {
                         return;
                     }
                     if d.paint.strikethrough || d.paint.underline.is_some() {
-                        decorate_ink(&mut f.underlines, s.map.interval(a..b), &d.paint);
+                        for range in s.map.source_intervals(a..b) {
+                            decorate_ink(&mut f.underlines, range, &d.paint);
+                        }
                     }
                 });
         }
@@ -1398,6 +1666,168 @@ impl EditorView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chunk_cache_changes_preserve_pending_wrapped_owner_retirement() {
+        for ghost in [true, false] {
+            let mut v = EditorView::from_text(&"ab\n".repeat(200));
+            v.set_config(EditorViewConfig::default().with(|c| {
+                c.word_wrap = true;
+                c.show_minimap = false;
+                c.max_off_viewport_measurements_per_frame = 1;
+            }));
+            let bounds = Rect::new(0., 0., 200., 120.);
+            let mut cache = TextLayoutCache::with_bundled_fonts();
+            let owner = v.fresh_band_owner();
+            let mut points = RangeSetBuilder::new();
+            let mut mark = Decoration::default();
+            mark.label = Some("word ".repeat(40).into());
+            points.add_point(1, mark);
+            v.set_owner_decorations(owner, points.build());
+            v.prepare_frame(bounds, &mut cache);
+            let baseline = v.default_line_height;
+            assert!(v.row_height_breakdown(0).unwrap().natural_content() > 2. * baseline);
+            v.set_scroll(0., 2000.);
+            v.prepare_frame(bounds, &mut cache);
+            let top = v.snapshot().first_visible_line().unwrap();
+            assert!(top > 20);
+            v.clear_owner_decorations(owner);
+            if ghost {
+                v.set_ghost_text("ghost");
+            } else {
+                v.set_inlay_hints(vec![InlayHint::themed(3, InlayHintKind::Type, "type")]);
+            }
+            assert_eq!(
+                v.prepare_frame(bounds, &mut cache).offscreen_measurements(),
+                1
+            );
+            assert_eq!(v.snapshot().first_visible_line(), Some(top));
+            let h = v.row_height_breakdown(0).unwrap();
+            assert!(h.measured());
+            assert_eq!(h.natural_content(), baseline);
+            assert_eq!(v.snapshot().pending_measurements(), 0);
+        }
+    }
+
+    #[test]
+    fn offscreen_width_resumes_one_horizontal_slice_per_grant() {
+        let mut v = EditorView::from_text(&format!("{}\n{}", "w".repeat(1536), "a\n".repeat(150)));
+        v.set_config(EditorViewConfig::default().with(|c| {
+            c.horizontal_slice_threshold_bytes = 512;
+            c.show_minimap = false;
+            c.max_off_viewport_measurements_per_frame = 1;
+        }));
+        let mut cache = TextLayoutCache::with_bundled_fonts();
+        let mut bounds = Rect::new(0., 0., 30000., 120.);
+        v.prepare_frame(bounds, &mut cache);
+        let source = v.work.max_content_width();
+        bounds.width = source as f32 + 120.;
+        let owner = v.fresh_band_owner();
+        let mut points = RangeSetBuilder::new();
+        let mut mark = Decoration::default();
+        mark.label = Some("w".repeat(100).into());
+        points.add_point(1400, mark);
+        v.set_owner_decorations(owner, points.build());
+        v.prepare_frame(bounds, &mut cache);
+        let wide = v.work.max_content_width();
+        assert!(wide > source + 300.);
+        v.set_selection(SelectionSet::single(SelectionRange::new(1601, 1601)));
+        v.set_scroll(170., 1500.);
+        v.prepare_frame(bounds, &mut cache);
+        assert!(v.snapshot().first_visible_line().unwrap() > 10);
+        v.clear_owner_decorations(owner);
+        for count in 1..=3 {
+            let frame = v.prepare_frame(bounds, &mut cache);
+            assert_eq!(frame.offscreen_measurements(), 1);
+            assert_eq!(frame.pending_measurements(), usize::from(count < 3));
+            let chunks = &v.work.chunks[&0];
+            assert_eq!(chunks.len(), 3);
+            assert_eq!(chunks.iter().filter(|c| !c.estimated).count(), count);
+            if count < 3 {
+                assert_eq!(v.work.max_content_width(), wide);
+                assert_eq!(v.scroll_offset().0, 170.);
+                assert_eq!(v.wake_demand(0), WakeDemand::ContinuousFrame);
+            }
+        }
+        assert_eq!(v.work.max_content_width(), source);
+        assert_eq!(v.current_scroll_limits().0, 0.);
+        assert_eq!(v.scroll_offset().0, 0.);
+        assert_eq!(
+            v.prepare_frame(bounds, &mut cache).offscreen_measurements(),
+            0
+        );
+    }
+
+    #[test]
+    fn deferred_chunk_indices_share_the_measurement_grant() {
+        let wide = "w".repeat(EXACT_WRAP_CEILING_BYTES + 1);
+        let mut v = EditorView::from_text(&format!(
+            "{}{}",
+            "a\n".repeat(100),
+            format!("{wide}\n").repeat(4)
+        ));
+        v.set_config(EditorViewConfig::default().with(|c| {
+            c.word_wrap = true;
+            c.max_off_viewport_measurements_per_frame = 1;
+            c.overscan_lines = 0;
+        }));
+        let mut cache = TextLayoutCache::with_bundled_fonts();
+        let bounds = Rect::new(0., 0., 500., 120.);
+        v.prepare_frame(bounds, &mut cache);
+        let owner = v.fresh_band_owner();
+        let mut points = RangeSetBuilder::new();
+        for line in 100..104 {
+            let mut mark = Decoration::default();
+            mark.label = Some("inline".into());
+            points.add_point(v.rope.line_start_byte(line).unwrap(), mark);
+        }
+        v.set_owner_decorations(owner, points.build());
+        for line in 100..104 {
+            v.scroll_line_to_viewport_y(line, 0.);
+            v.prepare_frame(bounds, &mut cache);
+            assert!(v.work.chunks.contains_key(&line));
+        }
+        v.set_scroll(0., 0.);
+        v.prepare_frame(bounds, &mut cache);
+        while v.advance_background_work(StepBudget::UNLIMITED) {}
+        v.clear_owner_decorations(owner);
+        assert_eq!(v.work.pending_metrics.len(), 4);
+        assert!(v.work.chunks.is_empty());
+        for built in 1..=4 {
+            assert_eq!(
+                v.prepare_frame(bounds, &mut cache).offscreen_measurements(),
+                1
+            );
+            assert_eq!(v.work.chunks.len(), built);
+            assert_eq!(v.work.pending_metrics.len(), 4 - built);
+            assert_eq!(v.wake_demand(0), WakeDemand::ContinuousFrame);
+        }
+        // A cache-only invalidation must also recover lines already handed
+        // off to the chunk queue, without granting a free index rebuild.
+        v.set_ghost_text("preview");
+        assert_eq!(v.work.pending_metrics.len(), 4);
+        for built in 1..=4 {
+            assert_eq!(
+                v.prepare_frame(bounds, &mut cache).offscreen_measurements(),
+                1
+            );
+            assert_eq!(v.work.chunks.len(), built);
+        }
+        for _ in 0..36 {
+            assert_eq!(v.wake_demand(0), WakeDemand::ContinuousFrame);
+            assert_eq!(
+                v.prepare_frame(bounds, &mut cache).offscreen_measurements(),
+                1
+            );
+        }
+        assert!(v.work.queue.0.is_empty());
+        assert_eq!(v.wake_demand(0), WakeDemand::Parked);
+        assert!((100..104).all(|line| v.row_height_breakdown(line).unwrap().measured()));
+        assert_eq!(
+            v.prepare_frame(bounds, &mut cache).offscreen_measurements(),
+            0
+        );
+    }
+
     #[test]
     fn resident_override_churn_keeps_cached_paragraphs_without_allocating() {
         let mut cache = TextLayoutCache::with_bundled_fonts();

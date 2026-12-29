@@ -107,12 +107,27 @@ impl Tokens {
         self.flat.get_or_init(|| self.iter().collect())
     }
     pub(super) fn map(&self, desc: &ChangeDesc) -> Self {
-        let mut out = Self::default();
-        let mut sections = SectionCursor::new(desc.sections());
-        let mut endpoints = desc.map_cursor();
-        for chunk in &self.chunks {
+        self.map_budgeted(desc, &mut || true)
+            .expect("uninterrupted")
+    }
+    pub(super) fn map_budgeted(
+        &self,
+        desc: &ChangeDesc,
+        checkpoint: &mut dyn FnMut() -> bool,
+    ) -> Option<Self> {
+        let index = crate::ChangeMapIndex::from_desc_budgeted(desc, &mut *checkpoint)?;
+        let mut out = Self {
+            chunks: Vec::with_capacity(self.chunks.len()),
+            affects_metrics: false,
+            flat: OnceLock::new(),
+        };
+        for (i, chunk) in self.chunks.iter().enumerate() {
+            if i & 63 == 0 && !checkpoint() {
+                return None;
+            }
             let end = chunk.base + chunk.spans.last().unwrap().end;
-            if let Some(base) = sections.map_untouched_chunk(chunk.base, end) {
+            if !index.touches_range(chunk.base, end) {
+                let base = index.map_pos(chunk.base, MapAssoc::After);
                 out.affects_metrics |= chunk.affects_metrics;
                 out.chunks.push(Chunk {
                     base,
@@ -120,16 +135,172 @@ impl Tokens {
                     spans: chunk.spans.clone(),
                 });
             } else {
-                for s in chunk.spans.iter() {
-                    let start = endpoints.map_pos(chunk.base + s.start, MapAssoc::After);
-                    let end = endpoints.map_pos(chunk.base + s.end, MapAssoc::Before);
+                for (si, s) in chunk.spans.iter().enumerate() {
+                    if si & 63 == 63 && !checkpoint() {
+                        return None;
+                    }
+                    let start = index.map_pos(chunk.base + s.start, MapAssoc::After);
+                    let end = index.map_pos(chunk.base + s.end, MapAssoc::Before);
                     if start < end {
                         out.push(HighlightSpan { start, end, ..*s });
                     }
                 }
             }
         }
-        out
+        Some(out)
+    }
+    pub(super) fn map_in_place(&mut self, desc: &ChangeDesc) {
+        let Some(first_change) = desc.iter_changed_ranges().next() else {
+            return;
+        };
+        let start_idx = self
+            .chunks
+            .partition_point(|c| c.base + c.spans.last().unwrap().end < first_change.old_from);
+        if start_idx >= self.chunks.len() {
+            return;
+        }
+        self.flat = OnceLock::new();
+        let mut sections = SectionCursor::new(desc.sections());
+        let mut endpoints = desc.map_cursor();
+        let mut write = start_idx;
+        let mut rebuilt_any = false;
+        for read in start_idx..self.chunks.len() {
+            let base = self.chunks[read].base;
+            let end = base + self.chunks[read].spans.last().unwrap().end;
+            if let Some(new_base) = sections.map_untouched_chunk(base, end) {
+                self.chunks[read].base = new_base;
+                if write != read {
+                    self.chunks.swap(write, read);
+                }
+                write += 1;
+            } else {
+                rebuilt_any = true;
+                let spans = Arc::make_mut(&mut self.chunks[read].spans);
+                let mut new_base = None;
+                let mut affects_metrics = false;
+                let mut out_len = 0;
+                for i in 0..spans.len() {
+                    let s = spans[i];
+                    let start = endpoints.map_pos(base + s.start, MapAssoc::After);
+                    let end = endpoints.map_pos(base + s.end, MapAssoc::Before);
+                    if start < end {
+                        let chunk_base = *new_base.get_or_insert(start);
+                        affects_metrics |= s.style == crate::StyleClass::MetricAffecting;
+                        spans[out_len] = HighlightSpan {
+                            start: start - chunk_base,
+                            end: end - chunk_base,
+                            ..s
+                        };
+                        out_len += 1;
+                    }
+                }
+                spans.truncate(out_len);
+                if let Some(chunk_base) = new_base {
+                    self.chunks[read].base = chunk_base;
+                    self.chunks[read].affects_metrics = affects_metrics;
+                    if write != read {
+                        self.chunks.swap(write, read);
+                    }
+                    write += 1;
+                }
+            }
+        }
+        self.chunks.truncate(write);
+        if rebuilt_any && self.affects_metrics {
+            self.affects_metrics = self.chunks.iter().any(|c| c.affects_metrics);
+        }
+    }
+    /// Splices `patch` (covering `range`) into `self`, sharing all untouched prefix
+    /// and suffix chunks via `Arc::clone`. Returns `Ok(None)` if any existing span crosses
+    /// `range.start` or `range.end` or if any patch span escapes `range`, and `Err(())` if
+    /// `checkpoint` cancels the operation.
+    pub(super) fn splice_budgeted(
+        &self,
+        range: std::ops::Range<usize>,
+        patch: &Self,
+        checkpoint: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Self>, ()> {
+        if range.start > range.end {
+            return Ok(None);
+        }
+        for (i, s) in patch.iter().enumerate() {
+            if i & 63 == 63 && !checkpoint() {
+                return Err(());
+            }
+            if s.start < range.start || s.end > range.end {
+                return Ok(None);
+            }
+        }
+        let left_full = self
+            .chunks
+            .partition_point(|c| c.base + c.spans.last().unwrap().end <= range.start);
+        let right_idx = self
+            .chunks
+            .partition_point(|c| c.base + c.spans.last().unwrap().end <= range.end);
+        let right_tail_start = if let Some(c) = self.chunks.get(right_idx)
+            && c.base < range.end
+        {
+            right_idx + 1
+        } else {
+            right_idx
+        };
+        let cap =
+            left_full + patch.chunks.len() + self.chunks.len().saturating_sub(right_tail_start) + 2;
+        let mut out = Self {
+            chunks: Vec::with_capacity(cap),
+            affects_metrics: false,
+            flat: OnceLock::new(),
+        };
+        for (i, c) in self.chunks[..left_full].iter().enumerate() {
+            if i & 63 == 0 && !checkpoint() {
+                return Err(());
+            }
+            out.affects_metrics |= c.affects_metrics;
+            out.chunks.push(c.clone());
+        }
+        if let Some(c) = self.chunks.get(left_full)
+            && c.base < range.start
+        {
+            for s in c.spans.iter() {
+                let start = c.base + s.start;
+                let end = c.base + s.end;
+                if start < range.start && end > range.start {
+                    return Ok(None);
+                }
+                if end <= range.start {
+                    out.push(HighlightSpan { start, end, ..*s });
+                }
+            }
+        }
+        for (i, c) in patch.chunks.iter().enumerate() {
+            if i & 63 == 0 && !checkpoint() {
+                return Err(());
+            }
+            out.affects_metrics |= c.affects_metrics;
+            out.chunks.push(c.clone());
+        }
+        if let Some(c) = self.chunks.get(right_idx)
+            && c.base < range.end
+        {
+            for s in c.spans.iter() {
+                let start = c.base + s.start;
+                let end = c.base + s.end;
+                if start < range.end && end > range.end {
+                    return Ok(None);
+                }
+                if start >= range.end {
+                    out.push(HighlightSpan { start, end, ..*s });
+                }
+            }
+        }
+        for (i, c) in self.chunks[right_tail_start..].iter().enumerate() {
+            if i & 63 == 0 && !checkpoint() {
+                return Err(());
+            }
+            out.affects_metrics |= c.affects_metrics;
+            out.chunks.push(c.clone());
+        }
+        Ok(Some(out))
     }
 }
 

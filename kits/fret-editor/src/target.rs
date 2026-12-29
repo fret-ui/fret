@@ -270,6 +270,10 @@ impl EditorView {
         }
         // Do not re-expose a previously protected publication before a fresh
         // layout. Cancelled marked text must never survive a privacy transition.
+        self.frame.prepared_privacy = None;
+        for (_, _, layer) in &mut self.extensions.layers {
+            layer.invalidate_prepared_text();
+        }
         self.frame.map = Default::default();
         self.frame.completion = Default::default();
         self.frame.protected = true;
@@ -1260,6 +1264,12 @@ impl PreparedViewportSnapshot {
                 base = s
                     .paragraph
                     .collect_semantic_runs_at_line(s.origin, base, &mut scratch);
+                let synthetic_only = s.source.is_empty()
+                    && !s.map.runs.is_empty()
+                    && s.map
+                        .runs
+                        .iter()
+                        .all(|run| matches!(run.kind, TransformKind::Ghost | TransformKind::Inlay));
                 for (index, original) in scratch.drain(..).enumerate() {
                     // The byte-window API groups contiguous source and preedit fragments on
                     // one visual line. AccessKit needs distinct identities for each transform.
@@ -1272,6 +1282,28 @@ impl PreparedViewportSnapshot {
                         first,
                         accesskit,
                     };
+                    if synthetic_only {
+                        // A logical empty line owns one caret stop even when a
+                        // synthetic label wraps into multiple visual lines.
+                        if index == 0
+                            && let Some(mut stop) = line.fragment(0..0, None)
+                        {
+                            let affinity = if selection.head == s.source.start {
+                                selection.affinity
+                            } else {
+                                VisualAffinity::Downstream
+                            };
+                            let (bounds, row) = s
+                                .caret_line(s.source.start, affinity)
+                                .unwrap_or((original.bounds, 0));
+                            stop.visual = s.visual_start + row;
+                            stop.run.line = first + row;
+                            stop.run.bounds = bounds;
+                            stop.run.bounds.width = 0.;
+                            runs.push(stop);
+                        }
+                        continue;
+                    }
                     if original.bytes.is_empty()
                         || !accesskit
                             && !s.map.runs.iter().any(|r| {

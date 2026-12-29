@@ -120,7 +120,9 @@ impl UnifiedInlineDiffView {
             }
         }
         let stats = Rc::new(Cell::default());
+        let handles = Handles::attach(target, doc.clone(), false, ns, true, theme);
         let layer = Overlay {
+            lifetime: Rc::downgrade(&handles.lifetime),
             ns,
             theme,
             doc: doc.clone(),
@@ -137,7 +139,6 @@ impl UnifiedInlineDiffView {
                 ..Default::default()
             },
         };
-        let handles = Handles::attach(target, doc.clone(), false, ns, true, theme);
         Ok(Self {
             ns,
             doc,
@@ -215,6 +216,7 @@ struct Paragraphs {
     stats: Rc<Cell<InlineCacheStats>>,
 }
 struct Shape<'a> {
+    private: bool,
     doc: &'a DiffDocument,
     style: &'a TextStyle,
     scale: f32,
@@ -232,6 +234,7 @@ struct Piece {
     range: Range<usize>,
     column: usize,
     extent: f32,
+    measured: bool,
 }
 impl Paragraphs {
     fn show(
@@ -282,6 +285,7 @@ impl Paragraphs {
             let mut text = ShapedParagraph::default();
             cache.shape_paragraph(
                 &ParagraphShapeRequest::new(display, shape.style.clone())
+                    .with_private(shape.private)
                     .with_max_width(shape.width)
                     .with_scale_factor(shape.scale),
                 &mut text,
@@ -315,6 +319,7 @@ impl Paragraphs {
 }
 #[derive(Default)]
 struct Layout {
+    private: bool,
     style: Option<TextStyle>,
     width: Option<f32>,
     scale: f32,
@@ -419,6 +424,7 @@ impl Shape<'_> {
     }
 }
 struct Overlay {
+    lifetime: std::rc::Weak<()>,
     ns: Namespace,
     doc: Rc<DiffDocument>,
     binding: EditorAttachment,
@@ -518,6 +524,19 @@ impl Overlay {
 }
 
 impl EditorLayer for Overlay {
+    fn invalidate_prepared_text(&mut self) {
+        self.paragraphs.visible.clear();
+        self.paragraphs.entries.clear();
+        self.layout.style = None;
+        self.paragraphs.stats.set(InlineCacheStats {
+            hits: self.paragraphs.stats.get().hits,
+            misses: self.paragraphs.stats.get().misses,
+            ..Default::default()
+        });
+    }
+    fn is_retired(&self) -> bool {
+        self.lifetime.strong_count() == 0
+    }
     fn prepare(&mut self, frame: &mut LayerPreparation<'_>, cache: &mut TextLayoutCache) {
         if !self.binding.is_current() {
             return;
@@ -530,6 +549,7 @@ impl EditorLayer for Overlay {
             .word_wrap
             .then(|| (code.width - cfg.code_padding_left - cfg.code_padding_right).max(32.));
         let shape = Shape {
+            private: frame.is_protected(),
             doc: &self.doc,
             style: frame.style(),
             scale: frame.scale(),
@@ -540,6 +560,7 @@ impl EditorLayer for Overlay {
         };
         let layout = &mut self.layout;
         if !self.labels[0].is_compatible_with(cache)
+            || layout.private != shape.private
             || layout.style.as_ref() != Some(shape.style)
             || layout.width != width
             || layout.scale != shape.scale
@@ -547,6 +568,7 @@ impl EditorLayer for Overlay {
         {
             self.height = height;
             *layout = Layout {
+                private: shape.private,
                 style: Some(shape.style.clone()),
                 width,
                 scale: shape.scale,
@@ -684,6 +706,12 @@ impl EditorLayer for Overlay {
                 if y > code.y + code.height + height {
                     break;
                 }
+                let estimate = ext.line_height(index);
+                let offscreen = y + estimate <= code.y || y >= code.y + code.height;
+                if offscreen && ext.measured(index) {
+                    y += estimate;
+                    continue;
+                }
                 let line = h.base_lines.start + index;
                 let range = if self.doc.truncated {
                     0..0
@@ -700,7 +728,22 @@ impl EditorLayer for Overlay {
                             .unwrap()
                             .chunks()
                             .any(|s| s.contains('\t')));
+                let mut deferred = false;
+                let mut grant = || {
+                    if frame.take_offscreen_measurement() {
+                        return true;
+                    }
+                    deferred = true;
+                    if !frame.is_read_only() && cfg.max_off_viewport_measurements_per_frame > 0 {
+                        frame.request_frame();
+                    }
+                    false
+                };
                 let (w, measured) = if !chunked {
+                    if offscreen && !grant() {
+                        y += estimate;
+                        continue;
+                    }
                     let piece = Piece {
                         source_bytes: range.len(),
                         range,
@@ -735,6 +778,15 @@ impl EditorLayer for Overlay {
                             } else {
                                 [x + offset, y]
                             };
+                            // A visible logical row can still have prefetch pieces
+                            // beyond either edge of the two-dimensional viewport.
+                            let visible = offset + piece.extent > start
+                                && offset < end
+                                && (width.is_some() || !offscreen);
+                            if !visible && (piece.measured || !grant()) {
+                                offset += piece.extent;
+                                continue;
+                            }
                             let more = n + 1 < len && offset + piece.extent < end;
                             if piece.source_bytes > remaining
                                 || more
@@ -762,6 +814,7 @@ impl EditorLayer for Overlay {
                                     origin,
                                 );
                                 piece.extent = if width.is_some() { m } else { w };
+                                piece.measured = true;
                             }
                         }
                         offset += piece.extent;
@@ -772,10 +825,16 @@ impl EditorLayer for Overlay {
                         (offset, height)
                     }
                 };
+                // A deferred prefetch must not turn an offscreen row into a
+                // settled one. Keep its previous estimate until the next grant.
+                if offscreen && deferred {
+                    y += estimate;
+                    continue;
+                }
                 if width.is_none() {
                     layout.set_width(line, w);
                 }
-                if ext.line_height(index) != measured {
+                if !ext.measured(index) || ext.line_height(index) != measured {
                     ext.set_line_height(index, measured);
                 }
                 y += measured;

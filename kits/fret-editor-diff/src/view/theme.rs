@@ -97,14 +97,16 @@ impl DiffTheme {
             reject: action(0xF8E8EA, 0xC88A90, 0x883A42),
         }
     }
-    pub(super) fn resolve(custom: Option<Self>, f: &PreparedViewportSnapshot) -> Self {
-        custom.unwrap_or_else(|| {
-            let color = f.theme().background;
-            if 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b > 0.35 {
-                Self::light()
-            } else {
-                Self::dark()
-            }
-        })
+    /// Use an explicit palette or follow the editor background luminance.
+    pub fn resolve(custom: Option<Self>, f: &PreparedViewportSnapshot) -> Self {
+        custom.unwrap_or_else(|| Self::for_background(f.theme().background))
+    }
+    /// Choose a palette before the first frame of an editor is published.
+    pub fn for_background(color: Color) -> Self {
+        if 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b > 0.35 {
+            Self::light()
+        } else {
+            Self::dark()
+        }
     }
 }

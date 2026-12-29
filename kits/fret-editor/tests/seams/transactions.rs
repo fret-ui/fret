@@ -1046,3 +1046,38 @@ fn evicted_receipts_settle_even_beyond_the_stale_id_limit() {
         ));
     }
 }
+
+#[test]
+fn settlement_rejects_reentrant_store_borrows_before_inspecting_handles() {
+    let (store, mut v) = host("");
+    let (_other, mut foreign) = host("");
+    let submit = |v: &mut EditorView| {
+        v.start_completion(snippet());
+        v.commit_completion_with_outcome(0).unwrap();
+        proposed(v)
+    };
+    let stale = submit(&mut v);
+    v.settle_host_proposal(stale.proposal_id(), HostSettlementDecision::Rejected)
+        .unwrap();
+    let valid = submit(&mut v);
+    let foreign = submit(&mut foreign);
+    for p in [&stale, &foreign, &valid] {
+        let mut check = || {
+            assert!(matches!(
+                v.settle_host_proposal(p.proposal_id(), approve(p)),
+                Err(TransactionError::InvalidHandle)
+            ))
+        };
+        let shared = store.borrow();
+        check();
+        drop(shared);
+        let exclusive = store.borrow_mut();
+        check();
+        drop(exclusive);
+    }
+    assert!(matches!(
+        v.settle_host_proposal(valid.proposal_id(), approve(&valid)),
+        Ok(TransactionOutcome::Committed(_))
+    ));
+    assert_eq!(v.revision(), 1);
+}

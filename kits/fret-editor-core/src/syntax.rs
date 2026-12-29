@@ -2323,6 +2323,204 @@ struct LexicalCheckpoint {
     header: usize,
 }
 
+const CHECKPOINT_CHUNK: usize = 128;
+
+/// Chunked, structurally shared per-line lexical checkpoints (`128` rows per chunk).
+/// Same-length edits copy only the touched 4 KiB chunk even when a painted
+/// `PreparedViewportSnapshot` retains a clone of the previous `SyntaxPassResult`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Checkpoints {
+    len: usize,
+    chunks: Vec<Arc<Vec<Option<LexicalCheckpoint>>>>,
+}
+impl Checkpoints {
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    fn get(&self, line: usize) -> Option<LexicalCheckpoint> {
+        self.chunks
+            .get(line / CHECKPOINT_CHUNK)
+            .and_then(|c| c.get(line % CHECKPOINT_CHUNK))
+            .copied()
+            .flatten()
+    }
+    fn push(&mut self, value: Option<LexicalCheckpoint>) {
+        if self
+            .chunks
+            .last()
+            .is_none_or(|c| c.len() == CHECKPOINT_CHUNK || Arc::strong_count(c) > 1)
+        {
+            self.chunks
+                .push(Arc::new(Vec::with_capacity(CHECKPOINT_CHUNK)));
+        }
+        Arc::make_mut(self.chunks.last_mut().unwrap()).push(value);
+        self.len += 1;
+    }
+    fn push_nones_budgeted(
+        &mut self,
+        mut count: usize,
+        checkpoint: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        while count > 0 {
+            if !checkpoint() {
+                return false;
+            }
+            if let Some(last) = self.chunks.last_mut()
+                && last.len() < CHECKPOINT_CHUNK
+                && Arc::strong_count(last) == 1
+            {
+                let take = count.min(CHECKPOINT_CHUNK - last.len()).min(64);
+                let new_len = last.len() + take;
+                Arc::make_mut(last).resize(new_len, None);
+                self.len += take;
+                count -= take;
+            } else {
+                let take = count.min(CHECKPOINT_CHUNK);
+                let mut v = Vec::with_capacity(take);
+                let mut rem = take;
+                while rem > 0 {
+                    if !checkpoint() {
+                        return false;
+                    }
+                    let step = rem.min(64);
+                    v.resize(v.len() + step, None);
+                    rem -= step;
+                }
+                self.chunks.push(Arc::new(v));
+                self.len += take;
+                count -= take;
+            }
+        }
+        true
+    }
+    fn extend_from_range(&mut self, src: &Self, range: Range<usize>) {
+        self.extend_from_range_budgeted(src, range, &mut || true);
+    }
+    fn extend_from_range_budgeted(
+        &mut self,
+        src: &Self,
+        range: Range<usize>,
+        checkpoint: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        let mut at = range.start;
+        while at < range.end {
+            if !checkpoint() {
+                return false;
+            }
+            let chunk_idx = at / CHECKPOINT_CHUNK;
+            let offset = at % CHECKPOINT_CHUNK;
+            let src_chunk = &src.chunks[chunk_idx];
+            let avail = (src_chunk.len() - offset).min(range.end - at);
+            if offset == 0
+                && avail == src_chunk.len()
+                && self
+                    .chunks
+                    .last()
+                    .is_none_or(|c| c.len() == CHECKPOINT_CHUNK)
+            {
+                self.chunks.push(Arc::clone(src_chunk));
+                self.len += avail;
+                at += avail;
+                continue;
+            }
+            if self
+                .chunks
+                .last()
+                .is_none_or(|c| c.len() == CHECKPOINT_CHUNK || Arc::strong_count(c) > 1)
+            {
+                self.chunks
+                    .push(Arc::new(Vec::with_capacity(CHECKPOINT_CHUNK)));
+            }
+            let dst = Arc::make_mut(self.chunks.last_mut().unwrap());
+            let take = avail.min(CHECKPOINT_CHUNK - dst.len()).min(64);
+            dst.extend_from_slice(&src_chunk[offset..offset + take]);
+            self.len += take;
+            at += take;
+        }
+        true
+    }
+    fn remap_budgeted(
+        &self,
+        new_len: usize,
+        runs: Option<&[(Range<usize>, Range<usize>)]>,
+        checkpoint: &mut dyn FnMut() -> bool,
+    ) -> Option<Self> {
+        if self.is_empty() {
+            return Some(Self::default());
+        }
+        let mut same_lines = false;
+        if let Some(runs) = runs
+            && self.len == new_len
+        {
+            same_lines = true;
+            for (i, (a, b)) in runs.iter().enumerate() {
+                if i & 63 == 63 && !checkpoint() {
+                    return None;
+                }
+                if a != b {
+                    same_lines = false;
+                    break;
+                }
+            }
+        }
+        if same_lines && let Some(runs) = runs {
+            let mut chunks = Vec::with_capacity(self.chunks.len());
+            for (i, c) in self.chunks.iter().enumerate() {
+                if i & 63 == 0 && !checkpoint() {
+                    return None;
+                }
+                chunks.push(Arc::clone(c));
+            }
+            let mut next = Self {
+                len: self.len,
+                chunks,
+            };
+            for (a, _) in runs {
+                let mut at = a.start;
+                while at < a.end {
+                    if !checkpoint() {
+                        return None;
+                    }
+                    let chunk_idx = at / CHECKPOINT_CHUNK;
+                    let offset = at % CHECKPOINT_CHUNK;
+                    let chunk = Arc::make_mut(&mut next.chunks[chunk_idx]);
+                    let end = (offset + (a.end - at).min(64)).min(chunk.len());
+                    chunk[offset..end].fill(None);
+                    at += end - offset;
+                }
+            }
+            return Some(next);
+        }
+        let mut next = Self {
+            len: 0,
+            chunks: Vec::with_capacity(new_len.div_ceil(CHECKPOINT_CHUNK)),
+        };
+        if let Some(runs) = runs {
+            let mut old = 0;
+            for (a, b) in runs {
+                if !next.extend_from_range_budgeted(self, old..a.start, &mut *checkpoint)
+                    || !next.push_nones_budgeted(b.end - b.start, &mut *checkpoint)
+                {
+                    return None;
+                }
+                old = a.end;
+            }
+            if !next.extend_from_range_budgeted(self, old..self.len, &mut *checkpoint) {
+                return None;
+            }
+            debug_assert_eq!(next.len, new_len);
+        } else if !next.push_nones_budgeted(new_len, &mut *checkpoint) {
+            return None;
+        }
+        Some(next)
+    }
+    fn remap(&mut self, new_len: usize, runs: Option<&[(Range<usize>, Range<usize>)]>) {
+        if let Some(next) = self.remap_budgeted(new_len, runs, &mut || true) {
+            *self = next;
+        }
+    }
+}
+
 /// Orders document captures as they arrive. Each insertion validates one range.
 /// Exact ties retain the first capture (query priority).
 #[derive(Debug)]
@@ -2460,11 +2658,22 @@ impl DocumentSyntaxBuilder {
 pub struct SyntaxPassResult {
     pub(crate) snapshot: Rope,
     language: &'static str,
-    checkpoints: Arc<Vec<Option<LexicalCheckpoint>>>,
+    checkpoints: Arc<Checkpoints>,
     spans: Arc<Tokens>,
     folds: Arc<Vec<StructuralFold>>,
     scope_headers: ScopeHeaderIndex,
 }
+/// Outcome of a cooperatively budgeted incremental syntax splice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyntaxSpliceOutcome {
+    /// Splice succeeded cleanly and produced a new pass sharing untouched token chunks.
+    Spliced(SyntaxPassResult),
+    /// A span, fold, or scope crossed the splice boundary; caller should fall back to a full pass.
+    BoundaryCrossed,
+    /// Cooperative checkpoint requested cancellation before completion.
+    Cancelled,
+}
+
 impl SyntaxPassResult {
     /// Publishes absolute spans. Later starts win, then shorter ranges, then
     /// earlier input order. Outer styles resume on both sides of inner spans.
@@ -2522,32 +2731,240 @@ impl SyntaxPassResult {
     pub fn map_with_endings(&mut self, rope: &Rope, desc: &ChangeDesc, endings: bool) {
         if endings && self.snapshot.line_count() == rope.line_count() {
             self.scope_headers = self.scope_headers.with_endings(rope);
-            self.spans = Arc::new(self.spans.map(desc));
+            if let Some(spans) = Arc::get_mut(&mut self.spans) {
+                spans.map_in_place(desc);
+            } else {
+                self.spans = Arc::new(self.spans.map(desc));
+            }
             self.snapshot = rope.clone();
             return;
         }
+        let runs = desc.line_runs_inline(&self.snapshot, rope, false);
         if !self.checkpoints.is_empty() {
-            let mut next = vec![None; rope.line_count()];
-            if let Some(runs) = desc.line_runs(&self.snapshot, rope, false) {
-                let (mut old, mut new) = (0, 0);
-                for (a, b) in runs {
-                    next[new..b.start].copy_from_slice(&self.checkpoints[old..a.start]);
-                    (old, new) = (a.end, b.end);
-                }
-                next[new..].copy_from_slice(&self.checkpoints[old..]);
-            }
-            self.checkpoints = Arc::new(next);
+            Arc::make_mut(&mut self.checkpoints).remap(rope.line_count(), runs.as_deref());
         }
-        self.scope_headers = self.scope_headers.map(&self.snapshot, rope, desc);
-        self.spans = Arc::new(self.spans.map(desc));
-        crate::fold::remap_folds(
-            Arc::make_mut(&mut self.folds),
+        self.scope_headers =
+            self.scope_headers
+                .map_with_runs(&self.snapshot, rope, desc, runs.as_deref());
+        if let Some(spans) = Arc::get_mut(&mut self.spans) {
+            spans.map_in_place(desc);
+        } else {
+            self.spans = Arc::new(self.spans.map(desc));
+        }
+        if !self.folds.is_empty()
+            && !runs.as_deref().is_some_and(|rs| {
+                crate::fold::folds_unchanged_for_runs(
+                    &self.folds,
+                    &self.snapshot,
+                    rope,
+                    desc,
+                    rs,
+                    |f| f.range,
+                )
+            })
+        {
+            crate::fold::remap_folds_with_runs(
+                Arc::make_mut(&mut self.folds),
+                &self.snapshot,
+                rope,
+                desc,
+                runs.as_deref(),
+                |f| &mut f.range,
+            );
+        }
+        self.snapshot = rope.clone();
+    }
+    /// Cooperatively rebase `self` across `desc`, yielding via `checkpoint`.
+    /// Returns `false` if cancelled (leaving `self` untouched).
+    pub fn map_budgeted(
+        &mut self,
+        rope: &Rope,
+        desc: &ChangeDesc,
+        mut checkpoint: impl FnMut() -> bool,
+    ) -> bool {
+        if !checkpoint() {
+            return false;
+        }
+        let Ok(runs) = desc.line_runs_inline_budgeted(&self.snapshot, rope, false, &mut checkpoint)
+        else {
+            return false;
+        };
+        if !checkpoint() {
+            return false;
+        }
+        let Some(scope_headers) = self.scope_headers.map_with_runs_budgeted(
             &self.snapshot,
             rope,
             desc,
-            |f| &mut f.range,
-        );
+            runs.as_deref(),
+            &mut checkpoint,
+        ) else {
+            return false;
+        };
+        let Some(spans) = self.spans.map_budgeted(desc, &mut checkpoint) else {
+            return false;
+        };
+        let unchanged_folds = if self.folds.is_empty() {
+            true
+        } else if let Some(rs) = runs.as_deref() {
+            let Ok(unchanged) = crate::fold::folds_unchanged_for_runs_budgeted(
+                &self.folds,
+                &self.snapshot,
+                rope,
+                desc,
+                rs,
+                |f| f.range,
+                &mut checkpoint,
+            ) else {
+                return false;
+            };
+            unchanged
+        } else {
+            false
+        };
+        let folds = if unchanged_folds {
+            self.folds.clone()
+        } else {
+            let Some(next) = crate::fold::remap_folds_to_vec_budgeted(
+                &self.folds,
+                &self.snapshot,
+                rope,
+                desc,
+                runs.as_deref(),
+                |f| &mut f.range,
+                &mut checkpoint,
+            ) else {
+                return false;
+            };
+            Arc::new(next)
+        };
+        let checkpoints = if self.checkpoints.is_empty() {
+            self.checkpoints.clone()
+        } else {
+            let Some(next) = self.checkpoints.remap_budgeted(
+                rope.line_count(),
+                runs.as_deref(),
+                &mut checkpoint,
+            ) else {
+                return false;
+            };
+            Arc::new(next)
+        };
+        self.scope_headers = scope_headers;
+        self.spans = Arc::new(spans);
+        self.folds = folds;
+        self.checkpoints = checkpoints;
         self.snapshot = rope.clone();
+        true
+    }
+    /// Splices a local publication covering disjoint `(byte_range, line_range)` into
+    /// a remapped publication on the same snapshot, sharing untouched token chunks.
+    /// Returns `None` if any span, fold, or scope crosses the splice boundaries.
+    pub fn splice_range(
+        &self,
+        byte_range: Range<usize>,
+        line_range: Range<usize>,
+        patch: Self,
+    ) -> Option<Self> {
+        match self.splice_range_budgeted(byte_range, line_range, patch, || true) {
+            SyntaxSpliceOutcome::Spliced(pass) => Some(pass),
+            SyntaxSpliceOutcome::BoundaryCrossed | SyntaxSpliceOutcome::Cancelled => None,
+        }
+    }
+    /// Cooperatively splices a local publication covering disjoint `(byte_range, line_range)`.
+    pub fn splice_range_budgeted(
+        &self,
+        byte_range: Range<usize>,
+        line_range: Range<usize>,
+        patch: Self,
+        mut checkpoint: impl FnMut() -> bool,
+    ) -> SyntaxSpliceOutcome {
+        if !checkpoint() {
+            return SyntaxSpliceOutcome::Cancelled;
+        }
+        if self.snapshot.id() != patch.snapshot.id()
+            || self.language != patch.language
+            || !self.checkpoints.is_empty()
+            || !patch.checkpoints.is_empty()
+            || line_range.start > line_range.end
+        {
+            return SyntaxSpliceOutcome::BoundaryCrossed;
+        }
+        let spans = match self
+            .spans
+            .splice_budgeted(byte_range, &patch.spans, &mut checkpoint)
+        {
+            Ok(Some(spans)) => spans,
+            Ok(None) => return SyntaxSpliceOutcome::BoundaryCrossed,
+            Err(()) => return SyntaxSpliceOutcome::Cancelled,
+        };
+        if !checkpoint() {
+            return SyntaxSpliceOutcome::Cancelled;
+        }
+        let scope_headers = match self.scope_headers.splice_budgeted(
+            line_range.clone(),
+            &patch.scope_headers,
+            &mut checkpoint,
+        ) {
+            Ok(Some(headers)) => headers,
+            Ok(None) => return SyntaxSpliceOutcome::BoundaryCrossed,
+            Err(()) => return SyntaxSpliceOutcome::Cancelled,
+        };
+        if !checkpoint() {
+            return SyntaxSpliceOutcome::Cancelled;
+        }
+        for (i, f) in patch.folds.iter().enumerate() {
+            if i & 63 == 63 && !checkpoint() {
+                return SyntaxSpliceOutcome::Cancelled;
+            }
+            if f.range.start_line < line_range.start || f.range.end_line >= line_range.end {
+                return SyntaxSpliceOutcome::BoundaryCrossed;
+            }
+        }
+        let prefix_len = self
+            .folds
+            .partition_point(|f| f.range.start_line < line_range.start);
+        for (i, f) in self.folds[..prefix_len].iter().enumerate() {
+            if i & 63 == 63 && !checkpoint() {
+                return SyntaxSpliceOutcome::Cancelled;
+            }
+            if f.range.end_line >= line_range.start {
+                return SyntaxSpliceOutcome::BoundaryCrossed;
+            }
+        }
+        let suffix_start = self
+            .folds
+            .partition_point(|f| f.range.start_line < line_range.end);
+        for (i, f) in self.folds[prefix_len..suffix_start].iter().enumerate() {
+            if i & 63 == 63 && !checkpoint() {
+                return SyntaxSpliceOutcome::Cancelled;
+            }
+            if f.range.end_line >= line_range.end {
+                return SyntaxSpliceOutcome::BoundaryCrossed;
+            }
+        }
+        let mut folds =
+            Vec::with_capacity(prefix_len + patch.folds.len() + (self.folds.len() - suffix_start));
+        for slice in [
+            &self.folds[..prefix_len],
+            &patch.folds[..],
+            &self.folds[suffix_start..],
+        ] {
+            for chunk in slice.chunks(64) {
+                if !checkpoint() {
+                    return SyntaxSpliceOutcome::Cancelled;
+                }
+                folds.extend_from_slice(chunk);
+            }
+        }
+        SyntaxSpliceOutcome::Spliced(Self {
+            snapshot: patch.snapshot,
+            language: self.language,
+            checkpoints: Arc::default(),
+            spans: Arc::new(spans),
+            folds: Arc::new(folds),
+            scope_headers,
+        })
     }
 }
 async fn scan_pass<G: SyntaxProvider + ?Sized>(
@@ -2582,7 +2999,7 @@ async fn scan_pass<G: SyntaxProvider + ?Sized>(
         }
         return result;
     }
-    let mut checkpoints = Vec::new();
+    let mut checkpoints = Checkpoints::default();
     let mut scanner = provider.fold_scanner();
     let mut spans = Tokens::default();
     let mut remaining = lines.start..lines.end.min(rope.line_count());
@@ -2595,7 +3012,7 @@ async fn scan_pass<G: SyntaxProvider + ?Sized>(
             let mut next = state;
             while end < remaining.end
                 && end - line < 128
-                && let Some(c) = pass.checkpoints[end]
+                && let Some(c) = pass.checkpoints.get(end)
                 && c.independent
                 && c.incoming == next
             {
@@ -2607,7 +3024,7 @@ async fn scan_pass<G: SyntaxProvider + ?Sized>(
                 let start_byte = rope.line_start_byte(line).unwrap();
                 let end_byte = rope.line_start_byte(end).unwrap_or(rope.len_bytes());
                 spans.reuse(&pass.spans, start_byte..end_byte, meter).await;
-                checkpoints.extend_from_slice(&pass.checkpoints[line..end]);
+                checkpoints.extend_from_range(&pass.checkpoints, line..end);
                 state = next;
                 remaining.start = end;
                 meter.offset.store(end_byte, Relaxed);
@@ -2622,7 +3039,8 @@ async fn scan_pass<G: SyntaxProvider + ?Sized>(
         // Fold scanners can be stateful across disjoint edits. Replay their events
         // under the step budget without sending cached rows through the lexer.
         let cached = previous.and_then(|pass| {
-            pass.checkpoints[line]
+            pass.checkpoints
+                .get(line)
                 .filter(|c| c.incoming == state)
                 .map(|c| (pass, c))
         });
@@ -2899,4 +3317,216 @@ pub enum AsyncApplyOutcome {
     },
     /// Future, invalid or otherwise unrelated result.
     InvalidRevision,
+}
+
+#[cfg(test)]
+mod budgeted_remap_tests {
+    use super::*;
+    use crate::{ChangeSet, RustGrammar, TextEdit};
+
+    #[test]
+    fn map_budgeted_cancels_mid_checkpoint_remap_without_mutating_self() {
+        let mut text = String::new();
+        for i in 0..4096 {
+            text.push_str(&format!("let v{i} = {i};\n"));
+        }
+        let old = Rope::from_text(&text);
+        let mut stepper = SyntaxStepper::new(&old, &RustGrammar);
+        let StepResult::Done(mut pass) = stepper.step(StepBudget::UNLIMITED) else {
+            panic!("lexical pass must finish");
+        };
+        assert!(!pass.checkpoints.is_empty());
+        let original = pass.clone();
+
+        // Insert a newline at the top, shifting all 4,096 checkpoints off chunk boundaries.
+        let cs = ChangeSet::from_edits(old.len_bytes(), [TextEdit::insert(0, "\n")]).unwrap();
+        let mut new = old.clone();
+        new.apply_change_set(&cs).unwrap();
+
+        // Allow enough checkpoints to pass scope/spans/folds, then cancel inside Checkpoints::remap_budgeted.
+        let mut budget = 0usize;
+        let mut cancelled_at = None;
+        loop {
+            let mut left = budget;
+            let mut probe = pass.clone();
+            if probe.map_budgeted(&new, cs.desc(), || {
+                if left == 0 {
+                    return false;
+                }
+                left -= 1;
+                true
+            }) {
+                break;
+            }
+            // Cancelled pass must leave every field untouched.
+            assert_eq!(probe, original);
+            cancelled_at = Some(budget);
+            budget += 1;
+            assert!(budget < 20_000);
+        }
+        // Checkpoints remap across 4096 lines must take at least 4096/64 = 64 checkpoint steps.
+        assert!(
+            cancelled_at.unwrap_or(0) >= 64,
+            "expected cooperative cancellation across checkpoint chunks, stopped at {cancelled_at:?}"
+        );
+        // Full budgeted remap matches unlimited map exactly.
+        let mut expected = original;
+        expected.map(&new, cs.desc());
+        assert!(pass.map_budgeted(&new, cs.desc(), || true));
+        assert_eq!(pass, expected);
+    }
+
+    #[test]
+    fn map_budgeted_meters_same_line_count_checkpoint_chunk_cloning() {
+        let mut text = String::new();
+        for i in 0..16_384 {
+            text.push_str(&format!("let v{i} = {i};\n"));
+        }
+        let old = Rope::from_text(&text);
+        let mut stepper = SyntaxStepper::new(&old, &RustGrammar);
+        let StepResult::Done(pass) = stepper.step(StepBudget::UNLIMITED) else {
+            panic!("lexical pass must finish");
+        };
+        assert!(pass.checkpoints.chunks.len() >= 128);
+        // Same-line-count edit on line 0 hits the same_lines fast path in Checkpoints::remap_budgeted.
+        let cs = ChangeSet::from_edits(old.len_bytes(), [TextEdit::replace(4, 6, "w0")]).unwrap();
+        let mut new = old.clone();
+        new.apply_change_set(&cs).unwrap();
+
+        let mut same_line_checks = 0usize;
+        let mut probe = pass.clone();
+        assert!(probe.map_budgeted(&new, cs.desc(), || {
+            same_line_checks += 1;
+            true
+        }));
+        assert!(
+            same_line_checks >= 4,
+            "same-line checkpoint copy must invoke multiple checkpoints, got {same_line_checks}"
+        );
+        // Cancelling halfway through the same-line checkpoint copy leaves `probe` untouched.
+        let limit = same_line_checks - 1;
+        let mut seen = 0usize;
+        let mut cancelled = pass.clone();
+        assert!(!cancelled.map_budgeted(&new, cs.desc(), || {
+            if seen >= limit {
+                return false;
+            }
+            seen += 1;
+            true
+        }));
+        assert_eq!(cancelled, pass);
+
+        // Directly isolate `Checkpoints::remap_budgeted` with 192 chunks and empty `runs`
+        // so chunk-reference cloning itself must fire multiple cooperative checkpoints
+        // (192 / 64 = 3 checkpoints) and abort atomically if cancelled mid-copy.
+        let mut direct_cp = Checkpoints::default();
+        for i in 0..(192 * CHECKPOINT_CHUNK) {
+            direct_cp.push(Some(LexicalCheckpoint {
+                independent: true,
+                incoming: 0,
+                outgoing: 0,
+                header: i,
+            }));
+        }
+        assert_eq!(direct_cp.chunks.len(), 192);
+        let mut copy_checks = 0usize;
+        let rebuilt = direct_cp.remap_budgeted(direct_cp.len, Some(&[]), &mut || {
+            copy_checks += 1;
+            true
+        });
+        assert!(rebuilt.is_some());
+        assert!(
+            copy_checks >= 3,
+            "192-chunk same-line copy must meter every 64 chunks, got {copy_checks}"
+        );
+        let mut cancel_seen = 0usize;
+        let aborted = direct_cp.remap_budgeted(direct_cp.len, Some(&[]), &mut || {
+            cancel_seen += 1;
+            cancel_seen < 2
+        });
+        assert!(
+            aborted.is_none(),
+            "cancelling on 2nd chunk-copy checkpoint must abort"
+        );
+        assert_eq!(direct_cp.chunks.len(), 192);
+
+        // Separately isolate same-line-count `runs` equivalence scanning with 192 runs.
+        let many_runs: Vec<(Range<usize>, Range<usize>)> = (0..192)
+            .map(|i| (i * 2..i * 2 + 1, i * 2..i * 2 + 1))
+            .collect();
+        let mut run_checks = 0usize;
+        let mut tiny_cp = Checkpoints::default();
+        for i in 0..400 {
+            tiny_cp.push(Some(LexicalCheckpoint {
+                independent: true,
+                incoming: 0,
+                outgoing: 0,
+                header: i,
+            }));
+        }
+        assert!(
+            tiny_cp
+                .remap_budgeted(tiny_cp.len, Some(&many_runs), &mut || {
+                    run_checks += 1;
+                    true
+                })
+                .is_some()
+        );
+        assert!(
+            run_checks >= 3,
+            "192 same-line runs must meter equivalence scanning every 64 runs, got {run_checks}"
+        );
+    }
+
+    #[test]
+    fn map_budgeted_meters_deep_shared_end_scopes_and_sparse_prefix_edits() {
+        use crate::{ScopeHeader, ScopeHeaderKind};
+        let mut text = String::new();
+        for i in 0..600 {
+            text.push_str(&format!("line_{i:04}();\n"));
+        }
+        let old = Rope::from_text(&text);
+        let mut scopes = Vec::new();
+        // 256 nested scopes all closing on line 300, followed by a disjoint scope on 400..500.
+        for i in 0..256 {
+            scopes.push(ScopeHeader::new(i, 300, ScopeHeaderKind::Block));
+        }
+        scopes.push(ScopeHeader::new(400, 500, ScopeHeaderKind::Function));
+        let mut builder = DocumentSyntaxBuilder::new(old.clone(), "rust");
+        builder.highlight(HighlightSpan::new(
+            old.line_start_byte(550).unwrap(),
+            old.line_start_byte(550).unwrap() + 4,
+            crate::HighlightTokenKind::Keyword,
+        ));
+        builder.fold(StructuralFold::new(500, 580, crate::FoldKind::Block));
+        for scope in scopes {
+            builder.scope_header(scope);
+        }
+        let pass = builder.finish(|| true).unwrap();
+        // 200 disjoint prefix edits before the sparse tail token & fold.
+        let edits: Vec<_> = (0..200)
+            .map(|i| {
+                let at = old.line_start_byte(i * 2).unwrap();
+                TextEdit::insert(at, "x")
+            })
+            .collect();
+        let cs = ChangeSet::from_edits(old.len_bytes(), edits).unwrap();
+        let mut new = old.clone();
+        new.apply_change_set(&cs).unwrap();
+
+        let mut checkpoints = 0usize;
+        let mut mapped = pass.clone();
+        assert!(mapped.map_budgeted(&new, cs.desc(), || {
+            checkpoints += 1;
+            true
+        }));
+        // 200 edits + 256 nested scope pops + 257 scopes must trigger multiple checkpoints.
+        assert!(
+            checkpoints >= 10,
+            "expected inner pop/index checkpoints >= 10, got {checkpoints}"
+        );
+        let mut expected = pass;
+        expected.map(&new, cs.desc());
+        assert_eq!(mapped, expected);
+    }
 }

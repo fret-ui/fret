@@ -39,7 +39,7 @@ fn insert<T>(slots: &mut Vec<Slot<T>>, value: T) -> (usize, u64) {
 }
 type Observer = Box<dyn Fn(&EditorStore, &StoreDelta)>;
 /// Process-unique owner of a document key namespace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StoreId(u64);
 impl Default for StoreId {
     fn default() -> Self {
@@ -482,7 +482,7 @@ impl EditorStore {
                 .proposal_seq
                 .checked_add(1)
                 .ok_or(TransactionError::StaleRevision)?;
-            let proposal_id = ProposalId(self.proposal_seq);
+            let proposal_id = ProposalId(self.id, self.proposal_seq);
             let p = ProposedTransaction {
                 receipt: Default::default(),
                 proposal_id,
@@ -695,6 +695,9 @@ impl EditorStore {
         id: ProposalId,
         decision: HostSettlementDecision,
     ) -> Result<TransactionOutcome, TransactionError> {
+        if id.store_id() != self.id {
+            return Err(TransactionError::InvalidHandle);
+        }
         let (index, d) = self
             .docs
             .iter()
@@ -702,24 +705,24 @@ impl EditorStore {
             .filter_map(|(i, slot)| Some((i, slot.value.as_ref()?)))
             .find(|(_, d)| d.pending.contains_key(&id) || d.stale.contains_key(&id))
             .ok_or(TransactionError::InvalidHandle)?;
+        let p = d.pending.get(&id).ok_or(TransactionError::StaleRevision)?;
         let HostSettlementDecision::Applied {
             canonical,
             revision,
         } = decision
         else {
             let d = self.docs[index].value.as_mut().unwrap();
-            d.stale.remove(&id);
             let outcome = match decision {
                 HostSettlementDecision::Rejected => TransactionOutcome::Rejected,
                 HostSettlementDecision::Superseded => TransactionOutcome::Superseded,
                 _ => TransactionOutcome::Unchanged,
             };
-            if let Some(p) = d.pending.remove(&id) {
-                p.record_settlement(&outcome);
-            }
+            d.pending
+                .remove(&id)
+                .expect("validated proposal")
+                .record_settlement(&outcome);
             return Ok(outcome);
         };
-        let p = d.pending.get(&id).ok_or(TransactionError::StaleRevision)?;
         let (doc, source, depth) = (p.doc, p.source, p.depth);
         if revision <= p.base_revision {
             return Err(TransactionError::StaleRevision);

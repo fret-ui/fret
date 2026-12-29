@@ -100,6 +100,7 @@ pub struct BlockBand {
     pub(crate) owner: BlockOwnerId,
     pub(crate) placement: BlockPlacement,
     pub(crate) order: i32,
+    pub(crate) secondary_order: u64,
     pub(crate) height: f64,
     pub(crate) kind: BlockBandKind,
     pub(crate) hide_when_folded: bool,
@@ -129,6 +130,7 @@ impl BlockBand {
                 placement,
                 height,
                 order: 0,
+                secondary_order: 0,
                 kind: BlockBandKind::Content,
                 hide_when_folded: true,
             })
@@ -136,6 +138,11 @@ impl BlockBand {
     /// Set stacking priority.
     pub fn with_order(mut self, order: i32) -> Self {
         self.order = order;
+        self
+    }
+    /// Order peers of equal priority independently of allocation identity.
+    pub fn with_secondary_order(mut self, key: u64) -> Self {
+        self.secondary_order = key;
         self
     }
     /// Choose intrinsic content or alignment padding.
@@ -168,6 +175,10 @@ impl BlockBand {
     pub fn height(&self) -> f32 {
         self.height as f32
     }
+    /// Exact reserved height in `f64` pixels.
+    pub fn height_f64(&self) -> f64 {
+        self.height
+    }
     /// Height category.
     pub fn kind(&self) -> BlockBandKind {
         self.kind
@@ -180,11 +191,16 @@ impl BlockBand {
 /// Frozen band geometry in surface coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PreparedBand {
+    pub(crate) top: f64,
     pub(crate) band: BlockBand,
     pub(crate) rect: Rect,
     pub(crate) clipped_rect: Rect,
 }
 impl PreparedBand {
+    /// Exact surface Y for positioning virtual content deep inside a tall band.
+    pub fn top(&self) -> f64 {
+        self.top
+    }
     /// Source band.
     pub fn band(&self) -> BlockBand {
         self.band
@@ -438,10 +454,20 @@ pub struct TransformRun {
     pub(crate) kind: TransformKind,
     pub(crate) hint: Option<usize>,
     pub(crate) decoration: Option<PaintStyle>,
+    pub(crate) inline_owner: Option<BlockOwnerId>,
+    pub(crate) inline_label: Option<(u64, Range<usize>)>,
 }
 impl TransformRun {
     pub(crate) fn is_source(&self) -> bool {
         matches!(self.kind, TransformKind::Text | TransformKind::Tab)
+    }
+    /// Extension namespace owning this inlay run, if any.
+    pub const fn inline_owner(&self) -> Option<BlockOwnerId> {
+        self.inline_owner
+    }
+    /// Identity and display bytes of a named inlay label, excluding any trailing object.
+    pub fn inline_label(&self) -> Option<(u64, Range<usize>)> {
+        self.inline_label.clone()
     }
     /// Source interval.
     pub fn document(&self) -> Range<usize> {
@@ -466,6 +492,7 @@ pub struct TransformMap {
     pub(crate) runs: Vec<TransformRun>,
     pub(crate) start: usize,
     pub(crate) preedit_tabs: Vec<Range<usize>>,
+    pub(crate) inline_box_owners: Vec<(Option<BlockOwnerId>, u64)>,
 }
 impl TransformMap {
     // The document sees one lossy splice. Inside the splice native services
@@ -561,7 +588,37 @@ impl TransformMap {
             kind,
             hint,
             decoration: None,
+            inline_owner: None,
+            inline_label: None,
             display: from..end,
+        });
+    }
+    /// Visits every inline box geometry in this paragraph, yielding each box's optional
+    /// owning [`BlockOwnerId`], caller-supplied `inline_id` (or source byte default), and
+    /// paragraph-local rectangle.
+    pub fn inline_boxes(
+        &self,
+        paragraph: &ShapedParagraph,
+        mut emit: impl FnMut(Option<BlockOwnerId>, u64, Rect),
+    ) {
+        paragraph.inline_boxes(|slot, rect| {
+            if let Some(&(box_owner, id)) = self.inline_box_owners.get(slot as usize) {
+                emit(box_owner, id, rect);
+            }
+        });
+    }
+    /// Visits only the inline box geometries belonging to `owner`, yielding each box's
+    /// caller-supplied `inline_id` and paragraph-local rectangle.
+    pub fn inline_boxes_for_owner(
+        &self,
+        owner: BlockOwnerId,
+        paragraph: &ShapedParagraph,
+        mut emit: impl FnMut(u64, Rect),
+    ) {
+        self.inline_boxes(paragraph, |box_owner, id, rect| {
+            if box_owner == Some(owner) {
+                emit(id, rect);
+            }
         });
     }
     /// Map an absolute source range inside this paragraph to display bytes.
@@ -635,6 +692,17 @@ impl ParagraphSlot {
         };
         let at = self.map.map(p, b, false);
         self.display_caret(at, a)
+    }
+    pub(crate) fn caret_line(
+        &self,
+        byte: usize,
+        affinity: VisualAffinity,
+    ) -> Option<(Rect, usize)> {
+        let caret = self.caret(byte, affinity)?;
+        let lines = self.paragraph.visual_lines();
+        let row = lines
+            .partition_point(|l| l.y_range.end <= caret.y - self.origin[1] + caret.height * 0.5);
+        Some((caret, row.min(lines.len().saturating_sub(1))))
     }
     pub fn display_caret(&self, p: usize, a: VisualAffinity) -> Option<Rect> {
         self.paragraph
@@ -751,6 +819,9 @@ impl ShapedParagraphCache {
         slot.map.text.clone_from(&map.text);
         slot.map.runs.clone_from(&map.runs);
         slot.map.preedit_tabs.clone_from(&map.preedit_tabs);
+        slot.map
+            .inline_box_owners
+            .clone_from(&map.inline_box_owners);
         slot.map.start = map.start;
         slot.metrics.clone_from(metrics);
         i
@@ -820,6 +891,10 @@ impl DisplayMap {
     ) -> impl Iterator<Item = (usize, &TransformMap, &ShapedParagraph, [f32; 2])> {
         self.rows()
             .map(|s| (s.line, &s.map, &s.paragraph, s.origin))
+    }
+    /// Number of resolved text paint spans retained by visible paragraphs.
+    pub fn paint_span_count(&self) -> usize {
+        self.rows().map(|s| s.paint.len()).sum()
     }
     /// Active wrap contract of a resident line.
     pub fn wrap_mode(&self, line: usize) -> Option<LineWrapMode> {
@@ -893,6 +968,7 @@ pub struct PreparedViewportSnapshot {
     pub(crate) columns: Vec<Rect>,
     pub(crate) bars: Vec<(Rect, Color)>,
     pub(crate) overview: Vec<OverviewMarker>,
+    pub(crate) owner_overview: OwnerOverview,
     pub(crate) minimap: MinimapMetrics,
     pub(crate) minimap_lines: Vec<usize>,
     pub(crate) active_line: usize,
@@ -901,6 +977,7 @@ pub struct PreparedViewportSnapshot {
     pub(crate) numbers: bool,
     pub(crate) window: Range<usize>,
     pub(crate) protected: bool,
+    pub(crate) prepared_privacy: Option<bool>,
     pub(crate) stamp: fret_core::text::TextInputStamp,
     pub(crate) incarnation: u64,
 }
@@ -1017,7 +1094,7 @@ impl PreparedViewportSnapshot {
     }
     /// Cached ruler markers in document order.
     pub fn overview_markers(&self) -> &[OverviewMarker] {
-        &self.overview
+        self.owner_overview.markers(&self.overview)
     }
     /// Deterministic frame counters.
     pub fn telemetry(&self) -> &EditorFrameTelemetry {

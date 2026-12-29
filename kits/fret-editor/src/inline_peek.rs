@@ -13,7 +13,7 @@ use std::{cell::RefCell, rc::Rc};
 pub struct LayerLabel {
     text: String,
     paragraph: ShapedParagraph,
-    key: Option<(FontScope, f32, f32, bool)>,
+    key: Option<(FontScope, f32, f32, bool, bool)>,
 }
 impl std::fmt::Debug for LayerLabel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -38,7 +38,18 @@ impl LayerLabel {
     }
     /// Cache the shaped label until text, scale or font scope changes.
     pub fn prepare(&mut self, cache: &mut TextLayoutCache, scale: f32, size: f32, bold: bool) {
-        let key = (cache.font_scope(), scale, size, bold);
+        self.prepare_with_privacy(cache, scale, size, bold, false);
+    }
+    /// Shape a caption using the parent surface's glyph storage policy.
+    pub fn prepare_with_privacy(
+        &mut self,
+        cache: &mut TextLayoutCache,
+        scale: f32,
+        size: f32,
+        bold: bool,
+        private: bool,
+    ) {
+        let key = (cache.font_scope(), scale, size, bold, private);
         if self.key == Some(key) {
             return;
         }
@@ -50,10 +61,17 @@ impl LayerLabel {
             }
         });
         cache.shape_paragraph(
-            &ParagraphShapeRequest::new(&self.text, style).with_scale_factor(scale),
+            &ParagraphShapeRequest::new(&self.text, style)
+                .with_private(private)
+                .with_scale_factor(scale),
             &mut self.paragraph,
         );
         self.key = Some(key);
+    }
+    /// Drop the shaped caption without discarding its source label.
+    pub fn invalidate_prepared_text(&mut self) {
+        self.key = None;
+        self.paragraph = ShapedParagraph::default();
     }
     /// Logical caption width.
     pub fn width(&self) -> f32 {
@@ -260,14 +278,12 @@ impl InlinePeekSession {
     }
 }
 impl EditorView {
-    /// Find an unused owner whose numeric ID is also free for a block.
+    /// Find an unused owner whose numeric ID is also free across bands, widths,
+    /// owner decorations, incremental inline marks, overview ticks, and layers.
     pub fn fresh_band_owner(&self) -> BlockOwnerId {
         loop {
-            let id = fresh_id();
-            let owner = BlockOwnerId::new(id);
-            if self.block_band(BlockId::new(id)).is_none()
-                && self.block_bands(owner).next().is_none()
-            {
+            let owner = BlockOwnerId::new(fresh_id());
+            if !self.is_band_owner_in_use(owner) {
                 return owner;
             }
         }
@@ -307,11 +323,12 @@ impl EditorLayer for InlinePeekChromeLayer {
             return;
         };
         for (i, label) in self.labels.iter_mut().enumerate() {
-            label.prepare(
+            label.prepare_with_privacy(
                 cache,
                 frame.scale(),
                 [13., 12., 11., 16., 16., 18.][i],
                 i == 0,
+                frame.is_protected(),
             );
         }
         let b = self.config.border_width;

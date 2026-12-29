@@ -61,6 +61,7 @@ strip = "symbols"
 
 [features]
 fret = ["dep:fret-a11y", "dep:fret-base", "dep:fret-canvas", "dep:fret-compiler", "dep:fret-core", "dep:fret-data", "dep:fret-game", "dep:fret-grid", "dep:fret-host", "dep:fret-loader", "dep:fret-render", "dep:fret-wgpu", "dep:accesskit", "dep:accesskit_consumer", "dep:cpu-time", "dep:font-test-data", "dep:png", "dep:pollster", "dep:smol_str", "dep:ttf-noto-sans", "dep:wgpu"]
+editor = ["fret", "dep:fret-editor-core", "dep:fret-editor", "dep:fret-editor-diff", "dep:fret-editor-ai", "dep:fret-editor-treesitter", "dep:tree-sitter-rust"]
 gui_cpu = ["fret", "dep:fret-cpu"]
 egui = ["dep:egui", "dep:accesskit", "dep:accesskit_consumer", "dep:ttf-noto-sans"]
 bevy_ui = ["dep:bevy", "dep:ttf-noto-sans"]
@@ -85,6 +86,12 @@ fret-compiler = { version = "0.1.0", path = "../../crates/fret-compiler", option
 fret-core = { version = "0.1.0", path = "../../crates/fret-core", optional = true }
 fret-cpu = { version = "0.1.0", path = "../../crates/fret-cpu", optional = true }
 fret-data = { version = "0.1.0", path = "../../crates/fret-data", default-features = false, features = ["hot-reload"], optional = true }
+fret-editor-core = { version = "0.1.0", path = "../../kits/fret-editor-core", optional = true }
+fret-editor = { version = "0.1.0", path = "../../kits/fret-editor", optional = true }
+fret-editor-diff = { version = "0.1.0", path = "../../kits/fret-editor-diff", features = ["editor-view"], optional = true }
+fret-editor-ai = { version = "0.1.0", path = "../../kits/fret-editor-ai", features = ["editor-view"], optional = true }
+fret-editor-treesitter = { version = "0.1.0", path = "../../kits/fret-editor-treesitter", default-features = false, optional = true }
+tree-sitter-rust = { version = "0.24", optional = true }
 fret-game = { version = "0.1.0", path = "../../kits/fret-game", optional = true }
 fret-grid = { version = "0.1.0", path = "../../kits/fret-grid", optional = true }
 fret-host = { version = "0.1.0", path = "../../crates/fret-host", default-features = false, features = ["backend-wgpu", "devtools"], optional = true }
@@ -119,6 +126,11 @@ required-features = ["bevy_ui"]
 name = "gui-bench"
 path = "src/bin/gui_bench.rs"
 required-features = ["fret"]
+
+[[bin]]
+name = "editor-bench"
+path = "src/bin/editor_bench.rs"
+required-features = ["editor"]
 
 [[bin]]
 name = "profile-bench"

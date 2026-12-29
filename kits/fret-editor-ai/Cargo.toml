@@ -1,0 +1,36 @@
+[package]
+name = "fret-editor-ai"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Streaming edit proposals, anchored citations and optional Fret editor previews"
+readme = "README.md"
+exclude = ["/tests/"]
+
+[features]
+default = []
+gpu-tests = ["editor-view", "fret-test/golden"]
+editor-view = ["dep:fret-editor", "dep:fret-core", "dep:fret-render", "fret-editor-diff/editor-view"]
+
+[dependencies]
+fret-editor-core.workspace = true
+fret-editor-diff = { workspace = true, default-features = false }
+fret-editor = { version = "0.1.0", path = "../fret-editor", optional = true }
+fret-core = { workspace = true, optional = true }
+fret-render = { workspace = true, optional = true }
+
+[dev-dependencies]
+fret-a11y.workspace = true
+fret-base.workspace = true
+fret-data = { workspace = true, features = ["source"] }
+fret-test.workspace = true
+allocation-counter.workspace = true
+fret-cpu.workspace = true
+fret-core = { workspace = true, features = ["bundled-fonts"] }
+png.workspace = true
+
+[lints]
+workspace = true

@@ -3160,6 +3160,11 @@ dependencies = [
  "fret-core",
  "fret-cpu",
  "fret-data",
+ "fret-editor",
+ "fret-editor-ai",
+ "fret-editor-core",
+ "fret-editor-diff",
+ "fret-editor-treesitter",
  "fret-game",
  "fret-grid",
  "fret-host",
@@ -3175,6 +3180,7 @@ dependencies = [
  "slint",
  "slint-interpreter",
  "smol_str 0.3.7",
+ "tree-sitter-rust",
  "ttf-noto-sans",
  "wgpu",
 ]
@@ -3287,6 +3293,53 @@ dependencies = [
  "thiserror 2.0.24",
  "web-time",
  "wgpu",
+]
+
+[[package]]
+name = "fret-editor"
+version = "0.1.0"
+dependencies = [
+ "fret-core",
+ "fret-editor-core",
+ "fret-render",
+]
+
+[[package]]
+name = "fret-editor-ai"
+version = "0.1.0"
+dependencies = [
+ "fret-core",
+ "fret-editor",
+ "fret-editor-core",
+ "fret-editor-diff",
+ "fret-render",
+]
+
+[[package]]
+name = "fret-editor-core"
+version = "0.1.0"
+dependencies = [
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "fret-editor-diff"
+version = "0.1.0"
+dependencies = [
+ "fret-core",
+ "fret-editor",
+ "fret-editor-core",
+ "fret-render",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "fret-editor-treesitter"
+version = "0.1.0"
+dependencies = [
+ "fret-editor-core",
+ "streaming-iterator",
+ "tree-sitter",
 ]
 
 [[package]]
@@ -7674,6 +7727,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "streaming-iterator"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b2231b7c3057d5e4ad0156fb3dc807d900806020c5ffa3ee6ff2c8c76fb8520"
+
+[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8144,6 +8203,34 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "tree-sitter"
+version = "0.27.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8221f172d73e6d0f86fda99359d832340b3d96fa9e7a16893dd3dba485621efc"
+dependencies = [
+ "cc",
+ "regex",
+ "streaming-iterator",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-language"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
+
+[[package]]
+name = "tree-sitter-rust"
+version = "0.24.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "439e577dbe07423ec2582ac62c7531120dbfccfa6e5f92406f93dd271a120e45"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
 ]
 
 [[package]]

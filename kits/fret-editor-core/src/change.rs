@@ -639,6 +639,24 @@ impl ChangeDesc {
         })
     }
 
+    /// Iterates every replaced range in reverse document order with zero heap allocation.
+    pub fn iter_changed_ranges_rev(&self) -> impl Iterator<Item = ChangedRange> + '_ {
+        let mut old_off = self.old_len;
+        let mut new_off = self.new_len;
+        self.sections.iter().rev().filter_map(move |&sec| {
+            let old_to = old_off;
+            let new_to = new_off;
+            old_off -= sec.old_len;
+            new_off -= sec.new_len();
+            sec.is_replace().then_some(ChangedRange {
+                old_from: old_off,
+                old_to,
+                new_from: new_off,
+                new_to,
+            })
+        })
+    }
+
     /// Aligned line runs. Only reuse gaps with identical line and byte lengths.
     pub fn line_runs(
         &self,
@@ -646,8 +664,33 @@ impl ChangeDesc {
         new: &crate::Rope,
         keep_whole: bool,
     ) -> Option<Vec<(Range<usize>, Range<usize>)>> {
-        let mut runs: Vec<(Range<usize>, Range<usize>)> = Vec::new();
-        for r in self.iter_changed_ranges() {
+        self.line_runs_inline(old, new, keep_whole)
+            .map(SmallLineRuns::into_vec)
+    }
+
+    pub(crate) fn line_runs_inline(
+        &self,
+        old: &crate::Rope,
+        new: &crate::Rope,
+        keep_whole: bool,
+    ) -> Option<SmallLineRuns> {
+        self.line_runs_inline_budgeted(old, new, keep_whole, &mut || true)
+            .ok()
+            .flatten()
+    }
+
+    pub(crate) fn line_runs_inline_budgeted(
+        &self,
+        old: &crate::Rope,
+        new: &crate::Rope,
+        keep_whole: bool,
+        checkpoint: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<SmallLineRuns>, ()> {
+        let mut runs = SmallLineRuns::new();
+        for (i, r) in self.iter_changed_ranges().enumerate() {
+            if i & 63 == 63 && !checkpoint() {
+                return Err(());
+            }
             // A CR/LF join can move the line start before the first changed byte.
             let seam = !old.is_valid_cursor_boundary(r.old_from)
                 || !new.is_valid_cursor_boundary(r.new_from);
@@ -678,13 +721,16 @@ impl ChangeDesc {
             (to - from, at(to) - at(from))
         };
         let (mut a, mut b) = (0, 0);
-        for (o, n) in &runs {
+        for (i, (o, n)) in runs.as_slice().iter().enumerate() {
+            if i & 63 == 63 && !checkpoint() {
+                return Err(());
+            }
             if gap(old, a, o.start) != gap(new, b, n.start) {
-                return None;
+                return Ok(None);
             }
             (a, b) = (o.end, n.end);
         }
-        (gap(old, a, old.line_count()) == gap(new, b, new.line_count())).then_some(runs)
+        Ok((gap(old, a, old.line_count()) == gap(new, b, new.line_count())).then_some(runs))
     }
 
     /// Returns whether any changed section intersects `[from, to]` (inclusive of boundary insertions).
@@ -718,6 +764,173 @@ impl ChangeDesc {
             off_b: 0,
         }
     }
+
+    /// Builds an `O(log E)` binary-searchable index over this descriptor's changed ranges.
+    #[must_use]
+    pub fn map_index(&self) -> ChangeMapIndex {
+        ChangeMapIndex::from_desc(self)
+    }
+}
+
+/// Binary-searchable `O(log E)` index over a [`ChangeDesc`]'s coalesced changed ranges.
+///
+/// Shares one sorted range table across arbitrary unsorted lookups (brackets, folds,
+/// hunks, and decorations) without rescanning `ChangeDesc` sections per query.
+#[derive(Debug, Clone, Default)]
+pub struct ChangeMapIndex {
+    ranges: Vec<ChangedRange>,
+    old_len: usize,
+    new_len: usize,
+}
+
+impl ChangeMapIndex {
+    /// Builds an index from every changed range in `desc`.
+    #[must_use]
+    pub fn from_desc(desc: &ChangeDesc) -> Self {
+        Self::from_desc_budgeted(desc, || true).expect("unlimited index build cannot cancel")
+    }
+
+    /// Cooperatively builds an index, yielding via `checkpoint` every 64 sections.
+    /// Returns `None` if `checkpoint` requests cancellation.
+    pub fn from_desc_budgeted(
+        desc: &ChangeDesc,
+        mut checkpoint: impl FnMut() -> bool,
+    ) -> Option<Self> {
+        let mut ranges = Vec::new();
+        let mut old_off = 0usize;
+        let mut new_off = 0usize;
+        for (i, &sec) in desc.sections.iter().enumerate() {
+            if i & 63 == 63 && !checkpoint() {
+                return None;
+            }
+            let old_from = old_off;
+            let new_from = new_off;
+            old_off += sec.old_len;
+            new_off += sec.new_len();
+            if sec.is_replace() {
+                ranges.push(ChangedRange {
+                    old_from,
+                    old_to: old_off,
+                    new_from,
+                    new_to: new_off,
+                });
+            }
+        }
+        Some(Self {
+            ranges,
+            old_len: desc.old_len,
+            new_len: desc.new_len,
+        })
+    }
+
+    /// Sorted, non-overlapping coalesced changed ranges.
+    #[must_use]
+    pub fn ranges(&self) -> &[ChangedRange] {
+        &self.ranges
+    }
+
+    /// Pre-change document byte length.
+    #[must_use]
+    pub const fn old_len(&self) -> usize {
+        self.old_len
+    }
+
+    /// Post-change document byte length.
+    #[must_use]
+    pub const fn new_len(&self) -> usize {
+        self.new_len
+    }
+
+    /// Returns whether any changed range intersects closed `[from, to]`.
+    #[must_use]
+    pub fn touches_range(&self, from: usize, to: usize) -> bool {
+        let i = self.ranges.partition_point(|r| r.old_to < from);
+        self.ranges.get(i).is_some_and(|r| r.old_from <= to)
+    }
+
+    /// Returns the first changed range intersecting closed `[from, to]`, if any.
+    #[must_use]
+    pub fn first_touching(&self, from: usize, to: usize) -> Option<ChangedRange> {
+        let i = self.ranges.partition_point(|r| r.old_to < from);
+        self.ranges.get(i).copied().filter(|r| r.old_from <= to)
+    }
+
+    /// Maps `pos` across the change descriptor in `O(log E)` time, clamping out-of-range
+    /// inputs to `new_len`.
+    #[must_use]
+    pub fn map_pos(&self, pos: usize, assoc: MapAssoc) -> usize {
+        if pos > self.old_len {
+            return self.new_len;
+        }
+        match assoc {
+            MapAssoc::Before => {
+                let i = self.ranges.partition_point(|r| r.old_to < pos);
+                if let Some(r) = self.ranges.get(i)
+                    && r.old_from <= pos
+                {
+                    return r.new_from;
+                }
+                if i == 0 {
+                    pos
+                } else {
+                    let prev = self.ranges[i - 1];
+                    prev.new_to + (pos - prev.old_to)
+                }
+            }
+            MapAssoc::After => {
+                let i = self.ranges.partition_point(|r| r.old_to <= pos);
+                if let Some(r) = self.ranges.get(i)
+                    && r.old_from <= pos
+                {
+                    return r.new_to;
+                }
+                if i == 0 {
+                    pos
+                } else {
+                    let prev = self.ranges[i - 1];
+                    prev.new_to + (pos - prev.old_to)
+                }
+            }
+        }
+    }
+
+    /// Maps `pos` in `O(log E)` time, returning `None` if its associated side was deleted.
+    #[must_use]
+    pub fn map_pos_opt(&self, pos: usize, assoc: MapAssoc) -> Option<usize> {
+        if pos > self.old_len {
+            return Some(self.new_len);
+        }
+        match assoc {
+            MapAssoc::Before => {
+                let i = self.ranges.partition_point(|r| r.old_to < pos);
+                if let Some(r) = self.ranges.get(i)
+                    && r.old_from <= pos
+                {
+                    return (r.old_from == r.old_to || pos == r.old_from).then_some(r.new_from);
+                }
+                Some(if i == 0 {
+                    pos
+                } else {
+                    let prev = self.ranges[i - 1];
+                    prev.new_to + (pos - prev.old_to)
+                })
+            }
+            MapAssoc::After => {
+                let i = self.ranges.partition_point(|r| r.old_to <= pos);
+                if let Some(r) = self.ranges.get(i)
+                    && r.old_from <= pos
+                {
+                    return None;
+                }
+                Some(if i == 0 {
+                    pos
+                } else {
+                    let prev = self.ranges[i - 1];
+                    prev.new_to + (pos - prev.old_to)
+                })
+            }
+        }
+    }
 }
 
 /// Monotone `O(K + S)` cursor over change sections for mapping sorted positions without
@@ -734,6 +947,15 @@ pub struct ChangeMapCursor<'a> {
 impl ChangeMapCursor<'_> {
     /// Maps a non-decreasing `pos` across the change descriptor with `assoc` bias.
     pub fn map_pos(&mut self, pos: usize, assoc: MapAssoc) -> usize {
+        self.map_position(pos, assoc, false).unwrap_or(self.new_len)
+    }
+
+    /// Maps a non-decreasing `pos`, returning `None` if its associated side was deleted.
+    pub fn map_pos_opt(&mut self, pos: usize, assoc: MapAssoc) -> Option<usize> {
+        self.map_position(pos, assoc, true)
+    }
+
+    fn map_position(&mut self, pos: usize, assoc: MapAssoc, reset: bool) -> Option<usize> {
         let before = assoc == MapAssoc::Before;
         while let Some(&sec) = self.sections.get(self.idx) {
             #[cfg(test)]
@@ -746,7 +968,7 @@ impl ChangeMapCursor<'_> {
                         .get(self.idx + 1)
                         .is_some_and(|next| next.is_replace());
                     if pos < end_a || (pos == end_a && !has_next_replace) {
-                        return self.off_b + (pos - self.off_a);
+                        return Some(self.off_b + (pos - self.off_a));
                     }
                     self.off_a = end_a;
                     self.off_b += sec.old_len;
@@ -756,15 +978,18 @@ impl ChangeMapCursor<'_> {
                     let end_b = self.off_b + ins;
                     if pos <= end_a {
                         if sec.old_len == 0 {
-                            return if before { self.off_b } else { end_b };
+                            return Some(if before { self.off_b } else { end_b });
                         }
                         if pos == self.off_a && before {
-                            return self.off_b;
+                            return Some(self.off_b);
                         }
                         if pos == end_a && !before {
-                            return end_b;
+                            return Some(end_b);
                         }
-                        return if before { self.off_b } else { end_b };
+                        if reset {
+                            return None;
+                        }
+                        return Some(if before { self.off_b } else { end_b });
                     }
                     self.off_a = end_a;
                     self.off_b = end_b;
@@ -772,7 +997,66 @@ impl ChangeMapCursor<'_> {
                 }
             }
         }
-        self.new_len
+        Some(self.new_len)
+    }
+}
+
+pub(crate) struct SmallLineRuns {
+    inline: [(Range<usize>, Range<usize>); 16],
+    len: usize,
+    spill: Option<Vec<(Range<usize>, Range<usize>)>>,
+}
+
+impl SmallLineRuns {
+    fn new() -> Self {
+        Self {
+            inline: std::array::from_fn(|_| (0..0, 0..0)),
+            len: 0,
+            spill: None,
+        }
+    }
+
+    fn as_slice(&self) -> &[(Range<usize>, Range<usize>)] {
+        match &self.spill {
+            Some(v) => v.as_slice(),
+            None => &self.inline[..self.len],
+        }
+    }
+
+    fn last_mut(&mut self) -> Option<&mut (Range<usize>, Range<usize>)> {
+        match &mut self.spill {
+            Some(v) => v.last_mut(),
+            None => (self.len > 0).then(|| &mut self.inline[self.len - 1]),
+        }
+    }
+
+    fn push(&mut self, item: (Range<usize>, Range<usize>)) {
+        if let Some(v) = &mut self.spill {
+            v.push(item);
+        } else if self.len < self.inline.len() {
+            self.inline[self.len] = item;
+            self.len += 1;
+        } else {
+            let mut v = Vec::with_capacity(self.inline.len() * 2);
+            v.extend(self.inline.iter().cloned());
+            v.push(item);
+            self.spill = Some(v);
+        }
+    }
+
+    fn into_vec(self) -> Vec<(Range<usize>, Range<usize>)> {
+        match self.spill {
+            Some(v) => v,
+            None => self.inline[..self.len].to_vec(),
+        }
+    }
+}
+
+impl std::ops::Deref for SmallLineRuns {
+    type Target = [(Range<usize>, Range<usize>)];
+
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
     }
 }
 
@@ -817,7 +1101,7 @@ impl<'a> TextEdit<'a> {
 }
 
 /// Complete document change pairing a [`ChangeDesc`] with its inserted UTF-8 text payload.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ChangeSet {
     desc: ChangeDesc,
     inserted: String,
@@ -825,6 +1109,16 @@ pub struct ChangeSet {
     /// preserved so `apply` and `invert` reject illegal UTF-8 split boundaries (e.g.
     /// `[delete(0, 1), delete(1, 3)]` on a 3-byte CJK character).
     split_boundaries: Vec<usize>,
+}
+
+impl fmt::Debug for ChangeSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChangeSet")
+            .field("desc", &self.desc)
+            .field("inserted_bytes", &self.inserted.len())
+            .field("split_boundaries", &self.split_boundaries)
+            .finish()
+    }
 }
 
 fn push_split_boundary(boundaries: &mut Vec<usize>, offset: usize) {

@@ -129,9 +129,11 @@ class EditorContractTests(unittest.TestCase):
         workspace = tomllib.loads((kits / "Cargo.toml").read_text())["workspace"]
         name = "fret-editor-diff"
         self.assertIn(name, workspace["members"])
-        if not any("fret-editor-diff.workspace" in p.read_text() for p in kits.glob("*/Cargo.toml")):
-            self.assertNotIn(name, workspace["dependencies"])
-            self.assertNotIn("patch.crates-io.fret-editor-diff.path", (root / ".github/workflows/ci.yml").read_text())
+        consumers = [tomllib.loads(p.read_text()).get("dependencies", {}).get(name, {})
+                     for p in kits.glob("*/Cargo.toml")]
+        self.assertEqual(name in workspace["dependencies"],
+                         any(isinstance(d, dict) and d.get("workspace") for d in consumers))
+        self.assertNotIn("patch.crates-io.fret-editor-diff.path", (root / ".github/workflows/ci.yml").read_text())
 
     def test_grammar_binding_exception_is_closed(self):
         grammar = Path("editors/tree-sitter-fret")
@@ -2071,6 +2073,19 @@ class BoundaryReportTests(unittest.TestCase):
             self.assertIn(f"forbidden headless dependency: {dep}", stderr)
             self.assertEqual({"--no-default-features" in c for c in commands if root in c}, {True, False})
 
+    def test_ai_headless_closure(self):
+        root = "fret-editor-ai"
+        errors = []
+        check_boundaries.check_runtime_sources({
+            check_boundaries.ROOT / "kits/fret-editor-ai/src/view.rs": "fn render() { UiTree::new(); }",
+        }, errors)
+        self.assertEqual(len(errors), 1)
+        tree = f"0 {root} v1\n1 fret-editor-diff v1\n2 parley v1\n"
+        status, _, stderr, commands = self.report(trees={(root, "all", "normal,build"): tree})
+        self.assertEqual(status, 1)
+        self.assertIn("forbidden headless dependency: parley", stderr)
+        self.assertEqual({"--no-default-features" in c for c in commands if root in c}, {True, False})
+
     def test_diff_engine_headless_closure(self):
         root = "fret-editor-diff"
         errors = []
@@ -2858,7 +2873,7 @@ class BoundaryReportTests(unittest.TestCase):
                 self.assertEqual(
                     {command[command.index("--package") + 1] for command in commands
                      if command[1] == "tree" and command[command.index("--edges") + 1] == "normal,build"},
-                    check_boundaries.MINIMAL_ROOTS | {"fret-lsp", "fret-tooling", "fret-editor-core", "fret-editor-diff", "fret-editor-lsp"},
+                    check_boundaries.MINIMAL_ROOTS | {"fret-lsp", "fret-tooling", "fret-editor-core", "fret-editor-ai", "fret-editor-diff", "fret-editor-lsp"},
                 )
 
     def test_closures_do_not_join_mutually_exclusive_target_edges(self):
@@ -3167,6 +3182,87 @@ class BoundaryReportTests(unittest.TestCase):
         for expected in expected_substrings:
             self.assertTrue(any(expected in err for err in bad), f"missing {expected!r} in:\n" + "\n".join(bad))
         self.assertEqual(len(bad), len(expected_substrings), "\n".join(bad))
+
+    def test_verify_wasm_kits_matches_ci_workflow(self):
+        import verify as verify_tool
+        verify_tool.check_wasm_kits()
+
+        # Dropping the default-features fret-editor-ai package from the kit matrix must fail.
+        without_default_ai = tuple(
+            tuple(
+                tok
+                for idx, tok in enumerate(cmd)
+                if not (
+                    "--features" not in cmd
+                    and "--no-default-features" not in cmd
+                    and (
+                        (tok == "-p" and idx + 1 < len(cmd) and cmd[idx + 1] == "fret-editor-ai")
+                        or (tok == "fret-editor-ai" and idx > 0 and cmd[idx - 1] == "-p")
+                    )
+                )
+            )
+            for cmd in verify_tool.WASM_CHECKS
+        )
+        with self.assertRaises(RuntimeError):
+            verify_tool.check_wasm_kits(without_default_ai)
+
+        # Dropping the headless --no-default-features fret-editor-ai check must fail.
+        without_headless_ai = tuple(
+            cmd
+            for cmd in verify_tool.WASM_CHECKS
+            if not ("fret-editor-ai" in cmd and "--no-default-features" in cmd)
+        )
+        self.assertLess(len(without_headless_ai), len(verify_tool.WASM_CHECKS))
+        with self.assertRaises(RuntimeError):
+            verify_tool.check_wasm_kits(without_headless_ai)
+
+        # Dropping or mutating the editor-view feature fret-editor-ai check must fail.
+        without_view_ai = tuple(
+            cmd
+            for cmd in verify_tool.WASM_CHECKS
+            if not ("fret-editor-ai" in cmd and "editor-view" in cmd)
+        )
+        self.assertLess(len(without_view_ai), len(verify_tool.WASM_CHECKS))
+        with self.assertRaises(RuntimeError):
+            verify_tool.check_wasm_kits(without_view_ai)
+
+        mutated_view_ai = tuple(
+            tuple("other-feature" if tok == "editor-view" else tok for tok in cmd)
+            if ("fret-editor-ai" in cmd and "editor-view" in cmd)
+            else cmd
+            for cmd in verify_tool.WASM_CHECKS
+        )
+        with self.assertRaises(RuntimeError):
+            verify_tool.check_wasm_kits(mutated_view_ai)
+
+        # Dropping the root fret feature-matrix check must fail.
+        without_root_fret = tuple(
+            cmd
+            for cmd in verify_tool.WASM_CHECKS
+            if not ("-p" in cmd and "fret" in cmd and "--no-default-features" in cmd)
+        )
+        self.assertLess(len(without_root_fret), len(verify_tool.WASM_CHECKS))
+        with self.assertRaises(RuntimeError):
+            verify_tool.check_wasm_kits(without_root_fret)
+
+        # Unsupported target-selection flags must be rejected both BEFORE and AFTER --target.
+        for bad_flag in ("--bins", "--tests", "--lib"):
+            before_target = tuple(
+                (*cmd[:3], bad_flag, *cmd[3:])
+                if ("fret-editor-ai" in cmd and "--no-default-features" in cmd)
+                else cmd
+                for cmd in verify_tool.WASM_CHECKS
+            )
+            after_target = tuple(
+                (*cmd, bad_flag)
+                if ("fret-editor-ai" in cmd and "--no-default-features" in cmd)
+                else cmd
+                for cmd in verify_tool.WASM_CHECKS
+            )
+            with self.assertRaises(RuntimeError):
+                verify_tool.check_wasm_kits(before_target)
+            with self.assertRaises(RuntimeError):
+                verify_tool.check_wasm_kits(after_target)
 
 
 if __name__ == "__main__":

@@ -1963,3 +1963,108 @@ fn segmented_buttons_clip_check_uses_centered_rect_at_viewport_edges() {
         assert!(r.y >= code.y && r.y + r.height <= code.y + code.height);
     }
 }
+
+#[test]
+fn dropped_reviews_retire_on_frozen_projection_including_gutters() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let mut left = EditorView::from_text("old\nextra\ncommon");
+    let mut right = EditorView::from_text("new\ncommon");
+    let [l, r] = panes();
+    let initial = right.prepare_frame(r, &mut cache).regions().code_rect;
+    let mut pair = attach(&mut left, &mut right);
+    pair.prepare_frame(DiffPane::Left, &mut left, &mut right, panes(), &mut cache)
+        .unwrap();
+    let owner = pair.owner();
+    assert_ne!(right.snapshot().regions().code_rect, initial);
+    assert!(right.block_bands(owner).count() > 0);
+    drop(pair);
+    for (view, bounds) in [(&mut left, l), (&mut right, r)] {
+        let f = view.reproject_without_new_measurements(bounds, &mut cache);
+        assert!(f.bands().is_empty() && f.overview_markers().is_empty());
+        assert_eq!(view.block_bands(owner).count(), 0);
+    }
+    assert_eq!(right.snapshot().regions().code_rect, initial);
+    let doc = diff(left.rope(), right.rope(), DiffOptions::default());
+    let inline = UnifiedInlineDiffView::attach(doc, &mut right, &mut cache).unwrap();
+    let owner = inline.owner();
+    let f = right.prepare_frame(r, &mut cache);
+    assert!(
+        !f.bands().is_empty() && !f.overlay_hits().is_empty() && !f.overview_markers().is_empty()
+    );
+    drop(inline);
+    let f = right.reproject_without_new_measurements(r, &mut cache);
+    assert_eq!(f.regions().code_rect, initial);
+    assert!(f.bands().is_empty() && f.overlay_hits().is_empty() && f.overview_markers().is_empty());
+    assert_eq!(right.block_bands(owner).count(), 0);
+    assert_eq!(right.owner_min_content_width(owner), 0.);
+}
+
+#[test]
+fn wrapped_deletion_prefetch_charges_only_the_chunk_below_the_viewport() {
+    for budget in [0, 1, 3] {
+        let mut cache = TextLayoutCache::with_bundled_fonts();
+        let chunk = "w".repeat(512);
+        let mut v = EditorView::new(
+            "target",
+            EditorViewConfig::default().with(|c| {
+                c.word_wrap = true;
+                c.show_minimap = false;
+                c.show_gutter = false;
+                c.max_off_viewport_measurements_per_frame = budget;
+            }),
+            EditorTheme::dark(),
+        );
+        let mut bounds = Rect::new(0., 0., 480., 200.);
+        // Calibrate the first piece using the same gutter and action header.
+        let probe = diff(&Rope::from(chunk.as_str()), v.rope(), Default::default());
+        let mut probe = UnifiedInlineDiffView::attach(probe, &mut v, &mut cache).unwrap();
+        v.prepare_frame(bounds, &mut cache);
+        let first = v.block_bands(probe.owner()).next().unwrap().height();
+        let header = v.viewport().extents().default_line_height();
+        assert!(first > header * 2.);
+        assert!(probe.detach(&mut v));
+        bounds.height = first - header / 2.;
+        let doc = diff(
+            &Rope::from(chunk.repeat(2).as_str()),
+            v.rope(),
+            Default::default(),
+        );
+        let inline = UnifiedInlineDiffView::attach(doc, &mut v, &mut cache).unwrap();
+        let expected = usize::from(budget > 0);
+        v.prepare_frame(bounds, &mut cache);
+        assert_eq!(inline.cache_stats().pinned_chunks, 1);
+        assert_eq!(inline.cache_stats().misses, 1 + expected);
+        assert_eq!(v.snapshot().offscreen_measurements(), expected);
+        v.reproject_without_new_measurements(bounds, &mut cache);
+        assert_eq!(inline.cache_stats().misses, 1 + expected);
+        assert_eq!(v.snapshot().offscreen_measurements(), expected);
+        v.prepare_frame(bounds, &mut cache);
+        assert_eq!(v.snapshot().offscreen_measurements(), 0);
+        assert_eq!(inline.cache_stats().misses, 1 + expected);
+    }
+}
+
+#[test]
+fn fully_deferred_chunked_prefetch_retries_after_a_short_row_uses_the_grant() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let mut v = EditorView::new(
+        "target",
+        EditorViewConfig::default().with(|c| {
+            c.word_wrap = true;
+            c.max_off_viewport_measurements_per_frame = 1;
+        }),
+        EditorTheme::dark(),
+    );
+    let mut bounds = Rect::new(0., 0., 640., 100.);
+    v.prepare_frame(bounds, &mut cache);
+    bounds.height = v.viewport().extents().default_line_height();
+    let base = Rope::from(format!("a\nb\n{}\ntarget", "w".repeat(1024)).as_str());
+    let doc = diff(&base, v.rope(), Default::default());
+    let inline = UnifiedInlineDiffView::attach(doc, &mut v, &mut cache).unwrap();
+    for (misses, grant) in [(2, 1), (3, 1), (3, 0)] {
+        v.prepare_frame(bounds, &mut cache);
+        assert_eq!(inline.cache_stats().pinned_chunks, 1);
+        assert_eq!(inline.cache_stats().misses, misses);
+        assert_eq!(v.snapshot().offscreen_measurements(), grant);
+    }
+}
