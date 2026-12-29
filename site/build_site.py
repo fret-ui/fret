@@ -284,9 +284,9 @@ def build_wasm(out_dir: Path, target_dir: Path) -> None:
         subprocess.run([
             wasm_opt,
             "-Oz",
-            # Keep single-caller helpers together by name for better gzip compression.
-            *(["--one-caller-inline-max-function-size=0", "--reorder-functions-by-name"]
-              if name in {"fret_web_player", "embedded_3d_sandbox"} else []),
+            # Keep single-caller helpers together by name for better gzip compression across all demos.
+            "--one-caller-inline-max-function-size=0",
+            "--reorder-functions-by-name",
             "--enable-bulk-memory",
             "--enable-nontrapping-float-to-int",
             "--enable-sign-ext",
