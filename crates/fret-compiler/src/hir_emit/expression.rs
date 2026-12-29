@@ -786,8 +786,7 @@ impl EmitFrame<'_, '_, '_, '_> {
                 return Ok(bits(TY_U64_ID, index.into()));
             }
             let mut values = Vec::new();
-            for (idx, &arg) in args.iter().enumerate() {
-                let (slot, _, e, ty) = self.skin_operand(sym.owner, idx, arg)?;
+            for (slot, _, e, ty) in self.skin_operands(sym.owner, args)? {
                 values.push((slot, self.expr(e, Some(ty)).await?));
             }
             values.sort_by_key(|v| v.0);
@@ -1908,19 +1907,19 @@ impl Owner<'_, '_> {
                 }
                 HirPattern::Rest => return Ok(bits(TY_BOOL_ID, 1)),
                 HirPattern::Alternative(block) => {
-                    let mut condition = None;
+                    let outer = std::mem::take(&mut frame.locals);
+                    let mut alternatives = crate::model::expr::PatternAlternatives::default();
                     for s in b.block(block).ok_or(INVALID)? {
                         let HirStmt::Pattern(case) = *s else {
                             return Err(INVALID);
                         };
                         let test = frame.child((case, subject.clone())).await?;
-                        condition = Some(if let Some(prior) = condition {
-                            branch(prior, bits(TY_BOOL_ID, 1), test)
-                        } else {
-                            test
-                        });
+                        alternatives
+                            .push(test, std::mem::take(&mut frame.locals))
+                            .ok_or(INVALID)?;
                     }
-                    return condition.ok_or(INVALID);
+                    frame.locals = outer;
+                    return alternatives.finish(&mut frame.locals).ok_or(INVALID);
                 }
                 HirPattern::Bind(k) => {
                     let name = b.text(k).ok_or(INVALID)?;
@@ -2062,35 +2061,32 @@ impl Owner<'_, '_> {
         })
     }
 
-    fn skin_operand(
-        &self,
-        origin: OwnerId,
-        idx: usize,
-        arg: HirArg,
-    ) -> Result<(u16, Option<String>, ExprId, u16)> {
+    fn skin_operands(&self, origin: OwnerId, args: &[HirArg]) -> Result<Vec<SkinOperand>> {
         let (_, _, body) = self.resolver.universe.body(origin).ok_or(INVALID)?;
-        let (key, e) = match arg {
-            HirArg::Value(e) => (None, e),
-            HirArg::Named(k, e) => (Some(self.body.text(k).ok_or(INVALID)?), e),
-            _ => return Err(INVALID),
-        };
         let params = body.params().values();
-        let index = if let Some(n) = key {
-            params
-                .iter()
-                .position(|p| body.text(p.name) == Some(n))
-                .ok_or(INVALID)?
-        } else {
-            idx
-        };
-        let t = params.get(index).and_then(|p| p.ty).ok_or(INVALID)?;
-        let ty = self
-            .image
-            .annotations
-            .get(&(origin, t))
-            .copied()
-            .ok_or(INVALID)?;
-        Ok((short(index)?, key.map(str::to_owned), e, ty))
+        let bound = sema::arguments::BoundArguments::bind(self.body, args, body, params);
+        if !bound.valid(params) {
+            return Err(INVALID);
+        }
+        args.iter()
+            .zip(bound.actual_to_formal)
+            .map(|(&arg, formal)| {
+                let index = formal.ok_or(INVALID)?;
+                let key = match arg {
+                    HirArg::Named(k, _) => self.body.text(k),
+                    _ => None,
+                };
+                let e = sema::arguments::actual(arg).ok_or(INVALID)?;
+                let t = params.get(index).and_then(|p| p.ty).ok_or(INVALID)?;
+                let ty = self
+                    .image
+                    .annotations
+                    .get(&(origin, t))
+                    .copied()
+                    .ok_or(INVALID)?;
+                Ok((short(index)?, key.map(str::to_owned), e, ty))
+            })
+            .collect()
     }
     pub(super) fn skin_args(
         &mut self,
@@ -2098,8 +2094,7 @@ impl Owner<'_, '_> {
         args: &[HirArg],
     ) -> Result<Vec<(u16, Option<String>, Expr)>> {
         let mut values = Vec::new();
-        for (idx, &arg) in args.iter().enumerate() {
-            let (slot, key, e, ty) = self.skin_operand(origin, idx, arg)?;
+        for (slot, key, e, ty) in self.skin_operands(origin, args)? {
             values.push((slot, key, self.expr(e, Some(ty))?));
         }
         values.sort_by_key(|v| v.0);
@@ -2116,19 +2111,14 @@ impl EmitFrame<'_, '_, '_, '_> {
     ) -> Result<Expr> {
         let (_, _, body) = self.resolver.universe.body(origin).ok_or(INVALID)?;
         let params = sema::resolve::extract_fn_params(body);
+        let bound = sema::arguments::BoundArguments::bind(self.body, args, body, &params);
+        if !bound.valid(&params) {
+            return Err(INVALID);
+        }
         let mut locals = BTreeMap::new();
-        for (idx, arg) in args.iter().enumerate() {
-            let (param, e) = match *arg {
-                HirArg::Value(e) => (params.get(idx), e),
-                HirArg::Named(k, e) => (
-                    params
-                        .iter()
-                        .find(|p| body.text(p.name) == self.body.text(k)),
-                    e,
-                ),
-                _ => return Err(INVALID),
-            };
-            let p = param.ok_or(INVALID)?;
+        for (arg, formal) in args.iter().zip(bound.actual_to_formal) {
+            let p = params.get(formal.ok_or(INVALID)?).ok_or(INVALID)?;
+            let e = sema::arguments::actual(*arg).ok_or(INVALID)?;
             let hint =
                 p.ty.and_then(|t| self.image.annotations.get(&(origin, t)).copied());
             locals.insert(
@@ -2852,3 +2842,5 @@ impl EmitFrame<'_, '_, '_, '_> {
             .await
     }
 }
+
+type SkinOperand = (u16, Option<String>, ExprId, u16);

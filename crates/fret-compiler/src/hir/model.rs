@@ -1002,6 +1002,25 @@ pub enum StateReceiver {
 }
 
 impl BodyHir {
+    /// Recover the contiguous argument slice stored by lowering for statement calls.
+    pub(crate) fn block_arguments(&self, block: Block) -> Option<Slice<HirArg>> {
+        let mut indices = self.block(block)?.iter().filter_map(|stmt| match stmt {
+            HirStmt::Argument(id) => Some(id.index()),
+            _ => None,
+        });
+        let Some(start) = indices.next() else {
+            return Some(Slice::default());
+        };
+        let mut len = 1;
+        for index in indices {
+            if index != start + len {
+                return None;
+            }
+            len += 1;
+        }
+        Slice::new(start, len).ok()
+    }
+
     /// Distinguish direct state reads from ordinary fields and optional chains.
     pub fn state_receiver(&self, id: ExprId) -> Option<StateReceiver> {
         let HirExpr::Field {

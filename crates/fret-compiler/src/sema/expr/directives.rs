@@ -638,12 +638,10 @@ impl Effects {
 impl ExprChecker<'_> {
     pub(super) fn check_skin_args(&mut self, e: ExprId, env: &LocalEnv) {
         let b = self.body;
-        let (head, args) = match b.exprs().get(e) {
-            Some(HirExpr::Call { callee, args }) => {
-                (*callee, args.get(b.args()).unwrap_or_default())
-            }
+        let head = match b.exprs().get(e) {
+            Some(HirExpr::Call { callee, .. }) => *callee,
             Some(HirExpr::Literal(Literal::Null)) => return,
-            _ => (e, &[][..]),
+            _ => e,
         };
         let Some(sym) = body_path_string(b, head)
             .and_then(|n| self.universe.resolve(self.owner.file, &n))
@@ -666,52 +664,16 @@ impl ExprChecker<'_> {
         let Some((_, _, skin)) = self.universe.body(sym.owner) else {
             return;
         };
-        let mut supplied = BTreeSet::new();
-        for a in args {
-            let HirArg::Named(k, x) = *a else {
-                continue;
-            };
-            let name = b.text(k).unwrap_or_default();
-            if let Some(p) = skin
-                .params()
-                .values()
-                .iter()
-                .find(|p| skin.text(p.name) == Some(name))
-                && supplied.insert(name)
-            {
-                if let Some(t) = p.ty
-                    && let Ok(expected) = self
-                        .resolver
-                        .resolve_hir_type(sym.owner, skin, t, &env.subst)
-                {
-                    let ty = self.check_expr(x, env, Some(expected));
-                    if !self.resolver.types.assignable_direct(ty, expected) {
-                        self.push_error(
-                            self.expr_span(x),
-                            "E416",
-                            format!("invalid skin parameter {name}"),
-                        );
-                    }
-                }
-            } else {
-                self.push_error(
-                    self.expr_span(x),
-                    "E416",
-                    format!("duplicate or unknown skin parameter {name}"),
-                );
-            }
-        }
-        for p in skin.params().values() {
-            if p.default.is_none()
-                && let Some(name) = skin.text(p.name)
-                && !supplied.contains(name)
-            {
-                self.push_error(
-                    self.expr_span(e),
-                    "E416",
-                    format!("missing skin parameter {name}"),
-                );
-            }
+        // Calls bind and check their arguments in the expression walk. Bare
+        // references still need the required-parameter check.
+        if head == e {
+            self.bind_arguments(
+                e,
+                Default::default(),
+                sym.owner,
+                skin,
+                skin.params().values(),
+            );
         }
     }
     pub(super) fn check_static_styles(&mut self) {

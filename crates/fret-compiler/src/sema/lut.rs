@@ -724,87 +724,23 @@ impl<'a, 'u> PredEval<'a, 'u> {
     }
 
     fn match_pattern(
-        &mut self,
+        &self,
         pat: Handle<HirPattern>,
         value: &V,
         expected: Option<TypeId>,
         bindings: &mut BTreeMap<String, V>,
         depth: u8,
     ) -> Option<bool> {
-        if depth == 0 {
-            return None;
-        }
-        let b = self.body;
-        match *b.patterns().get(pat)? {
-            HirPattern::Tuple(block) => {
-                let V::Tuple(values) = value else {
-                    return Some(false);
-                };
-                let mut values = values.iter();
-                for stmt in b.block(block)? {
-                    if let HirStmt::Pattern(p) = *stmt
-                        && !self.match_pattern(p, values.next()?, None, bindings, depth - 1)?
-                    {
-                        return Some(false);
-                    }
-                }
-                Some(values.next().is_none())
-            }
-            HirPattern::Alternative(block) => {
-                for &st in b.block(block).unwrap_or_default() {
-                    if let HirStmt::Pattern(case) = st {
-                        let mut trial = bindings.clone();
-                        if self.match_pattern(case, value, expected, &mut trial, depth - 1)? {
-                            *bindings = trial;
-                            return Some(true);
-                        }
-                    }
-                }
-                Some(false)
-            }
-            HirPattern::Bind(k) => {
-                let name = b.text(k)?;
-                if name != "_" {
-                    bindings.insert(name.to_owned(), value.clone());
-                }
-                Some(true)
-            }
-            HirPattern::Literal(Literal::Bool(v), _) => Some(*value == V::Bool(v)),
-            HirPattern::Literal(Literal::Null, _) => Some(*value == V::Null),
-            HirPattern::Literal(Literal::Int(k), neg) => {
-                let n = b.text(k)?.replace('_', "").parse::<i64>().ok()?;
-                let n = if neg { n.checked_neg()? } else { n };
-                Some(*value == V::Int(n))
-            }
-            HirPattern::Literal(Literal::Str(k) | Literal::RawStr(k), _) => {
-                let s = super::decode_literal_string(b.text(k)?)?;
-                Some(*value == V::String(s))
-            }
-            HirPattern::Variant(e, args, _) => {
-                let V::Enum {
-                    name: val_name,
-                    payload: None,
-                    ..
-                } = value
-                else {
-                    return Some(false);
-                };
-                if !b.block(args).unwrap_or_default().is_empty() {
-                    return None;
-                }
-                let pat_name = super::dot_member_name(b, e)
-                    .map(str::to_owned)
-                    .or_else(|| super::body_path_string(b, e))?;
-                let variant_name = pat_name.rsplit("::").next()?;
-                if let Some(enum_ty) = expected.and_then(|t| self.unwrap_enum(t))
-                    && self.resolver.types.variant(enum_ty, variant_name).is_none()
-                {
-                    return Some(false);
-                }
-                Some(val_name == variant_name)
-            }
-            _ => None,
-        }
+        super::resolve::match_const_pattern(
+            self.body,
+            pat,
+            value,
+            expected
+                .and_then(|t| self.unwrap_enum(t))
+                .map(|ty| (&self.resolver.types, ty)),
+            bindings,
+            depth,
+        )
     }
 
     fn eval_leaf(&mut self, e: ExprId, expected: Option<TypeId>) -> Option<V> {
@@ -1099,22 +1035,17 @@ impl<'a, 'u> PredEval<'a, 'u> {
                                         types.insert(name.to_owned(), ty);
                                     }
                                 }
+                                let bound =
+                                    super::arguments::BoundArguments::bind(b, args, body, &params);
+                                if !bound.valid(&params) {
+                                    values.push(None);
+                                    continue;
+                                }
                                 let mut names = Vec::new();
                                 let start = work.len();
-                                for (i, arg) in args.iter().enumerate() {
-                                    let (param, e) = match *arg {
-                                        HirArg::Value(e) => (params.get(i), e),
-                                        HirArg::Named(k, e) => (
-                                            params.iter().find(|p| body.text(p.name) == b.text(k)),
-                                            e,
-                                        ),
-                                        _ => {
-                                            names.push(None);
-                                            work.push(Task::Unknown);
-                                            continue;
-                                        }
-                                    };
-                                    let key = param.and_then(|p| body.text(p.name));
+                                for (arg, formal) in args.iter().zip(bound.actual_to_formal) {
+                                    let e = super::arguments::actual(*arg)?;
+                                    let key = body.text(params[formal?].name);
                                     names.push(key);
                                     work.push(Visit(
                                         e,

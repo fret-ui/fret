@@ -31,7 +31,7 @@ use crate::{
     library_api::{DependencyBinding, DependencyIdentity, DependencyPackage},
     model::{
         Taint,
-        expr::{length_bits, scalar, text},
+        expr::{branch, constant, length_bits, scalar, text},
         types::{Ty, Types, base, builtin, nullable},
     },
     query::{FileId, Inputs, PackageId, QueryDb},
@@ -3066,30 +3066,41 @@ impl<'a> Builder<'a> {
                 ));
             }
             let rhs = match *body.patterns().get(p)? {
+                HirPattern::Tuple(block) => {
+                    let mut test = constant(TY_BOOL_ID, 1);
+                    for (index, &stmt) in body.block(block)?.iter().enumerate() {
+                        let HirStmt::Pattern(inner) = stmt else {
+                            return None;
+                        };
+                        if matches!(body.patterns().get(inner), Some(HirPattern::Rest)) {
+                            break;
+                        }
+                        let ty = frame.types.get(value.ty)?.members.get(index)?.1;
+                        let part = Expr::new(
+                            ty,
+                            ExprKind::Field {
+                                receiver: value.clone(),
+                                index: u16::try_from(index).ok()?,
+                                optional: false,
+                            },
+                        );
+                        let inner_test = frame.child((inner, Some(part))).await?;
+                        test = branch(TY_BOOL_ID, test, inner_test, constant(TY_BOOL_ID, 0));
+                    }
+                    return Some(test);
+                }
                 HirPattern::Alternative(block) => {
-                    let mut condition: Option<Expr> = None;
+                    let mut alternatives = crate::model::expr::PatternAlternatives::default();
                     for &s in body.block(block)? {
                         let HirStmt::Pattern(case) = s else {
                             return None;
                         };
-                        let test = frame.child((case, subject.clone())).await?;
-                        condition = Some(if let Some(prior) = condition {
-                            Expr::new(
-                                TY_BOOL_ID,
-                                ExprKind::Branch {
-                                    condition: prior,
-                                    yes: Expr::new(
-                                        TY_BOOL_ID,
-                                        ExprKind::Constant(Constant::Bits(1)),
-                                    ),
-                                    no: test,
-                                },
-                            )
-                        } else {
-                            test
-                        });
+                        frame.eval_locals.push(BTreeMap::new());
+                        let test = frame.child((case, subject.clone())).await;
+                        let trial = frame.eval_locals.pop()?;
+                        alternatives.push(test?, trial)?;
                     }
-                    return condition;
+                    return alternatives.finish(frame.eval_locals.last_mut()?);
                 }
                 HirPattern::Bind(k) => {
                     let name = body.text(k)?;
@@ -3147,36 +3158,42 @@ impl<'a> Builder<'a> {
                         ExprKind::Unary {
                             opcode: fret_loader::OP_IS_VARIANT,
                             mode,
-                            value: receiver,
+                            value: receiver.clone(),
                         },
                     );
                     if let Some(ty) = payload {
                         let extracted = Expr::new(
                             ty,
                             ExprKind::VariantPayload {
-                                value: value.clone(),
+                                value: receiver,
                                 variant: mode,
                                 index: 0,
                             },
                         );
-                        if let Some(arg_stmts) = body.block(args) {
-                            for &s in arg_stmts {
-                                if let HirStmt::Pattern(inner_p) = s {
-                                    let inner_cond =
-                                        frame.child((inner_p, Some(extracted.clone()))).await?;
-                                    test = Expr::new(
-                                        TY_BOOL_ID,
-                                        ExprKind::Branch {
-                                            condition: test,
-                                            yes: inner_cond,
-                                            no: Expr::new(
-                                                TY_BOOL_ID,
-                                                ExprKind::Constant(Constant::Bits(0)),
-                                            ),
-                                        },
-                                    );
+                        for &stmt in body.block(args)? {
+                            let HirStmt::Pattern(arg) = stmt else {
+                                continue;
+                            };
+                            let (inner, subject) = match *body.patterns().get(arg)? {
+                                HirPattern::Rest => continue,
+                                HirPattern::Named(key, inner) => {
+                                    let (index, ty) = frame.types.field(ty, body.text(key)?)?;
+                                    (
+                                        inner,
+                                        Expr::new(
+                                            ty,
+                                            ExprKind::Field {
+                                                receiver: extracted.clone(),
+                                                index,
+                                                optional: false,
+                                            },
+                                        ),
+                                    )
                                 }
-                            }
+                                _ => (arg, extracted.clone()),
+                            };
+                            let inner_test = frame.child((inner, Some(subject))).await?;
+                            test = branch(TY_BOOL_ID, test, inner_test, constant(TY_BOOL_ID, 0));
                         }
                     }
                     if crate::model::types::optional(value.ty) {
@@ -3232,18 +3249,14 @@ impl<'d, 'a: 'd> DefaultFrame<'_, '_, 'a, 'd> {
             let empty_sema = BTreeMap::new();
             let empty_tys = BTreeMap::new();
             let mut fn_locals = BTreeMap::new();
-            for (idx, arg) in args.iter().enumerate() {
-                let (param, e) = match *arg {
-                    HirArg::Value(e) => (fn_params.get(idx), e),
-                    HirArg::Named(k, e) => (
-                        fn_params
-                            .iter()
-                            .find(|p| fn_body.text(p.name) == caller_body.text(k)),
-                        e,
-                    ),
-                    _ => return None,
-                };
-                let p = param?;
+            let bound =
+                sema::arguments::BoundArguments::bind(caller_body, args, fn_body, &fn_params);
+            if !bound.valid(&fn_params) {
+                return None;
+            }
+            for (&arg, formal) in args.iter().zip(bound.actual_to_formal) {
+                let p = fn_params.get(formal?)?;
+                let e = sema::arguments::actual(arg)?;
                 let hint = p.ty.and_then(|t| {
                     self.resolve_hir_ty(fn_owner, fn_body, t, &empty_sema, &empty_tys)
                         .map(|(ty, _)| ty)

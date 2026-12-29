@@ -405,31 +405,31 @@ impl Image {
                     } else if let Some(sym) = r.universe.resolve(origin.file, &name)
                         && sym.kind == ItemKind::Skin
                     {
+                        let (_, _, body) = r.universe.body(sym.owner).ok_or(INVALID)?;
+                        let params = body.params().values();
+                        let bound = sema::arguments::BoundArguments::bind(b, args, body, params);
+                        if !bound.valid(params) {
+                            return Err(INVALID);
+                        }
                         if args.is_empty() {
                             TY_U64_ID
                         } else {
-                            let (_, _, body) = r.universe.body(sym.owner).ok_or(INVALID)?;
-                            let mut members = vec![TY_U64_ID];
-                            for (index, a) in args.iter().enumerate() {
-                                let param = body
-                                    .params()
-                                    .values()
-                                    .iter()
-                                    .enumerate()
-                                    .find(|(idx, p)| match a {
-                                        HirArg::Named(k, _) => body.text(p.name) == b.text(*k),
-                                        _ => index == *idx,
-                                    })
-                                    .ok_or(INVALID)?
-                                    .1;
-                                let t = self.annotation(
+                            let mut slots = Vec::with_capacity(args.len());
+                            for formal in bound.actual_to_formal {
+                                let idx = formal.ok_or(INVALID)?;
+                                let ty = self.annotation(
                                     i,
                                     r,
                                     sym.owner,
                                     body,
-                                    param.ty.ok_or(INVALID)?,
+                                    params.get(idx).and_then(|p| p.ty).ok_or(INVALID)?,
                                 )?;
-                                members.extend([TY_U64_ID, t]);
+                                slots.push((idx, ty));
+                            }
+                            slots.sort_by_key(|&(idx, _)| idx);
+                            let mut members = vec![TY_U64_ID];
+                            for (_, ty) in slots {
+                                members.extend([TY_U64_ID, ty]);
                             }
                             self.types
                                 .anonymous(

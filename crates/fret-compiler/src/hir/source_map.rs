@@ -761,7 +761,7 @@ impl HirModule {
 
 impl BodyHir {
     /// The low byte stores short block lengths. Zero selects the overflow pool.
-    pub(super) fn block_range(&self, b: Block) -> Option<Slice<HirStmt>> {
+    pub(crate) fn block_range(&self, b: Block) -> Option<Slice<HirStmt>> {
         if b.is_empty() {
             return Some(Slice::default());
         }

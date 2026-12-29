@@ -947,15 +947,10 @@ impl Owner<'_, '_> {
         let r = self.start(Tag::SkinSpread, None);
         self.rec_mut(r)?.payload.push(id);
         let args = b
-            .block(fields)
-            .ok_or(INVALID)?
-            .iter()
-            .filter_map(|s| match s {
-                HirStmt::Argument(h) => b.args().get(h.index()).copied(),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        for (slot, key, value) in self.skin_args(sym.owner, &args)? {
+            .block_arguments(fields)
+            .and_then(|args| args.get(b.args()))
+            .ok_or(INVALID)?;
+        for (slot, key, value) in self.skin_args(sym.owner, args)? {
             let rec = self.start(Tag::Arg, key.as_deref());
             self.bind(rec, "skin_spread", value, Some(slot))?;
         }

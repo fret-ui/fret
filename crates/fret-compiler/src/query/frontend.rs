@@ -27,6 +27,27 @@ impl Snapshot {
     pub fn lower(&self, previous: Option<(&Lowered, &str)>) -> Result<Lowered, QueryError> {
         hir::lower_incremental(self.0.cursor(), previous).map_err(QueryError::Arena)
     }
+    // The parser records duplicate local binders without recovering any syntax.
+    // Function parameters have a complete HIR validation path, including defaults.
+    // Keep all other binder errors (patterns, fills, etc.) on the strict path.
+    fn only_duplicate_parameters(&self) -> bool {
+        use fret_syntax::SyntaxKind as K;
+        let diagnostics = self.0.diagnostics();
+        if diagnostics.iter().any(|d| d.code != D::DuplicateBinding) {
+            return false;
+        }
+        let parameters: std::collections::BTreeSet<_> = self
+            .0
+            .root()
+            .descendants()
+            .filter(|n| n.kind() == K::FnParam)
+            .filter_map(|n| n.children().find(|child| child.kind() == K::LocalBind))
+            .map(|n| n.range().start)
+            .collect();
+        diagnostics
+            .iter()
+            .all(|d| parameters.contains(&d.range.start))
+    }
     pub fn status(&self) -> FrontendStatus {
         let ds = self.0.diagnostics();
         if ds.iter().any(|d| {
@@ -41,7 +62,7 @@ impl Snapshot {
             FrontendStatus::BudgetExceeded
         } else if ds.iter().any(|d| d.code == D::UnsupportedGrammarRevision) {
             FrontendStatus::UnsupportedVersion
-        } else if !ds.is_empty() {
+        } else if !ds.is_empty() && !self.only_duplicate_parameters() {
             FrontendStatus::Recovered
         } else {
             FrontendStatus::Valid

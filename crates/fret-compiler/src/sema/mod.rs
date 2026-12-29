@@ -3,7 +3,9 @@
 //! Every analysis in this module consumes only [`crate::hir`] arenas, [`crate::hir::ItemTree`],
 //! [`crate::hir::ModuleSnapshot`], and [`crate::query::QueryDb`] queries.
 
+pub(crate) mod arguments;
 pub mod component;
+mod declarations;
 pub mod expr;
 pub mod lut;
 pub mod resolve;
@@ -189,14 +191,23 @@ pub(crate) fn decode_literal_string(raw: &str) -> Option<String> {
     fret_syntax::decode_string_literal(raw)
 }
 
-/// Decodes a token path key segment (identifier or string literal) and formats it with a leading dot.
-pub(crate) fn token_key_segment(raw: &str) -> String {
-    let decoded = if raw.starts_with('"') || raw.starts_with("r#") || raw.starts_with("r\"") {
+fn token_key(raw: &str) -> String {
+    if raw.starts_with('"') || raw.starts_with("r#") || raw.starts_with("r\"") {
         decode_literal_string(raw).unwrap_or_else(|| raw.to_owned())
     } else {
         raw.to_owned()
-    };
-    format!(".{decoded}")
+    }
+}
+
+/// Encode one path segment for summary keys and references.
+pub(crate) fn token_key_segment(raw: &str) -> String {
+    let decoded = token_key(raw);
+    // Quote path syntax inside a segment so embedded dots never become group boundaries.
+    if decoded.contains(['.', '"', '\\']) {
+        format!(".{decoded:?}")
+    } else {
+        format!(".{decoded}")
+    }
 }
 
 /// Splits a numeric candidate token into its numeric prefix and unit suffix.

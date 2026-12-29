@@ -623,6 +623,7 @@ pub fn compute_component_summary(
     let visibility = header.visibility;
 
     let mut resolver = HirResolver::new(universe);
+    resolver.check_declarations(owner, body);
     let mut public_graph = PublicTypeGraph::default();
     let nominal_id_fn =
         |origin: NominalOrigin, n: &str| canonical_nominal_id(origin.package, origin.owner, n);

@@ -1,0 +1,889 @@
+#[allow(dead_code)]
+mod support;
+use fret_compiler::{
+    CompileOptions, CompileOutput, MemoryPackageFs, compile_package, query::QueryDb,
+    sema::ConstValue,
+};
+use fret_loader::{
+    BundleRole, DAG_DESCRIPTOR_LEN, DAG_HEADER_LEN, OP_BRANCH_FALSE, OP_FIELD_OR_TUPLE_GET,
+    OP_PHI_MERGE, OP_VARIANT_PAYLOAD_GET, SafeBytes, SectionKind, verify_flat_expr_dag_directory,
+};
+
+fn package(source: &str) -> MemoryPackageFs {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "app/fret.toml",
+        "[package]\nname='app'\nversion='1.0.0'\nrole='app'\nentry='src/main.fret'\n",
+    );
+    fs.insert_text("app/src/main.fret", source);
+    fs
+}
+fn compile(source: &str) -> CompileOutput {
+    compile_package(&package(source), "app", None, &CompileOptions::default())
+}
+struct NegativeCase {
+    name: &'static str,
+    body: &'static str,
+    code: &'static str,
+}
+struct PositiveCase {
+    name: &'static str,
+    body: &'static str,
+}
+struct FoldCase {
+    name: &'static str,
+    body: &'static str,
+    expected: ConstValue,
+}
+
+#[test]
+fn sibling_uniqueness() {
+    let cases = [
+        NegativeCase {
+            name: "skin_call_named",
+            body: "skin Base(x: Bool) { opacity: 1.0 }\ncomponent Child() { row(skin: Base(x: true, x: false)) }",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "token_leaf",
+            body: "tokens T { x: Int = 1; x: Int = 2 }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "token_quoted",
+            body: "tokens T { sm: Int = 1; \"sm\": Int = 2 }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "token_group",
+            body: "tokens T { g { x: Int = 1 } g { y: Int = 2 } }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "token_collision",
+            body: "tokens T { g: Int = 1; g { y: Int = 2 } }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "token_group_then_leaf",
+            body: "tokens T { g { x: Int = 1 } g: Int = 2 }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "token_nested_empty",
+            body: "tokens T { g { \"\": Int = 1 } }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "token_group_empty",
+            body: "tokens T { \"\" { x: Int = 1 } }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "token_empty",
+            body: "tokens T { \"\": Int = 1 }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "theme_leaf",
+            body: "tokens T { x: Int = 1 }\ntheme dark for T { x = 2; \"x\" = 3 }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "theme_group",
+            body: "tokens T { g { x: Int = 1; y: Int = 2 } }\ntheme dark for T { g { x = 2 } g { y = 3 } }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "theme_leaf_then_group",
+            body: "tokens T { g: Int = 1 }\ntheme dark for T { g = 2; g { x = 3 } }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "theme_nested_empty",
+            body: "tokens T { g { x: Int = 1 } }\ntheme dark for T { g { \"\" = 2 } }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "theme_group_empty",
+            body: "tokens T { g { x: Int = 1 } }\ntheme dark for T { \"\" { x = 2 } }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "theme_empty",
+            body: "tokens T { x: Int = 1 }\ntheme dark for T { \"\" = 1 }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "theme_collision",
+            body: "tokens T { g { x: Int = 1 } }\ntheme dark for T { g { x = 2 } g = 3 }",
+            code: "E413",
+        },
+        NegativeCase {
+            name: "struct_field",
+            body: "struct Pair { x: Int, x: Bool }",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "enum_variant",
+            body: "enum Mode { One, One }",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "enum_payload",
+            body: "enum Mode { One(x: Int, x: Bool) }",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "struct_generic",
+            body: "struct Pair<T, T> { x: T }",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "enum_generic",
+            body: "enum Mode<T, T> { One(T) }",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "type_generic",
+            body: "type Pair<T, T> = List<T>",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "fn_generic",
+            body: "fn identity<T, T>(x: T) -> T = x",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "component_generic",
+            body: "component Child<T, T>(x: T) { row }",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "fn_param",
+            body: "fn add(x: Int, x: Int) -> Int = x",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "skin_param",
+            body: "skin Base(x: Bool, x: Bool) { opacity: 1.0 }",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "component_param",
+            body: "component Child(x: Int, x: Int) { row }",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "component_root",
+            body: "component Child(...root: Props<Paint>, ...root: Props<Paint>) { row(...root) }",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "action_payload",
+            body: "action save(x: Int, x: Int)",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "event_payload",
+            body: "component Child() { event save(x: Int, x: Int); row }",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "call_named",
+            body: "fn add(x: Int) -> Int = x\nconst v: Int = add(x: 1, x: 2)",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "call_collision",
+            body: "fn add(x: Int) -> Int = x\nconst v: Int = add(1, x: 2)",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "slot_field",
+            body: "component Child() { slot detail(x: 1, x: 2) }",
+            code: "E410",
+        },
+        NegativeCase {
+            name: "slot_config",
+            body: "component Child() { slot detail(anchor: true, anchor: true) }",
+            code: "E410",
+        },
+        NegativeCase {
+            name: "record",
+            body: "struct Pair { x: Int }\nconst v: Pair = { x: 1, x: 2 }",
+            code: "E207",
+        },
+        NegativeCase {
+            name: "keyframe",
+            body: "keyframes fade { from { opacity: 0.0; opacity: 0.5 } to { opacity: 1.0 } }",
+            code: "E_DUPLICATE_PROP",
+        },
+        NegativeCase {
+            name: "unknown",
+            body: "fn add(x: Int) -> Int = x\nconst v: Int = add(y: 2)",
+            code: "E205",
+        },
+        NegativeCase {
+            name: "excess",
+            body: "fn add(x: Int) -> Int = x\nconst v: Int = add(1, 2)",
+            code: "E205",
+        },
+        NegativeCase {
+            name: "missing",
+            body: "fn add(x: Int) -> Int = x\nconst v: Int = add()",
+            code: "E205",
+        },
+    ];
+    let mut failures = Vec::new();
+    for case in cases {
+        let source = format!(
+            "@fret(1)\n{}\nexport component App() {{ row }}\n",
+            case.body
+        );
+        let out = compile(&source);
+        if out.fretb.is_some()
+            || !out.diagnostics.iter().any(|d| {
+                d.code == case.code
+                    && (case.name.ends_with("empty")
+                        || case.code == "E205"
+                        || !d.related_spans.is_empty())
+            })
+        {
+            failures.push(format!("{} {:?}", case.name, out.diagnostics));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn duplicate_and_invalid_rhs_are_independent() {
+    for (prefix, key, sep, end, good, code) in [
+        ("tokens T { ", "g { x: Int = ", " } ", " } }", "1", "E413"),
+        (
+            "tokens T { g { x: Int = 0 } }\ntheme dark for T { ",
+            "g { x = ",
+            " } ",
+            " } }",
+            "1",
+            "E413",
+        ),
+        ("tokens T { ", "x: Int = ", "; ", " }", "1", "E413"),
+        (
+            "tokens T { x: Int = 0 }\ntheme dark for T { ",
+            "x = ",
+            "; ",
+            " }",
+            "1",
+            "E413",
+        ),
+        ("fn pick(", "x: Int = ", ", ", ") -> Int = x", "1", "E207"),
+        (
+            "fn pick(x: Int) -> Int = x\nconst v: Int = pick(",
+            "x: ",
+            ", ",
+            ")",
+            "1",
+            "E207",
+        ),
+        ("struct R { ", "x: Int = ", ", ", " }", "1", "E207"),
+        (
+            "component Child(",
+            "x: Int = ",
+            ", ",
+            ") { row }",
+            "1",
+            "E207",
+        ),
+        (
+            "skin Base(",
+            "x: Bool = ",
+            ", ",
+            ") { opacity: 1.0 }",
+            "true",
+            "E207",
+        ),
+        (
+            "struct R { x: Int }\nconst v: R = { ",
+            "x: ",
+            ", ",
+            " }",
+            "1",
+            "E207",
+        ),
+        (
+            "keyframes fade { from { ",
+            "opacity: ",
+            "; ",
+            " } to { opacity: 1.0 } }",
+            "0.5",
+            "E_DUPLICATE_PROP",
+        ),
+    ] {
+        let bad = "\"wrong\"";
+        for (a, b) in [(good, bad), (bad, good), (bad, bad)] {
+            let start = format!("@fret(1)\n{prefix}");
+            let source =
+                format!("{start}{key}{a}{sep}{key}{b}{end}\nexport component App() {{ row }}\n");
+            let out = compile(&source);
+            assert!(out.fretb.is_none(), "{source}");
+            let first = start.len() as u32;
+            let second = first + (key.len() + a.len() + sep.len()) as u32;
+            assert!(
+                out.diagnostics.iter().any(|d| d.code == code
+                    && d.span.is_some_and(|s| s.0 == second)
+                    && d.related_spans.first().is_some_and(|r| r.span.0 == first)),
+                "{source}\n{:?}",
+                out.diagnostics
+            );
+            for (at, _) in source.match_indices(bad) {
+                let rhs = (at as u32, (at + bad.len()) as u32);
+                assert!(
+                    out.diagnostics
+                        .iter()
+                        .any(|d| d.span == Some(rhs) && matches!(d.code.as_str(), "E413" | "E205")),
+                    "{source}\n{rhs:?} {:?}",
+                    out.diagnostics
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn legal_overrides_and_scopes() {
+    let cases = [
+        PositiveCase {
+            name: "theme_extends",
+            body: "tokens T { x: Color = #fff }\ntheme dark for T { x = #000 }\ntheme dim for T extends dark { x = #333 }\nexport component App() { row(bg: $T.x) @theme(apply: dim) }",
+        },
+        PositiveCase {
+            name: "theme_apply",
+            body: "tokens T { x: Color = #fff }\ntheme dark for T { x = #000 }\ntheme dim for T { x = #333 }\nexport component App() { row(bg: $T.x) @theme(apply: [dark, dim]) }",
+        },
+        PositiveCase {
+            name: "segments",
+            body: "tokens T { \"a.b\": Int = 3; a { b: Int = 8 } }\nconst result: Int = $T[\"a.b\"] + $T.a.b\nexport component App() { text(f\"{result}\") }",
+        },
+        PositiveCase {
+            name: "ratio",
+            body: "tokens T { portion: Ratio = 50% }\ntheme half for T { portion = 25% }\nexport component App() { row(opacity: $T.portion) }",
+        },
+        PositiveCase {
+            name: "record_spread",
+            body: "struct R { x: Int }\nfn update(base: R) -> R = { ...base, x: 2 }\nexport component App() { row }",
+        },
+        PositiveCase {
+            name: "record_segments",
+            body: "struct R { x: Int }\nfn update(base: R) -> R = { x: 1, ...base, x: 2, ...base, x: 3 }\nexport component App() { row }",
+        },
+        PositiveCase {
+            name: "skin_spread",
+            body: "skin Base { bg: #000 }\nskin Derived { ...Base; bg: #fff }\nexport component App() { row(skin: Derived) }",
+        },
+        PositiveCase {
+            name: "forwarding",
+            body: "export component App(...root: Props<Paint>) { row(bg: #000, ...root, bg: #fff) }",
+        },
+        PositiveCase {
+            name: "refinement",
+            body: "export component App() { row(scale: 1.0, scale_x: 2.0) }",
+        },
+        PositiveCase {
+            name: "tiers",
+            body: "skin Base { bg: #fff; when .hover { bg: #eee } when .disabled { bg: #aaa } }\nexport component App() { row(skin: Base) }",
+        },
+        PositiveCase {
+            name: "parts",
+            body: "skin Base { part face { bg: #000 } part label { bg: #fff } }\nexport component App() { row }",
+        },
+        PositiveCase {
+            name: "exclusive_slots",
+            body: "component Child(flag: Bool) { row { if flag { slot item } else { slot item } } }\nexport component App() { Child(flag: true) { fill item { row } } }",
+        },
+        PositiveCase {
+            name: "wildcards",
+            body: "fn pick(pair: (Int, Int)) -> Int = match pair { (_, _) => 1 }\nexport component App() { row }",
+        },
+        PositiveCase {
+            name: "list_barrier",
+            body: "struct Node { children: List<Node> }\nexport component App(node: Node) { row }",
+        },
+        PositiveCase {
+            name: "bounded",
+            body: "export component App() @max_depth(3, remaining as rem) { col { if rem > 0 { App() } } }",
+        },
+    ];
+    let mut failures = Vec::new();
+    for case in cases {
+        let source = format!("@fret(1)\n{}\n", case.body);
+        let out = compile(&source);
+        if out.fretb.is_none() {
+            failures.push(format!("{} {:?}", case.name, out.diagnostics));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn folded_values() {
+    let cases = [
+        FoldCase {
+            name: "quoted_segment_and_group_have_distinct_values",
+            body: "tokens T { \"a.b\": Int = 3; a { b: Int = 8 } }\nconst result: Int = $T[\"a.b\"] + $T.a.b",
+            expected: ConstValue::Int(11),
+        },
+        FoldCase {
+            name: "fold_named_argument_reorder",
+            body: "fn sub(a: Int, b: Int) -> Int = a - b\nconst result: Int = sub(b: 2, a: 9)",
+            expected: ConstValue::Int(7),
+        },
+        FoldCase {
+            name: "fold_named_default_argument",
+            body: "fn sub(a: Int = 9, b: Int = 4) -> Int = a - b\nconst result: Int = sub(b: 2)",
+            expected: ConstValue::Int(7),
+        },
+        FoldCase {
+            name: "fold_format_precision",
+            body: r#"const result: String = f"{1.25:.3}""#,
+            expected: ConstValue::String("1.250".into()),
+        },
+        FoldCase {
+            name: "fold_enum_payload",
+            body: "enum Choice { A(Int), B(Int) }\nconst result: Int = match Choice::B(42) { .A(x) => 0, .B(x) => x }",
+            expected: ConstValue::Int(42),
+        },
+        FoldCase {
+            name: "fold_tuple_projection",
+            body: "const result: Int = (8, 12).1",
+            expected: ConstValue::Int(12),
+        },
+        FoldCase {
+            name: "or_pattern_third_alternative",
+            body: "enum Choice { A(Int), B(Int), C(Int) }\nconst result: Int = match Choice::C(31) { .A(x) | .B(x) | .C(x) => x }",
+            expected: ConstValue::Int(31),
+        },
+        FoldCase {
+            name: "nested_or_pattern",
+            body: "enum Inner { X(Int), Y(Int) }\nenum Choice { Left(Inner), Right(Int) }\nconst result: Int = match Choice::Left(Inner::Y(37)) { .Left(.X(x) | .Y(x)) | .Right(x) => x }",
+            expected: ConstValue::Int(37),
+        },
+        FoldCase {
+            name: "swapped_tuple_binders",
+            body: "enum Choice { Pair((Int, Int)) }\nconst result: Int = match Choice::Pair((13, 5)) { .Pair((a, b)) | .Pair((b, a)) => a - b }",
+            expected: ConstValue::Int(8),
+        },
+        FoldCase {
+            name: "or_pattern_first_alternative",
+            body: "enum Choice { A(Int), B(Int) }\nconst result: Int = match Choice::A(17) { .A(x) | .B(x) => x }",
+            expected: ConstValue::Int(17),
+        },
+        FoldCase {
+            name: "or_pattern_second_alternative",
+            body: "enum Choice { A(Int), B(Int) }\nconst result: Int = match Choice::B(29) { .A(x) | .B(x) => x }",
+            expected: ConstValue::Int(29),
+        },
+    ];
+    for case in cases {
+        let source = format!(
+            "@fret(1)\n{}\nexport component App() {{ text(f\"{{result}}\") }}\n",
+            case.body
+        );
+        let fs = package(&source);
+        let mut db = QueryDb::new(512);
+        let project = db.load_package_graph(&fs, "app", None).unwrap();
+        let table = db
+            .module_item_table(project.files_by_path["app/src/main.fret"])
+            .unwrap();
+        let result = table.consts.values().find(|c| c.name == "result").unwrap();
+        assert_eq!(
+            result.value.as_ref(),
+            Some(&case.expected),
+            "{} {:?}",
+            case.name,
+            table.diagnostics
+        );
+        let out = support::compile(&fs, "app", None);
+        support::Bundle::verify(out.fretb.as_deref().unwrap(), BundleRole::App, None);
+    }
+}
+
+#[test]
+fn or_pattern_bindings() {
+    for (name, ty, other, code, expected) in [
+        ("or_pattern_type_mismatch", "String", "x", "E205", "types"),
+        (
+            "or_pattern_binding_set_mismatch",
+            "Int",
+            "y",
+            "E101",
+            "names",
+        ),
+    ] {
+        let source = format!(
+            "@fret(1)\nenum Choice {{ A(Int), B({ty}) }}\nexport component App(v: Choice) {{ text(f\"{{match v {{ .A(x) | .B({other}) => x }}}}\") }}\n"
+        );
+        let out = compile(&source);
+        assert!(out.fretb.is_none(), "{name}");
+        assert!(
+            out.diagnostics.iter().any(|d| d.code == code
+                && d.message.contains("or-pattern")
+                && d.message.contains(expected)),
+            "{name} {:?}",
+            out.diagnostics
+        );
+    }
+}
+
+fn projection_dag(source: &str) -> Vec<[u8; 8]> {
+    let out = compile(source);
+    assert!(out.fretb.is_some(), "{source}\n{:?}", out.diagnostics);
+    let bundle = support::Bundle::verify(out.fretb.as_deref().unwrap(), BundleRole::App, None);
+    let dags = bundle.require_section(SectionKind::FlatExprDag);
+    let (count, start) = verify_flat_expr_dag_directory(dags, BundleRole::App).unwrap();
+    let (ops, remainder) = dags[start..].as_chunks::<8>();
+    assert!(remainder.is_empty());
+    // Registers and branch offsets are local to one DAG, including parameter defaults.
+    let mut projections = (0..count).filter_map(|i| {
+        let desc = SafeBytes(&dags[DAG_HEADER_LEN + i * DAG_DESCRIPTOR_LEN..]);
+        let offset = desc.u32_le(0).unwrap() as usize;
+        let len = usize::from(desc.u16_le(4).unwrap());
+        let dag = &ops[offset..offset + len];
+        dag.iter()
+            .any(|op| op[0] == OP_VARIANT_PAYLOAD_GET)
+            .then_some(dag)
+    });
+    let dag = projections
+        .next()
+        .unwrap_or_else(|| panic!("{source}\n{ops:?}"));
+    assert!(projections.next().is_none(), "{source}");
+    dag.to_vec()
+}
+
+fn operand(op: &[u8; 8], i: usize) -> usize {
+    usize::from(u16::from_le_bytes([op[i], op[i + 1]]))
+}
+
+fn guarded_merges(ops: &[[u8; 8]]) -> Vec<(usize, usize, usize)> {
+    let mut merges = Vec::new();
+    for (index, op) in ops
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| op[0] == OP_PHI_MERGE)
+    {
+        let (yes, no, marker) = (operand(op, 2), operand(op, 4), operand(op, 6));
+        let guard = &ops[marker];
+        assert_eq!(guard[0], OP_BRANCH_FALSE);
+        let split = marker + 1 + operand(guard, 4);
+        assert_eq!(split + operand(guard, 6), index);
+        assert!(
+            (marker + 1..split).contains(&yes) && (split..index).contains(&no),
+            "{ops:?}"
+        );
+        merges.push((index, yes, no));
+    }
+    merges
+}
+
+#[test]
+fn emitted_alternatives_guard_payload_reads() {
+    for component in [
+        r#"App(v: Choice) { text(f"{match v { .A(x) | .B(x) => x }}") }"#,
+        "App(v: Choice = Choice::A(17), out: Int = match v { .A(x) | .B(x) => x }) { row }",
+        r#"App(v: Choice) { match v { .A(x) | .B(x) => { text(f"{x}") } } }"#,
+        r#"App(v: Choice) { button { on click => { match v { .A(x) | .B(x) => emit save(x) } } } }"#,
+    ] {
+        let source = format!(
+            "@fret(1)\nenum Choice {{ A(Int), B(Int) }}\naction save(x: Int)\nexport component {component}\n"
+        );
+        let ops = projection_dag(&source);
+        let reads: Vec<_> = ops
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| op[0] == OP_VARIANT_PAYLOAD_GET)
+            .map(|(i, op)| (i, operand(op, 4)))
+            .collect();
+        let [(left, 0), (right, 1)] = reads[..] else {
+            panic!("{source}\n{ops:?}")
+        };
+        assert!(
+            guarded_merges(&ops)
+                .iter()
+                .any(|&(_, yes, no)| (yes, no) == (left, right)),
+            "{source}\n{ops:?}"
+        );
+    }
+}
+
+#[test]
+fn multiple_and_nested_alternatives_preserve_selection() {
+    for (decl, pattern) in [
+        (
+            "enum Choice { A(Int), B(Int), C(Int) }",
+            ".A(x) | .B(x) | .C(x)",
+        ),
+        (
+            "enum Inner { X(Int), Y(Int) }\nenum Choice { Left(Inner), Right(Int) }",
+            ".Left(.X(x) | .Y(x)) | .Right(x)",
+        ),
+    ] {
+        let ops = projection_dag(&format!(
+            "@fret(1)\n{decl}\nexport component App(v: Choice, out: Int = match v {{ {pattern} => x }}) {{ row }}\n"
+        ));
+        let merges = guarded_merges(&ops);
+        let payload = |i: usize| ops[i][0] == OP_VARIANT_PAYLOAD_GET;
+        assert!(
+            merges.iter().any(|&(inner, a, b)| payload(a)
+                && payload(b)
+                && merges.iter().any(|&(_, yes, c)| yes == inner && payload(c))),
+            "{ops:?}"
+        );
+    }
+}
+
+#[test]
+fn swapped_binders_merge_by_name() {
+    // A positional enum payload has a single type. Destructure its pair as a tuple.
+    let source = "@fret(1)\nexport enum Choice { Pair((Int, Int)) }\nexport component App(v: Choice, out: Int = match v { .Pair((a, b)) | .Pair((b, a)) => a - b }) { row }\n";
+    let ops = projection_dag(source);
+    let first = source.replace("a - b", "a");
+    assert_eq!(
+        default_digest(&first),
+        default_digest(&first.replace(".Pair((a, b)) |", ".Pair((a, b)) => a,"))
+    );
+    let fields = guarded_merges(&ops)
+        .into_iter()
+        .filter(|&(_, a, b)| {
+            ops[a][0] == OP_FIELD_OR_TUPLE_GET && ops[b][0] == OP_FIELD_OR_TUPLE_GET
+        })
+        .map(|(_, a, b)| (operand(&ops[a], 4), operand(&ops[b], 4)))
+        .collect::<Vec<_>>();
+    assert_eq!(fields, [(0, 1), (1, 0)], "{ops:?}");
+}
+
+#[test]
+fn duplicate_annotations_are_resolved_independently() {
+    for body in [
+        "tokens T { x: Missing = 1; x: Missing = 2 }",
+        "struct R { x: Missing, x: Missing }",
+        "enum E { A(x: Missing, x: Missing) }",
+        "enum E { A(Missing), A(Missing) }",
+        "action save(x: Missing, x: Missing)",
+        "component Child() { event save(x: Missing, x: Missing); row }",
+        "component Child(x: Missing, x: Missing) { row }",
+        "fn pick(x: Missing, x: Missing) -> Int = 0",
+        "skin Base(x: Missing, x: Missing) { opacity: 1.0 }",
+    ] {
+        let source = format!("@fret(1)\n{body}\nexport component App() {{ row }}\n");
+        let out = compile(&source);
+        assert!(
+            out.diagnostics
+                .iter()
+                .any(|d| matches!(d.code.as_str(), "E207" | "E413") && !d.related_spans.is_empty()),
+            "{source} {:?}",
+            out.diagnostics
+        );
+        for (i, name) in source.match_indices("Missing") {
+            assert!(
+                out.diagnostics.iter().any(
+                    |d| d.code == "E201" && d.span == Some((i as u32, (i + name.len()) as u32))
+                ),
+                "{source} {:?}",
+                out.diagnostics
+            );
+        }
+    }
+}
+
+fn rejected(source: &str, code: &str) -> CompileOutput {
+    let out = compile(source);
+    assert!(
+        out.fretb.is_none() && out.diagnostics.iter().any(|d| d.code == code),
+        "{source}\n{:?}",
+        out.diagnostics
+    );
+    out
+}
+
+#[test]
+fn positional_after_named_is_not_a_duplicate() {
+    for body in [
+        "fn f(a: Int = 1, b: Int = 2, c: Int = 3) -> Int = a + b + c\nconst result: Int = f(c: 9, 5)\nexport component App() { row }",
+        "fn sub(a: Int, b: Int) -> Int = a - b\nconst result: Int = sub(b: 2, 9)\nexport component App() { row }",
+        "action sub(a: Int, b: Int)\nexport component App() { button { on click => emit sub(b: 2, 9) } }",
+        "export component App() { event sub(a: Int, b: Int); button { on click => emit self::sub(b: 2, 9) } }",
+        r#"action sub(a: Int, b: Int)
+keymap { @shortcut("F2", sub(b: 2, 9)) }
+export component App() { row }"#,
+    ] {
+        for (body, bad_rhs) in [
+            (body.to_owned(), false),
+            (
+                body.replace(", 9)", r#", f"{1:.2}")"#)
+                    .replace(", 5)", r#", f"{1:.2}")"#),
+                true,
+            ),
+        ] {
+            let source = format!("@fret(1)\n{body}\n");
+            let out = rejected(&source, "E205");
+            assert!(
+                out.diagnostics
+                    .iter()
+                    .any(|d| d.code == "E205" && d.message.contains("positional argument after"))
+                    && !out.diagnostics.iter().any(|d| d.code == "E207"),
+                "{source}\n{:?}",
+                out.diagnostics
+            );
+            if bad_rhs {
+                assert!(
+                    out.diagnostics.iter().any(|d| d.code == "E210"),
+                    "{source}\n{:?}",
+                    out.diagnostics
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn skin_spread_arguments() {
+    let spread = "@fret(1)\nskin Base(x: Bool) { opacity: 1.0 }\nskin Derived(v: Bool) { ...Base(x: v) }\nexport component App() { row(skin: Derived(v: true)) }\n";
+    verified(spread);
+    let secret = spread
+        .replace(
+            "skin Derived(v: Bool)",
+            "type Flag = Secret<Bool>\nskin Derived(v: Flag)",
+        )
+        .replace("row(skin: Derived(v: true))", "row");
+    let out = rejected(&secret, "E501");
+    assert!(
+        out.diagnostics
+            .iter()
+            .any(|d| d.code == "E501" && d.message.contains("skin selector")),
+        "{:?}",
+        out.diagnostics
+    );
+    for (args, code, message) in [
+        ("x: true, x: false", "E207", "duplicate"),
+        ("", "E416", "missing"),
+        ("y: true", "E416", "unknown"),
+        (r#"x: "wrong""#, "E416", "invalid"),
+    ] {
+        let source = format!(
+            "@fret(1)\nskin Base(x: Bool) {{ opacity: 1.0 }}\nskin Derived {{ ...Base({args}) }}\nexport component App() {{ row(skin: Derived) }}\n"
+        );
+        let out = rejected(&source, code);
+        assert!(
+            out.diagnostics.iter().any(|d| d.code == code
+                && d.message.contains(message)
+                && !d.related_spans.is_empty()),
+            "{:?}",
+            out.diagnostics
+        );
+    }
+}
+
+#[test]
+fn skin_types_are_resolved_in_the_declaration() {
+    let source = "@fret(1)\nenum Size { Sm, Lg }\nskin Box(size: Size) { opacity: 1.0 }\ncomponent Panel<Size>(v: Size) { row(skin: Box(size: .Sm)) }\nexport component App() { Panel(v: 42) }\n";
+    verified(source);
+    rejected(&source.replace("size: .Sm", "size: 42"), "E416");
+}
+
+#[test]
+fn reordered_skin_arguments_have_formal_layout() {
+    for value in [
+        "flag ? Base(b: true, a: 1) : Base(b: false, a: 2)",
+        "Base(b: true, a: 1)",
+    ] {
+        verified(&format!(
+            "@fret(1)\nskin Base(a: Int, b: Bool) {{ opacity: 1.0 }}\nexport component App(flag: Bool) {{ row(skin: {value}) }}\n"
+        ));
+    }
+}
+
+fn verified(source: &str) -> CompileOutput {
+    let out = compile(source);
+    assert!(out.fretb.is_some(), "{source}\n{:?}", out.diagnostics);
+    support::Bundle::verify(out.fretb.as_deref().unwrap(), BundleRole::App, None);
+    out
+}
+
+#[test]
+fn duplicate_writable_properties() {
+    for props in ["value <=> a, value <=> b", "value: a, value <=> b"] {
+        let source = format!(
+            "@fret(1)\nexport component App(inout a: String, inout b: String) {{ text_input({props}) }}\n"
+        );
+        let out = rejected(&source, "E_DUPLICATE_PROP");
+        assert!(
+            out.diagnostics
+                .iter()
+                .any(|d| d.code == "E_DUPLICATE_PROP" && !d.related_spans.is_empty())
+        );
+    }
+}
+
+#[test]
+fn invalid_constants_never_fold() {
+    for (body, code) in [
+        (r#"const result: String = f"{1:.2}""#, "E210"),
+        ("enum E { A(Int) }\nconst result: E = E::A()", "E205"),
+        (
+            "enum E { A(Int) }\nconst result: Int = match E::A(1) { .A(a, b) => a }",
+            "E213",
+        ),
+    ] {
+        let source = format!("@fret(1)\n{body}\nexport component App() {{ row }}\n");
+        let mut db = QueryDb::new(512);
+        let project = db
+            .load_package_graph(&package(&source), "app", None)
+            .unwrap();
+        let table = db
+            .module_item_table(project.files_by_path["app/src/main.fret"])
+            .unwrap();
+        let result = table.consts.values().find(|c| c.name == "result").unwrap();
+        assert!(result.value.is_none(), "{source} {:?}", result.value);
+        rejected(&source, code);
+    }
+}
+
+fn default_digest(source: &str) -> String {
+    let mut fs = package(source);
+    fs.insert_text(
+        "app/fret.toml",
+        "[package]\nname='app'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/main.fret'\n",
+    );
+    let out = compile_package(&fs, "app", None, &CompileOptions::default());
+    let interface = out
+        .public_interface
+        .as_ref()
+        .unwrap_or_else(|| panic!("{source}\n{:?}", out.diagnostics));
+    let entry = interface.entry(".", "App").unwrap();
+    let fingerprint = entry.parameters["out"]
+        .default_fingerprint
+        .as_deref()
+        .unwrap();
+    let digest = fingerprint.splitn(3, ':').nth(2).unwrap();
+    assert_ne!(digest, "expression-only", "{source}");
+    digest.to_owned()
+}
+
+#[test]
+fn default_expressions_preserve_selection_and_formal_order() {
+    let source = "@fret(1)\nexport enum Choice { A(Int), B(Int) }\nexport component App(v: Choice = Choice::A(17), out: Int = match v { .A(x) | .B(x) => x }) { row }\n";
+    assert_eq!(
+        default_digest(source),
+        default_digest(&source.replace(".A(x) |", ".A(x) => x,"))
+    );
+    let named = "@fret(1)\nfn sub(a: Int, b: Int) -> Int = a - b\nexport component App(v: Int = 9, out: Int = sub(b: 2, a: v)) { row }\n";
+    let positional = named.replace("b: 2, a: v", "v, 2");
+    assert_eq!(default_digest(named), default_digest(&positional));
+    let dags = |source| {
+        let out = verified(source);
+        support::Bundle::verify(out.fretb.as_deref().unwrap(), BundleRole::App, None)
+            .require_section(SectionKind::FlatExprDag)
+            .to_vec()
+    };
+    assert_eq!(dags(named), dags(&positional));
+}

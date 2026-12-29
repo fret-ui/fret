@@ -898,6 +898,8 @@ pub struct HirResolver<'a> {
     active_tokens: BTreeSet<(OwnerId, String)>,
     const_cache: BTreeMap<OwnerId, Option<ConstValue>>,
     token_cache: BTreeMap<(OwnerId, String), Option<ConstValue>>,
+    // Types belong to source expressions, while folded values depend on the active theme.
+    slot_checks: BTreeMap<(OwnerId, ExprId), bool>,
     token_overlay: Option<TokenOverlay>,
     overlay_read: bool,
     pub(super) specialized: Option<&'a ThemeSummary>,
@@ -918,6 +920,7 @@ impl<'a> HirResolver<'a> {
             active_tokens: BTreeSet::new(),
             const_cache: BTreeMap::new(),
             token_cache: BTreeMap::new(),
+            slot_checks: BTreeMap::new(),
             token_overlay: None,
             overlay_read: false,
             specialized: None,
@@ -1191,8 +1194,13 @@ impl<'a> HirResolver<'a> {
                 if let Some(&ty) = subst.get(name) {
                     return Ok(NameResolution::Ready(ty));
                 }
-                if name == "RowKey"
-                    && let Some(sym) = self.universe.resolve(file, name)
+                // Lexical type declarations shadow prelude spellings. A value with
+                // the same name must not hide a built-in type.
+                if let Some(sym) = self.universe.resolve(file, name)
+                    && matches!(
+                        sym.kind,
+                        ItemKind::Struct | ItemKind::Enum | ItemKind::TypeAlias
+                    )
                 {
                     return Ok(NameResolution::Decl(sym));
                 }
@@ -1226,16 +1234,29 @@ impl<'a> HirResolver<'a> {
         )
     }
 
+    // Resolve each payload field independently. One bad annotation must not
+    // suppress errors on the remaining fields of a declaration.
     fn resolve_payload_type(
         &mut self,
         owner: OwnerId,
         body: &BodyHir,
         stmts: &[HirStmt],
         subst: &TypeSubst,
-    ) -> Result<Option<TypeId>, TypeError> {
-        payload_task(body, stmts)
-            .map(|task| self.resolve_tasks(Some((owner, body)), subst, task))
-            .transpose()
+    ) -> Option<TypeId> {
+        let payload = stmts.iter().find_map(|s| match *s {
+            HirStmt::Declare(Declaration::Payload, b) => body.block(b),
+            _ => None,
+        })?;
+        if let Some(t) = payload.iter().find_map(type_handle) {
+            return Some(self.resolve_hir_type_reported(owner, body, t, subst));
+        }
+        let fields = member_blocks(body, payload, Declaration::Field)
+            .filter_map(|(name, field)| {
+                let ty = field.iter().find_map(type_handle)?;
+                Some((name, self.resolve_hir_type_reported(owner, body, ty, subst)))
+            })
+            .collect::<Vec<_>>();
+        (!fields.is_empty()).then(|| self.types.record(fields))
     }
 
     // A declaration changes the active substitution until its exit task. The
@@ -1630,6 +1651,9 @@ impl<'a> HirResolver<'a> {
                 frame.reduce_const(owner, body, id, &scope, want).await
             }
             ConstJob::Item(owner) => frame.eval_const_item(owner).await,
+            ConstJob::Slot(schema, ty, owner, expr) => {
+                frame.eval_slot_value(schema, ty, owner, expr).await
+            }
             ConstJob::Token(owner, key, site) => frame.eval_token_slot(owner, key, site).await,
         })
     }
@@ -1763,6 +1787,7 @@ impl std::ops::Deref for ConstScope<'_> {
 enum ConstJob<'d> {
     Expr(OwnerId, &'d BodyHir, ExprId, ConstScope<'d>, Option<TypeId>),
     Item(OwnerId),
+    Slot(OwnerId, Handle<HirType>, OwnerId, ExprId),
     Token(OwnerId, &'d str, Option<(OwnerId, ExprId)>),
 }
 impl<'d, 'a: 'd>
@@ -1975,22 +2000,92 @@ impl<'d, 'a: 'd>
                 self.eval_const_expr(owner, body, tail?, &ConstScope::Shared(env), want)
                     .await
             }
+            HirExpr::Match { input, arms } => {
+                let value = self
+                    .eval_const_expr(owner, body, input, locals, None)
+                    .await?;
+                for stmt in body.block(arms)? {
+                    let HirStmt::ValueArm(arm) = *stmt else {
+                        continue;
+                    };
+                    let [HirStmt::Pattern(p), HirStmt::Expr(e)] = *body.block(arm)? else {
+                        return None;
+                    };
+                    let mut bindings = BTreeMap::new();
+                    if match_const_pattern(body, p, &value, None, &mut bindings, 64)? {
+                        let mut scope = (**locals).clone();
+                        scope.extend(bindings);
+                        return self
+                            .eval_const_expr(
+                                owner,
+                                body,
+                                e,
+                                &ConstScope::Shared(std::rc::Rc::new(scope)),
+                                want,
+                            )
+                            .await;
+                    }
+                }
+                None
+            }
             HirExpr::Call { callee, args } => {
                 // Module/imported function calls never get shadowed by local parameters!
                 let name = body_path_string(body, callee)?;
                 let arg_slice = args.get(body.args()).unwrap_or_default();
-                let mut evaluated = Vec::with_capacity(arg_slice.len());
-                for arg in arg_slice {
-                    match *arg {
-                        HirArg::Value(e) | HirArg::Named(_, e) => {
-                            evaluated
-                                .push(self.eval_const_expr(owner, body, e, locals, None).await?);
-                        }
-                        _ => return None,
+                if let Some(sym) = self.universe.resolve(owner.file, &name)
+                    && sym.kind == ItemKind::Fn
+                {
+                    let (_, _, callee) = self.universe.body(sym.owner)?;
+                    let params = extract_fn_params(callee);
+                    let bound =
+                        super::arguments::BoundArguments::bind(body, arg_slice, callee, &params);
+                    if !bound.valid(&params) {
+                        return None;
                     }
+                    let mut evaluated = vec![None; params.len()];
+                    for (&arg, formal) in arg_slice.iter().zip(bound.actual_to_formal) {
+                        let index = formal?;
+                        let hint = params[index].ty.and_then(|t| {
+                            self.resolve_hir_type(sym.owner, callee, t, &TypeSubst::new())
+                                .ok()
+                        });
+                        let e = super::arguments::actual(arg)?;
+                        evaluated[index] =
+                            Some(self.eval_const_expr(owner, body, e, locals, hint).await?);
+                    }
+                    return self
+                        .eval_function(owner, expr_id, sym.owner, callee, &params, evaluated)
+                        .await;
+                }
+                let mut evaluated = Vec::with_capacity(arg_slice.len());
+                for &arg in arg_slice {
+                    let e = super::arguments::actual(arg)?;
+                    evaluated.push(self.eval_const_expr(owner, body, e, locals, None).await?);
+                }
+                if !arg_slice.is_empty()
+                    && let Some((ty, member)) = name.rsplit_once("::")
+                    && let Ok(ty) = self.resolve_named_type(owner.file, ty, &[], &TypeSubst::new())
+                    && let Some((variant, Some(_))) = self.types.variant(ty, member)
+                {
+                    let payload = if matches!(arg_slice, [HirArg::Value(_)]) {
+                        evaluated.pop()?
+                    } else {
+                        let mut fields = BTreeMap::new();
+                        for (arg, value) in arg_slice.iter().zip(evaluated) {
+                            let HirArg::Named(k, _) = *arg else {
+                                return None;
+                            };
+                            fields.insert(body.text(k)?.to_owned(), value);
+                        }
+                        ConstValue::Record(fields)
+                    };
+                    return Some(ConstValue::Enum {
+                        variant,
+                        name: member.to_owned(),
+                        payload: Some(Box::new(payload)),
+                    });
                 }
                 self.eval_const_call(owner, expr_id, &name, &evaluated)
-                    .await
             }
             HirExpr::Group(inner) => self.eval_const_expr(owner, body, inner, locals, want).await,
             HirExpr::FmtString(args) => {
@@ -2008,8 +2103,27 @@ impl<'d, 'a: 'd>
                                 }
                             }
                         }
-                        HirArg::Interpolate(e, _) => {
+                        HirArg::Interpolate(e, precision) => {
                             let v = self.eval_const_expr(owner, body, e, locals, None).await?;
+                            if let Some(p) = precision {
+                                let digits = body
+                                    .text(p)?
+                                    .trim_start_matches([':', '.'])
+                                    .parse::<usize>()
+                                    .ok()
+                                    .filter(|&digits| {
+                                        digits <= usize::from(fret_loader::FMT_MAX_PRECISION)
+                                    })?;
+                                let ConstValue::FloatBits(bits) = v else {
+                                    return None;
+                                };
+                                let n = f64::from_bits(bits);
+                                if !n.is_finite() {
+                                    return None;
+                                }
+                                out.push_str(&format!("{n:.digits$}"));
+                                continue;
+                            }
                             match v {
                                 ConstValue::String(ref s) => out.push_str(s),
                                 ConstValue::Int(i) => out.push_str(&i.to_string()),
@@ -2096,7 +2210,7 @@ impl<'d, 'a: 'd>
         result
     }
 
-    async fn eval_const_call(
+    fn eval_const_call(
         &mut self,
         owner: OwnerId,
         site: ExprId,
@@ -2216,31 +2330,41 @@ impl<'d, 'a: 'd>
             }
             _ => {}
         }
-        let sym = self.universe.resolve(owner.file, name)?;
-        if sym.kind != ItemKind::Fn {
-            return None;
-        }
-        if self.active_functions.len() >= 32 || !self.active_functions.insert(sym.owner) {
+        None
+    }
+
+    async fn eval_function(
+        &mut self,
+        owner: OwnerId,
+        site: ExprId,
+        target: OwnerId,
+        body: &'d BodyHir,
+        params: &[HirParam],
+        mut args: Vec<Option<ConstValue>>,
+    ) -> Option<ConstValue> {
+        if self.active_functions.len() >= 32 || !self.active_functions.insert(target) {
             self.error_at(owner, site, "E216", "recursive constant function call");
             return None;
         }
         let result = async {
-            let (_, _, body) = self.universe.body(sym.owner)?;
-            let params = extract_fn_params(body);
             let mut locals = std::rc::Rc::new(BTreeMap::new());
             for (i, param) in params.iter().enumerate() {
                 let pname = body.text(param.name)?.to_owned();
-                if let Some(arg) = args.get(i) {
-                    std::rc::Rc::make_mut(&mut locals).insert(pname, arg.clone());
+                if let Some(arg) = args[i].take() {
+                    std::rc::Rc::make_mut(&mut locals).insert(pname, arg);
                 } else {
                     let def = param.default?;
+                    let hint = param.ty.and_then(|t| {
+                        self.resolve_hir_type(target, body, t, &TypeSubst::new())
+                            .ok()
+                    });
                     let v = self
                         .eval_const_expr(
-                            sym.owner,
+                            target,
                             body,
                             def,
                             &ConstScope::Shared(locals.clone()),
-                            None,
+                            hint,
                         )
                         .await;
                     std::rc::Rc::make_mut(&mut locals).insert(pname, v?);
@@ -2254,17 +2378,11 @@ impl<'d, 'a: 'd>
                     HirStmt::Expr(e) => Some(e),
                     _ => None,
                 })?;
-            self.eval_const_expr(
-                sym.owner,
-                body,
-                body_expr,
-                &ConstScope::Shared(locals),
-                None,
-            )
-            .await
+            self.eval_const_expr(target, body, body_expr, &ConstScope::Shared(locals), None)
+                .await
         }
         .await;
-        self.active_functions.remove(&sym.owner);
+        self.active_functions.remove(&target);
         result
     }
 
@@ -2431,9 +2549,8 @@ impl<'d, 'a: 'd>
             (TypeKind::Nominal(def), Some(V::Record(_))) => def.name == "TextStyle",
             _ => false,
         };
-        if !valid
-            || !super::expr::valid_token_expr(self.universe, owner, expr, &self.types, expected)
-        {
+        let well_typed = self.check_slot_expr(owner, expr, expected);
+        if !valid && well_typed {
             let label = self.types.label(expected);
             self.error_at(
                 owner,
@@ -2443,10 +2560,35 @@ impl<'d, 'a: 'd>
             );
             return None;
         }
-        value
+        value.filter(|_| well_typed)
     }
 }
 impl<'a> HirResolver<'a> {
+    fn check_slot_expr(&mut self, owner: OwnerId, expr: ExprId, expected: TypeId) -> bool {
+        if let Some(valid) = self.slot_checks.get(&(owner, expr)) {
+            return *valid;
+        }
+        let valid = super::expr::valid_token_expr(
+            self.universe,
+            owner,
+            expr,
+            &self.types,
+            expected,
+            &mut self.diagnostics,
+        );
+        if !valid {
+            let label = self.types.label(expected);
+            self.error_at(
+                owner,
+                expr,
+                "E413",
+                format!("invalid token value for {label}"),
+            );
+        }
+        self.slot_checks.insert((owner, expr), valid);
+        valid
+    }
+
     fn resolve_slot_type_hint(
         &mut self,
         schema_owner: OwnerId,
@@ -2483,11 +2625,18 @@ impl<'a> HirResolver<'a> {
 
         // Pass 1: tokens schemas first so themes and consts can query them.
         for (id, header) in items.items().iter() {
-            if header.key.kind != ItemKind::Tokens {
-                continue;
-            }
             let owner = OwnerId::new(file, header.key);
-            if let Some(body) = hir.body(id) {
+            if header.key.kind != ItemKind::Component
+                && let Some(body) = hir.body(id)
+            {
+                self.check_declarations(owner, body);
+            }
+        }
+        for (id, header) in items.items().iter() {
+            let owner = OwnerId::new(file, header.key);
+            if header.key.kind == ItemKind::Tokens
+                && let Some(body) = hir.body(id)
+            {
                 let summary = self.resolve_tokens_schema(owner, header.visibility, items, id, body);
                 table.tokens.insert(owner, summary);
             }
@@ -2656,7 +2805,12 @@ impl<'a> HirResolver<'a> {
                         }
                     }
                 }
-                _ => {}
+                ItemKind::Component
+                | ItemKind::Tokens
+                | ItemKind::Directive
+                | ItemKind::Import
+                | ItemKind::Reexport
+                | ItemKind::Error => {}
             }
         }
 
@@ -2674,7 +2828,7 @@ impl<'a> HirResolver<'a> {
         table
     }
 
-    fn resolve_hir_type_reported(
+    pub(super) fn resolve_hir_type_reported(
         &mut self,
         owner: OwnerId,
         body: &BodyHir,
@@ -2767,19 +2921,14 @@ impl<'a> HirResolver<'a> {
                         _ => None,
                     })
                     .unwrap_or_default();
-                let payload = match self.resolve_payload_type(owner, body, cstmts, &subst) {
-                    Ok(Some(ty)) => {
+                let payload = self
+                    .resolve_payload_type(owner, body, cstmts, &subst)
+                    .map(|ty| {
                         if self.types.taint(ty) != Taint::Public {
                             overall_taint = Taint::ContainsSecret;
                         }
-                        Some(self.types.label(ty))
-                    }
-                    Ok(None) => None,
-                    Err(err) => {
-                        self.error_owner(owner, err.code(), err.message());
-                        Some("<unresolved>".to_owned())
-                    }
-                };
+                        self.types.label(ty)
+                    });
                 variants.push((cname, payload));
             }
         }
@@ -2922,11 +3071,22 @@ impl<'a> HirResolver<'a> {
         {
             self.error_owner(owner, "E409", "the view and env schemas are reserved");
         }
-        let mut raw_fields = BTreeMap::new();
-        collect_token_fields(body, body.root().fields, "", &mut raw_fields);
+        let mut raw_fields = Vec::new();
+        visit_group_fields(
+            body,
+            body.root().fields,
+            "",
+            Declaration::Token,
+            |path, fields, expr| {
+                if let Some(ty) = fields.iter().find_map(type_handle) {
+                    raw_fields.push((path, (ty, expr)));
+                }
+            },
+        );
         let mut slots = BTreeMap::new();
         for (path, (ty_handle, expr_id)) in raw_fields {
             let ty = self.resolve_hir_type_reported(owner, body, ty_handle, &TypeSubst::new());
+            self.check_slot_expr(owner, expr_id, ty);
             if !self.is_allowed_token_type(ty) {
                 self.error_at(
                     owner,
@@ -2948,15 +3108,18 @@ impl<'a> HirResolver<'a> {
             ) {
                 continue;
             }
-            let value = self.eval_token_slot(owner, &path, Some((owner, expr_id)));
-            slots.insert(
-                path.clone(),
-                TokenSlotSummary {
+            // Only the first declaration is addressable by path. Evaluate
+            // shadowed occurrences directly, without consulting the slot cache.
+            if let std::collections::btree_map::Entry::Vacant(entry) = slots.entry(path.clone()) {
+                let value = self.eval_token_slot(owner, &path, Some((owner, expr_id)));
+                entry.insert(TokenSlotSummary {
                     path,
                     ty_label: self.types.label(ty),
                     value,
-                },
-            );
+                });
+            } else {
+                self.eval_constant(ConstJob::Slot(owner, ty_handle, owner, expr_id));
+            }
         }
         TokenSchemaSummary {
             owner: Some(owner),
@@ -3093,27 +3256,49 @@ impl<'a> HirResolver<'a> {
         }
 
         let mut overlay = BTreeMap::new();
+        let mut duplicates = Vec::new();
         for theme_owner in chain.into_iter().rev() {
             if let Some((_, _, theme_body)) = self.universe.body(theme_owner) {
-                let mut fields = BTreeMap::new();
-                collect_theme_fields(theme_body, theme_body.root().fields, "", &mut fields);
+                let mut fields = Vec::new();
+                visit_group_fields(
+                    theme_body,
+                    theme_body.root().fields,
+                    "",
+                    Declaration::Theme,
+                    |path, _, expr| fields.push((path, expr)),
+                );
+                let mut layer = BTreeMap::new();
                 for (key, expr_id) in fields {
-                    if !schema_keys.contains_key(&key) {
+                    if let Some(&(handle, _)) = schema_keys.get(&key) {
+                        if theme_owner == owner
+                            && let Some(ty) = self.resolve_slot_type_hint(schema_owner, handle)
+                        {
+                            self.check_slot_expr(owner, expr_id, ty);
+                        }
+                        summary.explicit_overrides.insert(key.clone());
+                        if let std::collections::btree_map::Entry::Vacant(entry) = layer.entry(key)
+                        {
+                            entry.insert((theme_owner, expr_id));
+                        } else if theme_owner == owner {
+                            duplicates.push((handle, expr_id));
+                        }
+                    } else {
                         self.error_at(
                             theme_owner,
                             expr_id,
                             "E413",
                             format!("theme overrides unknown token `{key}`"),
                         );
-                    } else {
-                        summary.explicit_overrides.insert(key.clone());
-                        overlay.insert(key, (theme_owner, expr_id));
                     }
                 }
+                overlay.extend(layer);
             }
         }
 
         let prev_overlay = self.token_overlay.replace((schema_owner, overlay));
+        for (handle, expr) in duplicates {
+            self.eval_constant(ConstJob::Slot(schema_owner, handle, owner, expr));
+        }
         for key in schema_keys.keys() {
             self.overlay_read = false;
             if let Some(val) = self.eval_token_slot(schema_owner, key, None) {
@@ -3262,10 +3447,7 @@ impl<'a> HirResolver<'a> {
             HirStmt::HostBinding(sym) => body.text(sym).and_then(decode_literal_string),
             _ => None,
         });
-        let payload = self
-            .resolve_payload_type(owner, body, stmts, &TypeSubst::new())
-            .ok()
-            .flatten();
+        let payload = self.resolve_payload_type(owner, body, stmts, &TypeSubst::new());
         let host_key = explicit_host.unwrap_or_else(|| canonical_bus_wire_key(bus_name, &name));
         BusMemberSummary {
             name,
@@ -3419,22 +3601,10 @@ pub(crate) fn collect_token_fields(
                 HirStmt::Type(t) => Some(t),
                 _ => None,
             }) {
-                out.insert(path, (ty, expr));
+                out.entry(path).or_insert((ty, expr));
             }
         },
     );
-}
-
-/// Flattens nested theme overrides into paths with their values.
-pub(crate) fn collect_theme_fields(
-    body: &BodyHir,
-    block: crate::hir::Block,
-    prefix: &str,
-    out: &mut BTreeMap<String, ExprId>,
-) {
-    visit_group_fields(body, block, prefix, Declaration::Theme, |path, _, expr| {
-        out.insert(path, expr);
-    });
 }
 
 fn extract_theme_header(body: &BodyHir) -> (String, Option<String>, bool) {
@@ -3646,6 +3816,107 @@ pub(crate) fn collect_style_block_caps(
             }
             _ => {}
         }
+    }
+}
+
+pub(super) fn match_const_pattern(
+    b: &BodyHir,
+    pat: Handle<HirPattern>,
+    value: &ConstValue,
+    expected: Option<(&TypeArena, TypeId)>,
+    bindings: &mut BTreeMap<String, ConstValue>,
+    depth: u8,
+) -> Option<bool> {
+    if depth == 0 {
+        return None;
+    }
+    use ConstValue as V;
+    match *b.patterns().get(pat)? {
+        HirPattern::Tuple(block) => {
+            let V::Tuple(values) = value else {
+                return Some(false);
+            };
+            let mut values = values.iter();
+            for stmt in b.block(block)? {
+                if let HirStmt::Pattern(p) = *stmt
+                    && !match_const_pattern(b, p, values.next()?, None, bindings, depth - 1)?
+                {
+                    return Some(false);
+                }
+            }
+            Some(values.next().is_none())
+        }
+        HirPattern::Alternative(block) => {
+            for &st in b.block(block).unwrap_or_default() {
+                if let HirStmt::Pattern(case) = st {
+                    let mut trial = bindings.clone();
+                    if match_const_pattern(b, case, value, expected, &mut trial, depth - 1)? {
+                        *bindings = trial;
+                        return Some(true);
+                    }
+                }
+            }
+            Some(false)
+        }
+        HirPattern::Bind(k) => {
+            let name = b.text(k)?;
+            if name != "_" {
+                bindings.insert(name.to_owned(), value.clone());
+            }
+            Some(true)
+        }
+        HirPattern::Literal(Literal::Bool(v), _) => Some(*value == V::Bool(v)),
+        HirPattern::Literal(Literal::Null, _) => Some(*value == V::Null),
+        HirPattern::Literal(Literal::Int(k), neg) => {
+            let n = b.text(k)?.replace('_', "").parse::<i64>().ok()?;
+            let n = if neg { n.checked_neg()? } else { n };
+            Some(*value == V::Int(n))
+        }
+        HirPattern::Literal(Literal::Str(k) | Literal::RawStr(k), _) => {
+            let s = super::decode_literal_string(b.text(k)?)?;
+            Some(*value == V::String(s))
+        }
+        HirPattern::Variant(e, args, _) => {
+            let V::Enum {
+                name: val_name,
+                payload,
+                ..
+            } = value
+            else {
+                return Some(false);
+            };
+            let pat_name = super::dot_member_name(b, e)
+                .map(str::to_owned)
+                .or_else(|| super::body_path_string(b, e))?;
+            let variant_name = pat_name.rsplit("::").next()?;
+            if let Some((types, enum_ty)) = expected
+                && types.variant(enum_ty, variant_name).is_none()
+            {
+                return Some(false);
+            }
+            if val_name != variant_name {
+                return Some(false);
+            }
+            let mut positional = payload.as_deref();
+            for stmt in b.block(args)? {
+                let HirStmt::Pattern(p) = *stmt else { continue };
+                let (p, field) = match *b.patterns().get(p)? {
+                    HirPattern::Rest => continue,
+                    HirPattern::Named(k, p) => {
+                        let V::Record(fields) = payload.as_deref()? else {
+                            return None;
+                        };
+                        (p, fields.get(b.text(k)?)?)
+                    }
+                    _ => (p, positional.take()?),
+                };
+                if !match_const_pattern(b, p, field, None, bindings, depth - 1)? {
+                    return Some(false);
+                }
+            }
+            Some(true)
+        }
+        _ => None,
     }
 }
 

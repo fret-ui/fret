@@ -1,5 +1,7 @@
 //! Typed HIR expression and statement resolution with ADR-0006 `Secret<T>` taint firewall.
 
+use super::arguments::{BoundArguments, actual};
+use super::declarations::UniqueDeclTable;
 mod controllers;
 
 pub(crate) fn visit_expr(b: &BodyHir, e: ExprId, visit: impl FnMut(ExprId, HirExpr) -> bool) {
@@ -16,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::Taint;
 use crate::{
-    CompilerDiagnostic,
+    CompilerDiagnostic, RelatedSpan,
     hir::{
         BindOp, Block, BodyHir, Control, Declaration, ExprId, ForwardKind, Handle, HirArg, HirAttr,
         HirExpr, HirNode, HirPattern, HirStmt, ItemKind, Literal, ModuleSnapshot, NodeId, OwnerId,
@@ -121,6 +123,7 @@ pub(super) fn valid_token_expr(
     expr: ExprId,
     types: &TypeArena,
     expected: TypeId,
+    diagnostics: &mut Vec<CompilerDiagnostic>,
 ) -> bool {
     let Some((snapshot, _, body)) = universe.body(owner) else {
         return false;
@@ -128,7 +131,9 @@ pub(super) fn valid_token_expr(
     let mut checker = ExprChecker::new(universe, owner, snapshot, body, 0);
     let target = copy_type_between(types, expected, &mut checker.resolver.types);
     checker.check_expr_assigned(expr, &LocalEnv::default(), target);
-    checker.resolver.diagnostics.is_empty()
+    let valid = checker.resolver.diagnostics.is_empty();
+    diagnostics.extend(checker.resolver.diagnostics);
+    valid
 }
 
 /// Checks a top-level `fn`, `const`, `state`, `computed`, `context`, `skin`, `keyframes`,
@@ -142,11 +147,6 @@ pub fn check_non_component_body(universe: &SemaUniverse<'_>, owner: OwnerId) -> 
         ItemKind::Fn => checker.check_fn_decl(),
         ItemKind::Struct => {
             let params = extract_type_params(body);
-            if params.iter().collect::<BTreeSet<_>>().len() != params.len() {
-                checker
-                    .resolver
-                    .error_owner(owner, "E207", "duplicate type parameter");
-            }
             let subst = schema_subst(&mut checker.resolver.types, owner, &params);
             let env = LocalEnv {
                 subst,
@@ -169,12 +169,18 @@ pub fn check_non_component_body(universe: &SemaUniverse<'_>, owner: OwnerId) -> 
                             None
                         }
                     });
-                    if let (Some(t), Some(e)) = (ty, def)
-                        && let Ok(target) = checker
-                            .resolver
-                            .resolve_hir_type(owner, body, t, &env.subst)
-                    {
-                        checker.check_expr_assigned(e, &env, target);
+                    if let Some(e) = def {
+                        let target = ty.and_then(|t| {
+                            checker
+                                .resolver
+                                .resolve_hir_type(owner, body, t, &env.subst)
+                                .ok()
+                        });
+                        if let Some(target) = target {
+                            checker.check_expr_assigned(e, &env, target);
+                        } else {
+                            checker.check_expr(e, &env, None);
+                        }
                     }
                 }
             }
@@ -202,32 +208,27 @@ pub fn check_non_component_body(universe: &SemaUniverse<'_>, owner: OwnerId) -> 
                 let Some(fields) = checker.resolve_action_payload_fields(&action) else {
                     continue;
                 };
-                for (index, arg) in args.get(body.args()).unwrap_or_default().iter().enumerate() {
-                    let (id, field) = match *arg {
-                        HirArg::Value(e) => (e, fields.get(index)),
-                        HirArg::Named(k, e) => {
-                            (e, fields.iter().find(|(n, _)| n.as_deref() == body.text(k)))
-                        }
-                        _ => continue,
-                    };
-                    if let Some((_, ty)) = field {
-                        checker.check_expr_assigned(id, &env, *ty);
-                        checker.host_size(id, &env);
-                    } else {
-                        checker.push_error(
-                            checker.expr_span(id),
-                            "E205",
-                            "unknown action payload argument",
-                        );
-                    }
-                }
+                checker.check_payload_arguments(args, &env, Some(&fields), None, true);
             }
             checker.check_block_stmts(body.root().fields, &mut LocalEnv::default(), false);
         }
         ItemKind::Keyframes | ItemKind::ModOverride => {
             checker.check_block_stmts(body.root().fields, &mut LocalEnv::default(), false);
         }
-        _ => {}
+        // Signatures and static values are checked by the module resolver.
+        ItemKind::Enum
+        | ItemKind::TypeAlias
+        | ItemKind::Tokens
+        | ItemKind::Theme
+        | ItemKind::Bus
+        | ItemKind::Action
+        | ItemKind::Extern => {}
+        // Component bodies, module scope and syntax recovery have separate owners.
+        ItemKind::Component
+        | ItemKind::Import
+        | ItemKind::Reexport
+        | ItemKind::Directive
+        | ItemKind::Error => {}
     }
     checker.finish()
 }
@@ -800,8 +801,7 @@ impl<'a> ExprChecker<'a> {
         }) {
             let ty = self
                 .resolver
-                .resolve_hir_type(self.owner, self.body, pos_ty, subst)
-                .unwrap_or_else(|_| self.resolver.types.unknown());
+                .resolve_hir_type_reported(self.owner, self.body, pos_ty, subst);
             return vec![(None, ty)];
         }
         let mut fields = Vec::new();
@@ -820,10 +820,9 @@ impl<'a> ExprChecker<'a> {
                         HirStmt::Type(t) => Some(t),
                         _ => None,
                     })
-                    .and_then(|t| {
+                    .map(|t| {
                         self.resolver
-                            .resolve_hir_type(self.owner, self.body, t, subst)
-                            .ok()
+                            .resolve_hir_type_reported(self.owner, self.body, t, subst)
                     })
                     .unwrap_or_else(|| self.resolver.types.unknown());
                 fields.push((fname, ty));
@@ -911,19 +910,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                 }
             }
             HirStmt::Control(Control::Spread(_), sc) if self.body.root().kind == ItemKind::Skin => {
-                for s in self.body.block(sc).unwrap_or_default() {
-                    if let HirStmt::Argument(a) = *s
-                        && let Some(HirArg::Named(_, x) | HirArg::Value(x)) =
-                            self.body.args().get(a.index())
-                        && matches!(self.body.exprs().get(*x), Some(HirExpr::TokenRef(..)))
-                    {
-                        self.expr_error(
-                            *x,
-                            "E416",
-                            "skin spread arguments require discrete parameters or constants",
-                        );
-                    }
-                }
+                self.check_skin_spread(sc, env);
             }
             HirStmt::SkinMatch(id) => {
                 if let Some(m) = self.body.skin_matches().get(id) {
@@ -942,6 +929,23 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                 b,
             ) => self.check_nested_block(b, env, in_style).await,
             HirStmt::Motion(crate::hir::Motion::Frame, b) => {
+                let mut props = UniqueDeclTable::default();
+                let owner = self.owner;
+                for stmt in self.body.block(b).unwrap_or_default() {
+                    if let HirStmt::Attr(id) = *stmt
+                        && let Some(HirAttr::Property(Some(k), _)) = self.body.attrs().get(id)
+                        && let Some(site) = checked_span(self.snapshot, owner, id)
+                        && let Some(first) = props.record(self.body.text(*k), site)
+                    {
+                        self.resolver.duplicate(
+                            owner,
+                            "E_DUPLICATE_PROP",
+                            "keyframe property",
+                            site,
+                            first,
+                        );
+                    }
+                }
                 self.check_block_stmts(b, env, true).await
             }
             HirStmt::Motion(crate::hir::Motion::Choreography, cb) => {
@@ -1086,6 +1090,190 @@ impl<'a> StatementFrame<'_, '_, 'a> {
 }
 
 impl<'a> ExprChecker<'a> {
+    fn check_skin_spread(&mut self, block: Block, env: &LocalEnv) {
+        let body = self.body;
+        let Some(target) = body
+            .block(block)
+            .unwrap_or_default()
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Expr(e) => Some(e),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let args = body.block_arguments(block).unwrap_or_default();
+        let skin = body_path_string(body, target)
+            .and_then(|name| self.universe.resolve(self.owner.file, &name))
+            .filter(|sym| sym.kind == ItemKind::Skin)
+            .and_then(|sym| {
+                self.universe
+                    .body(sym.owner)
+                    .map(|(_, _, skin)| (sym.owner, skin))
+            });
+        let Some((owner, skin)) = skin else {
+            self.expr_error(target, "E416", "expected a skin spread target");
+            for e in args
+                .get(body.args())
+                .unwrap_or_default()
+                .iter()
+                .copied()
+                .filter_map(actual)
+            {
+                let ty = self.check_expr(e, env, None);
+                self.check_sink(e, ty, TaintSink::SkinSelector);
+            }
+            return;
+        };
+        self.binding_targets.insert(
+            target.index(),
+            BindingTarget::Declaration(owner, ItemKind::Skin),
+        );
+        for (e, expected) in self.skin_arguments(target, args, owner, skin) {
+            if matches!(body.exprs().get(e), Some(HirExpr::TokenRef(..))) {
+                self.expr_error(
+                    e,
+                    "E416",
+                    "skin spread arguments require discrete parameters or constants",
+                );
+            }
+            let ty = self.check_expr(e, env, expected);
+            self.check_skin_selector(owner, e, ty, expected);
+        }
+    }
+
+    fn skin_arguments(
+        &mut self,
+        call: ExprId,
+        args: crate::hir::Slice<HirArg>,
+        owner: OwnerId,
+        skin: &BodyHir,
+    ) -> Vec<(ExprId, Option<TypeId>)> {
+        let params = skin.params().values();
+        let bound = self.bind_arguments(call, args, owner, skin, params);
+        // Skin annotations are closed over the declaration, even inside a generic component.
+        let subst = TypeSubst::new();
+        args.get(self.body.args())
+            .unwrap_or_default()
+            .iter()
+            .zip(bound.actual_to_formal)
+            .filter_map(|(&arg, formal)| {
+                let e = actual(arg)?;
+                let expected = formal
+                    .and_then(|i| params[i].ty)
+                    .and_then(|t| self.resolver.resolve_hir_type(owner, skin, t, &subst).ok());
+                Some((e, expected))
+            })
+            .collect()
+    }
+
+    fn check_skin_selector(
+        &mut self,
+        owner: OwnerId,
+        e: ExprId,
+        ty: TypeId,
+        expected: Option<TypeId>,
+    ) {
+        if let Some(expected) = expected
+            && !self.resolver.types.assignable_direct(ty, expected)
+        {
+            self.skin_argument_error(owner, self.expr_span(e), "invalid skin parameter");
+        }
+        self.check_sink(e, ty, TaintSink::SkinSelector);
+    }
+
+    fn skin_argument_error(
+        &mut self,
+        owner: OwnerId,
+        site: Option<(u32, u32)>,
+        message: impl Into<String>,
+    ) {
+        let mut diagnostic =
+            CompilerDiagnostic::error("E416", self.universe.path(self.owner.file), site, message);
+        if let Some((snapshot, _, _)) = self.universe.body(owner)
+            && let Some(span) = owner_span(snapshot, owner)
+        {
+            diagnostic.related_spans = RelatedSpan {
+                path: self.universe.path(owner.file).to_owned(),
+                span,
+                message: "skin declared here".into(),
+            }
+            .into();
+        }
+        self.resolver.diagnostics.push(diagnostic);
+    }
+
+    fn bind_arguments(
+        &mut self,
+        call: ExprId,
+        args: crate::hir::Slice<HirArg>,
+        owner: OwnerId,
+        callee: &BodyHir,
+        params: &[crate::hir::HirParam],
+    ) -> BoundArguments {
+        let actuals = args.get(self.body.args()).unwrap_or_default();
+        let bound = BoundArguments::bind(self.body, actuals, callee, params);
+        let skin = callee.root().kind == ItemKind::Skin;
+        let mut unknown = UniqueDeclTable::default();
+        for (i, &formal) in bound.actual_to_formal.iter().enumerate() {
+            let site = self.argument_span(args.start() + i);
+            if let Some(j) = formal {
+                if let Some(first) = bound.supplied[j]
+                    && first != i
+                    && let (Some(site), Some(first)) =
+                        (site, self.argument_span(args.start() + first))
+                {
+                    self.resolver
+                        .duplicate(self.owner, "E207", "call argument", site, first);
+                    if skin {
+                        self.skin_argument_error(
+                            owner,
+                            Some(site),
+                            "a skin selector must have a single value",
+                        );
+                    }
+                }
+            } else {
+                if bound.positional_after_named(i, actuals[i]) {
+                    self.push_error(site, "E205", "positional argument after a named argument");
+                    continue;
+                }
+                if let HirArg::Named(k, _) = actuals[i]
+                    && let Some(site) = site
+                    && let Some(first) = unknown.record(self.body.text(k), site)
+                {
+                    self.resolver
+                        .duplicate(self.owner, "E207", "call argument", site, first);
+                }
+                if skin {
+                    self.skin_argument_error(owner, site, "unknown or excess skin argument");
+                } else {
+                    self.push_error(site, "E205", "unknown or excess function argument");
+                }
+            }
+        }
+        for i in bound.missing(params) {
+            let name = callee.text(params[i].name).unwrap_or_default();
+            if skin {
+                self.skin_argument_error(
+                    owner,
+                    self.expr_span(call),
+                    format!("missing skin parameter {name}"),
+                );
+            } else {
+                self.expr_error(call, "E205", format!("missing function parameter {name}"));
+            }
+        }
+        bound
+    }
+
+    fn argument_span(&self, index: usize) -> Option<(u32, u32)> {
+        let item = self.snapshot.item_id(self.owner.local)?;
+        let span = self.snapshot.source_map().argument(item, index)?;
+        Some((span.start, span.end))
+    }
+
     fn check_attr(&mut self, aid: Handle<HirAttr>, env: &LocalEnv, in_style: bool) {
         if let Some(HirAttr::Property(key, eid)) = self.body.attrs().get(aid) {
             let prop = key.and_then(|s| self.body.text(s)).unwrap_or_default();
@@ -1320,6 +1508,7 @@ impl<'a> ExprChecker<'a> {
 
         if let Some(c_body) = callee_body_ref {
             let mut supplied = BTreeMap::new();
+            let mut written = UniqueDeclTable::default();
             if let Some(a) = node_actuals_block(self.body, node) {
                 for s in self.body.block(a).unwrap_or_default() {
                     if let HirStmt::Attr(id) = *s {
@@ -1337,15 +1526,18 @@ impl<'a> ExprChecker<'a> {
                             Some(HirAttr::Binding(k, op, _)) => (*k, *op),
                             _ => continue,
                         };
-                        if supplied
-                            .insert(self.body.text(key).unwrap_or_default(), op)
-                            .is_some()
+                        let key = self.body.text(key).unwrap_or_default();
+                        supplied.entry(key).or_insert(op);
+                        if callee_params.contains_key(key)
+                            && let Some(site) = checked_span(self.snapshot, self.owner, id)
+                            && let Some(first) = written.record(key, site)
                         {
-                            self.resolver.error_at(
+                            self.resolver.duplicate(
                                 self.owner,
-                                id,
                                 "E207",
-                                "duplicate component argument",
+                                "component argument",
+                                site,
+                                first,
                             );
                         }
                     }
@@ -1410,6 +1602,36 @@ impl<'a> ExprChecker<'a> {
         if let Some(actuals) = node_actuals_block(self.body, node) {
             let mut items =
                 std::borrow::Cow::Borrowed(self.body.block(actuals).unwrap_or_default());
+            // Source segments govern duplicates. The effective values below
+            // survive spreads and may be visited in generic inference order.
+            let mut direct = UniqueDeclTable::default();
+            for stmt in items.iter() {
+                let HirStmt::Attr(aid) = *stmt else { continue };
+                let k = match self.body.attrs().get(aid) {
+                    Some(HirAttr::Spread(_)) => {
+                        direct = UniqueDeclTable::default();
+                        continue;
+                    }
+                    Some(HirAttr::Property(key, _)) => key
+                        .and_then(|s| self.body.text(s))
+                        .or_else(|| control?.positional.as_deref())
+                        .unwrap_or_else(|| positional_prop_name(&tag)),
+                    Some(HirAttr::Binding(key, _, _)) => self.body.text(*key).unwrap_or_default(),
+                    _ => continue,
+                };
+                if !callee_params.contains_key(k)
+                    && let Some(site) = checked_span(self.snapshot, self.owner, aid)
+                    && let Some(first) = direct.record(k, site)
+                {
+                    self.resolver.duplicate(
+                        self.owner,
+                        "E_DUPLICATE_PROP",
+                        &format!("property {k}"),
+                        site,
+                        first,
+                    );
+                }
+            }
             if !callee_generics.is_empty() {
                 items.to_mut().sort_by_key(|stmt| {
                     let HirStmt::Attr(aid) = *stmt else { return false; };
@@ -1528,16 +1750,7 @@ impl<'a> ExprChecker<'a> {
                                     format!("root does not grant {k}"),
                                 );
                             }
-                            if seen_props.insert(k.clone(), (eid, ty)).is_some()
-                                && !callee_params.contains_key(&k)
-                            {
-                                self.resolver.error_at(
-                                    self.owner,
-                                    aid,
-                                    "E_DUPLICATE_PROP",
-                                    format!("duplicate property {k}"),
-                                );
-                            }
+                            seen_props.insert(k, (eid, ty));
                         }
                         HirAttr::Binding(key_sym, op, bblock) => {
                             let k = self.body.text(key_sym).unwrap_or_default().to_owned();
@@ -2006,9 +2219,6 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                                 HirStmt::Label(sym) | HirStmt::Binder(sym) => self.body.text(sym),
                                 _ => None,
                             });
-                            if matches!(key, Some("anchor" | "handle" | "part" | "relay")) {
-                                continue;
-                            }
                             if let (Some(k), Some(eid)) = (
                                 key,
                                 stmts.iter().find_map(|s| match *s {
@@ -2016,6 +2226,10 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                                     _ => None,
                                 }),
                             ) {
+                                if matches!(k, "anchor" | "handle" | "part" | "relay") {
+                                    self.check_expr(eid, env, None);
+                                    continue;
+                                }
                                 if let Some(HirExpr::Ident(symbol)) = self.body.exprs().get(eid)
                                     && let Some(name) = self.body.text(*symbol)
                                     && !env.locals.contains_key(name)
@@ -3144,74 +3358,75 @@ impl<'a> ExprChecker<'a> {
             );
         }
         // Resolve host action or component event payload fields.
-        let expected_fields: Option<Vec<(Option<String>, TypeId)>> = if let Some(sym) = self
+        let action = self
             .universe
             .resolve(self.owner.file, &target_name)
-            .filter(|s| s.kind == ItemKind::Action)
-        {
-            self.resolve_action_payload_fields(&sym)
+            .filter(|s| s.kind == ItemKind::Action);
+        let event = target_name.strip_prefix("self::");
+        let fields = if let Some(sym) = &action {
+            self.resolve_action_payload_fields(sym)
         } else {
-            let ev = target_name.strip_prefix("self::").unwrap_or(&target_name);
-            env.component_events.get(ev).cloned()
+            env.component_events
+                .get(event.unwrap_or(&target_name))
+                .cloned()
         };
+        if let Some(args) = self.body.block_arguments(eb) {
+            self.check_payload_arguments(args, env, fields.as_deref(), event, action.is_some());
+        }
+    }
 
-        let mut written = BTreeSet::new();
-        let mut arg_index = 0usize;
-        for s in stmts {
-            if let HirStmt::Argument(aid) = *s
-                && let Some(arg) = self.body.args().get(aid.index())
-            {
-                let (key, eid) = match *arg {
-                    HirArg::Named(k, e) => (self.body.text(k), e),
-                    HirArg::Value(e) => (None, e),
-                    _ => continue,
-                };
-                if let Some(ref fields) = expected_fields {
-                    let matched = if let Some(k) = key {
-                        fields
-                            .iter()
-                            .enumerate()
-                            .find(|(_, (fnm, _))| fnm.as_deref() == Some(k))
-                    } else {
-                        fields.get(arg_index).map(|pair| (arg_index, pair))
-                    };
-                    if let Some((idx, (_, expected_ty))) = matched {
-                        if !written.insert(idx) {
-                            self.push_error(
-                                self.expr_span(eid),
-                                "E207",
-                                "duplicate action or event payload argument",
-                            );
-                        }
-                        // Retain only direct payload relays. A wrapper may declare
-                        // unrelated single-field events with independent types.
-                        if let Some(event) = target_name.strip_prefix("self::")
-                            && body_path_string(self.body, eid)
-                                .and_then(|n| env.locals.get(&n))
-                                .is_some_and(|local| local.controller_payload)
-                        {
-                            self.controller_relays.insert(event.to_owned());
-                        }
-                        self.check_expr_assigned(eid, env, *expected_ty);
-                        if !target_name.starts_with("self::")
-                            && self
-                                .universe
-                                .resolve(self.owner.file, &target_name)
-                                .is_some_and(|s| s.kind == ItemKind::Action)
-                        {
-                            self.host_size(eid, env);
-                        }
-                    } else {
-                        self.push_error(
-                            self.expr_span(eid),
-                            "E205",
-                            "unknown action or event payload argument",
-                        );
-                    }
-                } else {
-                    self.check_expr(eid, env, None);
+    fn check_payload_arguments(
+        &mut self,
+        args: crate::hir::Slice<HirArg>,
+        env: &LocalEnv,
+        fields: Option<&[(Option<String>, TypeId)]>,
+        event: Option<&str>,
+        host_action: bool,
+    ) {
+        let actuals = args.get(self.body.args()).unwrap_or_default();
+        let bound = BoundArguments::bind_by(actuals, fields.map_or(0, <[_]>::len), |k| {
+            fields?
+                .iter()
+                .position(|(name, _)| name.as_deref() == self.body.text(k))
+        });
+        for (i, &arg) in actuals.iter().enumerate() {
+            let Some(eid) = actual(arg) else { continue };
+            let site = self.argument_span(args.start() + i);
+            let Some((idx, expected)) =
+                bound.actual_to_formal[i].and_then(|idx| Some((idx, fields?.get(idx)?.1)))
+            else {
+                if bound.positional_after_named(i, arg) {
+                    self.push_error(site, "E205", "positional argument after a named argument");
+                } else if fields.is_some() {
+                    self.expr_error(eid, "E205", "unknown action or event payload argument");
                 }
-                arg_index += 1;
+                self.check_expr(eid, env, None);
+                continue;
+            };
+            if let Some(first) = bound.supplied[idx]
+                && first != i
+                && let (Some(site), Some(first)) = (site, self.argument_span(args.start() + first))
+            {
+                self.resolver.duplicate(
+                    self.owner,
+                    "E207",
+                    "action or event payload argument",
+                    site,
+                    first,
+                );
+            }
+            // Retain only direct payload relays. A wrapper may declare
+            // unrelated single-field events with independent types.
+            if let Some(event) = event
+                && body_path_string(self.body, eid)
+                    .and_then(|n| env.locals.get(&n))
+                    .is_some_and(|local| local.controller_payload)
+            {
+                self.controller_relays.insert(event.to_owned());
+            }
+            self.check_expr_assigned(eid, env, expected);
+            if host_action {
+                self.host_size(eid, env);
             }
         }
     }
@@ -3869,7 +4084,19 @@ impl<'a> ExprChecker<'a> {
                 | ItemKind::Computed
                 | ItemKind::Context
                 | ItemKind::Extern => self.resolve_decl_value_type(&sym),
-                _ => self.resolver.types.unknown(),
+                ItemKind::Component
+                | ItemKind::Struct
+                | ItemKind::Enum
+                | ItemKind::TypeAlias
+                | ItemKind::Fn
+                | ItemKind::Bus
+                | ItemKind::Action
+                | ItemKind::Keymap
+                | ItemKind::ModOverride
+                | ItemKind::Import
+                | ItemKind::Reexport
+                | ItemKind::Directive
+                | ItemKind::Error => self.resolver.types.unknown(),
             };
         }
         let file = self.owner.file;
@@ -4844,12 +5071,21 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             });
         let mut fields = BTreeMap::new();
         let mut spread_sources = BTreeMap::new();
-        let mut explicit = BTreeSet::new();
-        for arg in args.get(self.body.args()).unwrap_or_default() {
+        let mut explicit = UniqueDeclTable::default();
+        for (i, arg) in args
+            .get(self.body.args())
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
             match *arg {
                 HirArg::Named(k, e) => {
-                    if !explicit.insert(self.body.text(k)) {
-                        self.expr_error(e, "E207", "duplicate record field");
+                    if let Some(site) = self.argument_span(args.start() + i)
+                        && let Some(first) = explicit.record(self.body.text(k), site)
+                    {
+                        let owner = self.owner;
+                        self.resolver
+                            .duplicate(owner, "E207", "record field", site, first);
                     }
                     let fname = self.body.text(k).unwrap_or_default().to_owned();
                     let hint = want_fields
@@ -4879,7 +5115,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     fields.insert(fname, fty);
                 }
                 HirArg::Spread(e) => {
-                    explicit.clear();
+                    explicit = UniqueDeclTable::default();
                     let st = self.check_expr(e, env, None).await;
                     self.check_sink(e, st, TaintSink::CollectionStructure("a record spread"));
                     let types = &self.resolver.types;
@@ -5038,6 +5274,25 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         let name = body_path_string(self.body, callee).unwrap_or_default();
         let arg_slice: Vec<HirArg> = args.get(self.body.args()).unwrap_or_default().to_vec();
 
+        // Intrinsics and variant constructors also accept named arguments.
+        // Formal collisions for declared functions and skins are handled below.
+        let symbol = self.universe.resolve(self.owner.file, &name);
+        if !symbol
+            .as_ref()
+            .is_some_and(|s| matches!(s.kind, ItemKind::Fn | ItemKind::Skin))
+        {
+            let mut names = UniqueDeclTable::default();
+            for (i, arg) in arg_slice.iter().enumerate() {
+                if let HirArg::Named(k, _) = *arg
+                    && let Some(site) = self.argument_span(args.start() + i)
+                    && let Some(first) = names.record(self.body.text(k), site)
+                {
+                    let owner = self.owner;
+                    self.resolver
+                        .duplicate(owner, "E207", "call argument", site, first);
+                }
+            }
+        }
         // Special built-in calls.
         match name.as_str() {
             "is_provided" => {
@@ -5127,22 +5382,22 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         }
 
         // Module/imported `fn` or `skin` resolution (NOT shadowed by local parameter names!).
-        if let Some(sym) = self.universe.resolve(self.owner.file, &name) {
+        if let Some(sym) = symbol {
             self.binding_targets.insert(
                 expr_id.index(),
                 BindingTarget::Declaration(sym.owner, sym.kind),
             );
             if sym.kind == ItemKind::Fn {
                 return self
-                    .check_user_fn_call(expr_id, callee, &sym, &arg_slice, env)
+                    .check_user_fn_call(expr_id, callee, &sym, args, env)
                     .await;
             }
-            if sym.kind == ItemKind::Skin {
-                for arg in &arg_slice {
-                    if let HirArg::Value(e) | HirArg::Named(_, e) = *arg {
-                        let ty = self.check_expr(e, env, None).await;
-                        self.check_sink(e, ty, TaintSink::SkinSelector);
-                    }
+            if sym.kind == ItemKind::Skin
+                && let Some((_, _, skin)) = self.universe.body(sym.owner)
+            {
+                for (e, expected) in self.skin_arguments(expr_id, args, sym.owner, skin) {
+                    let ty = self.check_expr(e, env, expected).await;
+                    self.check_skin_selector(sym.owner, e, ty, expected);
                 }
                 return self.prim(PrimitiveType::U64);
             }
@@ -5156,6 +5411,14 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 .resolve_named_type(file, owner_name, &[], &env.subst)
             && self.resolver.types.is_enum(ty)
         {
+            if arg_slice.is_empty()
+                && matches!(
+                    self.resolver.types.variant(ty, variant_name),
+                    Some((_, Some(_)))
+                )
+            {
+                self.expr_error(expr_id, "E205", "missing enum variant payload");
+            }
             for arg in &arg_slice {
                 if let HirArg::Value(e) | HirArg::Named(_, e) = *arg {
                     self.check_expr(e, env, None).await;
@@ -5375,20 +5638,21 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         expr_id: ExprId,
         callee: ExprId,
         sym: &ResolvedSymbol,
-        args: &[HirArg],
+        args: crate::hir::Slice<HirArg>,
         env: &ExprScope<'e>,
     ) -> TypeId {
         if self.active_functions.contains(&sym.owner) {
             let owner = self.owner;
             self.resolver
                 .error_at(owner, expr_id, "E216", "cyclic function call");
-            return self.resolver.types.unknown();
         }
         let Some((fn_snap, _, fn_body)) = self.universe.body(sym.owner) else {
             return self.resolver.types.unknown();
         };
         let generics = extract_type_params(fn_body);
         let params = extract_fn_params(fn_body);
+        let bound = self.bind_arguments(expr_id, args, sym.owner, fn_body, &params);
+        let args = args.get(self.body.args()).unwrap_or_default();
         let mut subst = TypeSubst::new();
         let (owner, body) = (self.owner, self.body);
         for (g, th) in generics.iter().zip(path_type_args(body, callee)) {
@@ -5397,25 +5661,10 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             }
         }
         let mut poisoned = false;
-        // Literal zero contributes no unit constraint until the other arguments are known.
-        let defer_zero = |arg: &HirArg| {
-            !generics.is_empty()
-                && matches!(arg,
-            HirArg::Value(e) | HirArg::Named(_, e) if self.bare_zero(*e))
-        };
-        let mut actuals = args.iter().enumerate().collect::<Vec<_>>();
-        actuals.sort_by_key(|(_, a)| defer_zero(a));
-        for (i, arg) in actuals {
-            let (key, eid) = match *arg {
-                HirArg::Named(k, e) => (self.body.text(k), e),
-                HirArg::Value(e) => (None, e),
-                _ => continue,
-            };
-            let param = if let Some(k) = key {
-                params.iter().find(|p| fn_body.text(p.name) == Some(k))
-            } else {
-                params.get(i)
-            };
+        let mut zeros = Vec::new();
+        for (arg, formal) in args.iter().zip(&bound.actual_to_formal) {
+            let Some(eid) = actual(*arg) else { continue };
+            let param = formal.map(|i| &params[i]);
             let hint = param.and_then(|p| p.ty).and_then(|th| {
                 self.resolver
                     .resolve_hir_type(sym.owner, fn_body, th, &subst)
@@ -5429,6 +5678,12 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             if let Some(p) = param
                 && let Some(th) = p.ty
             {
+                // A bare zero supplies no unit constraint. Only its contextual
+                // conversion must wait for the other arguments to infer units.
+                if !generics.is_empty() && self.bare_zero(eid) {
+                    zeros.push((eid, th));
+                    continue;
+                }
                 if !generics.is_empty() {
                     self.resolver.infer_hir_type_args(
                         sym.owner.file,
@@ -5447,7 +5702,15 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 }
             }
         }
-        if poisoned {
+        for (eid, th) in zeros {
+            if let Ok(expected) = self
+                .resolver
+                .resolve_hir_type(sym.owner, fn_body, th, &subst)
+            {
+                self.check_expr_assigned(eid, env, expected).await;
+            }
+        }
+        if poisoned || self.active_functions.contains(&sym.owner) {
             return TypeId::ERROR;
         }
         // Re-check instantiated generic function body with concrete types so generics
@@ -6117,9 +6380,12 @@ impl<'a> ExprChecker<'a> {
     ) {
         struct PatternBindings<'r, 'a> {
             checker: &'r mut ExprChecker<'a>,
-            env: &'r mut LocalEnv,
+            bindings: BTreeMap<String, TypeId>,
         }
-        let mut context = PatternBindings { checker: self, env };
+        let mut context = PatternBindings {
+            checker: self,
+            bindings: BTreeMap::new(),
+        };
         crate::hir::worklist::run(
             &mut context,
             (pat_id, scr_ty),
@@ -6129,8 +6395,10 @@ impl<'a> ExprChecker<'a> {
                 };
                 match *pat {
                     HirPattern::Bind(sym) => {
-                        if let Some(name) = frame.checker.body.text(sym) {
-                            frame.env.bind(name.to_owned(), scr_ty, false, false, false);
+                        if let Some(name) = frame.checker.body.text(sym)
+                            && name != "_"
+                        {
+                            frame.bindings.insert(name.to_owned(), scr_ty);
                         }
                     }
                     HirPattern::Tuple(block) => {
@@ -6182,10 +6450,37 @@ impl<'a> ExprChecker<'a> {
                         );
                     }
                     HirPattern::Alternative(block) => {
+                        let outer = std::mem::take(&mut frame.bindings);
+                        let mut common: Option<BTreeMap<String, TypeId>> = None;
                         for s in frame.checker.body.block(block).unwrap_or_default() {
                             if let HirStmt::Pattern(p) = *s {
                                 frame.child((p, scr_ty)).await;
+                                let trial = std::mem::take(&mut frame.bindings);
+                                if let Some(first) = &common {
+                                    let owner = frame.checker.owner;
+                                    if first.keys().ne(trial.keys()) {
+                                        frame.checker.resolver.error_at(
+                                            owner,
+                                            p,
+                                            "E205",
+                                            "or-pattern alternatives must bind the same names",
+                                        );
+                                    } else if first != &trial {
+                                        frame.checker.resolver.error_at(
+                                            owner,
+                                            p,
+                                            "E205",
+                                            "or-pattern bindings must have the same types",
+                                        );
+                                    }
+                                } else {
+                                    common = Some(trial);
+                                }
                             }
+                        }
+                        frame.bindings = outer;
+                        if let Some(common) = common {
+                            frame.bindings.extend(common);
                         }
                     }
                     HirPattern::Variant(eid, args_b, _) => {
@@ -6231,6 +6526,9 @@ impl<'a> ExprChecker<'a> {
                 }
             },
         );
+        for (name, ty) in context.bindings {
+            env.bind(name, ty, false, false, false);
+        }
     }
 
     fn check_property(&mut self, prop: &str, id: ExprId, env: &LocalEnv) -> TypeId {

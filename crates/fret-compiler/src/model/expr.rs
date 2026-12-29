@@ -3,6 +3,7 @@
 use super::types::{Ty, nullable};
 use crate::emit::dag::{Constant, Expr, ExprKind};
 use fret_loader::*;
+use std::collections::BTreeMap;
 
 pub(crate) fn constant(ty: Ty, bits: u64) -> Expr {
     Expr::new(ty, ExprKind::Constant(Constant::Bits(bits)))
@@ -29,6 +30,39 @@ pub(crate) fn unary(ty: Ty, opcode: u8, mode: u16, value: Expr) -> Expr {
 
 pub(crate) fn branch(ty: Ty, condition: Expr, yes: Expr, no: Expr) -> Expr {
     Expr::new(ty, ExprKind::Branch { condition, yes, no })
+}
+
+/// Accumulate left-biased alternatives for both runtime and default expressions.
+/// Each projection must stay inside the arm where its variant is known to match.
+#[derive(Default)]
+pub(crate) struct PatternAlternatives {
+    condition: Option<Expr>,
+    bindings: BTreeMap<String, Expr>,
+}
+
+impl PatternAlternatives {
+    pub(crate) fn push(&mut self, test: Expr, mut trial: BTreeMap<String, Expr>) -> Option<()> {
+        self.condition = Some(if let Some(prior) = self.condition.take() {
+            for (name, selected) in &mut self.bindings {
+                let other = trial.remove(name)?;
+                let ty = merge_branch_types(selected.ty, other.ty)?;
+                *selected = branch(ty, prior.clone(), selected.clone(), other);
+            }
+            if !trial.is_empty() {
+                return None;
+            }
+            branch(TY_BOOL_ID, prior, constant(TY_BOOL_ID, 1), test)
+        } else {
+            self.bindings = trial;
+            test
+        });
+        Some(())
+    }
+
+    pub(crate) fn finish(self, locals: &mut BTreeMap<String, Expr>) -> Option<Expr> {
+        locals.extend(self.bindings);
+        self.condition
+    }
 }
 
 pub(crate) const LENGTH_PERCENT: u32 = 6;

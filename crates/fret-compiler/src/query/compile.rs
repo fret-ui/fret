@@ -147,6 +147,12 @@ impl QueryDb {
                 output
                     .diagnostics
                     .extend(self.query_error_diagnostics(error, &root_spec.root));
+                // Specialization can fail before the lint report has merged
+                // the semantic diagnostics already produced for this package.
+                if let Some(library) = inputs.libraries.get(&root) {
+                    output.diagnostics.extend_from_slice(&library.diagnostics);
+                    sema::sort_dedup_diagnostics(&mut output.diagnostics);
+                }
                 return output;
             }
         };
