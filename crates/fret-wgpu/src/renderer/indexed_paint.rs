@@ -306,8 +306,8 @@ impl WgpuUiRenderer {
         if used == [false; 2] {
             return Ok(uploads);
         }
-        if limits.max_storage_buffers_per_shader_stage < 3
-            || (used[IndexedPaint::BgImage as usize] && limits.max_samplers_per_shader_stage < 3)
+        if (used[IndexedPaint::Gradient as usize] && !self.capabilities.indexed_gradients)
+            || (used[IndexedPaint::BgImage as usize] && !self.capabilities.indexed_bg_images)
         {
             return Err(RenderError::UnsupportedIndexedPaint);
         }

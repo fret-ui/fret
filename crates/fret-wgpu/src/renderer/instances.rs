@@ -8,7 +8,7 @@ use fret_render::{
     TexturePaint, UvRect,
 };
 
-use crate::batch::{Batch, Batcher, Pipeline};
+use crate::batch::{Batch, Batcher, DrawPipeline, PreparedOp, PreparedOp::Draw};
 
 pub(super) type Word = [u32; 4];
 
@@ -155,17 +155,21 @@ const _: () = {
     assert!(size_of::<MaterialInstance>() == 96);
 };
 
-impl Pipeline {
+impl PreparedOp {
     fn words(self) -> u32 {
         let bytes = match self {
-            Self::SimpleQuad | Self::Quad | Self::GradientQuad => size_of::<QuadInstance>(),
-            Self::Glyph(_) | Self::PrivateGlyph(_) => size_of::<GlyphInstance>(),
-            Self::Sprite(_)
-            | Self::BgImage(_)
-            | Self::External(_)
+            Draw(DrawPipeline::SimpleQuad | DrawPipeline::Quad | DrawPipeline::GradientQuad) => {
+                size_of::<QuadInstance>()
+            }
+            Draw(DrawPipeline::Glyph(_) | DrawPipeline::PrivateGlyph(_)) => {
+                size_of::<GlyphInstance>()
+            }
+            Draw(
+                DrawPipeline::Sprite(_) | DrawPipeline::BgImage(_) | DrawPipeline::External(_),
+            )
             | Self::Backdrop(_)
             | Self::Layer(_) => size_of::<ImageInstance>(),
-            Self::Custom(_) => size_of::<MaterialInstance>(),
+            Draw(DrawPipeline::Custom(_)) => size_of::<MaterialInstance>(),
             Self::RenderSlot(_) => 0,
         };
         (bytes / size_of::<Word>()) as u32
@@ -184,7 +188,7 @@ pub(super) struct Instances {
 
 #[derive(Debug, Clone)]
 struct PackedBatch {
-    pipeline: Pipeline,
+    op: PreparedOp,
     first: u32,
     slack: u32,
     glyph_chunks: Range<usize>,
@@ -347,7 +351,7 @@ impl Instances {
         self.glyph_chunks.clear();
         let mut offset = 0_u32;
         for (index, batch) in batches.iter().enumerate() {
-            let stride = batch.key.pipeline.words();
+            let stride = batch.key.op.words();
             let first = if stride == 0 {
                 0
             } else {
@@ -358,13 +362,13 @@ impl Instances {
             if slack
                 && count != 0
                 && matches!(
-                    batch.key.pipeline,
-                    Pipeline::Glyph(_) | Pipeline::PrivateGlyph(_)
+                    batch.key.op,
+                    Draw(DrawPipeline::Glyph(_)) | Draw(DrawPipeline::PrivateGlyph(_))
                 )
             {
                 let entries = &permutation[batch.start as usize..batch.end as usize];
                 if !previous.is_some_and(|previous| {
-                    self.keep_glyph_chunks(index, batch.key.pipeline, first, entries, previous)
+                    self.keep_glyph_chunks(index, batch.key.op, first, entries, previous)
                 }) {
                     for chunk in entries.chunks(GLYPH_CHUNK) {
                         self.glyph_chunks.push(GlyphChunk {
@@ -380,7 +384,7 @@ impl Instances {
                 .map(|chunk| (chunk.capacity - chunk.used) as u32)
                 .sum::<u32>();
             self.batches.push(PackedBatch {
-                pipeline: batch.key.pipeline,
+                op: batch.key.op,
                 first,
                 slack,
                 glyph_chunks,
@@ -396,7 +400,7 @@ impl Instances {
     fn keep_glyph_chunks(
         &mut self,
         index: usize,
-        pipeline: Pipeline,
+        op: PreparedOp,
         first: u32,
         entries: &[u32],
         previous: &UploadCache,
@@ -404,7 +408,7 @@ impl Instances {
         let Some(batch) = previous
             .batches
             .get(index)
-            .filter(|batch| batch.first == first && batch.pipeline == pipeline)
+            .filter(|batch| batch.first == first && batch.op == op)
         else {
             return false;
         };
@@ -458,7 +462,7 @@ impl Instances {
             .instances
             .writer(self.extra_start as usize + self.extra.len(), incremental);
         for (batch, packed) in batcher.batches.iter().zip(&self.batches) {
-            let stride = batch.key.pipeline.words() as usize;
+            let stride = batch.key.op.words() as usize;
             if stride == 0 {
                 continue;
             }
@@ -616,13 +620,13 @@ mod tests {
     fn b1_plain_instances_keep_two_batches_and_the_exact_upload_budget() {
         let mut batcher = Batcher::default();
         batcher.begin();
-        for (count, row, pipeline) in [
-            (10_000, 0.0, Pipeline::SimpleQuad),
-            (2_000, 2.0, Pipeline::Glyph(0)),
+        for (count, row, op) in [
+            (10_000, 0.0, Draw(DrawPipeline::SimpleQuad)),
+            (2_000, 2.0, Draw(DrawPipeline::Glyph(0))),
         ] {
             for index in 0..count {
                 batcher.push(
-                    BatchKey::quad(pipeline, 0),
+                    BatchKey::new(op, 0),
                     Bounds::from_rect(Rect::new(2.0 * index as f32, row, 1.0, 1.0)),
                 );
             }

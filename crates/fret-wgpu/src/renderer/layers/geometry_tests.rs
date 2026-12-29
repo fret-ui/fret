@@ -33,7 +33,7 @@ fn w2a_isolated_mask_covers_parent_overflow_without_expanding_it() {
             .layers
             .include(Bounds::from_rect(Rect::new(30.0, 30.0, 4.0, 4.0)));
         geometry.pop_layer().unwrap();
-        geometry.finalize_layers(1.0, [100; 2], 100, None).unwrap();
+        geometry.finalize_layers(1.0, [100; 2], 100).unwrap();
         let mask = &geometry.layers.draws[1];
         assert_eq!(geometry.layers.draws[0].pixels, Some(parent_pixels));
         assert_eq!(mask.pixels, Some(parent_pixels));
@@ -65,7 +65,7 @@ fn w2a_empty_root_mask_uses_its_declared_crop_and_keeps_the_ancestor_clip() {
         None,
     );
     geometry.pop_layer().unwrap();
-    geometry.finalize_layers(1.0, [100; 2], 100, None).unwrap();
+    geometry.finalize_layers(1.0, [100; 2], 100).unwrap();
     assert_eq!(
         geometry.layers.draws[0].pixels,
         Some(PixelRegion {
@@ -92,7 +92,7 @@ fn w2a_root_mask_fully_behind_the_near_plane_has_no_crop() {
         None,
     );
     geometry.pop_layer().unwrap();
-    geometry.finalize_layers(1.0, [128; 2], 128, None).unwrap();
+    geometry.finalize_layers(1.0, [128; 2], 128).unwrap();
     assert_eq!(geometry.layers.active_count, 0);
     assert_eq!(geometry.layers.draws[0].pixels, None);
 }
@@ -109,7 +109,7 @@ fn w2a_nested_mask_does_not_create_a_destination_in_an_empty_layer() {
     geometry.layers.include_backdrop(clip.rect);
     geometry.pop_layer().unwrap();
     geometry.pop_layer().unwrap();
-    geometry.finalize_layers(1.0, [100; 2], 100, None).unwrap();
+    geometry.finalize_layers(1.0, [100; 2], 100).unwrap();
     assert_eq!(geometry.layers.active_count, 0);
     assert!(
         geometry

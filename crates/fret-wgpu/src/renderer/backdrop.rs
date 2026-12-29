@@ -16,8 +16,8 @@ use super::pipeline::{
 };
 use super::record::{CaptureSlots, screen_projection};
 use super::{
-    BatchResources, Bounds, Geometry, Material, PassTargetKey, Pipeline, RenderError,
-    ResourceRevisions, TextureSamplerDesc, UiPassState, WgpuUiRenderer, bucket_extent,
+    BatchResources, Bounds, Draw, DrawPipeline, Geometry, Material, PassTargetKey, PreparedOp,
+    RenderError, ResourceRevisions, TextureSamplerDesc, UiPassState, WgpuUiRenderer, bucket_extent,
 };
 use crate::StagingRing;
 use crate::debug_labels::{self, EncoderDebugGroup};
@@ -614,7 +614,6 @@ impl LayerGaussian {
 
 #[derive(Debug)]
 pub(super) struct LayerFilters {
-    pub(super) key: LayerFilterKey,
     isolate: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     foreground: Option<LayerGaussian>,
     shadow_blur: Option<LayerGaussian>,
@@ -655,7 +654,6 @@ impl LayerFilters {
             ),
         });
         Self {
-            key,
             isolate,
             foreground,
             shadow_blur,
@@ -846,9 +844,9 @@ impl BackdropState {
         let batches = &geometry.batcher.batches;
         let last_reader = batches.iter().rposition(|batch| {
             batch.key.scope == 0
-                && match batch.key.pipeline {
-                    Pipeline::Backdrop(_) => true,
-                    Pipeline::Layer(id) => {
+                && match batch.key.op {
+                    PreparedOp::Backdrop(_) => true,
+                    PreparedOp::Layer(id) => {
                         let layer = &geometry.layers.draws[id as usize];
                         layer.pixels.is_some() && layer.reads_parent_prefix()
                     }
@@ -860,8 +858,8 @@ impl BackdropState {
         let end = last_reader.unwrap_or(0);
         let prefix = batches[..end].iter().enumerate().filter(|(_, batch)| {
             batch.key.scope == 0
-                && match batch.key.pipeline {
-                    Pipeline::Layer(id) => geometry.layers.draws[id as usize].pixels.is_some(),
+                && match batch.key.op {
+                    PreparedOp::Layer(id) => geometry.layers.draws[id as usize].pixels.is_some(),
                     _ => true,
                 }
         });
@@ -878,14 +876,14 @@ impl BackdropState {
         renderer.pipelines.entry(key).or_default();
         let mut prefix_used = UsedPipelines::default();
         for (index, batch) in prefix {
-            match batch.key.pipeline {
-                Pipeline::SimpleQuad => prefix_used.mark(UsedPipelines::SIMPLE_QUAD),
-                Pipeline::Quad => prefix_used.mark(UsedPipelines::QUAD),
-                Pipeline::GradientQuad => prefix_used.mark(UsedPipelines::GRADIENT_QUAD),
-                Pipeline::Sprite(_) => prefix_used.mark(UsedPipelines::SPRITE),
-                Pipeline::BgImage(_) => prefix_used.mark(UsedPipelines::BG_IMAGE),
-                Pipeline::External(_) => prefix_used.mark(UsedPipelines::EXTERNAL),
-                Pipeline::Glyph(_) | Pipeline::PrivateGlyph(_) => {
+            match batch.key.op {
+                Draw(DrawPipeline::SimpleQuad) => prefix_used.mark(UsedPipelines::SIMPLE_QUAD),
+                Draw(DrawPipeline::Quad) => prefix_used.mark(UsedPipelines::QUAD),
+                Draw(DrawPipeline::GradientQuad) => prefix_used.mark(UsedPipelines::GRADIENT_QUAD),
+                Draw(DrawPipeline::Sprite(_)) => prefix_used.mark(UsedPipelines::SPRITE),
+                Draw(DrawPipeline::BgImage(_)) => prefix_used.mark(UsedPipelines::BG_IMAGE),
+                Draw(DrawPipeline::External(_)) => prefix_used.mark(UsedPipelines::EXTERNAL),
+                Draw(DrawPipeline::Glyph(_)) | Draw(DrawPipeline::PrivateGlyph(_)) => {
                     if matches!(
                         resources[index],
                         BatchResources::Glyph { distance: true, .. }
@@ -895,7 +893,7 @@ impl BackdropState {
                         prefix_used.mark(UsedPipelines::GLYPH);
                     }
                 }
-                Pipeline::Layer(id) => {
+                PreparedOp::Layer(id) => {
                     let layer = &geometry.layers.draws[id as usize];
                     if !layer.composites_scene() {
                         if layer.blend_mode != BlendMode::SrcOver || layer.is_filtered() {
@@ -905,7 +903,7 @@ impl BackdropState {
                         }
                     }
                 }
-                Pipeline::Custom(id) => {
+                Draw(DrawPipeline::Custom(id)) => {
                     let id = MaterialId(id);
                     let material = renderer
                         .materials
@@ -935,7 +933,7 @@ impl BackdropState {
                     revisions.materials.insert((id, key, material.revision));
                     self.prefix_materials.insert(index, Arc::clone(material));
                 }
-                _ => {}
+                PreparedOp::Backdrop(_) | PreparedOp::RenderSlot(_) => {}
             }
         }
         Ok(Some((key, prefix_used)))

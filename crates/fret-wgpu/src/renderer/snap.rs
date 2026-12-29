@@ -277,48 +277,16 @@ fn icon_zoom_buckets_do_not_change_final_screen_snapping_or_resting_dpr() {
     }
 }
 
-pub(super) fn material_scissor(
-    clip: Bounds,
-    scale: f32,
-    root_extent: Option<[u32; 2]>,
-) -> Option<[i32; 4]> {
-    if clip.is_empty() {
-        return None;
-    }
-    let [left, top, right, bottom] = clip.as_array();
-    // Match the shader's half-open bounds at physical pixel centers. This also avoids
-    // opening a neighboring column when a snapped edge round-trips through logical units.
-    let edge = |value, axis| {
-        let pixel = (f64::from(value) * f64::from(scale) - 0.5).ceil();
-        root_extent.map_or(pixel, |size| pixel.clamp(0.0, f64::from(size[axis]))) as i32
-    };
-    let [x, y, right, bottom] = [edge(left, 0), edge(top, 1), edge(right, 0), edge(bottom, 1)];
-    (x < right && y < bottom).then(|| [x, y, right.saturating_sub(x), bottom.saturating_sub(y)])
-}
-
 pub(super) fn project_material_scissor(
     clip: Bounds,
     view_proj: Matrix,
-    viewport: [f32; 6],
-    attachment: [u32; 2],
+    view: super::pass_view::PassView,
 ) -> Option<[u32; 4]> {
-    if clip.is_empty()
-        || !viewport[..4].iter().all(|value| value.is_finite())
-        || viewport[2] <= 0.0
-        || viewport[3] <= 0.0
-    {
+    if clip.is_empty() {
         return None;
     }
     let projected = Homography2d::from_mat4_z0(view_proj).bounds(clip.as_rect())?;
-    let [x, y, width, height, ..] = viewport.map(f64::from);
-    let [left, top, right, bottom] = Bounds::from_rect(projected).as_array().map(f64::from);
-    // Match RenderSlotEntry::scissor's half-open pixel-center rounding and clamp to attachment.
-    let edge = |value: f64, limit: u32| (value - 0.5).ceil().clamp(0.0, f64::from(limit)) as u32;
-    let left = edge(x + (1.0 + left) * width * 0.5, attachment[0]);
-    let right = edge(x + (1.0 + right) * width * 0.5, attachment[0]);
-    let top_px = edge(y + (1.0 - bottom) * height * 0.5, attachment[1]);
-    let bottom_px = edge(y + (1.0 - top) * height * 0.5, attachment[1]);
-    (left < right && top_px < bottom_px).then(|| [left, top_px, right - left, bottom_px - top_px])
+    view.ndc_bounds_to_scissor(Bounds::from_rect(projected).as_array())
 }
 
 pub(super) fn mul(a: Matrix, b: Matrix) -> Matrix {
@@ -609,6 +577,11 @@ fn snap_translated_rect_preserves_1px_extents_at_large_coordinates() {
 #[test]
 fn project_material_scissor_handles_scaling_origin_negative_and_empty_clips() {
     let attachment = [128, 128];
+    let project_material_scissor = |clip, projection, viewport, size| {
+        let mut view = super::pass_view::PassView::full(size);
+        view.viewport = viewport;
+        project_material_scissor(clip, projection, view)
+    };
     let proj_64 = ortho_projection(64.0, 64.0);
     let clip = Bounds::from_rect(Rect::new(8.0, 12.0, 24.0, 20.0));
 

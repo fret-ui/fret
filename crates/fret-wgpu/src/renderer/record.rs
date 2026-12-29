@@ -12,11 +12,13 @@ use rustc_hash::FxHashSet;
 
 use super::indexed_paint::IndexedPaint;
 use super::layers::RecordTarget;
-use super::snap::{material_scissor, project_material_scissor, screen_plane};
+use super::pass_view::PassView;
+use super::snap::{project_material_scissor, screen_plane};
 use super::uniforms::Globals;
 use super::{
-    BatchKey, BatchResources, Bounds, HardwareScissor, IDENTITY, Matrix, PassTargetKey, Pipeline,
-    PreparedPass, RenderError, UiPassState, WgpuUiRenderer, mul, ortho_projection,
+    BatchKey, BatchResources, Bounds, Draw, DrawPipeline, HardwareScissor, IDENTITY, Matrix,
+    PassTargetKey, PreparedOp, PreparedPass, RenderError, UiPassState, WgpuUiRenderer, mul,
+    ortho_projection,
 };
 use crate::debug_labels::{self, RenderPassDebugGroup};
 
@@ -44,13 +46,7 @@ pub(super) struct RenderSlotEntry {
 }
 
 impl RenderSlotEntry {
-    fn scissor(
-        self,
-        viewport: [f32; 6],
-        caller: [u32; 4],
-        view_proj: Matrix,
-        transform: Matrix,
-    ) -> Option<[u32; 4]> {
+    fn scissor(self, view: PassView, view_proj: Matrix, transform: Matrix) -> Option<[u32; 4]> {
         let visible = self.visible.as_rect();
         let [zx, zy, _, zw] = view_proj[2];
         let projected = if [zx, zy, zw] == [0.0; 3] {
@@ -77,22 +73,7 @@ impl RenderSlotEntry {
                 projected
             }
         };
-        let [x, y, width, height, ..] = viewport.map(f64::from);
-        let [left, top, right, bottom] = Bounds::from_rect(projected).as_array().map(f64::from);
-        let edge = |value: f64| (value - 0.5).ceil() as u32;
-        let left = edge(x + (1.0 + left) * width * 0.5);
-        let right = edge(x + (1.0 + right) * width * 0.5);
-        let top_px = edge(y + (1.0 - bottom) * height * 0.5);
-        let bottom_px = edge(y + (1.0 - top) * height * 0.5);
-        intersect_scissor(
-            [
-                left,
-                top_px,
-                right.saturating_sub(left),
-                bottom_px.saturating_sub(top_px),
-            ],
-            caller,
-        )
+        view.ndc_bounds_to_scissor(Bounds::from_rect(projected).as_array())
     }
 }
 
@@ -125,19 +106,21 @@ struct DrawCommands<'a, 'encoder> {
 }
 
 impl<'a> DrawCommands<'a, '_> {
-    fn mark_batch(&mut self, pipeline: Pipeline) {
-        let label = match pipeline {
-            Pipeline::SimpleQuad | Pipeline::Quad | Pipeline::GradientQuad => {
-                debug_labels::MARKER_DRAW_QUADS
+    fn mark_batch(&mut self, op: PreparedOp) {
+        let label = match op {
+            Draw(DrawPipeline::SimpleQuad)
+            | Draw(DrawPipeline::Quad)
+            | Draw(DrawPipeline::GradientQuad) => debug_labels::MARKER_DRAW_QUADS,
+            Draw(DrawPipeline::Glyph(_)) | Draw(DrawPipeline::PrivateGlyph(_)) => {
+                debug_labels::MARKER_DRAW_GLYPHS
             }
-            Pipeline::Glyph(_) | Pipeline::PrivateGlyph(_) => debug_labels::MARKER_DRAW_GLYPHS,
-            Pipeline::Sprite(_) | Pipeline::BgImage(_) | Pipeline::External(_) => {
-                debug_labels::MARKER_DRAW_SPRITES
-            }
-            Pipeline::Custom(_) => debug_labels::MARKER_DRAW_MATERIAL,
-            Pipeline::RenderSlot(_) => debug_labels::MARKER_DRAW_SLOT,
-            Pipeline::Layer(_) => debug_labels::MARKER_LAYER_COMPOSITE,
-            Pipeline::Backdrop(_) => debug_labels::MARKER_BACKDROP_COMPOSITE,
+            Draw(DrawPipeline::Sprite(_))
+            | Draw(DrawPipeline::BgImage(_))
+            | Draw(DrawPipeline::External(_)) => debug_labels::MARKER_DRAW_SPRITES,
+            Draw(DrawPipeline::Custom(_)) => debug_labels::MARKER_DRAW_MATERIAL,
+            PreparedOp::RenderSlot(_) => debug_labels::MARKER_DRAW_SLOT,
+            PreparedOp::Layer(_) => debug_labels::MARKER_LAYER_COMPOSITE,
+            PreparedOp::Backdrop(_) => debug_labels::MARKER_BACKDROP_COMPOSITE,
         };
         if self.marker != Some(label) {
             self.pass.insert_debug_marker(label);
@@ -193,9 +176,7 @@ impl<'a> DrawCommands<'a, '_> {
 #[derive(Debug)]
 pub struct UiRenderPass<'pass, 'encoder> {
     pass: &'pass mut wgpu::RenderPass<'encoder>,
-    size: [u32; 2],
-    scissor: [u32; 4],
-    viewport: [f32; 6],
+    view: PassView,
     blend_constant: wgpu::Color,
     stencil_reference: u32,
     retained: PassResources,
@@ -331,11 +312,13 @@ impl Drop for PassResources {
 impl<'pass, 'encoder> UiRenderPass<'pass, 'encoder> {
     /// Wraps the caller's pass using the full attachment size in physical pixels.
     pub fn new(pass: &'pass mut wgpu::RenderPass<'encoder>, size: [u32; 2]) -> Self {
+        Self::from_view(pass, PassView::full(size))
+    }
+
+    pub(super) fn from_view(pass: &'pass mut wgpu::RenderPass<'encoder>, view: PassView) -> Self {
         Self {
             pass,
-            size,
-            scissor: full_scissor(size),
-            viewport: full_viewport(size),
+            view,
             blend_constant: wgpu::Color::TRANSPARENT,
             stencil_reference: 0,
             retained: PassResources::default(),
@@ -354,7 +337,7 @@ impl<'pass, 'encoder> UiRenderPass<'pass, 'encoder> {
     /// A backdrop prepass must use the same scissor.
     #[must_use]
     pub fn with_scissor(mut self, scissor: [u32; 4]) -> Self {
-        self.scissor = scissor;
+        self.view.caller_scissor = scissor;
         self
     }
 
@@ -363,7 +346,7 @@ impl<'pass, 'encoder> UiRenderPass<'pass, 'encoder> {
     /// Render backdrop blur in a separate full attachment for each sub-viewport.
     #[must_use]
     pub fn with_viewport(mut self, viewport: [f32; 6]) -> Self {
-        self.viewport = viewport;
+        self.view.viewport = viewport;
         self
     }
 
@@ -397,37 +380,6 @@ impl Drop for UiRenderPass<'_, '_> {
             });
         }
     }
-}
-
-fn intersect_scissor(a: [u32; 4], b: [u32; 4]) -> Option<[u32; 4]> {
-    let [x, y] = [a[0].max(b[0]), a[1].max(b[1])];
-    let right = a[0].saturating_add(a[2]).min(b[0].saturating_add(b[2]));
-    let bottom = a[1].saturating_add(a[3]).min(b[1].saturating_add(b[3]));
-    (right > x && bottom > y).then(|| [x, y, right - x, bottom - y])
-}
-
-pub(super) fn full_scissor([width, height]: [u32; 2]) -> [u32; 4] {
-    [0, 0, width, height]
-}
-
-pub(super) fn full_viewport([width, height]: [u32; 2]) -> [f32; 6] {
-    [0.0, 0.0, width as f32, height as f32, 0.0, 1.0]
-}
-
-pub(super) fn validate_backdrop_viewport(
-    size: [u32; 2],
-    viewport: [f32; 6],
-    [x, y, width, height]: [u32; 4],
-) -> Result<(), RenderError> {
-    if viewport != full_viewport(size) {
-        return Err(RenderError::UnsupportedBackdropViewport);
-    }
-    if x.checked_add(width).is_none_or(|right| right > size[0])
-        || y.checked_add(height).is_none_or(|bottom| bottom > size[1])
-    {
-        return Err(RenderError::InvalidBackdropScissor);
-    }
-    Ok(())
 }
 
 pub(super) fn validate_backdrop_extent(
@@ -556,7 +508,8 @@ impl WgpuUiRenderer {
         group: Option<&'static str>,
     ) -> Result<(), RenderError> {
         self.check_recording_state(state)?;
-        let attachment_size = pass.size;
+        let view = pass.view;
+        let attachment_size = view.attachment_size;
         let Some(frame) = &state.prepared else {
             return Ok(());
         };
@@ -568,36 +521,27 @@ impl WgpuUiRenderer {
         };
         if frame.signature.sandbox.is_some()
             && (attachment_size != frame.pixel_extent
-                || pass.viewport != full_viewport(attachment_size)
+                || !view.full_viewport()
                 || (!frame.signature.world_space
                     && screen_plane(projection) != screen_plane(screen)))
         {
             return Err(RenderError::SandboxProjection);
         }
+        view.validate(state.backdrop.is_some())?;
         if state.resources.is_empty() {
             return Ok(());
         }
         if let Some(backdrop) = &state.backdrop {
-            validate_backdrop_viewport(attachment_size, pass.viewport, pass.scissor)?;
             if screen_plane(projection) != screen_plane(screen) {
                 return Err(RenderError::UnsupportedBackdropProjection);
             }
-            backdrop.check_prepared_for(attachment_size, pass.scissor)?;
+            backdrop.check_prepared_for(attachment_size, view.caller_scissor)?;
             validate_backdrop_extent(attachment_size, frame.viewport_size)?;
         }
-        if state.layers.as_ref().is_some_and(|layers| !layers.ready) {
+        if state.layer_count() != 0 && state.layers.as_ref().is_none_or(|layers| !layers.ready) {
             return Err(RenderError::LayersNotPrepared);
         }
         self.validate_attachment_size(attachment_size)?;
-        if state.backdrop.is_some() {
-            // wgpu cannot report the pass's dynamic state. Apply the validated region so the
-            // composite uses the same window coordinates as the capture.
-            let [x, y, width, height, min, max] = pass.viewport;
-            pass.pass.set_viewport(x, y, width, height, min, max);
-            let [x, y, width, height] = pass.scissor;
-            pass.pass.set_scissor_rect(x, y, width, height);
-            pass.stats.scissor_updates += 1;
-        }
         let target = RecordTarget::root(state, frame, attachment_size, projection);
         self.record_batches_with_slots(
             state,
@@ -631,7 +575,7 @@ impl WgpuUiRenderer {
                 )
             };
             if !frame.signature.world_space && !state.resources.is_empty() {
-                let viewport = full_viewport(frame.pixel_extent);
+                let viewport = PassView::full(frame.pixel_extent).viewport;
                 let projection =
                     screen_projection(frame.signature.logical_size, frame.signature.target);
                 let mut target = RecordTarget::root(state, frame, frame.pixel_extent, projection);
@@ -650,7 +594,7 @@ impl WgpuUiRenderer {
                     if let Some(pixels) = layer.pixels {
                         stage(
                             RecordTarget::layer(key, pixels, frame.signature.scale),
-                            full_viewport(pixels.size),
+                            PassView::full(pixels.size).viewport,
                         )?;
                     }
                 }
@@ -676,6 +620,11 @@ impl WgpuUiRenderer {
             return Ok(());
         };
         self.validate_attachment_size(size)?;
+        PassView {
+            viewport,
+            ..PassView::full(size)
+        }
+        .validate(false)?;
         let projection = match projection {
             Some(matrix) => matrix,
             None if frame.signature.world_space => return Err(RenderError::ProjectionRequired),
@@ -751,6 +700,93 @@ impl WgpuUiRenderer {
         if batches.is_empty() {
             return Ok(());
         }
+        let view = recording.view;
+        let viewport = view.viewport;
+        let frame = state
+            .prepared
+            .as_ref()
+            .ok_or(RenderError::LayersNotPrepared)?;
+        let mut index = batches.start;
+        let visible = std::iter::from_fn(move || {
+            while index < batches.end {
+                let batch_index = index;
+                index = self.next_batch(state, index);
+                let batch = &state.geometry.batcher.batches[batch_index];
+                let resources = &state.resources[batch_index];
+                if matches!(resources, BatchResources::Inactive) {
+                    continue;
+                }
+                let BatchKey { op, scissor, .. } = batch.key;
+                let scissor = if let Some(scissor) = scissor {
+                    let mapped = match scissor {
+                        HardwareScissor::Pixels(rect) => target
+                            .pixels
+                            .scissor(rect)
+                            .and_then(|rect| view.intersect(rect)),
+                        HardwareScissor::Logical(bits) => {
+                            let clip = HardwareScissor::to_bounds(bits);
+                            if target.is_layer {
+                                view.logical_rect_to_scissor(
+                                    clip,
+                                    frame.signature.scale,
+                                    target.pixels.origin,
+                                )
+                            } else {
+                                project_material_scissor(clip, target.view_proj, view)
+                            }
+                        }
+                    };
+                    let Some(rect) = mapped else {
+                        continue;
+                    };
+                    rect
+                } else {
+                    view.caller_scissor
+                };
+                if let PreparedOp::Layer(id) = op
+                    && state.geometry.layers.draws[id as usize].pixels.is_none()
+                {
+                    continue;
+                }
+                return Some((batch_index, batch, resources, scissor));
+            }
+            None
+        });
+        // Look past leading host slots before changing caller state or invoking callbacks.
+        // Fully culled and slot-only passes need no frame uniforms.
+        let uniforms = if visible
+            .clone()
+            .any(|(_, batch, _, _)| !matches!(batch.key.op, PreparedOp::RenderSlot(_)))
+        {
+            let globals = self.globals(state, frame, target, viewport);
+            let mut storage = state
+                .uniforms
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let range = if let Some(queue) = &frame.queue {
+                storage.acquire(
+                    (&self.device, queue),
+                    (&self.frame_layout, &state.frame_buffers),
+                    globals,
+                )?
+            } else {
+                storage.ready_view(globals)?
+            };
+            recording
+                .retained
+                .retain(range.pin.clone(), &self.pass_pin_pool);
+            Some(range)
+        } else {
+            None
+        };
+        if !target.is_layer
+            && !target.backdrop_prefix
+            && (state.backdrop.is_some() || view != PassView::full(view.attachment_size))
+        {
+            // Apply the validated region so the composite uses the capture's coordinates.
+            view.apply(recording.pass);
+            recording.stats.scissor_updates += 1;
+        }
         let mut caller_group;
         let raw = if let Some(label) = group {
             caller_group = RenderPassDebugGroup::new(recording.pass, label);
@@ -773,182 +809,263 @@ impl WgpuUiRenderer {
             marker: None,
         };
         let retained = &mut recording.retained;
-        let viewport = recording.viewport;
-        let frame = state
-            .prepared
-            .as_ref()
-            .ok_or(RenderError::LayersNotPrepared)?;
-        let globals = self.globals(state, frame, target, viewport);
-        let mut uniforms = None;
         let mut active_transform = None;
         let mut active_pipeline = None;
-        let mut active_scissor = recording.scissor;
+        let mut active_scissor = view.caller_scissor;
         let pipelines = self.pipelines.get(&target.key);
-        let mut index = batches.start;
-        while index < batches.end {
-            let batch_index = index;
-            let batch = &state.geometry.batcher.batches[index];
-            let resources = &state.resources[index];
-            index = self.next_batch(state, index);
-            if matches!(resources, BatchResources::Inactive) {
-                continue;
-            }
-            let label =
-                state
-                    .geometry
-                    .labels
-                    .as_ref()
-                    .and_then(|labels| match batch.key.pipeline {
-                        Pipeline::Layer(id) => labels.layers.label(id),
-                        Pipeline::Backdrop(id) => labels.backdrops.label(id),
-                        Pipeline::Custom(_) | Pipeline::External(_) | Pipeline::RenderSlot(_) => {
-                            // A merged draw is represented by its first labelled instance.
-                            state.geometry.batcher.permutation
-                                [batch.start as usize..batch.end as usize]
-                                .iter()
-                                .find_map(|&item| labels.items.label(item))
-                        }
-                        _ => None,
-                    });
-            if let BatchResources::RenderSlot(id) = *resources {
-                let Some(callback) = callback.as_deref_mut() else {
-                    continue;
-                };
-                let entry = state.geometry.render_slots[id];
-                let transform = state.geometry.transforms[batch.key.transform];
-                let Some(scissor) =
-                    entry.scissor(viewport, recording.scissor, target.view_proj, transform)
-                else {
-                    continue;
-                };
-                pass.mark_batch(batch.key.pipeline);
-                if active_scissor != scissor {
-                    let [x, y, width, height] = scissor;
-                    pass.set_scissor_rect(x, y, width, height);
-                }
-                {
-                    let mut group;
-                    let slot_pass = if let Some(label) = label {
-                        group = RenderPassDebugGroup::new(pass.pass, label);
-                        &mut *group
-                    } else {
-                        &mut *pass.pass
-                    };
-                    callback(
-                        RenderSlotCall {
-                            id: entry.id,
-                            bounds: entry.bounds,
-                            scissor_px: scissor,
-                            target: target.key,
-                            backdrop_prefix: target.backdrop_prefix,
-                        },
-                        slot_pass,
-                    );
-                }
-                let [x, y, width, height, min_depth, max_depth] = viewport;
-                pass.pass
-                    .set_viewport(x, y, width, height, min_depth, max_depth);
-                let [x, y, width, height] = recording.scissor;
-                pass.set_scissor_rect(x, y, width, height);
-                pass.pass.set_blend_constant(recording.blend_constant);
-                pass.pass.set_stencil_reference(recording.stencil_reference);
-                pass.pipeline = None;
-                pass.texture = None;
-                active_transform = None;
-                active_pipeline = None;
-                active_scissor = recording.scissor;
-                continue;
-            }
-            let mut layer_blend = None;
-            if let BatchResources::Layer(id) = *resources {
-                let layer = &state.geometry.layers.draws[id];
-                if layer.pixels.is_none() {
-                    continue;
-                }
-                let filtered = layer.is_filtered();
-                if !target.coverage_only && layer.composites_scene() {
-                    layer_blend = Some(
-                        self.backdrop_pipelines
-                            .as_ref()
-                            .expect("backdrop pipelines")
-                            .scene_layer(target.key, filtered),
-                    );
-                } else if target.scene_underlay
-                    && !target.coverage_only
-                    && (layer.blend_mode.is_destination_mask()
-                        || layer.blend_mode == BlendMode::SrcIn)
-                {
-                    layer_blend = Some(
-                        self.backdrop_pipelines
-                            .as_ref()
-                            .expect("backdrop pipelines")
-                            .scene_mask(layer.blend_mode, filtered),
-                    );
-                } else {
-                    let mode = if target.coverage_only {
-                        match layer.blend_mode {
-                            BlendMode::SrcIn => BlendMode::DstIn,
-                            mode if mode.is_destination_mask() => mode,
-                            _ => BlendMode::SrcOver,
-                        }
-                    } else {
-                        layer.blend_mode
-                    };
-                    let filtered = filtered && !(target.coverage_only && layer.composites_scene());
-                    if mode != BlendMode::SrcOver || filtered {
-                        layer_blend = Some(&self.layer_pipelines[&(target.key, mode, filtered)]);
+        for (batch_index, batch, resources, scissor) in visible {
+            let label = state
+                .geometry
+                .labels
+                .as_ref()
+                .and_then(|labels| match batch.key.op {
+                    PreparedOp::Layer(id) => labels.layers.label(id),
+                    PreparedOp::Backdrop(id) => labels.backdrops.label(id),
+                    Draw(DrawPipeline::Custom(_))
+                    | Draw(DrawPipeline::External(_))
+                    | PreparedOp::RenderSlot(_) => {
+                        // A merged draw is represented by its first labelled instance.
+                        state.geometry.batcher.permutation[batch.start as usize..batch.end as usize]
+                            .iter()
+                            .find_map(|&item| labels.items.label(item))
                     }
-                }
-            }
+                    Draw(_) => None,
+                });
             let BatchKey {
-                pipeline,
+                op,
                 transform,
-                scissor,
                 vertex_count,
                 ..
             } = batch.key;
-            let scissor = if let Some(scissor) = scissor {
-                let mapped = match scissor {
-                    HardwareScissor::Pixels(rect) => target.pixels.scissor(rect),
-                    HardwareScissor::Logical(bits) => {
-                        let clip = HardwareScissor::to_bounds(bits);
-                        if target.is_layer {
-                            material_scissor(clip, frame.signature.scale, None)
-                                .and_then(|rect| target.pixels.scissor(rect))
+            let mut layer_blend = None;
+            match op {
+                PreparedOp::RenderSlot(id) => {
+                    let Some(callback) = callback.as_deref_mut() else {
+                        continue;
+                    };
+                    let entry = state.geometry.render_slots[id as usize];
+                    let transform = state.geometry.transforms[batch.key.transform];
+                    let Some(scissor) = entry.scissor(view, target.view_proj, transform) else {
+                        continue;
+                    };
+                    pass.mark_batch(batch.key.op);
+                    if active_scissor != scissor {
+                        let [x, y, width, height] = scissor;
+                        pass.set_scissor_rect(x, y, width, height);
+                    }
+                    {
+                        let mut group;
+                        let slot_pass = if let Some(label) = label {
+                            group = RenderPassDebugGroup::new(pass.pass, label);
+                            &mut *group
                         } else {
-                            project_material_scissor(
-                                clip,
-                                target.view_proj,
-                                viewport,
-                                target.pixels.size,
-                            )
+                            &mut *pass.pass
+                        };
+                        callback(
+                            RenderSlotCall {
+                                id: entry.id,
+                                bounds: entry.bounds,
+                                scissor_px: scissor,
+                                target: target.key,
+                                backdrop_prefix: target.backdrop_prefix,
+                            },
+                            slot_pass,
+                        );
+                    }
+                    view.apply(pass.pass);
+                    pass.stats.scissor_updates += 1;
+                    pass.pass.set_blend_constant(recording.blend_constant);
+                    pass.pass.set_stencil_reference(recording.stencil_reference);
+                    pass.pipeline = None;
+                    pass.texture = None;
+                    active_transform = None;
+                    active_pipeline = None;
+                    active_scissor = view.caller_scissor;
+                    continue;
+                }
+                Draw(pipeline) => {
+                    if active_pipeline != Some(pipeline) {
+                        pass.mark_batch(op);
+                        let pipelines = pipelines.expect("pipelines for a drawable batch");
+                        let mut indexed = None;
+                        let mut bind_texture = |id| -> Result<(), RenderError> {
+                            let binding = state.revisions.textures[&fret_render::TextureId(id)]
+                                .binding
+                                .as_ref()
+                                .expect("prepared texture binding")
+                                .current_binding()?;
+                            if let Some(owner) = binding.owner {
+                                retained.retain(owner, &self.pass_pin_pool);
+                            }
+                            pass.set_texture(Cow::Owned(binding.group));
+                            Ok(())
+                        };
+                        match pipeline {
+                            DrawPipeline::SimpleQuad => pass.set_pipeline(pipelines.simple_quad()),
+                            DrawPipeline::Quad => pass.set_pipeline(pipelines.quad()),
+                            DrawPipeline::GradientQuad => {
+                                indexed = Some(IndexedPaint::Gradient);
+                                pass.set_pipeline(pipelines.paint(IndexedPaint::Gradient));
+                            }
+                            DrawPipeline::Sprite(id) => {
+                                bind_texture(id)?;
+                                pass.set_pipeline(pipelines.sprite());
+                            }
+                            DrawPipeline::BgImage(id) => {
+                                bind_texture(id)?;
+                                indexed = Some(IndexedPaint::BgImage);
+                                pass.set_pipeline(pipelines.paint(IndexedPaint::BgImage));
+                            }
+                            DrawPipeline::External(id) => {
+                                bind_texture(id)?;
+                                pass.set_pipeline(pipelines.external());
+                            }
+                            DrawPipeline::Glyph(_) | DrawPipeline::PrivateGlyph(_) => {
+                                let BatchResources::Glyph { binding, distance } = resources else {
+                                    return Err(RenderError::GlyphAtlasFull);
+                                };
+                                retained.retain(state.glyph_pins.clone(), &self.pass_pin_pool);
+                                let pipeline = if *distance {
+                                    pipelines.distance_glyph()
+                                } else {
+                                    pipelines.glyph()
+                                };
+                                pass.set_pipeline(pipeline);
+                                pass.set_texture(Cow::Borrowed(binding));
+                            }
+                            DrawPipeline::Custom(id) => {
+                                let BatchResources::Custom(material) = resources else {
+                                    return Err(RenderError::MissingMaterial(
+                                        fret_render::MaterialId(id),
+                                    ));
+                                };
+                                let material =
+                                    if !target.is_layer && target.key != frame.signature.target {
+                                        let backdrop =
+                                            state.backdrop.as_ref().expect("backdrop prefix");
+                                        &backdrop.prefix_materials[&batch_index]
+                                    } else {
+                                        material
+                                    };
+                                pass.set_pipeline(&material.pipeline);
+                                let groups = material
+                                    .extra_groups
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner);
+                                for (index, group) in groups.iter().enumerate() {
+                                    if let Some(group) = group {
+                                        pass.set_bind_group(index as u32 + 1, group, &[]);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(indexed) = indexed {
+                            let buffers = state
+                                .paint_buffers
+                                .as_ref()
+                                .expect("prepared indexed paint");
+                            pass.set_bind_group(indexed.group(), buffers.binding(indexed), &[]);
+                        }
+                        active_pipeline = Some(pipeline);
+                    }
+                }
+                PreparedOp::Backdrop(index) => {
+                    pass.mark_batch(op);
+                    active_pipeline = None;
+                    let pipelines = self
+                        .backdrop_pipelines
+                        .as_ref()
+                        .expect("backdrop pipelines");
+                    if target.coverage_only {
+                        pass.set_pipeline(pipelines.coverage());
+                    } else {
+                        let blend = pipelines.composite(target.key);
+                        pass.set_pipeline(&blend.first);
+                        layer_blend = Some(blend);
+                        let backdrop = state.backdrop.as_ref().expect("backdrop state");
+                        let binding = backdrop.binding(index as usize);
+                        retained.retain(binding.pin.clone(), &self.pass_pin_pool);
+                        pass.set_bind_group(1, &binding.group, &[]);
+                    }
+                }
+                PreparedOp::Layer(id) => {
+                    let id = id as usize;
+                    let layer = &state.geometry.layers.draws[id];
+                    let filtered = layer.is_filtered();
+                    if !target.coverage_only && layer.composites_scene() {
+                        layer_blend = Some(
+                            self.backdrop_pipelines
+                                .as_ref()
+                                .expect("backdrop pipelines")
+                                .scene_layer(target.key, filtered),
+                        );
+                    } else if target.scene_underlay
+                        && !target.coverage_only
+                        && (layer.blend_mode.is_destination_mask()
+                            || layer.blend_mode == BlendMode::SrcIn)
+                    {
+                        layer_blend = Some(
+                            self.backdrop_pipelines
+                                .as_ref()
+                                .expect("backdrop pipelines")
+                                .scene_mask(layer.blend_mode, filtered),
+                        );
+                    } else {
+                        let mode = if target.coverage_only {
+                            match layer.blend_mode {
+                                BlendMode::SrcIn => BlendMode::DstIn,
+                                mode if mode.is_destination_mask() => mode,
+                                _ => BlendMode::SrcOver,
+                            }
+                        } else {
+                            layer.blend_mode
+                        };
+                        let filtered =
+                            filtered && !(target.coverage_only && layer.composites_scene());
+                        if mode != BlendMode::SrcOver || filtered {
+                            layer_blend =
+                                Some(&self.layer_pipelines[&(target.key, mode, filtered)]);
                         }
                     }
-                };
-                let Some(rect) = mapped.and_then(|rect| intersect_scissor(rect, recording.scissor))
-                else {
-                    continue;
-                };
-                rect
-            } else {
-                recording.scissor
-            };
-            if uniforms.is_none() {
-                let mut storage = state
-                    .uniforms
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let range = if let Some(queue) = &frame.queue {
-                    storage.acquire(
-                        (&self.device, queue),
-                        (&self.frame_layout, &state.frame_buffers),
-                        globals,
-                    )?
-                } else {
-                    storage.ready_view(globals)?
-                };
-                retained.retain(range.pin.clone(), &self.pass_pin_pool);
-                uniforms = Some(range);
+                    pass.mark_batch(op);
+                    active_pipeline = None;
+                    let pipelines = pipelines.expect("layer composite pipelines");
+                    let draw = &state.geometry.layers.draws[id];
+                    let layer = state.layers.as_ref().expect("layer state").textures[id]
+                        .as_ref()
+                        .expect("prepared layer texture");
+                    if target.coverage_only && draw.composites_scene() && draw.is_filtered() {
+                        let coverage_pipeline = self
+                            .backdrop_pipelines
+                            .as_ref()
+                            .and_then(|pipelines| pipelines.filtered_scene_coverage.as_ref())
+                            .expect("filtered scene coverage pipeline");
+                        pass.set_pipeline(coverage_pipeline);
+                        pass.set_bind_group(1, &layer.binding, &[]);
+                    } else {
+                        pass.set_pipeline(
+                            layer_blend.map_or_else(|| pipelines.external(), |blend| &blend.first),
+                        );
+                        let binding = if target.coverage_only {
+                            if draw.composites_scene() {
+                                &layer.coverage.as_ref().expect("scene coverage").binding
+                            } else {
+                                layer.coverage_source.as_ref().unwrap_or(&layer.binding)
+                            }
+                        } else if target.scene_underlay
+                            && (draw.blend_mode.is_destination_mask()
+                                || draw.blend_mode == BlendMode::SrcIn)
+                        {
+                            layer
+                                .scene_mask_binding
+                                .as_ref()
+                                .expect("scene-backed mask binding")
+                        } else {
+                            &layer.binding
+                        };
+                        pass.set_bind_group(1, binding, &[]);
+                    }
+                }
             }
             if active_scissor != scissor {
                 let [x, y, w, h] = scissor;
@@ -959,132 +1076,6 @@ impl WgpuUiRenderer {
                 let uniform = uniforms.as_ref().expect("frame uniform range");
                 pass.set_bind_group(0, &uniform.binding, &[uniform.offset(transform)]);
                 active_transform = Some(transform);
-            }
-            if active_pipeline != Some(pipeline) {
-                pass.mark_batch(pipeline);
-                let pipelines = pipelines.expect("pipelines for a drawable batch");
-                let indexed = match pipeline {
-                    Pipeline::GradientQuad => Some(IndexedPaint::Gradient),
-                    Pipeline::BgImage(_) => Some(IndexedPaint::BgImage),
-                    _ => None,
-                };
-                match resources {
-                    BatchResources::Quad => {
-                        pass.set_pipeline(match pipeline {
-                            Pipeline::SimpleQuad => pipelines.simple_quad(),
-                            Pipeline::GradientQuad => pipelines.paint(IndexedPaint::Gradient),
-                            _ => pipelines.quad(),
-                        });
-                    }
-                    BatchResources::Sprite(id) | BatchResources::External(id) => {
-                        let binding = state.revisions.textures[id]
-                            .binding
-                            .as_ref()
-                            .expect("prepared texture binding")
-                            .current_binding()?;
-                        if let Some(owner) = binding.owner {
-                            retained.retain(owner, &self.pass_pin_pool);
-                        }
-                        pass.set_texture(Cow::Owned(binding.group));
-                        pass.set_pipeline(match pipeline {
-                            Pipeline::Sprite(_) => pipelines.sprite(),
-                            Pipeline::BgImage(_) => pipelines.paint(IndexedPaint::BgImage),
-                            _ => pipelines.external(),
-                        });
-                    }
-                    BatchResources::Glyph { binding, distance } => {
-                        retained.retain(state.glyph_pins.clone(), &self.pass_pin_pool);
-                        let pipeline = if *distance {
-                            pipelines.distance_glyph()
-                        } else {
-                            pipelines.glyph()
-                        };
-                        pass.set_pipeline(pipeline);
-                        pass.set_texture(Cow::Borrowed(binding));
-                    }
-                    BatchResources::Backdrop(index) => {
-                        let pipelines = self
-                            .backdrop_pipelines
-                            .as_ref()
-                            .expect("backdrop pipelines");
-                        if target.coverage_only {
-                            pass.set_pipeline(pipelines.coverage());
-                        } else {
-                            let blend = pipelines.composite(target.key);
-                            pass.set_pipeline(&blend.first);
-                            layer_blend = Some(blend);
-                            let backdrop = state.backdrop.as_ref().expect("backdrop state");
-                            let binding = backdrop.binding(*index);
-                            retained.retain(binding.pin.clone(), &self.pass_pin_pool);
-                            pass.set_bind_group(1, &binding.group, &[]);
-                        }
-                    }
-                    BatchResources::Layer(id) => {
-                        let draw = &state.geometry.layers.draws[*id];
-                        let layer = state.layers.as_ref().expect("layer state").textures[*id]
-                            .as_ref()
-                            .expect("prepared layer texture");
-                        if target.coverage_only && draw.composites_scene() && draw.is_filtered() {
-                            let coverage_pipeline = self
-                                .backdrop_pipelines
-                                .as_ref()
-                                .and_then(|pipelines| pipelines.filtered_scene_coverage.as_ref())
-                                .expect("filtered scene coverage pipeline");
-                            pass.set_pipeline(coverage_pipeline);
-                            pass.set_bind_group(1, &layer.binding, &[]);
-                        } else {
-                            pass.set_pipeline(
-                                layer_blend
-                                    .map_or_else(|| pipelines.external(), |blend| &blend.first),
-                            );
-                            let binding = if target.coverage_only {
-                                if draw.composites_scene() {
-                                    &layer.coverage.as_ref().expect("scene coverage").binding
-                                } else {
-                                    layer.coverage_source.as_ref().unwrap_or(&layer.binding)
-                                }
-                            } else if target.scene_underlay
-                                && (draw.blend_mode.is_destination_mask()
-                                    || draw.blend_mode == BlendMode::SrcIn)
-                            {
-                                layer
-                                    .scene_mask_binding
-                                    .as_ref()
-                                    .expect("scene-backed mask binding")
-                            } else {
-                                &layer.binding
-                            };
-                            pass.set_bind_group(1, binding, &[]);
-                        }
-                    }
-                    BatchResources::Custom(material) => {
-                        let material = if !target.is_layer && target.key != frame.signature.target {
-                            let backdrop = state.backdrop.as_ref().expect("backdrop prefix");
-                            &backdrop.prefix_materials[&batch_index]
-                        } else {
-                            material
-                        };
-                        pass.set_pipeline(&material.pipeline);
-                        let groups = material
-                            .extra_groups
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner);
-                        for (index, group) in groups.iter().enumerate() {
-                            if let Some(group) = group {
-                                pass.set_bind_group(index as u32 + 1, group, &[]);
-                            }
-                        }
-                    }
-                    BatchResources::Inactive | BatchResources::RenderSlot(_) => continue,
-                }
-                if let Some(indexed) = indexed {
-                    let buffers = state
-                        .paint_buffers
-                        .as_ref()
-                        .expect("prepared indexed paint");
-                    pass.set_bind_group(indexed.group(), buffers.binding(indexed), &[]);
-                }
-                active_pipeline = Some(pipeline);
             }
             pass.draw(
                 label,
@@ -1107,11 +1098,45 @@ impl WgpuUiRenderer {
                 );
             }
         }
-        if active_scissor != recording.scissor {
-            let [x, y, w, h] = recording.scissor;
+        if active_scissor != view.caller_scissor {
+            let [x, y, w, h] = view.caller_scissor;
             pass.set_scissor_rect(x, y, w, h);
         }
         Ok(())
+    }
+}
+
+#[test]
+fn slot_and_material_clips_share_fractional_viewport_edges() {
+    let view = PassView::new(
+        [128; 2],
+        [10.5, 20.75, 64.0, 64.0, 0.0, 1.0],
+        [12, 21, 100, 50],
+    );
+    view.validate(false).unwrap();
+    let projection = ortho_projection(64.0, 64.0);
+    for (bounds, expected) in [
+        (
+            Rect::new(-50.0, -50.0, 200.0, 200.0),
+            Some([12, 21, 62, 50]),
+        ),
+        (Rect::new(8.0, 12.0, 24.0, 20.0), Some([18, 33, 24, 20])),
+        (Rect::new(-80.0, -80.0, 10.0, 10.0), None),
+        (Rect::new(70.0, 1.0, 10.0, 10.0), None),
+    ] {
+        let visible = Bounds::from_rect(bounds);
+        let slot = RenderSlotEntry {
+            id: 1,
+            bounds,
+            visible,
+            clip_rect: visible,
+        };
+        assert_eq!(slot.scissor(view, projection, IDENTITY), expected);
+        assert_eq!(
+            project_material_scissor(visible, projection, view),
+            expected
+        );
+        assert_eq!(view.logical_rect_to_scissor(visible, 1.0, [0; 2]), expected);
     }
 }
 
@@ -1119,10 +1144,16 @@ impl WgpuUiRenderer {
 #[test]
 fn backdrop_viewport_requires_full_attachment_and_bounded_scissor() {
     let size = [100, 80];
-    let full = full_viewport(size);
+    let full = PassView::full(size).viewport;
+    let validate_backdrop_viewport =
+        |size, viewport, scissor| PassView::new(size, viewport, scissor).validate(true);
     assert!(validate_backdrop_viewport(size, full, [9, 8, 91, 72]).is_ok());
     assert!(matches!(
-        validate_backdrop_viewport(size, [4.0, 6.0, 96.0, 74.0, 0.0, 1.0], full_scissor(size)),
+        validate_backdrop_viewport(
+            size,
+            [4.0, 6.0, 96.0, 74.0, 0.0, 1.0],
+            PassView::full(size).caller_scissor
+        ),
         Err(RenderError::UnsupportedBackdropViewport)
     ));
     assert!(matches!(
@@ -1151,13 +1182,16 @@ fn w2a_slot_scissor_uses_transformed_bounds_and_restores_caller_extent() {
     let viewport = [10.0, 20.0, 128.0, 128.0, 0.0, 1.0];
     let caller = [40, 36, 40, 70];
     assert_eq!(
-        entry.scissor(viewport, caller, ortho_projection(64.0, 64.0), transform),
+        entry.scissor(
+            PassView::new([160; 2], viewport, caller),
+            ortho_projection(64.0, 64.0),
+            transform
+        ),
         Some([40, 44, 40, 40])
     );
     assert_eq!(
         entry.scissor(
-            viewport,
-            [0, 0, 12, 12],
+            PassView::new([160; 2], viewport, [0, 0, 12, 12]),
             ortho_projection(64.0, 64.0),
             transform
         ),
@@ -1176,6 +1210,68 @@ mod tests {
 
     use super::*;
     use crate::{ExternalTextureDesc, TextureSamplerDesc};
+
+    #[test]
+    fn missing_ring_view_leaves_slots_stats_and_pins_untouched() {
+        use crate::test_support::{OffscreenTarget, record_offscreen};
+        use crate::{FrameRingUpload, StagingRing};
+
+        let (adapter, device, queue) = super::super::noop_device();
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut state = renderer.create_pass_state();
+        let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+        let surface = UiSurface::Offscreen {
+            width: 64.0,
+            height: 64.0,
+            scale_factor: 1.0,
+        };
+        let mut list = DrawList::new();
+        let bounds = Rect::new(0.0, 0.0, 32.0, 32.0);
+        list.push(fret_render::DrawCmd::RenderSlot { id: 1, bounds });
+        list.push_quad(
+            bounds,
+            Color::WHITE,
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        let mut ring = StagingRing::new(&device);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        ring.begin_frame().unwrap();
+        let token = renderer
+            .prepare_with_ring(
+                &mut state,
+                &list,
+                target,
+                surface,
+                &fret_render::font_resolver(|_| None),
+                FrameRingUpload {
+                    encoder: &mut encoder,
+                    ring: &mut ring,
+                },
+            )
+            .unwrap();
+        ring.finish(&mut encoder).unwrap();
+        token.submitted(&queue.submit([encoder.finish()]));
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        record_offscreen(
+            &device,
+            &mut encoder,
+            OffscreenTarget::new([64; 2], target),
+            |pass| {
+                let mut ui = UiRenderPass::new(pass, [64; 2])
+                    .with_viewport([0.0, 0.0, 48.0, 48.0, 0.0, 1.0]);
+                let result = renderer
+                    .render_screen_with_slots(&state, &mut ui, |_, _| panic!("unstaged slot"));
+                assert!(matches!(result, Err(RenderError::RingUploadRequired)));
+                assert_eq!(ui.stats(), RecordStats::default());
+                assert!(ui.retained.is_empty());
+                Ok::<_, RenderError>(())
+            },
+        )
+        .unwrap();
+    }
 
     #[test]
     fn recorded_passes_recycle_pins_after_they_are_released() {

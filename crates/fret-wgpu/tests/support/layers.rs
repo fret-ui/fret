@@ -2080,3 +2080,49 @@ fn backdrop_blur_clamps_at_the_sub_viewport_attachment_edge() {
     assert_eq!(at(&pixels, origin.x + 12, origin.y - 1), red);
     assert_eq!(at(&pixels, origin.x + 30, origin.y + 12), [0; 4]);
 }
+
+#[test]
+fn reordered_and_reactivated_layers_clear_recycled_attachments() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut list = DrawList::new();
+    for earlier in [true, false, true] {
+        list.clear();
+        if earlier {
+            let bounds = Rect::new(8.0, 8.0, 64.0, 64.0);
+            group(&mut list, 0.5, BlendMode::SrcOver, bounds);
+            list.push(quad(bounds, RED));
+            list.push(DrawCmd::PopLayer);
+        }
+        let bounds = Rect::new(80.0, 32.0, 32.0, 32.0);
+        group(&mut list, 0.5, BlendMode::SrcOver, bounds);
+        list.push(quad(bounds, if earlier { GREEN } else { BLUE }));
+        list.push(DrawCmd::PopLayer);
+        renderer
+            .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+            .unwrap();
+        let pixels = read_layers(&device, &queue, &renderer, &mut state, TARGET);
+        close_pixel(
+            at(&pixels, 40, 40),
+            if earlier { [128, 0, 0, 128] } else { [0; 4] },
+        );
+        close_pixel(
+            at(&pixels, 96, 48),
+            if earlier {
+                [0, 128, 0, 128]
+            } else {
+                [0, 0, 128, 128]
+            },
+        );
+        crate::gpu_harness::capture_artifact(
+            if earlier {
+                "layer-pair.png"
+            } else {
+                "layer-single.png"
+            },
+            [SIDE; 2],
+            &pixels,
+        );
+    }
+}

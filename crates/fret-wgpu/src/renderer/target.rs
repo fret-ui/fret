@@ -1,5 +1,6 @@
 //! Validated attachment keys and feature checks for the actual adapter and device.
 
+use fret_render::{GpuBgImagePayload, GpuGradientPayload};
 use wgpu::{
     CompareFunction, DepthBiasState, DownlevelFlags, Face, StencilFaceState, StencilState,
     TextureFormat, TextureFormatFeatureFlags as FormatFlags, TextureFormatFeatures,
@@ -7,7 +8,7 @@ use wgpu::{
 };
 
 use super::backdrop::ROOT_CAPTURE_USAGE;
-use super::record::{full_scissor, validate_backdrop_viewport};
+use super::pass_view::PassView;
 use super::{RenderError, WgpuUiRenderer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -228,8 +229,7 @@ impl BackdropCapabilities {
     pub fn supports_viewport(&self, attachment_size: [u32; 2], viewport: [f32; 6]) -> bool {
         self.supported
             && self.attachments.validate_size(attachment_size).is_ok()
-            && validate_backdrop_viewport(attachment_size, viewport, full_scissor(attachment_size))
-                .is_ok()
+            && viewport == PassView::full(attachment_size).viewport
     }
 
     /// Returns whether `target` supports root scene capture and backdrop prefix replay.
@@ -266,12 +266,138 @@ pub(super) fn supports_backdrop_depth_stencil(depth: wgpu::DepthStencilState) ->
         )
 }
 
+const BASELINE_STORAGE_BUFFERS: u32 = 2;
+const INDEXED_PAINT_STORAGE_BUFFERS: u32 = 3;
+const INDEXED_BG_IMAGE_SAMPLERS: u32 = 3;
+
+fn paint_support(limits: &wgpu::Limits, flags: DownlevelFlags) -> [bool; 3] {
+    let baseline = limits.max_storage_buffers_per_shader_stage >= BASELINE_STORAGE_BUFFERS
+        && limits.max_samplers_per_shader_stage >= 1
+        && limits.max_sampled_textures_per_shader_stage >= 1
+        && flags.contains(DownlevelFlags::VERTEX_STORAGE | DownlevelFlags::FRAGMENT_STORAGE);
+    let binding_size = limits
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size);
+    let gradients = baseline
+        && limits.max_storage_buffers_per_shader_stage >= INDEXED_PAINT_STORAGE_BUFFERS
+        && limits.max_bind_groups >= 2
+        && binding_size >= size_of::<GpuGradientPayload>() as u64;
+    let images = gradients
+        && limits.max_bind_groups >= 3
+        && limits.max_samplers_per_shader_stage >= INDEXED_BG_IMAGE_SAMPLERS
+        && binding_size >= size_of::<GpuBgImagePayload>() as u64;
+    [baseline, gradients, images]
+}
+
+/// Device request for ordinary draws and optional indexed paint.
+#[derive(Debug, Clone)]
+#[must_use]
+pub struct RendererRequirements {
+    gradients: bool,
+    bg_images: bool,
+    anisotropic: bool,
+    adapter_limits: Option<wgpu::Limits>,
+}
+
+impl RendererRequirements {
+    /// Requests the two storage bindings used by ordinary draws.
+    pub const fn baseline() -> Self {
+        Self {
+            gradients: false,
+            bg_images: false,
+            anisotropic: false,
+            adapter_limits: None,
+        }
+    }
+
+    /// Selects supported paint paths and caps the request at the adapter's limits,
+    /// even when the adapter falls short of the baseline. Larger texture dimensions
+    /// require [`wgpu::Limits::using_resolution`] on the result of [`Self::required_limits`].
+    pub fn for_adapter(adapter: &wgpu::Adapter) -> Self {
+        Self::from_support(adapter.limits(), adapter.get_downlevel_capabilities().flags)
+    }
+
+    fn from_support(limits: wgpu::Limits, flags: DownlevelFlags) -> Self {
+        let [_, gradients, bg_images] = paint_support(&limits, flags);
+        Self {
+            gradients,
+            bg_images,
+            anisotropic: flags.contains(DownlevelFlags::ANISOTROPIC_FILTERING),
+            adapter_limits: Some(limits),
+        }
+    }
+
+    /// Requests indexed gradients. Disabling them also disables indexed background images.
+    pub const fn with_indexed_gradients(mut self, enabled: bool) -> Self {
+        self.gradients = enabled;
+        if !enabled {
+            self.bg_images = false;
+        }
+        self
+    }
+
+    /// Requests indexed background images, which also enable indexed gradients.
+    pub const fn with_indexed_bg_images(mut self, enabled: bool) -> Self {
+        self.bg_images = enabled;
+        if enabled {
+            self.gradients = true;
+        }
+        self
+    }
+
+    /// Requires anisotropy when checking adapter downlevel flags. In wgpu this
+    /// sampler capability has no corresponding device feature bit.
+    pub const fn with_anisotropic_filtering(mut self, enabled: bool) -> Self {
+        self.anisotropic = enabled;
+        self
+    }
+
+    /// Adapter flags to check separately from the device descriptor.
+    pub fn required_downlevel_flags(&self) -> DownlevelFlags {
+        let mut flags = DownlevelFlags::VERTEX_STORAGE | DownlevelFlags::FRAGMENT_STORAGE;
+        flags.set(DownlevelFlags::ANISOTROPIC_FILTERING, self.anisotropic);
+        flags
+    }
+
+    /// Starts with downlevel defaults, adjusts paint requirements, then clamps
+    /// all limits to the adapter when created with [`Self::for_adapter`]. To use
+    /// the adapter's full texture dimensions, call
+    /// `request.required_limits().using_resolution(adapter.limits())` with the
+    /// same adapter. Other limits keep their clamped values.
+    pub fn required_limits(&self) -> wgpu::Limits {
+        let mut limits = wgpu::Limits::downlevel_defaults();
+        limits.max_storage_buffers_per_shader_stage = if self.gradients {
+            INDEXED_PAINT_STORAGE_BUFFERS
+        } else {
+            BASELINE_STORAGE_BUFFERS
+        };
+        if self.bg_images {
+            limits.max_samplers_per_shader_stage = limits
+                .max_samplers_per_shader_stage
+                .max(INDEXED_BG_IMAGE_SAMPLERS);
+        }
+        match &self.adapter_limits {
+            Some(cap) => limits.or_worse_values_from(cap),
+            None => limits,
+        }
+    }
+
+    /// All supported tiers use core device features only.
+    pub const fn required_features(&self) -> wgpu::Features {
+        wgpu::Features::empty()
+    }
+}
+
 /// Features verified for the adapter used to create the renderer's device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RendererCapabilities {
-    /// Whether vertex and fragment stages provide the storage buffers Fret needs.
+    /// Whether the baseline storage and texture sampling requirements are met.
     pub storage_buffers: bool,
+    /// Whether this device can bind indexed gradient payloads.
+    pub indexed_gradients: bool,
+    /// Whether this device can bind indexed images and both sampling modes.
+    pub indexed_bg_images: bool,
     /// Whether the device can use anisotropic filtering for external textures.
     pub anisotropic_filtering: bool,
     /// Blendable, filterable half-float color attachments.
@@ -308,10 +434,8 @@ impl RendererCapabilities {
                     .features()
                     .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
         };
-        let storage_buffers = limits.max_storage_buffers_per_shader_stage >= 2
-            && attachments
-                .downlevel
-                .contains(DownlevelFlags::VERTEX_STORAGE | DownlevelFlags::FRAGMENT_STORAGE);
+        let [storage_buffers, indexed_gradients, indexed_bg_images] =
+            paint_support(&limits, attachments.downlevel);
         let supports = |format| {
             let features = attachments.format_features(format);
             features
@@ -329,6 +453,8 @@ impl RendererCapabilities {
         };
         Self {
             storage_buffers,
+            indexed_gradients,
+            indexed_bg_images,
             anisotropic_filtering: attachments
                 .downlevel
                 .contains(DownlevelFlags::ANISOTROPIC_FILTERING),
@@ -483,15 +609,12 @@ impl WgpuUiRenderer {
     /// Indexed paint also needs three storage buffers per shader stage and, for background images,
     /// three samplers per shader stage.
     pub fn required_limits() -> wgpu::Limits {
-        wgpu::Limits {
-            max_storage_buffers_per_shader_stage: 2,
-            ..wgpu::Limits::downlevel_defaults()
-        }
+        RendererRequirements::baseline().required_limits()
     }
 
     /// Returns the mandatory wgpu device feature flags. The baseline requires none.
     pub const fn required_features() -> wgpu::Features {
-        wgpu::Features::empty()
+        RendererRequirements::baseline().required_features()
     }
 
     /// Returns the verified capabilities of this renderer's adapter and device.
@@ -548,6 +671,94 @@ impl WgpuUiRenderer {
 mod tests {
     use super::*;
     use wgpu::{DownlevelFlags, Features, TextureFormatFeatureFlags as Flags, TextureUsages};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn disabling_gradients_clears_dependent_image_requirements() {
+        let (adapter, _, _) = super::super::noop_device();
+        let request = RendererRequirements::for_adapter(&adapter);
+        assert!(request.bg_images);
+        let request = request.with_indexed_gradients(false);
+        assert!(!request.bg_images);
+        assert_eq!(
+            request
+                .required_limits()
+                .max_storage_buffers_per_shader_stage,
+            BASELINE_STORAGE_BUFFERS
+        );
+        let request = request
+            .with_indexed_bg_images(true)
+            .with_indexed_bg_images(false);
+        assert!(request.gradients);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn devices_without_texture_sampling_fail_before_layout_creation() {
+        for (samplers, textures) in [(0, 1), (1, 0)] {
+            let (adapter, device, _) = super::super::noop_device_with_limits(wgpu::Limits {
+                max_samplers_per_shader_stage: samplers,
+                max_sampled_textures_per_shader_stage: textures,
+                ..Default::default()
+            });
+            assert!(!RendererCapabilities::for_device(&adapter, &device).storage_buffers);
+            assert!(matches!(
+                WgpuUiRenderer::new(&device, &adapter),
+                Err(RenderError::UnsupportedDevice)
+            ));
+        }
+    }
+
+    #[test]
+    fn indexed_paint_requires_room_for_each_group_and_payload() {
+        let row = size_of::<GpuGradientPayload>() as u64;
+        for (groups, bytes, expected) in [
+            (1, row, [true, false, false]),
+            (2, row, [true, true, false]),
+            (3, row - 1, [true, false, false]),
+            (3, row, [true, true, true]),
+        ] {
+            let limits = wgpu::Limits {
+                max_bind_groups: groups,
+                max_storage_buffer_binding_size: bytes,
+                ..Default::default()
+            };
+            assert_eq!(paint_support(&limits, DownlevelFlags::all()), expected);
+        }
+    }
+
+    #[test]
+    fn adapter_tiers_obey_storage_sampler_and_alignment_limits() {
+        let flags = DownlevelFlags::VERTEX_STORAGE | DownlevelFlags::FRAGMENT_STORAGE;
+        for (storage, samplers, expected) in [
+            (1, 1, [false, false, false]),
+            (2, 8, [true, false, false]),
+            (3, 2, [true, true, false]),
+            (8, 3, [true, true, true]),
+        ] {
+            let cap = wgpu::Limits {
+                max_storage_buffers_per_shader_stage: storage,
+                max_samplers_per_shader_stage: samplers,
+                max_texture_dimension_2d: 1024,
+                min_uniform_buffer_offset_alignment: 512,
+                ..Default::default()
+            };
+            let request = RendererRequirements::from_support(cap.clone(), flags);
+            let limits = request.required_limits();
+            assert!(limits.check_limits(&cap));
+            assert_eq!(paint_support(&limits, flags), expected);
+            assert_eq!(
+                paint_support(&limits, DownlevelFlags::VERTEX_STORAGE),
+                [false; 3]
+            );
+            assert!(
+                request
+                    .with_indexed_bg_images(true)
+                    .required_limits()
+                    .check_limits(&cap)
+            );
+        }
+    }
 
     #[test]
     fn sample_count_matches_every_attachment_and_rejects_out_of_contract_counts() {

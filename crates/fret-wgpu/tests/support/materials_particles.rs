@@ -627,6 +627,10 @@ fn custom_material_hardware_scissor_tracks_sub_viewport_origin_and_clamps() {
         GREEN,
         1.0,
     );
+    list.push(DrawCmd::RenderSlot {
+        id: 1,
+        bounds: Rect::new(0.0, 0.0, 64.0, 64.0),
+    });
     list.push(DrawCmd::PopClip);
     renderer
         .prepare(&mut state, &queue, &list, TARGET, surface)
@@ -638,7 +642,11 @@ fn custom_material_hardware_scissor_tracks_sub_viewport_origin_and_clamps() {
     let readback = record_pixels(&device, &mut encoder, TARGET, None, |pass| {
         pass.set_viewport(viewport[0], viewport[1], viewport[2], viewport[3], 0.0, 1.0);
         let mut ui = fret_wgpu::UiRenderPass::new(pass, [SIDE; 2]).with_viewport(viewport);
-        renderer.render_screen(&state, &mut ui).unwrap();
+        let mut slot_clip = None;
+        renderer
+            .render_screen_with_slots(&state, &mut ui, |slot, _| slot_clip = Some(slot.scissor_px))
+            .unwrap();
+        assert_eq!(slot_clip, Some([40, 60, 24, 20]));
     });
     let submission = queue.submit([encoder.finish()]);
     let pixels = read_pixels(&device, submission, &readback);

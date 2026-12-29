@@ -122,7 +122,7 @@ impl Bounds {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Pipeline {
+pub(crate) enum DrawPipeline {
     SimpleQuad,
     Quad,
     GradientQuad,
@@ -131,13 +131,29 @@ pub(crate) enum Pipeline {
     Glyph(u32),
     PrivateGlyph(u32),
     External(u32),
-    Backdrop(u32),
     Custom(u32),
+}
+
+use PreparedOp::Draw;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PreparedOp {
+    Draw(DrawPipeline),
+    Backdrop(u32),
     Layer(u32),
     RenderSlot(u32),
 }
 
-impl Pipeline {
+impl PreparedOp {
+    fn binding_change(self, next: Self) -> BatchBreakReason {
+        match (self, next) {
+            (Draw(a), Draw(b)) => a.binding_change(b),
+            _ => BatchBreakReason::PipelineKind,
+        }
+    }
+}
+
+impl DrawPipeline {
     fn binding_change(self, next: Self) -> BatchBreakReason {
         match (self, next) {
             (Self::Sprite(_), Self::Sprite(_))
@@ -166,7 +182,7 @@ struct Key {
     order: u32,
     transform: usize,
     scissor: u32,
-    pipeline: Pipeline,
+    op: PreparedOp,
 }
 
 impl Key {
@@ -186,7 +202,7 @@ impl Key {
         } else if self.transform != next.transform {
             BatchBreakReason::TransformChange
         } else {
-            self.pipeline.binding_change(next.pipeline)
+            self.op.binding_change(next.op)
         }
     }
 }
@@ -499,7 +515,7 @@ impl HardwareScissor {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BatchKey {
-    pub pipeline: Pipeline,
+    pub op: PreparedOp,
     /// Render target scope. Changes preserve paint order at the boundary.
     pub scope: u32,
     pub transform: usize,
@@ -511,17 +527,14 @@ pub(crate) struct BatchKey {
 }
 
 impl BatchKey {
-    pub fn quad(pipeline: Pipeline, transform: usize) -> Self {
+    pub fn new(op: PreparedOp, transform: usize) -> Self {
         Self {
-            pipeline,
+            op,
             scope: 0,
             transform,
             scissor: None,
             vertex_count: 4,
-            barrier: matches!(
-                pipeline,
-                Pipeline::Backdrop(_) | Pipeline::Layer(_) | Pipeline::RenderSlot(_)
-            ),
+            barrier: !matches!(op, Draw(_)),
             non_planar_transform: false,
             opaque_cover: false,
         }
@@ -542,7 +555,7 @@ impl BatchKey {
     fn same_draw_state(self, next: Self) -> bool {
         self.transform == next.transform
             && self.scissor == next.scissor
-            && self.pipeline == next.pipeline
+            && self.op == next.op
             && self.vertex_count == next.vertex_count
     }
 
@@ -551,7 +564,7 @@ impl BatchKey {
             order: 0,
             transform: self.transform,
             scissor,
-            pipeline: self.pipeline,
+            op: self.op,
         }
     }
 }
@@ -600,7 +613,7 @@ impl Batcher {
 
     #[inline]
     pub fn push(&mut self, mut key: BatchKey, bounds: Bounds) {
-        key.barrier |= matches!(key.pipeline, Pipeline::Layer(_));
+        key.barrier |= !matches!(key.op, Draw(_));
         let bounds = if bounds.is_empty() {
             Bounds::EMPTY
         } else {
@@ -748,8 +761,8 @@ mod tests {
     }
 
     impl BoundsTree {
-        fn insert_pipeline(&mut self, bounds: Bounds, pipeline: Pipeline) -> Key {
-            self.insert(bounds, BatchKey::quad(pipeline, 0).ordering_key(0), false)
+        fn insert_pipeline(&mut self, bounds: Bounds, op: PreparedOp) -> Key {
+            self.insert(bounds, BatchKey::new(op, 0).ordering_key(0), false)
         }
     }
 
@@ -757,18 +770,18 @@ mod tests {
     fn coalesces_disjoint_primitives_and_keeps_backdrop_and_material_barriers() {
         let mut batcher = Batcher::default();
         batcher.begin();
-        for (pipeline, x) in [
-            (Pipeline::Quad, 0.0),
-            (Pipeline::Sprite(7), 0.0),
-            (Pipeline::Quad, 20.0),
-            (Pipeline::Backdrop(7), 120.0),
-            (Pipeline::Sprite(7), 30.0),
-            (Pipeline::Quad, 30.0),
-            (Pipeline::Custom(1), 120.0),
-            (Pipeline::Quad, 70.0),
+        for (op, x) in [
+            (Draw(DrawPipeline::Quad), 0.0),
+            (Draw(DrawPipeline::Sprite(7)), 0.0),
+            (Draw(DrawPipeline::Quad), 20.0),
+            (PreparedOp::Backdrop(7), 120.0),
+            (Draw(DrawPipeline::Sprite(7)), 30.0),
+            (Draw(DrawPipeline::Quad), 30.0),
+            (Draw(DrawPipeline::Custom(1)), 120.0),
+            (Draw(DrawPipeline::Quad), 70.0),
         ] {
-            let mut key = BatchKey::quad(pipeline, 0);
-            key.barrier |= matches!(pipeline, Pipeline::Custom(_));
+            let mut key = BatchKey::new(op, 0);
+            key.barrier |= matches!(op, Draw(DrawPipeline::Custom(_)));
             batcher.push(key, bounds(x));
         }
         batcher.finish();
@@ -781,15 +794,15 @@ mod tests {
     fn coalesces_disjoint_external_textures_and_quads() {
         let mut batcher = Batcher::default();
         batcher.begin();
-        for (pipeline, x) in [
-            (Pipeline::Quad, 0.0),
-            (Pipeline::External(7), 20.0),
-            (Pipeline::Quad, 40.0),
-            (Pipeline::External(7), 60.0),
-            (Pipeline::Quad, 80.0),
-            (Pipeline::External(9), 100.0),
+        for (op, x) in [
+            (Draw(DrawPipeline::Quad), 0.0),
+            (Draw(DrawPipeline::External(7)), 20.0),
+            (Draw(DrawPipeline::Quad), 40.0),
+            (Draw(DrawPipeline::External(7)), 60.0),
+            (Draw(DrawPipeline::Quad), 80.0),
+            (Draw(DrawPipeline::External(9)), 100.0),
         ] {
-            batcher.push(BatchKey::quad(pipeline, 0), bounds(x));
+            batcher.push(BatchKey::new(op, 0), bounds(x));
         }
         batcher.finish();
 
@@ -797,14 +810,14 @@ mod tests {
         let batches: Vec<_> = batcher
             .batches
             .iter()
-            .map(|batch| (batch.key.pipeline, batch.start..batch.end))
+            .map(|batch| (batch.key.op, batch.start..batch.end))
             .collect();
         assert_eq!(
             batches,
             [
-                (Pipeline::Quad, 0..3),
-                (Pipeline::External(7), 3..5),
-                (Pipeline::External(9), 5..6),
+                (Draw(DrawPipeline::Quad), 0..3),
+                (Draw(DrawPipeline::External(7)), 3..5),
+                (Draw(DrawPipeline::External(9)), 5..6),
             ]
         );
         assert_eq!(batcher.breaks.count(BatchBreakReason::Barrier), 0);
@@ -818,14 +831,14 @@ mod tests {
     fn keeps_paint_order_where_external_textures_and_quads_overlap() {
         let mut batcher = Batcher::default();
         batcher.begin();
-        for (pipeline, x) in [
-            (Pipeline::External(7), 0.0),
-            (Pipeline::Quad, 0.0),
-            (Pipeline::External(7), 20.0),
-            (Pipeline::Quad, 40.0),
-            (Pipeline::External(7), 0.0),
+        for (op, x) in [
+            (Draw(DrawPipeline::External(7)), 0.0),
+            (Draw(DrawPipeline::Quad), 0.0),
+            (Draw(DrawPipeline::External(7)), 20.0),
+            (Draw(DrawPipeline::Quad), 40.0),
+            (Draw(DrawPipeline::External(7)), 0.0),
         ] {
-            batcher.push(BatchKey::quad(pipeline, 0), bounds(x));
+            batcher.push(BatchKey::new(op, 0), bounds(x));
         }
         batcher.finish();
 
@@ -836,13 +849,13 @@ mod tests {
     #[test]
     fn layer_placeholders_and_scope_changes_split_batches() {
         let mut batcher = Batcher::default();
-        let quad = BatchKey::quad(Pipeline::Quad, 0);
+        let quad = BatchKey::new(Draw(DrawPipeline::Quad), 0);
         assert_eq!(quad.scope, 0);
         let scoped_quad = BatchKey { scope: 1, ..quad };
-        let layer = BatchKey::quad(Pipeline::Layer(1), 0);
+        let layer = BatchKey::new(PreparedOp::Layer(1), 0);
         batcher.begin();
         for (key, x) in [
-            (BatchKey::quad(Pipeline::Sprite(7), 0), 0.0),
+            (BatchKey::new(Draw(DrawPipeline::Sprite(7)), 0), 0.0),
             (layer, 20.0),
             (
                 BatchKey {
@@ -869,7 +882,7 @@ mod tests {
         assert_eq!(
             batches,
             [
-                (BatchKey::quad(Pipeline::Sprite(7), 0), 0..1),
+                (BatchKey::new(Draw(DrawPipeline::Sprite(7)), 0), 0..1),
                 (layer, 1..2),
                 (layer, 2..3),
                 (quad, 3..4),
@@ -883,9 +896,9 @@ mod tests {
     #[test]
     fn planar_rows_coalesce_transforms_scissors_and_simple_quads() {
         const ROWS: usize = 32;
-        let first = BatchKey::quad(Pipeline::SimpleQuad, 0);
-        let transformed = BatchKey::quad(Pipeline::Quad, 1);
-        let material = BatchKey::quad(Pipeline::Custom(1), 0);
+        let first = BatchKey::new(Draw(DrawPipeline::SimpleQuad), 0);
+        let transformed = BatchKey::new(Draw(DrawPipeline::Quad), 1);
+        let material = BatchKey::new(Draw(DrawPipeline::Custom(1)), 0);
         let left_scissor = BatchKey {
             scissor: Some(HardwareScissor::Pixels([0, 0, 256, 8])),
             ..material
@@ -943,8 +956,8 @@ mod tests {
 
     #[test]
     fn coplanar_transforms_sort_but_changes_to_3d_planes_keep_segments() {
-        let flat = BatchKey::quad(Pipeline::SimpleQuad, 0);
-        let moved = BatchKey::quad(Pipeline::Quad, 1);
+        let flat = BatchKey::new(Draw(DrawPipeline::SimpleQuad), 0);
+        let moved = BatchKey::new(Draw(DrawPipeline::Quad), 1);
         let mut batcher = Batcher::default();
         for (non_planar_transform, expected) in [(false, 2), (true, 3), (false, 2)] {
             batcher.begin();
@@ -972,8 +985,8 @@ mod tests {
     fn opaque_cover_replaces_tree_queries_without_changing_order_keys() {
         let mut tree = BoundsTree::default();
         let mut reference = BoundsTree::default();
-        let mut insert = |tree: &mut BoundsTree, bounds, pipeline, cover| {
-            let key = BatchKey::quad(pipeline, 0).ordering_key(0);
+        let mut insert = |tree: &mut BoundsTree, bounds, op, cover| {
+            let key = BatchKey::new(op, 0).ordering_key(0);
             let expected = reference.insert(bounds, key, false);
             let actual = tree.insert(bounds, key, cover);
             assert_eq!(actual, expected);
@@ -983,7 +996,7 @@ mod tests {
             insert(
                 &mut tree,
                 bounds(index as f32 * 4.0),
-                Pipeline::Glyph(0),
+                Draw(DrawPipeline::Glyph(0)),
                 false,
             );
         }
@@ -991,7 +1004,7 @@ mod tests {
         assert!(tree.nodes.len() > 256);
 
         let full = Bounds::from_rect(Rect::new(0.0, 0.0, 1030.0, 8.0));
-        let cover = insert(&mut tree, full, Pipeline::SimpleQuad, true);
+        let cover = insert(&mut tree, full, Draw(DrawPipeline::SimpleQuad), true);
         assert_eq!(cover.order, 1);
         assert_eq!(tree.baseline, Some(cover));
         assert_eq!(tree.nodes.len(), 0);
@@ -999,14 +1012,14 @@ mod tests {
         assert_eq!(tree.max_overlap(bounds(1029.0)), Some(cover));
         assert_eq!(tree.max_overlap(bounds(1030.0)), None);
 
-        let disjoint = insert(&mut tree, bounds(1032.0), Pipeline::Quad, false);
+        let disjoint = insert(&mut tree, bounds(1032.0), Draw(DrawPipeline::Quad), false);
         assert_eq!(disjoint.order, 0);
-        let partial = insert(&mut tree, full, Pipeline::Quad, true);
+        let partial = insert(&mut tree, full, Draw(DrawPipeline::Quad), true);
         assert_eq!(partial.order, 1);
         assert_eq!(tree.baseline, Some(cover));
         assert_eq!(tree.max_overlap(bounds(16.0)), Some(partial));
         let expanded = full.union(bounds(1032.0));
-        let cover = insert(&mut tree, expanded, Pipeline::SimpleQuad, true);
+        let cover = insert(&mut tree, expanded, Draw(DrawPipeline::SimpleQuad), true);
         assert_eq!(cover.order, 2);
         assert_eq!(tree.baseline, Some(cover));
         assert_eq!(tree.nodes.len(), 0);
@@ -1032,9 +1045,16 @@ mod tests {
             assert_eq!(cover.union(empty), cover);
 
             let mut tree = BoundsTree::default();
-            tree.insert_pipeline(empty, Pipeline::Glyph(0));
-            assert_eq!(tree.insert_pipeline(cover, Pipeline::Sprite(0)).order, 0);
-            assert_eq!(tree.insert_pipeline(empty, Pipeline::Quad).order, 0);
+            tree.insert_pipeline(empty, Draw(DrawPipeline::Glyph(0)));
+            assert_eq!(
+                tree.insert_pipeline(cover, Draw(DrawPipeline::Sprite(0)))
+                    .order,
+                0
+            );
+            assert_eq!(
+                tree.insert_pipeline(empty, Draw(DrawPipeline::Quad)).order,
+                0
+            );
             assert_eq!(tree.nodes.len(), 1);
         }
     }
@@ -1062,8 +1082,11 @@ mod tests {
         assert_eq!(wide.enlargement(taller), 1.0);
 
         let mut tree = BoundsTree::default();
-        tree.insert_pipeline(overflowed, Pipeline::Glyph(0));
-        assert_eq!(tree.insert_pipeline(cover, Pipeline::Quad).order, 1);
+        tree.insert_pipeline(overflowed, Draw(DrawPipeline::Glyph(0)));
+        assert_eq!(
+            tree.insert_pipeline(cover, Draw(DrawPipeline::Quad)).order,
+            1
+        );
     }
 
     #[test]
@@ -1079,12 +1102,12 @@ mod tests {
         let mut inserted = Vec::new();
         let mut insert = |tree: &mut BoundsTree, size| {
             let index = inserted.len() as u32;
-            let pipeline = if index.is_multiple_of(2) {
-                Pipeline::Glyph(0)
+            let op = if index.is_multiple_of(2) {
+                Draw(DrawPipeline::Glyph(0))
             } else {
-                Pipeline::Quad
+                Draw(DrawPipeline::Quad)
             };
-            let key = tree.insert_pipeline(concentric(size), pipeline);
+            let key = tree.insert_pipeline(concentric(size), op);
             assert_eq!(key.order, index.div_ceil(2));
             inserted.push((size, key));
         };
@@ -1122,13 +1145,13 @@ mod tests {
     fn overlap_search_does_not_enqueue_disjoint_children() {
         let mut tree = BoundsTree::default();
         for index in 0..MAX_CHILDREN {
-            tree.insert_pipeline(bounds(index as f32 * 16.0), Pipeline::Quad);
+            tree.insert_pipeline(bounds(index as f32 * 16.0), Draw(DrawPipeline::Quad));
         }
         tree.search = Vec::with_capacity(1);
         let capacity = tree.search.capacity();
         assert_eq!(
             tree.max_overlap(bounds(0.0)),
-            Some(BatchKey::quad(Pipeline::Quad, 0).ordering_key(0))
+            Some(BatchKey::new(Draw(DrawPipeline::Quad), 0).ordering_key(0))
         );
         assert_eq!(tree.search.capacity(), capacity);
     }
@@ -1142,16 +1165,16 @@ mod tests {
             input.push((
                 bounds(x),
                 if i % 2 == 0 {
-                    Pipeline::Quad
+                    Draw(DrawPipeline::Quad)
                 } else {
-                    Pipeline::Glyph(i % 3)
+                    Draw(DrawPipeline::Glyph(i % 3))
                 },
             ));
         }
         for items in [&input[..], &input[..], &input[3..]] {
             batcher.begin();
-            for &(bounds, pipeline) in items {
-                batcher.push(BatchKey::quad(pipeline, 0), bounds);
+            for &(bounds, op) in items {
+                batcher.push(BatchKey::new(op, 0), bounds);
             }
             batcher.finish();
             let mut ranks = vec![0; items.len()];
@@ -1181,12 +1204,12 @@ mod tests {
                         x as f32 * 10.0
                     };
                     let bounds = Bounds::from_rect(Rect::new(left, y as f32 * 10.0, 12.0, 12.0));
-                    let pipeline = if (x + y).is_multiple_of(2) {
-                        Pipeline::Glyph(0)
+                    let op = if (x + y).is_multiple_of(2) {
+                        Draw(DrawPipeline::Glyph(0))
                     } else {
-                        Pipeline::Quad
+                        Draw(DrawPipeline::Quad)
                     };
-                    batcher.push(BatchKey::quad(pipeline, 0), bounds);
+                    batcher.push(BatchKey::new(op, 0), bounds);
                 }
             }
             batcher.finish();

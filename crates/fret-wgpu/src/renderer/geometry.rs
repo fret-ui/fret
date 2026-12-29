@@ -12,15 +12,14 @@ use super::instances::{
 };
 use super::layers::PixelRegion;
 use super::snap::{
-    glyph_distance, glyph_raster, material_scissor, pure_translation_xy,
-    rect_has_fractional_physical_edges, screen_snap, shift_rect, snap_translated_rect,
-    visible_projected_bounds,
+    glyph_distance, glyph_raster, pure_translation_xy, rect_has_fractional_physical_edges,
+    screen_snap, shift_rect, snap_translated_rect, visible_projected_bounds,
 };
 use super::{
-    BackdropDraw, BatchKey, Bounds, ClipState, FrameStats, Geometry, GpuAdmissionResource,
-    HardwareScissor, IDENTITY, LayerState, Matrix, Pipeline, PreparedPass, PreparedTexture,
-    RenderError, RenderSlotEntry, ResourceRevisions, WgpuUiRenderer, affine_xy, mul, pixel_area,
-    quad_style, transformed_bounds,
+    BackdropDraw, BatchKey, Bounds, ClipState, Draw, DrawPipeline, FrameStats, Geometry,
+    GpuAdmissionResource, HardwareScissor, IDENTITY, Matrix, PreparedOp, PreparedPass,
+    PreparedTexture, RenderError, RenderSlotEntry, ResourceRevisions, WgpuUiRenderer, affine_xy,
+    mul, pixel_area, quad_style, transformed_bounds,
 };
 
 pub(super) type GlyphCollection<'a> = (
@@ -31,16 +30,19 @@ pub(super) type GlyphCollection<'a> = (
 use crate::TextureSamplerDesc;
 use crate::atlas::{AtlasRasterSource, GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPagePin};
 
-pub(super) fn quad_pipeline(effects: [f32; 4], gradient: Option<GradientPayloadIndex>) -> Pipeline {
+pub(super) fn quad_pipeline(
+    effects: [f32; 4],
+    gradient: Option<GradientPayloadIndex>,
+) -> DrawPipeline {
     if gradient.is_some() {
-        return Pipeline::GradientQuad;
+        return DrawPipeline::GradientQuad;
     }
     // Use the flag from the same packing routine that sets it on plain quads.
     let simple = quad_style::plain_quad_style(1.0)[1].to_bits();
     if effects[1].to_bits() & simple != 0 {
-        Pipeline::SimpleQuad
+        DrawPipeline::SimpleQuad
     } else {
-        Pipeline::Quad
+        DrawPipeline::Quad
     }
 }
 
@@ -67,7 +69,7 @@ fn opaque_quad_cover(
     clip: ClipState,
     depthless: bool,
 ) -> bool {
-    key.pipeline == Pipeline::SimpleQuad
+    key.op == Draw(DrawPipeline::SimpleQuad)
         && depthless
         && clip.chain == 0
         && fill.a == 1.0
@@ -113,7 +115,7 @@ impl WgpuUiRenderer {
         &mut self,
         geometry: &mut Geometry,
         list: &DrawList,
-        (pass, previous_layers): (&mut PreparedPass, Option<&LayerState>),
+        pass: &mut PreparedPass,
         revisions: &mut ResourceRevisions,
         fonts: &impl Fn(u32) -> Option<FontSource<'a>>,
         mut glyph_collection: Option<GlyphCollection<'_>>,
@@ -256,7 +258,8 @@ impl WgpuUiRenderer {
                         && border_width == Default::default()
                     {
                         let effects = quad_style::plain_quad_style(opacity);
-                        let mut key = BatchKey::quad(Pipeline::SimpleQuad, effective_transform);
+                        let mut key =
+                            BatchKey::new(Draw(DrawPipeline::SimpleQuad), effective_transform);
                         key.opaque_cover =
                             opaque_quad_cover(key, fill, effects[2], clip, depthless);
                         stats.quad_instances +=
@@ -302,8 +305,10 @@ impl WgpuUiRenderer {
                             pattern: resolved.pattern,
                         },
                     );
-                    let mut key =
-                        BatchKey::quad(quad_pipeline(style.effects, gradient), effective_transform);
+                    let mut key = BatchKey::new(
+                        Draw(quad_pipeline(style.effects, gradient)),
+                        effective_transform,
+                    );
                     key.opaque_cover =
                         opaque_quad_cover(key, fill, style.effects[2], clip, depthless);
                     let cull_clip = if style.has_ring() { host_clip } else { clip };
@@ -404,8 +409,8 @@ impl WgpuUiRenderer {
                                 .check(physical_radius.ceil() as u64, limits.max_blur_radius)?;
                             let mut draw = BackdropDraw::new(visible, radius, scale, saturation);
                             draw.scope = geometry.layers.scope();
-                            let key = BatchKey::quad(
-                                Pipeline::Backdrop(geometry.backdrops.len() as u32),
+                            let key = BatchKey::new(
+                                PreparedOp::Backdrop(geometry.backdrops.len() as u32),
                                 effective_transform,
                             );
                             if let Some(labels) = &mut geometry.labels
@@ -482,11 +487,11 @@ impl WgpuUiRenderer {
                         limits.max_clip_paths,
                     )?;
                     let pipeline = if background.is_some() {
-                        Pipeline::BgImage(texture.0)
+                        Draw(DrawPipeline::BgImage(texture.0))
                     } else if sprite {
-                        Pipeline::Sprite(texture.0)
+                        Draw(DrawPipeline::Sprite(texture.0))
                     } else {
-                        Pipeline::External(texture.0)
+                        Draw(DrawPipeline::External(texture.0))
                     };
                     let pad =
                         geometry.texture_aa_padding(paint.corners, effective_matrix, screen_scale);
@@ -494,7 +499,7 @@ impl WgpuUiRenderer {
                         flags |= ImageInstance::EXPAND_AFFINE_EDGE;
                     }
                     let pushed = geometry.push_with_pad(
-                        BatchKey::quad(pipeline, effective_transform),
+                        BatchKey::new(pipeline, effective_transform),
                         (bounds, pad),
                         clip,
                         |geometry, clip| {
@@ -594,13 +599,13 @@ impl WgpuUiRenderer {
                                 tile.mask
                             };
                             let pipeline = if private {
-                                Pipeline::PrivateGlyph(tile.page)
+                                Draw(DrawPipeline::PrivateGlyph(tile.page))
                             } else {
-                                Pipeline::Glyph(tile.page)
+                                Draw(DrawPipeline::Glyph(tile.page))
                             };
                             let bounds = shift.map_or(tile.bounds, |t| shift_rect(tile.bounds, t));
                             geometry.push_visible(
-                                BatchKey::quad(pipeline, effective_transform),
+                                BatchKey::new(pipeline, effective_transform),
                                 clip,
                                 clipped,
                                 None,
@@ -820,20 +825,13 @@ impl WgpuUiRenderer {
                     if vertex_count == 0 {
                         continue;
                     }
-                    let make_scissor = |clip_rect: Bounds| {
-                        if geometry.layers.scope() == 0 {
-                            HardwareScissor::logical(clip_rect)
-                        } else {
-                            material_scissor(clip_rect, scale, None).map(HardwareScissor::Pixels)
-                        }
-                    };
                     let scissor = if registered.shader_clipped {
                         if registered.enforce_rect_scissor
                             && geometry.world_bounds.is_none()
                             && clip.shaped_chain == 0
                             && clip.chain != 0
                         {
-                            let Some(scissor) = make_scissor(clip.rect) else {
+                            let Some(scissor) = HardwareScissor::logical(clip.rect) else {
                                 continue;
                             };
                             Some(scissor)
@@ -844,7 +842,7 @@ impl WgpuUiRenderer {
                         if clip.shaped_chain != 0 {
                             return Err(RenderError::ShapedMaterialRequiresShaderClip(material));
                         }
-                        let Some(scissor) = make_scissor(clip.rect) else {
+                        let Some(scissor) = HardwareScissor::logical(clip.rect) else {
                             continue;
                         };
                         Some(scissor)
@@ -860,7 +858,7 @@ impl WgpuUiRenderer {
                         scissor,
                         vertex_count,
                         barrier: vertex_count != 4 || !registered.batchable,
-                        ..BatchKey::quad(Pipeline::Custom(material.0), transform)
+                        ..BatchKey::new(Draw(DrawPipeline::Custom(material.0)), transform)
                     };
                     stats.custom_materials +=
                         u32::from(
@@ -1040,12 +1038,7 @@ impl WgpuUiRenderer {
         {
             return Err(RenderError::UnbalancedDrawList);
         }
-        geometry.finalize_layers(
-            scale,
-            pass.pixel_extent,
-            pass.max_texture_dimension,
-            previous_layers,
-        )?;
+        geometry.finalize_layers(scale, pass.pixel_extent, pass.max_texture_dimension)?;
         stats.set_draw_coverage(pass.pixel_extent, geometry.shaded_pixels);
         Ok(stats)
     }
@@ -1097,7 +1090,7 @@ impl Geometry {
             clip_rect: clip.rect,
         });
         self.batcher.push(
-            BatchKey::quad(Pipeline::RenderSlot(index), transform),
+            BatchKey::new(PreparedOp::RenderSlot(index), transform),
             visible,
         );
         self.instances.push_marker();
@@ -1236,7 +1229,7 @@ impl Geometry {
         ordering: Option<Bounds>,
         make: impl FnOnce(&mut Self, u32) -> T,
     ) {
-        if !matches!(key.pipeline, Pipeline::Backdrop(_))
+        if !matches!(key.op, PreparedOp::Backdrop(_))
             && let Some(pixels) =
                 PixelRegion::crop(visible, self.sandbox_scale, self.shading_extent)
         {
@@ -1264,12 +1257,12 @@ impl Geometry {
                 && key.transform == 0
                 && clip.chain == 0
                 && matches!(
-                    key.pipeline,
-                    Pipeline::Glyph(_)
-                        | Pipeline::PrivateGlyph(_)
-                        | Pipeline::Sprite(_)
-                        | Pipeline::External(_)
-                        | Pipeline::BgImage(_)
+                    key.op,
+                    Draw(DrawPipeline::Glyph(_))
+                        | Draw(DrawPipeline::PrivateGlyph(_))
+                        | Draw(DrawPipeline::Sprite(_))
+                        | Draw(DrawPipeline::External(_))
+                        | Draw(DrawPipeline::BgImage(_))
                 );
             if self.world_bounds.is_none() && !exact_rect {
                 key.scissor = Some(HardwareScissor::Pixels([x, y, width, height]));
@@ -1298,7 +1291,7 @@ impl Geometry {
         } else {
             self.batcher.push(key, visible);
         }
-        let clip = if matches!(key.pipeline, Pipeline::Custom(_)) {
+        let clip = if matches!(key.op, Draw(DrawPipeline::Custom(_))) {
             self.materialize_clip(clip.chain)
         } else {
             self.materialize_clip_for_bounds(clip, ordering.unwrap_or(visible))
@@ -1436,9 +1429,13 @@ mod tests {
                 .batcher
                 .batches
                 .iter()
-                .map(|batch| batch.key.pipeline)
+                .map(|batch| batch.key.op)
                 .collect::<Vec<_>>(),
-            [Pipeline::SimpleQuad, Pipeline::Quad, Pipeline::SimpleQuad]
+            [
+                Draw(DrawPipeline::SimpleQuad),
+                Draw(DrawPipeline::Quad),
+                Draw(DrawPipeline::SimpleQuad)
+            ]
         );
     }
 
@@ -1449,7 +1446,7 @@ mod tests {
         let mut geometry = Geometry::default();
         geometry.transforms.push(IDENTITY);
         let viewport = ClipState::new(Bounds::from_rect(Rect::new(0.0, 0.0, 64.0, 64.0)));
-        let quad = BatchKey::quad(Pipeline::SimpleQuad, 0);
+        let quad = BatchKey::new(Draw(DrawPipeline::SimpleQuad), 0);
         let unrelated = Rect::new(48.0, 0.0, 8.0, 8.0);
         assert!(geometry.push(quad, unrelated, viewport, |_, _| QuadInstance::zeroed()));
 
@@ -1461,7 +1458,7 @@ mod tests {
             let clip = ClipState::new(Bounds::from_rect(clip));
             let key = BatchKey {
                 scissor: HardwareScissor::logical(clip.rect),
-                ..BatchKey::quad(Pipeline::Custom(0), 0)
+                ..BatchKey::new(Draw(DrawPipeline::Custom(0)), 0)
             };
             let bounds = Rect::new(0.0, 0.0, 48.0, 8.0);
             assert!(geometry.push(key, bounds, clip, |_, _| MaterialInstance::zeroed()));
@@ -1556,8 +1553,8 @@ mod tests {
         geometry.transforms.push(IDENTITY);
         let extent = Bounds::from_rect(Rect::new(0.0, 0.0, 128.0, 128.0));
         let clip = ClipState::new(extent);
-        let quad = BatchKey::quad(Pipeline::Quad, 0);
-        let sprite = BatchKey::quad(Pipeline::Sprite(4), 0);
+        let quad = BatchKey::new(Draw(DrawPipeline::Quad), 0);
+        let sprite = BatchKey::new(Draw(DrawPipeline::Sprite(4)), 0);
         let first = Rect::new(0.0, 0.0, 16.0, 16.0);
         let slot = Rect::new(32.0, 0.0, 16.0, 16.0);
         let last = Rect::new(64.0, 0.0, 16.0, 16.0);
@@ -1568,14 +1565,14 @@ mod tests {
         geometry.batcher.finish();
 
         let batches = &geometry.batcher.batches;
-        let pipelines: Vec<_> = batches.iter().map(|batch| batch.key.pipeline).collect();
+        let pipelines: Vec<_> = batches.iter().map(|batch| batch.key.op).collect();
         assert_eq!(
             pipelines,
             [
-                Pipeline::Quad,
-                Pipeline::Sprite(4),
-                Pipeline::RenderSlot(0),
-                Pipeline::Quad
+                Draw(DrawPipeline::Quad),
+                Draw(DrawPipeline::Sprite(4)),
+                PreparedOp::RenderSlot(0),
+                Draw(DrawPipeline::Quad)
             ]
         );
         assert_eq!(geometry.render_slots[0].id, 9);
@@ -1704,9 +1701,9 @@ mod tests {
                 .batcher
                 .batches
                 .iter()
-                .map(|b| b.key.pipeline)
+                .map(|b| b.key.op)
                 .collect::<Vec<_>>(),
-            [Pipeline::SimpleQuad, Pipeline::Glyph(0)]
+            [Draw(DrawPipeline::SimpleQuad), Draw(DrawPipeline::Glyph(0))]
         );
     }
 
@@ -1799,8 +1796,8 @@ mod tests {
         // Preserved translation reuses the resting local subpixel bin with zero new rasters.
         assert_eq!(stats.atlas_rasterizations, 0);
         assert_eq!(
-            state.geometry.batcher.batches[0].key.pipeline,
-            Pipeline::Glyph(0)
+            state.geometry.batcher.batches[0].key.op,
+            Draw(DrawPipeline::Glyph(0))
         );
     }
 

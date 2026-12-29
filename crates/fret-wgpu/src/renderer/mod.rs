@@ -7,6 +7,7 @@ mod geometry;
 mod indexed_paint;
 mod instances;
 mod layers;
+mod pass_view;
 mod pipeline;
 mod prepare;
 mod presentation;
@@ -32,7 +33,9 @@ use thiserror::Error;
 
 use crate::DistanceFieldMode;
 use crate::atlas::{ClippedInk, GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPins};
-use crate::batch::{BatchKey, Batcher, Bounds, HardwareScissor, Pipeline};
+use crate::batch::{
+    BatchKey, Batcher, Bounds, DrawPipeline, HardwareScissor, PreparedOp, PreparedOp::Draw,
+};
 
 use admission::SandboxPass;
 pub use admission::{GpuAdmissionLimits, GpuAdmissionResource, SandboxRenderQuota};
@@ -59,7 +62,7 @@ pub use resources::{ExternalTextureDesc, TextureLease, TextureSamplerDesc};
 use resources::{FrameBuffers, ImageSampler, TextureSlot, frame_layout, texture_layout};
 pub use snap::ortho_projection;
 use snap::{affine_xy, mul, transformed_bounds};
-pub use target::{BackdropCapabilities, PassTargetKey, RendererCapabilities};
+pub use target::{BackdropCapabilities, PassTargetKey, RendererCapabilities, RendererRequirements};
 use texture_transaction::TextureChange;
 pub use texture_transaction::TextureTransaction;
 use uniforms::Uniforms;
@@ -250,6 +253,12 @@ pub enum RenderError {
     /// The physical attachment extent is zero or exceeds the device's 2D texture limit.
     #[error("attachment extent must be nonzero and within the device's 2D texture limit")]
     InvalidAttachmentExtent,
+    /// The viewport is non-finite, empty or outside the attachment or depth range.
+    #[error("invalid render pass viewport")]
+    InvalidViewport,
+    /// The caller scissor extends beyond the attachment.
+    #[error("invalid render pass scissor")]
+    InvalidScissor,
     /// An SDR surface pass needs its configured 8-bit presentation texture.
     #[error("SDR presentation requires a single-sampled attachment in the configured format")]
     InvalidPresentationTarget,
@@ -396,7 +405,7 @@ pub struct FrameStats {
     pub backdrop_copy_bytes: u64,
     /// Peak texture bytes owned by this pass state's layer and backdrop prepasses.
     pub peak_offscreen_attachment_bytes: u64,
-    /// Texture bytes resident in active isolated layer targets after the prepass.
+    /// Texture bytes resident in active and idle isolated layer targets after the prepass.
     pub layer_attachment_bytes: u64,
     /// Texture bytes resident in active backdrop captures and filter targets after the prepass.
     pub backdrop_attachment_bytes: u64,
@@ -493,17 +502,12 @@ struct Material {
 
 #[derive(Debug)]
 enum BatchResources {
-    Quad,
-    Sprite(TextureId),
+    None,
     Glyph {
         binding: wgpu::BindGroup,
         distance: bool,
     },
-    External(TextureId),
-    Backdrop(usize),
-    Layer(usize),
     Custom(Arc<Material>),
-    RenderSlot(usize),
     Inactive,
 }
 

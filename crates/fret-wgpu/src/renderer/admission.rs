@@ -158,6 +158,7 @@ impl GpuAdmissionResource {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct AttachmentBudget {
     limits: GpuAdmissionLimits,
     pub(super) max_dimension: u32,
@@ -297,7 +298,7 @@ pub(super) fn needs_compositing_preflight(
     } else if layers != 0
         && let Some(retained) = retained_layers
     {
-        for layer in retained.textures.iter().flatten() {
+        for layer in retained.retained_textures() {
             let extent = layer.view.texture().size();
             upper_extent[0] = upper_extent[0].max(extent.width.min(limit));
             upper_extent[1] = upper_extent[1].max(extent.height.min(limit));
@@ -322,7 +323,7 @@ pub(super) fn admit_attachments(
     geometry: &Geometry,
     pass: &PreparedPass,
     retained: Option<&BackdropState>,
-) -> Result<(), RenderError> {
+) -> Result<AttachmentBudget, RenderError> {
     let limits = pass.signature.admission;
     GpuAdmissionResource::IsolatedLayers.check(
         geometry.layers.active_count as u64,
@@ -373,7 +374,7 @@ pub(super) fn admit_attachments(
     if reads_root {
         budget.reserve(root.size, 1)?;
     }
-    Ok(())
+    Ok(budget)
 }
 
 pub(super) fn admit_sandbox(

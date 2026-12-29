@@ -17,10 +17,10 @@ use fret_render::{
 };
 
 use super::{
-    BackdropSource, BatchKey, BatchResources, Bounds, ClipState, FrameStats, Geometry, IDENTITY,
-    LayerPrepass, Matrix, PassTargetKey, Pipeline, PrepareFallbackReason, PrepareReuseOutcome,
-    PrepareSignature, PreparedPass, RenderError, RenderSlotCall, ResourceRevisions, UiPassState,
-    UsedPipelines, WgpuUiRenderer,
+    BackdropSource, BatchKey, BatchResources, Bounds, ClipState, Draw, DrawPipeline, FrameStats,
+    Geometry, IDENTITY, LayerPrepass, Matrix, PassTargetKey, PrepareFallbackReason,
+    PrepareReuseOutcome, PrepareSignature, PreparedOp, PreparedPass, RenderError, RenderSlotCall,
+    ResourceRevisions, UiPassState, UsedPipelines, WgpuUiRenderer,
     geometry::{quad_gradient, quad_pipeline},
     indexed_paint::{IndexedPaint, PaintUploads},
     instances::{
@@ -1090,7 +1090,7 @@ impl WgpuUiRenderer {
             None => self.collect(
                 geometry,
                 list,
-                (&mut pass, state.layers.as_deref()),
+                &mut pass,
                 &mut state.revisions,
                 &resolve,
                 Some((pins, state.sandbox.as_deref_mut(), &mut state.glyph_ink)),
@@ -1100,6 +1100,16 @@ impl WgpuUiRenderer {
             geometry.batcher.invalidate();
             pins.clear();
         })?;
+        if admitted.is_none()
+            && let Some(layers) = &mut state.layers
+        {
+            layers.retain_backings(
+                geometry,
+                &pass,
+                self.isolated_layer_target(),
+                state.backdrop.as_deref(),
+            );
+        }
         let destination_reads = geometry
             .layers
             .draws
@@ -1189,6 +1199,23 @@ impl WgpuUiRenderer {
         let mut indexed_paint = [false; 2];
         let mut used_root = UsedPipelines::default();
         let mut used_layer = UsedPipelines::default();
+        let mut bind_texture = |textures: &super::TextureRegistry, id| -> Result<(), RenderError> {
+            let id = TextureId(id);
+            let texture = state
+                .revisions
+                .textures
+                .get_mut(&id)
+                .ok_or(RenderError::MissingTexture(id))?;
+            if texture.binding.is_none() {
+                texture.binding = Some(
+                    textures
+                        .get(&id)
+                        .filter(|slot| slot.geometry_revision == texture.geometry_revision)
+                        .ok_or(RenderError::InvalidatedTextureCandidate)?,
+                );
+            }
+            Ok(())
+        };
         for (index, batch) in geometry.batcher.batches.iter().enumerate() {
             let (batch_target, used) = if let Some(scope) = batch.key.scope.checked_sub(1) {
                 if geometry.layers.draws[scope as usize].pixels.is_none() {
@@ -1200,28 +1227,28 @@ impl WgpuUiRenderer {
             } else {
                 (target, &mut used_root)
             };
-            let resources = match batch.key.pipeline {
-                Pipeline::SimpleQuad => {
+            let resources = match batch.key.op {
+                Draw(DrawPipeline::SimpleQuad) => {
                     used.mark(UsedPipelines::SIMPLE_QUAD);
-                    BatchResources::Quad
+                    BatchResources::None
                 }
-                Pipeline::Quad => {
+                Draw(DrawPipeline::Quad) => {
                     used.mark(UsedPipelines::QUAD);
-                    BatchResources::Quad
+                    BatchResources::None
                 }
-                Pipeline::GradientQuad => {
+                Draw(DrawPipeline::GradientQuad) => {
                     indexed_paint[IndexedPaint::Gradient as usize] = true;
                     used.mark(UsedPipelines::GRADIENT_QUAD);
-                    BatchResources::Quad
+                    BatchResources::None
                 }
-                Pipeline::Glyph(page) | Pipeline::PrivateGlyph(page) => {
+                Draw(DrawPipeline::Glyph(page)) | Draw(DrawPipeline::PrivateGlyph(page)) => {
                     let (public, private) = state
                         .sandbox
                         .as_ref()
                         .map_or((&self.atlas, self.private_atlas.as_deref()), |sandbox| {
                             (&sandbox.public, sandbox.private.as_deref())
                         });
-                    let atlas = if matches!(batch.key.pipeline, Pipeline::PrivateGlyph(_)) {
+                    let atlas = if matches!(batch.key.op, Draw(DrawPipeline::PrivateGlyph(_))) {
                         private.expect("prepared private glyph atlas")
                     } else {
                         public
@@ -1238,44 +1265,29 @@ impl WgpuUiRenderer {
                         distance,
                     }
                 }
-                Pipeline::Sprite(id) | Pipeline::BgImage(id) | Pipeline::External(id) => {
-                    let id = TextureId(id);
-                    let texture = state
-                        .revisions
-                        .textures
-                        .get_mut(&id)
-                        .ok_or(RenderError::MissingTexture(id))?;
-                    if texture.binding.is_none() {
-                        texture.binding = Some(
-                            self.textures
-                                .get(&id)
-                                .filter(|slot| slot.geometry_revision == texture.geometry_revision)
-                                .ok_or(RenderError::InvalidatedTextureCandidate)?,
-                        );
-                    }
-                    match batch.key.pipeline {
-                        Pipeline::BgImage(_) => {
-                            indexed_paint[IndexedPaint::BgImage as usize] = true;
-                            used.mark(UsedPipelines::BG_IMAGE);
-                            BatchResources::Sprite(id)
-                        }
-                        Pipeline::Sprite(_) => {
-                            used.mark(UsedPipelines::SPRITE);
-                            BatchResources::Sprite(id)
-                        }
-                        _ => {
-                            used.mark(UsedPipelines::EXTERNAL);
-                            BatchResources::External(id)
-                        }
-                    }
+                Draw(DrawPipeline::Sprite(id)) => {
+                    bind_texture(&self.textures, id)?;
+                    used.mark(UsedPipelines::SPRITE);
+                    BatchResources::None
                 }
-                Pipeline::Backdrop(id) => {
+                Draw(DrawPipeline::BgImage(id)) => {
+                    bind_texture(&self.textures, id)?;
+                    indexed_paint[IndexedPaint::BgImage as usize] = true;
+                    used.mark(UsedPipelines::BG_IMAGE);
+                    BatchResources::None
+                }
+                Draw(DrawPipeline::External(id)) => {
+                    bind_texture(&self.textures, id)?;
+                    used.mark(UsedPipelines::EXTERNAL);
+                    BatchResources::None
+                }
+                PreparedOp::Backdrop(_) => {
                     backdrop_ct += 1;
                     captures_in_layer |= batch.key.scope != 0;
                     stats.draw_calls += super::BackdropPipelines::COMPOSITE_DRAW_CALLS - 1;
-                    BatchResources::Backdrop(id as usize)
+                    BatchResources::None
                 }
-                Pipeline::Layer(id) => {
+                PreparedOp::Layer(id) => {
                     let layer = geometry
                         .layers
                         .bind_batches(id, index, &geometry.batcher.batches);
@@ -1325,16 +1337,16 @@ impl WgpuUiRenderer {
                             used.mark(UsedPipelines::EXTERNAL);
                         }
                     }
-                    BatchResources::Layer(id as usize)
+                    BatchResources::None
                 }
-                Pipeline::Custom(id) => {
+                Draw(DrawPipeline::Custom(id)) => {
                     let id = MaterialId(id);
                     let material = Arc::clone(&self.materials[&(id, batch_target)]);
                     BatchResources::Custom(material)
                 }
-                Pipeline::RenderSlot(index) => {
+                PreparedOp::RenderSlot(_) => {
                     stats.draw_calls -= 1;
-                    BatchResources::RenderSlot(index as usize)
+                    BatchResources::None
                 }
             };
             state.resources.push(resources);
@@ -1367,9 +1379,7 @@ impl WgpuUiRenderer {
                     state.backdrop = None;
                 })?
         };
-        if geometry.layers.active_count == 0 {
-            state.layers = None;
-        } else {
+        if layer_target.is_some() || state.layers.is_some() {
             let layers = state.layers.get_or_insert_with(Box::default);
             let cacheable = !signature.world_space
                 && target.depth_format().is_none()
@@ -1377,11 +1387,23 @@ impl WgpuUiRenderer {
                 && matches!(geometry.layers.draws.as_slice(), [layer]
                     if layer.parent == 0 && layer.pixels.is_some()
                         && layer.blend_mode == fret_render::BlendMode::SrcOver && layer.effect.is_identity())
-                && state.resources.iter().all(|resource| {
-                    matches!(resource, BatchResources::Quad | BatchResources::Layer(0))
+                && geometry.batcher.batches.iter().all(|batch| {
+                    matches!(
+                        batch.key.op,
+                        Draw(
+                            DrawPipeline::SimpleQuad
+                                | DrawPipeline::Quad
+                                | DrawPipeline::GradientQuad
+                        ) | PreparedOp::Layer(0)
+                    )
                 });
-            layers.resize(geometry.layers.count(), cacheable);
-            layers.retire_replaced(&geometry.layers.draws, signature.scale, target);
+            layers.assign(
+                geometry,
+                &pass,
+                layer_target,
+                cacheable,
+                state.backdrop.as_deref(),
+            );
         }
         let paint_uploads = self
             .stage_paint(
@@ -1474,14 +1496,7 @@ impl WgpuUiRenderer {
             .sandbox
             .as_deref_mut()
             .map(|sandbox| (&mut pins, Some(sandbox), &mut state.glyph_ink));
-        let collected = self.collect(
-            &mut geometry,
-            list,
-            (pass, state.layers.as_deref()),
-            &mut revisions,
-            fonts,
-            glyphs,
-        );
+        let collected = self.collect(&mut geometry, list, pass, &mut revisions, fonts, glyphs);
         if let Some(sandbox) = state.sandbox.as_deref_mut() {
             sandbox.public.clear_superseded_pins();
             if let Some(private) = &mut sandbox.private {
@@ -1490,6 +1505,14 @@ impl WgpuUiRenderer {
         }
         drop(suspended_prepared);
         let checked = collected.and_then(|stats| {
+            if let Some(layers) = &mut state.layers {
+                layers.retain_backings(
+                    &mut geometry,
+                    pass,
+                    self.isolated_layer_target(),
+                    state.backdrop.as_deref(),
+                );
+            }
             super::admission::admit_attachments(&geometry, pass, state.backdrop.as_deref())?;
             if let Some(quota) = pass.signature.sandbox {
                 super::admission::admit_sandbox(&geometry, pass, quota, state.backdrop.as_deref())?;
@@ -1967,7 +1990,7 @@ impl Geometry {
                         .contour
                         .as_ref()
                         .map_or(0, |record| self.instances.extra(record));
-                    let key = BatchKey::quad(pipeline, 0);
+                    let key = BatchKey::new(Draw(pipeline), 0);
                     self.batcher
                         .push_with_visible_bounds(key, ordering, visible);
                     self.instances.push(&QuadInstance {

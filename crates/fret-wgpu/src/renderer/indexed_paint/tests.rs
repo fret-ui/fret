@@ -4,7 +4,7 @@ use fret_render::{
 };
 
 use super::*;
-use crate::batch::Pipeline;
+use crate::batch::{DrawPipeline, PreparedOp::Draw};
 use crate::renderer::{
     BackdropSource, ExternalTextureDesc, InstanceUpload, PassTargetKey, UiPassState, UiRenderPass,
     noop_device_with_limits,
@@ -398,10 +398,9 @@ fn wave3c_two_storage_bindings_keep_legacy_draws_available() {
 
 #[test]
 fn wave3c_indexed_batches_record_in_root_backdrop_and_layer_passes() {
-    let limits = wgpu::Limits {
-        max_storage_buffers_per_shader_stage: 3,
-        ..WgpuUiRenderer::required_limits()
-    };
+    let limits = crate::RendererRequirements::baseline()
+        .with_indexed_bg_images(true)
+        .required_limits();
     let (mut renderer, queue) = setup(limits);
     let mut state = renderer.create_pass_state();
     let target = TARGET.with_depth_format(wgpu::TextureFormat::Depth32Float);
@@ -460,8 +459,8 @@ fn wave3c_indexed_batches_record_in_root_backdrop_and_layer_passes() {
         .unwrap();
     assert_eq!((stats.quad_instances, stats.sprite_instances), (3, 4));
     for (pipeline, word, channel) in [
-        (Pipeline::GradientQuad, 1, 0),
-        (Pipeline::BgImage(ASSET.0), 3, 2),
+        (Draw(DrawPipeline::GradientQuad), 1, 0),
+        (Draw(DrawPipeline::BgImage(ASSET.0)), 3, 2),
     ] {
         let (index, batch) = state
             .geometry
@@ -469,7 +468,7 @@ fn wave3c_indexed_batches_record_in_root_backdrop_and_layer_passes() {
             .batches
             .iter()
             .enumerate()
-            .find(|(_, batch)| batch.key.scope == 0 && batch.key.pipeline == pipeline)
+            .find(|(_, batch)| batch.key.scope == 0 && batch.key.op == pipeline)
             .unwrap();
         let range = state
             .geometry
@@ -503,4 +502,74 @@ fn wave3c_indexed_batches_record_in_root_backdrop_and_layer_passes() {
         0
     );
     assert_eq!(binding_pair(&state), bindings);
+}
+
+#[test]
+fn requested_tiers_match_device_capabilities_and_staging() {
+    use crate::RendererRequirements;
+
+    let base = RendererRequirements::baseline();
+    assert_eq!(base.required_limits(), WgpuUiRenderer::required_limits());
+    assert_eq!(
+        base.required_features(),
+        WgpuUiRenderer::required_features()
+    );
+    assert!(
+        base.clone()
+            .with_anisotropic_filtering(true)
+            .required_downlevel_flags()
+            .contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING)
+    );
+    let mut payloads = PaintPayloadBuffer::new();
+    payloads.push_dynamic_gradient(gradient(0.5)).unwrap();
+    payloads.push_dynamic_bg_image(image(0.5)).unwrap();
+    let baseline = base.required_limits();
+    let indexed = base.clone().with_indexed_gradients(true).required_limits();
+    let images = base.with_indexed_bg_images(true).required_limits();
+    for limits in [&baseline, &indexed, &images] {
+        assert_eq!(
+            limits.max_samplers_per_shader_stage,
+            wgpu::Limits::downlevel_defaults().max_samplers_per_shader_stage
+        );
+    }
+    let constrained = wgpu::Limits {
+        max_samplers_per_shader_stage: 2,
+        ..indexed.clone()
+    };
+    for (limits, storage, gradients, images) in [
+        (baseline, 2, false, false),
+        (constrained, 3, true, false),
+        (indexed, 3, true, true),
+        (images, 3, true, true),
+    ] {
+        assert_eq!(limits.max_storage_buffers_per_shader_stage, storage);
+        let (renderer, _) = setup(limits.clone());
+        let caps = renderer.capabilities();
+        assert!(caps.storage_buffers);
+        assert_eq!(
+            (caps.indexed_gradients, caps.indexed_bg_images),
+            (gradients, images)
+        );
+        for (used, supported) in [
+            ([false, false], true),
+            ([true, false], gradients),
+            ([false, true], images),
+            ([true, true], images),
+        ] {
+            let mut buffers = None;
+            let result = renderer.stage_paint(
+                &mut buffers,
+                used,
+                Some(&payloads),
+                &limits,
+                &mut |_, _, _| Ok(()),
+            );
+            if supported {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(RenderError::UnsupportedIndexedPaint)));
+                assert!(buffers.is_none());
+            }
+        }
+    }
 }

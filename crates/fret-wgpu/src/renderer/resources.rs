@@ -186,6 +186,9 @@ impl FrameBuffers {
 
 impl UiPassState {
     pub(super) fn observe_retained_capacity(&mut self, device: &wgpu::Device) {
+        if let Some(layers) = &mut self.layers {
+            layers.age_idle_textures();
+        }
         let geometry = &mut self.geometry;
         macro_rules! observe {
             ($($column:expr),+ $(,)?) => {

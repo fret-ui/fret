@@ -9,15 +9,13 @@ use wgpu::{Color, LoadOp, TextureUsages as Usage};
 
 use super::backdrop::{CaptureUploads, FilterPins, LayerFilterKey, LayerFilters};
 use super::instances::{ImageInstance, unit_opacity};
-use super::record::{
-    CaptureSlots, RenderSlotCall, full_scissor, full_viewport, validate_backdrop_extent,
-    validate_backdrop_viewport,
-};
+use super::pass_view::PassView;
+use super::record::{CaptureSlots, RenderSlotCall, validate_backdrop_extent};
 use super::snap::screen_plane;
 use super::{
-    BackdropSource, BatchKey, BatchResources, Bounds, ClipState, Geometry, IDENTITY, Matrix,
-    PassTargetKey, Pipeline, PreparedPass, RenderError, TextureSamplerDesc, UiPassState,
-    WgpuUiRenderer, mul, ortho_projection, pixel_area,
+    BackdropSource, BatchKey, Bounds, ClipState, Geometry, IDENTITY, Matrix, PassTargetKey,
+    PreparedOp, PreparedPass, RenderError, TextureSamplerDesc, UiPassState, WgpuUiRenderer, mul,
+    ortho_projection, pixel_area,
 };
 use crate::debug_labels::{self, EncoderDebugGroup};
 use crate::{FrameRingUpload, UiRenderPass, batch::Batch};
@@ -85,7 +83,7 @@ impl PixelRegion {
     pub(super) fn scissor(self, [x, y, width, height]: [i32; 4]) -> Option<[u32; 4]> {
         let overlap = self.intersection(Self {
             origin: [x.into(), y.into()],
-            size: [width as u32, height as u32],
+            size: [u32::try_from(width).ok()?, u32::try_from(height).ok()?],
         })?;
         let [x, y] = self.offset_of(overlap);
         Some([x, y, overlap.size[0], overlap.size[1]])
@@ -126,7 +124,7 @@ impl RecordTarget {
                 screen_plane(projection)
             },
             pixels: PixelRegion::attachment(size),
-            scissor: full_scissor(size),
+            scissor: PassView::full(size).caller_scissor,
             hdr_white_scale: state.hdr_white_scale,
             hdr_headroom: state.hdr_headroom,
             target_encoding: state.target_encoding,
@@ -146,7 +144,7 @@ impl RecordTarget {
             key,
             view_proj: mul(projection, translation),
             pixels,
-            scissor: full_scissor(pixels.size),
+            scissor: PassView::full(pixels.size).caller_scissor,
             hdr_white_scale: 1.0,
             hdr_headroom: None,
             target_encoding: ColorTransfer::Linear,
@@ -422,7 +420,7 @@ impl Geometry {
             };
             let layer = &mut self.layers.draws[index];
             layer.instance = self.instances.len();
-            let mut key = BatchKey::quad(Pipeline::Layer(index as u32), 0);
+            let mut key = BatchKey::new(PreparedOp::Layer(index as u32), 0);
             key.scope = layer.parent;
             self.batcher.push(key, Bounds::from_rect(bounds));
             self.instances.push(&ImageInstance::new(
@@ -500,7 +498,6 @@ impl Geometry {
         scale: f32,
         extent: [u32; 2],
         max_dimension: u32,
-        previous: Option<&LayerState>,
     ) -> Result<(), RenderError> {
         for index in 0..self.layers.count() {
             let layer = &self.layers.draws[index];
@@ -543,22 +540,13 @@ impl Geometry {
             self.layers.active_count += 1;
             let layer = &mut self.layers.draws[index];
             layer.pixels = Some(pixels);
-            let previous = previous
-                .and_then(|layers| layers.textures.get(index))
-                .and_then(Option::as_ref)
-                .map(|texture| texture.view.texture().size());
-            let backing = bucket_extent(pixels.size, previous, max_dimension);
+            // Canonical buckets keep a sibling's physical descriptor independent of paint order.
+            let backing = bucket_extent(pixels.size, None, max_dimension);
             layer.backing = Some(backing);
             self.instances
                 .set_bounds(layer.instance, pixels.logical(scale));
-            self.instances.set_image_uv(
-                layer.instance,
-                UvRect {
-                    u1: pixels.size[0] as f32 / backing.width as f32,
-                    v1: pixels.size[1] as f32 / backing.height as f32,
-                    ..UvRect::FULL
-                },
-            );
+            self.instances
+                .set_image_uv(layer.instance, layer_uv(pixels.size, backing));
             if let Some(matrix) = layer.effect.color_matrix {
                 let instance = layer.instance;
                 let clip = if layer.defers_clip() {
@@ -575,8 +563,19 @@ impl Geometry {
     }
 }
 
+fn layer_uv(size: [u32; 2], backing: wgpu::Extent3d) -> UvRect {
+    UvRect {
+        u1: size[0] as f32 / backing.width as f32,
+        v1: size[1] as f32 / backing.height as f32,
+        ..UvRect::FULL
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct LayerTexture {
+    id: u64,
+    key: LayerTextureKey,
+    region: PixelRegion,
     pub(super) view: wgpu::TextureView,
     pub(super) binding: wgpu::BindGroup,
     pub(super) destination: Option<wgpu::TextureView>,
@@ -584,7 +583,7 @@ pub(super) struct LayerTexture {
     filters: Option<Box<LayerFilters>>,
     pub(super) coverage: Option<LayerCoverage>,
     pub(super) scene_mask_binding: Option<wgpu::BindGroup>,
-    scene_mask_parent: Option<usize>,
+    scene_mask_parent: Option<(usize, u64)>,
 }
 
 #[derive(Debug)]
@@ -594,8 +593,90 @@ pub(super) struct LayerCoverage {
     pub(super) binding: wgpu::BindGroup,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LayerTextureKey {
+    backing: wgpu::Extent3d,
+    format: wgpu::TextureFormat,
+    needs_coverage: bool,
+    destination_format: Option<wgpu::TextureFormat>,
+    filter_key: Option<LayerFilterKey>,
+}
+
+impl LayerTextureKey {
+    fn new(layer: &LayerDraw, scale: f32, target: PassTargetKey, main: PassTargetKey) -> Self {
+        let needs_coverage = layer.uses_parent_scene();
+        Self {
+            backing: layer.backing.expect("visible layer backing"),
+            format: target.color_format(),
+            needs_coverage,
+            destination_format: layer.blend_mode.reads_destination().then(|| {
+                if layer.parent == 0 {
+                    main.color_format()
+                } else {
+                    target.color_format()
+                }
+            }),
+            filter_key: layer
+                .effect
+                .is_spatial()
+                .then(|| LayerFilterKey::new(layer.effect, scale, needs_coverage)),
+        }
+    }
+
+    fn reserve(
+        self,
+        mut budget: super::admission::AttachmentBudget,
+    ) -> Result<super::admission::AttachmentBudget, RenderError> {
+        budget.reserve(
+            [self.backing.width, self.backing.height],
+            1 + 2 * u32::from(self.needs_coverage) + u32::from(self.destination_format.is_some()),
+        )?;
+        if let Some(filters) = self.filter_key {
+            filters.reserve(&mut budget, self.backing)?;
+        }
+        Ok(budget)
+    }
+}
+
+const IDLE_LAYER_FRAMES: u16 = 300;
+
+#[derive(Debug, Default)]
+struct TransientLayerPool {
+    // Keep the backing vector warm, including when every entry has been checked out.
+    idle: Vec<(LayerTexture, u16)>,
+    last_id: u64,
+    spare: Vec<LayerTextureKey>,
+    unmatched: Vec<usize>,
+}
+
+impl TransientLayerPool {
+    fn recycle(&mut self, mut texture: LayerTexture) {
+        // An idle child must never pin a retired parent's coverage attachments.
+        texture.scene_mask_binding = None;
+        texture.scene_mask_parent = None;
+        self.idle.push((texture, 0));
+    }
+
+    fn take(&mut self, key: LayerTextureKey, region: Option<PixelRegion>) -> Option<LayerTexture> {
+        let index = self.idle.iter().rposition(|(texture, _)| {
+            texture.key == key && region.is_none_or(|region| texture.region == region)
+        })?;
+        // Preserve oldest-to-newest order for subsequent eviction and matching.
+        Some(self.idle.remove(index).0)
+    }
+
+    fn next_id(&mut self) -> u64 {
+        self.last_id = self
+            .last_id
+            .checked_add(1)
+            .expect("layer texture identity exhausted");
+        self.last_id
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct LayerState {
+    pool: TransientLayerPool,
     pub(super) textures: Vec<Option<LayerTexture>>,
     pub(super) ready: bool,
     cacheable: bool,
@@ -604,11 +685,18 @@ pub(super) struct LayerState {
 }
 
 impl LayerState {
-    pub(super) fn resize(&mut self, count: usize, cacheable: bool) {
-        self.textures.resize_with(count, || None);
-        self.ready = false;
-        self.cacheable = cacheable;
-        self.confirmed = None;
+    pub(super) fn retained_textures(&self) -> impl Iterator<Item = &LayerTexture> {
+        self.textures
+            .iter()
+            .flatten()
+            .chain(self.pool.idle.iter().map(|(texture, _)| texture))
+    }
+
+    pub(super) fn age_idle_textures(&mut self) {
+        self.pool.idle.retain_mut(|(_, age)| {
+            *age += 1;
+            *age < IDLE_LAYER_FRAMES
+        });
     }
 
     fn resolve_filter_uploads(&mut self, submitted: bool) {
@@ -619,41 +707,173 @@ impl LayerState {
         }
     }
 
-    pub(super) fn retire_replaced(
+    // Decide backing sizes before admission and UV upload, without moving any live resources.
+    // Reserve exact matches first so a smaller sibling cannot take a later layer's bucket.
+    pub(super) fn retain_backings(
         &mut self,
-        draws: &[LayerDraw],
-        scale: f32,
-        target: PassTargetKey,
+        geometry: &mut Geometry,
+        pass: &PreparedPass,
+        target: Option<PassTargetKey>,
+        backdrop: Option<&super::BackdropState>,
     ) {
-        for (slot, layer) in self.textures.iter_mut().zip(draws) {
-            if slot.as_ref().is_some_and(|old| {
-                layer.backing != Some(old.view.texture().size())
-                    || old.coverage.is_some() != layer.uses_parent_scene()
-                    || old.filters.as_ref().map(|filters| filters.key)
-                        != layer.effect.is_spatial().then(|| {
-                            LayerFilterKey::new(layer.effect, scale, layer.uses_parent_scene())
-                        })
-                    || old.destination.as_ref().map(|view| view.texture().format())
-                        != layer.blend_mode.reads_destination().then(|| {
-                            if layer.parent == 0 {
-                                target.color_format()
-                            } else {
-                                old.view.texture().format()
-                            }
-                        })
-            }) {
-                *slot = None;
+        let Some(target) = target else { return };
+        if geometry.layers.active_count == 0
+            || (self.textures.is_empty() && self.pool.idle.is_empty())
+        {
+            return;
+        }
+        let pool = &mut self.pool;
+        pool.spare.clear();
+        pool.unmatched.clear();
+        // Keep paint order for active ties, followed by idle entries from newest to oldest.
+        pool.spare
+            .extend(self.textures.iter().flatten().map(|texture| texture.key));
+        pool.spare
+            .extend(pool.idle.iter().rev().map(|(texture, _)| texture.key));
+        let key = |draw: &LayerDraw| {
+            LayerTextureKey::new(draw, pass.signature.scale, target, pass.signature.target)
+        };
+        for (index, draw) in geometry.layers.draws.iter().enumerate() {
+            if draw.backing.is_none() {
+                continue;
+            }
+            let wanted = key(draw);
+            if let Some(slot) = pool.spare.iter().position(|candidate| *candidate == wanted) {
+                pool.spare.remove(slot);
+            } else {
+                pool.unmatched.push(index);
             }
         }
-        for (index, layer) in draws.iter().enumerate() {
-            let parent = scene_mask_parent(layer, draws);
-            let parent_retired = parent.is_some_and(|parent| self.textures[parent].is_none());
-            if let Some(slot) = &mut self.textures[index]
-                && (slot.scene_mask_parent != parent || parent_retired)
-            {
-                slot.scene_mask_binding = None;
-                slot.scene_mask_parent = None;
+        let mut promoted = false;
+        for &index in &pool.unmatched {
+            let draw = &mut geometry.layers.draws[index];
+            let wanted = key(draw);
+            let size = draw.pixels.expect("visible layer").size;
+            let Some((slot, _)) = pool
+                .spare
+                .iter()
+                .enumerate()
+                .filter(|&(_, candidate)| {
+                    let backing =
+                        bucket_extent(size, Some(candidate.backing), pass.max_texture_dimension);
+                    *candidate == LayerTextureKey { backing, ..wanted }
+                })
+                .min_by_key(|(_, candidate)| {
+                    pixel_area([candidate.backing.width, candidate.backing.height])
+                })
+            else {
+                continue;
+            };
+            draw.backing = Some(pool.spare.remove(slot).backing);
+            promoted = true;
+        }
+        if !promoted {
+            return;
+        }
+        // Test all promotions together, including filter scratch and scene captures.
+        // Collection already wrote canonical UVs, so only publish changes on success.
+        let fits = super::admission::admit_attachments(geometry, pass, backdrop).is_ok()
+            && pass.signature.sandbox.is_none_or(|quota| {
+                super::admission::admit_sandbox(geometry, pass, quota, backdrop).is_ok()
+            });
+        for &index in &pool.unmatched {
+            let draw = &mut geometry.layers.draws[index];
+            let size = draw.pixels.expect("visible layer").size;
+            if fits {
+                let backing = draw.backing.expect("visible layer backing");
+                geometry
+                    .instances
+                    .set_image_uv(draw.instance, layer_uv(size, backing));
+            } else {
+                draw.backing = Some(bucket_extent(size, None, pass.max_texture_dimension));
             }
+        }
+    }
+
+    pub(super) fn assign(
+        &mut self,
+        geometry: &Geometry,
+        pass: &PreparedPass,
+        target: Option<PassTargetKey>,
+        cacheable: bool,
+        backdrop: Option<&super::BackdropState>,
+    ) {
+        self.ready = false;
+        self.cacheable = cacheable;
+        self.confirmed = None;
+        let draws = &geometry.layers.draws;
+        let key = |draw: &LayerDraw| {
+            draw.backing.map(|_| {
+                LayerTextureKey::new(
+                    draw,
+                    pass.signature.scale,
+                    target.expect("visible layer target"),
+                    pass.signature.target,
+                )
+            })
+        };
+        let shifted = self.textures.len() != draws.len();
+        // Retire all mismatches (including the old tail) before filling any holes.
+        for (index, slot) in self.textures.iter_mut().enumerate() {
+            if slot.as_ref().is_some_and(|old| {
+                draws.get(index).is_none_or(|draw| {
+                    key(draw) != Some(old.key) || (shifted && draw.pixels != Some(old.region))
+                })
+            }) {
+                self.pool.recycle(slot.take().expect("occupied layer slot"));
+            }
+        }
+        self.textures.resize_with(draws.len(), || None);
+        // Prefer the old region when inserted siblings have identical physical descriptors.
+        if shifted {
+            for (slot, draw) in self.textures.iter_mut().zip(draws) {
+                if slot.is_none() {
+                    *slot = key(draw).and_then(|key| self.pool.take(key, draw.pixels));
+                }
+            }
+        }
+        for (index, draw) in draws.iter().enumerate() {
+            if self.textures[index].is_none() {
+                self.textures[index] = key(draw).and_then(|key| self.pool.take(key, None));
+            }
+            if let Some(texture) = &mut self.textures[index] {
+                texture.region = draw.pixels.expect("visible layer");
+            }
+            let parent = scene_mask_parent(draw, draws).and_then(|parent| {
+                self.textures[parent]
+                    .as_ref()
+                    .map(|texture| (parent, texture.id))
+            });
+            if let Some(texture) = &mut self.textures[index]
+                && texture.scene_mask_parent != parent
+            {
+                texture.scene_mask_binding = None;
+                texture.scene_mask_parent = None;
+            }
+        }
+        // Reserve active targets first. Idle entries may only occupy spare admission budget.
+        if !self.pool.idle.is_empty() {
+            let Ok(mut budget) = super::admission::admit_attachments(geometry, pass, backdrop)
+            else {
+                self.pool.idle.clear();
+                return;
+            };
+            let mut spare_slots = (pass.signature.admission.max_isolated_layers as usize)
+                .saturating_sub(geometry.layers.active_count);
+            // Recycled textures arrive at the back. Restore that order after retention.
+            self.pool.idle.reverse();
+            self.pool.idle.retain(|(texture, _)| {
+                if spare_slots > 0
+                    && let Ok(next) = texture.key.reserve(budget)
+                {
+                    budget = next;
+                    spare_slots -= 1;
+                    true
+                } else {
+                    false
+                }
+            });
+            self.pool.idle.reverse();
         }
     }
 }
@@ -740,9 +960,7 @@ impl UiPassState {
     fn offscreen_attachment_bytes(&self) -> [u64; 3] {
         let layers = self.layers.as_ref().map_or(0, |layers| {
             layers
-                .textures
-                .iter()
-                .flatten()
+                .retained_textures()
                 .map(|layer| {
                     let color = texture_bytes(layer.view.texture());
                     let filters = layer
@@ -834,13 +1052,13 @@ impl WgpuUiRenderer {
         attachment_size: [u32; 2],
         source: BackdropSource<'_>,
     ) -> Result<(), RenderError> {
-        self.prepare_layers_with_viewport(
+        self.prepare_layers_inner(
             state,
             encoder,
-            attachment_size,
-            full_viewport(attachment_size),
-            full_scissor(attachment_size),
+            PassView::full(attachment_size),
             source,
+            None,
+            None,
         )
     }
 
@@ -862,7 +1080,7 @@ impl WgpuUiRenderer {
         self.prepare_layers_inner(
             state,
             encoder,
-            (attachment_size, viewport, scissor),
+            PassView::new(attachment_size, viewport, scissor),
             source,
             None,
             None,
@@ -878,18 +1096,15 @@ impl WgpuUiRenderer {
         encoder: &mut wgpu::CommandEncoder,
         attachment_size: [u32; 2],
         source: BackdropSource<'_>,
-        slots: impl for<'pass> FnMut(RenderSlotCall, &mut wgpu::RenderPass<'pass>),
+        mut slots: impl for<'pass> FnMut(RenderSlotCall, &mut wgpu::RenderPass<'pass>),
     ) -> Result<(), RenderError> {
-        self.prepare_layers_with_viewport_and_slots(
+        self.prepare_layers_inner(
             state,
             encoder,
-            attachment_size,
-            (
-                full_viewport(attachment_size),
-                full_scissor(attachment_size),
-            ),
+            PassView::full(attachment_size),
             source,
-            slots,
+            None,
+            Some(&mut slots),
         )
     }
 
@@ -907,7 +1122,7 @@ impl WgpuUiRenderer {
         self.prepare_layers_inner(
             state,
             encoder,
-            (attachment_size, viewport, scissor),
+            PassView::new(attachment_size, viewport, scissor),
             source,
             None,
             Some(&mut slots),
@@ -924,17 +1139,7 @@ impl WgpuUiRenderer {
         attachment_size: [u32; 2],
         source: BackdropSource<'_>,
     ) -> Result<LayerPrepass<'state>, RenderError> {
-        self.prepare_layers_staged(
-            state,
-            upload,
-            (
-                attachment_size,
-                full_viewport(attachment_size),
-                full_scissor(attachment_size),
-            ),
-            source,
-            None,
-        )
+        self.prepare_layers_staged(state, upload, PassView::full(attachment_size), source, None)
     }
 
     /// Like [`Self::prepare_layers_with_ring`], with explicit viewport, scissor and slot replay.
@@ -950,7 +1155,7 @@ impl WgpuUiRenderer {
         self.prepare_layers_staged(
             state,
             upload,
-            (attachment_size, viewport, scissor),
+            PassView::new(attachment_size, viewport, scissor),
             source,
             Some(&mut slots),
         )
@@ -960,7 +1165,7 @@ impl WgpuUiRenderer {
         &self,
         state: &'state mut UiPassState,
         upload: FrameRingUpload<'_>,
-        region: ([u32; 2], [f32; 6], [u32; 4]),
+        region: PassView,
         source: BackdropSource<'_>,
         slots: Option<&mut CaptureSlots<'_>>,
     ) -> Result<LayerPrepass<'state>, RenderError> {
@@ -996,7 +1201,7 @@ impl WgpuUiRenderer {
         &self,
         state: &mut UiPassState,
         encoder: &mut wgpu::CommandEncoder,
-        (attachment_size, viewport, scissor): ([u32; 2], [f32; 6], [u32; 4]),
+        view: PassView,
         source: BackdropSource<'_>,
         ring: Option<&mut crate::StagingRing>,
         slots: Option<&mut CaptureSlots<'_>>,
@@ -1005,11 +1210,14 @@ impl WgpuUiRenderer {
         let Some(frame) = &state.prepared else {
             return Ok(());
         };
+        let attachment_size = view.attachment_size;
+        let scissor = view.caller_scissor;
         if frame.signature.sandbox.is_some()
-            && (attachment_size != frame.pixel_extent || viewport != full_viewport(attachment_size))
+            && (attachment_size != frame.pixel_extent || !view.full_viewport())
         {
             return Err(RenderError::SandboxProjection);
         }
+        view.validate(state.backdrop.is_some())?;
         let blit_pixels = state.presentation_blit_pixels(attachment_size);
         if state.last_stats.viewport_pixels == 0 {
             state.last_stats.set_draw_coverage(frame.pixel_extent, 0);
@@ -1017,11 +1225,9 @@ impl WgpuUiRenderer {
         state.last_stats.reset_prepasses();
         state.last_stats.pass_pixel_traffic =
             pixel_area(attachment_size).saturating_add(blit_pixels);
-        if state.layers.is_none() && state.backdrop.is_none() {
-            let presentation = state.presentation_attachment_bytes();
-            state
-                .last_stats
-                .finish_attachment_stats([0, 0, presentation], 0);
+        if state.layer_count() == 0 && state.backdrop.is_none() {
+            let resident = state.offscreen_attachment_bytes();
+            state.last_stats.finish_attachment_stats(resident, 0);
             return Ok(());
         }
         self.validate_attachment_size(attachment_size)?;
@@ -1035,7 +1241,6 @@ impl WgpuUiRenderer {
             .into_iter()
             .fold(0, u64::saturating_add);
         if let Some(backdrop) = &mut state.backdrop {
-            validate_backdrop_viewport(attachment_size, viewport, scissor)?;
             validate_backdrop_extent(attachment_size, frame.viewport_size)?;
             backdrop.invalidate();
             backdrop.validate_root_capture(
@@ -1086,7 +1291,7 @@ impl WgpuUiRenderer {
         uploads: &mut CaptureUploads<'_>,
         slots: Option<&mut CaptureSlots<'_>>,
     ) -> Result<(), RenderError> {
-        if state.layers.is_some() {
+        if state.layer_count() != 0 {
             let mut encoder = EncoderDebugGroup::new(encoder, debug_labels::GROUP_WGPU_LAYERS);
             self.for_each_layer_pass(state, |state, id, target, batches| {
                 let mut group;
@@ -1168,12 +1373,13 @@ impl WgpuUiRenderer {
                 continue;
             }
             let layer_target = layer_target.ok_or(RenderError::UnsupportedLayerTarget)?;
-            let extent = layer.backing.expect("visible layer backing");
             if textures[index].is_none() {
+                let key = LayerTextureKey::new(layer, scale, layer_target, main);
+                let extent = key.backing;
                 let texture = attachment_texture(
                     self,
                     debug_labels::TEXTURE_LAYER_COLOR,
-                    layer_target.color_format(),
+                    key.format,
                     extent,
                     Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING | Usage::COPY_SRC,
                 );
@@ -1187,11 +1393,11 @@ impl WgpuUiRenderer {
                         view,
                     )
                 };
-                let coverage = layer.uses_parent_scene().then(|| {
+                let coverage = key.needs_coverage.then(|| {
                     let view = attachment_texture(
                         self,
                         debug_labels::TEXTURE_LAYER_COVERAGE,
-                        layer_target.color_format(),
+                        key.format,
                         extent,
                         Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING,
                     )
@@ -1201,7 +1407,7 @@ impl WgpuUiRenderer {
                     let seed = attachment_texture(
                         self,
                         debug_labels::TEXTURE_LAYER_UNDERLAY,
-                        layer_target.color_format(),
+                        key.format,
                         extent,
                         Usage::COPY_DST | Usage::TEXTURE_BINDING,
                     )
@@ -1214,21 +1420,16 @@ impl WgpuUiRenderer {
                         seed,
                     }
                 });
-                let filters = layer.effect.is_spatial().then(|| {
+                let filters = key.filter_key.map(|filter_key| {
                     Box::new(LayerFilters::new(
                         self,
                         &view,
                         coverage.as_ref().map(|mask| (&mask.view, &mask.seed)),
-                        LayerFilterKey::new(layer.effect, scale, layer.uses_parent_scene()),
+                        filter_key,
                     ))
                 });
                 let output = filters.as_ref().map_or(&view, |filters| filters.view());
-                let destination = layer.blend_mode.reads_destination().then(|| {
-                    let format = if layer.parent == 0 {
-                        main.color_format()
-                    } else {
-                        layer_target.color_format()
-                    };
+                let destination = key.destination_format.map(|format| {
                     attachment_texture(
                         self,
                         debug_labels::TEXTURE_LAYER_DESTINATION,
@@ -1249,6 +1450,9 @@ impl WgpuUiRenderer {
                 };
                 let coverage_source = destination.as_ref().map(|_| bind(output));
                 textures[index] = Some(LayerTexture {
+                    id: layers.pool.next_id(),
+                    key,
+                    region: layer.pixels.expect("visible layer"),
                     view,
                     binding,
                     coverage_source,
@@ -1266,6 +1470,10 @@ impl WgpuUiRenderer {
                     .scene_mask_binding
                     .is_none()
             {
+                let parent_id = textures[parent]
+                    .as_ref()
+                    .expect("allocated scene parent")
+                    .id;
                 let binding = {
                     let texture = textures[index].as_ref().expect("allocated mask layer");
                     let mask_view = texture
@@ -1291,7 +1499,7 @@ impl WgpuUiRenderer {
                 };
                 let slot = textures[index].as_mut().expect("allocated mask layer");
                 slot.scene_mask_binding = Some(binding);
-                slot.scene_mask_parent = Some(parent);
+                slot.scene_mask_parent = Some((parent, parent_id));
             }
         }
         Ok(())
@@ -1336,9 +1544,9 @@ impl WgpuUiRenderer {
     }
 
     pub(super) fn next_batch(&self, state: &UiPassState, index: usize) -> usize {
-        match state.resources[index] {
-            BatchResources::Layer(id) => state.geometry.layers.draws[id].batches.end,
-            _ => index + 1,
+        match state.geometry.batcher.batches[index].key.op {
+            PreparedOp::Layer(id) => state.geometry.layers.draws[id as usize].batches.end,
+            PreparedOp::Draw(_) | PreparedOp::Backdrop(_) | PreparedOp::RenderSlot(_) => index + 1,
         }
     }
 
@@ -1379,8 +1587,9 @@ impl WgpuUiRenderer {
             }
             let index = scope.cursor;
             scope.cursor = self.next_batch(state, index);
-            match state.resources[index] {
-                BatchResources::Backdrop(id) => {
+            match state.geometry.batcher.batches[index].key.op {
+                PreparedOp::Backdrop(id) => {
+                    let id = id as usize;
                     self.record_scope_prefix(state, encoder, &mut scope, index, &mut slots)?;
                     let (size, filters, filter_pixels) = state
                         .backdrop
@@ -1405,7 +1614,8 @@ impl WgpuUiRenderer {
                     state.last_stats.filter_pass_count += filters;
                     state.last_stats.add_pass_pixels(filter_pixels);
                 }
-                BatchResources::Layer(id) => {
+                PreparedOp::Layer(id) => {
+                    let id = id as usize;
                     let layer = &state.geometry.layers.draws[id];
                     let Some(pixels) = layer.pixels else { continue };
                     let requires_capture = layer.requires_capture;
@@ -1488,7 +1698,7 @@ impl WgpuUiRenderer {
                     parents.push((scope, id));
                     scope = child;
                 }
-                _ => {}
+                PreparedOp::Draw(_) | PreparedOp::RenderSlot(_) => {}
             }
         }
         Ok(())
@@ -1580,12 +1790,12 @@ impl WgpuUiRenderer {
             })],
             ..Default::default()
         });
-        let [width, height] = target.pixels.size;
-        pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-        let [x, y, width, height] = target.scissor;
-        pass.set_scissor_rect(x, y, width, height);
-        let mut recording =
-            UiRenderPass::new(&mut pass, target.pixels.size).with_scissor(target.scissor);
+        let region = PassView {
+            caller_scissor: target.scissor,
+            ..PassView::full(target.pixels.size)
+        };
+        region.apply(&mut pass);
+        let mut recording = UiRenderPass::from_view(&mut pass, region);
         if let Some(callback) = slots {
             self.record_batches_with_slots(
                 state,
