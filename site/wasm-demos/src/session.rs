@@ -384,7 +384,7 @@ impl Session {
     }
 
     pub(crate) fn root(&self) -> Option<NodeId> {
-        self.mount.as_ref().map(MountedBlueprint::root)
+        self.mount.as_ref().map(|mount| mount.root())
     }
 
     pub(crate) fn set_input_roles(
@@ -406,7 +406,7 @@ impl Session {
         let scroll: Vec<_> = self
             .mount
             .iter()
-            .flat_map(MountedBlueprint::live_nodes)
+            .flat_map(|mount| mount.live_nodes())
             .filter_map(|node| {
                 let offset = self.tree.scroll_offset(node);
                 (offset != [0.0, 0.0]).then_some((node, offset))
@@ -452,10 +452,7 @@ impl Session {
         }
         self.force_extract = true;
         self.seed_virtual_rows();
-        let report = self
-            .mount
-            .as_ref()
-            .and_then(MountedBlueprint::reload_impact);
+        let report = self.mount.as_ref().and_then(|mount| mount.reload_impact());
         Ok(report.map(|impact| {
             let mut result = Survivors {
                 preserved: 0,
