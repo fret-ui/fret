@@ -254,14 +254,19 @@ export(package) component ScrubField<Value>(
                         stack(h: 1fr, anchor: .top_start, hit: .none, a11y: .decorative)
                             @wire(headless::DragNumber::Fill)
                             as export part fill: Skin<Paint> {
-                            if !settings.dense && !$StudioTokens.high_contrast {
+                            if !settings.dense {
                                 frame(
                                     w: 1fr,
                                     h: 1fr,
                                     radius: $StudioTokens.radius.xs,
-                                    bg: $StudioTokens.scrub.range,
-                                    opacity: 0.055,
-                                )
+                                    bg: $StudioTokens.high_contrast ? #0000 : $StudioTokens.scrub.range,
+                                    opacity: $StudioTokens.high_contrast ? 0.0 : 0.055,
+                                ) {
+                                    when .high_contrast {
+                                        bg: #0000
+                                        opacity: 0.0
+                                    }
+                                }
                             }
                             frame(
                                 w: 1fr,

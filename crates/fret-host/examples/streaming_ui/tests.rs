@@ -288,6 +288,7 @@ fn streamed_controls_keep_draft_capture_focus_and_semantics_until_completion() {
     let mut gpu = Gpu::new(&adapter).unwrap();
     let (pixels, stats) = render(&mut gpu, &scene).unwrap();
     assert_eq!(pixels.len(), (SIZE[0] * SIZE[1] * 4) as usize);
+    let first = pixels[..4].to_owned();
     assert!(
         pixels
             .as_chunks::<4>()
@@ -295,7 +296,18 @@ fn streamed_controls_keep_draft_capture_focus_and_semantics_until_completion() {
             .iter()
             .all(|pixel| pixel[3] == 255)
     );
-    assert!(stats.draw_calls > 3 && stats.glyph_instances > 0);
+    assert!(
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[..3] != first[..3]),
+        "streaming_ui render must produce non-uniform pixels"
+    );
+    assert!(
+        stats.draw_calls >= 2 && stats.quad_instances >= 20 && stats.glyph_instances >= 500,
+        "unexpected streaming_ui GPU stats: {stats:#?}"
+    );
 }
 
 fn metric<'a>(scene: &'a Scene, name: &str) -> &'a str {

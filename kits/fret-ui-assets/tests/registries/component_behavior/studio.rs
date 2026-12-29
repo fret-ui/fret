@@ -917,13 +917,14 @@ WorkbenchInspector(model: {groups: [{id: 1u64, label: "Display", fields: [
             ui.tree.style(edge).unwrap().background,
             palette("$scrub.range")
         );
+        assert_eq!(body.len(), 1);
+        let tint = ui.tree.style(body[0]).unwrap();
         if theme == "high-contrast" {
-            assert!(body.is_empty());
+            assert_eq!(tint.opacity, 0.);
+            assert_eq!(tint.background.a, 0.);
         } else {
-            assert_eq!(body.len(), 1);
-            let opacity = ui.tree.style(body[0]).unwrap().opacity;
             assert_eq!(ui.tree.bounds(body[0]).unwrap().height, track.height);
-            assert!(opacity > 0. && opacity < 0.1);
+            assert!(tint.opacity > 0. && tint.opacity < 0.1);
         }
         let input = only(&ui, Finder::Role(SemanticsRole::SpinButton));
         crate::craft_harness::assert_scrub_paint_order(&ui, fill, input);

@@ -459,9 +459,11 @@ export component Fixture() {
         let scrub = keyed(&tester, key);
         let input = controller_part(&tester, scrub, "input");
         let fill = controller_part(&tester, scrub, "fill");
-        let [edge] = *tester.tree.children(fill) else {
-            panic!("expected a single progress edge")
-        };
+        let (&edge, body) = tester.tree.children(fill).split_last().unwrap();
+        assert_eq!(body.len(), 1, "expected invariant range tint frame + edge");
+        let tint = tester.tree.style(body[0]).unwrap();
+        assert_eq!(tint.opacity, 0.0);
+        assert_eq!(tint.background.a, 0.0);
         crate::craft_harness::assert_scrub_paint_order(&tester, fill, input);
         let fill_bounds = tester.tree.visual_bounds(edge).unwrap();
         let input_bounds = tester.tree.visual_bounds(input).unwrap();

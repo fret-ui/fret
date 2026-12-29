@@ -391,7 +391,9 @@ impl CardViews {
                     s.position = Position::Absolute;
                     s.inset.left = Some(Length::Px(item.screen_top_left.x));
                     s.inset.top = Length::Px(item.screen_top_left.y);
+                    s.w = None;
                     s.width = Length::Px(item.screen_size.width);
+                    s.h = None;
                     s.height = Length::Px(28. * frame.viewport.zoom.clamp(0.45, 1.45));
                 })
             });

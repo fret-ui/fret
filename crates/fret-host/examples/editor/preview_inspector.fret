@@ -232,7 +232,13 @@ export component PreviewInspector() {
         row(w: .fill, gap: $StudioTokens.space.sm, align_y: .center) {
             text("Source Mesh", w: .split_lead, selectable: false, truncate: true)
             row(skin: FieldSkin) {
-                text("Built-in", color: $StudioTokens.text.secondary, selectable: true)
+                text(
+                    "Built-in",
+                    w: 1fr,
+                    truncate: true,
+                    color: $StudioTokens.text.secondary,
+                    selectable: true,
+                )
             }
         }
         if feedback != "" {

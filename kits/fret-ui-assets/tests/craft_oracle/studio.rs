@@ -2472,12 +2472,26 @@ export component Scene() {
         let bar = required_bounds(&ui, edge);
         let track = required_bounds(&ui, ui.tree.parent(fill).unwrap());
         assert_eq!(bar.height, 2.);
-        assert_eq!(bar.y + bar.height, track.y + track.height - if hc { 3. } else { 2. });
-        assert_eq!(body.is_empty(), hc);
-        if !hc {
+        assert_eq!(bar.y + bar.height, track.y + track.height);
+        assert_eq!(body.len(), 1);
+        let tint = ui.tree.style(body[0]).unwrap();
+        if hc {
+            assert_eq!(tint.opacity, 0.);
+            assert_eq!(tint.background.a, 0.);
+        } else {
+            assert!(tint.opacity > 0. && tint.opacity < 0.1);
             assert_eq!(required_bounds(&ui, body[0]).height, track.height);
         }
         assert!((bar.width - track.width / 2.).abs() <= 1.0);
+        let input = only(&ui, Finder::Role(SemanticsRole::SpinButton));
+        assert!(ui.tree.set_focus_in(ui.root(), input));
+        ui.pump(Duration::ZERO).unwrap();
+        let focused_bar = required_bounds(&ui, edge);
+        assert_eq!(
+            focused_bar.y + focused_bar.height,
+            track.y + track.height - if hc { 3. } else { 2. }
+        );
+        capture_fixture(&mut ui, &format!("scrub-focused-{palette}.png"));
         ui.click(
             &Finder::Label("Command palette").and(Finder::Role(SemanticsRole::Button)),
             true,
@@ -2498,6 +2512,26 @@ export component Scene() {
                 .decoration
                 .is_some_and(|d| d.shadows.iter().any(|s| s.inset && s.spread > 0.))
         );
+        if !hc {
+            let mut host_hc = SceneBuilder::new(&source.replace("PALETTE", palette), [520, 360])
+                .high_contrast(true)
+                .mount();
+            let hc_fill = package_fixtures::part(&host_hc, "fill");
+            let (&hc_edge, hc_body) = host_hc.tree.children(hc_fill).split_last().unwrap();
+            assert_eq!(hc_body.len(), 1);
+            let hc_tint_node = hc_body[0];
+            assert_eq!(required_bounds(&host_hc, hc_edge).height, 2.);
+            let hc_tint = host_hc.tree.style(hc_tint_node).unwrap();
+            assert_eq!(hc_tint.opacity, 0.);
+            assert_eq!(hc_tint.background.a, 0.);
+            let normal_env = craft_harness::surface_environment([520., 360.])
+                .with(|env| env.high_contrast = false);
+            host_hc.set_environment(normal_env);
+            host_hc.pump(Duration::ZERO).unwrap();
+            let restored = host_hc.tree.style(hc_tint_node).unwrap();
+            assert!(restored.opacity > 0. && restored.opacity < 0.1);
+            assert!(restored.background.a > 0.);
+        }
         if hc {
             assert_eq!(
                 style.border_color,

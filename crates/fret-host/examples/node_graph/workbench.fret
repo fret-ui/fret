@@ -241,7 +241,7 @@ component Ramp(start: Color, mid: Color, end: Color) {
 
 component ShaderNodes() {
     stack(key: "cards", size: .fill, hit: .passthrough, overflow: .clip) {
-        row(key: "group-label", gap: 7dp, align_y: .center, pad_x: 12dp, hit: .none) {
+        row(key: "group-label", w: 100%, gap: 7dp, align_y: .center, pad_x: 12dp, hit: .none) {
             Icon(
                 glyph: $Icons.layers,
                 size: 13dp,
@@ -350,7 +350,14 @@ component ShaderNodes() {
             Ramp(start: $ShaderTokens.navy, mid: $ShaderTokens.rose, end: $ShaderTokens.cream)
             PortRow(left: "RGB", kind: "vec4f")
         }
-        stack(key: "Reroute", skin: Shell, radius: $StudioTokens.radius.full, hit: .none) {
+        stack(
+            key: "Reroute",
+            w: 32dp,
+            h: 18dp,
+            skin: Shell,
+            radius: $StudioTokens.radius.full,
+            hit: .none,
+        ) {
             row(size: .fill, align_y: .center, hit: .none) {
                 Socket(name: "In", input: true)
                 frame(w: 1fr, h: 2dp * zoom, bg: $StudioTokens.axis.w.ink)
