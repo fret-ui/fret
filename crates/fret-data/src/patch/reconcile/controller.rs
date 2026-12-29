@@ -457,6 +457,17 @@ impl<'a> ControllerCandidate<'a> {
         self.previous
     }
 
+    /// A retained node may have new writebacks or wiring that retire its interaction session.
+    pub fn resets_session(&self) -> bool {
+        self.previous
+            .is_some_and(|node| self.bundle.resets_session(node))
+    }
+
+    /// Checks staged display and disabled state along the candidate's entire branch.
+    pub fn is_available(&self) -> bool {
+        self.bundle.tree().is_available(self.id)
+    }
+
     /// Returns this node's retained identity or its nearest retained candidate ancestor.
     pub fn retained_ancestor(&self) -> NodeId {
         self.retained_ancestor

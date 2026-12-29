@@ -12,6 +12,7 @@ use smallvec::SmallVec;
 
 use super::carousel::{CAN_NEXT, CAN_PREV, Carousel, PAGE_COUNT, SPEC as CAROUSEL};
 use super::collection::{COMBOBOX, LOCAL_CHIP_ITEMS, SELECTED_LABELS, SelectedLabels};
+use super::menus::{RADIAL_MENU, SELECTED_INDEX, SELECTED_ITEM};
 use super::toasts::{SLOT_TONES, TOAST_VIEWPORT};
 use super::tree_view::{TreeViewPoolMounts, TreeViewPoolReload, TreeViewPoolReloads};
 use super::{BaseRuntime, ControlId, DataStore, InstanceId, MountedBlueprint, UiValue};
@@ -31,6 +32,18 @@ impl BaseRuntime {
     ) -> Option<UiValue> {
         let id = self.mount_control(instance, node)?;
         let control = self.state(id)?;
+        if matches!(name, SELECTED_ITEM | SELECTED_INDEX)
+            && let Behavior::Menus(menu) = &control.behavior
+            && !control.secret
+        {
+            let outputs = menu.radial_outputs.as_ref()?;
+            return (if name == SELECTED_ITEM {
+                outputs.item
+            } else {
+                outputs.index
+            })
+            .then(|| outputs.value(name));
+        }
         if name == SLOT_TONES && !control.secret {
             return Some(self.toast_deck(id)?.slot_tones.clone());
         }
@@ -103,6 +116,7 @@ impl BaseRuntime {
         // has_value_output tracks the primary port (expanded), independently of slot_tones.
         if let Some(instance) = control.mount_instance
             && (control.has_value_output
+                || matches!(&control.behavior, Behavior::Menus(menu) if menu.radial_outputs.as_ref().is_some_and(|outputs| outputs.pending))
                 || self
                     .toast_deck(id)
                     .is_some_and(|deck| deck.slot_tones_pending)
@@ -128,6 +142,11 @@ impl BaseRuntime {
                         Behavior::Feedback(feedback) => {
                             if let Feedback::Toast(deck) = feedback.as_mut() {
                                 deck.slot_tones_pending = false;
+                            }
+                        }
+                        Behavior::Menus(menu) => {
+                            if let Some(outputs) = &mut menu.radial_outputs {
+                                outputs.pending = false;
                             }
                         }
                         Behavior::Carousel(carousel) => {
@@ -200,6 +219,27 @@ impl BaseRuntime {
             }) else {
                 continue;
             };
+            if let Behavior::Menus(menu) = &control.behavior
+                && let Some(outputs) = menu
+                    .radial_outputs
+                    .as_ref()
+                    .filter(|outputs| outputs.pending)
+            {
+                let secret = control.secret || control.port.is_secret(store);
+                for (name, subscribed) in [
+                    (SELECTED_ITEM, outputs.item),
+                    (SELECTED_INDEX, outputs.index),
+                ] {
+                    if subscribed {
+                        let value = if secret {
+                            UiValue::Null
+                        } else {
+                            outputs.value(name)
+                        };
+                        mount.publish_controller_output(store, control.root, name, &value);
+                    }
+                }
+            }
             if let Some(deck) = self.toast_deck(id)
                 && deck.slot_tones_pending
                 && mount.has_controller_output(control.root, SLOT_TONES)
@@ -342,7 +382,7 @@ impl BaseRuntime {
 
     pub(super) fn stage_candidate_value(
         &self,
-        now: std::time::Duration,
+        tree: &UiTree,
         view: Option<fret_core::layout::ViewportMetrics>,
         store: &mut DataStore,
         instance: InstanceId,
@@ -355,6 +395,54 @@ impl BaseRuntime {
         else {
             return;
         };
+        if spec.tag == RADIAL_MENU.tag
+            && (candidate.has_output(SELECTED_ITEM) || candidate.has_output(SELECTED_INDEX))
+        {
+            // A reload may copy native samples before the new item bindings are known.
+            // Match the surviving occupant first, even when several items share a key.
+            let selected = candidate
+                .previous()
+                .filter(|_| !candidate.resets_session())
+                .and_then(|node| self.mount_control(instance, node))
+                .and_then(|id| self.state(id))
+                .filter(|control| !control.secret && !control.port.is_secret(store))
+                .and_then(|control| match &control.behavior {
+                    Behavior::Menus(menu) => menu.primary_radial_aim(tree, control),
+                    _ => None,
+                })
+                .and_then(|(node, key)| {
+                    let (index, part) = candidate
+                        .bundle_parts()
+                        .filter(|part| part.is_part("item"))
+                        .enumerate()
+                        .find(|(_, part)| part.previous() == Some(node))?;
+                    if !part.is_available() {
+                        return None;
+                    }
+                    let value = ["item-key", "key"]
+                        .into_iter()
+                        .find_map(|name| {
+                            part.property(store, name)
+                                .filter(|value| value.as_str().is_some())
+                        })
+                        .or_else(|| part.key().map(UiValue::from))?;
+                    (value.as_str() == Some(key)).then_some((value, index))
+                });
+            if candidate.has_output(SELECTED_INDEX) {
+                edits.value(
+                    SELECTED_INDEX,
+                    selected
+                        .as_ref()
+                        .map_or(UiValue::Null, |(_, index)| UiValue::I64(*index as i64)),
+                );
+            }
+            if candidate.has_output(SELECTED_ITEM) {
+                edits.value(
+                    SELECTED_ITEM,
+                    selected.map_or(UiValue::Null, |(value, _)| value),
+                );
+            }
+        }
         if spec.tag == TOAST_VIEWPORT.tag && candidate.has_output(SLOT_TONES) {
             let deck = candidate
                 .previous()
@@ -432,7 +520,7 @@ impl BaseRuntime {
                         .rfind(|(name, _)| *name == key)
                         .map_or(UiValue::Null, |(_, value)| value.clone())
                 },
-                now,
+                self.timed.now(tree),
                 view,
             );
             behavior.default_value()
@@ -740,6 +828,9 @@ impl MountPublication for BasePublication<'_> {
         ) {
             return true;
         }
+        if controls.radial_bindings_pending(tree, store, mount) {
+            return true;
+        }
         if mount.module().is_none() {
             return self.attach_bundle
                 && mount
@@ -823,7 +914,7 @@ impl MountPublication for BasePublication<'_> {
             edits,
         );
         controls.stage_candidate_value(
-            controls.timed.now(tree),
+            tree,
             controls.controller_view(tree, mount.presenting_surface()),
             store,
             mount.root_instance(),

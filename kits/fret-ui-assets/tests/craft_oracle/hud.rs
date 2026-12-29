@@ -357,10 +357,7 @@ export component Scene() {{
                     "{fixture}: unavailable sector must remain aimable"
                 );
                 ui.pump(Duration::ZERO).unwrap();
-                let reason = ui
-                    .tree
-                    .find_by_key(sectors[count - 1], "radial-hub-label")
-                    .unwrap();
+                let reason = ui.tree.find_by_key(wheel, "radial-hub-label").unwrap();
                 assert!(ui.tree.is_painted(reason));
                 assert_eq!(
                     ui.tree.text_content(reason).unwrap().as_str(),
@@ -384,7 +381,7 @@ export component Scene() {{
                 rects[0],
                 "{fixture}: selecting a wedge must preserve its geometry"
             );
-            let hub = ui.tree.find_by_key(sectors[0], "radial-hub").unwrap();
+            let hub = ui.tree.find_by_key(wheel, "radial-hub").unwrap();
             let [caption]: [_; 1] = ui.tree.children(hub).try_into().unwrap();
             assert_eq!(ui.tree.text_content(caption).unwrap().as_str(), hub_caption);
             let caption_bounds = required_bounds(&ui, caption);

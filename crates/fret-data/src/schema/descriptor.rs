@@ -2241,16 +2241,10 @@ impl TagSpec {
                 );
             }
         }
-        let projected_outputs: &[(&str, &str)] = match self.tag {
-            "toast_viewport" => &[("slot_tones", "List<String>?")],
-            "combobox" => &[("selected_labels", "List<String?>?")],
-            "carousel" => &[
-                ("page_count", "Int"),
-                ("can_prev", "Bool"),
-                ("can_next", "Bool"),
-            ],
-            _ => &[],
-        };
+        let projected_outputs = fret_loader::schema::CONTROLLER_OUTPUTS
+            .iter()
+            .find_map(|&(tag, outputs)| (self.tag == tag).then_some(outputs))
+            .unwrap_or_default();
         for &(key, kind) in projected_outputs {
             let key = key.to_owned();
             outputs.insert(

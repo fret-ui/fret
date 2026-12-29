@@ -596,15 +596,15 @@ impl BaseRuntime {
         let instance = mount.root_instance();
         store.sync_fallback();
         self.stage_value_outputs(tree, store, mount, instance, &[]);
-        let now = self.timed.now(tree);
         let view = self.controller_view(tree, mount.root());
-        let force_branch_scan = self.bundle_tabs_pending(store, mount);
-        let presence = mount.flush_with_controllers(
+        let force_branch_scan = self.bundle_tabs_pending(store, mount)
+            || self.radial_bindings_pending(tree, store, mount);
+        let presence = mount.flush_with_controller_view(
             tree,
             store,
             force_branch_scan,
             &|node, name| self.retained_controller_output(instance, node, name),
-            |store, candidate, edits| {
+            |tree, store, candidate, edits| {
                 self.stage_tabs_candidate(
                     store,
                     instance,
@@ -612,7 +612,7 @@ impl BaseRuntime {
                     || candidate.bundle_parts(),
                     edits,
                 );
-                self.stage_candidate_value(now, view, store, instance, &candidate, edits);
+                self.stage_candidate_value(tree, view, store, instance, &candidate, edits);
             },
         )?;
         self.finish_bundle_flush(tree, store, mount, &presence, &[]);
@@ -1683,6 +1683,21 @@ impl BaseRuntime {
             match control.behavior {
                 Behavior::Disclosure(_) if module_changed => self.retire_space_presses(tree, id),
                 Behavior::Menus(ref mut menu) => {
+                    if control.spec.kind == crate::ControlKind::RadialMenu {
+                        menu.owner_seat = mount
+                            .input_seat(tree, store, root)
+                            .unwrap_or(SeatId::PRIMARY);
+                        menu.sync_radial_outputs(
+                            tree,
+                            (
+                                mount.has_controller_output(root, menus::SELECTED_ITEM),
+                                mount.has_controller_output(root, menus::SELECTED_INDEX),
+                            ),
+                            parts_dirty.contains(&id),
+                            &control.parts,
+                            &control.keys,
+                        );
+                    }
                     let focus = control
                         .parts
                         .iter()
@@ -1866,6 +1881,7 @@ impl BaseRuntime {
         self.resume_delegated_menu_closes(tree, store);
         self.resume_popup_contexts(tree, store);
         self.sync_open_menus(tree, Some(instance));
+        self.reconcile_radial_routing(tree);
     }
 
     fn reset_disabled_transient_toggle(
@@ -2649,6 +2665,7 @@ impl BaseRuntime {
         sortable::Sortable::advance_active(self, tree, elapsed, reduced_motion);
         self.sync_layer_accessibility_preferences(tree, Some(store));
         self.reconcile_number_step_holds(tree);
+        self.reconcile_radial_routing(tree);
         self.reconcile_exiting_collections(tree);
         self.settle_floating_hover(tree, store);
         carousel::Carousel::refresh_timers(self, tree);

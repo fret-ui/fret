@@ -51,11 +51,24 @@ pub(in crate::runtime) use menu::WrappedMenuCredential;
 use menu::{MenuInitialFocus, MenuIntent, MenuLayer, MenuOpening, PendingMenuOpenPayload};
 use menu_bar::{MenuBarPress, MenuKeyEntry, MenuSwitchScope, MenuTarget};
 use radial_menu::{RadialAim, RadialPointer, RadialTriggerPress};
+
+pub(super) const SELECTED_ITEM: &str = "selected_item";
+pub(super) const SELECTED_INDEX: &str = "selected_index";
+
+#[derive(Debug, Default)]
+pub(super) struct RadialOutputs {
+    pub(super) item: bool,
+    pub(super) index: bool,
+    pub(super) pending: bool,
+    keys: Vec<UiValue>,
+    selected: Option<(NodeId, usize)>,
+}
 pub(super) use radio::{RadioEdit, RadioEditState, RadioGroupEdit};
 use radio::{RadioGroup, RadioGroupId, RadioRetirement};
 
 #[derive(Debug, Default)]
 pub(super) struct MenuRuntime {
+    projected_scratch: SmallVec<[OccupantId; 8]>,
     radials: FxHashMap<PointerContact, ControlId>,
     radial_aims: FxHashMap<(NodeId, SeatId), SmallVec<[ControlId; 1]>>,
     radial_triggers: FxHashMap<(SeatId, GamepadAxis), RadialTriggerPress>,
@@ -527,6 +540,8 @@ pub(crate) struct Menus {
     stick_deadzone: Option<f32>,
     confirm_radius: Option<f32>,
     start_angle: f32,
+    pub(in crate::runtime) owner_seat: SeatId,
+    pub(super) radial_outputs: Option<Box<RadialOutputs>>,
     aims: SmallVec<[RadialAim; 1]>,
     pointer: Option<RadialPointer>,
     typeahead: SmallVec<[(NodeId, SeatId, MenuSearch); 1]>,
@@ -582,6 +597,8 @@ impl Menus {
             stick_deadzone: None,
             confirm_radius: None,
             start_angle: 0.0,
+            owner_seat: SeatId::PRIMARY,
+            radial_outputs: None,
             aims: SmallVec::new(),
             pointer: None,
             typeahead: SmallVec::new(),

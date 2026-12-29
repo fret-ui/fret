@@ -361,6 +361,11 @@ impl<'a> BundleCandidate<'a> {
         prepared.plan.retained(self.current, index)
     }
 
+    pub(crate) fn resets_session(self, previous: NodeId) -> bool {
+        self.prepared
+            .is_some_and(|prepared| prepared.plan.reset_sessions.contains(&previous))
+    }
+
     pub(crate) fn staged(self, previous: NodeId) -> Option<NodeId> {
         let old = self.current.node_index(previous)?;
         let Some(prepared) = self.prepared else {

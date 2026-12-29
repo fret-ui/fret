@@ -4,6 +4,8 @@
 //! Both `fret-compiler` and `fret-data` derive their property/keyword/motion/mod tables from
 //! this module so compile-time admission and runtime projection can never drift silently.
 
+mod controller_outputs;
+pub use controller_outputs::CONTROLLER_OUTPUTS;
 mod math;
 pub use math::{MathIntrinsic, MathSignature};
 

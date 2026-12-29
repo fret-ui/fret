@@ -331,6 +331,43 @@ export component Main() {
     );
 }
 
+#[test]
+fn radial_aim_outputs_match_the_compiler_fallback_and_are_read_only() {
+    let catalog = builtin_descriptor_catalog().unwrap();
+    let radial = catalog.get("fret-base", "radial_menu").unwrap();
+    let source = r#"@fret(1)
+export component Main() {
+    out aimed: String? = &wheel.selected_item
+    out position: Int? = &wheel.selected_index
+    radial_menu &wheel {
+        row(item_key: "east") @wire(headless::RadialMenu::Item) as part item
+    }
+}"#;
+    for (name, kind) in [("selected_item", "String?"), ("selected_index", "Int?")] {
+        let output = radial.value_output(name).unwrap();
+        assert_eq!(output.kind, kind);
+        assert_eq!(output.source, "root");
+        assert!(radial.effective_property(name).is_none());
+        assert!(!radial.ports.iter().any(|port| port.id == name));
+        let required = source.replace(kind, kind.trim_end_matches('?'));
+        let writable = source.replace("&wheel {", &format!("&wheel({name}: null) {{"));
+        let two_way = source.replace(
+            "radial_menu &wheel {",
+            &format!(
+                "state x: {kind} = null
+    radial_menu &wheel({name} <=> x) {{"
+            ),
+        );
+        let writeback = source.replace("&wheel {", &format!("&wheel(value <=> &wheel.{name}) {{"));
+        for invalid in [required, writable, two_way, writeback] {
+            assert!(parse_blueprint(&invalid).is_err(), "{invalid}");
+            assert!(compiler_catalog(&invalid, [radial]).is_err(), "{invalid}");
+        }
+    }
+    parse_blueprint(source).unwrap();
+    compiler_catalog(source, [radial]).unwrap();
+}
+
 const FAMILIES: &str = r#"@fret(1)
 action pressed()
 export component Main() {

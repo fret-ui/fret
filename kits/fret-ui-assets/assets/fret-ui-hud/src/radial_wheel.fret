@@ -43,11 +43,7 @@ skin RadialWedgeSkin(unavailable: Bool, cue: HudCueProfile? = null) {
 }
 
 skin RadialPointerSkin(reduced_transparency: Bool) {
-    display: .none
-    when .selected {
-        display: .auto
-        drop_shadow: { x: 1dp, y: 1dp, blur: 2dp, color: $GameTokens.halo }
-    }
+    drop_shadow: { x: 1dp, y: 1dp, blur: 2dp, color: $GameTokens.halo }
     when .high_contrast || reduced_transparency { drop_shadow: null }
 }
 
@@ -160,7 +156,7 @@ component RadialMenuView(
                 let disabled_reason = index < len(disabled_reasons) ? disabled_reasons[index] : null
                 let explain = item.disabled
                 let reason = (disabled_reason ?? "") == "" ? unavailable_label : disabled_reason ?? ""
-                stack &sector(
+                stack(
                     skin: RadialWedgeSkin(unavailable: item.disabled, cue: cue),
                     w: chip_span * (crowded ? 0.80dp : 0.916dp),
                     h: crowded ? chip_span * 0.60dp : clamp(chip_span * 0.40dp, .fit, .unbounded),
@@ -196,101 +192,102 @@ component RadialMenuView(
                             a11y: .decorative,
                         )
                     }
-                    // The hub follows selection without participating in the wedge's intrinsic height.
-                    stack(size: 0dp, anchor: .center, hit: .none, a11y: .decorative) {
-                        frame(
-                            key: "radial-needle",
-                            w: needle_length * 1dp,
-                            h: 2dp,
-                            anchor: .center,
-                            offset_x: cos(angle) * needle_length * 0.5dp - x,
-                            offset_y: sin(angle) * needle_length * 0.5dp - y,
-                            transform: { rotate: angle },
-                            bg: item.disabled ? $GameTokens.signal.warning : aim_ink,
-                            display: .none,
-                            hit: .none,
-                            a11y: .decorative,
-                        ) {
-                            when &sector.selected { display: .auto }
-                        }
-                        if needle_length >= 12.0 {
-                            text(
-                                "▸",
-                                key: "radial-pointer-glyph",
-                                skin: RadialPointerSkin(
-                                    reduced_transparency: $env.prefers_reduced_transparency,
-                                ),
-                                w: 12dp,
-                                anchor: .center,
-                                offset_x: cos(angle) * (needle_length - 3.0) * 1dp - x,
-                                offset_y: sin(angle) * (needle_length - 3.0) * 1dp - y,
-                                transform: { rotate: angle },
-                                font_size: $GameTokens.font_size.radial_value * $GameViewportTokens.scale,
-                                color: item.disabled ? $GameTokens.signal.warning : aim_ink,
-                                text_align: .center,
-                                direction: .ltr,
-                                hit: .none,
-                                a11y: .decorative,
-                            ) @visual_from(&sector, .selected)
-                        }
-                        stack(
-                            key: "radial-hub",
-                            w: hub_width,
-                            h: hub_height * 1dp,
-                            anchor: .center,
-                            offset_x: -x,
-                            offset_y: -y,
-                            display: .none,
-                            color: $GameTokens.ink,
-                            overflow: .clip,
-                            hit: .none,
-                            a11y: .decorative,
-                        ) @visual_from(&sector, .selected) {
-                            when .selected { display: .auto }
-                            text(
-                                item.disabled ? reason : item.label,
-                                key: "radial-hub-label",
-                                w: 100%,
-                                h: .fit,
-                                anchor: .center,
-                                offset_y: show_hint ? -(hint_line + 0.5) * line_scale * 1dp : 0dp,
-                                bg: $GameTokens.panel,
-                                direction: $view.is_rtl ? .rtl : .ltr,
-                                font_size: (
-                                    size <= 180 ? $GameTokens.font_size.radial_label : $GameTokens.font_size.radial_value
-                                ) * $GameViewportTokens.scale,
-                                line_height: 1.1x,
-                                max_lines: 2,
-                                overflow_wrap: .anywhere,
-                                text_align: .center,
-                                a11y: .decorative,
-                            )
-                        }
-                        if show_hint {
-                            text(
-                                cancel_hint,
-                                key: "radial-cancel-hint",
-                                w: hub_width,
-                                h: .fit,
-                                anchor: .center,
-                                offset_x: -x,
-                                offset_y: (hub_line + 0.5) * line_scale * 1dp - y,
-                                bg: $GameTokens.panel,
-                                color: $GameTokens.muted,
-                                direction: $view.is_rtl ? .rtl : .ltr,
-                                font_size: $GameTokens.font_size.radial_hint * $GameViewportTokens.scale,
-                                line_height: 1.1x,
-                                max_lines: 2,
-                                overflow_wrap: .anywhere,
-                                text_align: .center,
-                                a11y: .decorative,
-                                display: .none,
-                                hit: .none,
-                            ) {
-                                when &sector.selected { display: .auto }
-                            }
-                        }
-                    }
+                }
+            }
+            // Unavailable sectors share an empty action key. Their positions stay distinct.
+            let selected = &wheel.selected_index ?? -1
+            let aimed = selected >= 0 && selected < len(items)
+            let unavailable = aimed && items[selected].disabled
+            let angle = start_angle * 1deg + 1turn * (1.0 * selected / max(1, len(items)))
+            let reason = aimed && selected < len(disabled_reasons) ? disabled_reasons[selected] ?? "" : ""
+            let caption = !aimed ? "" : unavailable ? (reason == "" ? unavailable_label : reason) : items[selected].label
+            stack(
+                size: 0dp,
+                anchor: .center,
+                display: aimed ? .auto : .none,
+                hit: .none,
+                a11y: .decorative,
+            ) {
+                frame(
+                    key: "radial-needle",
+                    w: needle_length * 1dp,
+                    h: 2dp,
+                    anchor: .center,
+                    offset_x: cos(angle) * needle_length * 0.5dp,
+                    offset_y: sin(angle) * needle_length * 0.5dp,
+                    transform: { rotate: angle },
+                    bg: unavailable ? $GameTokens.signal.warning : aim_ink,
+                    hit: .none,
+                    a11y: .decorative,
+                )
+                if needle_length >= 12.0 {
+                    text(
+                        "▸",
+                        key: "radial-pointer-glyph",
+                        skin: RadialPointerSkin(
+                            reduced_transparency: $env.prefers_reduced_transparency,
+                        ),
+                        w: 12dp,
+                        anchor: .center,
+                        offset_x: cos(angle) * (needle_length - 3.0) * 1dp,
+                        offset_y: sin(angle) * (needle_length - 3.0) * 1dp,
+                        transform: { rotate: angle },
+                        font_size: $GameTokens.font_size.radial_value * $GameViewportTokens.scale,
+                        color: unavailable ? $GameTokens.signal.warning : aim_ink,
+                        text_align: .center,
+                        direction: .ltr,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                }
+                stack(
+                    key: "radial-hub",
+                    w: hub_width,
+                    h: hub_height * 1dp,
+                    anchor: .center,
+                    color: $GameTokens.ink,
+                    overflow: .clip,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {
+                    text(
+                        caption,
+                        key: "radial-hub-label",
+                        w: 100%,
+                        h: .fit,
+                        anchor: .center,
+                        offset_y: show_hint ? -(hint_line + 0.5) * line_scale * 1dp : 0dp,
+                        bg: $GameTokens.panel,
+                        direction: $view.is_rtl ? .rtl : .ltr,
+                        font_size: (
+                            size <= 180 ? $GameTokens.font_size.radial_label : $GameTokens.font_size.radial_value
+                        ) * $GameViewportTokens.scale,
+                        line_height: 1.1x,
+                        max_lines: 2,
+                        overflow_wrap: .anywhere,
+                        text_align: .center,
+                        a11y: .decorative,
+                    )
+                }
+                if show_hint {
+                    text(
+                        cancel_hint,
+                        key: "radial-cancel-hint",
+                        w: hub_width,
+                        h: .fit,
+                        anchor: .center,
+                        offset_y: (hub_line + 0.5) * line_scale * 1dp,
+                        bg: $GameTokens.panel,
+                        color: $GameTokens.muted,
+                        direction: $view.is_rtl ? .rtl : .ltr,
+                        font_size: $GameTokens.font_size.radial_hint * $GameViewportTokens.scale,
+                        line_height: 1.1x,
+                        max_lines: 2,
+                        overflow_wrap: .anywhere,
+                        text_align: .center,
+                        a11y: .decorative,
+                        hit: .none,
+                    )
                 }
             }
         }

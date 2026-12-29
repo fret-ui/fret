@@ -2960,6 +2960,31 @@ impl MountedBundle {
             &mut crate::patch::ControllerProjections<'_>,
         ),
     ) -> Result<SmallVec<[NodeId; 4]>, BundleError> {
+        self.flush_with_controller_view(
+            tree,
+            store,
+            force,
+            retained_output,
+            |_, store, candidate, edits| {
+                prepare(store, candidate, edits);
+            },
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn flush_with_controller_view(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        force: bool,
+        retained_output: &reload::RetainedOutput<'_>,
+        mut prepare: impl FnMut(
+            &UiTree,
+            &mut DataStore,
+            crate::patch::ControllerCandidate<'_>,
+            &mut crate::patch::ControllerProjections<'_>,
+        ),
+    ) -> Result<SmallVec<[NodeId; 4]>, BundleError> {
         self.check_owner(tree, store)?;
         store.sync_fallback();
         let surface = self.sandbox_presentation_surface(tree);
@@ -2987,7 +3012,7 @@ impl MountedBundle {
                     self.module().map(Arc::as_ref),
                     store,
                     &outputs,
-                    &mut prepare,
+                    |store, candidate, edits| prepare(tree, store, candidate, edits),
                 );
                 if next.is_some() || next_outputs.is_some() {
                     dormant = next.or(dormant);

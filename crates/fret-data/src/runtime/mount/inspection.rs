@@ -436,9 +436,7 @@ impl MountedBundle {
     ) -> rustc_hash::FxHashMap<PathId, Vec<(NodeId, SmolStr)>> {
         let mut readers = rustc_hash::FxHashMap::<_, Vec<_>>::default();
         for node in self.nodes.iter() {
-            if !node.captures_control_properties() {
-                continue;
-            }
+            let controller = node.captures_control_properties();
             let mut register = |key: SmolStr, reads: PropertyReads| {
                 for path in self.property_reads(&reads).1 {
                     readers
@@ -454,6 +452,10 @@ impl MountedBundle {
                 let Some(name) = self.bundle.string(prop.binding.name) else {
                     continue;
                 };
+                // Ordinary ancestors can also invalidate a descendant controller's target.
+                if !controller && !matches!(name, "disabled" | "display") {
+                    continue;
+                }
                 let mut reads: PropertyReads = node
                     .gates
                     .iter()

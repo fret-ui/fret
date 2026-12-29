@@ -251,7 +251,7 @@ fn radial_stick_deadzones_recoil_dpad_skip_and_cancel_before_host_settlement() {
     navigate(&mut ui, P1, NavDirection::Right);
     assert_aim(&ui, Some(DISABLED_WEST));
     present(&mut ui);
-    let reason = ui.tree.find_by_key(west, "radial-hub-label").unwrap();
+    let reason = ui.tree.find_by_key(wheel, "radial-hub-label").unwrap();
     assert!(ui.tree.is_painted(reason));
     assert_eq!(
         ui.tree.text_content(reason).unwrap().as_str(),

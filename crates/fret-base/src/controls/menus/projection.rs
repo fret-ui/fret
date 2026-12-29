@@ -63,7 +63,7 @@ impl Menus {
                 tree,
                 control,
                 tree.interaction_root(control.root),
-                SeatId::PRIMARY,
+                self.owner_seat,
             );
             if control.writable() && !root_disabled {
                 root.semantics.actions = A::ACTIVATE;

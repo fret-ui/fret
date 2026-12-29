@@ -835,6 +835,119 @@ fn encloses(outer: Rect, inner: Rect) -> bool {
 }
 
 #[test]
+fn radial_wheel_projects_the_second_players_stick_onto_the_shared_hub() {
+    let seat = SeatId(1);
+    let source = wheel_fixture(8).replace("curtain) {", "curtain) @input_seat(.player_two) {");
+    let mut ui = FretTester::mount_compiled(
+        crate::craft_harness::compile_scene(&source, "player wheel"),
+        "Scene",
+        (480., 440.),
+        DataStore::new(),
+        MountOptions {
+            input_roles: vec![("player_two".into(), seat)],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let wheel = only(&ui, Finder::Role(SemanticsRole::Menu));
+    let needle = ui.tree.find_by_key(wheel, "radial-needle").unwrap();
+    let label = ui.tree.find_by_key(wheel, "radial-hub-label").unwrap();
+    assert!(!ui.tree.is_painted(needle));
+    assert!(ui.tree.set_focus_for_seat(ui.root(), seat, wheel));
+    ui.dispatch(InputEvent::GamepadAxis {
+        seat,
+        axis: GamepadAxis::RightStickX,
+        value: -1.,
+    });
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(ui.tree.is_painted(needle));
+    assert!(ui.tree.is_painted(label));
+    assert_eq!(ui.tree.text_content(label).unwrap().as_str(), "Action 4");
+}
+
+#[test]
+fn radial_wheel_shares_one_hub_across_available_and_unavailable_sectors() {
+    let source = wheel_fixture(12)
+        .replace(
+            r#""Action 1", disabled: false"#,
+            r#""Action 1", disabled: true"#,
+        )
+        .replace(
+            r#"["Requires a relay"]"#,
+            r#"["Requires a relay", "Out of range"]"#,
+        );
+    let mut ui = SceneBuilder::new(&source, [480, 440]).mount();
+    let wheel = only(&ui, Finder::Role(SemanticsRole::Menu));
+    let mount = ui.mounted().unwrap();
+    assert!(mount.has_controller_output(wheel, "selected_index"));
+    assert!(!mount.has_controller_output(wheel, "selected_item"));
+    let mut nodes = vec![wheel];
+    let mut cursor = 0;
+    while let Some(&node) = nodes.get(cursor) {
+        nodes.extend_from_slice(ui.tree.children(node));
+        cursor += 1;
+    }
+    // Twelve wedge/chip pairs, three shell nodes and a single six-node hub overlay.
+    assert!(nodes.len() <= 2 * 12 + 9, "{} retained nodes", nodes.len());
+    let unique = |key: &str| {
+        let mut matches = nodes
+            .iter()
+            .copied()
+            .filter(|&node| ui.tree.key(node) == Some(key));
+        let node = matches.next().unwrap_or_else(|| panic!("missing {key}"));
+        assert!(matches.next().is_none(), "duplicate {key}");
+        node
+    };
+    let hub = unique("radial-hub");
+    let needle = unique("radial-needle");
+    let label = unique("radial-hub-label");
+    let hint = unique("radial-cancel-hint");
+    let arrow = unique("radial-pointer-glyph");
+    let check = |ui: &mut FretTester, caption: Option<&str>| {
+        ui.pump(Duration::ZERO).unwrap();
+        for node in [hub, needle, label, hint, arrow] {
+            assert_eq!(
+                ui.tree.is_painted(node),
+                caption.is_some(),
+                "{node:?}: {caption:?}"
+            );
+        }
+        // Hidden subtrees suspend text bindings. Check the first painted frame on every re-entry.
+        if let Some(caption) = caption {
+            assert_eq!(ui.tree.text_content(label).unwrap().as_str(), caption);
+        }
+    };
+    assert!(ui.tree.set_focus_in(ui.root(), wheel));
+    for caption in ["Requires a relay", "Out of range", "Action 2"] {
+        ui.dispatch(key_event(KeyCode::Arrow(NavDirection::Right)));
+        check(&mut ui, Some(caption));
+    }
+    ui.dispatch(key_event(KeyCode::Escape));
+    check(&mut ui, None);
+    let axis = |value| InputEvent::GamepadAxis {
+        seat: SEAT,
+        axis: GamepadAxis::RightStickX,
+        value,
+    };
+    ui.dispatch(axis(-1.));
+    check(&mut ui, Some("Action 6"));
+    capture_fixture(&mut ui, "radial-wheel-aimed.png");
+    ui.dispatch(axis(0.));
+    check(&mut ui, Some("Action 6"));
+    ui.dispatch(key_event(KeyCode::Escape));
+    check(&mut ui, None);
+    ui.dispatch(axis(-1.));
+    check(&mut ui, Some("Action 6"));
+    ui.dispatch(InputEvent::Confirm {
+        seat: SEAT,
+        device: ActiveInputDevice::Gamepad,
+    });
+    check(&mut ui, None);
+    assert!(!ui.take_output().actions.is_empty());
+}
+
+#[test]
 fn radial_wheel_aim_feedback_fits_eight_and_sixteen_sectors() {
     for count in [8, 16] {
         let source = wheel_fixture(count);
@@ -879,10 +992,10 @@ fn radial_wheel_aim_feedback_fits_eight_and_sixteen_sectors() {
                 Finder::Label("Action 1").and(Finder::Role(SemanticsRole::MenuItem)),
             );
             let ready_bg = ui.tree.style(ready).unwrap().background;
-            let needle = ui.tree.find_by_key(east, "radial-needle").unwrap();
-            let hub = ui.tree.find_by_key(east, "radial-hub").unwrap();
+            let needle = ui.tree.find_by_key(wheel, "radial-needle").unwrap();
+            let hub = ui.tree.find_by_key(wheel, "radial-hub").unwrap();
             let explanation = ui.tree.find_by_key(hub, "radial-hub-label").unwrap();
-            let hint = ui.tree.find_by_key(east, "radial-cancel-hint").unwrap();
+            let hint = ui.tree.find_by_key(wheel, "radial-cancel-hint").unwrap();
             assert!(!ui.tree.is_painted(needle));
             assert!(!ui.tree.is_painted(hint));
 
@@ -1077,10 +1190,14 @@ fn radial_center_cancels_a_held_trigger_and_disabled_fallback_cannot_commit() {
             &ui,
             Finder::Label(name).and(Finder::Role(SemanticsRole::MenuItem)),
         );
-        let needle = ui.tree.find_by_key(sector, "radial-needle").unwrap();
+        assert_eq!(
+            ui.tree.state_attr(sector, "data-state"),
+            Some("highlighted")
+        );
+        let needle = ui.tree.find_by_key(wheel, "radial-needle").unwrap();
         assert!(ui.tree.is_painted(needle));
         if direction > 0. {
-            let label = ui.tree.find_by_key(sector, "radial-hub-label").unwrap();
+            let label = ui.tree.find_by_key(wheel, "radial-hub-label").unwrap();
             assert_eq!(ui.tree.text_content(label).unwrap().as_str(), "Unavailable");
             ui.dispatch(InputEvent::Confirm {
                 seat: SEAT,

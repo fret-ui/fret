@@ -377,19 +377,22 @@ impl Controller {
                 | CommandPalette,
                 "open",
             )
-            | (ToastViewport, "expanded")
-            | (Carousel, "can_prev" | "can_next") => TY_BOOL_ID,
-            (ToastViewport, "slot_tones") => return Some(NativeOutput::NullableList(TY_STRING_ID)),
-            (Combobox, "selected_labels") => {
-                return Some(NativeOutput::NullableList(nullable(TY_STRING_ID)));
-            }
+            | (ToastViewport, "expanded") => TY_BOOL_ID,
             (Field | PinInput | InputCapture | RadialMenu, "value") => nullable(TY_STRING_ID),
             (Carousel, "page") => nullable(TY_INT_ID),
-            (Carousel, "page_count") => TY_INT_ID,
             (Rating | Meter | ScrollBar | SplitPane | DragNumber, "value") => TY_NUMBER_ID,
-            _ => return None,
+            _ => return self.projected_output(name),
         };
         Some(NativeOutput::Scalar(ty))
+    }
+
+    /// Computed projections have no corresponding write channel.
+    pub(crate) fn projected_output(self, name: &str) -> Option<NativeOutput> {
+        let outputs = CONTROLLER_OUTPUTS
+            .iter()
+            .find_map(|&(tag, outputs)| (Self::for_tag(tag) == Some(self)).then_some(outputs))?;
+        let &(_, kind) = outputs.iter().find(|&&(key, _)| key == name)?;
+        NativeOutput::catalog(kind)
     }
 
     /// Only descriptor configuration can flow through root props. Outputs and

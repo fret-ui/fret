@@ -16,7 +16,76 @@ const STICK_DEFAULT_DEADZONE: f32 = 0.25;
 const TRIGGER_PRESS: f32 = 0.5;
 const TRIGGER_RELEASE: f32 = 0.25;
 
+impl RadialOutputs {
+    pub(in crate::runtime) fn value(&self, name: &str) -> UiValue {
+        let Some((_, index)) = self.selected else {
+            return UiValue::Null;
+        };
+        match name {
+            SELECTED_ITEM => self.keys.get(index).cloned().unwrap_or(UiValue::Null),
+            SELECTED_INDEX => UiValue::I64(index as i64),
+            _ => UiValue::Null,
+        }
+    }
+}
+
 impl Menus {
+    pub(in crate::runtime) fn sync_radial_outputs(
+        &mut self,
+        tree: &UiTree,
+        subscriptions: (bool, bool),
+        parts_dirty: bool,
+        parts: &[crate::PartBinding],
+        keys: &FxHashMap<NodeId, SmolStr>,
+    ) {
+        // A rebound part cannot regain an old aim by restoring the previous key.
+        for aim in &mut self.aims {
+            if let Some(node) = aim.node
+                && (!tree.is_available(node)
+                    || tree.semantics_id(node) != aim.identity
+                    || keys.get(&node) != Some(&aim.key))
+            {
+                aim.node = None;
+            }
+        }
+        let (item, index) = subscriptions;
+        if !item && !index {
+            self.radial_outputs = None;
+            return;
+        }
+        let outputs = self.radial_outputs.get_or_insert_with(Default::default);
+        if item && (!outputs.item || parts_dirty) {
+            outputs.keys.clear();
+            outputs.keys.extend(
+                parts
+                    .iter()
+                    .filter(|part| part.owner.part == ITEM)
+                    .map(|part| {
+                        keys.get(&part.node)
+                            .map_or(UiValue::Null, |key| UiValue::from(key.as_str()))
+                    }),
+            );
+        } else if !item {
+            outputs.keys.clear();
+        }
+        outputs.item = item;
+        outputs.index = index;
+    }
+
+    pub(in crate::runtime) fn primary_radial_aim<'a>(
+        &self,
+        tree: &UiTree,
+        control: &'a ControlState,
+    ) -> Option<(NodeId, &'a str)> {
+        let node = self.radial_target(
+            tree,
+            control,
+            tree.interaction_root(control.root),
+            self.owner_seat,
+        )?;
+        Some((node, control.part_key(node)?))
+    }
+
     pub(super) fn radial_target(
         &self,
         tree: &UiTree,
@@ -76,6 +145,35 @@ impl Menus {
 }
 
 impl BaseRuntime {
+    pub(super) fn sync_radial_selection(&mut self, tree: &UiTree, id: ControlId) {
+        let control = &self.controls[id];
+        let Behavior::Menus(menu) = &control.behavior else {
+            return;
+        };
+        let Some(outputs) = &menu.radial_outputs else {
+            return;
+        };
+        let surface = tree.interaction_root(control.root);
+        let selected = menu
+            .radial_target(tree, control, surface, menu.owner_seat)
+            .and_then(|node| {
+                let index = control
+                    .parts
+                    .iter()
+                    .filter(|part| part.owner.part == ITEM)
+                    .position(|part| part.node == node)?;
+                Some((node, index))
+            });
+        if outputs.selected != selected
+            && let Behavior::Menus(menu) = &mut self.controls[id].behavior
+            && let Some(outputs) = menu.radial_outputs.as_mut()
+        {
+            outputs.selected = selected;
+            outputs.pending = true;
+            self.queue_value_output(id);
+        }
+    }
+
     pub(super) fn route_radial(&mut self, input: &mut RoutedInput<'_>) -> Option<bool> {
         let contact = input.pointer_contact();
         let mut lost = SmallVec::<[_; 2]>::new();
@@ -500,6 +598,55 @@ impl BaseRuntime {
         }
     }
 
+    pub(in crate::runtime) fn radial_bindings_pending(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        mount: &fret_data::runtime::MountedBundle,
+    ) -> bool {
+        // A child mount's presentation surface need not own its input route.
+        self.menus
+            .radial_aims
+            .iter()
+            .any(|(&(surface, seat), active)| {
+                active.iter().any(|&id| {
+                    let Some(control) = self.controls.get(id) else {
+                        return false;
+                    };
+                    let Behavior::Menus(menu) = &control.behavior else {
+                        return false;
+                    };
+                    if control.mount_instance != Some(mount.root_instance())
+                        || seat != menu.owner_seat
+                        || surface != tree.interaction_root(control.root)
+                        || menu.radial_outputs.is_none()
+                    {
+                        return false;
+                    }
+                    let Some(target) = menu
+                        .radial_aim_entry(tree, surface, seat)
+                        .and_then(|aim| aim.node)
+                    else {
+                        return false;
+                    };
+                    let mut dirty = false;
+                    mount.visit_pending_control_bindings(
+                        store,
+                        |node, property| match property {
+                            "item-key" | "key" => node == target,
+                            "disabled" | "display" => {
+                                std::iter::successors(Some(target), |&id| tree.parent(id))
+                                    .any(|id| id == node)
+                            }
+                            _ => false,
+                        },
+                        |_| dirty = true,
+                    );
+                    dirty
+                })
+            })
+    }
+
     pub(in crate::runtime) fn reconcile_radial_routing(&mut self, tree: &mut UiTree) {
         self.menus.retire_missing_surfaces(tree);
         for (&(seat, _), press) in &mut self.menus.radial_triggers {
@@ -511,6 +658,7 @@ impl BaseRuntime {
                 press.owner = None;
             }
         }
+        let mut reproject = SmallVec::<[ControlId; 4]>::new();
         let revoked: SmallVec<[_; 4]> = self
             .menus
             .radial_aims
@@ -519,16 +667,39 @@ impl BaseRuntime {
                 active.iter().map(move |&id| (surface, seat, id))
             })
             .filter(|&(surface, seat, id)| {
-                self.controls.get(id).is_none_or(|control| {
-                    !radial_control_route_allowed(tree, control, surface, seat)
-                        || matches!(&control.behavior, Behavior::Menus(menu)
-                        if menu.radial_aim_entry(tree, surface, seat).is_none_or(|aim| {
-                            aim.node.is_some_and(|node| tree.occupant_id(node).is_some()
-                                && !radial_route_allowed(tree, surface, seat, node))
-                        }))
-                })
+                let Some(control) = self.controls.get(id) else {
+                    return true;
+                };
+                let Behavior::Menus(menu) = &control.behavior else {
+                    return true;
+                };
+                let Some(aim) = menu.radial_aim_entry(tree, surface, seat) else {
+                    return true;
+                };
+                if !radial_control_route_allowed(tree, control, surface, seat)
+                    || aim.node.is_some_and(|node| {
+                        !tree.is_available(node)
+                            || tree.semantics_id(node) != aim.identity
+                            || control.part_key(node) != Some(aim.key.as_str())
+                            || !radial_route_allowed(tree, surface, seat, node)
+                    })
+                {
+                    return true;
+                }
+                // A temporary focus trap suspends projection without retiring the aim.
+                if seat == menu.owner_seat
+                    && let Some(outputs) = &menu.radial_outputs
+                    && outputs.selected.map(|(node, _)| node)
+                        != menu.radial_target(tree, control, surface, seat)
+                {
+                    reproject.push(id);
+                }
+                false
             })
             .collect();
+        for id in reproject {
+            self.project(tree, id);
+        }
         for (surface, seat, id) in revoked {
             self.clear_radial_seat(tree, id, surface, seat);
         }
@@ -697,7 +868,7 @@ impl BaseRuntime {
             {
                 return false;
             }
-            let items: SmallVec<[NodeId; 8]> = control
+            let mut items = control
                 .parts
                 .iter()
                 .filter(|part| {
@@ -710,23 +881,25 @@ impl BaseRuntime {
                             Interaction::Activate,
                         )
                 })
-                .map(|part| part.node)
-                .collect();
-            if items.is_empty() {
+                .map(|part| part.node);
+            let len = items.clone().count();
+            if len == 0 {
                 return false;
             }
             let current = menu
                 .radial_target(tree, control, surface, seat)
-                .and_then(|node| items.iter().position(|&item| item == node));
+                .and_then(|node| items.clone().position(|item| item == node));
             let target_index = match current {
                 Some(idx) => {
-                    let len = items.len() as isize;
+                    let len = len as isize;
                     ((idx as isize + step).rem_euclid(len)) as usize
                 }
                 None if step > 0 => 0,
-                None => items.len() - 1,
+                None => len - 1,
             };
-            let target_node = items[target_index];
+            let target_node = items
+                .nth(target_index)
+                .expect("index wraps within eligible items");
             radial_aim(tree, &control.keys, surface, seat, target_node)
         };
         if next.is_some() {

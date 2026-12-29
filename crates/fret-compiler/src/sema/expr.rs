@@ -1782,11 +1782,21 @@ impl<'a> ExprChecker<'a> {
                                     "render_slot id is read-only",
                                 );
                             }
-                            if matches!(op, BindOp::Writable | BindOp::Forward)
-                                && control.and_then(|c| c.property(&k)).is_some_and(|p| {
-                                    !p.modes.contains(&crate::catalog::Mode::Write)
-                                })
-                            {
+                            let read_only = match control {
+                                Some(catalog) => match catalog.property(&k) {
+                                    Some(property) => {
+                                        !property.modes.contains(&crate::catalog::Mode::Write)
+                                    }
+                                    None => catalog.outputs.iter().any(|output| output.key == k),
+                                },
+                                None => {
+                                    callee_owner.is_none()
+                                        && crate::model::nodes::Controller::for_tag(&target.tag)
+                                            .and_then(|controller| controller.projected_output(&k))
+                                            .is_some()
+                                }
+                            };
+                            if matches!(op, BindOp::Writable | BindOp::Forward) && read_only {
                                 self.resolver.error_at(
                                     self.owner,
                                     aid,

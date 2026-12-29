@@ -968,8 +968,11 @@ impl BaseRuntime {
             requested = true;
         }
         let live = tree.layer_surface(content) == Some(surface) && layer_live(tree, content);
+        // A settled dismissal can start the exit in Core before this projection.
+        // Keep ownership of that exact opening until park records it as closed.
         if !live
-            && self.floating.expected_opening(content).is_some()
+            && let Some(expected) = self.floating.expected_opening(content)
+            && (requested || tree.retained_opening_id(content) != Some(expected))
             && tree.controlled_portal(content).is_none()
         {
             let previous = self.floating.previous_surface(content);

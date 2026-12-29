@@ -8,6 +8,76 @@ use super::*;
 use crate::{CONTROL_TAGS, WriteOutcome};
 
 #[test]
+fn radial_subscriptions_skip_unused_keys_and_surface_cleanup_publishes_null() {
+    for (declaration, item, index) in [
+        ("", false, false),
+        ("out aimed: String? = &wheel.selected_item", true, false),
+        ("out aimed: Int? = &wheel.selected_index", false, true),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+export component Main() {{
+    {declaration}
+    radial_menu &wheel(key: "wheel", w: 100px, h: 100px) {{
+        row(item_key: "east") @wire(headless::RadialMenu::Item) as part item
+    }}
+}}"#
+        );
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let mut base = BaseRuntime::default();
+        let mut mount = base
+            .mount(
+                &mut tree,
+                &mut store,
+                parse_blueprint(&source).unwrap(),
+                "Main",
+                MountOptions::default(),
+            )
+            .unwrap();
+        let root = mount.root();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([100., 100.])));
+        let wheel = tree.find_by_key(root, "wheel").unwrap();
+        let id = base.control(wheel).unwrap();
+        base.aim_radial_menu(&mut tree, root, SeatId::PRIMARY, id, [1., 0.], 0.1)
+            .unwrap();
+        let Behavior::Menus(menu) = &base.controls[id].behavior else {
+            unreachable!()
+        };
+        assert_eq!(menu.radial_outputs.is_some(), item || index);
+        assert_eq!(
+            menu.radial_outputs
+                .as_ref()
+                .is_some_and(|outputs| !outputs.keys.is_empty()),
+            item
+        );
+        let instance = mount.root_instance();
+        let queued = |base: &BaseRuntime| {
+            base.pending_value_outputs
+                .get(&instance)
+                .is_some_and(|pending| pending.contains(&id))
+        };
+        assert_eq!(queued(&base), item || index);
+        base.flush(&mut tree, &mut store, &mut mount).unwrap();
+        if item || index {
+            assert_eq!(
+                mount.output("aimed"),
+                Some(&if item { "east".into() } else { UiValue::I64(0) })
+            );
+        }
+        base.aim_radial_menu(&mut tree, root, SeatId::PRIMARY, id, [1., 0.1], 0.1)
+            .unwrap();
+        assert!(!queued(&base));
+        base.cleanup_menu_surface(&mut tree, root);
+        assert_eq!(queued(&base), item || index);
+        base.flush(&mut tree, &mut store, &mut mount).unwrap();
+        if item || index {
+            assert_eq!(mount.output("aimed"), Some(&UiValue::Null));
+        }
+    }
+}
+
+#[test]
 fn radial_angle_is_in_radians_and_distance_is_in_pixels() {
     use std::f64::consts::FRAC_PI_2;
 

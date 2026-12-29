@@ -683,6 +683,9 @@ impl BaseRuntime {
 
     pub(in crate::runtime) fn sync_menus(&mut self, tree: &mut UiTree, id: ControlId) {
         self.sync_menu(tree, id);
+        if self.controls[id].spec.kind == ControlKind::RadialMenu {
+            self.sync_radial_selection(tree, id);
+        }
     }
 
     pub(in crate::runtime) fn sync_open_menus(
@@ -1151,17 +1154,9 @@ impl BaseRuntime {
             self.menus.delegated_menu_closes.push(MenuSwitch(close));
         }
         if self.projector.is_some() {
-            let (is_bar, is_radial, previous_projected) = {
-                let control = &self.controls[id];
-                let Behavior::Menus(menu) = &control.behavior else {
-                    return;
-                };
-                (
-                    menu.kind == ControlKind::MenuBar,
-                    menu.kind == ControlKind::RadialMenu,
-                    menu.projected_items.clone(),
-                )
-            };
+            let kind = self.controls[id].spec.kind;
+            let is_bar = kind == ControlKind::MenuBar;
+            let is_radial = kind == ControlKind::RadialMenu;
             if is_bar {
                 for node in self.menu_items(tree, id) {
                     if self.menu_trigger_owner(tree, node).is_some() {
@@ -1178,26 +1173,25 @@ impl BaseRuntime {
                     }
                 }
             }
-            let mut next_projected: SmallVec<[OccupantId; 8]> = SmallVec::new();
-            let owned_nodes: SmallVec<[NodeId; 12]> = self.controls[id]
-                .parts
-                .iter()
-                .filter(|part| matches!(part.owner.part, ITEM | ENTRY))
-                .map(|part| part.node)
-                .filter(|&node| {
-                    if is_radial {
-                        self.owns_radial_item_part(tree, id, node)
-                    } else {
-                        self.owns_menu_item_part(tree, id, node)
-                    }
-                })
-                .collect();
+            let mut next_projected = std::mem::take(&mut self.menus.projected_scratch);
             if let Some(projector) = &self.projector {
                 let control = &self.controls[id];
                 let Behavior::Menus(menu) = &control.behavior else {
                     return;
                 };
-                for node in owned_nodes {
+                for part in &control.parts {
+                    let node = part.node;
+                    if !matches!(part.owner.part, ITEM | ENTRY) {
+                        continue;
+                    }
+                    let owned = if is_radial {
+                        self.owns_radial_item_part(tree, id, node)
+                    } else {
+                        self.owns_menu_item_part(tree, id, node)
+                    };
+                    if !owned {
+                        continue;
+                    }
                     if let Some(occupant) = tree.occupant_id(node) {
                         next_projected.push(occupant);
                     }
@@ -1238,9 +1232,9 @@ impl BaseRuntime {
                 }
             }
             if let Behavior::Menus(menu) = &mut self.controls[id].behavior {
-                menu.projected_items = next_projected;
+                std::mem::swap(&mut menu.projected_items, &mut next_projected);
             }
-            for old in previous_projected {
+            for old in next_projected.drain(..) {
                 let still_owned = matches!(
                     &self.controls[id].behavior,
                     Behavior::Menus(menu) if menu.projected_items.contains(&old)
@@ -1249,6 +1243,7 @@ impl BaseRuntime {
                     self.revoke_retired_menu_node(tree, old);
                 }
             }
+            self.menus.projected_scratch = next_projected;
         }
     }
 
@@ -1441,7 +1436,15 @@ impl BaseRuntime {
             let mut next = Menus::new(menu.kind);
             next.layer = retained_exit;
             next.children = std::mem::take(&mut menu.children);
+            // Preserve subscriptions and cached keys, but publish the retired selection as null.
+            next.owner_seat = menu.owner_seat;
+            next.radial_outputs = menu.radial_outputs.take();
             **menu = next;
+            if let Some(outputs) = &mut menu.radial_outputs {
+                outputs.selected = None;
+                outputs.pending = true;
+                self.queue_value_output(id);
+            }
         }
     }
 
