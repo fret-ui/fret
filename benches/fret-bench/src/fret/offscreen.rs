@@ -8,6 +8,8 @@ use fret_wgpu::{
 
 use super::FrameOutput;
 use crate::Gpu;
+use crate::profile::GpuMetrics;
+use std::time::Instant;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -100,49 +102,71 @@ impl Offscreen {
     }
 
     pub fn render(&mut self, frame: &FrameOutput) -> Gpu {
-        self.render_inner(Some(frame)).expect("rendered UI")
+        let stats = self.prepare(frame);
+        self.submit(true);
+        totals(stats)
+    }
+
+    pub fn render_timed(&mut self, frame: &FrameOutput) -> (GpuMetrics, f64, f64) {
+        let start = Instant::now();
+        let (metrics, prepared, completed) = self.render_stamped(frame);
+        (
+            metrics,
+            (prepared - start).as_secs_f64() * 1000.0,
+            (completed - prepared).as_secs_f64() * 1000.0,
+        )
+    }
+
+    /// Return the upload submission and render completion boundaries on the host clock.
+    pub fn render_stamped(&mut self, frame: &FrameOutput) -> (GpuMetrics, Instant, Instant) {
+        let stats = self.prepare(frame);
+        let prepared = Instant::now();
+        self.submit(true);
+        let completed = Instant::now();
+        (stats.into(), prepared, completed)
     }
 
     pub fn render_scene(&mut self) {
         assert!(self.depth.is_some());
-        self.render_inner(None);
+        self.submit(false);
     }
 
-    fn render_inner(&mut self, frame: Option<&FrameOutput>) -> Option<Gpu> {
-        let gpu = frame.map(|frame| {
-            let surface = UiSurface::Offscreen {
-                width: self.size[0] as f32,
-                height: self.size[1] as f32,
-                scale_factor: 1.0,
-            };
-            let mut pass_target = PassTargetKey::new(FORMAT);
-            if self.depth.is_some() {
-                pass_target = pass_target.with_depth_format(DEPTH);
-            }
-            let mut upload_encoder = self.device.create_command_encoder(&Default::default());
-            self.ring.begin_frame().expect("begin staging ring");
-            let staged = self
-                .renderer
-                .prepare_with_ring(
-                    &mut self.state,
-                    &frame.list,
-                    pass_target,
-                    surface,
-                    &frame.text,
-                    FrameRingUpload {
-                        encoder: &mut upload_encoder,
-                        ring: &mut self.ring,
-                    },
-                )
-                .expect("prepare offscreen UI");
-            let stats = staged.stats();
-            self.ring
-                .finish(&mut upload_encoder)
-                .expect("finish staging ring");
-            let upload_submission = self.queue.submit([upload_encoder.finish()]);
-            staged.submitted(&upload_submission);
-            totals(stats)
-        });
+    fn prepare(&mut self, frame: &FrameOutput) -> FrameStats {
+        let surface = UiSurface::Offscreen {
+            width: self.size[0] as f32,
+            height: self.size[1] as f32,
+            scale_factor: 1.0,
+        };
+        let mut pass_target = PassTargetKey::new(FORMAT);
+        if self.depth.is_some() {
+            pass_target = pass_target.with_depth_format(DEPTH);
+        }
+        let mut upload_encoder = self.device.create_command_encoder(&Default::default());
+        self.ring.begin_frame().expect("begin staging ring");
+        let staged = self
+            .renderer
+            .prepare_with_ring(
+                &mut self.state,
+                &frame.list,
+                pass_target,
+                surface,
+                &frame.text,
+                FrameRingUpload {
+                    encoder: &mut upload_encoder,
+                    ring: &mut self.ring,
+                },
+            )
+            .expect("prepare offscreen UI");
+        let stats = staged.stats();
+        self.ring
+            .finish(&mut upload_encoder)
+            .expect("finish staging ring");
+        let upload_submission = self.queue.submit([upload_encoder.finish()]);
+        staged.submitted(&upload_submission);
+        stats
+    }
+
+    fn submit(&mut self, ui: bool) {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -171,7 +195,7 @@ impl Offscreen {
                 pass.set_pipeline(pipeline);
                 pass.draw(0..3, 0..1);
             }
-            if frame.is_some() {
+            if ui {
                 self.renderer
                     .render_screen(&self.state, &mut UiRenderPass::new(&mut pass, self.size))
                     .expect("record caller-owned pass");
@@ -184,10 +208,9 @@ impl Offscreen {
                 timeout: None,
             })
             .expect("complete offscreen submission");
-        if frame.is_some() {
+        if ui {
             self.ring.recall().expect("recall staging ring");
         }
-        gpu
     }
 
     pub fn receipt(&self) -> serde_json::Value {

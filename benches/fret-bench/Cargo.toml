@@ -121,6 +121,11 @@ path = "src/bin/gui_bench.rs"
 required-features = ["fret"]
 
 [[bin]]
+name = "profile-bench"
+path = "src/bin/profile_bench.rs"
+required-features = ["fret"]
+
+[[bin]]
 name = "fret-hud-bench"
 path = "src/bin/fret_hud_bench.rs"
 required-features = ["fret"]

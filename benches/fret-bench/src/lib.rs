@@ -13,6 +13,8 @@ pub mod accessibility;
 pub mod fixtures;
 #[cfg(feature = "fret")]
 pub mod fret_support;
+#[cfg(feature = "fret")]
+pub mod profile;
 
 pub const BUILD_REVISION: u32 = 0;
 pub const WORKLOADS: [&str; 7] = ["B1", "B2", "B3", "B4", "B5", "B6", "B7"];
@@ -52,6 +54,9 @@ impl Measurement {
 
 #[derive(Debug, Serialize)]
 pub struct Report {
+    #[cfg(feature = "fret")]
+    #[serde(flatten)]
+    profile: Option<Box<profile::Profile>>,
     id: &'static str,
     scope: &'static str,
     #[serde(flatten)]
@@ -101,6 +106,8 @@ impl Report {
         Self {
             id,
             scope: "skipped",
+            #[cfg(feature = "fret")]
+            profile: None,
             result: Outcome::Skipped {
                 reason: reason.into(),
             },
@@ -147,19 +154,28 @@ pub fn quantile(values: &mut [f64], per_thousand: usize) -> Option<f64> {
 }
 
 pub fn measure(frame: impl FnOnce() -> Option<Gpu>) -> Measurement {
-    let mut gpu = None;
-    let mut ms = 0.0;
+    measure_interval(frame).0
+}
+
+fn measure_interval(
+    frame: impl FnOnce() -> Option<Gpu>,
+) -> (Measurement, std::ops::Range<Instant>) {
+    let mut result = None;
     let allocation = allocation_counter::measure(|| {
         let start = Instant::now();
-        gpu = frame();
-        ms = start.elapsed().as_secs_f64() * 1_000.0;
+        let gpu = frame();
+        result = Some((gpu, start..Instant::now()));
     });
-    Measurement {
-        ms,
-        gpu,
-        allocations: allocation.count_total,
-        bytes: allocation.bytes_total,
-    }
+    let (gpu, bounds) = result.unwrap();
+    (
+        Measurement {
+            ms: (bounds.end - bounds.start).as_secs_f64() * 1_000.0,
+            gpu,
+            allocations: allocation.count_total,
+            bytes: allocation.bytes_total,
+        },
+        bounds,
+    )
 }
 
 pub fn sample<F>(id: &'static str, scope: &'static str, frame: F) -> Report
@@ -203,6 +219,8 @@ pub fn sample_with(
     bytes.sort_unstable();
     let rank = |per_thousand: usize| (samples * per_thousand).div_ceil(1000) - 1;
     Report {
+        #[cfg(feature = "fret")]
+        profile: None,
         id,
         scope,
         result: Outcome::Measured(Statistics {
@@ -260,8 +278,14 @@ impl FramePacer {
     }
 
     pub fn finish_frame(&mut self, deadline: Option<Instant>) {
+        if deadline.is_some() {
+            self.finish_at(deadline, Instant::now());
+        }
+    }
+
+    fn finish_at(&mut self, deadline: Option<Instant>, completed: Instant) {
         if let Some(deadline) = deadline
-            && let Some(lateness) = Instant::now().checked_duration_since(deadline)
+            && let Some(lateness) = completed.checked_duration_since(deadline)
         {
             self.missed += 1;
             self.worst_lateness = self.worst_lateness.max(lateness);

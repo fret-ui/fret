@@ -86,6 +86,22 @@ impl Default for FrameOutput {
 impl FrameOutput {
     pub fn extract(&mut self, tree: &mut UiTree, root: NodeId, size: [u32; 2]) {
         layout_with_text(tree, &mut self.text, (size[0] as f32, size[1] as f32));
+        self.paint(tree, root);
+    }
+
+    pub fn extract_timed(&mut self, tree: &mut UiTree, root: NodeId, size: [u32; 2]) -> (f64, f64) {
+        let start = std::time::Instant::now();
+        layout_with_text(tree, &mut self.text, (size[0] as f32, size[1] as f32));
+        let laid_out = std::time::Instant::now();
+        self.paint(tree, root);
+        (
+            (laid_out - start).as_secs_f64() * 1000.0,
+            laid_out.elapsed().as_secs_f64() * 1000.0,
+        )
+    }
+
+    /// Extract only after the caller has settled layout and controller feedback.
+    pub fn paint(&mut self, tree: &mut UiTree, root: NodeId) {
         extract_draw_list(
             tree,
             root,
@@ -144,6 +160,23 @@ impl VirtualKeyOracle for RowKeys {
 }
 
 fn snapshot(rows: usize, visible: Range<usize>, revision: u64) -> VirtualWindowSnapshot {
+    row_snapshot(rows, visible, revision, |index| {
+        UiValue::Object(Arc::new(
+            [
+                ("label".into(), row_label(index).into()),
+                ("index".into(), UiValue::I64(index as i64)),
+            ]
+            .into(),
+        ))
+    })
+}
+
+pub fn row_snapshot(
+    rows: usize,
+    visible: Range<usize>,
+    revision: u64,
+    value: impl Fn(usize) -> UiValue,
+) -> VirtualWindowSnapshot {
     let version = VirtualRevision {
         generation: 1,
         revision,
@@ -168,13 +201,7 @@ fn snapshot(rows: usize, visible: Range<usize>, revision: u64) -> VirtualWindowS
         band.map(|index| VirtualWindowItem {
             row: index,
             column: None,
-            value: UiValue::Object(Arc::new(
-                [
-                    ("label".into(), row_label(index).into()),
-                    ("index".into(), UiValue::I64(index as i64)),
-                ]
-                .into(),
-            )),
+            value: value(index),
             fields: vec![],
         }),
     )
