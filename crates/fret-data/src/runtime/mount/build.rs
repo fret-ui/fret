@@ -115,8 +115,7 @@ pub(super) fn virtual_sources(
             return Err(rom::INVALID.into());
         }
         let name = bundle.string(owner.name).ok_or(rom::INVALID)?.into();
-        let handle =
-            UiValue::List([UiValue::List(Arc::from([])), UiValue::U64(u64::from(slot))].into());
+        let handle = UiValue::List([UiValue::empty_list(), UiValue::U64(u64::from(slot))].into());
         sources.insert(slot, VirtualSource { name, ty, handle });
     }
     Ok(sources)

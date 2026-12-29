@@ -777,3 +777,94 @@ fn viewport_length_equality_and_division_use_the_current_width() {
         );
     }
 }
+
+#[test]
+fn length_division_requires_commensurable_units_and_avoids_density_drift() {
+    struct Env {
+        density: f32,
+        size: UiValue,
+    }
+    impl VmInputs for Env {
+        fn load(&self, source: Source) -> Option<InputValue<'_>> {
+            Some(InputValue {
+                ty: source.ty,
+                value: Input::Ui(&self.size),
+            })
+        }
+        fn viewport(&self) -> Option<ViewportMetrics> {
+            Some(ViewportMetrics::new([400., 200.]))
+        }
+        fn density(&self) -> f32 {
+            self.density
+        }
+    }
+    let bundle = FretBundle::compile_single_module(
+        "@fret(1)\nexport component Main(size: Length) { row(opacity: size / 1dp) }",
+    )
+    .unwrap();
+    let div = dag_id(&bundle, OP_PURE_ARITH, |_| true);
+    let mut tree = UiTree::new();
+
+    // Cross-unit px / dp must fault even at non-unit density (spec commensurability contract).
+    let px_inputs = Env {
+        density: 2.0,
+        size: UiValue::Length(fret_core::layout::Length::Px(16.0)),
+    };
+    assert!(matches!(
+        evaluate(&bundle, div, &px_inputs, &mut tree),
+        Err(VmFault::Type)
+    ));
+
+    // Same-unit division avoids resolved-pixel ULP drift (1vw / 9vw at width=320 differs in 1 ULP
+    // when resolved through `pixels_with` vs dividing raw coefficients directly).
+    struct ViewportEnv {
+        width: f32,
+        t: UiValue,
+    }
+    impl VmInputs for ViewportEnv {
+        fn load(&self, source: Source) -> Option<InputValue<'_>> {
+            Some(InputValue {
+                ty: source.ty,
+                value: Input::Ui(&self.t),
+            })
+        }
+        fn viewport(&self) -> Option<ViewportMetrics> {
+            Some(ViewportMetrics::new([self.width, 200.]))
+        }
+    }
+    let bundle_vw = FretBundle::compile_single_module(
+        "@fret(1)\nexport component Main(scale: Number) { row(opacity: (scale * 1vw) / 9vw) }",
+    )
+    .unwrap();
+    let div_vw = dag_id(&bundle_vw, OP_PURE_ARITH, |_| true);
+    let vw_inputs = ViewportEnv {
+        width: 320.0,
+        t: UiValue::from(1.0),
+    };
+    let vw_quotient = evaluate(&bundle_vw, div_vw, &vw_inputs, &mut tree)
+        .unwrap()
+        .value()
+        .as_f64()
+        .unwrap();
+    assert_eq!(vw_quotient.to_bits(), (1.0_f64 / 9.0_f64).to_bits());
+
+    // Same-unit lerp hitting zero preserves the unit so downstream commensurable division succeeds.
+    for (expr, t_val) in [
+        ("lerp(0dp, 10dp, t) / 10dp", 0.0_f64),
+        ("lerp(-10rem, 10rem, t) / 10rem", 0.5_f64),
+        ("lerp(0vw, 10vw, t) / 10vw", 0.0_f64),
+    ] {
+        let src = format!("@fret(1)\nexport component Main(t: Number) {{ row(opacity: {expr}) }}");
+        let b = FretBundle::compile_single_module(&src).unwrap();
+        let d = dag_id(&b, OP_PURE_ARITH, |_| true);
+        let env = ViewportEnv {
+            width: 320.0,
+            t: UiValue::from(t_val),
+        };
+        assert_eq!(
+            evaluate(&b, d, &env, &mut tree).unwrap().value().as_f64(),
+            Some(0.0),
+            "{expr} at t={t_val}"
+        );
+    }
+}

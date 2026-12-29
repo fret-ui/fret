@@ -104,104 +104,173 @@ impl Projection {
 
         let empty = SemanticsNode::default();
         let baseline = retained.defaults.semantics.as_ref().unwrap_or(&empty);
-        let mut semantics = None;
-        macro_rules! edit {
-            () => {
-                semantics.get_or_insert_with(|| {
-                    tree.authored_semantics(node).cloned().unwrap_or_default()
-                })
-            };
-        }
-        macro_rules! assign {
-            ($field:ident, $value:expr, $member:ident) => {
-                if let Some(value) = sample!($field, $value) {
-                    edit!().$member = value.or_else(|| baseline.$member.as_ref().cloned());
-                }
-            };
-        }
-        macro_rules! property {
-            ($field:ident, $value:expr, $member:ident) => {
-                if let Some(value) = sample!($field, $value) {
-                    let next =
-                        value.or_else(|| baseline.properties.as_ref()?.$member.as_ref().cloned());
-                    let target = edit!();
-                    if target
-                        .properties
-                        .as_ref()
-                        .and_then(|props| props.$member.as_ref())
-                        != next.as_ref()
-                    {
-                        target.properties_mut().$member = next;
-                    }
-                }
-            };
-        }
+        let role = sample!(Role, self.role);
+        let pressed = sample!(Pressed, self.pressed);
+        let label = sample!(Label, self.label);
+        let description = sample!(Description, self.description);
+        let placeholder = sample!(Placeholder, self.placeholder);
+        let test_id = sample!(TestId, self.test_id);
+        let labelled_by = sample!(LabelledBy, self.labelled_by);
+        let described_by = sample!(DescribedBy, self.described_by);
+        let orientation = sample!(Orientation, self.orientation);
+        let value = sample!(ValueText, self.value);
+        let busy = sample!(Busy, self.busy);
+        let keyshortcuts = sample!(Keyshortcuts, self.keyshortcuts);
+        let required = sample!(Required, self.required);
+        let error_message = sample!(ErrorMessage, self.error_message);
+        let sort = sample!(Sort, self.sort);
+        let current = sample!(Current, self.current);
+        let role_description = sample!(RoleDescription, self.role_description);
+        let invalid = sample!(Invalid, self.invalid);
+        let expanded = sample!(Expanded, self.expanded);
+        let live = sample!(Live, self.live);
+        let [range_value, range_min, range_max] = self.range;
+        let range = [
+            sample!(Value, range_value),
+            sample!(Min, range_min),
+            sample!(Max, range_max),
+        ];
+        let any_field = role.is_some()
+            || pressed.is_some()
+            || label.is_some()
+            || description.is_some()
+            || placeholder.is_some()
+            || test_id.is_some()
+            || labelled_by.is_some()
+            || described_by.is_some()
+            || orientation.is_some()
+            || value.is_some()
+            || busy.is_some()
+            || keyshortcuts.is_some()
+            || required.is_some()
+            || error_message.is_some()
+            || sort.is_some()
+            || current.is_some()
+            || role_description.is_some()
+            || invalid.is_some()
+            || expanded.is_some()
+            || live.is_some()
+            || range.iter().any(Option::is_some);
 
-        if let Some(role) = sample!(Role, self.role) {
-            edit!().role = role.unwrap_or(baseline.role);
-        }
-        assign!(Pressed, self.pressed, pressed);
-        assign!(Label, self.label, label);
-        assign!(Description, self.description, description);
-        assign!(Placeholder, self.placeholder, placeholder);
-        assign!(TestId, self.test_id, test_id);
-        assign!(LabelledBy, self.labelled_by, labelled_by);
-        assign!(DescribedBy, self.described_by, described_by);
-        assign!(Orientation, self.orientation, orientation);
-        property!(ValueText, self.value, valuetext);
-        property!(Busy, self.busy, busy);
-        property!(Keyshortcuts, self.keyshortcuts, keyshortcuts);
-        property!(Required, self.required, required);
-        property!(ErrorMessage, self.error_message, error_message);
-        property!(Sort, self.sort, sort_direction);
-        property!(Current, self.current, current);
-        property!(RoleDescription, self.role_description, role_description);
-
-        use SemanticsFlags as Flags;
-        if let Some(invalid) = sample!(Invalid, self.invalid) {
-            edit!().flags.set(
-                Flags::INVALID,
-                invalid.unwrap_or_else(|| baseline.flags.contains(Flags::INVALID)),
-            );
-        }
-        if let Some(expanded) = sample!(Expanded, self.expanded) {
-            let flags = &mut edit!().flags;
-            for (flag, when) in [(Flags::EXPANDED, true), (Flags::COLLAPSED, false)] {
-                flags.set(
-                    flag,
-                    expanded.map_or(baseline.flags.contains(flag), |v| v == when),
-                );
-            }
-        }
-        if let Some(live) = sample!(Live, self.live) {
-            let next = edit!();
-            next.live = live.unwrap_or(baseline.live);
-            next.flags.set(
-                Flags::LIVE_OFF,
-                live.map_or(baseline.flags.contains(Flags::LIVE_OFF), |value| {
-                    value.is_none()
-                }),
-            );
-        }
-        let [value, min, max] = self.range;
-        let range = [sample!(Value, value), sample!(Min, min), sample!(Max, max)];
-        if range.iter().any(Option::is_some) {
-            let next = edit!();
-            next.numeric = numeric(next.numeric, baseline.numeric, range);
-        }
-
-        if let Some(mut next) = semantics {
-            if next
-                .properties
-                .as_deref()
-                .is_some_and(|props| *props == Default::default())
-            {
-                next.properties = None;
-            }
-            let keep = next != empty || retained.defaults.semantics.is_some();
+        if any_field {
+            let keep_default = retained.defaults.semantics.is_some();
             tree.node_mut(node)
                 .map_err(tree_error)?
-                .set_semantics(keep.then_some(next))
+                .edit_semantics(|slot| {
+                    let had_slot = slot.is_some();
+                    let mut changed = false;
+                    let target = slot.get_or_insert_with(SemanticsNode::default);
+                    macro_rules! assign {
+                        ($value:expr, $member:ident) => {
+                            if let Some(value) = $value {
+                                let next = value.or_else(|| baseline.$member.as_ref().cloned());
+                                if target.$member != next {
+                                    target.$member = next;
+                                    changed = true;
+                                }
+                            }
+                        };
+                    }
+                    macro_rules! property {
+                        ($value:expr, $member:ident) => {
+                            if let Some(value) = $value {
+                                let next = value.or_else(|| {
+                                    baseline.properties.as_ref()?.$member.as_ref().cloned()
+                                });
+                                if target
+                                    .properties
+                                    .as_ref()
+                                    .and_then(|props| props.$member.as_ref())
+                                    != next.as_ref()
+                                {
+                                    target.properties_mut().$member = next;
+                                    changed = true;
+                                }
+                            }
+                        };
+                    }
+
+                    if let Some(role) = role {
+                        let next = role.unwrap_or(baseline.role);
+                        if target.role != next {
+                            target.role = next;
+                            changed = true;
+                        }
+                    }
+                    assign!(pressed, pressed);
+                    assign!(label, label);
+                    assign!(description, description);
+                    assign!(placeholder, placeholder);
+                    assign!(test_id, test_id);
+                    assign!(labelled_by, labelled_by);
+                    assign!(described_by, described_by);
+                    assign!(orientation, orientation);
+                    property!(value, valuetext);
+                    property!(busy, busy);
+                    property!(keyshortcuts, keyshortcuts);
+                    property!(required, required);
+                    property!(error_message, error_message);
+                    property!(sort, sort_direction);
+                    property!(current, current);
+                    property!(role_description, role_description);
+
+                    use SemanticsFlags as Flags;
+                    if let Some(invalid) = invalid {
+                        let next =
+                            invalid.unwrap_or_else(|| baseline.flags.contains(Flags::INVALID));
+                        if target.flags.contains(Flags::INVALID) != next {
+                            target.flags.set(Flags::INVALID, next);
+                            changed = true;
+                        }
+                    }
+                    if let Some(expanded) = expanded {
+                        for (flag, when) in [(Flags::EXPANDED, true), (Flags::COLLAPSED, false)] {
+                            let next =
+                                expanded.map_or(baseline.flags.contains(flag), |v| v == when);
+                            if target.flags.contains(flag) != next {
+                                target.flags.set(flag, next);
+                                changed = true;
+                            }
+                        }
+                    }
+                    if let Some(live) = live {
+                        let next_live = live.unwrap_or(baseline.live);
+                        if target.live != next_live {
+                            target.live = next_live;
+                            changed = true;
+                        }
+                        let next_off = live
+                            .map_or(baseline.flags.contains(Flags::LIVE_OFF), |value| {
+                                value.is_none()
+                            });
+                        if target.flags.contains(Flags::LIVE_OFF) != next_off {
+                            target.flags.set(Flags::LIVE_OFF, next_off);
+                            changed = true;
+                        }
+                    }
+                    if range.iter().any(Option::is_some) {
+                        let next_numeric = numeric(target.numeric, baseline.numeric, range);
+                        if target.numeric != next_numeric {
+                            target.numeric = next_numeric;
+                            changed = true;
+                        }
+                    }
+
+                    if target
+                        .properties
+                        .as_deref()
+                        .is_some_and(|props| *props == Default::default())
+                    {
+                        target.properties = None;
+                        changed = true;
+                    }
+                    let keep = *target != empty || keep_default;
+                    if !keep {
+                        *slot = None;
+                        return had_slot;
+                    }
+                    changed || !had_slot
+                })
                 .map_err(tree_error)?;
         }
         Ok(mask)

@@ -5,7 +5,7 @@ use std::{
     fmt,
     hash::{Hash, Hasher},
     mem::discriminant,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use fret_render::{Color, TextureId};
@@ -343,6 +343,24 @@ value_accessors! {
 }
 
 impl UiValue {
+    /// Returns a shared empty string without allocating after initialization.
+    pub fn empty_str() -> Self {
+        static EMPTY: OnceLock<Arc<str>> = OnceLock::new();
+        Self::Str(Arc::clone(EMPTY.get_or_init(|| Arc::from(""))))
+    }
+
+    /// Returns a shared empty list without allocating after initialization.
+    pub fn empty_list() -> Self {
+        static EMPTY: OnceLock<Arc<[UiValue]>> = OnceLock::new();
+        Self::List(Arc::clone(EMPTY.get_or_init(|| Arc::from([]))))
+    }
+
+    /// Returns a shared empty object without allocating after initialization.
+    pub fn empty_object() -> Self {
+        static EMPTY: OnceLock<Arc<BTreeMap<SmolStr, UiValue>>> = OnceLock::new();
+        Self::Object(Arc::clone(EMPTY.get_or_init(|| Arc::new(BTreeMap::new()))))
+    }
+
     /// Converts an unsigned integer only when the result is exactly representable.
     pub fn as_f64(&self) -> Option<f64> {
         match self {
@@ -401,9 +419,59 @@ macro_rules! value_from {
 
 value_from!(I64: i32, u32, i64);
 value_from!(F64: f32, f64);
-value_from!(Str: &str, String, SmolStr, Arc<str>);
-value_from!(List: Vec<UiValue>, Arc<[UiValue]>);
-value_from!(Object: BTreeMap<SmolStr, UiValue>, Arc<BTreeMap<SmolStr, UiValue>>);
+value_from!(Str: Arc<str>);
+value_from!(List: Arc<[UiValue]>);
+value_from!(Object: Arc<BTreeMap<SmolStr, UiValue>>);
+
+impl From<&str> for UiValue {
+    fn from(value: &str) -> Self {
+        if value.is_empty() {
+            Self::empty_str()
+        } else {
+            Self::Str(value.into())
+        }
+    }
+}
+
+impl From<String> for UiValue {
+    fn from(value: String) -> Self {
+        if value.is_empty() {
+            Self::empty_str()
+        } else {
+            Self::Str(value.into())
+        }
+    }
+}
+
+impl From<SmolStr> for UiValue {
+    fn from(value: SmolStr) -> Self {
+        if value.is_empty() {
+            Self::empty_str()
+        } else {
+            Self::Str(value.into())
+        }
+    }
+}
+
+impl From<Vec<UiValue>> for UiValue {
+    fn from(value: Vec<UiValue>) -> Self {
+        if value.is_empty() {
+            Self::empty_list()
+        } else {
+            Self::List(value.into())
+        }
+    }
+}
+
+impl From<BTreeMap<SmolStr, UiValue>> for UiValue {
+    fn from(value: BTreeMap<SmolStr, UiValue>) -> Self {
+        if value.is_empty() {
+            Self::empty_object()
+        } else {
+            Self::Object(value.into())
+        }
+    }
+}
 
 pub(crate) fn update<T: PartialEq>(slot: &mut T, value: T) -> bool {
     if *slot == value {

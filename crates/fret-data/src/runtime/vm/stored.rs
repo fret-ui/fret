@@ -137,36 +137,48 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
         if slot.ty.taint != TAINT_PUBLIC || depth >= MAX_DAG_LEN {
             return Err(VmFault::Type);
         }
-        if let UiValue::List(list) = destination
-            && let Some(items) = Arc::get_mut(list)
-        {
-            match slot.get()? {
-                Payload::Collection(Collection::TextStyle(..)) => {}
-                Payload::Collection(collection)
-                    if !matches!(collection, Collection::Ui(value) if value.as_vector().is_some())
-                        && self.read.collection_len(slot)? == items.len() =>
-                {
-                    self.remaining = self.remaining.checked_sub(1).ok_or(VmFault::Bounds)?;
-                    for (index, item) in items.iter_mut().enumerate() {
-                        self.update(self.read.field(slot, index)?, item, depth + 1)?;
-                    }
-                    return Ok(());
-                }
-                Payload::Length(LengthValue::Linear([a, b, c, d, e, f, g, h])) => {
-                    if let [first, second] = items {
-                        *first = UiValue::Vec4([a, b, c, d]);
-                        *second = UiValue::Vec4([e, f, g, h]);
+        if let UiValue::List(list) = destination {
+            if list.is_empty()
+                && matches!(
+                    slot.get()?,
+                    Payload::Collection(collection)
+                        if !matches!(collection, Collection::TextStyle(..))
+                            && !matches!(collection, Collection::Ui(value) if value.as_vector().is_some())
+                )
+                && self.read.collection_len(slot)? == 0
+            {
+                self.remaining = self.remaining.checked_sub(1).ok_or(VmFault::Bounds)?;
+                return Ok(());
+            }
+            if let Some(items) = Arc::get_mut(list) {
+                match slot.get()? {
+                    Payload::Collection(Collection::TextStyle(..)) => {}
+                    Payload::Collection(collection)
+                        if !matches!(collection, Collection::Ui(value) if value.as_vector().is_some())
+                            && self.read.collection_len(slot)? == items.len() =>
+                    {
+                        self.remaining = self.remaining.checked_sub(1).ok_or(VmFault::Bounds)?;
+                        for (index, item) in items.iter_mut().enumerate() {
+                            self.update(self.read.field(slot, index)?, item, depth + 1)?;
+                        }
                         return Ok(());
                     }
-                }
-                Payload::Gradient(gradient) => {
-                    let gradient = gradient.project(self.read)?;
-                    if !update_gradient(gradient, items) {
-                        *destination = encode_gradient(gradient);
+                    Payload::Length(LengthValue::Linear([a, b, c, d, e, f, g, h])) => {
+                        if let [first, second] = items {
+                            *first = UiValue::Vec4([a, b, c, d]);
+                            *second = UiValue::Vec4([e, f, g, h]);
+                            return Ok(());
+                        }
                     }
-                    return Ok(());
+                    Payload::Gradient(gradient) => {
+                        let gradient = gradient.project(self.read)?;
+                        if !update_gradient(gradient, items) {
+                            *destination = encode_gradient(gradient);
+                        }
+                        return Ok(());
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
         *destination = self.value(slot, depth)?;
@@ -187,6 +199,9 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
         len: usize,
         mut item: impl FnMut(&mut Self, usize) -> VmResult<UiValue>,
     ) -> VmResult<UiValue> {
+        if len == 0 {
+            return Ok(UiValue::empty_list());
+        }
         if len > self.remaining {
             return Err(VmFault::Bounds);
         }

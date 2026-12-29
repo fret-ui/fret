@@ -1315,23 +1315,90 @@ impl UiTree {
             {
                 next.source_span = Some(origin.byte_span());
             }
-            let current = self.authored_semantics(id);
-            if self.kind(id).is_none() || current == semantics.as_ref() { return; }
+            self.edit_semantics(id, move |slot| {
+                if *slot == semantics {
+                    return false;
+                }
+                *slot = semantics;
+                true
+            });
+        };
+        pub(crate) fn edit_semantics(
+            &mut self,
+            id: NodeId,
+            edit: impl FnOnce(&mut Option<SemanticsNode>) -> bool,
+        ) -> () = {
+            if self.kind(id).is_none() { return; }
+            struct RestoreGuard<'a> {
+                target: &'a mut SemanticsNode,
+                slot: Option<SemanticsNode>,
+            }
+            impl Drop for RestoreGuard<'_> {
+                fn drop(&mut self) {
+                    if let Some(node) = self.slot.take() {
+                        *self.target = node;
+                    }
+                }
+            }
             let flags = |node: Option<&SemanticsNode>| node.map_or(F::empty(), |n| n.flags);
-            let next = flags(semantics.as_ref());
-            let changed = flags(current) ^ next;
-            let role = |node| R::effective(node, self.control_semantics.get(id));
-            let old_role = role(current);
-            let new_role = role(semantics.as_ref());
-            let dirty = DirtyFlags::A11Y | self.text_placeholder_dirty(id, current, semantics.as_ref());
+            let role = |node: Option<&SemanticsNode>, control| R::effective(node, control);
+            let current = self.authored_semantics(id);
+            let had_slot = current.is_some();
+            let old_flags = flags(current);
+            let old_role = role(current, self.control_semantics.get(id));
             let previous_descendant = current.and_then(|node| node.active_descendant);
-            let next_descendant = semantics.as_ref().and_then(|node| node.active_descendant);
+            let old_placeholder = current.and_then(|node| node.placeholder.clone());
+            let source_span = self.node_debug_origin(id).map(|origin| origin.byte_span());
+            let mut changed_any;
+            let mut remove_slot = false;
+            if let Some(existing) = self.semantics.get_mut(id) {
+                let mut guard = RestoreGuard {
+                    slot: Some(std::mem::take(existing)),
+                    target: existing,
+                };
+                changed_any = edit(&mut guard.slot);
+                if let Some(next) = &mut guard.slot
+                    && let Some(span) = source_span
+                    && next.source_span != Some(span)
+                {
+                    next.source_span = Some(span);
+                    changed_any = true;
+                }
+                remove_slot = guard.slot.is_none();
+                // Dropping `guard` writes `Some(node)` back into `*existing` (or restores on panic).
+            } else {
+                let mut slot = None;
+                changed_any = edit(&mut slot);
+                if let Some(next) = &mut slot
+                    && let Some(span) = source_span
+                {
+                    next.source_span = Some(span);
+                }
+                if let Some(node) = slot {
+                    self.semantics.insert(id, node);
+                }
+            }
+            if remove_slot {
+                self.semantics.remove(id);
+            }
+            let updated = self.authored_semantics(id);
+            let next = flags(updated);
+            let new_role = role(updated, self.control_semantics.get(id));
+            let next_descendant = updated.and_then(|node| node.active_descendant);
+            let key_changed = had_slot != updated.is_some()
+                || old_flags != next
+                || old_role != new_role
+                || previous_descendant != next_descendant
+                || old_placeholder.as_deref() != updated.and_then(|n| n.placeholder.as_deref());
+            if !changed_any && !key_changed { return; }
+            let changed = old_flags ^ next;
+            let old_stub = old_placeholder.map(|placeholder| SemanticsNode {
+                placeholder: Some(placeholder),
+                ..SemanticsNode::default()
+            });
+            let dirty = DirtyFlags::A11Y | self.text_placeholder_dirty(id, old_stub.as_ref(), updated);
             let managed = self.control_semantics.get(id).and_then(|node| node.active_descendant);
             self.update_active_descendant(id, previous_descendant, next_descendant, managed);
-            match semantics {
-                Some(node) => self.semantics.insert(id, node),
-                None => self.semantics.remove(id),
-            };
             self.invalidate(id, dirty, InvalidationCause::Semantics);
             if changed.contains(F::HIDDEN) {
                 self.scroll_changes.topology_changed();
@@ -1853,5 +1920,63 @@ impl UiTree {
             }
         }
         Some(node)
+    }
+}
+
+#[cfg(test)]
+mod edit_semantics_tests {
+    use super::*;
+    use crate::NodeKind;
+
+    #[test]
+    fn edit_semantics_restores_existing_record_on_callback_panic() {
+        let mut tree = UiTree::new();
+        let id = tree.spawn(NodeKind::Box, crate::NodeStyle::default());
+        let mut initial = SemanticsNode::new(SemanticsRole::Button);
+        initial.label = Some(SmolStr::new("Submit"));
+        initial.flags.insert(SemanticsFlags::SECRET);
+        tree.node_mut(id)
+            .unwrap()
+            .set_semantics(Some(initial.clone()))
+            .unwrap();
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = tree.node_mut(id).unwrap().edit_semantics(|_slot| {
+                panic!("simulated callback failure");
+            });
+        }));
+        assert!(panicked.is_err());
+        let restored = tree
+            .authored_semantics(id)
+            .expect("existing semantics preserved");
+        assert_eq!(restored.role, SemanticsRole::Button);
+        assert_eq!(restored.label.as_deref(), Some("Submit"));
+        assert!(restored.flags.contains(SemanticsFlags::SECRET));
+    }
+
+    #[test]
+    fn edit_semantics_invalidates_when_slot_changes_despite_false_return() {
+        let mut tree = UiTree::new();
+        let id = tree.spawn(NodeKind::Box, crate::NodeStyle::default());
+        tree.clear_dirty();
+        tree.node_mut(id)
+            .unwrap()
+            .edit_semantics(|slot| {
+                *slot = Some(SemanticsNode::new(SemanticsRole::Button));
+                false
+            })
+            .unwrap();
+        assert!(tree.dirty_flags(id).contains(DirtyFlags::A11Y));
+
+        tree.clear_dirty();
+        tree.node_mut(id)
+            .unwrap()
+            .edit_semantics(|slot| {
+                *slot = None;
+                false
+            })
+            .unwrap();
+        assert!(tree.dirty_flags(id).contains(DirtyFlags::A11Y));
+        assert!(tree.authored_semantics(id).is_none());
     }
 }

@@ -143,6 +143,17 @@ impl NodeMut<'_> {
         Ok(())
     }
 
+    /// Mutates the authored semantics in place without cloning heap-backed sub-tables.
+    ///
+    /// Return `true` from `edit` if the authored semantics changed.
+    pub fn edit_semantics(
+        &mut self,
+        edit: impl FnOnce(&mut Option<SemanticsNode>) -> bool,
+    ) -> Result<(), TreeError> {
+        self.tree.edit_semantics(self.id, edit);
+        Ok(())
+    }
+
     /// Supplies text read in place of an inline-rich string's object placeholders.
     pub fn set_inline_text_alt(
         &mut self,

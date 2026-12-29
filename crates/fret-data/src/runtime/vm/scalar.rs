@@ -972,8 +972,12 @@ fn binary<'a>(
                 Payload::Length(a.combine(b, mode == ARITH_SUB)?),
             ),
             ARITH_DIV => {
-                let (a, b) = x.read.compare_lengths(a, b)?;
-                floating(x, TY_NUMBER_ID, a / b)
+                let (raw_a, raw_b) = a.commensurable(b)?;
+                // Verify live unit resolution (e.g. zero-width viewport yields 0/0 -> NonFinite)
+                // while keeping exact raw_a / raw_b free of scale-factor ULP drift.
+                let (resolved_a, resolved_b) = x.read.compare_lengths(a, b)?;
+                finite(resolved_a / resolved_b)?;
+                floating(x, TY_NUMBER_ID, raw_a / raw_b)
             }
             _ => Err(VmFault::Type),
         },
@@ -1280,13 +1284,17 @@ fn lerp<'a>(x: Operands<'_, 'a>, a: ValSlot<'a>, b: ValSlot<'a>, t: f64) -> VmRe
             if a.has_percent() || b.has_percent() {
                 return Err(VmFault::Type);
             }
-            let (a, b) = (a.lanes(), b.lanes());
-            let values = core::array::from_fn(|i| blend(f64::from(a[i]), f64::from(b[i])) as f32);
-            typed(
-                x,
-                TY_LENGTH_ID,
-                Payload::Length(LengthValue::normalize(values)?),
-            )
+            let length = if let (LengthValue::Unit(ua, xa), LengthValue::Unit(ub, xb)) = (a, b)
+                && ua == ub
+            {
+                LengthValue::Unit(ua, finite_f32(blend(f64::from(xa), f64::from(xb)))?)
+            } else {
+                let (a, b) = (a.lanes(), b.lanes());
+                let values =
+                    core::array::from_fn(|i| blend(f64::from(a[i]), f64::from(b[i])) as f32);
+                LengthValue::normalize(values)?
+            };
+            typed(x, TY_LENGTH_ID, Payload::Length(length))
         }
         (Payload::Float(l), Payload::Float(r))
             if a.ty.inner == b.ty.inner && matches!(a.ty.inner, TY_ANGLE_ID | TY_DURATION_ID) =>
