@@ -1193,6 +1193,7 @@ impl UiTree {
                 .layout_equivalent(TextStyle::defaulted(style.as_ref()));
             let has_effect = style.as_ref().is_some_and(|style| style.text_effect.is_some());
             if update_sparse(&mut self.text_styles, id, style) {
+                self.layout.invalidate_text_envelope(id);
                 self.track_text_effect(id, has_effect);
                 self.ink_extent_changed(id);
                 if needs_layout && let Some(edit) = self.text_edits.get_mut(id) { edit.invalidate_geometry(); }
@@ -1372,6 +1373,7 @@ impl UiTree {
         pub(crate) fn set_bounds(&mut self, id: NodeId, rect: Rect) -> () = {
             let local = self.relative_bounds(id, rect);
             if self.write_local_bounds(id, local) {
+                self.layout.invalidate_text_envelope(id);
                 self.publish_manual_geometry(id);
                 if self.node_scrolls(id) || self.scroll_progress_limits.contains_key(id) {
                     self.publish_scroll_limit(id);
@@ -1990,6 +1992,10 @@ impl UiTree {
             unreachable!()
         };
         *current = text;
+        self.layout.invalidate_text_envelope(id);
+        if self.text_may_restore_trimmed_ink(id) {
+            self.ink_extent_changed(id);
+        }
         let mut dirty = Dirty::PAINT;
         dirty.set(Dirty::A11Y, self.eligibility(id).is_a11y_projected());
         self.mark_dirty(id, dirty);
@@ -2571,6 +2577,7 @@ impl UiTree {
             self.text_styles.insert(id, style);
         }
         if prop == "text-effect" {
+            self.layout.invalidate_text_envelope(id);
             self.track_text_effect(id, has_effect);
             self.ink_extent_changed(id);
         }

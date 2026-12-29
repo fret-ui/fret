@@ -1185,6 +1185,52 @@ fn extract<const PUBLIC: bool>(
     }
 }
 
+impl UiTree {
+    // The text scissor restores omitted cap metrics for non-editable text,
+    // including read-only selections. The border box cannot bound that ink.
+    pub(crate) fn text_may_restore_trimmed_ink(&self, id: NodeId) -> bool {
+        use crate::text::{TextBoxTrim, TextStyle};
+        let trim = TextStyle::defaulted(self.text_style(id)).text_box_trim;
+        trim != TextBoxTrim::None
+            && !self
+                .text_edit(id)
+                .is_some_and(|edit| edit.config().is_some() || edit.is_editing())
+            && (trim != TextBoxTrim::Auto || self.display_presentation(id).optical_control)
+    }
+
+    // Layout resolved the inherited presentation. Mask and optical scope changes
+    // invalidate that measurement along with the text itself.
+    fn text_ink_interval(
+        &self,
+        surface: NodeId,
+        id: NodeId,
+        bounds: Rect,
+        scale: f32,
+        fonts: fret_render::FontScope,
+        snap: Option<fret_render::PixelSnap>,
+    ) -> Option<[f32; 2]> {
+        if self.styles.clip_axes(id)[1] && !self.text_may_restore_trimmed_ink(id) {
+            let rect = snap.map_or(bounds, |snap| snap.rect(bounds));
+            let bottom = rect.y + rect.height;
+            return (rect.y.is_finite() && bottom.is_finite()).then_some([rect.y, bottom]);
+        }
+        if !matches!(self.kinds[id], NodeKind::Text(_))
+            || self.text_edit(id).is_some()
+            || self.kinds.has_leaf_ink_effects(id)
+        {
+            return None;
+        }
+        let content = self.text_content_bounds_in(id, bounds);
+        let env = self.measured_text_envelope(surface, id, content.width, scale, fonts)?;
+        let origin = self
+            .text_alignment(id, None, self.authored_semantics(id))
+            .origin(content, [0.; 2], snap, env.block, false);
+        let top = origin[1] - env.margin;
+        let bottom = origin[1] + env.block.height + env.block.top_trim + env.margin;
+        (top.is_finite() && bottom.is_finite()).then_some([top, bottom])
+    }
+}
+
 fn extract_impl<const PUBLIC: bool>(
     tree: &UiTree,
     root: NodeId,
@@ -1237,7 +1283,13 @@ fn extract_impl<const PUBLIC: bool>(
         && hooks.overlay.is_none()
         && scroll_paint.is_none();
     let indexed = if cull {
-        order.bands.refresh(tree, root, &order.nodes)
+        order.bands.refresh(
+            tree,
+            root,
+            &order.nodes,
+            scale_factor,
+            text_cache.font_scope(),
+        )
     } else {
         0
     };
@@ -1257,6 +1309,7 @@ fn extract_impl<const PUBLIC: bool>(
     focus_clips.clear();
     concentric.clear();
     footprints.clear();
+    let text_surface = tree.layout_surface_root(root);
     let root_font_size = tree.layout_font_size(root);
     let grid = tree.screen_snap(root);
     if mapping.is_none()
@@ -2205,13 +2258,29 @@ fn extract_impl<const PUBLIC: bool>(
             || visible_stroke
             || hidden_text
                 && match (local_clip, translation) {
-                    (Some(clip), Some(offset)) => text_cache.may_paint(
-                        tree,
-                        (id, bounds),
-                        offset,
-                        clip,
-                        (scale_factor, root_font_size, sample.snap),
-                    ),
+                    // Both the measured interval and the shaping cache use settled geometry.
+                    _ if sample.glide.is_some() || sample.outer != bounds => true,
+                    (Some(clip), Some(offset)) => {
+                        // An evicted shaped run cannot prove that a leaf above the
+                        // viewport has no overflowing lines. Its layout block can.
+                        let interval = tree.text_ink_interval(
+                            text_surface,
+                            id,
+                            bounds,
+                            scale_factor,
+                            text_cache.font_scope(),
+                            sample.snap,
+                        );
+                        interval.is_none_or(|[top, bottom]| {
+                            top + offset[1] < clip.y + clip.height && bottom + offset[1] > clip.y
+                        }) && text_cache.may_paint(
+                            tree,
+                            (id, bounds),
+                            offset,
+                            clip,
+                            (scale_factor, root_font_size, sample.snap),
+                        )
+                    }
                     (Some(local_clip), None) => text_cache.may_paint(
                         tree,
                         (id, bounds),

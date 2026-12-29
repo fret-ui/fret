@@ -378,6 +378,23 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
   within the default Windows **1 MiB `opt-level = 0` thread stack budget**
   (gated continuously on unoptimized Windows debug builds).
 
+The performance tests count work independently of frame timing.
+
+- A 3,000-row order table with wrapped text visits at most 120 paint nodes,
+  skips at least 2,950 rows and visits at most 80 hit-test nodes. Hover, scroll
+  and reorder output must match uncached extraction. Warm hover and scroll
+  allocate zero bytes. Native text bounds are valid only for the measured
+  content width, font scope, scale and presentation. Both replayable final
+  layouts retain their ink bounds across resize reversals. Vertical clipping
+  must account for accents and descenders restored by cap trimming. Animated
+  redraws use the sampled box, and unbounded ink disables range culling for
+  the affected branch.
+- Sorting 3,000 keyed rows preserves their identities, flushes zero binding
+  nodes and returns to `WakeDemand::Parked` on the settled idle frame.
+- Translated virtual rows use at most two draws. A 120 Hz HUD with 40 status
+  bars and 128 translated damage labels uses at most three. Neither scene
+  breaks batches on translation changes.
+
 [Skin ADR](adr/0004-single-node-cascade.md) | [Theme ADR](adr/0007-lexical-themes.md) | [Layout ADR](adr/0015-incremental-layout.md)
 
 ### Bindings, actions, and privacy
@@ -556,6 +573,10 @@ canonical values, or returns a `WriteRejection` that preserves the draft.
   modal, focus, and read-only rules. `AlphaMaskHitFilter` admits opaque sprite points
   for screen and ray hits. `capture_pointer(CaptureRequest::edit(spec))` ties capture and pointer-lock
   lifetime to edit eligibility. Read-only text retains selection and copy.
+  During a held selection, committed wheel, trackpad and inertial scrolls
+  reproject the captured pointer when an ancestor or a viewport in the same
+  selection scope moves. This includes scrolls resumed above a controller.
+  Clamped deltas and unrelated viewports leave the selection unchanged.
 - A container with `overscroll: .contain` stops chaining at the edge of an axis
   with positive scroll range. Zero-overflow axes pass the delta along the hit
   path. `RoutingTrace` exposes the decision and responsible node on demand.

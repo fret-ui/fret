@@ -236,10 +236,11 @@ fn large_clipped_rows_bound_paint_and_reverse_hit_work() {
             .unwrap();
         }
     }
-    layout(&mut tree);
-    assert!(tree.len() > 21_000);
     let (mut cache, mut text, mut out) =
         (PaintCache::new(), TextLayoutCache::new(), DrawList::new());
+    assert_eq!(text.register_font_bytes(ttf_noto_sans::REGULAR), 1);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([160., 120.])).with_text(&mut text, 1.));
+    assert!(tree.len() > 21_000);
     let observer = Arc::new(Visits::default());
     tree.set_observer(Some(observer.clone()));
     let mut frame = |tree: &UiTree, row| {

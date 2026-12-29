@@ -110,6 +110,31 @@ impl Scene {
     }
 }
 
+#[test]
+fn keyed_order_sort_reuses_all_rows_and_parks_after_layout() {
+    let source = r#"@fret(1)
+extern readonly orders: List<Int>
+export component Main() {
+    col &table {
+        for order in orders key order { row(h: 24px) { text(f"ID {order}") } }
+    }
+}
+"#;
+    let mut rows = (0..3000).map(UiValue::I64).collect::<Vec<_>>();
+    let mut scene = Scene::new(source, &[("orders", rows.clone().into())]);
+    scene.frame(0.);
+    let table = scene.node("table");
+    let mut expected = scene.tree.children(table).to_vec();
+    assert_eq!(expected.len(), 3000);
+    rows.reverse();
+    expected.reverse();
+    scene.set("orders", rows);
+    assert_eq!(scene.mount.last_flush_node_count(), 0);
+    assert_eq!(scene.tree.children(table), expected);
+    scene.frame(0.);
+    assert_eq!(scene.frame(0.).wake, WakeDemand::Parked);
+}
+
 const SAME_NODE: &str = r##"@fret(1)
 extern readonly offset: Length = "offset"
 extern readonly width: Length = "width"

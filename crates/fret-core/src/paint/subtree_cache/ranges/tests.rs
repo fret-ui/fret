@@ -714,3 +714,523 @@ fn ordinary_presentation_releases_scroll_stream_arenas() {
     assert_eq!((ranges.bounds.capacity(), ranges.bands.capacity()), (0, 0));
     assert!(ranges.stream.is_none());
 }
+
+const UNSNAPPED: UiSurface = UiSurface::Offscreen {
+    width: 160.,
+    height: 120.,
+    scale_factor: 1.,
+};
+
+#[test]
+fn restored_cap_ink_crosses_both_scroll_edges() {
+    use crate::{
+        semantics::{SemanticsNode, SemanticsRole},
+        text::{RichText, TextBoxTrim, TextStyle},
+    };
+    for (trim, rich, selectable) in [
+        (TextBoxTrim::CapAlphabetic, false, false),
+        (TextBoxTrim::Auto, false, false),
+        (TextBoxTrim::Auto, false, true),
+        (TextBoxTrim::CapAlphabetic, true, false),
+    ] {
+        let (mut tree, root, owner) = clipped_rows();
+        let id = tree.children(owner)[12];
+        let kind = if rich {
+            NodeKind::RichText(std::sync::Arc::new(RichText {
+                text: "Ég".into(),
+                ..Default::default()
+            }))
+        } else {
+            NodeKind::Text("Ég".into())
+        };
+        tree.set_kind(id, kind).unwrap();
+        tree.node_mut(id)
+            .unwrap()
+            .edit_style(|s| {
+                s.height = Length::Auto;
+                s.overflow_y = Overflow::Hidden;
+                s.text_color = Color::WHITE;
+            })
+            .unwrap();
+        tree.set_text_style(
+            id,
+            Some(TextStyle::default().with(|s| {
+                s.font_size = Length::Px(28.);
+                s.text_box_trim = trim;
+            })),
+        )
+        .unwrap();
+        if trim == TextBoxTrim::Auto {
+            tree.node_mut(owner)
+                .unwrap()
+                .set_semantics(Some(
+                    SemanticsNode::default().with(|s| s.role = SemanticsRole::Button),
+                ))
+                .unwrap();
+        }
+        tree.set_text_selectable(id, selectable);
+        let mut frame = CheckedFrame::default();
+        assert_eq!(frame.text.register_font_bytes(ttf_noto_sans::REGULAR), 1);
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([160., 120.]))
+                .for_surface(UNSNAPPED)
+                .with_text(&mut frame.text, 1.),
+        );
+        let rect = tree.bounds(id).unwrap();
+        // Paint the leaf directly so the reference bypasses both band and leaf culling.
+        let mut reference = DrawList::new();
+        frame.text.paint(
+            &tree,
+            root,
+            (id, rect, None),
+            (
+                tree.shaping_text_content(id).unwrap(),
+                1.,
+                tree.layout_font_size(root),
+                None,
+            ),
+            1.,
+            &mut reference,
+        );
+        assert_eq!(reference.glyphs().len(), 2);
+        let scissor = reference
+            .commands()
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCmd::PushClip(ClipShape::Box(clip)) => Some(clip.resolve(None).bounds),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            scissor.y < rect.y - 1. && scissor.y + scissor.height > rect.y + rect.height + 1.,
+            "{trim:?} {rect:?} {scissor:?}"
+        );
+        for scroll in [rect.y - 61., rect.y + rect.height + 1.] {
+            assert!(tree.set_scroll_offset(owner, [0., scroll]));
+            frame.draw(&tree, root);
+            assert_eq!(frame.out.glyphs(), reference.glyphs());
+            assert!(frame.cache.last_stats().culled_subtrees() > 40);
+        }
+    }
+}
+
+#[test]
+fn changing_fixed_trimmed_text_reindexes_ink_without_relayout() {
+    use crate::text::{TextBoxTrim, TextStyle};
+    let (mut tree, root, owner) = clipped_rows();
+    let id = tree.children(owner)[12];
+    tree.set_kind(id, NodeKind::Text("a".into())).unwrap();
+    tree.node_mut(id)
+        .unwrap()
+        .edit_style(|s| {
+            s.overflow_x = Overflow::Hidden;
+            s.overflow_y = Overflow::Hidden;
+        })
+        .unwrap();
+    tree.set_text_style(
+        id,
+        Some(TextStyle::default().with(|s| {
+            s.font_size = Length::Px(28.);
+            s.text_box_trim = TextBoxTrim::CapAlphabetic;
+            s.wrap = false;
+        })),
+    )
+    .unwrap();
+    let mut frame = CheckedFrame::default();
+    assert_eq!(frame.text.register_font_bytes(ttf_noto_sans::REGULAR), 1);
+    tree.layout(
+        LayoutPass::new(ViewportMetrics::new([160., 120.]))
+            .for_surface(UNSNAPPED)
+            .with_text(&mut frame.text, 1.),
+    );
+    let rect = tree.bounds(id).unwrap();
+    assert!(tree.set_scroll_offset(owner, [0., rect.y + rect.height + 1.]));
+    frame.draw(&tree, root);
+    tree.clear_dirty();
+    tree.set_text_decorative_fixed(id, "Ég").unwrap();
+    assert!(!tree.dirty_flags(id).contains(crate::DirtyFlags::LAYOUT));
+    frame.draw(&tree, root);
+    assert!(frame.cache.last_stats().indexed_nodes() > 0);
+    assert_eq!(frame.out.glyphs().len(), 2);
+}
+
+#[test]
+fn invalid_text_effects_leave_finite_ink_and_cull_distant_siblings() {
+    use crate::text::{TextShadow, TextStroke, TextStyle};
+    for (offset, width) in [
+        ([0., f32::NAN], 0.),
+        ([0., f32::INFINITY], f32::INFINITY),
+        ([f32::NAN, 999.], f32::NAN),
+        ([0., f32::MAX], f32::MAX),
+    ] {
+        let (mut tree, root, owner) = clipped_rows();
+        let id = tree.children(owner)[20];
+        tree.set_kind(id, NodeKind::Text("Ég".into())).unwrap();
+        tree.set_text_style(
+            id,
+            Some(TextStyle::default().with(|s| {
+                s.font_size = Length::Px(28.);
+                s.shadow = Some(TextShadow {
+                    offset,
+                    color: Color::WHITE,
+                });
+                s.stroke = Some(TextStroke {
+                    width,
+                    color: Color::WHITE,
+                });
+            })),
+        )
+        .unwrap();
+        let mut frame = CheckedFrame::default();
+        assert_eq!(frame.text.register_font_bytes(ttf_noto_sans::REGULAR), 1);
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([160., 120.]))
+                .for_surface(UNSNAPPED)
+                .with_text(&mut frame.text, 1.),
+        );
+        let rect = tree.bounds(id).unwrap();
+        let interval = tree.text_ink_interval(root, id, rect, 1., frame.text.font_scope(), None);
+        if width == f32::MAX {
+            assert_eq!(interval, None);
+        } else {
+            let [top, bottom] = interval.unwrap();
+            assert!(top.is_finite() && bottom.is_finite() && bottom - top < 200.);
+        }
+        assert!(tree.set_scroll_offset(owner, [0., rect.y + rect.height + 1.]));
+        frame.draw(&tree, root);
+        assert!(!frame.out.glyphs().is_empty());
+        assert!(frame.cache.last_stats().culled_subtrees() > 50);
+    }
+}
+
+#[test]
+fn redraw_without_snap_uses_animated_height_for_overflowing_text() {
+    use crate::{
+        FlipMode,
+        text::{TextBoxTrim, TextStyle, TextVerticalAlign},
+    };
+    let (mut tree, root, owner) = clipped_rows();
+    let id = tree.children(owner)[12];
+    tree.set_kind(id, NodeKind::Text("Ég".into())).unwrap();
+    tree.set_text_style(
+        id,
+        Some(TextStyle::default().with(|s| {
+            s.font_size = Length::Px(28.);
+            s.text_box_trim = TextBoxTrim::CapAlphabetic;
+        })),
+    )
+    .unwrap();
+    tree.set_text_vertical_align(id, Some(TextVerticalAlign::Bottom));
+    let mut frame = CheckedFrame::default();
+    assert_eq!(frame.text.register_font_bytes(ttf_noto_sans::REGULAR), 1);
+    let resize = |tree: &mut UiTree, text: &mut TextLayoutCache, height| {
+        tree.node_mut(id)
+            .unwrap()
+            .edit_style(|s| s.height = Length::Px(height))
+            .unwrap();
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([160., 120.]))
+                .for_surface(UNSNAPPED)
+                .with_text(text, 1.),
+        );
+    };
+    resize(&mut tree, &mut frame.text, 180.);
+    tree.set_layout_transition_with_mode(id, Some(LINEAR), FlipMode::Redraw);
+    resize(&mut tree, &mut frame.text, 20.);
+    assert!(tree.tick_animations(0.25));
+    assert!(tree.screen_snap(root).is_none());
+    let animated = tree.paint_bounds(id).unwrap();
+    assert!(animated.height > tree.bounds(id).unwrap().height + 80.);
+    assert!(tree.set_scroll_offset(owner, [0., animated.y + animated.height + 1.]));
+    frame.draw(&tree, root);
+    assert_eq!(frame.out.glyphs().len(), 2);
+}
+
+#[test]
+fn replayed_layout_keeps_its_text_envelope_after_a_third_width() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Vw(100.);
+            s.flex_direction = FlexDirection::Column;
+        }),
+    );
+    let id = tree
+        .spawn_child(
+            root,
+            NodeKind::Text("Order".into()),
+            NodeStyle::default().with(|s| s.width = Length::Percent(100.)),
+        )
+        .unwrap();
+    let mut text = TextLayoutCache::new();
+    assert_eq!(text.register_font_bytes(ttf_noto_sans::REGULAR), 1);
+    for width in [120., 180., 120., 240., 120.] {
+        tree.layout(LayoutPass::new(ViewportMetrics::new([width, 100.])).with_text(&mut text, 1.));
+        assert_eq!(tree.content_bounds(id).unwrap().width, width);
+        assert!(
+            tree.measured_text_envelope(root, id, width, 1., text.font_scope())
+                .is_some(),
+            "width {width}"
+        );
+    }
+    assert!(
+        tree.measured_text_envelope(root, id, 240., 1., text.font_scope())
+            .is_some()
+    );
+    assert!(
+        tree.measured_text_envelope(root, id, 180., 1., text.font_scope())
+            .is_none()
+    );
+}
+
+#[test]
+fn measured_text_tracks_content_width_scale_fonts_and_native_layout() {
+    let (mut tree, root, owner) = clipped_rows();
+    let id = tree.children(owner)[12];
+    tree.set_kind(id, NodeKind::Text("Order 0".into())).unwrap();
+    let mut frame = CheckedFrame::default();
+    frame.text.register_font_bytes(ttf_noto_sans::REGULAR);
+    let metrics = ViewportMetrics::new([160., 120.]);
+    let measured = |tree: &UiTree, text: &TextLayoutCache, scale| {
+        let width = tree.content_bounds(id).unwrap().width;
+        tree.measured_text_envelope(root, id, width, scale, text.font_scope())
+    };
+    tree.layout(LayoutPass::new(metrics).with_text(&mut frame.text, 1.));
+    let initial = measured(&tree, &frame.text, 1.).unwrap();
+    assert!(
+        tree.measured_text_envelope(root, id, 59., 1., frame.text.font_scope())
+            .is_none()
+    );
+    frame.draw(&tree, root);
+    assert!(measured(&tree, &frame.text, 2.).is_none());
+    paint::extract_draw_list(
+        &tree,
+        root,
+        &mut frame.text,
+        &mut frame.cache,
+        2.,
+        &mut frame.out,
+    );
+    assert!(frame.cache.last_stats().indexed_nodes() > 0);
+    tree.layout(LayoutPass::new(metrics).with_text(&mut frame.text, 2.));
+    assert!(measured(&tree, &frame.text, 2.).is_some());
+    paint::extract_draw_list(
+        &tree,
+        root,
+        &mut frame.text,
+        &mut frame.cache,
+        2.,
+        &mut frame.out,
+    );
+    frame.text.register_font_bytes(font_test_data::AHEM);
+    assert!(measured(&tree, &frame.text, 2.).is_none());
+    paint::extract_draw_list(
+        &tree,
+        root,
+        &mut frame.text,
+        &mut frame.cache,
+        2.,
+        &mut frame.out,
+    );
+    assert!(frame.cache.last_stats().indexed_nodes() > 0);
+    tree.layout(LayoutPass::new(metrics).with_text(&mut frame.text, 1.));
+    assert!(measured(&tree, &frame.text, 1.).is_some());
+    tree.node_mut(id)
+        .unwrap()
+        .set_text("Order 0 — Check delivery address...")
+        .unwrap();
+    assert!(measured(&tree, &frame.text, 1.).is_none());
+    tree.layout(LayoutPass::new(metrics).with_text(&mut frame.text, 1.));
+    assert!(measured(&tree, &frame.text, 1.).unwrap().block.height > initial.block.height);
+    tree.layout(
+        LayoutPass::new(metrics).with_measure(&mut |_, _, _, _, _| crate::layout::Size {
+            width: 60.,
+            height: 20.,
+        }),
+    );
+    assert!(measured(&tree, &frame.text, 1.).is_none());
+    frame.draw(&tree, root);
+
+    use crate::semantics::{SemanticsFlags, SemanticsNode};
+    tree.layout(LayoutPass::new(metrics).with_text(&mut frame.text, 1.));
+    assert!(measured(&tree, &frame.text, 1.).is_some());
+    tree.node_mut(owner)
+        .unwrap()
+        .set_semantics(Some(
+            SemanticsNode::default().with(|node| node.flags = SemanticsFlags::SECRET),
+        ))
+        .unwrap();
+    assert!(measured(&tree, &frame.text, 1.).is_none());
+    tree.layout(LayoutPass::new(metrics).with_text(&mut frame.text, 1.));
+    assert!(measured(&tree, &frame.text, 1.).is_none());
+    frame.draw(&tree, root);
+}
+
+#[test]
+fn order_table_bounds_paint_hit_and_warm_allocations() {
+    use crate::{
+        PseudoState,
+        observe::{CoreFrameStats, UiObserver},
+        text::TextStyle,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    #[derive(Default)]
+    struct Visits(AtomicUsize);
+    impl UiObserver for Visits {
+        fn on_frame(&self, stats: CoreFrameStats) {
+            self.0.store(stats.hit_visits, Ordering::Relaxed);
+        }
+    }
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.flex_direction = FlexDirection::Column;
+            s.width = Length::Px(640.);
+            s.height = Length::Px(720.);
+            s.overflow_y = Overflow::Scroll;
+        }),
+    );
+    for i in 0..3000 {
+        let row = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.flex_direction = FlexDirection::Row;
+                    s.height = Length::Px(72.);
+                    s.flex_shrink = 0.;
+                    s.background = Color::BLACK;
+                }),
+            )
+            .unwrap();
+        for (width, value) in [
+            (90., format!("ID {i}")),
+            (120., "Web store".into()),
+            (80., if i % 2 == 0 { "Open" } else { "Sent" }.into()),
+            (
+                180.,
+                format!("Order {i} — Check delivery address before sending the package..."),
+            ),
+        ] {
+            let label = tree
+                .spawn_child(
+                    row,
+                    NodeKind::Text(value.into()),
+                    NodeStyle::default().with(|s| {
+                        s.width = Length::Px(width);
+                        s.text_color = Color::WHITE;
+                    }),
+                )
+                .unwrap();
+            if width == 180. {
+                tree.set_text_style(
+                    label,
+                    Some(TextStyle::default().with(|s| s.max_lines = std::num::NonZeroU32::new(3))),
+                )
+                .unwrap();
+            }
+        }
+        for _ in 0..2 {
+            tree.spawn_child(
+                row,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| s.width = Length::Px(12.)),
+            )
+            .unwrap();
+        }
+    }
+    assert_eq!(tree.len(), 21_001);
+    let mut frame = CheckedFrame::default();
+    frame.text.register_font_bytes(ttf_noto_sans::REGULAR);
+    let layout = |tree: &mut UiTree, text: &mut TextLayoutCache| {
+        tree.layout(LayoutPass::new(ViewportMetrics::new([640., 720.])).with_text(text, 1.));
+    };
+    layout(&mut tree, &mut frame.text);
+    let labels = tree.children(tree.children(root)[0]);
+    let height = |id| {
+        tree.measured_text_envelope(
+            root,
+            id,
+            tree.content_bounds(id).unwrap().width,
+            1.,
+            frame.text.font_scope(),
+        )
+        .unwrap()
+        .block
+        .height
+    };
+    assert!(height(labels[3]) > height(labels[0]));
+    let observer = Arc::new(Visits::default());
+    tree.set_observer(Some(observer.clone()));
+    let draw = |tree: &UiTree, frame: &mut CheckedFrame| {
+        paint::extract_draw_list(
+            tree,
+            root,
+            &mut frame.text,
+            &mut frame.cache,
+            1.,
+            &mut frame.out,
+        );
+        let stats = frame.cache.last_stats();
+        assert!(
+            stats.visited_nodes() <= 120 && stats.culled_subtrees() >= 2950,
+            "{stats:?}"
+        );
+        assert!(
+            frame
+                .out
+                .commands()
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::GlyphRun { .. }))
+        );
+        stats.indexed_nodes()
+    };
+    frame.cache.set_verify_cache(true);
+    assert_eq!(draw(&tree, &mut frame), tree.len());
+    assert_eq!(draw(&tree, &mut frame), 0);
+    let hover = |tree: &mut UiTree, row, active| {
+        tree.set_pseudo_state(row, PseudoState::HOVERED, active);
+        tree.node_mut(row)
+            .unwrap()
+            .set_background(if active { Color::WHITE } else { Color::BLACK })
+            .unwrap();
+    };
+    let first = tree.children(root)[0];
+    hover(&mut tree, first, true);
+    assert_eq!(draw(&tree, &mut frame), 0);
+    assert!(tree.set_scroll_offset(root, [0., 1500. * 72.]));
+    assert_eq!(draw(&tree, &mut frame), 0);
+    let mut order = tree.children(root).to_vec();
+    order.reverse();
+    tree.reorder_children(root, &order).unwrap();
+    layout(&mut tree, &mut frame.text);
+    assert_eq!(draw(&tree, &mut frame), tree.len());
+    // Reordering can preserve an anchor from the previous viewport.
+    let _ = tree.set_scroll_offset(root, [0., 1500. * 72.]);
+    assert_eq!(tree.hit_test(root, [550., 24.]), Some(order[1500]));
+    tree.observe_frame(&frame.out);
+    let hits = observer.0.load(Ordering::Relaxed);
+    tree.set_observer(None);
+    assert!((1..=80).contains(&hits), "{hits} hit visits");
+
+    // The independent reference clones the list. Measure only the production path.
+    frame.cache.set_verify_cache(false);
+    let mut cycle = || {
+        for active in [true, false] {
+            hover(&mut tree, order[1501], active);
+            assert_eq!(draw(&tree, &mut frame), 0);
+            assert!(
+                tree.set_scroll_offset(root, [0., if active { 1501. * 72. } else { 1500. * 72. }])
+            );
+            assert_eq!(draw(&tree, &mut frame), 0);
+        }
+    };
+    cycle();
+    let counts = allocation_counter::measure(cycle);
+    assert_eq!((counts.count_total, counts.bytes_total), (0, 0));
+}

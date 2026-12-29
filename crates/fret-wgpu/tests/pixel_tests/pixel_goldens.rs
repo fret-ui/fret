@@ -368,3 +368,92 @@ fn sprite_atlases_preserve_blending_and_reuse_the_bound_texture() {
     assert_eq!((after.pipeline_updates, after.scissor_updates), (2, 0));
     gpu_harness::capture_artifact("sprites.png", size, &pixels);
 }
+
+#[test]
+fn translated_rows_and_status_labels_preserve_batches() {
+    use fret_render::{Affine2d, DrawCmd, Rect};
+    let gpu = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&gpu.1, &gpu.0).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut check = |name, list: &DrawList, size, quads, glyphs, limit| {
+        let stats = prepare(&mut renderer, &mut state, &gpu.2, list, size, 1.);
+        assert_eq!(
+            (stats.quad_instances, stats.glyph_instances),
+            (quads, glyphs)
+        );
+        assert_eq!(
+            stats.batch_breaks.count(BatchBreakReason::TransformChange),
+            0
+        );
+        assert!(
+            stats.draw_calls <= limit,
+            "{name} prepared {} draws",
+            stats.draw_calls
+        );
+        let (pixels, record) = render(&gpu, &renderer, &state, size);
+        assert!((1..=u64::from(limit)).contains(&record.draw_calls));
+        assert!(pixels.iter().any(|pixel| pixel[0] == 255));
+        gpu_harness::capture_artifact(name, size, &pixels);
+        pixels
+    };
+    let mut list = DrawList::new();
+    let row_text =
+        [('I', 12.), ('D', 18.), ('4', 34.), ('2', 44.)].map(|(ch, x)| glyph(7, ch, 14, x, 17.));
+    for i in 0..40 {
+        list.push_transform(Affine2d::translation([0., i as f32 * 24.]).matrix());
+        list.push_quad(
+            Rect::new(0., 0., 200., 23.),
+            Color::from_linear(0.04, 0.1, 0.18, 1.),
+            Default::default(),
+            1.,
+            Default::default(),
+        );
+        list.push_glyph_run(&row_text, Color::WHITE);
+        list.push(DrawCmd::PopTransform);
+    }
+    let rows = check("translated-rows.png", &list, [200, 960], 40, 160, 2);
+    let last = &rows[936 * 200..];
+    assert_ne!(last[10 * 200 + 100], last[23 * 200 + 100]);
+    assert!(last.iter().any(|pixel| pixel[0] == 255));
+
+    let damage = [
+        glyph(7, '-', 16, 0., 18.),
+        glyph(7, '2', 16, 7., 18.),
+        glyph(7, '4', 16, 17., 18.),
+    ];
+    let mut previous = None;
+    for tick in 0..2 {
+        list.clear();
+        for i in 0..40 {
+            let y = 6. + i as f32 * 12.;
+            for (width, color) in [
+                (120., Color::from_linear(0.04, 0.1, 0.18, 1.)),
+                (
+                    30. + (i * 17 % 90) as f32,
+                    Color::from_linear(0.05, 0.65, 0.38, 1.),
+                ),
+            ] {
+                list.push_quad(
+                    Rect::new(6., y, width, 8.),
+                    color,
+                    Default::default(),
+                    1.,
+                    Default::default(),
+                );
+            }
+        }
+        let seconds = tick as f32 / 120.;
+        for i in 0..128 {
+            let x = 150. + (i % 8) as f32 * 48.;
+            let y = 6. + (i / 8) as f32 * 30. - seconds * 120.;
+            list.push_transform(Affine2d::translation([x, y]).matrix());
+            list.push_glyph_run(&damage, Color::WHITE);
+            list.push(DrawCmd::PopTransform);
+        }
+        let pixels = check("status-and-damage.png", &list, [534, 488], 80, 384, 3);
+        if let Some(first) = previous {
+            assert!(first != pixels, "damage labels did not move");
+        }
+        previous = Some(pixels);
+    }
+}

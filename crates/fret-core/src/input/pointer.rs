@@ -2128,6 +2128,96 @@ impl UiTree {
         root: NodeId,
         event: PointerInput<'_>,
         path: &mut InputPath,
+        filters: InputFilters<'_, '_>,
+    ) -> InputResponse {
+        let wheel = matches!(
+            event.phase,
+            PointerPhase::Wheel(..) | PointerPhase::TrackpadScroll(..)
+        );
+        let revision = self.scroll_revision();
+        let response = self.route_pointer_inner::<TRACE>(root, event, path, filters);
+        if wheel {
+            self.refresh_held_text_selection_after_scroll(root, revision);
+        }
+        response
+    }
+
+    fn refresh_held_text_selection_after_scroll(&mut self, root: NodeId, revision: u64) {
+        self.refresh_scrolled_selections(Some(root), revision);
+    }
+
+    // Motion ticks can commit scroll offsets on multiple surfaces at once.
+    pub(crate) fn refresh_scrolled_selections(&mut self, surface: Option<NodeId>, revision: u64) {
+        if self.scroll_revision() == revision {
+            return;
+        }
+        // Scroll samples can come from a different device than the held press.
+        for index in 0..self.input.captures.len() {
+            let capture = self.input.captures[index].route;
+            let pointer = (capture.device, capture.spec.id);
+            let root = capture.surface;
+            if surface.is_some_and(|id| id != root)
+                || capture.press.is_none()
+                || !self.capture_allows_drag_scroll(capture)
+            {
+                continue;
+            }
+            let Some(point) = capture.point else { continue };
+            let Some(target) = self.selection_drag_target(root, pointer, capture.spec.target)
+            else {
+                continue;
+            };
+            // A held caret can cross into another scrollport before it has
+            // a nonempty document selection. Resolve from the live anchor.
+            let scope = self.drag_document_scope(target);
+            if self.scroll_changes_since(revision).is_none_or(|mut moved| {
+                moved.any(|node| {
+                    node != target
+                        && (self.is_within(target, node)
+                            || scope.is_some_and(|scope| {
+                                self.is_within(node, scope) || self.is_within(scope, node)
+                            }))
+                })
+            }) {
+                self.refresh_text_selection_point(target, pointer, point);
+            }
+        }
+    }
+
+    fn drag_document_scope(&self, target: NodeId) -> Option<NodeId> {
+        use crate::semantics::SemanticsFlags;
+        if self.text_selection_scopes.is_empty()
+            || !self.is_text_selectable(target)
+            || self.is_text_selection_scope(target)
+            || self.is_text_input(target)
+            || self.is_text_editing(target)
+            || self
+                .semantic_flags(target)
+                .intersects(SemanticsFlags::SECRET | SemanticsFlags::HIDDEN)
+        {
+            return None;
+        }
+        // selection_drag_target already validated the focused text occupant.
+        let mut scope = None;
+        for parent in std::iter::successors(self.parent(target), |&id| self.parent(id)) {
+            if self.is_text_input(parent)
+                || self.is_text_editing(parent)
+                || !self.eligibility(parent).is_painted()
+            {
+                return None;
+            }
+            if scope.is_none() && self.is_text_selection_scope(parent) {
+                scope = Some(parent);
+            }
+        }
+        scope
+    }
+
+    fn route_pointer_inner<const TRACE: bool>(
+        &mut self,
+        root: NodeId,
+        event: PointerInput<'_>,
+        path: &mut InputPath,
         mut filters: InputFilters<'_, '_>,
     ) -> InputResponse {
         use PointerPhase::*;
@@ -3238,6 +3328,7 @@ impl UiTree {
             return WheelBubbleOutcome::Settled { consumed: false };
         }
         let seat = self.seat_for_input(event, device);
+        let revision = self.scroll_revision();
         let sample = self.resume_controller_sample(root, child, device, pointer.id);
         let previous = self.set_wheel_device(device);
         let result = self.with_pointer_input_origin(root, seat, device, pointer.id, |tree| {
@@ -3294,6 +3385,7 @@ impl UiTree {
         });
         self.restore_scroll_sample(sample);
         self.set_wheel_device(previous);
+        self.refresh_held_text_selection_after_scroll(root, revision);
         result
     }
 

@@ -1696,11 +1696,23 @@ impl Solve<'_> {
             _ => {
                 let (resolved, calcs) = (&*self.styles, self.layout_calcs);
                 let style = resolved.solver_style(node, self.nodes[node].style, self.root);
+                let envelope_slot = if input.run_mode == RunMode::PerformLayout
+                    && self.native_text
+                    && matches!(self.kinds[node], NodeKind::Text(_))
+                    && self.reveals_absent(node)
+                {
+                    self.caches
+                        .entries
+                        .next_final_slot(self.nodes[node].cache_id)
+                } else {
+                    0
+                };
                 (self.measure)(
                     input,
                     super::LeafProbe {
                         id: node,
                         validating: false,
+                        envelope_slot,
                         flags: self.nodes[node].flags,
                         single_lines: &mut self.caches.single_lines,
                     },

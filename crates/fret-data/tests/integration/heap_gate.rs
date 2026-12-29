@@ -247,6 +247,10 @@ fn mounted_authored_tree_heap() {
     let compact_heap = mounted_heap(compact);
     let dense_heap = mounted_heap(dense);
     assert_eq!(
+        compact_heap.columns["layout.measured_text_envelopes"], 0,
+        "box-only layouts must not allocate text envelopes"
+    );
+    assert_eq!(
         compact_heap, dense_heap,
         "CST trivia affected retained heap"
     );

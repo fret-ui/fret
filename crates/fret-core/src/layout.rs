@@ -22,8 +22,8 @@ use crate::runtime::{
 };
 use crate::semantics::{A11yChanges, ControlSemantics, SemanticsNode, SemanticsRole};
 use crate::text::{
-    FirstLine, ResolvedTextStyle, TextContent, TextEditState, TextLayoutCache, TextPresentation,
-    TextStyle, TextVerticalAlign,
+    FirstLine, ResolvedTextStyle, TextBlock, TextContent, TextEditState, TextLayoutCache,
+    TextPresentation, TextStyle, TextVerticalAlign,
 };
 use crate::tree::{
     DirtyFlags, KindColumn, NodeId, NodeKind, NodeLinks, UiTree, accessors, records,
@@ -1418,7 +1418,31 @@ impl StyleColumns {
 
 type MeasureKey = (NodeId, [Option<u32>; 2], [u64; 2]);
 type LeafMeasurement = (SolverSize<f32>, Option<FirstLine>);
-type LeafMeasurements = FxHashMap<MeasureKey, LeafMeasurement>;
+// PerformLayout can reuse a size query without resolving the style a second time.
+type LeafMeasurements = FxHashMap<MeasureKey, (LeafMeasurement, Option<f32>)>;
+
+// Only plain, unedited text with default presentation and bounded ink is retained.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MeasuredTextEnvelope {
+    content_width_bits: u32,
+    pub(crate) block: TextBlock,
+    pub(crate) margin: f32,
+}
+
+const _: () = assert!(size_of::<MeasuredTextEnvelope>() == 16);
+
+// A leaf can replay either of its last two final layouts without invoking
+// the measure callback. Keep both widths so reversing a resize stays bounded.
+#[derive(Debug)]
+struct TextEnvelopes([MeasuredTextEnvelope; 2]);
+
+impl TextEnvelopes {
+    fn at_width(&self, width: f32) -> Option<MeasuredTextEnvelope> {
+        self.0
+            .into_iter()
+            .find(|entry| entry.content_width_bits == width.to_bits())
+    }
+}
 
 struct LeafMeasureInput<'a> {
     id: NodeId,
@@ -1437,6 +1461,7 @@ struct LeafProbe<'a> {
     id: NodeId,
     flags: LayoutFlags,
     validating: bool,
+    envelope_slot: usize,
     single_lines: &'a mut SparseSecondaryMap<NodeId, LeafMeasurement>,
 }
 
@@ -1448,17 +1473,16 @@ fn single_line_candidate(text: Option<TextContent<'_>>, style: ResolvedTextStyle
         && style.direction == crate::text::TextDirection::Ltr
         && style.max_lines.is_none()
         && style.text_overflow == crate::text::TextOverflow::Clip
-        && style.text_effect.is_none()
         && style.text_modifier_range.is_none()
         && style.shadow.is_none()
         && style.stroke.is_none()
-        && style.decoration == Default::default()
         && style.letter_spacing >= 0.
         && style.word_spacing >= 0.
         && style.reveal == crate::text::RevealLimit::All
 }
 
 struct LeafSources<'a> {
+    envelopes: &'a mut FxHashMap<NodeId, TextEnvelopes>,
     native_text: bool,
     kinds: &'a KindColumn,
     links: &'a SlotMap<NodeId, NodeLinks>,
@@ -1474,7 +1498,7 @@ struct LeafSources<'a> {
 
 impl LeafSources<'_> {
     fn layout(
-        &self,
+        &mut self,
         input: taffy::LayoutInput,
         probe: LeafProbe<'_>,
         style: &SolverStyle,
@@ -1499,6 +1523,7 @@ impl LeafSources<'_> {
             (None, None)
         };
         let mut first_line = None;
+        let mut measured_ink = None;
         let intrinsic = |known: SolverSize<Option<f32>>, mut space: SolverSize<SolverSpace>| {
             let plain = self.native_text && matches!(kind, NodeKind::Text(_));
             if plain
@@ -1509,7 +1534,7 @@ impl LeafSources<'_> {
             }
             let bits = [known.width, known.height].map(|value| value.map(f32::to_bits));
             let key = (id, bits, [space.width, space.height].map(space_key));
-            let (size, line) = *measures.entry(key).or_insert_with(|| {
+            let ((size, line), margin) = *measures.entry(key).or_insert_with(|| {
                 // Keep the unconstrained content measurement, never a stretched
                 // border box. Taffy still computes padding and clamps each probe.
                 let authored = TextStyle::defaulted(self.styles.get(id));
@@ -1539,13 +1564,28 @@ impl LeafSources<'_> {
                 } else {
                     TextPresentation::default()
                 };
-                let reusable = plain
-                    && !probe.validating
+                let safe = plain
                     && edit.is_none()
                     && known.height.is_none()
                     && presentation == TextPresentation::default()
-                    && !self.kinds.has_leaf_ink_effects(id)
-                    && single_line_candidate(text, style);
+                    && style.text_effect.is_none()
+                    && style.decoration == Default::default()
+                    && !self.kinds.has_leaf_ink_effects(id);
+                let margin = safe
+                    .then(|| {
+                        // Match run paint. Even finite components can overflow in sum.
+                        let shadow = style
+                            .shadow
+                            .filter(|s| s.offset.into_iter().all(f32::is_finite))
+                            .map_or(0., |s| s.offset[1].abs());
+                        let stroke = style
+                            .stroke
+                            .filter(|s| s.width.is_finite() && s.width > 0.)
+                            .map_or(0., |s| s.width);
+                        2. * style.font_size.max(DEFAULT_ROOT_FONT_SIZE) + shadow + stroke
+                    })
+                    .filter(|margin| margin.is_finite());
+                let reusable = safe && !probe.validating && single_line_candidate(text, style);
                 if reusable
                     && let SolverSpace::Definite(width) = space.width
                     && let Some(&(mut natural, line)) = probe.single_lines.get(id)
@@ -1553,9 +1593,9 @@ impl LeafSources<'_> {
                     && known.width.is_none_or(|w| w >= natural.width)
                 {
                     natural.width = known.width.unwrap_or(natural.width);
-                    return (natural, line);
+                    return ((natural, line), margin);
                 }
-                measure(LeafMeasureInput {
+                let measured = measure(LeafMeasureInput {
                     id,
                     kind,
                     text,
@@ -1566,15 +1606,21 @@ impl LeafSources<'_> {
                     placeholder: presentation.layout_placeholder(edit, semantic),
                     has_editor: edit.is_some(),
                     single_lines: reusable.then_some(&mut *probe.single_lines),
-                })
+                });
+                (measured, margin)
             });
+            measured_ink = margin.map(|margin| (known.width, space.width, margin));
             first_line = line;
             size.map(|extent| node::solver_length(extent, true))
         };
         let mut output = compute_leaf_layout(input, style, calc, intrinsic);
-        if input.run_mode == taffy::RunMode::PerformLayout
-            && let Some(line) = first_line
-        {
+        if input.run_mode == taffy::RunMode::PerformLayout {
+            let Some(line) = first_line else {
+                if matches!(kind, NodeKind::Text(_)) {
+                    self.envelopes.remove(&id);
+                }
+                return output;
+            };
             use taffy::ResolveOrZero;
             let edges = style
                 .padding()
@@ -1586,6 +1632,27 @@ impl LeafSources<'_> {
                 Rect::new(0.0, 0.0, output.size.width, output.size.height),
                 Edges::from_solver(edges),
             );
+            if let Some((known, available, margin)) = measured_ink
+                && (known == Some(content.width)
+                    || available == SolverSpace::Definite(content.width)
+                    || probe.single_lines.get(id).is_some_and(|(natural, _)| {
+                        content.width >= natural.width
+                            && known.is_none_or(|w| w >= natural.width)
+                            && matches!(available, SolverSpace::Definite(w) if w >= natural.width)
+                    }))
+            {
+                let next = MeasuredTextEnvelope {
+                    content_width_bits: content.width.to_bits(),
+                    block: line.block,
+                    margin,
+                };
+                self.envelopes
+                    .entry(id)
+                    .or_insert(TextEnvelopes([next; 2]))
+                    .0[probe.envelope_slot] = next;
+            } else {
+                self.envelopes.remove(&id);
+            }
             let align = TextVerticalAlign::resolve(self.alignment.get(id), edit, || {
                 SemanticsRole::effective(semantic, self.controls.get(id)).optical_scope()
                     == Some(true)
@@ -1654,6 +1721,7 @@ pub(crate) struct LayoutState {
     solve_roots: FxHashSet<NodeId>,
     contents_refresh: FxHashSet<NodeId>,
     measures: LeafMeasurements,
+    measured_text_envelopes: FxHashMap<NodeId, TextEnvelopes>,
 }
 
 #[derive(Debug, Default)]
@@ -1861,6 +1929,11 @@ impl LayoutState {
         );
         release_column(record, "layout.solve_roots", self.solve_roots);
         release_column(record, "layout.measures", self.measures);
+        release_column(
+            record,
+            "layout.measured_text_envelopes",
+            self.measured_text_envelopes,
+        );
     }
 
     accessors! {
@@ -1870,6 +1943,7 @@ impl LayoutState {
             self.nodes.get(node).and_then(|node| node.direction).unwrap_or(self.root_direction);
         pub(crate) fn invalidate(&mut self, id: NodeId, flags: DirtyFlags) -> () = {
             if flags.contains(DirtyFlags::LAYOUT) && !self.is_exiting(id) {
+                self.invalidate_text_envelope(id);
                 self.nodes.mark_pending_path(id, true);
                 let pending = self.pending.entry(id).or_default();
                 pending.style |= flags.contains(DirtyFlags::STYLE);
@@ -1897,6 +1971,10 @@ impl LayoutState {
             if (layout.size.width, layout.size.height) != (bounds.width, bounds.height) { return None; }
             Some(scroll::layout_scroll_limit(&layout, scale_factor))
         };
+    }
+
+    pub(crate) fn invalidate_text_envelope(&mut self, id: NodeId) {
+        self.measured_text_envelopes.remove(&id);
     }
 
     fn is_exiting(&self, id: NodeId) -> bool {
@@ -2031,6 +2109,7 @@ impl LayoutState {
             self.styles.remove(id, node.style);
             self.caches.remove(id, &mut node);
         }
+        self.measured_text_envelopes.remove(&id);
         self.children.remove(id);
         if !self.flattened.is_empty() {
             self.flattened.remove(id);
@@ -2437,6 +2516,7 @@ impl LayoutState {
                 .copied()
                 .unwrap_or_default();
             if resolved.sync_reveal(id, nodes[id].style, styles.reveal(id), start, parent_axis) {
+                self.measured_text_envelopes.remove(&id);
                 self.caches.clear(id, &mut nodes[id]);
             }
         }
@@ -2456,6 +2536,7 @@ impl LayoutState {
                     && self.caches.contained.contains_key(node)
                     && nodes.baseline_dependency(node);
                 let entry = &mut nodes[node];
+                self.measured_text_envelopes.remove(&node);
                 self.caches.clear(node, entry);
                 next = entry.parent;
                 if !resize
@@ -2481,6 +2562,7 @@ impl LayoutState {
             let mut parent = nodes[local].parent;
             while let Some(id) = parent.filter(|id| !solve_roots.contains(id)) {
                 let entry = &mut nodes[id];
+                self.measured_text_envelopes.remove(&id);
                 self.caches.clear(id, entry);
                 parent = entry.parent;
             }
@@ -2764,17 +2846,9 @@ impl UiTree {
         outer: Rect,
         font_size: f32,
     ) -> (Rect, ResolvedTextStyle<'_>) {
-        let state = &self.layout;
-        let layout = state.nodes[id].measured;
-        let outer = state.reveal_natural_boxes.get(id).map_or(outer, |natural| {
-            Rect::new(outer.x, outer.y, natural.size.width, natural.size.height)
-        });
-        let bounds = inset_rect(
-            outer,
-            Edges::from_solver(layout.padding) + self.viewport_insets(id),
-        );
+        let bounds = self.text_content_bounds_in(id, outer);
         let style = TextStyle::defaulted(self.text_style(id)).resolve(
-            state.direction(id),
+            self.layout.direction(id),
             self.root_locale.as_ref(),
             font_size,
         );
@@ -2788,6 +2862,35 @@ impl UiTree {
         let style = self.kinds.resolve_text_leaf(id, style);
         let style = self.resolve_text_paint(id, style);
         (bounds, style)
+    }
+
+    pub(crate) fn text_content_bounds_in(&self, id: NodeId, outer: Rect) -> Rect {
+        let outer = self
+            .layout
+            .reveal_natural_boxes
+            .get(id)
+            .map_or(outer, |natural| {
+                Rect::new(outer.x, outer.y, natural.size.width, natural.size.height)
+            });
+        self.content_in_box(id, outer)
+    }
+
+    pub(crate) fn measured_text_envelope(
+        &self,
+        root: NodeId,
+        id: NodeId,
+        width: f32,
+        scale: f32,
+        fonts: FontScope,
+    ) -> Option<MeasuredTextEnvelope> {
+        let (measured_fonts, raster, _) = self.layout.surface(Some(root)).text_input?;
+        if measured_fonts != fonts || raster.to_bits() != scale.to_bits() {
+            return None;
+        }
+        self.layout
+            .measured_text_envelopes
+            .get(&id)?
+            .at_width(width)
     }
 
     /// Content box in layout coordinates before visual transforms and scrolling.
@@ -3722,8 +3825,9 @@ fn check_leaf_measurements(
 ) {
     let layout = &mut tree.layout;
     let resolved = &layout.styles;
-    let leaves = LeafSources {
+    let mut leaves = LeafSources {
         native_text: layout.surface(scope.surface).text_input.is_some(),
+        envelopes: &mut layout.measured_text_envelopes,
         kinds: &tree.kinds,
         links: &tree.links,
         styles: &tree.text_styles,
@@ -3756,12 +3860,18 @@ fn check_leaf_measurements(
         let calc = |handle, basis| resolved.calc(&tree.styles.calcs, handle, basis);
         // A content edit may preserve the old probes while changing natural width.
         layout.caches.single_lines.remove(id);
+        leaves.envelopes.remove(&id);
+        // Validation replays finals in cache order without touching the clock.
+        let mut final_slot = 0;
         work.stable_measure = layout.caches.measures_as_before(node, |input| {
+            let envelope_slot = final_slot;
+            final_slot += usize::from(input.run_mode == taffy::RunMode::PerformLayout);
             leaves.layout(
                 input,
                 LeafProbe {
                     id,
                     validating: true,
+                    envelope_slot,
                     flags: node.flags,
                     single_lines: &mut Default::default(),
                 },
@@ -3916,6 +4026,7 @@ fn layout_surface(
             let layout = &mut tree.layout;
             let mut enclosing = root;
             while let Some(id) = layout.nodes[enclosing].parent {
+                layout.measured_text_envelopes.remove(&id);
                 layout.caches.clear(id, &mut layout.nodes[id]);
                 enclosing = id;
             }
@@ -4288,7 +4399,8 @@ fn solve_layout_root(
             height: tighter(intrinsic.height, caps.height),
         });
     }
-    let leaves = LeafSources {
+    let mut leaves = LeafSources {
+        envelopes: &mut layout.measured_text_envelopes,
         native_text,
         kinds: &tree.kinds,
         links: &tree.links,
@@ -4300,12 +4412,6 @@ fn solve_layout_root(
         controls: &tree.control_semantics,
         locale: tree.root_locale.as_ref(),
         viewport: metrics,
-    };
-    let mut leaf = |input,
-                    probe: LeafProbe<'_>,
-                    style: &SolverStyle,
-                    calc: &dyn Fn(CalcHandle, f32) -> f32| {
-        leaves.layout(input, probe, style, calc, measures, measure)
     };
     let overlay_size = placement
         .and_then(|placement| placement.overlay_size)
@@ -4341,6 +4447,7 @@ fn solve_layout_root(
         available = inner.map(|value| SolverSpace::Definite(node::solver_length(value, true)));
     }
     if parent.is_none() && resolved.set_split_width(root, nodes[root].style, None) {
+        leaves.envelopes.remove(&root);
         caches.clear(root, &mut nodes[root]);
     }
     if resolved.prepare_popup(
@@ -4354,6 +4461,7 @@ fn solve_layout_root(
         }),
         &tree.styles.calcs,
     ) {
+        leaves.envelopes.remove(&root);
         caches.clear(root, &mut nodes[root]);
     }
     let contained = caches.contained.get(root).copied();
@@ -4366,6 +4474,12 @@ fn solve_layout_root(
     // The correction can reflow content across the threshold again. Publish that correction
     // without applying another visibility change during this solve.
     for probe in [true, false] {
+        let mut leaf = |input,
+                        probe: LeafProbe<'_>,
+                        style: &SolverStyle,
+                        calc: &dyn Fn(CalcHandle, f32) -> f32| {
+            leaves.layout(input, probe, style, calc, measures, measure)
+        };
         let mut solve = Solve {
             native_text,
             nodes,
@@ -4416,6 +4530,7 @@ fn solve_layout_root(
             });
             let mut next = Some(id);
             while let Some(id) = next {
+                leaves.envelopes.remove(&id);
                 caches.clear(id, &mut nodes[id]);
                 next = (id != root).then_some(nodes[id].parent).flatten();
             }

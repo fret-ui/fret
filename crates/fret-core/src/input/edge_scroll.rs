@@ -360,16 +360,26 @@ impl UiTree {
         }
     }
 
+    pub(super) fn capture_allows_drag_scroll(&self, capture: Capture) -> bool {
+        !capture.spec.pointer_lock
+            && capture.touch_scroll.is_none()
+            && self.window_has_focus(capture.surface)
+            && self.capture_available(capture)
+            && match capture.mode {
+                CaptureMode::GestureEdit(id, _) => {
+                    self.input.arena.sequence(id).is_some_and(|sequence| {
+                        !matches!(
+                            sequence.phase,
+                            SequencePhase::Ended | SequencePhase::Cancelled
+                        )
+                    })
+                }
+                _ => true,
+            }
+    }
+
     fn capture_edge_route(&self, capture: Capture) -> Option<CaptureEdgeRoute> {
-        if capture.spec.pointer_lock
-            || capture.touch_scroll.is_some()
-            || !self.window_has_focus(capture.surface)
-            || !self.capture_available(capture)
-            || matches!(capture.mode, CaptureMode::GestureEdit(id, _)
-            if self.input.arena.sequence(id).is_none_or(|sequence| {
-                matches!(sequence.phase, SequencePhase::Ended | SequencePhase::Cancelled)
-            }))
-        {
+        if !self.capture_allows_drag_scroll(capture) {
             return None;
         }
         if let Some(override_entry) = capture.edge_scroll {

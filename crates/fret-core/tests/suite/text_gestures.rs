@@ -198,8 +198,7 @@ fn read_only_text_can_drag_copy_and_autoscroll_until_release() {
     }
 }
 
-#[test]
-fn drag_selection_scrolls_the_outer_viewport_past_its_edge_band() {
+fn scrollable_selection() -> (UiTree, NodeId, NodeId, TextLayoutCache) {
     let mut tree = UiTree::new();
     let root = tree.spawn(
         NodeKind::Box,
@@ -221,7 +220,314 @@ fn drag_selection_scrolls_the_outer_viewport_past_its_edge_band() {
         )
         .unwrap();
     tree.set_text_selectable(editor, true);
-    let _text = view(&mut tree);
+    let text = view(&mut tree);
+    (tree, root, editor, text)
+}
+
+#[test]
+fn held_selection_follows_wheel_and_locked_trackpad_scroll() {
+    use fret_core::input::ScrollPhase;
+    let (mut tree, root, editor, mut text) = scrollable_selection();
+    let (held, delta) = hold_first_line(&mut tree, root, editor, &mut text);
+    for (index, phase) in [
+        PointerPhase::Wheel(delta, Modifiers::default()),
+        PointerPhase::TrackpadScroll(delta, Modifiers::default(), ScrollPhase::Started),
+        PointerPhase::TrackpadScroll(delta, Modifiers::default(), ScrollPhase::Moved),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            tree.dispatch(root, phase.at(PointerId::Mouse, held), Default::default())
+                .consumed
+        );
+        assert!((tree.scroll_offset(root)[1] - delta[1] * (index + 1) as f32).abs() < 0.01);
+        assert_eq!(
+            tree.selected_range_utf16(editor),
+            Some(Utf16Range::new(0, 5 * (index + 2)))
+        );
+    }
+}
+
+fn hold_drag(tree: &mut UiTree, root: NodeId, start: [f32; 2], held: [f32; 2]) {
+    let delta = [held[0] - start[0], held[1] - start[1]];
+    for (phase, point) in [
+        (PointerPhase::Down(PointerButton::Primary), start),
+        (PointerPhase::Move(delta), held),
+    ] {
+        assert!(
+            tree.dispatch(root, phase.at(PointerId::Mouse, point), Default::default())
+                .consumed
+        );
+    }
+    assert!(tree.pointer_capture(PointerId::Mouse).is_some());
+}
+
+fn hold_first_line(
+    tree: &mut UiTree,
+    root: NodeId,
+    editor: NodeId,
+    text: &mut TextLayoutCache,
+) -> ([f32; 2], [f32; 2]) {
+    let start = at(tree, editor, 0, text);
+    let held = at(tree, editor, 5, text);
+    hold_drag(tree, root, start, held);
+    assert_eq!(
+        tree.selected_range_utf16(editor),
+        Some(Utf16Range::new(0, 5))
+    );
+    (held, [0., held[1] - start[1]])
+}
+
+#[test]
+fn held_selection_only_tracks_committed_trackpad_deltas() {
+    use fret_core::ScrollPhase;
+    for terminal in [ScrollPhase::Ended, ScrollPhase::Cancelled] {
+        let (mut tree, root, editor, mut text) = scrollable_selection();
+        let (held, delta) = hold_first_line(&mut tree, root, editor, &mut text);
+        for phase in [ScrollPhase::Started, terminal] {
+            let event = PointerPhase::TrackpadScroll(delta, Modifiers::default(), phase)
+                .at(PointerId::Mouse, held);
+            let _ = tree.dispatch(root, event, Default::default());
+        }
+        let lines = if terminal == ScrollPhase::Ended { 2 } else { 1 };
+        assert!((tree.scroll_offset(root)[1] - lines as f32 * delta[1]).abs() < 0.01);
+        assert_eq!(
+            tree.selected_range_utf16(editor),
+            Some(Utf16Range::new(0, 5 * (lines + 1)))
+        );
+    }
+}
+
+#[test]
+fn held_selection_follows_bubbled_wheel_and_glide_ticks() {
+    use fret_core::{InputDeviceId, WheelBubbleOutcome, input::ControlKeys};
+    for glide in [false, true] {
+        let (mut tree, root, editor, mut text) = scrollable_selection();
+        tree.set_wheel_glide(root, glide);
+        tree.set_control_keys(editor, ControlKeys::WHEEL);
+        let (held, delta) = hold_first_line(&mut tree, root, editor, &mut text);
+        let event = PointerPhase::Wheel(delta, Modifiers::default()).at(PointerId::Mouse, held);
+        let response = tree.dispatch(root, event.clone(), Default::default());
+        assert_eq!(response.target, Some(editor));
+        assert_eq!(tree.scroll_offset(root), [0.; 2]);
+        assert_eq!(
+            tree.bubble_wheel_after(root, InputDeviceId::DEFAULT, &event, editor, delta),
+            WheelBubbleOutcome::Settled { consumed: true }
+        );
+        if glide {
+            assert_eq!(
+                tree.selected_range_utf16(editor),
+                Some(Utf16Range::new(0, 5))
+            );
+            let _ = tree.tick_animations(1.);
+        }
+        assert!((tree.scroll_offset(root)[1] - delta[1]).abs() < 0.01);
+        assert_eq!(
+            tree.selected_range_utf16(editor),
+            Some(Utf16Range::new(0, 10))
+        );
+    }
+}
+
+#[test]
+fn unrelated_sibling_and_clamped_wheels_leave_held_selection_unchanged() {
+    let (mut tree, port, editor, _) = scrollable_selection();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.flex_direction = fret_core::layout::FlexDirection::Row;
+            s.width = Length::Px(200.);
+            s.height = Length::Px(70.);
+        }),
+    );
+    tree.append_child(root, port).unwrap();
+    let other = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(100.);
+                s.height = Length::Px(70.);
+                s.overflow_y = Overflow::Scroll;
+            }),
+        )
+        .unwrap();
+    let content = tree
+        .spawn_child(
+            other,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(100.);
+                s.height = Length::Px(320.);
+                s.flex_shrink = 0.;
+            }),
+        )
+        .unwrap();
+    let mut text = view(&mut tree);
+    let (held, delta) = hold_first_line(&mut tree, root, editor, &mut text);
+    // A stale endpoint makes even an unnecessary refresh observable.
+    assert!(tree.set_scroll_offset(port, tree.scroll_limit(port)));
+    let sibling = tree.bounds(other).unwrap();
+    let point = [sibling.x + 20., sibling.y + 20.];
+    assert_eq!(tree.hit_test(root, point), Some(content));
+    assert!(tree.scroll_limit(other)[1] > delta[1]);
+    for point in [point, held] {
+        let event = PointerPhase::Wheel(delta, Modifiers::default()).at(PointerId::Mouse, point);
+        let _ = tree.dispatch(root, event, Default::default());
+        assert_eq!(
+            tree.selected_range_utf16(editor),
+            Some(Utf16Range::new(0, 5))
+        );
+    }
+    assert!(tree.scroll_offset(other)[1] > 0.);
+    assert_eq!(tree.scroll_offset(port), tree.scroll_limit(port));
+}
+
+#[test]
+fn lost_capture_or_window_focus_stops_selection_refresh() {
+    use fret_core::{InputRoutePolicy, ScrollPhase};
+    for blur in [true, false] {
+        let (mut tree, root, editor, mut text) = scrollable_selection();
+        let (held, delta) = hold_first_line(&mut tree, root, editor, &mut text);
+        if blur {
+            let _ = tree.dispatch(root, InputEvent::WindowFocus(false), Default::default());
+        } else {
+            tree.set_active_stack_scope(editor, Some(InputRoutePolicy::EngineOnly));
+        }
+        assert!(tree.eligible_pointer_captures().next().is_none());
+        let selection = tree.selected_range_utf16(editor);
+        for phase in [
+            PointerPhase::Wheel(delta, Modifiers::default()),
+            PointerPhase::TrackpadScroll(delta, Modifiers::default(), ScrollPhase::Started),
+        ] {
+            let _ = tree.dispatch(root, phase.at(PointerId::Mouse, held), Default::default());
+            assert_eq!(tree.selected_range_utf16(editor), selection);
+        }
+    }
+}
+
+#[test]
+fn held_selection_tracks_horizontal_scroll_inside_scaled_nested_viewport() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(180.);
+            s.height = Length::Px(90.);
+            s.overflow_y = Overflow::Scroll;
+        }),
+    );
+    let port = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(100.);
+                s.height = Length::Px(160.);
+                s.overflow_x = Overflow::Scroll;
+                s.flex_shrink = 0.;
+            }),
+        )
+        .unwrap();
+    tree.node_mut(port)
+        .unwrap()
+        .set_transform(fret_core::Transform2d {
+            scale: [1.5; 2],
+            origin: [0.; 2],
+            ..Default::default()
+        })
+        .unwrap();
+    let editor = document_leaf(&mut tree, port, NodeKind::Text("ABCDEFGHIJKL".into()));
+    tree.node_mut(editor)
+        .unwrap()
+        .edit_style(|s| s.flex_shrink = 0.)
+        .unwrap();
+    let mut text = view(&mut tree);
+    let start = at(&tree, editor, 0, &mut text);
+    let held = at(&tree, editor, 2, &mut text);
+    hold_drag(&mut tree, root, start, held);
+    assert_eq!(
+        tree.selected_range_utf16(editor),
+        Some(Utf16Range::new(0, 2))
+    );
+    let event = PointerPhase::Wheel([32., 0.], Modifiers::default()).at(PointerId::Mouse, held);
+    assert!(tree.dispatch(root, event, Default::default()).consumed);
+    assert!(tree.scroll_offset(port)[0] > 0.);
+    assert_eq!(tree.scroll_offset(root), [0.; 2]);
+    let expected = tree
+        .char_index_for_point_utf16(editor, held, &mut text)
+        .unwrap();
+    assert!(expected > 2);
+    assert_eq!(
+        tree.selected_range_utf16(editor),
+        Some(Utf16Range::new(0, expected))
+    );
+}
+
+#[test]
+fn held_document_selection_follows_a_sibling_scrollport() {
+    for collapsed in [false, true] {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default()
+                .with(|s| s.flex_direction = fret_core::layout::FlexDirection::Column),
+        );
+        tree.set_text_selection_scope(root, true);
+        let anchor = document_leaf(&mut tree, root, NodeKind::Text("ABCD".into()));
+        let port = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.flex_direction = fret_core::layout::FlexDirection::Column;
+                    s.height = Length::Px(36.);
+                    s.overflow_y = Overflow::Scroll;
+                }),
+            )
+            .unwrap();
+        let [first, second] = ["EFGH", "IJKL"].map(|value| {
+            let id = document_leaf(&mut tree, port, NodeKind::Text(value.into()));
+            tree.node_mut(id)
+                .unwrap()
+                .edit_style(|s| s.flex_shrink = 0.)
+                .unwrap();
+            id
+        });
+        let mut text = view(&mut tree);
+        let start = at(&tree, anchor, if collapsed { 4 } else { 1 }, &mut text);
+        let offset = if collapsed { 4 } else { 2 };
+        let held = at(&tree, first, offset, &mut text);
+        if collapsed {
+            // The pointer is over a gap until the next selectable leaf scrolls in.
+            tree.set_text_selectable(first, false);
+        }
+        hold_drag(&mut tree, root, start, held);
+        if collapsed {
+            assert!(tree.document_selection(root).is_none());
+            assert_eq!(
+                tree.selected_range_utf16(anchor),
+                Some(Utf16Range::new(4, 4))
+            );
+        } else {
+            assert_eq!(tree.document_selection(root).unwrap().focus().node(), first);
+        }
+        let event = PointerPhase::Wheel([0., 36.], Modifiers::default()).at(PointerId::Mouse, held);
+        assert!(tree.dispatch(root, event, Default::default()).consumed);
+        assert_eq!(tree.scroll_offset(port)[1], 36.);
+        let selection = tree.document_selection(root).unwrap();
+        assert_eq!(selection.anchor().node(), anchor);
+        assert_eq!(
+            selection.focus(),
+            fret_core::DocumentTextPoint::new(second, offset)
+        );
+    }
+}
+
+#[test]
+fn drag_selection_scrolls_the_outer_viewport_past_its_edge_band() {
+    let (mut tree, root, _, _text) = scrollable_selection();
     let button = PointerButton::Primary;
     let send = |tree: &mut UiTree, phase: PointerPhase, point| {
         tree.dispatch(root, phase.at(PointerId::Mouse, point), Default::default())

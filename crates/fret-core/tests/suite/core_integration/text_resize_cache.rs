@@ -92,6 +92,11 @@ fn eager_list_resize_matches_fresh_layout_at_all_sizes_without_reshaping() {
         run_layout(tree, text, viewport(step));
         extract_draw_list_unobserved(tree, root, text, &mut paint, 1.0, &mut list);
         assert!(!list.glyphs().is_empty());
+        let stats = paint.last_stats();
+        assert!(
+            stats.visited_nodes() <= 120 && stats.culled_subtrees() >= 2950,
+            "{stats:?}"
+        );
     };
     for step in 0..SAMPLES {
         frame(&mut tree, &mut text, step);

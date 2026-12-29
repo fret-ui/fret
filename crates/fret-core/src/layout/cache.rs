@@ -175,6 +175,19 @@ impl Pool<LayoutCache> {
         None
     }
 
+    // Finals stay in list order when size probes rotate. On a miss the first
+    // final is replaced unless it was most recently used, in which case we
+    // append or replace the second. Reuse the same clock for measured ink.
+    pub(super) fn next_final_slot(&self, mut head: u32) -> usize {
+        while let Some(entry) = self.get(head) {
+            if entry.is_final() {
+                return usize::from(entry.used.load(Relaxed));
+            }
+            head = entry.next;
+        }
+        0
+    }
+
     /// Returns whether a probe was discarded. A dirty leaf can only validate its
     /// ancestors' cached results when it can replay every contributing probe.
     pub(super) fn store(
@@ -252,7 +265,7 @@ impl Pool<LayoutCache> {
             Some((index, id, probe))
         });
         let Some(first) = sizes.clone().next() else {
-            return false;
+            unreachable!("at most two of nine slots are finals");
         };
         let (index, victim, probe) = sizes
             .find(|(_, _, probe)| !probe.used.swap(false, Relaxed))

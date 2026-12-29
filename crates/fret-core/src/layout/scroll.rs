@@ -3125,6 +3125,7 @@ impl UiTree {
         {
             return false;
         }
+        let revision = self.scroll_revision();
         for session in self.scroll_motion.sessions.values_mut() {
             session.idle_left -= dt;
         }
@@ -3226,6 +3227,7 @@ impl UiTree {
             }
             session.idle_left > 0.0
         });
+        self.refresh_scrolled_selections(None, revision);
         changed || self.scroll_motion.running()
     }
 

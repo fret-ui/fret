@@ -11,7 +11,8 @@ use crate::{
     text::TextLayoutCache,
 };
 use fret_render::{
-    Affine2d, BlendMode, ClipBox, ClipShape, DrawCmd, DrawList, Isolation, Rect, UiSurface,
+    Affine2d, BlendMode, ClipBox, ClipShape, DrawCmd, DrawList, FontScope, Isolation, Rect,
+    UiSurface,
 };
 use std::ops::Range;
 
@@ -20,9 +21,19 @@ mod tests;
 
 #[derive(Debug, Default)]
 pub(in super::super) struct ClipChildBands {
-    stamp: Option<(u64, u64, u64)>,
+    stamp: Option<BandStamp>,
     stack: Vec<PaintFrame>,
     groups: rustc_hash::FxHashMap<usize, ClipGroup>,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+struct BandStamp {
+    order: u64,
+    geometry: u64,
+    layout: u64,
+    ink_extent: u64,
+    scale_bits: u32,
+    fonts: FontScope,
 }
 
 #[derive(Debug)]
@@ -45,20 +56,25 @@ impl ClipChildBands {
         tree: &UiTree,
         root: NodeId,
         nodes: &[PaintNode],
+        scale: f32,
+        fonts: FontScope,
     ) -> usize {
-        let stamp = (
-            tree.paint_order_revision(),
-            tree.surface_geometry_revision(root),
-            tree.surface_paint_revision(root).ink_extent,
-        );
+        let stamp = BandStamp {
+            order: tree.paint_order_revision(),
+            geometry: tree.surface_geometry_revision(root),
+            layout: tree.surface_layout_revision(root),
+            ink_extent: tree.surface_paint_revision(root).ink_extent,
+            scale_bits: scale.to_bits(),
+            fonts,
+        };
         if self.stamp == Some(stamp) {
             return 0;
         }
-        if self.stamp.is_some_and(|old| old.0 != stamp.0) {
+        if self.stamp.is_some_and(|old| old.order != stamp.order) {
             self.groups.retain(|&index, _| index < nodes.len());
         }
         self.stamp = Some(stamp);
-        let font = tree.layout_font_size(root);
+        let surface = tree.layout_surface_root(root);
         // Preorder gives us the end of each branch. Close frames bottom-up so
         // nested groups consume the same child envelope as their parent.
         for (i, node) in nodes.iter().enumerate() {
@@ -76,7 +92,7 @@ impl ClipChildBands {
             }
             let rect = tree.local_bounds(id).unwrap_or_default();
             let edges = if clipped {
-                paint_envelope(tree, id, rect, font)
+                paint_envelope(tree, surface, id, rect, scale, fonts)
             } else {
                 None
             };
@@ -172,7 +188,14 @@ impl ClipCursor {
     }
 }
 
-fn paint_envelope(tree: &UiTree, id: NodeId, rect: Rect, font: f32) -> Option<[f32; 2]> {
+fn paint_envelope(
+    tree: &UiTree,
+    root: NodeId,
+    id: NodeId,
+    rect: Rect,
+    scale: f32,
+    fonts: FontScope,
+) -> Option<[f32; 2]> {
     if tree.dynamic_band_node(id) || tree.emits_paint_scope(id) {
         return None;
     }
@@ -192,30 +215,10 @@ fn paint_envelope(tree: &UiTree, id: NodeId, rect: Rect, font: f32) -> Option<[f
         top = top.min(paint.y);
         bottom = bottom.max(paint.y + paint.height);
     }
-    if let Some(content) = tree.text_content(id) {
-        if matches!(tree.kinds[id], NodeKind::RichText(_)) || tree.text_edit(id).is_some() {
-            return None;
-        }
-        let (bounds, text) = tree.text_layout_inputs_at(id, rect, font);
-        // Neither authored sizing nor the allocated height bounds overflowing
-        // lines. Only a single unbreakable word has a width-independent line count.
-        if !tree.styles.clip_axes(id)[1]
-            && !(content.as_str().bytes().all(|c| c.is_ascii_alphanumeric())
-                && text.overflow_wrap == crate::text::OverflowWrap::Normal
-                && text.word_break == crate::text::WordBreak::Normal
-                && text.line_height == crate::text::LineHeight::NORMAL)
-        {
-            return None;
-        }
-        if text.text_effect.is_some() || text.decoration != Default::default() {
-            return None;
-        }
-        let margin = 2. * text.font_size.max(crate::layout::DEFAULT_ROOT_FONT_SIZE)
-            + text.shadow.map_or(0., |s| s.offset[1].abs())
-            + tree.node_text_shadow_blur(id).unwrap_or_default() * 3.
-            + text.stroke.map_or(0., |s| s.width.abs());
-        top = top.min(bounds.y - margin);
-        bottom = bottom.max(bounds.y + bounds.height + margin);
+    if tree.text_content(id).is_some() {
+        let [start, end] = tree.text_ink_interval(root, id, rect, scale, fonts, None)?;
+        top = top.min(start);
+        bottom = bottom.max(end);
     }
     Some([top, bottom])
 }
