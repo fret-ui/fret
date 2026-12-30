@@ -1,0 +1,27 @@
+[package]
+name = "fret-rich-doc"
+description = "Persistent block documents, rich text transactions and history for Fret"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+exclude = ["/tests/"]
+
+[lints]
+workspace = true
+
+[features]
+default = []
+serde = ["dep:serde", "dep:serde_json"]
+
+[dependencies]
+fret-editor-core.workspace = true
+unicode-segmentation.workspace = true
+smallvec.workspace = true
+smol_str.workspace = true
+thiserror.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }

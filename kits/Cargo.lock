@@ -973,6 +973,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-rich-doc"
+version = "0.1.0"
+dependencies = [
+ "fret-editor-core",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "smol_str",
+ "thiserror",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "fret-syntax"
 version = "0.1.0"
 

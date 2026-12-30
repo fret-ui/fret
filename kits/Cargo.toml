@@ -17,6 +17,7 @@ members = [
     "fret-graph",
     "fret-grid",
     "fret-lsp",
+    "fret-rich-doc",
     "fret-table",
     "fret-test",
     "fret-timeline",

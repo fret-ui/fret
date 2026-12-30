@@ -7,6 +7,7 @@ mod data_patch;
 mod editor_core;
 mod editor_engine;
 mod lsp_incremental;
+pub mod rich_doc;
 mod stateful_ui;
 mod streaming_prefix;
 mod ttc_extract;

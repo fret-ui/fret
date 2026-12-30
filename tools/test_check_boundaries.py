@@ -2499,6 +2499,22 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertIn("forbidden headless dependency: parley", stderr)
         self.assertEqual({"--no-default-features" in c for c in commands if root in c}, {True, False})
 
+    def test_rich_document_headless_features(self):
+        root = "fret-rich-doc"
+        self.assertEqual(check_boundaries.KIT_DEPS[root], {"fret-editor-core"})
+        self.assertIn(root, check_boundaries.RUNTIME_SOURCE_CRATES)
+        for dependency, violations in (("fret-editor-core", 0), ("smallvec", 0), ("serde", 2),
+                                       ("serde_json", 2), ("fret-core", 3), ("tree-sitter", 3),
+                                       ("winit-core", 3), ("vello", 3), ("wayland-client", 3),
+                                       ("tokio", 3), ("tower-lsp-server", 3),
+                                       ("parley", 3), ("winit", 3), ("fret-host", 3)):
+            with self.subTest(dependency=dependency):
+                tree = f"0 {root} v1\n1 helper v1\n2 {dependency} v1\n"
+                status, _, stderr, commands = self.report(trees={(root, "all", "normal,build"): tree})
+                self.assertEqual(status, int(bool(violations)), stderr)
+                self.assertEqual(stderr.count(f"forbidden headless dependency: {dependency}"), violations)
+                self.assertTrue(any(root in c and "--all-features" in c and "normal,build" in c for c in commands))
+
     def test_editor_kernel_only_admits_unicode_segmentation(self):
         root = "fret-editor-core"
         for dep in ("fret-core", "wgpu", "tree-sitter", "arbitrary-new-dep"):
@@ -2537,7 +2553,7 @@ class BoundaryReportTests(unittest.TestCase):
         status, _, stderr, _ = self.report(dependencies={name: [{"name": "fret-editor"}]})
         self.assertEqual(status, 1)
         self.assertIn("disallowed internal dependencies ['fret-editor']", stderr)
-        for root in ("fret-editor-core", "fret-editor", "fret-host", "fret-web-player"):
+        for root in ("fret-rich-doc", "fret-editor-core", "fret-editor", "fret-host", "fret-web-player"):
             for dep in ("tree-sitter", "tree-sitter-fret", name):
                 with self.subTest(root=root, dep=dep):
                     status, _, stderr, commands = self.report(trees={
@@ -3273,7 +3289,7 @@ class BoundaryReportTests(unittest.TestCase):
                 self.assertEqual(
                     {command[command.index("--package") + 1] for command in commands
                      if command[1] == "tree" and command[command.index("--edges") + 1] == "normal,build"},
-                    check_boundaries.MINIMAL_ROOTS | {"fret-lsp", "fret-tooling", "fret-editor-core", "fret-editor-ai", "fret-editor-diff", "fret-editor-lsp"},
+                    check_boundaries.MINIMAL_ROOTS | {"fret-lsp", "fret-tooling", "fret-rich-doc", "fret-editor-core", "fret-editor-ai", "fret-editor-diff", "fret-editor-lsp"},
                 )
 
     def test_closures_do_not_join_mutually_exclusive_target_edges(self):

@@ -1714,3 +1714,29 @@ entry = "src/main.fret"
         let _ = ttc_extract(&buf);
     }
 }
+
+#[test]
+fn rich_doc_100k_vec_tree_oracle() {
+    use fret_fuzz::rich_doc::{OPERATIONS, campaign};
+    let report = campaign(100_000);
+    println!("{report:?}");
+    assert!(report.effective_ops >= 100_000);
+    assert_eq!(report.counts.iter().sum::<usize>(), report.effective_ops);
+    for (name, n) in OPERATIONS.into_iter().zip(report.counts) {
+        assert!(n >= 500, "{name}: {n}")
+    }
+    assert!(report.rejected > 0 && report.no_ops > 0);
+    assert!(report.reversed_restores >= 100);
+    assert!(report.skip_selections >= 500);
+    assert!(report.skip_restores >= 100);
+    assert!(report.shifted_restores >= 10);
+}
+
+#[test]
+fn rich_doc_join_boundaries() {
+    fret_fuzz::rich_doc::join_seeds()
+}
+#[test]
+fn rich_doc_depth_table_clipboard_and_mirror_skip() {
+    fret_fuzz::rich_doc::regression_seeds()
+}

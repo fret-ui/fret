@@ -1,6 +1,6 @@
 # Plan 99 — Phase II WYSIWYG Block-Document Engine (`fret-rich-doc` & `fret-rich-editor`) & Full-Stack Framework Stress Showcase
 
-**Status:** In Progress (`99-W0` Completed — [ADR-0034](../adr/0034-wysiwyg-block-document-engine.md) Accepted after 4-round dual-model `arch-design-gate` cross-audit; `99-W1` Active)  
+**Status:** In Progress (`99-W0` [ADR-0034](../adr/0034-wysiwyg-block-document-engine.md) & `99-W1` `kits/fret-rich-doc` + 100k `Vec`-tree oracle Completed; `99-W2` Active)
 **Depends On:** [Plan 95](./95-editor-ecosystem-fearless-refactor.md) (Phase I Completed), [Plan 98](./98-editor-ide-ecosystem-and-ai-primitives.md) (IDE/AI Primitives Completed), [Plan 101](./101-unified-text-pipeline-and-shared-glyph-cache.md) (`101-W3A` aligned for standalone `ParagraphMetricSpan` `DisplayMap` remapping and native `ParagraphPaintStyle::strikethrough`)  
 **Profiling Integration:** Full-stack heterogeneous workload feeding [Plan 97](./97-end-to-end-profiling-and-120hz-performance-hardening.md)  
 **Specs:** [ADR-0034](../adr/0034-wysiwyg-block-document-engine.md), [Core Contracts](../contracts.md), [Architecture](../architecture.md), [ADR-0002](../adr/0002-capability-placement.md), [ADR-0016](../adr/0016-retained-text-editing.md), [ADR-0017](../adr/0017-semantic-projection.md), [ADR-0021](../adr/0021-shared-drawlist.md), [ADR-0030](../adr/0030-live-code-editor-surface-and-viewport-projection.md)

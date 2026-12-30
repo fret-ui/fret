@@ -161,6 +161,7 @@ KIT_DEPS: dict[str, set[str]] = {
     "fret-derive": set(),
     "fret-dockspace": {"fret-base", "fret-core", "fret-data", "fret-render"},
     "fret-dopesheet": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
+    "fret-rich-doc": {"fret-editor-core"},
     "fret-editor-core": set(),
     "fret-editor-ai": {"fret-editor-core", "fret-editor-diff", "fret-editor", "fret-core", "fret-render"},
     "fret-editor-diff": {"fret-editor-core", "fret-editor", "fret-core", "fret-render"},
@@ -203,7 +204,7 @@ HOSTLESS_RUNTIME = {
     "fret-compiler",
     "fret-render", "fret-core", "fret-cpu", "fret-data", "fret-dockspace", "fret-dopesheet", "fret-base", "fret-canvas",
     "fret-inspector", "fret-devtools", "fret-datetime", "fret-fluent", "fret-game", "fret-graph",
-    "fret-editor-core", "fret-editor", "fret-editor-ai", "fret-editor-diff", "fret-editor-lsp", "fret-editor-treesitter", "fret-grid", "fret-table", "fret-timeline",
+    "fret-rich-doc", "fret-editor-core", "fret-editor", "fret-editor-ai", "fret-editor-diff", "fret-editor-lsp", "fret-editor-treesitter", "fret-grid", "fret-table", "fret-timeline",
 }
 HOSTLESS = HOSTLESS_RUNTIME | {"fret-tooling", "fret-ui-assets", "fret-lsp"}
 RUNTIME_SOURCE_CRATES = HOSTLESS_RUNTIME | {"fret-driver", "fret-wgpu"}
@@ -238,6 +239,7 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-dockspace": {"dockspace", "dockspace_chrome", "dockspace_host", "serde", "thiserror"},
     "fret-dopesheet": {"dopesheet", "rustc-hash", "smallvec", "smol_str", "thiserror"},
     "fret-editor": set(),
+    "fret-rich-doc": {"unicode-segmentation", "smallvec", "smol_str", "thiserror", "serde", "serde_json"},
     "fret-editor-core": {"unicode-segmentation"},
     "fret-editor-ai": set(),
     "fret-editor-diff": {"unicode-segmentation"},
@@ -4530,8 +4532,11 @@ def first_dependency_chain(
 
 
 def check_dependency_closures(cargo: CargoQueries, manifest: str, packages: set[str], errors: list[str]) -> None:
-    for kit in sorted(packages & {"fret-editor-ai", "fret-editor-diff", "fret-editor-lsp"}):
-        for flags in ((), ("--no-default-features",)):
+    for kit in sorted(packages & {"fret-editor-ai", "fret-editor-diff", "fret-editor-lsp", "fret-rich-doc"}):
+        modes = ((), ("--no-default-features",))
+        if kit == "fret-rich-doc":
+            modes += (("--all-features",),)
+        for flags in modes:
             tree = cargo.output(
                 "tree", "--locked", *flags, "--manifest-path", manifest,
                 "--package", kit, "--edges", "normal,build", "--target", "all",
@@ -4539,7 +4544,13 @@ def check_dependency_closures(cargo: CargoQueries, manifest: str, packages: set[
             )
             for line in tree.splitlines():
                 depth, name, _ = line.split(maxsplit=2)
-                if kit == "fret-editor-ai":
+                if kit == "fret-rich-doc":
+                    forbidden = (name.startswith("fret-") and name != "fret-editor-core"
+                                 or name.startswith("tree-sitter")
+                                 or in_families(name, MINIMAL_FORBIDDEN_FAMILIES)
+                                 or name in MINIMAL_FORBIDDEN | HOST_DEPS | {"parley", "taffy", "egui", "iced", "tokio", "tower-lsp-server"}
+                                 or "--all-features" not in flags and name.startswith("serde"))
+                elif kit == "fret-editor-ai":
                     forbidden = name not in {"fret-editor-core", "fret-editor-diff", "unicode-segmentation"}
                 elif kit == "fret-editor-diff":
                     forbidden = name not in {"fret-editor-core", "unicode-segmentation"}
@@ -4638,6 +4649,7 @@ def check_editor_isolation(cargo: CargoQueries, errors: list[str]) -> None:
     for manifest, root in (
         ("Cargo.toml", "fret-host"),
         ("kits/Cargo.toml", "fret-editor"),
+        ("kits/Cargo.toml", "fret-rich-doc"),
         ("kits/Cargo.toml", "fret-editor-core"),
         ("site/wasm-demos/Cargo.toml", "fret-web-player"),
     ):
@@ -6627,6 +6639,7 @@ def main() -> int:
                     "fret-cpu",
                     "fret-data",
                     "fret-editor",
+                    "fret-rich-doc",
                     "fret-editor-core",
                     "fret-loader",
                     "fret-render",

@@ -99,6 +99,10 @@ debug = "line-tables-only"
 opt-level = 1
 debug = "line-tables-only"
 
+[profile.dev.package.fret-rich-doc]
+opt-level = 1
+debug = "line-tables-only"
+
 [profile.dev.package.fret-table]
 opt-level = 1
 debug = "line-tables-only"
@@ -134,6 +138,7 @@ fret-data = { path = "../crates/fret-data", default-features = false, features =
 fret-editor-core = { path = "../kits/fret-editor-core" }
 fret-editor = { path = "../kits/fret-editor" }
 fret-loader = { path = "../crates/fret-loader" }
+fret-rich-doc = { path = "../kits/fret-rich-doc", features = ["serde"] }
 fret-render = { path = "../crates/fret-render" }
 fret-syntax = { path = "../crates/fret-syntax" }
 fret-test = { path = "../kits/fret-test", default-features = false, features = ["stateful"] }
@@ -260,6 +265,14 @@ bench = false
 [[bin]]
 name = "editor_engine"
 path = "fuzz_targets/editor_engine.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rich_doc"
+path = "fuzz_targets/rich_doc.rs"
 required-features = ["fuzzing"]
 test = false
 doc = false

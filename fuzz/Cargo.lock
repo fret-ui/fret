@@ -433,6 +433,7 @@ dependencies = [
  "fret-grid",
  "fret-loader",
  "fret-render",
+ "fret-rich-doc",
  "fret-syntax",
  "fret-table",
  "fret-test",
@@ -509,6 +510,19 @@ dependencies = [
  "skrifa",
  "smallvec",
  "zeno",
+]
+
+[[package]]
+name = "fret-rich-doc"
+version = "0.1.0"
+dependencies = [
+ "fret-editor-core",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "smol_str",
+ "thiserror",
+ "unicode-segmentation",
 ]
 
 [[package]]

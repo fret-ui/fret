@@ -35,6 +35,7 @@ REGISTRIES = (
     ("recipes/hud", "fret-ui-hud"),
 )
 LICENSED_KITS = {
+    "fret-rich-doc",
     "fret-datetime", "fret-dockspace", "fret-editor", "fret-editor-ai", "fret-editor-diff", "fret-editor-lsp", "fret-editor-treesitter", "tree-sitter-fret", "fret-fluent", "fret-game", "fret-graph", "fret-lsp",
     "fret-timeline", "fret-tooling", "fret-ui-assets",
 }
