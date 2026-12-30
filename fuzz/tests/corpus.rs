@@ -1054,7 +1054,7 @@ fn draw_list_geometry_audit_rejects_cross_layer_pops_and_bad_glyphs() {
         color: Color::WHITE,
         offset: [0.0, 0.0],
         stroke_width: 0.0,
-        tint_color_glyphs: false,
+        flags: Default::default(),
         gradient: None,
     });
     assert!(

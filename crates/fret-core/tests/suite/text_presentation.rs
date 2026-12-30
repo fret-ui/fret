@@ -763,3 +763,207 @@ fn exclusive_reveal_replaces_the_other_limit_without_changing_shaping_mode() {
     );
     assert!(!tree.set_reveal_limit(id, RevealLimit::All).unwrap());
 }
+
+#[test]
+fn render_mode_properties_are_paint_only_and_propagate_to_every_pass() {
+    use fret_core::text::{TextRenderMode::*, TextShadow, TextStroke};
+    let mut tree = UiTree::new();
+    let id = tree.spawn(NodeKind::Text("AB".into()), NodeStyle::default());
+    let mut cache = cache(AHEM);
+    style(
+        &mut tree,
+        id,
+        TextStyle::default().with(|s| {
+            s.shadow = Some(TextShadow {
+                color: Color::BLACK,
+                offset: [1., 1.],
+            });
+            s.stroke = Some(TextStroke {
+                color: Color::BLACK,
+                width: 1.,
+            });
+        }),
+    );
+    solve(&mut tree, &mut cache);
+    draw(&tree, id, &mut cache);
+    cache.track_reshapes(8);
+    for (value, mode) in [
+        ("coverage".into(), Coverage),
+        ("sdf".into(), Sdf),
+        ("mtsdf".into(), Mtsdf),
+        ("auto".into(), Auto),
+        (
+            "pixel-crisp".into(),
+            PixelCrisp {
+                base_ppem: 0,
+                world_aa: false,
+            },
+        ),
+        (UiValue::Null, Auto),
+    ] {
+        tree.clear_dirty();
+        property(&mut tree, id, "text-render-mode", value);
+        assert_eq!(tree.dirty_flags(id), DirtyFlags::PAINT);
+        assert_eq!(tree.text_style(id).unwrap().render_mode, mode);
+        let list = draw(&tree, id, &mut cache);
+        let flags: Vec<_> = list
+            .commands()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCmd::GlyphRun { flags, .. } => Some(*flags),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(flags.len(), 3);
+        for (i, flag) in flags.iter().enumerate() {
+            assert_eq!(flag.render_mode(), mode);
+            assert_eq!(flag.tint_color_glyphs(), i == 0);
+        }
+    }
+    assert_eq!(cache.drain_reshapes().0.count(), 0);
+}
+
+#[test]
+fn sparse_modifier_composes_and_respects_motion_and_node_lifetime() {
+    use fret_core::text::{
+        GlyphModifierOutput, TextGlyphModifier, TextModifierRange, TextModifierUnit,
+    };
+    let mut tree = UiTree::new();
+    let id = tree.spawn(NodeKind::Text("AB".into()), NodeStyle::default());
+    let mut cache = cache(AHEM);
+    solve(&mut tree, &mut cache);
+    let plain = draw(&tree, id, &mut cache);
+    let callback = TextGlyphModifier::new(|ctx| {
+        assert_eq!(ctx.cluster_count, 2);
+        assert_eq!(ctx.glyph_count, 2);
+        assert_eq!(ctx.cluster_index, ctx.glyph_ordinal);
+        assert_eq!(ctx.byte_range, ctx.glyph_ordinal..ctx.glyph_ordinal + 1);
+        let mut out = GlyphModifierOutput::default();
+        out.offset = [ctx.time_seconds as f32 + 1., 3.];
+        out.color_scale = [0.5, 1., 1., 0.5];
+        out
+    })
+    .with_max_displacement(4.);
+    for bound in [-1., f32::NAN, f32::INFINITY] {
+        assert_eq!(
+            callback
+                .clone()
+                .with_max_displacement(bound)
+                .max_displacement(),
+            0.
+        );
+    }
+    let animated = callback
+        .clone()
+        .with_animated(true)
+        .with_max_displacement(f32::MAX);
+    assert_eq!(animated.max_displacement(), 16_384.);
+    tree.clear_dirty();
+    assert!(
+        tree.set_text_glyph_modifier(id, Some(animated.clone()))
+            .unwrap()
+    );
+    assert!(
+        !tree
+            .set_text_glyph_modifier(id, Some(animated.clone()))
+            .unwrap()
+    );
+    assert_eq!(tree.text_glyph_modifier(id), Some(&animated));
+    assert_eq!(tree.dirty_flags(id), DirtyFlags::PAINT);
+    assert!(tree.has_active_animations());
+    assert!(tree.tick_animations(0.25));
+    style(
+        &mut tree,
+        id,
+        TextStyle::default().with(|s| {
+            s.text_effect = Some(TextEffect::Wave {
+                amplitude: 2.,
+                frequency: 0.25,
+                speed: 0.,
+            });
+            s.text_modifier_range = Some(TextModifierRange {
+                start: 0.,
+                end: 1.,
+                progress: 0.5,
+                falloff: 0.,
+                unit: TextModifierUnit::Char,
+            });
+        }),
+    );
+    let list = draw(&tree, id, &mut cache);
+    assert_eq!(list.glyphs()[1].x, plain.glyphs()[1].x + 1.25);
+    assert_eq!(list.glyphs()[1].y, plain.glyphs()[1].y + 5.);
+    let DrawCmd::GlyphRun { source, .. } = list.commands()[0] else {
+        panic!()
+    };
+    let samples = list.glyph_modulations(source).unwrap();
+    assert_eq!(samples[0].color_scale, [0.5, 1., 1., 0.5]);
+    assert_eq!(samples[1].color_scale[3], 0.);
+    tree.set_reduced_motion(true);
+    assert!(!tree.has_active_animations());
+    assert_eq!(draw(&tree, id, &mut cache).glyphs(), plain.glyphs());
+    assert!(tree.set_text_glyph_modifier(id, Some(callback)).unwrap());
+    assert_eq!(
+        draw(&tree, id, &mut cache).glyphs()[1].y,
+        plain.glyphs()[1].y + 3.
+    );
+    tree.set_reduced_motion(false);
+    assert!(!tree.has_active_animations());
+    assert!(tree.remove_subtree(id));
+    assert!(tree.text_glyph_modifier(id).is_none());
+    assert!(tree.set_text_glyph_modifier(id, None).is_err());
+}
+
+#[test]
+fn overflowing_effect_and_modifier_components_fall_back_independently() {
+    use fret_core::text::{GlyphModifierOutput, TextGlyphModifier};
+    let mut tree = UiTree::new();
+    let id = tree.spawn(NodeKind::Text("AB".into()), NodeStyle::default());
+    let mut cache = cache(AHEM);
+    solve(&mut tree, &mut cache);
+    let plain = draw(&tree, id, &mut cache);
+    tree.set_text_glyph_modifier(
+        id,
+        Some(TextGlyphModifier::new(|ctx| {
+            let mut output = GlyphModifierOutput::default();
+            if ctx.glyph_ordinal == 1 {
+                output.offset = [2., f32::MAX];
+                output.color_scale = [0.5, f32::MAX, 0.25, 2.];
+            }
+            output
+        })),
+    )
+    .unwrap();
+    style(
+        &mut tree,
+        id,
+        TextStyle::default().with(|s| {
+            s.text_effect = Some(TextEffect::Wave {
+                amplitude: f32::MAX,
+                frequency: 0.25,
+                speed: 0.,
+            })
+        }),
+    );
+    let wave = draw(&tree, id, &mut cache);
+    assert_eq!(wave.glyphs()[1].y, plain.glyphs()[1].y);
+    assert_eq!(wave.glyphs()[1].x, plain.glyphs()[1].x + 2.);
+    style(
+        &mut tree,
+        id,
+        TextStyle::default().with(|s| {
+            s.text_effect = Some(TextEffect::Rainbow {
+                frequency: 0.25,
+                speed: 0.,
+            })
+        }),
+    );
+    let rainbow = draw(&tree, id, &mut cache);
+    let DrawCmd::GlyphRun { source, .. } = rainbow.commands()[0] else {
+        panic!()
+    };
+    let scale = rainbow.glyph_modulations(source).unwrap()[1].color_scale;
+    assert!(scale.iter().all(|channel| channel.is_finite()));
+    assert_eq!(scale[1], 1.);
+    assert_eq!(scale[3], 2.);
+}

@@ -412,9 +412,9 @@ fn text_and_text_input_render_the_same_fallback_color_emoji_and_advance() {
                 command,
                 DrawCmd::GlyphRun {
                     source: GlyphRunSource::Text { start, count },
-                    tint_color_glyphs: false,
+                    flags,
                     ..
-                } if *start <= 1 && 1 < start + count
+                } if !flags.tint_color_glyphs() && *start <= 1 && 1 < start + count
             )));
             let placement = GlyphRaster::screen(scale, Affine2d::IDENTITY)
                 .unwrap()

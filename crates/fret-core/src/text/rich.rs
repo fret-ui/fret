@@ -389,7 +389,7 @@ pub enum RichInlinePart<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RichInlineAlt {
     pub(crate) text: SmolStr,
-    slots: Vec<Range<usize>>,
+    slots: Vec<(u64, Range<usize>)>,
 }
 
 impl RichInlineAlt {
@@ -398,19 +398,75 @@ impl RichInlineAlt {
         &self.text
     }
 
-    fn replace_slot(&mut self, index: usize, alt: &str) {
-        let range = &mut self.slots[index];
-        let old_end = range.end;
-        self.text = smol_str::format_smolstr!(
-            "{}{alt}{}",
-            &self.text[..range.start],
-            &self.text[old_end..]
-        );
-        let end = range.start + alt.len();
-        range.end = end;
-        for later in &mut self.slots[index + 1..] {
-            *later = (later.start - old_end + end)..(later.end - old_end + end);
+    /// Associates nonempty, ordered, disjoint UTF-8 byte ranges with slot IDs.
+    /// An ID may occur more than once in reading order. Slot text cannot contain layout markers.
+    pub fn with_slots(
+        text: impl Into<SmolStr>,
+        slots: impl IntoIterator<Item = (u64, Range<usize>)>,
+    ) -> Option<Self> {
+        let text = text.into();
+        let slots: Vec<_> = slots.into_iter().collect();
+        let mut end = 0;
+        for (_, range) in &slots {
+            if range.start < end || range.is_empty() {
+                return None;
+            }
+            if text
+                .get(range.clone())?
+                .contains([RichToken::PLACEHOLDER, RichToken::JOINER])
+            {
+                return None;
+            }
+            end = range.end;
         }
+        Some(Self { text, slots })
+    }
+
+    /// Slot IDs and their accessible byte ranges in reading order.
+    pub fn slots(&self) -> &[(u64, Range<usize>)] {
+        &self.slots
+    }
+
+    pub(crate) fn sanitized(mut self) -> Self {
+        if self
+            .text
+            .contains([RichToken::PLACEHOLDER, RichToken::JOINER])
+        {
+            self.rewrite(|out, _, part| {
+                out.extend(
+                    part.chars()
+                        .filter(|ch| !matches!(*ch, RichToken::PLACEHOLDER | RichToken::JOINER)),
+                )
+            });
+        }
+        self
+    }
+
+    fn replace_slot(&mut self, slot: u64, alt: &str) -> bool {
+        if !self
+            .slots
+            .iter()
+            .any(|(key, range)| *key == slot && &self.text[range.clone()] != alt)
+        {
+            return false;
+        }
+        self.rewrite(|out, key, part| out.push_str(if key == Some(slot) { alt } else { part }));
+        true
+    }
+
+    // Read original offsets once, even when several occurrences change length.
+    fn rewrite(&mut self, mut append: impl FnMut(&mut String, Option<u64>, &str)) {
+        let mut out = String::with_capacity(self.text.len());
+        let mut cursor = 0;
+        for (id, range) in &mut self.slots {
+            append(&mut out, None, &self.text[cursor..range.start]);
+            let start = out.len();
+            append(&mut out, Some(*id), &self.text[range.clone()]);
+            cursor = range.end;
+            *range = start..out.len();
+        }
+        append(&mut out, None, &self.text[cursor..]);
+        self.text = out.into();
     }
 }
 
@@ -501,7 +557,7 @@ impl RichInlineCatalog {
                     text.push_str(RichToken::JOINED_SLOT);
                     let start = semantic.len();
                     semantic.push_str(token.alt());
-                    slots.push(start..semantic.len());
+                    slots.push((token.id(), start..semantic.len()));
                     paints.push(RichTokenPaint {
                         slot: token.id(),
                         visual: binding.visual().clone(),
@@ -568,14 +624,8 @@ impl UiTree {
         if !matches!(self.kind(id), Some(NodeKind::RichText(current)) if **current == rich) {
             self.set_kind(id, NodeKind::RichText(Arc::new(rich)))?;
         }
-        let mut semantic = semantic.into();
-        if semantic.contains([RichToken::PLACEHOLDER, RichToken::JOINER]) {
-            semantic = semantic
-                .as_str()
-                .replace([RichToken::PLACEHOLDER, RichToken::JOINER], "")
-                .into();
-        }
-        self.node_mut(id)?.set_inline_alt(Some(semantic))?;
+        self.node_mut(id)?
+            .set_rich_inline_alt(Some(semantic.into()))?;
         let current = self
             .text_styles
             .get(id)
@@ -607,39 +657,39 @@ impl UiTree {
         let NodeKind::RichText(rich) = self.kind(id).ok_or(TreeError::MissingNode)? else {
             return Ok(false);
         };
-        let Some((index, current)) = rich
+        let token = binding.token(slot);
+        let mut matching = rich
             .inline_boxes
             .iter()
-            .enumerate()
-            .find(|(_, item)| item.id == slot)
-        else {
+            .filter(|item| item.id == slot)
+            .peekable();
+        if matching.peek().is_none() {
             return Ok(false);
-        };
-        let inline = binding.token(slot).inline_box(current.index);
-        let geometry_changed = inline != *current;
+        }
+        let geometry_changed = matching.any(|item| token.inline_box(item.index) != *item);
         if geometry_changed {
             let mut updated = (**rich).clone();
-            updated.inline_boxes[index] = inline;
+            for item in updated
+                .inline_boxes
+                .iter_mut()
+                .filter(|item| item.id == slot)
+            {
+                *item = token.inline_box(item.index);
+            }
             self.set_kind(id, NodeKind::RichText(Arc::new(updated)))?;
         }
         let paint_changed = self.set_rich_token_visual(id, slot, binding.visual().clone());
-        let alt_changed = usize::try_from(slot)
-            .is_ok_and(|slot| self.rebind_inline_alt(id, slot, binding.token.alt()));
+        let alt_changed = self.rebind_inline_alt(id, slot, token.alt());
         Ok(geometry_changed || paint_changed || alt_changed)
     }
 
-    fn rebind_inline_alt(&mut self, id: NodeId, index: usize, alt: &str) -> bool {
+    fn rebind_inline_alt(&mut self, id: NodeId, slot: u64, alt: &str) -> bool {
         let Some(template) = self.inline_text_alt.get_mut(id) else {
             return false;
         };
-        if template
-            .slots
-            .get(index)
-            .is_none_or(|range| &template.text[range.clone()] == alt)
-        {
+        if !template.replace_slot(slot, alt) {
             return false;
         }
-        template.replace_slot(index, alt);
         self.mark_semantics(id);
         true
     }

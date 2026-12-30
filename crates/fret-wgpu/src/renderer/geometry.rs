@@ -560,7 +560,7 @@ impl WgpuUiRenderer {
                     color,
                     offset,
                     stroke_width,
-                    tint_color_glyphs,
+                    flags,
                     gradient,
                 } => {
                     let raw_source = source;
@@ -575,7 +575,9 @@ impl WgpuUiRenderer {
                         })
                         .unwrap_or_default();
                     let paint = run.paint;
-                    let mut mode = run.mode.unwrap_or(pass.signature.text_mode);
+                    let mut mode = run
+                        .mode
+                        .unwrap_or_else(|| flags.render_mode_or(pass.signature.text_mode));
                     let radius = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
                     let stroke_width = radius(stroke_width);
                     let shadow = radius(paint.shadow_blur_px);
@@ -680,7 +682,7 @@ impl WgpuUiRenderer {
                                     stats: &mut FrameStats| {
                         if let (Some(tile), Some(clipped)) = (tile, clipped) {
                             use fret_render::glyph::GlyphMaskKind;
-                            let mask = if tint_color_glyphs
+                            let mask = if flags.tint_color_glyphs()
                                 && tile.mask.kind() == GlyphMaskKind::ColorBitmap
                             {
                                 GlyphMaskMeta::new(GlyphMaskKind::ColorTintMask, 0, false)
@@ -769,7 +771,7 @@ impl WgpuUiRenderer {
                                 spread: paint.distance_spread_texels,
                             };
                             let modulations = list.glyph_modulations(raw_source);
-                            let modulate_fill = stroke_width == 0.0 && !tint_color_glyphs;
+                            let modulate_fill = stroke_width == 0.0 && !flags.tint_color_glyphs();
                             let ink = if private {
                                 &mut ink.private
                             } else {
@@ -780,12 +782,14 @@ impl WgpuUiRenderer {
                                 fold_offset.map(|[x, y]| shift_rect(clip.rect.as_rect(), [-x, -y]));
                             ink.note_run(glyphs.len());
                             for (index, &glyph) in glyphs.iter().enumerate() {
-                                let glyph_color = modulations
+                                let mut glyph_color = modulations
                                     .and_then(|slice| slice.get(index))
                                     .map_or(color, |sample| sample.apply(color, modulate_fill));
-                                if unit_opacity(glyph_color.a) == 0.0 {
+                                let alpha = unit_opacity(glyph_color.a);
+                                if alpha == 0.0 {
                                     continue;
                                 }
+                                glyph_color.a = alpha;
                                 geometry.check_sandbox_flux(pass)?;
                                 let glyph = fret_render::PositionedGlyph {
                                     x: glyph.x + offset[0],

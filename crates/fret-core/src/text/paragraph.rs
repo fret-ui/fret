@@ -2,13 +2,15 @@
 
 use super::{
     Affinity, Alignment, Caret, FontFeatureSettings, FontSnapshot, FontStyle,
-    FontVariationSettings, FontWeight, InlineBox, SemanticTextRun, TextDecorationStyle,
-    TextDirection, TextLayout, TextLayoutCache, TextStyle, cache, logical_rect, positive_or,
-    rich::LayoutSpan, semantics, typography::visual_groups_with_runs,
+    FontVariationSettings, FontWeight, GlyphModifierContext, GlyphModifierOutput, InlineBox,
+    SemanticTextRun, TextDecorationStyle, TextDirection, TextLayout, TextLayoutCache,
+    TextRenderMode, TextStyle, cache, logical_rect, positive_or, rich::LayoutSpan, semantics,
+    typography::visual_groups_with_runs,
 };
 use crate::EditorPaintContext;
 use fret_render::{
-    Color, DrawList, FontInstanceKey, FontScope, GlyphRunSource, PositionedGlyph, Rect,
+    Color, DrawList, FontInstanceKey, FontScope, GlyphModulation, GlyphRunFlags, GlyphRunSource,
+    PositionedGlyph, Rect,
 };
 pub use parley::layout::BreakReason;
 use parley::{Cluster, Cursor, PositionedLayoutItem, Selection, layout::IndentOptions};
@@ -326,6 +328,7 @@ pub struct ShapedParagraph {
     pub(super) map: Option<std::sync::Arc<super::geometry::DisplayMap>>,
     snapshot: Option<FontSnapshot>,
     dictionary_revision: u64,
+    render_mode: TextRenderMode,
     private: bool,
     text: super::buffer::EditBuffer,
     lines: Vec<ShapedVisualLineMetrics>,
@@ -347,6 +350,7 @@ impl ShapedParagraph {
         self.snapshot = None;
         self.dictionary_revision = cache.dictionary_revision();
         self.private = request.is_private;
+        self.render_mode = request.style.render_mode;
         self.text.replace(0..self.text.len(), request.text);
         self.break_lines(
             request.max_width,
@@ -760,6 +764,63 @@ impl ShapedParagraph {
         self.paint(origin, default_color, paint_spans, PaintTarget::Editor(ctx))
     }
 
+    /// Returns the raster policy used for draw-list emission.
+    pub fn render_mode(&self) -> TextRenderMode {
+        self.render_mode
+    }
+
+    /// Changes the raster policy without reshaping or breaking lines.
+    pub fn set_render_mode(&mut self, mode: TextRenderMode) {
+        self.render_mode = mode;
+    }
+
+    /// Emits styled text and samples each painted glyph in visual order.
+    /// Private paragraphs bypass the callback entirely.
+    pub fn emit_draw_list_with_modifier(
+        &self,
+        origin: [f32; 2],
+        default_color: Color,
+        paint_spans: &[ParagraphPaintSpan],
+        time_seconds: f64,
+        mut modify: impl FnMut(&GlyphModifierContext) -> GlyphModifierOutput,
+        out: &mut DrawList,
+    ) -> Result<(), ParagraphPaintError> {
+        if self.private {
+            return self.emit_draw_list_styled(origin, default_color, paint_spans, out);
+        }
+        let mut cluster_index = 0;
+        let mut sample = |glyph_ordinal: usize| {
+            let cluster = loop {
+                let Some(cluster) = self.clusters.get(cluster_index) else {
+                    return GlyphModifierOutput::IDENTITY;
+                };
+                if cluster.glyph_range.contains(&glyph_ordinal) {
+                    break cluster;
+                }
+                if glyph_ordinal < cluster.glyph_range.start {
+                    return GlyphModifierOutput::IDENTITY;
+                }
+                cluster_index += 1;
+            };
+            modify(&GlyphModifierContext {
+                glyph_ordinal,
+                glyph_count: self.glyphs.len(),
+                cluster_index,
+                cluster_count: self.clusters.len(),
+                line_index: cluster.line_index,
+                byte_range: cluster.byte_range.clone(),
+                time_seconds,
+            })
+            .sanitized()
+        };
+        self.paint(
+            origin,
+            default_color,
+            paint_spans,
+            PaintTarget::List(out, Some(&mut sample)),
+        )
+    }
+
     /// Emits this paragraph directly into a compatible draw list.
     pub fn emit_draw_list(
         &self,
@@ -779,7 +840,12 @@ impl ShapedParagraph {
         paint_spans: &[ParagraphPaintSpan],
         out: &mut DrawList,
     ) -> Result<(), ParagraphPaintError> {
-        self.paint(origin, default_color, paint_spans, PaintTarget::List(out))
+        self.paint(
+            origin,
+            default_color,
+            paint_spans,
+            PaintTarget::List(out, None),
+        )
     }
 
     fn paint(
@@ -802,11 +868,11 @@ impl ShapedParagraph {
             }
             end = span.range.end;
         }
-        if let PaintTarget::List(out) = &mut target {
+        if let PaintTarget::List(out, _) = &mut target {
             out.set_font_scope(scope);
         }
         if paint_spans.is_empty() {
-            return target.glyphs(scope, &self.glyphs, origin, default_color, self.private);
+            return target.glyphs(scope, self, 0..self.glyphs.len(), origin, default_color);
         }
         if paint_spans.iter().any(|s| s.style.background.is_some()) {
             self.fragments(paint_spans, |_, bounds, _, style| {
@@ -822,19 +888,13 @@ impl ShapedParagraph {
         self.fragments(paint_spans, |glyphs, _, _, style| {
             let ink = style.foreground.unwrap_or(default_color);
             if ink != color {
-                target.glyphs(
-                    scope,
-                    &self.glyphs[start..glyphs.start],
-                    origin,
-                    color,
-                    self.private,
-                )?;
+                target.glyphs(scope, self, start..glyphs.start, origin, color)?;
                 color = ink;
                 start = glyphs.start;
             }
             Ok(())
         })?;
-        target.glyphs(scope, &self.glyphs[start..], origin, color, self.private)?;
+        target.glyphs(scope, self, start..self.glyphs.len(), origin, color)?;
         if paint_spans
             .iter()
             .any(|s| s.style.underline.is_some() || s.style.strikethrough)
@@ -998,42 +1058,66 @@ impl<'a> RunInk<'a> {
 
 enum PaintTarget<'a, 'b> {
     Editor(&'a mut EditorPaintContext<'b>),
-    List(&'a mut DrawList),
+    List(
+        &'a mut DrawList,
+        Option<&'a mut dyn FnMut(usize) -> GlyphModifierOutput>,
+    ),
 }
 
 impl PaintTarget<'_, '_> {
     fn check_scope(&self, scope: FontScope) -> Result<(), ParagraphPaintError> {
         match self {
             Self::Editor(ctx) => ctx.check_scope(scope),
-            Self::List(out)
+            Self::List(out, _)
                 if out.font_scope() == scope
                     || (out.commands().is_empty() && out.glyphs().is_empty()) =>
             {
                 Ok(())
             }
-            Self::List(_) => Err(ParagraphPaintError::FontScopeMismatch),
+            Self::List(..) => Err(ParagraphPaintError::FontScopeMismatch),
         }
     }
 
     fn glyphs(
         &mut self,
         scope: FontScope,
-        glyphs: &[PositionedGlyph],
+        paragraph: &ShapedParagraph,
+        range: Range<usize>,
         origin: [f32; 2],
         color: Color,
-        private: bool,
     ) -> Result<(), ParagraphPaintError> {
+        let glyphs = &paragraph.glyphs[range.clone()];
+        let flags = GlyphRunFlags::new(paragraph.render_mode, false);
         match self {
-            Self::Editor(ctx) => ctx.push_glyph_run_checked(scope, glyphs, origin, color, private),
-            Self::List(out) => {
+            Self::Editor(ctx) => ctx.push_glyph_run_checked_with_flags(
+                scope,
+                glyphs,
+                origin,
+                color,
+                paragraph.private,
+                flags,
+            ),
+            Self::List(out, sample) => {
                 if !glyphs.is_empty() && color.a > 0. {
-                    let source = match out.append_glyphs_at(glyphs, origin) {
-                        GlyphRunSource::Text { start, count } if private => {
-                            GlyphRunSource::PrivateText { start, count }
+                    let source = if let Some(sample) = sample {
+                        out.append_modulated_glyphs_at(glyphs, origin, |ordinal| {
+                            let output = sample(range.start + ordinal);
+                            (
+                                output.offset,
+                                GlyphModulation {
+                                    color_scale: output.color_scale,
+                                },
+                            )
+                        })
+                    } else {
+                        match out.append_glyphs_at(glyphs, origin) {
+                            GlyphRunSource::Text { start, count } if paragraph.private => {
+                                GlyphRunSource::PrivateText { start, count }
+                            }
+                            source => source,
                         }
-                        source => source,
                     };
-                    out.push_glyph_pass(source, color, [0.; 2], 0.);
+                    out.push_glyph_pass_with_flags(source, color, [0.; 2], 0., flags);
                 }
                 Ok(())
             }
@@ -1043,10 +1127,10 @@ impl PaintTarget<'_, '_> {
     fn fill(&mut self, rect: Rect, color: Color) {
         match self {
             Self::Editor(ctx) => ctx.fill_rect(rect, color),
-            Self::List(out) if color.a > 0. && rect.width > 0. && rect.height > 0. => {
+            Self::List(out, _) if color.a > 0. && rect.width > 0. && rect.height > 0. => {
                 out.push_quad(rect, color, Default::default(), 1., Default::default())
             }
-            Self::List(_) => {}
+            Self::List(..) => {}
         }
     }
 
@@ -1056,11 +1140,11 @@ impl PaintTarget<'_, '_> {
         }
         match self {
             Self::Editor(ctx) => ctx.decoration_underline(rect, color, style),
-            Self::List(out) if color.a > 0. && rect.width > 0. && rect.height > 0. => {
+            Self::List(out, _) if color.a > 0. && rect.width > 0. && rect.height > 0. => {
                 let pattern = style.pattern_for_line(&mut rect);
                 out.push_underline_quad(rect, color, 1., pattern);
             }
-            Self::List(_) => {}
+            Self::List(..) => {}
         }
     }
 }

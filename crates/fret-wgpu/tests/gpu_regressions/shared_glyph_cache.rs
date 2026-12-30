@@ -636,7 +636,7 @@ fn restricted_runs_never_populate_public_or_loading_caches() {
             offset: [0.; 2],
             stroke_width: 0.,
             gradient: None,
-            tint_color_glyphs: false,
+            flags: Default::default(),
         };
         let stats = renderer
             .prepare_with_resolver(pass, &queue, &draw, TARGET, SCREEN, &fonts)

@@ -1218,7 +1218,7 @@ fn batched_per_glyph_modulation_renders_distinct_colors_in_one_draw_cmd() {
         color: Color::WHITE,
         offset: [0.0, 0.0],
         stroke_width: 0.0,
-        tint_color_glyphs: false,
+        flags: Default::default(),
         gradient: None,
     });
     assert_eq!(list.commands().len(), 1);
@@ -1294,7 +1294,7 @@ fn transparent_text_never_resolves_its_font_when_other_text_is_modulated() {
         color: Color::WHITE,
         offset: [0.0; 2],
         stroke_width: 0.0,
-        tint_color_glyphs: false,
+        flags: Default::default(),
         gradient: None,
     });
     let modulated = gpu.renderer.prepare_with_resolver(

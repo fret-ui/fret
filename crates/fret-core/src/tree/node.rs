@@ -159,20 +159,15 @@ impl NodeMut<'_> {
         &mut self,
         alt: Option<smol_str::SmolStr>,
     ) -> Result<bool, TreeError> {
-        let alt = alt.map(|alt| {
-            if alt.contains('\u{fffc}') {
-                alt.replace('\u{fffc}', "").into()
-            } else {
-                alt
-            }
-        });
-        self.set_inline_alt(alt.map(Into::into))
+        self.set_rich_inline_alt(alt.map(Into::into))
     }
 
-    pub(crate) fn set_inline_alt(
+    /// Installs accessible text while preserving slot IDs through marker removal.
+    pub fn set_rich_inline_alt(
         &mut self,
         alt: Option<crate::text::RichInlineAlt>,
     ) -> Result<bool, TreeError> {
+        let alt = alt.map(crate::text::RichInlineAlt::sanitized);
         if self.tree.inline_text_alt.get(self.id) == alt.as_ref() {
             return Ok(false);
         }

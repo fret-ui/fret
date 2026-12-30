@@ -1,14 +1,16 @@
 use std::ops::Range;
 
-use fret_render::{Color, DrawList, GlyphModulation, GlyphRunSource, PositionedGlyph, Rect};
+use fret_render::{
+    Color, DrawList, GlyphModulation, GlyphRunFlags, GlyphRunSource, PositionedGlyph, Rect,
+};
 use parley::{
     FontVariation, FontVariations, RangedBuilder, StyleProperty, layout::GlyphRun, setting::Tag,
 };
 use smallvec::SmallVec;
 
 use crate::text::{
-    Brush, ResolvedTextStyle, RichText, TextDecoration, TextDecorationLine, TextDecorationStyle,
-    TextEffect, TextModifierUnit,
+    Brush, GlyphModifierContext, ResolvedTextStyle, RichText, TextDecoration, TextDecorationLine,
+    TextDecorationStyle, TextEffect, TextGlyphModifier, TextModifierUnit,
     effect::EffectSample,
     geometry::DisplayMap,
     paint_mark, positive_or,
@@ -306,6 +308,8 @@ pub(super) struct GlyphPaint<'a> {
     pub(super) style: ResolvedTextStyle<'a>,
     pub(super) opacity: f32,
     pub(super) effect: Option<EffectSample>,
+    pub(super) glyph_modifier: Option<&'a TextGlyphModifier>,
+    pub(super) time_seconds: f64,
     pub(super) modifier_groups: &'a [RevealGroup],
     pub(super) private: bool,
 }
@@ -348,7 +352,8 @@ impl GlyphPaint<'_> {
         if delta != [0.0; 2] {
             out.push_transform(fret_render::Affine2d::translation(delta).matrix());
         }
-        let source = if effect.is_none() && modifier.is_none() {
+        let callback = self.glyph_modifier.filter(|_| !self.private);
+        let source = if effect.is_none() && modifier.is_none() && callback.is_none() {
             out.append_glyphs_at(run, origin)
         } else {
             let mut groups = &self.modifier_groups[self
@@ -368,13 +373,13 @@ impl GlyphPaint<'_> {
                     }
                     sample.color_scale[3] = glyph_alpha / alpha;
                 }
+                while groups
+                    .first()
+                    .is_some_and(|group| group.glyphs.end <= index)
+                {
+                    groups = &groups[1..];
+                }
                 if let Some(modifier) = modifier {
-                    while groups
-                        .first()
-                        .is_some_and(|group| group.glyphs.end <= index)
-                    {
-                        groups = &groups[1..];
-                    }
                     let position = if self.modifier_groups.is_empty() {
                         match modifier.unit {
                             TextModifierUnit::Char => (index as f32 + 0.5) / glyphs.len() as f32,
@@ -388,10 +393,33 @@ impl GlyphPaint<'_> {
                     };
                     sample.color_scale[3] *= modifier.alpha(position);
                 }
-                (
-                    effect.map_or([0.0; 2], |effect| effect.offset(index)),
-                    sample,
-                )
+                let mut offset = effect.map_or([0.0; 2], |effect| effect.offset(index));
+                if let Some(callback) = callback
+                    && let Some(group) = groups.first().filter(|g| g.glyphs.contains(&index))
+                {
+                    let output = callback.evaluate(&GlyphModifierContext {
+                        glyph_ordinal: index,
+                        glyph_count: glyphs.len(),
+                        cluster_index: self.modifier_groups.len() - groups.len(),
+                        cluster_count: self.modifier_groups.len(),
+                        line_index: group.line_index,
+                        byte_range: group.source_start..group.source_end,
+                        time_seconds: self.time_seconds,
+                    });
+                    for (value, delta) in offset.iter_mut().zip(output.offset) {
+                        let sum = *value + delta;
+                        *value = if sum.is_finite() { sum } else { 0.0 };
+                    }
+                    for (value, scale) in sample.color_scale.iter_mut().zip(output.color_scale) {
+                        let product = *value * scale;
+                        *value = if product.is_finite() {
+                            product.max(0.0)
+                        } else {
+                            1.0
+                        };
+                    }
+                }
+                (offset, sample)
             })
         };
         let source = match source {
@@ -400,15 +428,23 @@ impl GlyphPaint<'_> {
             }
             source => source,
         };
+        let flags = GlyphRunFlags::new(self.style.render_mode, false);
         if let Some(shadow) = shadow {
-            out.push_glyph_shadow_pass(source, shadow.color.modulate_alpha(opacity), shadow.offset);
+            out.push_glyph_pass_with_flags(
+                source,
+                shadow.color.modulate_alpha(opacity),
+                shadow.offset,
+                0.,
+                GlyphRunFlags::new(self.style.render_mode, true),
+            );
         }
         if let Some(stroke) = stroke {
-            out.push_glyph_pass(
+            out.push_glyph_pass_with_flags(
                 source,
                 stroke.color.modulate_alpha(opacity),
                 [0.0; 2],
                 stroke.width,
+                flags,
             );
         }
         if ink.a > 0.0 {
@@ -418,9 +454,9 @@ impl GlyphPaint<'_> {
             {
                 let gradient =
                     out.push_glyph_gradient(gradient, self.gradient_bounds.translated(origin));
-                out.push_glyph_gradient_pass(source, ink, gradient);
+                out.push_glyph_gradient_pass_with_flags(source, ink, gradient, flags);
             } else {
-                out.push_glyph_pass(source, ink, [0.0; 2], 0.0);
+                out.push_glyph_pass_with_flags(source, ink, [0.0; 2], 0.0, flags);
             }
         }
         if delta != [0.0; 2] {

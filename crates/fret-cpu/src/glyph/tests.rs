@@ -360,7 +360,7 @@ fn clipped_ink_respects_the_resident_byte_budget() {
                 .glyph_for_replay(
                     SCOPE,
                     glyph,
-                    ([0.0; 2], 0.0, false),
+                    GlyphPass::default(),
                     (Affine2d::IDENTITY, 1.0, SnapMode::Preserve, [0.0; 2]),
                     &fonts,
                     Some(GlyphReplay {

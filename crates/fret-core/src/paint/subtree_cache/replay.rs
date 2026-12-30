@@ -422,7 +422,7 @@ impl<'a> Replay<'a> {
                     color,
                     offset,
                     stroke_width,
-                    tint_color_glyphs,
+                    flags,
                     gradient,
                 } => {
                     let translate = |start| self.glyph_destination + (start - self.glyph_base);
@@ -452,7 +452,7 @@ impl<'a> Replay<'a> {
                         color,
                         offset,
                         stroke_width,
-                        tint_color_glyphs,
+                        flags,
                         gradient,
                     });
                 }

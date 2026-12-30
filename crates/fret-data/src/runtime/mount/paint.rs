@@ -493,6 +493,7 @@ pub(super) fn set_text(
     let has_inline = has_any_inline(value, single, count);
     let mut text = String::new();
     let mut alternate = has_inline.then(String::new);
+    let mut slots = Vec::new();
     let mut styles = Vec::new();
     let mut inline_boxes: Vec<fret_core::text::InlineBox> = Vec::new();
     let mut next_fallback_slot = 0u64;
@@ -504,6 +505,7 @@ pub(super) fn set_text(
         let Some(next) = span.text.resolve(tree, bundle.text_bytes()) else {
             return Ok(());
         };
+        let alt_start = alternate.as_ref().map_or(0, String::len);
         if let Some(alt) = &mut alternate {
             alt.extend(
                 next.chars()
@@ -537,6 +539,9 @@ pub(super) fn set_text(
             let Some(token) = RichToken::new(slot_id, size, next.into()) else {
                 return Ok(());
             };
+            if let Some(alt) = &alternate {
+                slots.push((slot_id, alt_start..alt.len()));
+            }
             if let Some(end) = last_prompt_end {
                 let connector = &text[end..];
                 if connector.is_empty() || matches!(connector.trim_matches(' '), "+" | "＋") {
@@ -564,7 +569,8 @@ pub(super) fn set_text(
             styles.push(span_style(span, start..text.len(), tree, bundle, units));
         }
     }
-    let alternate = alternate.map(smol_str::SmolStr::new);
+    let alternate =
+        alternate.and_then(|text| fret_core::text::RichInlineAlt::with_slots(text, slots));
     let mut rich = RichText {
         text: text.into(),
         spans: styles,
@@ -595,7 +601,7 @@ pub(super) fn set_text(
             .set_kind(NodeKind::RichText(Arc::new(rich)))
             .map_err(tree_error)?;
     }
-    target.set_inline_text_alt(alternate).map_err(tree_error)?;
+    target.set_rich_inline_alt(alternate).map_err(tree_error)?;
     Ok(())
 }
 

@@ -11,7 +11,8 @@ use std::cell::Cell;
 use std::ops::Range;
 
 use fret_render::{
-    BorderWidths, ClipBox, ClipShape, Color, Corners, DrawCmd, DrawList, QuadPaint, Rect,
+    BorderWidths, ClipBox, ClipShape, Color, Corners, DrawCmd, DrawList, GlyphRunFlags, QuadPaint,
+    Rect,
 };
 use parley::{
     Affinity, Cursor,
@@ -799,17 +800,18 @@ pub(super) fn paint_overlay_underlines(
 
 /// Paints ghost/inlay chips anchored on visible lines using `TextShaper`'s frame-pinned LRU label
 /// cache (`0 B` steady-state), resolving BiDi caret/affinity anchor X and honoring `side` stacking.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_overlay_inlays(
     shaper: &mut TextShaper,
     entry: &CachedTextLayout,
     map: &OverlayGlyphMap,
     vis_lines: Range<usize>,
     overlay: &TextDecorationOverlay,
-    origin: [f32; 2],
-    opacity: f32,
+    paint: &GlyphPaint<'_>,
     out: &mut DrawList,
 ) {
+    let origin = paint.origin;
+    let opacity = paint.opacity;
+    let flags = GlyphRunFlags::new(paint.style.render_mode, false);
     let inlays = overlay.inlays();
     if inlays.is_empty() || vis_lines.is_empty() || opacity <= 0.0 {
         return;
@@ -895,6 +897,7 @@ pub(super) fn paint_overlay_inlays(
                         inlay,
                         label,
                         opacity,
+                        flags,
                         out,
                     );
                     stack_offset += pill_w + 3.0;
@@ -936,6 +939,7 @@ pub(super) fn paint_overlay_inlays(
                         inlay,
                         label,
                         opacity,
+                        flags,
                         out,
                     );
                     stack_offset += pill_w + 3.0;
@@ -951,6 +955,7 @@ fn paint_inlay_chip(
     inlay: &crate::text::InlayDecoration,
     label: &super::prompts::KeycapLabel,
     opacity: f32,
+    flags: GlyphRunFlags,
     out: &mut DrawList,
 ) {
     let corners = Corners::all(inlay.radius.max(0.0).min(bounds.height * 0.5));
@@ -982,7 +987,13 @@ fn paint_inlay_chip(
                 bounds.y + (bounds.height - label.height) * 0.5,
             ],
         );
-        out.push_glyph_pass(source, inlay.ink.modulate_alpha(opacity), [0.0; 2], 0.0);
+        out.push_glyph_pass_with_flags(
+            source,
+            inlay.ink.modulate_alpha(opacity),
+            [0.0; 2],
+            0.0,
+            flags,
+        );
         out.push(DrawCmd::PopClip);
     }
 }

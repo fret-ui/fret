@@ -466,6 +466,7 @@ fn direct_and_editor_paint_share_glyph_coalescing_and_decorations() {
             &ParagraphShapeRequest::new("abcd", TextStyle::default()).with_private(private),
             &mut p,
         );
+        p.set_render_mode(TextRenderMode::Mtsdf);
         for pattern in [
             TextDecorationStyle::Wavy,
             TextDecorationStyle::Solid,
@@ -488,12 +489,32 @@ fn direct_and_editor_paint_share_glyph_coalescing_and_decorations() {
             let mut direct = DrawList::new();
             p.emit_draw_list_styled(origin, Color::BLACK, &spans, &mut direct)
                 .unwrap();
+            let mut modified = DrawList::new();
+            p.emit_draw_list_with_modifier(
+                origin,
+                Color::BLACK,
+                &spans,
+                1.,
+                |_| {
+                    assert!(!private);
+                    GlyphModifierOutput::IDENTITY
+                },
+                &mut modified,
+            )
+            .unwrap();
+            assert_eq!(modified.commands(), direct.commands());
+            assert_eq!(modified.glyphs(), direct.glyphs());
             assert_eq!(direct.font_scope(), p.font_scope());
             assert_eq!(direct.glyphs().len(), p.glyphs().len());
             assert_eq!(direct.glyphs()[0].x, p.glyphs()[0].x + origin[0]);
             let [
                 DrawCmd::SdfQuad { .. },
-                DrawCmd::GlyphRun { source, color, .. },
+                DrawCmd::GlyphRun {
+                    source,
+                    color,
+                    flags,
+                    ..
+                },
                 DrawCmd::SdfQuad {
                     bounds: underline, ..
                 },
@@ -506,6 +527,7 @@ fn direct_and_editor_paint_share_glyph_coalescing_and_decorations() {
             else {
                 panic!("{:?}", direct.commands())
             };
+            assert_eq!(flags.render_mode(), TextRenderMode::Mtsdf);
             assert_eq!(*color, Color::WHITE);
             assert_eq!(*fill, Color::BLACK);
             assert!(
@@ -841,4 +863,109 @@ fn empty_and_rejected_mounts_preserve_cached_layouts_and_live_handles() {
         assert!(!p.is_compatible_with(&cache));
         assert!(cache.unmount_font_set(handle));
     }
+}
+
+#[test]
+fn paragraph_modulation_uses_visual_clusters_and_reuses_draw_storage() {
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(NOTO);
+    let mut paragraph = shape(
+        &mut cache,
+        "office\nAé",
+        TextStyle::default().with(|s| s.render_mode = TextRenderMode::Sdf),
+    );
+    assert_eq!(paragraph.render_mode(), TextRenderMode::Sdf);
+    let glyphs = paragraph.glyphs().to_vec();
+    let mode = TextRenderMode::PixelCrisp {
+        base_ppem: 17,
+        world_aa: true,
+    };
+    paragraph.set_render_mode(mode);
+    let mut style = ParagraphPaintStyle::default();
+    style.foreground = Some(Color::WHITE);
+    style.background = Some(Color::BLACK);
+    style.underline = Some(TextDecorationStyle::Solid);
+    style.strikethrough = true;
+    let spans = [ParagraphPaintSpan::new(1..5, style)];
+    let mut out = DrawList::new();
+    let emit = |out: &mut DrawList| {
+        out.clear();
+        let mut seen = 0;
+        paragraph
+            .emit_draw_list_with_modifier(
+                [2., 3.],
+                Color::BLACK,
+                &spans,
+                1.25,
+                |ctx| {
+                    let cluster = &paragraph.clusters()[ctx.cluster_index];
+                    assert!(cluster.glyph_range.contains(&seen));
+                    assert_eq!(ctx.glyph_ordinal, seen);
+                    assert_eq!(ctx.glyph_count, glyphs.len());
+                    assert_eq!(ctx.cluster_count, paragraph.clusters().len());
+                    assert_eq!(ctx.line_index, cluster.line_index);
+                    assert_eq!(ctx.byte_range, cluster.byte_range);
+                    assert_eq!(ctx.time_seconds, 1.25);
+                    seen += 1;
+                    let mut output = GlyphModifierOutput::default();
+                    output.offset = [1., f32::NAN];
+                    output.color_scale = [-1., f32::INFINITY, 2., 0.5];
+                    output
+                },
+                out,
+            )
+            .unwrap();
+        assert_eq!(seen, glyphs.len());
+    };
+    emit(&mut out);
+    assert_eq!(
+        allocation_counter::measure(|| emit(&mut out)).count_total,
+        0
+    );
+    assert_eq!(paragraph.glyphs(), glyphs);
+    assert!(
+        paragraph
+            .clusters()
+            .iter()
+            .any(|cluster| cluster.line_index == 1)
+    );
+    let mut plain = DrawList::new();
+    paragraph
+        .emit_draw_list_styled([2., 3.], Color::BLACK, &spans, &mut plain)
+        .unwrap();
+    assert_eq!(out.commands(), plain.commands());
+    for (actual, original) in out.glyphs().iter().zip(glyphs) {
+        assert_eq!(actual.x, original.x + 3.);
+        assert_eq!(actual.y, original.y + 3.);
+    }
+    for cmd in out.commands() {
+        if let DrawCmd::GlyphRun { flags, source, .. } = cmd {
+            assert_eq!(flags.render_mode(), mode);
+            assert!(
+                out.glyph_modulations(*source)
+                    .unwrap()
+                    .iter()
+                    .all(|m| m.color_scale == [0., 1., 2., 0.5])
+            );
+        }
+    }
+    let mut foreign = DrawList::new();
+    foreign.push_quad(
+        Rect::default(),
+        Color::BLACK,
+        Default::default(),
+        1.,
+        Default::default(),
+    );
+    assert_eq!(
+        paragraph.emit_draw_list_with_modifier(
+            [0.; 2],
+            Color::WHITE,
+            &[],
+            0.,
+            |_| panic!(),
+            &mut foreign
+        ),
+        Err(ParagraphPaintError::FontScopeMismatch)
+    );
 }

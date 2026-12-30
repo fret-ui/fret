@@ -114,6 +114,7 @@ pub(in super::super) fn supports_rich(
             let (_, style) = tree.text_layout_inputs_at(id, bounds, context.root_font_size);
             if text.len() > 512
                 || tree.text_edit(id).is_some()
+                || tree.text_glyph_modifier(id).is_some()
                 || tree.text_presentation(id) != Default::default()
                 || style.direction == TextDirection::Rtl
                 || (style.direction != TextDirection::Ltr && !text.is_ascii())

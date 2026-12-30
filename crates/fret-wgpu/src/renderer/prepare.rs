@@ -51,7 +51,7 @@ struct GlyphOptions {
 pub struct GlyphRunPaint {
     /// Index in DrawList::commands().
     pub command: usize,
-    /// Optional override of the preparation's text mode.
+    /// Optional override of the command and preparation text modes.
     pub mode: Option<fret_render::TextRenderMode>,
     /// Effect radii, gradient and managed material inputs.
     pub paint: fret_render::GlyphPaintRecord,
@@ -180,7 +180,7 @@ impl<'a> PrepareConfig<'a> {
         self.glyphs.mode = mode;
         self
     }
-    /// Forces a representation for text in this preparation.
+    /// Sets the default representation for automatic text runs.
     pub fn with_text_render_mode(mut self, mode: fret_render::TextRenderMode) -> Self {
         self.glyphs.text_mode = mode;
         self
@@ -1241,7 +1241,7 @@ impl WgpuUiRenderer {
                         source,
                         color,
                         stroke_width,
-                        tint_color_glyphs,
+                        flags,
                         ..
                     } = *cmd
                         && super::instances::unit_opacity(color.a) != 0.0
@@ -1258,7 +1258,7 @@ impl WgpuUiRenderer {
                             .get(start as usize..start.saturating_add(count) as usize)
                         {
                             if let Some(samples) = list.glyph_modulations(source) {
-                                let fill = stroke_width == 0.0 && !tint_color_glyphs;
+                                let fill = stroke_width == 0.0 && !flags.tint_color_glyphs();
                                 for (glyph, sample) in run.iter().zip(samples) {
                                     if super::instances::unit_opacity(sample.apply(color, fill).a)
                                         != 0.0

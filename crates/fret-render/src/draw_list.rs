@@ -8,9 +8,9 @@ use std::{
 
 use crate::{
     BackgroundClip, BgImagePayloadIndex, BlendMode, BorderStyle, BoxShadow, ClipContour,
-    ClipPolygon, ClipShape, GradientPayloadIndex, GradientStop, GradientView, Icon, LayerEffect,
-    NineSliceStyle, PaintPayloadBuffer, PixelSnap, QuadDecoration, QuadDecorationView, QuadPattern,
-    SpriteRadialFill,
+    ClipPolygon, ClipShape, GlyphRunFlags, GradientPayloadIndex, GradientStop, GradientView, Icon,
+    LayerEffect, NineSliceStyle, PaintPayloadBuffer, PixelSnap, QuadDecoration, QuadDecorationView,
+    QuadPattern, SpriteRadialFill, TextRenderMode,
     types::{
         BorderColors, BorderWidths, Color, Corners, MaterialId, NineSliceInsets, PositionedGlyph,
         Rect, TextureFit, TextureId, TextureSampling, UvRect,
@@ -308,8 +308,8 @@ pub enum DrawCmd {
         offset: [f32; 2],
         /// Full outline thickness in logical pixels. Zero draws a filled glyph.
         stroke_width: f32,
-        /// When true, color bitmap glyphs render as silhouettes tinted by `color` (e.g. shadows).
-        tint_color_glyphs: bool,
+        /// Packed raster policy and native color glyph tint.
+        flags: GlyphRunFlags,
         /// Optional frame-local gradient sampled across the logical text bounds.
         gradient: Option<GlyphGradientId>,
     },
@@ -1408,7 +1408,7 @@ impl DrawList {
                 color,
                 offset,
                 stroke_width,
-                tint_color_glyphs,
+                flags,
                 gradient,
             } => {
                 std::mem::discriminant(source).hash(hash);
@@ -1454,7 +1454,7 @@ impl DrawList {
                 hash.write(bytemuck::bytes_of(color));
                 hash.write(bytemuck::bytes_of(offset));
                 stroke_width.to_bits().hash(hash);
-                tint_color_glyphs.hash(hash);
+                flags.bits().hash(hash);
                 gradient.is_some().hash(hash);
                 if let Some((gradient, bounds)) = gradient.and_then(|id| self.glyph_gradient(id)) {
                     hash.write(bytemuck::bytes_of(&bounds));
@@ -1629,12 +1629,30 @@ impl DrawList {
         offset: [f32; 2],
         stroke_width: f32,
     ) {
+        self.push_glyph_pass_with_flags(
+            source,
+            color,
+            offset,
+            stroke_width,
+            GlyphRunFlags::new(TextRenderMode::Auto, false),
+        );
+    }
+
+    /// Draws a translated or stroked glyph pass with an explicit raster policy.
+    pub fn push_glyph_pass_with_flags(
+        &mut self,
+        source: GlyphRunSource,
+        color: Color,
+        offset: [f32; 2],
+        stroke_width: f32,
+        flags: GlyphRunFlags,
+    ) {
         self.commands.push(DrawCmd::GlyphRun {
             source,
             color,
             offset,
             stroke_width,
-            tint_color_glyphs: false,
+            flags,
             gradient: None,
         });
     }
@@ -1647,14 +1665,13 @@ impl DrawList {
         color: Color,
         offset: [f32; 2],
     ) {
-        self.commands.push(DrawCmd::GlyphRun {
+        self.push_glyph_pass_with_flags(
             source,
             color,
             offset,
-            stroke_width: 0.0,
-            tint_color_glyphs: true,
-            gradient: None,
-        });
+            0.0,
+            GlyphRunFlags::new(TextRenderMode::Auto, true),
+        );
     }
 
     /// Draws a fill pass using a gradient positioned over the run's logical text bounds.
@@ -1664,12 +1681,28 @@ impl DrawList {
         color: Color,
         gradient: GlyphGradientId,
     ) {
+        self.push_glyph_gradient_pass_with_flags(
+            source,
+            color,
+            gradient,
+            GlyphRunFlags::new(TextRenderMode::Auto, false),
+        );
+    }
+
+    /// Draws a gradient fill with an explicit raster policy.
+    pub fn push_glyph_gradient_pass_with_flags(
+        &mut self,
+        source: GlyphRunSource,
+        color: Color,
+        gradient: GlyphGradientId,
+        flags: GlyphRunFlags,
+    ) {
         self.push(DrawCmd::GlyphRun {
             source,
             color,
             offset: [0.0; 2],
             stroke_width: 0.0,
-            tint_color_glyphs: false,
+            flags,
             gradient: Some(gradient),
         });
     }
@@ -1789,6 +1822,36 @@ fn hash_texture(
 mod tests {
     use super::*;
     use crate::{Gradient, GradientColorSpace, types::GlyphKey};
+
+    #[test]
+    fn glyph_flags_survive_replay_and_distinguish_cached_frames() {
+        assert!(size_of::<DrawCmd>() <= 64);
+        let mut list = DrawList::new();
+        let source = GlyphRunSource::Text { start: 0, count: 0 };
+        list.push_glyph_pass(source, Color::WHITE, [0.; 2], 0.);
+        let mut seen = std::collections::HashSet::new();
+        for mode in [
+            TextRenderMode::Auto,
+            TextRenderMode::Coverage,
+            TextRenderMode::Sdf,
+            TextRenderMode::Mtsdf,
+            TextRenderMode::PixelCrisp {
+                base_ppem: 511,
+                world_aa: true,
+            },
+        ] {
+            for tint in [false, true] {
+                let DrawCmd::GlyphRun { flags, .. } = &mut list.commands_mut()[0] else {
+                    panic!()
+                };
+                *flags = GlyphRunFlags::new(mode, tint);
+                assert!(seen.insert(list.fingerprint()));
+                let mut replayed = DrawList::new();
+                replayed.append_remapped(&list, None, |slot| slot).unwrap();
+                assert_eq!(list.commands(), replayed.commands());
+            }
+        }
+    }
 
     #[test]
     fn material_payload_limit_is_checked_before_append() {

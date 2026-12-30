@@ -261,7 +261,7 @@ impl PacketBuilder {
                 color,
                 offset,
                 stroke_width,
-                tint_color_glyphs,
+                flags,
                 gradient: None,
             } => self.glyph_run(
                 list,
@@ -270,7 +270,7 @@ impl PacketBuilder {
                 color,
                 offset,
                 stroke_width,
-                tint_color_glyphs,
+                flags.tint_color_glyphs(),
             ),
             DrawCmd::PushClip(shape) => self.push_clip(list, shape),
             DrawCmd::PopClip => {

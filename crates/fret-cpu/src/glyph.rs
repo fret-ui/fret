@@ -8,7 +8,7 @@ use std::fmt;
 use fret_render::FontSource;
 use fret_render::{
     Affine2d, Color, FontResolver, FontScope, GradientView, Icon, IconId, PixelSnap,
-    PositionedGlyph, Rect, SnapMode,
+    PositionedGlyph, Rect, SnapMode, TextRenderMode,
     raster::{
         BakedGlyphRepresentation, GlyphBakeRecipe, GlyphDistance, GlyphPlacement, GlyphRaster,
         GlyphRasterizer, GlyphVariant, IconRasterSize, IconRasterizer, MAX_MASK_EXTENT,
@@ -66,6 +66,14 @@ const ENTRY_OVERHEAD: usize = size_of::<(MaskKey, Entry)>() + 2 * size_of::<usiz
 const MAX_CLIPPED_INK: usize = 256;
 pub(super) const CLIPPED_INK_ENTRY_BYTES: usize =
     size_of::<(MaskKey, Rect)>() + 2 * size_of::<usize>();
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct GlyphPass {
+    pub offset: [f32; 2],
+    pub stroke_width: f32,
+    pub has_gradient: bool,
+    pub mode: TextRenderMode,
+}
 
 pub(crate) struct GlyphReplay<'a> {
     pub needed: &'a dyn Fn(Rect) -> bool,
@@ -170,7 +178,11 @@ impl CpuGlyphCache {
         }
     }
 
-    /// Selects the raster policy for subsequent text draws. Cached images remain reusable.
+    pub(crate) fn text_render_mode(&self) -> TextRenderMode {
+        self.text_mode
+    }
+
+    /// Selects the default raster policy for automatic text runs. Cached images remain reusable.
     pub fn set_text_render_mode(&mut self, mode: fret_render::TextRenderMode) {
         self.text_mode = mode;
     }
@@ -214,7 +226,12 @@ impl CpuGlyphCache {
         self.glyph_for_replay(
             scope,
             glyph,
-            (paint.0, paint.1, false),
+            GlyphPass {
+                offset: paint.0,
+                stroke_width: paint.1,
+                has_gradient: false,
+                mode: self.text_mode,
+            },
             transform,
             fonts,
             None,
@@ -225,23 +242,22 @@ impl CpuGlyphCache {
         &mut self,
         scope: FontScope,
         glyph: PositionedGlyph,
-        (offset, stroke_width, has_gradient): ([f32; 2], f32, bool),
+        pass: GlyphPass,
         (transform, scale, snap, origin): (Affine2d, f32, SnapMode, [f32; 2]),
         fonts: &dyn FontResolver,
         replay: Option<GlyphReplay<'_>>,
     ) -> Result<Option<PlacedMask>, GlyphError> {
-        let mode = self.text_mode;
         self.resolve_mask(
             scope,
             glyph,
-            (offset, stroke_width, has_gradient),
+            pass,
             (transform, scale, snap, origin),
             fonts,
             replay,
         )
         .map(|mask| {
             mask.map(|mut mask| {
-                mask.set_sampling(mode);
+                mask.set_sampling(pass.mode);
                 mask
             })
         })
@@ -251,12 +267,16 @@ impl CpuGlyphCache {
         &mut self,
         scope: FontScope,
         glyph: PositionedGlyph,
-        (offset, stroke_width, has_gradient): ([f32; 2], f32, bool),
+        GlyphPass {
+            offset,
+            stroke_width,
+            has_gradient,
+            mode,
+        }: GlyphPass,
         (transform, scale, snap, origin): (Affine2d, f32, SnapMode, [f32; 2]),
         fonts: &dyn FontResolver,
         replay: Option<GlyphReplay<'_>>,
     ) -> Result<Option<PlacedMask>, GlyphError> {
-        use fret_render::TextRenderMode;
         let glyph = PositionedGlyph {
             x: glyph.x + offset[0],
             y: glyph.y + offset[1],
@@ -273,7 +293,7 @@ impl CpuGlyphCache {
         } else {
             GlyphDistance::Transformed
         };
-        let nominal = match self.text_mode {
+        let nominal = match mode {
             TextRenderMode::PixelCrisp { base_ppem, .. } => {
                 raster.snap = false;
                 raster.zoom = if base_ppem == 0 {
@@ -305,7 +325,7 @@ impl CpuGlyphCache {
         };
         let precomputed = fonts.resolve_font_key(glyph.key.font_id);
         let font = precomputed.map_or(MaskFont::Scoped(scope), MaskFont::Instance);
-        let mut representation = match (nominal, self.text_mode) {
+        let mut representation = match (nominal, mode) {
             (None, _) => BakedGlyphRepresentation::Coverage,
             (_, TextRenderMode::Mtsdf) => BakedGlyphRepresentation::Mtsdf,
             _ => BakedGlyphRepresentation::Sdf,

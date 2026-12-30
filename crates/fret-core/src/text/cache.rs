@@ -267,7 +267,9 @@ fn display_map(
 #[derive(Debug)]
 struct RevealGroup {
     glyphs: Range<usize>,
+    source_start: usize,
     source_end: usize,
+    line_index: usize,
     x: Range<f32>,
     modifier_position: f32,
 }
@@ -544,21 +546,13 @@ impl CachedTextLayout {
                 let PositionedLayoutItem::InlineBox(slot) = item else {
                     return None;
                 };
-                if let Some(limit) = reveal
-                    && self
-                        .rich
-                        .as_ref()?
-                        .inline_boxes
-                        .iter()
-                        .find(|authored| authored.id == slot.id)?
-                        .index
-                        >= limit
-                {
+                let authored = self.rich.as_ref()?.inline_boxes.get(slot.id as usize)?;
+                if reveal.is_some_and(|limit| authored.index >= limit) {
                     return None;
                 }
                 let x = cut.as_ref().map_or(Some(slot.x), |cut| cut.box_x(&slot))?;
                 Some((
-                    slot.id,
+                    authored.id,
                     Rect::new(
                         x / scale,
                         slot.y / scale,
@@ -852,6 +846,8 @@ struct ShapeSource<'a> {
     text: &'a str,
     spans: &'a [LayoutSpan<'a>],
     inline_boxes: &'a [super::InlineBox],
+    // Retained layouts need to distinguish occurrences sharing the same external ID.
+    index_inline_boxes: bool,
     original: Option<&'a str>,
     map: Option<&'a DisplayMap>,
     quantize: bool,
@@ -1412,6 +1408,7 @@ impl TextShaper {
                 spans: &spans,
                 original: rich.map(|r| r.text.as_str()),
                 inline_boxes: rich.map_or(&[], |r| &r.inline_boxes),
+                index_inline_boxes: true,
                 map,
                 quantize: true,
             },
@@ -1501,7 +1498,7 @@ impl TextShaper {
         }
         if let Some(original) = original.filter(|_| !inline_boxes.is_empty()) {
             let mut inserted = SmallVec::<[usize; 4]>::new();
-            for slot in inline_boxes {
+            for (authored_idx, slot) in inline_boxes.iter().enumerate() {
                 let valid = original
                     .get(slot.index..)
                     .is_some_and(|s| s.starts_with('\u{fffc}'))
@@ -1512,6 +1509,9 @@ impl TextShaper {
                 if valid && !inserted.contains(&slot.index) {
                     let source_index = slot.index;
                     let mut slot = slot.clone();
+                    if source.index_inline_boxes {
+                        slot.id = authored_idx as u64;
+                    }
                     if let Some(cap_height) = optical_cap_height
                         && slot.baseline.is_none()
                     {
@@ -1905,6 +1905,7 @@ impl TextLayoutCache {
             original: Some(request.text),
             spans: &spans,
             inline_boxes: &boxes,
+            index_inline_boxes: false,
             map: out.map.as_deref(),
             quantize: request.quantize,
         };
@@ -2857,6 +2858,7 @@ impl TextLayoutCache {
             let margin = 2.0 * style.font_size.max(DEFAULT_ROOT_FONT_SIZE)
                 + style.shadow.map_or(0.0, |shadow| shadow.offset[1].abs().max(0.0))
                 + style.stroke.map_or(0.0, |stroke| stroke.width.max(0.0) * 0.5)
+                + tree.glyph_modifier_displacement(id)
                 + tree.glyph_effect(style).map_or(0.0, |sample| sample.effect.displacement());
             if y - margin >= clip.y + clip.height { return false; }
             // Above the clip, multiline text may extend below its allocated box.
@@ -3118,7 +3120,7 @@ impl TextLayoutCache {
         style: ResolvedTextStyle<'_>,
         (max_width, scale): (Option<f32>, f32),
         presentation: TextPresentation,
-        (purpose, track_reveal): (ShapePurpose, bool),
+        (purpose, track_source_groups): (ShapePurpose, bool),
     ) -> &CachedTextLayout {
         self.shape_with_overlay(
             key,
@@ -3126,7 +3128,7 @@ impl TextLayoutCache {
             style,
             (max_width, scale),
             presentation,
-            (purpose, track_reveal, false),
+            (purpose, track_source_groups, false),
         )
     }
 
@@ -3137,7 +3139,7 @@ impl TextLayoutCache {
         style: ResolvedTextStyle<'_>,
         (max_width, scale): (Option<f32>, f32),
         presentation: TextPresentation,
-        (purpose, track_reveal, has_overlay): (ShapePurpose, bool, bool),
+        (purpose, track_source_groups, has_overlay): (ShapePurpose, bool, bool),
     ) -> &CachedTextLayout {
         let style = display_shaping_style(
             style,
@@ -3160,7 +3162,9 @@ impl TextLayoutCache {
         let entry = entries.begin(key);
         let usage = PrepareUse {
             shared: purpose == ShapePurpose::Display,
-            numeric_width: (purpose == ShapePurpose::Display && !track_reveal && !has_overlay)
+            numeric_width: (purpose == ShapePurpose::Display
+                && !track_source_groups
+                && !has_overlay)
                 .then(|| max_width.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite)),
         };
         let updated = self.shaper.prepare(
@@ -3187,7 +3191,7 @@ impl TextLayoutCache {
             .preserve_lines(purpose == ShapePurpose::Edit, presentation.editable)
             && (entry.style.max_lines.is_some() || entry.style.text_overflow.is_ellipsis());
         let glyph_key = (width, preserve_text);
-        let track_groups = track_reveal || modifier_unit.is_some();
+        let track_groups = track_source_groups || modifier_unit.is_some();
         let reuse_glyphs = entry.glyph_key == Some(glyph_key)
             && (entry.numeric.is_some()
                 || (!track_groups || entry.has_reveal_groups)
@@ -3279,7 +3283,9 @@ impl TextLayoutCache {
                 if let Some(marker_source) = marker_source {
                     entry.reveal_groups.push(RevealGroup {
                         glyphs: start..entry.glyphs.len(),
+                        source_start: marker_source,
                         source_end: marker_source,
+                        line_index: line,
                         x: left / scale..x / scale,
                         modifier_position: units.position(marker_source.saturating_sub(1), line),
                     });
@@ -3298,10 +3304,13 @@ impl TextLayoutCache {
                         entry.reveal_groups.push(RevealGroup {
                             glyphs: start + group.glyphs.start.saturating_sub(first)
                                 ..start + group.glyphs.end.min(end) - first,
+                            source_start,
+                            line_index: line,
                             source_end: entry
                                 .map
                                 .as_ref()
-                                .map_or(group.text.end, |map| map.source_end(group.text.end)),
+                                .map_or(group.text.end, |map| map.source_end(group.text.end))
+                                .max(source_start),
                             x: (group.x.start + dx) / scale..(group.x.end + dx) / scale,
                             modifier_position: units.position(source_start, line),
                         });
@@ -3451,6 +3460,10 @@ impl TextLayoutCache {
         let align = tree.text_alignment(id, edit, semantic);
         let fill = tree.node_foreground(id);
         let effect = tree.glyph_effect(style);
+        let glyph_modifier = tree.text_glyph_modifier(id).filter(|modifier| {
+            !(presentation.is_private() || modifier.is_animated() && tree.reduced_motion())
+        });
+        let time_seconds = tree.motion.text_effect_time.as_secs_f64();
         let reveal = after_shape_limit(
             style,
             presentation,
@@ -3474,7 +3487,7 @@ impl TextLayoutCache {
                 } else {
                     ShapePurpose::Display
                 },
-                reveal.is_some(),
+                reveal.is_some() || glyph_modifier.is_some(),
                 overlay.is_some(),
             ),
         );
@@ -3495,6 +3508,8 @@ impl TextLayoutCache {
                 style,
                 opacity,
                 effect,
+                glyph_modifier,
+                time_seconds,
                 modifier_groups: &entry.reveal_groups,
                 private: presentation.is_private(),
             }
@@ -3601,6 +3616,8 @@ impl TextLayoutCache {
                 style,
                 opacity,
                 effect,
+                glyph_modifier,
+                time_seconds,
                 modifier_groups: &entry.reveal_groups,
                 private: presentation.is_private(),
             };
@@ -3721,8 +3738,7 @@ impl TextLayoutCache {
                             map,
                             vis_lines,
                             overlay,
-                            origin,
-                            opacity,
+                            &glyph_paint,
                             out,
                         );
                     }
@@ -3752,7 +3768,7 @@ impl TextLayoutCache {
                     revealed: false,
                     ..presentation
                 },
-                (ShapePurpose::Placeholder, false),
+                (ShapePurpose::Placeholder, glyph_modifier.is_some()),
             );
             let origin = origin_for(hint, [sx, sy], false, align);
             let (hint_fill, hint_opacity) = style
@@ -3768,6 +3784,8 @@ impl TextLayoutCache {
                     style,
                     opacity: hint_opacity,
                     effect,
+                    glyph_modifier,
+                    time_seconds,
                     modifier_groups: &hint.reveal_groups,
                     private: presentation.is_private(),
                 },
@@ -3798,7 +3816,7 @@ impl ModifierUnits {
         let mut ranges = SmallVec::new();
         match unit {
             Some(TextModifierUnit::Char) => ranges.extend(
-                text.grapheme_indices(true)
+                super::reveal::reveal_grapheme_indices(text)
                     .map(|(byte, cluster)| byte..byte + cluster.len()),
             ),
             Some(TextModifierUnit::Word) => ranges.extend(
@@ -4048,6 +4066,19 @@ mod tests {
     };
 
     #[test]
+    fn character_modifier_samples_joined_slots_as_single_units() {
+        let slot = crate::text::RichToken::JOINED_SLOT;
+        let text = format!("A{slot}{slot}後");
+        let units = ModifierUnits::new(Some(TextModifierUnit::Char), &text, 1);
+        assert_eq!(units.ranges.as_slice(), &[0..1, 1..10, 10..19, 19..22]);
+        for (index, range) in units.ranges.iter().enumerate() {
+            for byte in range.clone() {
+                assert_eq!(units.position(byte, 0), (index as f32 + 0.5) / 4.);
+            }
+        }
+    }
+
+    #[test]
     fn instance_hash_canonicalizes_signed_zero_and_nan_payloads() {
         assert_eq!(canonical_float_bits(-0.), canonical_float_bits(0.));
         assert_eq!(
@@ -4090,6 +4121,14 @@ mod tests {
         tree.set_text_input(id, Some(config));
         tree.set_bounds(id, Rect::new(0.0, 0.0, 220.0, 40.0));
         assert!(tree.set_focus_in(id, id));
+        tree.set_text_glyph_modifier(
+            id,
+            Some(
+                crate::text::TextGlyphModifier::new(|_| panic!("secret callback"))
+                    .with_animated(true),
+            ),
+        )
+        .unwrap();
         let password = "Secret7!";
         assert!(tree.insert_text(id, id, password, ChangeSource::Keyboard));
         assert!(tree.set_text_selection_utf16(id, [0, password.len()]));
@@ -4108,6 +4147,7 @@ mod tests {
                     .contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
             );
             assert_eq!(tree.display_presentation(id).is_masked(), !reveal);
+            assert!(!tree.has_text_effect_work());
             assert!(tree.text_presentation(id).is_masked());
             assert!(tree.semantic_flags(id).contains(SemanticsFlags::SECRET));
             if !reveal {

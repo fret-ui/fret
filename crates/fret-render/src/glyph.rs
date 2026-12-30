@@ -71,6 +71,14 @@ impl GlyphRunFlags {
         self.0 & Self::TINT_COLOR_GLYPHS != 0
     }
 
+    /// Resolves an automatic run against the backend's default policy.
+    pub fn render_mode_or(self, default: TextRenderMode) -> TextRenderMode {
+        match self.render_mode() {
+            TextRenderMode::Auto => default,
+            mode => mode,
+        }
+    }
+
     /// Unpacks the selected policy and any inline parameters.
     pub const fn render_mode(self) -> TextRenderMode {
         match (self.0 >> 1) & 7 {

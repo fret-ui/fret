@@ -258,6 +258,20 @@ export component Main() {
         tree.semantic_node(node).unwrap().label.as_deref(),
         Some("Back か Confirm を押す")
     );
+    let localized = sprite_binding(1, "決定", 6.0, VerticalAlign::TOP);
+    assert!(
+        tree.bind_rich_inline_slot(node, accept_slot, &localized)
+            .unwrap()
+    );
+    let back = sprite_binding(2, "戻る", 9.5, VerticalAlign::MIDDLE);
+    assert!(
+        tree.bind_rich_inline_slot(node, cancel_slot, &back)
+            .unwrap()
+    );
+    assert_eq!(
+        tree.semantic_node(node).unwrap().label.as_deref(),
+        Some("戻る か 決定 を押す")
+    );
     let paints = tree
         .text_style(node)
         .and_then(|style| style.inline_token_paints.as_deref())
@@ -275,5 +289,39 @@ export component Main() {
             .find(|paint| paint.slot == cancel_slot)
             .map(|paint| &paint.visual),
         Some(cancel.visual())
+    );
+}
+
+#[test]
+fn nested_inline_prompt_rebinds_its_full_hash_in_mounted_semantics() {
+    let mut files = MemoryPackageFs::new();
+    files.insert_text("fret.toml", "[package]\nname = 'prompts'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n[i18n]\ncanonical = 'locales/en.ftl'\n");
+    files.insert_text("locales/en.ftl", "outer = Press <span data-l10n-name=\"key\"/> now\ninner = [<span data-l10n-name=\"accept\"/>]\n");
+    files.insert_text("main.fret", r#"@fret(1)
+action accept()
+export component Main() {
+    rich_text &label(t("outer", inline: { key: t("inner", inline: { accept: input_prompt(accept) }) }))
+}
+"#);
+    let bundle = FretBundle::compile_package(&files, "", None, &CompileOptions::default()).unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    store.set_localizer(Some(Box::new(Prompts(binding(18., "A")))));
+    let mount = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let id = mount.named_node("label").unwrap();
+    let Some(NodeKind::RichText(rich)) = tree.kind(id) else {
+        panic!()
+    };
+    let slot = rich.inline_boxes[0].id;
+    assert_ne!(slot & (1 << 63), 0);
+    assert!(
+        tree.bind_rich_inline_slot(id, slot, &binding(18., "Enter"))
+            .unwrap()
+    );
+    assert_eq!(
+        tree.semantic_node(id).unwrap().label.as_deref(),
+        Some("Press [Enter] now")
     );
 }

@@ -298,7 +298,8 @@ fn text_footprint(tree: &UiTree, id: NodeId, bounds: Rect) -> Option<Rect> {
     {
         footprint = union(footprint, Some(bounds.translated(shadow.offset)));
     }
-    footprint
+    let displacement = tree.glyph_modifier_displacement(id);
+    footprint.map(|rect| rect.outset(Default::default(), displacement))
 }
 
 fn visible_in(rect: Option<Rect>, clip: Option<Rect>) -> Option<Rect> {

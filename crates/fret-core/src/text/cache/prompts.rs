@@ -1,8 +1,8 @@
 use std::hash::{Hash, Hasher};
 
 use fret_render::{
-    BorderWidths, ClipBox, ClipShape, Corners, DrawCmd, DrawList, GlyphKey, PositionedGlyph,
-    QuadPaint, SpriteRadialFill, TexturePaint,
+    BorderWidths, ClipBox, ClipShape, Corners, DrawCmd, DrawList, GlyphKey, GlyphRunFlags,
+    PositionedGlyph, QuadPaint, SpriteRadialFill, TexturePaint,
 };
 use parley::layout::PositionedLayoutItem;
 use rustc_hash::FxHasher;
@@ -261,7 +261,13 @@ pub(super) fn paint_inline_prompts(
                         bounds.y + (bounds.height - label.height) * 0.5,
                     ],
                 );
-                out.push_glyph_pass(source, ink.modulate_alpha(opacity), [0.0; 2], 0.0);
+                out.push_glyph_pass_with_flags(
+                    source,
+                    ink.modulate_alpha(opacity),
+                    [0.0; 2],
+                    0.0,
+                    GlyphRunFlags::new(style.render_mode, false),
+                );
                 out.push(DrawCmd::PopClip);
             }
             RichTokenVisual::Inlay {
@@ -307,7 +313,13 @@ pub(super) fn paint_inline_prompts(
                         bounds.y + (bounds.height - shaped.height) * 0.5,
                     ],
                 );
-                out.push_glyph_pass(source, ink.modulate_alpha(opacity), [0.0; 2], 0.0);
+                out.push_glyph_pass_with_flags(
+                    source,
+                    ink.modulate_alpha(opacity),
+                    [0.0; 2],
+                    0.0,
+                    GlyphRunFlags::new(style.render_mode, false),
+                );
                 out.push(DrawCmd::PopClip);
             }
         }
