@@ -1,7 +1,7 @@
 # Plan 101 — Unified Text Pipeline, Shared GPU Glyph Cache, and Custom Glyph Materials
 
 **Status:** Planned (Track A pure-render waves `101-W1A`/`101-W1B`/`101-W2A`/`101-W2B` are 100% disjoint from `crates/fret-core/src/text/` and queued after [Plan 100](./100-fearless-architecture-subtraction-and-modernization.md); Track B `text/`-coupled waves `101-W3A`/`101-W3B` serialize after `crates/fret-core/src/text/` unlocks)
-**Specs:** [Core Contracts](../contracts.md), [Architecture](../architecture.md), [ADR-0021](../adr/0021-shared-drawlist.md), [ADR-0022](../adr/0022-caller-owned-gpu-pass.md), [ADR-0023](../adr/0023-measured-cache-admission.md), [ADR-0025](../adr/0025-rich-inline-text-and-effects.md), [Package & Binary ABI Spec](../fret-pkg-abi-spec.md)
+**Specs:** [Core Contracts](../contracts.md), [Architecture](../architecture.md), [ADR-0009](../adr/0009-asset-resolution.md), [ADR-0016](../adr/0016-retained-text-editing.md), [ADR-0021](../adr/0021-shared-drawlist.md), [ADR-0022](../adr/0022-caller-owned-gpu-pass.md), [ADR-0023](../adr/0023-measured-cache-admission.md), [Package & Binary ABI Spec](../fret-pkg-abi-spec.md)
 
 ## Goal
 
