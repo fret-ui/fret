@@ -9,7 +9,7 @@ fn oversized_conversion_source_is_not_retained() {
     let small = backing_size([16, 16], None, limit);
     let warm = conversion.raster_view(&device, small);
     let size = backing_size([4097, 4097], None, limit);
-    assert_eq!(texture_bytes(size, RASTER_FORMAT, 1), 512 * 1024 * 1024);
+    assert!(texture_bytes(size, RASTER_FORMAT, 1) > conversion.budget);
     let first = conversion.raster_view(&device, size);
     let second = conversion.raster_view(&device, size);
     assert_eq!(first.texture(), second.texture());
@@ -189,4 +189,24 @@ fn conversion_reuses_dirty_layer_buckets_until_reset() {
     let rebuilt = raster_views(&layers.conversion);
     assert_eq!(rebuilt.len(), original.len());
     assert!(original.iter().all(|(size, view)| rebuilt[size] != *view));
+}
+
+#[test]
+fn transient_depth_requires_single_use_and_discard() {
+    use wgpu::{StoreOp::*, TextureUsages as U};
+    for hint in [None, Some(false), Some(true)] {
+        for (store, reload) in [
+            (Store, true),
+            (Discard, true),
+            (Store, false),
+            (Discard, false),
+        ] {
+            let usage = super::depth_usage(hint, store, reload);
+            assert!(usage.contains(U::RENDER_ATTACHMENT));
+            assert_eq!(
+                usage.contains(U::TRANSIENT_ATTACHMENT),
+                hint == Some(true) && store == Discard && !reload
+            );
+        }
+    }
 }

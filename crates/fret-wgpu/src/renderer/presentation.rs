@@ -9,6 +9,22 @@ use super::{
 };
 use crate::debug_labels;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn linear_sdr_fallback_uses_unorm_support_independently_of_isolated_layers() {
+    let (adapter, device, _) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    renderer.capabilities.rgba16float = false;
+    renderer.capabilities.isolated_layer_format = None;
+    let state = renderer
+        .create_sdr_surface_pass_state(Format::Bgra8Unorm, [16, 16], false)
+        .unwrap();
+    assert_eq!(
+        state.sdr_surface.as_ref().unwrap().composition,
+        Format::Rgba8Unorm
+    );
+}
+
 /// Alpha convention used by the compositor for an SDR UNORM surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SdrPresentationAlpha {
@@ -29,7 +45,7 @@ pub(super) struct SdrSurface {
 
 impl SdrSurface {
     pub(super) fn needs_blit(&self) -> bool {
-        self.composition == Format::Rgba16Float
+        !self.composition.is_srgb()
     }
 
     pub(super) fn blit_pass_pixels(&self, extent: [u32; 2]) -> u64 {
@@ -177,8 +193,13 @@ impl WgpuUiRenderer {
             alpha,
             composition: if srgb_view && alpha == SdrPresentationAlpha::Opaque {
                 format.add_srgb_suffix()
-            } else {
+            } else if self.capabilities.rgba16float {
                 Format::Rgba16Float
+            } else {
+                // Preserve linear compositing and the final encoding pass at reduced precision.
+                self.capabilities
+                    .supports_linear_sdr()
+                    .then_some(Format::Rgba8Unorm)?
             },
             linear: None,
         }));

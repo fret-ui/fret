@@ -157,6 +157,7 @@ mod tests {
         atlas.set_budget(super::super::GlyphAtlasBudget {
             max_pages: 1,
             max_bytes: 32 * 32,
+            ..Default::default()
         });
         let icon = Icon::new([IconPath::new("M0 0H24V24H0Z", IconStyle::Fill)]);
         let bounds = Rect::new(0.0, 0.0, 14.0, 14.0);

@@ -168,7 +168,7 @@ fn alternating_font_sets_keep_the_recent_tiles_on_each_page() {
         assert_eq!(stats.deferred_glyph_rasters, 0);
         let (pixels, record) = render(&gpu, &renderer, &state, size);
         assert_eq!(record.draw_calls, 3);
-        assert_eq!(record.bind_group_updates, [1, 3, 0, 0]);
+        assert_eq!(record.bind_group_updates, [1, 3, 0, 0, 0, 0, 0, 0]);
         assert_eq!(record.pipeline_updates, 1);
         assert_eq!(
             stats
@@ -364,7 +364,7 @@ fn sprite_atlases_preserve_blending_and_reuse_the_bound_texture() {
     );
     assert_eq!(stats.batch_breaks.count(BatchBreakReason::PipelineKind), 1);
     assert_eq!((before.draw_calls, after.draw_calls), (9, 3));
-    assert_eq!(after.bind_group_updates, [1, 2, 0, 0]);
+    assert_eq!(after.bind_group_updates, [1, 2, 0, 0, 0, 0, 0, 0]);
     assert_eq!((after.pipeline_updates, after.scissor_updates), (2, 0));
     gpu_harness::capture_artifact("sprites.png", size, &pixels);
 }

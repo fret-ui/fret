@@ -6,10 +6,7 @@ use fret_wgpu::{BatchBreakCounts, atlas::GlyphAtlasBudget};
 fn icon_reclamation_and_fragmented_reset_match_a_fresh_atlas() {
     let gpu = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&gpu.1, &gpu.0).unwrap();
-    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-        max_pages: 1,
-        max_bytes: 64 * 64,
-    });
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(1, 64 * 64));
     let mut state = renderer.create_pass_state();
     let size = [64; 2];
     let mut list = DrawList::new();
@@ -76,10 +73,7 @@ fn icon_reclamation_and_fragmented_reset_match_a_fresh_atlas() {
 fn new_masks_follow_the_run_across_a_color_glyph() {
     let gpu = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&gpu.1, &gpu.0).unwrap();
-    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-        max_pages: 3,
-        max_bytes: 3 * 64 * 64,
-    });
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(3, 3 * 64 * 64));
     let mut state = renderer.create_pass_state();
     let mut list = DrawList::new();
     let size = [128, 64];
@@ -168,7 +162,7 @@ fn transform_boundary_matches_the_trace_and_dynamic_offsets() {
     assert_eq!(counted.count(BatchBreakReason::TransformChange), 1);
     let (pixels, record) = render(&gpu, &renderer, &state, size);
     assert_eq!(record.draw_calls, 2);
-    assert_eq!(record.bind_group_updates, [2, 0, 0, 0]);
+    assert_eq!(record.bind_group_updates, [2, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(record.pipeline_updates, 1);
     assert!(pixels[12 * 64 + 12][3] > pixels[4 * 64 + 4][3]);
 }

@@ -2733,7 +2733,7 @@ mod browser {
                 ));
             }
             let mut limits =
-                fret_wgpu::WgpuUiRenderer::required_limits().using_resolution(adapter.limits());
+                fret_wgpu::RendererRequirements::for_adapter(&adapter).required_limits();
             // The particle material needs one caller storage binding in the vertex stage.
             limits.max_storage_buffers_per_shader_stage = 3;
             let (device, queue) = adapter

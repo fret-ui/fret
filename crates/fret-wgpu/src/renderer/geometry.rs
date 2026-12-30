@@ -26,6 +26,7 @@ pub(super) type GlyphCollection<'a> = (
     &'a mut Vec<GlyphPagePin>,
     Option<&'a mut super::admission::SandboxPass>,
     &'a mut GlyphInkCache,
+    Option<&'a mut GlyphAtlas>,
 );
 use crate::TextureSamplerDesc;
 use crate::atlas::{AtlasRasterSource, GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPagePin};
@@ -124,11 +125,13 @@ impl WgpuUiRenderer {
         let scale = pass.signature.scale;
         let limits = pass.signature.admission;
         if !list.icons().is_empty()
-            && let Some((_, sandbox, ink)) = &mut glyph_collection
+            && let Some((_, sandbox, ink, shared)) = &mut glyph_collection
         {
             let atlas = sandbox
                 .as_ref()
-                .map_or(&self.atlas, |sandbox| &sandbox.public);
+                .map(|s| &s.public)
+                .or(shared.as_deref())
+                .expect("public icon atlas");
             atlas.begin_icon_frame(
                 &self.device,
                 &mut ink.icons,
@@ -470,7 +473,14 @@ impl WgpuUiRenderer {
                         .resolve_cmd(cmd)
                         .ok_or(RenderError::InvalidDrawPayload)?;
                     let background = resolved.background.map(|(image, _)| image);
-                    let mut flags = self.texture_flags(texture, revisions)?;
+                    let mut flags = if glyph_collection.as_ref().is_some_and(|c| c.3.is_some()) {
+                        *geometry
+                            .texture_flags
+                            .get(&texture)
+                            .ok_or(RenderError::MissingTexture(texture))?
+                    } else {
+                        self.texture_flags(texture, revisions)?
+                    };
                     if sprite && background.is_none() {
                         flags |= (resolved.fit as u32) << 3;
                     }
@@ -546,7 +556,7 @@ impl WgpuUiRenderer {
                     {
                         continue;
                     }
-                    let Some((pins, sandbox, ink)) = glyph_collection.as_mut() else {
+                    let Some((pins, sandbox, ink, shared)) = glyph_collection.as_mut() else {
                         // A glyph might overhang its pen. Its visible bounds cannot
                         // exceed the current clip, regardless of the font resolver.
                         if geometry.layers.scope() != 0 {
@@ -647,9 +657,9 @@ impl WgpuUiRenderer {
                                 .glyph_evictions(pass.signature.sandbox);
                             let (public_atlas, private_atlas, restricted) =
                                 if let Some(sandbox) = sandbox {
-                                    (&mut sandbox.public, &mut sandbox.private, true)
+                                    (Some(&mut sandbox.public), &mut sandbox.private, true)
                                 } else {
-                                    (&mut self.atlas, &mut self.private_atlas, false)
+                                    (shared.as_deref_mut(), &mut self.private_atlas, false)
                                 };
                             let atlas = if private {
                                 let atlas = private_atlas
@@ -660,7 +670,8 @@ impl WgpuUiRenderer {
                                             &self.textures_layout,
                                             &self.sdf_layout,
                                             linear,
-                                        );
+                                        )
+                                        .into_private();
                                         atlas.set_budget(GlyphAtlasBudget {
                                             max_pages: if restricted { 1 } else { 4 },
                                             max_bytes: if restricted {
@@ -668,6 +679,7 @@ impl WgpuUiRenderer {
                                             } else {
                                                 4 * 1024 * 1024
                                             },
+                                            ..Default::default()
                                         });
                                         if restricted {
                                             atlas.max_new_glyphs = 16;
@@ -680,9 +692,13 @@ impl WgpuUiRenderer {
                                     super::prepare::private_eviction_limit(pass.signature);
                                 atlas
                             } else {
-                                public_atlas.max_evictions = eviction_limit;
+                                let public_atlas = public_atlas.expect("public glyph atlas");
+                                public_atlas.max_evictions =
+                                    public_atlas.max_evictions.min(eviction_limit);
                                 public_atlas
                             };
+                            atlas.mode = pass.signature.mode;
+                            atlas.text_mode = pass.signature.text_mode;
                             let modulations = list.glyph_modulations(raw_source);
                             let modulate_fill = stroke_width == 0.0 && !tint_color_glyphs;
                             let ink = if private {
@@ -690,6 +706,9 @@ impl WgpuUiRenderer {
                             } else {
                                 &mut ink.public
                             };
+                            // Only translations have a directly invertible clip in local pen space.
+                            ink.clip =
+                                fold_offset.map(|[x, y]| shift_rect(clip.rect.as_rect(), [-x, -y]));
                             ink.note_run(glyphs.len());
                             for (index, &glyph) in glyphs.iter().enumerate() {
                                 let glyph_color = modulations
@@ -755,9 +774,9 @@ impl WgpuUiRenderer {
                                 .glyph_evictions(pass.signature.sandbox);
                             let atlas = match sandbox {
                                 Some(sandbox) => &mut sandbox.public,
-                                None => &mut self.atlas,
+                                None => shared.as_deref_mut().expect("public icon atlas"),
                             };
-                            atlas.max_evictions = eviction_limit;
+                            atlas.max_evictions = atlas.max_evictions.min(eviction_limit);
                             let tile = atlas.icon_tile(
                                 &self.device,
                                 icon,
@@ -1043,7 +1062,7 @@ impl WgpuUiRenderer {
         Ok(stats)
     }
 
-    fn texture_flags(
+    pub(super) fn texture_flags(
         &self,
         id: TextureId,
         revisions: &mut ResourceRevisions,
@@ -1316,11 +1335,13 @@ mod tests {
         renderer
             .pipelines
             .insert(target, super::super::PipelineSet::default());
-        renderer.atlas.max_page_extent = 32;
+
         renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
             max_pages: 2,
             max_bytes: 2 * 32 * 32,
+            ..Default::default()
         });
+        renderer.atlas.lock().max_page_extent = 32;
         let surface = UiSurface::Offscreen {
             width: 64.0,
             height: 64.0,

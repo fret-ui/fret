@@ -322,8 +322,12 @@ impl GpuRequirements {
     }
 
     #[cfg(any(not(target_arch = "wasm32"), test))]
-    fn descriptor(&self, backend: wgpu::Backend) -> wgpu::DeviceDescriptor<'static> {
-        let mut limits = self.limits.clone();
+    fn descriptor(
+        &self,
+        backend: wgpu::Backend,
+        adapter_limits: &wgpu::Limits,
+    ) -> wgpu::DeviceDescriptor<'static> {
+        let mut limits = self.limits.clone().or_worse_values_from(adapter_limits);
         if backend == wgpu::Backend::Dx12 {
             // DX12 allocates this descriptor heap up front. Fret does not need
             // the default million live bindings on a standalone device.
@@ -348,6 +352,7 @@ impl SharedGpuConfig {
         errors: Arc<DeviceErrorState>,
     ) -> Self {
         let GpuRequirements { features, limits } = GpuRequirements::default();
+        let limits = limits.or_worse_values_from(&adapter.limits());
         Self {
             instance,
             adapter,
@@ -584,7 +589,7 @@ impl SharedGpuContext {
         adapter: wgpu::Adapter,
         requirements: &GpuRequirements,
     ) -> Result<Self, GpuError> {
-        let descriptor = requirements.descriptor(adapter.get_info().backend);
+        let descriptor = requirements.descriptor(adapter.get_info().backend, &adapter.limits());
         let (device, queue) =
             pollster::block_on(adapter.request_device(&descriptor)).map_err(gpu_error)?;
         let errors = Arc::new(DeviceErrorState::default());
@@ -648,15 +653,29 @@ fn is_software_adapter(info: &wgpu::AdapterInfo) -> bool {
 #[test]
 fn standalone_device_caps_the_dx12_heap_only() {
     let requirements = GpuRequirements::default();
-    let dx12 = requirements.descriptor(wgpu::Backend::Dx12);
+    let dx12 = requirements.descriptor(wgpu::Backend::Dx12, &wgpu::Limits::defaults());
     assert_eq!(dx12.required_limits.max_non_sampler_bindings, 65_536);
     assert!(matches!(dx12.memory_hints, wgpu::MemoryHints::MemoryUsage));
     assert_eq!(
         requirements
-            .descriptor(wgpu::Backend::Vulkan)
+            .descriptor(wgpu::Backend::Vulkan, &wgpu::Limits::defaults())
             .required_limits,
         requirements.limits
     );
+}
+
+#[cfg(test)]
+#[test]
+fn standalone_device_clamps_mobile_limits_before_request() {
+    let cap = wgpu::Limits {
+        max_storage_buffers_per_shader_stage: 3,
+        max_color_attachments: 3,
+        max_texture_dimension_2d: 4096,
+        min_uniform_buffer_offset_alignment: 512,
+        ..Default::default()
+    };
+    let descriptor = GpuRequirements::default().descriptor(wgpu::Backend::Vulkan, &cap);
+    assert_eq!(descriptor.required_limits, cap);
 }
 
 pub const GPU_RECOVERY_ATTEMPTS: u8 = 4;

@@ -631,10 +631,10 @@ fn huge_glyphs_share_a_bounded_raster_without_shrinking_the_draw() {
 fn one_atlas_page_packs_four_maximum_size_square_glyphs() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-    renderer.set_glyph_atlas_budget(fret_wgpu::atlas::GlyphAtlasBudget {
-        max_pages: 1,
-        ..Default::default()
-    });
+    renderer.set_glyph_atlas_budget(fret_wgpu::atlas::GlyphAtlasBudget::new(
+        1,
+        fret_wgpu::GlyphAtlasBudget::default().max_bytes,
+    ));
     let mut state = renderer.create_pass_state();
     let font = font_test_data::AHEM;
     let glyphs = ['A', 'B', 'C', 'D'].map(|ch| positioned_glyph(font, ch, 512, 8.0, 100.0));

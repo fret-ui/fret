@@ -31,14 +31,18 @@ use fret_render::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use thiserror::Error;
 
-use crate::DistanceFieldMode;
-use crate::atlas::{ClippedInk, GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPins};
+mod warmup;
+use crate::atlas::{GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPins};
 use crate::batch::{
     BatchKey, Batcher, Bounds, DrawPipeline, HardwareScissor, PreparedOp, PreparedOp::Draw,
 };
+use crate::{DistanceFieldMode, SharedGlyphCache, StaticGlyphPageDesc, StaticPageHandle};
+pub use warmup::{GlyphPrewarmBudget, GlyphPrewarmRequest, GlyphWarmupProgress};
 
 use admission::SandboxPass;
-pub use admission::{GpuAdmissionLimits, GpuAdmissionResource, SandboxRenderQuota};
+pub use admission::{
+    GpuAdmissionLimits, GpuAdmissionResource, RenderBudgetPreset, SandboxRenderQuota,
+};
 pub use backdrop::BackdropSource;
 use backdrop::{BackdropDraw, BackdropPipelines, BackdropState};
 use clip::ClipState;
@@ -287,8 +291,8 @@ pub enum RenderError {
     #[error("unsupported depth/stencil format or options")]
     InvalidDepthStencil,
     /// The adapter or device lacks the renderer's required bindings or limits.
-    #[error("adapter or device lacks the storage and dynamic uniform bindings required by Fret")]
-    UnsupportedDevice,
+    #[error("unsupported device: {0}")]
+    UnsupportedDevice(&'static str),
     /// The device lacks bindings required by an indexed paint pipeline.
     #[error("the device lacks the additional bindings required for indexed paint")]
     UnsupportedIndexedPaint,
@@ -298,6 +302,18 @@ pub enum RenderError {
     /// The pass state was created by another renderer.
     #[error("pass state belongs to a different renderer")]
     ForeignPassState,
+    /// The pass released its prepared atlas leases. Prepare it again before recording.
+    #[error("prepared atlas pins have been released")]
+    AtlasPinsReleased,
+    /// A public cache belongs to another device generation.
+    #[error("glyph cache belongs to a different device or adapter")]
+    ForeignGlyphCache,
+    /// Unsupported recipe version, duplicate keys or malformed page data.
+    #[error("invalid static glyph page or incompatible bake version")]
+    InvalidStaticGlyphPage,
+    /// Only public text may be prewarmed.
+    #[error("private and sandbox text cannot be prewarmed")]
+    RestrictedGlyphPrewarm,
     /// The pipeline cache was created by another renderer.
     #[error("pipeline cache belongs to a different renderer")]
     ForeignPipelineCache,
@@ -393,6 +409,20 @@ pub struct FrameStats {
     pub pass_pixel_traffic: u64,
     /// Public text and vector icon rasterizations, including attempts producing no ink.
     pub atlas_rasterizations: u32,
+    /// Successful vector distance bakes.
+    pub mtsdf_vector_rasterizations: u32,
+    /// Reasons for distance fallback, without font or glyph identifiers.
+    pub mtsdf_edt_fallbacks: fret_render::raster::MtsdfFallbackCounts,
+    /// Visible placements served by mounted pages.
+    pub static_glyph_hits: u32,
+    /// Visible placements served by dynamic tiles.
+    pub dynamic_glyph_hits: u32,
+    /// Temporary coverage placements pending distance work.
+    pub provisional_glyph_substitutions: u32,
+    /// Bytes awaiting recorded lease retirement.
+    pub retired_inflight_bytes: u64,
+    /// Dynamic bytes retained by other prepared passes.
+    pub prepared_peer_bytes: u64,
     /// Bytes uploaded to the shared public atlas.
     pub atlas_upload_bytes: u64,
     /// Public atlas texture upload operations after adjacent tiles are coalesced.
@@ -535,6 +565,7 @@ struct CaptureLabels {
 
 #[derive(Debug, Default)]
 struct Geometry {
+    texture_flags: FxHashMap<TextureId, u32>,
     labels: Option<Box<CaptureLabels>>,
     clips: Vec<(ClipState, ClipState)>,
     clip_records: Vec<clip::ClipRecord>,
@@ -560,6 +591,8 @@ struct Geometry {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct PrepareSignature {
     draw_list: DrawListCacheKey,
+    mode: DistanceFieldMode,
+    text_mode: fret_render::TextRenderMode,
     paint_payloads: Option<PaintPayloadCacheKey>,
     logical_size: (f32, f32),
     scale: f32,
@@ -619,6 +652,7 @@ struct PreparedPass {
     glyph_pressure: crate::GlyphAtlasPressure,
     atlas_revision: u64,
     consulted_atlas: bool,
+    shared_upload_serial: Option<u64>,
     viewport_size: [f32; 2],
     pixel_extent: [u32; 2],
     max_texture_dimension: u32,
@@ -638,6 +672,7 @@ pub struct UiPassState {
     revisions: ResourceRevisions,
     pipeline_pins: [Option<Arc<()>>; 2],
     glyph_pins: Arc<GlyphPins>,
+    pins_released: bool,
     glyph_ink: GlyphInkCache,
     sandbox: Option<Box<SandboxPass>>,
     backdrop: Option<Box<BackdropState>>,
@@ -662,6 +697,7 @@ impl UiPassState {
     /// Drops transient compositing targets and the prepared frame's resource pins.
     /// Prepare again before recording. Commands already submitted retain their resources.
     pub fn purge_vram(&mut self) {
+        self.pins_released = false;
         self.prepared = None;
         self.paint_buffers = None;
         self.drop_compositing_targets();
@@ -682,6 +718,17 @@ impl UiPassState {
             }
         }
         self.last_stats = FrameStats::default();
+    }
+
+    /// Releases prepared leases while keeping geometry and frame buffer capacity.
+    /// Recorded draws retain their leases independently until submission completes.
+    pub fn release_prepared_atlas_pins(&mut self) {
+        if self.prepared.is_some() && !self.pins_released {
+            self.pins_released = true;
+            self.glyph_pins.retire();
+            self.glyph_pins = Arc::default();
+            self.resources.clear();
+        }
     }
 
     fn clear_glyph_pins(&mut self) {
@@ -839,9 +886,9 @@ pub struct WgpuUiRenderer {
     texture_changes: Vec<TextureChange>,
     material_names: FxHashMap<Box<str>, MaterialId>,
     materials: FxHashMap<(MaterialId, PassTargetKey), Arc<Material>>,
-    atlas: GlyphAtlas,
+    atlas: SharedGlyphCache,
     private_atlas: Option<Box<GlyphAtlas>>,
-    distance_field_mode: DistanceFieldMode,
+    max_new_glyphs: u32,
     gamma: GammaParams,
     registration_serial: u64,
     next_material_id: u32,
@@ -849,19 +896,56 @@ pub struct WgpuUiRenderer {
     pass_pin_pool: Arc<PassPinPool>,
 }
 
+impl SharedGlyphCache {
+    /// Creates a renderer directly from the retained device generation.
+    pub fn create_renderer(&self) -> Result<WgpuUiRenderer, RenderError> {
+        WgpuUiRenderer::with_glyph_cache(&self.0.device, &self.0.adapter, self.clone())
+    }
+    /// Creates a public cache bound to this exact device and adapter.
+    pub fn new(
+        device: &wgpu::Device,
+        adapter: &wgpu::Adapter,
+        budget: GlyphAtlasBudget,
+    ) -> Result<Self, RenderError> {
+        target::validate_device(&device.limits(), adapter.get_downlevel_capabilities().flags)?;
+        let mut atlas = GlyphAtlas::new(
+            &texture_layout(device),
+            &resources::sampled_texture_layout(device, wgpu::TextureViewDimension::D2Array),
+            &TextureSamplerDesc::LINEAR.create(device),
+        );
+        atlas.set_budget(budget);
+        Ok(Self::from_atlas(device, adapter, atlas))
+    }
+}
+
 impl WgpuUiRenderer {
     /// Creates a renderer using the adapter that produced `device`.
     pub fn new(device: &wgpu::Device, adapter: &wgpu::Adapter) -> Result<Self, RenderError> {
-        let capabilities = RendererCapabilities::for_device(adapter, device);
-        let limits = device.limits();
-        if !capabilities.storage_buffers
-            || limits.max_bind_groups < 4
-            || limits.max_dynamic_uniform_buffers_per_pipeline_layout < 1
-            || limits.max_uniform_buffer_binding_size < uniforms::binding_size().get()
-            || limits.max_storage_buffer_binding_size < size_of::<clip::GpuClip>() as u64
+        Self::with_glyph_cache(
+            device,
+            adapter,
+            SharedGlyphCache::new(device, adapter, Default::default())?,
+        )
+    }
+
+    /// Uses the supplied public cache. Private and restricted atlases remain local.
+    /// Moved and cloned device handles are accepted. As with staging rings, device
+    /// equality is a best-effort identity check within one wgpu instance.
+    pub fn with_glyph_cache(
+        device: &wgpu::Device,
+        adapter: &wgpu::Adapter,
+        atlas: SharedGlyphCache,
+    ) -> Result<Self, RenderError> {
+        if &atlas.0.device != device
+            || &atlas.0.adapter != adapter
+            || atlas.0.device.features() != device.features()
+            || atlas.0.device.limits() != device.limits()
+            || atlas.0.device.adapter_info() != device.adapter_info()
         {
-            return Err(RenderError::UnsupportedDevice);
+            return Err(RenderError::ForeignGlyphCache);
         }
+        let capabilities = RendererCapabilities::for_device(adapter, device);
+        target::validate_device(&device.limits(), adapter.get_downlevel_capabilities().flags)?;
         let frame_layout = frame_layout(device);
         let textures_layout = texture_layout(device);
         let images_layout = resources::image_texture_layout(device);
@@ -869,7 +953,7 @@ impl WgpuUiRenderer {
             resources::sampled_texture_layout(device, wgpu::TextureViewDimension::D2Array);
         let linear = ImageSampler::new(device, TextureSamplerDesc::LINEAR);
         let shaders = BuiltinShaders::default();
-        let atlas = GlyphAtlas::new(&textures_layout, &sdf_layout, &linear.sampler);
+
         let mut samplers = FxHashMap::default();
         samplers.insert(TextureSamplerDesc::LINEAR, linear);
         Ok(Self {
@@ -896,7 +980,7 @@ impl WgpuUiRenderer {
             materials: FxHashMap::default(),
             atlas,
             private_atlas: None,
-            distance_field_mode: DistanceFieldMode::default(),
+            max_new_glyphs: crate::FrameGlyphBudget::default().max_new_glyphs,
             gamma: GammaParams::platform_default(),
             registration_serial: 0,
             next_material_id: 1,
@@ -981,6 +1065,7 @@ impl WgpuUiRenderer {
             revisions: ResourceRevisions::default(),
             pipeline_pins: [None, None],
             glyph_pins: Arc::default(),
+            pins_released: false,
             glyph_ink: GlyphInkCache::default(),
             sandbox: None,
             backdrop: None,
@@ -1023,91 +1108,31 @@ impl WgpuUiRenderer {
     /// Sets limits for the shared public glyph and vector mask atlas.
     /// Secret text has a separate budget of four pages and 4 MiB of texels.
     pub fn set_glyph_atlas_budget(&mut self, budget: GlyphAtlasBudget) {
-        self.atlas.set_budget(budget);
+        self.atlas.lock().set_budget(budget);
     }
 
-    /// Returns the atlas encoding for glyphs that use distance fields.
-    pub fn distance_field_mode(&self) -> DistanceFieldMode {
-        self.distance_field_mode
+    /// Clones the public cache handle for another surface on this device.
+    pub fn glyph_cache(&self) -> SharedGlyphCache {
+        self.atlas.clone()
     }
-
-    /// Sets the distance encoding for subsequent preparations and glyph prewarming.
-    /// Prepared and recorded draws retain their previous pages until their leases release them.
-    pub fn set_distance_field_mode(&mut self, mode: DistanceFieldMode) {
-        if self.distance_field_mode != mode {
-            self.distance_field_mode = mode;
-            self.atlas.invalidate_distance_fields();
-            if let Some(atlas) = &mut self.private_atlas {
-                atlas.invalidate_distance_fields();
-            }
-        }
-    }
-
     /// Controls new public glyph and icon rasters per preparation. Cached tiles still draw.
     pub fn set_max_new_glyphs_per_frame(&mut self, maximum: std::num::NonZeroU32) {
-        self.atlas.max_new_glyphs = maximum.get();
+        self.max_new_glyphs = maximum.get();
     }
-
-    /// Fills the shared atlas for the supplied pens during loading, bypassing the raster quota.
-    /// Use the draw list's font scope, target surface and active local transform.
-    /// Returns the number of nonempty placements resident at the end of the call,
-    /// including existing tiles. Temporarily deferred placements are not counted.
-    pub fn prewarm_glyphs(
-        &mut self,
-        queue: &wgpu::Queue,
-        scope: fret_render::FontScope,
-        (surface, transform): (UiSurface, Matrix),
-        glyphs: impl IntoIterator<Item = fret_render::PositionedGlyph>,
-        fonts: &impl fret_render::FontResolver,
-    ) -> Result<u32, RenderError> {
-        let world = matches!(surface, UiSurface::WorldSpace3D { .. });
-        let raster = snap::glyph_raster(surface.scale_factor(), transform, world);
-        let distance = snap::glyph_distance(transform, world);
-        let atlas = &mut self.atlas;
-        atlas.collect_retired_pages();
-        atlas.begin_frame();
-        atlas.max_evictions = self.admission_limits.glyph_evictions(None);
-        struct PrewarmGuard<'a> {
-            atlas: &'a mut GlyphAtlas,
-            saved_max: u32,
-            scratch: &'a mut Vec<crate::atlas::GlyphPagePin>,
-            pins: Vec<crate::atlas::GlyphPagePin>,
-        }
-        impl Drop for PrewarmGuard<'_> {
-            fn drop(&mut self) {
-                self.atlas.max_new_glyphs = self.saved_max;
-                self.pins.clear();
-                if self.pins.capacity() <= MAX_GLYPH_PIN_SCRATCH_CAP {
-                    *self.scratch = std::mem::take(&mut self.pins);
-                }
-            }
-        }
-        let saved_max = std::mem::replace(&mut atlas.max_new_glyphs, u32::MAX);
-        let pins = std::mem::take(&mut self.glyph_pin_scratch);
-        let mut guard = PrewarmGuard {
-            atlas,
-            saved_max,
-            scratch: &mut self.glyph_pin_scratch,
-            pins,
-        };
-        let mut ink = ClippedInk::new(self.distance_field_mode);
-        let mut placed = 0_u32;
-        let result = glyphs.into_iter().try_for_each(|glyph| {
-            guard
-                .atlas
-                .tile(
-                    &self.device,
-                    (scope, glyph, 0.0),
-                    (raster, distance, fret_render::SnapMode::Pixel),
-                    &|id| fonts.resolve_font(id),
-                    (&mut guard.pins, &mut ink),
-                    |_| true,
-                )
-                .map(|tile| placed = placed.saturating_add(u32::from(tile.is_some())))
-        });
-        guard.atlas.flush(&self.device, queue)?;
-        drop(guard);
-        result.map(|()| placed)
+    /// Releases idle dynamic pages in the shared public cache.
+    pub fn trim_idle_glyph_pages(&self, min_idle_frames: u64, target_bytes: u64) -> usize {
+        self.atlas.trim_idle_pages(min_idle_frames, target_bytes)
+    }
+    /// Registers an immutable public glyph page.
+    pub fn mount_static_page(
+        &self,
+        desc: StaticGlyphPageDesc<'_>,
+    ) -> Result<StaticPageHandle, RenderError> {
+        self.atlas.mount_static_page(desc)
+    }
+    /// Stops new lookups from using a cooked page.
+    pub fn unmount_static_page(&self, handle: StaticPageHandle) {
+        self.atlas.unmount_static_page(handle);
     }
 
     /// Clears cached glyphs and invalidates prepare signatures.
@@ -1143,18 +1168,53 @@ impl WgpuUiRenderer {
         if let Some(atlas) = self.private_atlas.as_mut() {
             atlas.reclaim_unused_pages();
         }
-        self.atlas.reclaim_unused_pages()
+        self.atlas.lock().reclaim_unused_pages()
     }
 
     /// Counts resident pages in the shared public atlas.
     pub fn glyph_atlas_page_count(&self) -> usize {
-        self.atlas.page_count()
+        self.atlas.lock().page_count()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn releasing_unprepared_or_purged_pins_keeps_recording_a_noop() {
+        let (adapter, device, queue) = noop_device();
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut state = renderer.create_pass_state();
+        state.release_prepared_atlas_pins();
+        assert!(!state.pins_released);
+        renderer.check_recording_state(&state).unwrap();
+        let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+        let surface = fret_render::UiSurface::Offscreen {
+            width: 16.,
+            height: 16.,
+            scale_factor: 1.,
+        };
+        renderer
+            .prepare(
+                &mut state,
+                &queue,
+                &fret_render::DrawList::new(),
+                target,
+                surface,
+            )
+            .unwrap();
+        state.release_prepared_atlas_pins();
+        assert!(matches!(
+            renderer.check_recording_state(&state),
+            Err(RenderError::AtlasPinsReleased)
+        ));
+        state.purge_vram();
+        state.release_prepared_atlas_pins();
+        assert!(!state.pins_released);
+        renderer.check_recording_state(&state).unwrap();
+    }
 
     #[test]
     fn ortho_projection_maps_screen_corners_to_ndc() {

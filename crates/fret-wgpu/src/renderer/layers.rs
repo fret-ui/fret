@@ -1872,9 +1872,18 @@ pub(crate) fn bucket_extent(
     limit: u32,
 ) -> wgpu::Extent3d {
     let bucket = |side: u32, current: u32| {
-        let next = side.checked_next_power_of_two().unwrap_or(limit).min(limit);
+        let next = if side <= 256 {
+            side.next_power_of_two()
+        } else {
+            side.checked_next_multiple_of(128).unwrap_or(limit)
+        }
+        .min(limit);
         // Keep a larger bucket across small changes at the boundary.
-        if current >= next && current <= limit && current < next.saturating_mul(4) {
+        if current >= next
+            && current <= limit
+            && current < next.saturating_mul(4)
+            && current <= next.saturating_add(128)
+        {
             current
         } else {
             next

@@ -208,8 +208,8 @@ impl GpuPresenter {
             .map_err(error)?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
-                required_limits: WgpuUiRenderer::required_limits()
-                    .using_resolution(adapter.limits()),
+                required_limits: fret_wgpu::RendererRequirements::for_adapter(&adapter)
+                    .required_limits(),
                 required_features: WgpuUiRenderer::required_features(),
                 ..Default::default()
             })

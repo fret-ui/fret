@@ -42,10 +42,7 @@ fn filled_icon(side: f32, color: Color) -> DrawList {
 fn two_icons_fit_separate_pages_when_growth_exceeds_the_byte_budget() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-        max_pages: 2,
-        max_bytes: 1352,
-    });
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(2, 1352));
     let mut list = DrawList::new();
     for (x, path) in [(4.0, "M0 0H24V24H0Z"), (36.0, "M0 0H24L0 24Z")] {
         let icon = Icon::new([IconPath::new(path, IconStyle::Fill)]);
@@ -66,10 +63,10 @@ fn two_icons_fit_separate_pages_when_growth_exceeds_the_byte_budget() {
 fn one_page_cannot_fit_coverage_and_color_in_the_same_frame() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-        max_pages: 1,
-        ..Default::default()
-    });
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(
+        1,
+        fret_wgpu::GlyphAtlasBudget::default().max_bytes,
+    ));
     let ahem = font_test_data::AHEM;
     let mask = positioned_glyph(ahem, 'A', 24, 8.0, 48.0);
     let space = positioned_glyph(ahem, ' ', 24, 8.0, 48.0);
@@ -104,16 +101,20 @@ fn one_page_cannot_fit_coverage_and_color_in_the_same_frame() {
         .prepare_with_resolver(&mut state, &queue, &list, TARGET, super::SURFACE, &fonts)
         .unwrap();
     assert_eq!(stats.glyph_instances, 1);
-    let prewarm = |renderer: &mut WgpuUiRenderer, glyphs| {
-        renderer
+    let prewarm = |renderer: &mut WgpuUiRenderer, glyphs: [PositionedGlyph; 2]| {
+        let progress = renderer
             .prewarm_glyphs(
                 &queue,
-                list.font_scope(),
-                (super::SURFACE, IDENTITY),
-                glyphs,
+                fret_wgpu::GlyphPrewarmRequest::new(
+                    list.font_scope(),
+                    (super::SURFACE, IDENTITY),
+                    &glyphs,
+                    GlyphRunSource::Text { start: 0, count: 2 },
+                ),
                 &fonts,
             )
-            .unwrap()
+            .unwrap();
+        progress.already_resident + progress.newly_rasterized
     };
     assert_eq!(prewarm(&mut renderer, [mask, space]), 1);
     assert_eq!(prewarm(&mut renderer, [emoji, space]), 0);
@@ -128,10 +129,7 @@ fn zero_eviction_reports_capacity_for_a_cold_page_and_retries_after_explicit_cle
     let mut limits = fret_wgpu::GpuAdmissionLimits::default();
     limits.max_glyph_evictions_per_frame = 0;
     renderer.set_gpu_admission_limits(limits);
-    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-        max_pages: 1,
-        max_bytes: 26 * 26,
-    });
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(1, 26 * 26));
     let font = font_test_data::AHEM;
     let fonts = font_resolver(|_| Some(regular_font(font)));
     let mut list = DrawList::new();
@@ -215,10 +213,10 @@ fn restricted_private_atlas_cannot_defer_a_permanently_blocked_type_switch() {
 fn dropping_a_ring_candidate_leaves_its_page_evictable_by_another_pass() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-        max_pages: 1,
-        ..Default::default()
-    });
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(
+        1,
+        fret_wgpu::GlyphAtlasBudget::default().max_bytes,
+    ));
     let mut abandoned = renderer.create_pass_state();
     let mut replacement = renderer.create_pass_state();
     let mut ring = StagingRing::new(&device);
@@ -301,10 +299,10 @@ fn idle_prepare_reclaims_over_budget_pages_after_cpu_or_gpu_pins_release() {
             )
             .unwrap();
         prepare(&mut renderer, &mut idle, &empty);
-        renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-            max_pages: if record { 2 } else { 1 },
-            ..Default::default()
-        });
+        renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(
+            if record { 2 } else { 1 },
+            fret_wgpu::GlyphAtlasBudget::default().max_bytes,
+        ));
         assert_eq!(renderer.glyph_atlas_page_count(), 2);
 
         let recorded = record.then(|| {
@@ -337,7 +335,7 @@ fn idle_prepare_reclaims_over_budget_pages_after_cpu_or_gpu_pins_release() {
         }
         let stats = prepare(&mut renderer, &mut idle, &empty);
         assert_no_upload(stats);
-        assert_eq!(stats.glyph_evictions, 1);
+        assert_eq!(stats.glyph_evictions, 1, "record={record}, stats={stats:?}");
         assert_eq!(renderer.glyph_atlas_page_count(), 1);
         assert_no_upload(prepare(&mut renderer, &mut retained, &emoji));
     }
@@ -361,10 +359,7 @@ fn private_evictions_do_not_change_public_eviction_deferral_or_pixels() {
         let mut limits = fret_wgpu::GpuAdmissionLimits::default();
         limits.max_glyph_evictions_per_frame = 1;
         renderer.set_gpu_admission_limits(limits);
-        renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-            max_pages: 1,
-            max_bytes: 64 * 64,
-        });
+        renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(1, 64 * 64));
         let mut state = renderer.create_pass_state();
         let mut list = DrawList::new();
         let replacement = Icon::new([IconPath::new("M0 0H24V24H0Z", IconStyle::Fill)]);
@@ -428,10 +423,10 @@ fn private_evictions_do_not_change_public_eviction_deferral_or_pixels() {
 fn page_budget_counts_cleared_pages_until_recorded_draws_finish() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-        max_pages: 1,
-        ..Default::default()
-    });
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(
+        1,
+        fret_wgpu::GlyphAtlasBudget::default().max_bytes,
+    ));
     let mut old = renderer.create_pass_state();
     let mut replacement = renderer.create_pass_state();
     let first = filled_icon(48.0, super::BLUE);
@@ -476,10 +471,7 @@ fn stationary_prepared_peer_defers_retries_until_its_page_releases() {
 
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-        max_pages: 1,
-        max_bytes: 64 * 64,
-    });
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(1, 64 * 64));
     let mut stationary = renderer.create_pass_state();
     let mut waiting = renderer.create_pass_state();
     let first = filled_icon(62.0, super::BLUE);
@@ -552,10 +544,7 @@ fn unsupported_color_format_releases_prepared_glyph_pages() {
 fn byte_budget_counts_color_pages_and_recycles_a_full_mask_page() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-        max_pages: 8,
-        max_bytes: 64 * 64,
-    });
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(8, 64 * 64));
     let mut state = renderer.create_pass_state();
     let mut probe = renderer.create_pass_state();
     let full_page = filled_icon(62.0, super::BLUE);
@@ -946,10 +935,7 @@ fn bounded_mixed_dpi_pressure_preserves_emoji_and_stops_evicting_at_the_tighter_
     });
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-        max_pages: 2,
-        max_bytes: 5 * 1024 * 1024,
-    });
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(2, 5 * 1024 * 1024));
     let mut limits = fret_wgpu::GpuAdmissionLimits::default();
     limits.max_glyph_evictions_per_frame = 1;
     renderer.set_gpu_admission_limits(limits);

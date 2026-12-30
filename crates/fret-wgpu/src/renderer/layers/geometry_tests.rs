@@ -164,3 +164,13 @@ fn large_coordinate_world_target_matches_surface_world_clip_matrix() {
     assert_eq!(record_target.view_proj[3][0], -1.0);
     assert_eq!(record_target.view_proj[3][1], 1.0);
 }
+
+#[test]
+fn large_attachment_buckets_bound_phone_and_handheld_overhead() {
+    for [w, h] in [[2622, 1206], [1920, 1080]] {
+        let size = super::bucket_extent([w, h], None, 8192);
+        assert!(size.width >= w && size.height >= h);
+        assert!(size.width * size.height * 4 <= w * h * 5);
+        assert_eq!(super::bucket_extent([w - 1, h - 1], Some(size), 8192), size);
+    }
+}

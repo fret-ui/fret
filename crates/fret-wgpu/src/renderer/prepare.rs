@@ -34,12 +34,21 @@ use super::{
 
 type ScrollOffsets<'a> = &'a [(usize, [f32; 2])];
 
+#[derive(Debug, Default, Clone, Copy)]
+struct GlyphOptions {
+    mode: crate::DistanceFieldMode,
+    text_mode: fret_render::TextRenderMode,
+    priority: crate::GlyphPriority,
+    provisional: bool,
+}
+
 /// Borrowed inputs shared by queued, belt and ring preparation.
 /// By default, preparation uses cached glyphs and derives the extent from the surface.
 #[derive(Default)]
 #[must_use]
 pub struct PrepareConfig<'a> {
     fonts: Option<&'a dyn FontResolver>,
+    glyphs: GlyphOptions,
     scroll_offsets: ScrollOffsets<'a>,
     attachment_extent: Option<[u32; 2]>,
     profiler: Option<&'a mut dyn ProfilerSink>,
@@ -47,6 +56,7 @@ pub struct PrepareConfig<'a> {
 
 struct PrepareInputs<'a> {
     fonts: Option<&'a dyn FontResolver>,
+    glyphs: GlyphOptions,
     scroll_offsets: ScrollOffsets<'a>,
     attachment_extent: Option<[u32; 2]>,
 }
@@ -71,12 +81,14 @@ impl<'a> PrepareConfig<'a> {
     fn enter_prepare(self) -> (PrepareInputs<'a>, ProfileGuard<'a>) {
         let Self {
             fonts,
+            glyphs,
             scroll_offsets,
             attachment_extent,
             profiler,
         } = self;
         let inputs = PrepareInputs {
             fonts,
+            glyphs,
             scroll_offsets,
             attachment_extent,
         };
@@ -90,10 +102,32 @@ impl<'a> PrepareConfig<'a> {
     {
         PrepareConfig {
             fonts: self.fonts,
+            glyphs: self.glyphs,
             scroll_offsets: self.scroll_offsets,
             attachment_extent: self.attachment_extent,
             profiler: self.profiler.map(|sink| sink as &mut dyn ProfilerSink),
         }
+    }
+
+    /// Sets the default distance encoding for automatically projected runs.
+    pub fn with_distance_field_mode(mut self, mode: crate::DistanceFieldMode) -> Self {
+        self.glyphs.mode = mode;
+        self
+    }
+    /// Forces a representation for text in this preparation.
+    pub fn with_text_render_mode(mut self, mode: fret_render::TextRenderMode) -> Self {
+        self.glyphs.text_mode = mode;
+        self
+    }
+    /// Selects a ceiling in the shared frame budget.
+    pub fn with_glyph_priority(mut self, priority: crate::GlyphPriority) -> Self {
+        self.glyphs.priority = priority;
+        self
+    }
+    /// Draws provisional coverage while vector work is deferred.
+    pub fn with_allow_provisional_coverage(mut self, enabled: bool) -> Self {
+        self.glyphs.provisional = enabled;
+        self
     }
 
     /// Resolves atlas misses within the draw list's [font scope](DrawList::font_scope).
@@ -375,12 +409,23 @@ impl StagingUploadToken<'_> {
     pub fn confirm_submitted(mut self) {
         std::mem::take(&mut self.paint_uploads).submitted(&mut self.state.paint_buffers);
         if let Some(ring) = self.ring.as_mut().filter(|ring| ring.atlas_staged) {
-            let (public, private) = ring
-                .renderer
-                .frame_atlases(self.state.sandbox.as_deref_mut());
-            public.uploads_submitted();
-            if let Some(private) = private {
-                private.uploads_submitted();
+            if let Some(sandbox) = self.state.sandbox.as_deref_mut() {
+                sandbox.public.uploads_submitted();
+                if let Some(private) = &mut sandbox.private {
+                    private.uploads_submitted();
+                }
+            } else {
+                if let Some(serial) = self
+                    .state
+                    .prepared
+                    .as_ref()
+                    .and_then(|f| f.shared_upload_serial)
+                {
+                    ring.renderer.atlas.lock().confirm_uploads_through(serial);
+                }
+                if let Some(private) = &mut ring.renderer.private_atlas {
+                    private.uploads_submitted();
+                }
             }
         }
         if matches!(
@@ -496,6 +541,32 @@ impl PrepareUploads<'_> {
         } else {
             Err(RenderError::InstanceUploadFailed)
         }
+    }
+}
+
+pub(super) fn validated_viewport(surface: UiSurface) -> Option<[f32; 2]> {
+    let (width, height) = surface.logical_size();
+    let scale = surface.scale_factor();
+    let world_scale = match surface {
+        UiSurface::WorldSpace3D {
+            pixels_per_unit, ..
+        } => pixels_per_unit,
+        _ => 1.0,
+    };
+    let viewport = [width * scale, height * scale];
+    [width, height, scale, world_scale]
+        .into_iter()
+        .chain(viewport)
+        .all(|value| value.is_finite() && value > 0.0)
+        .then_some(viewport)
+}
+
+impl Geometry {
+    fn reads_destination(&self) -> bool {
+        self.layers.draws.iter().any(|layer| {
+            layer.pixels.is_some()
+                && (layer.blend_mode.reads_destination() || layer.effect.is_spatial())
+        })
     }
 }
 
@@ -771,6 +842,7 @@ impl WgpuUiRenderer {
     ) -> Result<(FrameStats, PaintUploads), RenderError> {
         let PrepareInputs {
             fonts,
+            glyphs,
             scroll_offsets: offsets,
             attachment_extent: extent,
         } = inputs;
@@ -791,31 +863,40 @@ impl WgpuUiRenderer {
         } else {
             target
         };
-        let mode_changed = state
-            .glyph_ink
-            .set_distance_field_mode(self.distance_field_mode);
+        use fret_render::GlyphRunSource;
+        let public = state.sandbox.is_none()
+            && (!list.icons().is_empty()
+                || (!list.glyphs().is_empty()
+                    && list.commands().iter().any(|cmd| {
+                        matches!(
+                            cmd,
+                            DrawCmd::GlyphRun {
+                                source: GlyphRunSource::Text { .. } | GlyphRunSource::Icon { .. },
+                                ..
+                            }
+                        )
+                    })));
+        let maintenance = !public
+            && state.sandbox.is_none()
+            && list.glyphs().is_empty()
+            && self.atlas.needs_maintenance();
         let atlas_revision = if let Some(sandbox) = &mut state.sandbox {
-            if mode_changed {
-                sandbox.public.invalidate_distance_fields();
-                if let Some(private) = &mut sandbox.private {
-                    private.invalidate_distance_fields();
-                }
-            } else {
-                sandbox.public.collect_retired_pages();
-                if let Some(private) = &mut sandbox.private {
-                    private.collect_retired_pages();
-                }
-            }
-            sandbox.public.revision()
-        } else {
-            self.atlas.collect_retired_pages();
-            if let Some(private) = &mut self.private_atlas {
+            sandbox.public.collect_retired_pages();
+            if let Some(private) = &mut sandbox.private {
                 private.collect_retired_pages();
             }
+            sandbox.public.revision()
+        } else if public {
             self.atlas.revision()
+        } else {
+            self.private_atlas
+                .as_deref()
+                .map_or(0, GlyphAtlas::revision)
         };
         let paint_payloads = list.paint_payloads();
         let signature = PrepareSignature {
+            mode: glyphs.mode,
+            text_mode: glyphs.text_mode,
             draw_list: list.cache_key(),
             paint_payloads: paint_payloads.map(fret_render::PaintPayloadBuffer::cache_key),
             logical_size: surface.logical_size(),
@@ -825,19 +906,7 @@ impl WgpuUiRenderer {
             sandbox: state.sandbox.as_ref().map(|sandbox| sandbox.quota),
             target,
         };
-        let (width, height) = signature.logical_size;
-        let viewport_size = [width * signature.scale, height * signature.scale];
-        let world_scale = match surface {
-            UiSurface::WorldSpace3D {
-                pixels_per_unit, ..
-            } => pixels_per_unit,
-            _ => 1.0,
-        };
-        if !viewport_size
-            .into_iter()
-            .chain([signature.scale, world_scale])
-            .all(|value| value.is_finite() && value > 0.0)
-        {
+        let Some(viewport_size) = validated_viewport(surface) else {
             state.prepared = None;
             state.last_stats = FrameStats::default();
             state.resources.clear();
@@ -845,7 +914,7 @@ impl WgpuUiRenderer {
             state.pipeline_pins = [None, None];
             state.clear_glyph_pins();
             return Err(RenderError::InvalidSurface);
-        }
+        };
         if (signature.world_space
             || signature.sandbox.is_some()
             || list.pixel_origin() != [0.0, 0.0])
@@ -902,14 +971,32 @@ impl WgpuUiRenderer {
             state.last_stats.atlas_rasterizations = 0;
             state.last_stats.atlas_upload_bytes = 0;
             state.last_stats.atlas_uploads = 0;
+            state.last_stats.glyph_evictions = 0;
+            state.last_stats.reclaimed_tiles = 0;
             let eviction_limit = signature.admission.glyph_evictions(signature.sandbox);
-            let (atlas, private) = self.frame_atlases(state.sandbox.as_deref_mut());
-            atlas.begin_frame();
-            atlas.max_evictions = eviction_limit;
-            atlas.touch_pinned_pages(&state.glyph_pins.pages);
-            if atlas.needs_trim() {
-                atlas.trim_after_prepare();
+            let mut shared = (public || maintenance).then(|| {
+                self.atlas.prepare(
+                    glyphs.priority,
+                    self.max_new_glyphs,
+                    eviction_limit,
+                    glyphs.provisional,
+                )
+            });
+            let (atlas, private) = if let Some(s) = state.sandbox.as_deref_mut() {
+                s.public.begin_frame();
+                s.public.max_evictions = eviction_limit;
+                (Some(&mut s.public), &mut s.private)
+            } else {
+                (shared.as_deref_mut(), &mut self.private_atlas)
+            };
+            if let Some(atlas) = atlas {
+                atlas.touch_pinned_pages(&state.glyph_pins.pages);
+                if atlas.needs_trim() {
+                    atlas.trim_after_prepare();
+                }
+                atlas.report(&mut state.last_stats, true);
             }
+            drop(shared);
             if let Some(private) = private {
                 private.begin_frame();
                 private.max_evictions = private_eviction_limit(signature);
@@ -918,10 +1005,6 @@ impl WgpuUiRenderer {
                     private.trim_after_prepare();
                 }
             }
-            state.last_stats.glyph_evictions = atlas.evictions;
-            state.last_stats.reclaimed_tiles = 0;
-            (state.last_stats.atlas_pages, state.last_stats.atlas_bytes) = atlas.usage();
-            state.last_stats.deferred_glyph_rasters = 0;
             if !offsets.is_empty() {
                 let shaded = scroll_shaded_pixels(
                     state.frame_buffers.scroll_static_shaded_pixels,
@@ -947,6 +1030,11 @@ impl WgpuUiRenderer {
                 sandbox.private.as_deref()
             })
             .map_or(0, GlyphAtlas::revision);
+        if state.prepared.as_ref().is_some_and(|p| {
+            p.signature.mode != signature.mode || p.signature.text_mode != signature.text_mode
+        }) {
+            state.glyph_ink = Default::default();
+        }
         state.glyph_ink.begin_frame(
             AtlasRasterSource {
                 draw_list: signature.draw_list,
@@ -964,6 +1052,7 @@ impl WgpuUiRenderer {
             surface,
             atlas_revision,
             consulted_atlas: false,
+            shared_upload_serial: None,
             awaiting_staging_submission: false,
             reuse: PrepareReuseOutcome::Miss(
                 reuse.unwrap_or(PrepareFallbackReason::NoPreviousFrame),
@@ -998,9 +1087,55 @@ impl WgpuUiRenderer {
                 && (!frame.consulted_atlas || frame.atlas_revision == atlas_revision)
                 && self.resources_current(&state.revisions)
         });
+        let mut faces = super::warmup::Faces::default();
+        if public && let Some(fonts) = fonts {
+            // Resolve public runs first so private-only IDs never enter the shared table.
+            for private in [false, true] {
+                for cmd in list.commands() {
+                    if let DrawCmd::GlyphRun {
+                        source,
+                        color,
+                        stroke_width,
+                        tint_color_glyphs,
+                        ..
+                    } = *cmd
+                        && super::instances::unit_opacity(color.a) != 0.0
+                    {
+                        let (start, count) = match source {
+                            GlyphRunSource::Text { start, count } if !private => (start, count),
+                            GlyphRunSource::PrivateText { start, count } if private => {
+                                (start, count)
+                            }
+                            _ => continue,
+                        };
+                        if let Some(run) = list
+                            .glyphs()
+                            .get(start as usize..start.saturating_add(count) as usize)
+                        {
+                            if let Some(samples) = list.glyph_modulations(source) {
+                                let fill = stroke_width == 0.0 && !tint_color_glyphs;
+                                for (glyph, sample) in run.iter().zip(samples) {
+                                    if super::instances::unit_opacity(sample.apply(color, fill).a)
+                                        != 0.0
+                                    {
+                                        faces.add(fonts, std::slice::from_ref(glyph), !private);
+                                    }
+                                }
+                            } else {
+                                faces.add(fonts, run, !private);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let unresolved_font = Cell::new(false);
         let resolve = |id| {
-            let source = fonts.and_then(|resolver| resolver.resolve_font(id));
+            let source = if public {
+                faces.source(id)
+            } else {
+                fonts.and_then(|resolver| resolver.resolve_font(id))
+            };
             if source.is_none() {
                 unresolved_font.set(true);
             }
@@ -1010,6 +1145,7 @@ impl WgpuUiRenderer {
             self.validate_attachment_size(pass.pixel_extent)?;
             self.validate_target(target)?;
             sandbox.public.begin_frame();
+            sandbox.public.max_evictions = signature.admission.glyph_evictions(signature.sandbox);
             if let Some(private) = &mut sandbox.private {
                 private.begin_frame();
             }
@@ -1036,13 +1172,11 @@ impl WgpuUiRenderer {
             state.clear_glyph_pins();
             return Err(error);
         }
-        if signature.sandbox.is_none() {
-            self.atlas.begin_frame();
-            self.atlas.max_evictions = signature.admission.glyph_evictions(None);
-            if let Some(private) = &mut self.private_atlas {
-                private.begin_frame();
-                private.max_evictions = private_eviction_limit(signature);
-            }
+        if signature.sandbox.is_none()
+            && let Some(private) = &mut self.private_atlas
+        {
+            private.begin_frame();
+            private.max_evictions = private_eviction_limit(signature);
         }
         // Recorded passes keep the old pin set until their GPU work completes.
         state.clear_glyph_pins();
@@ -1067,6 +1201,31 @@ impl WgpuUiRenderer {
         state.frame_buffers.scroll_groups.clear();
         state.frame_buffers.scroll_coverage_quads.clear();
         state.frame_buffers.scroll_static_shaded_pixels = 0;
+
+        geometry.texture_flags.clear();
+        if public {
+            for cmd in list.commands() {
+                if let DrawCmd::Sprite { texture, .. } | DrawCmd::ExternalTexture { texture, .. } =
+                    *cmd
+                    && let Ok(flags) = self.texture_flags(texture, &mut state.revisions)
+                {
+                    geometry.texture_flags.insert(texture, flags);
+                }
+            }
+        }
+        let cache = public.then(|| self.atlas.clone());
+        let mut shared = cache.as_ref().map(|cache| {
+            cache.prepare(
+                glyphs.priority,
+                self.max_new_glyphs,
+                signature.admission.glyph_evictions(None),
+                glyphs.provisional,
+            )
+        });
+        if let Some(a) = shared.as_deref_mut() {
+            pass.atlas_revision = a.revision();
+            faces.remember(a, list.font_scope());
+        }
         let mut stats = match admitted {
             Some(stats) => Ok(stats),
             None if !offsets.is_empty() => {
@@ -1078,7 +1237,12 @@ impl WgpuUiRenderer {
                 &mut pass,
                 &mut state.revisions,
                 &resolve,
-                Some((pins, state.sandbox.as_deref_mut(), &mut state.glyph_ink)),
+                Some((
+                    pins,
+                    state.sandbox.as_deref_mut(),
+                    &mut state.glyph_ink,
+                    shared.as_deref_mut(),
+                )),
             ),
         }
         .inspect_err(|_| {
@@ -1095,11 +1259,7 @@ impl WgpuUiRenderer {
                 state.backdrop.as_deref(),
             );
         }
-        let destination_reads = geometry
-            .layers
-            .draws
-            .iter()
-            .any(|layer| layer.pixels.is_some() && layer.blend_mode.reads_destination());
+        let destination_reads = geometry.reads_destination();
         if !self.capabilities.backdrop && (!geometry.backdrops.is_empty() || destination_reads) {
             geometry.batcher.invalidate();
             pins.clear();
@@ -1135,6 +1295,44 @@ impl WgpuUiRenderer {
             pins.clear();
             return Err(RenderError::InstanceBufferFull);
         }
+        let (atlas, private) = if let Some(s) = state.sandbox.as_deref_mut() {
+            (Some(&mut s.public), &mut s.private)
+        } else {
+            (shared.as_deref_mut(), &mut self.private_atlas)
+        };
+        if let Some(atlas) = atlas {
+            atlas.trim_after_prepare();
+            (stats.atlas_upload_bytes, stats.atlas_uploads) = uploads
+                .atlas(&self.device, atlas)
+                .inspect_err(|_| pins.clear())?;
+            if public && stats.atlas_uploads != 0 {
+                pass.shared_upload_serial = Some(atlas.upload_serial());
+            }
+            atlas.report(&mut stats, false);
+            pass.glyph_pressure = atlas.pressure;
+            atlas
+                .snapshot_bindings(pins)
+                .inspect_err(|_| pins.clear())?;
+        }
+        drop(shared);
+        if maintenance {
+            let mut a = self.atlas.prepare(
+                glyphs.priority,
+                self.max_new_glyphs,
+                signature.admission.glyph_evictions(None),
+                false,
+            );
+            a.trim_after_prepare();
+            a.report(&mut stats, false);
+        }
+        if let Some(private) = private {
+            private.max_evictions = private_eviction_limit(signature);
+            private.trim_after_prepare();
+            uploads
+                .atlas(&self.device, private)
+                .inspect_err(|_| pins.clear())?;
+            pass.glyph_pressure = pass.glyph_pressure.max(private.pressure);
+        }
         let [instances_resized, clips_resized] =
             buffers.grow(&self.device, size, clip_bytes, limit);
         state
@@ -1159,23 +1357,6 @@ impl WgpuUiRenderer {
         })
         .inspect_err(|_| pins.clear())?;
         pass.unresolved_font = unresolved_font.get();
-        let device = self.device.clone();
-        let (atlas, private) = self.frame_atlases(state.sandbox.as_deref_mut());
-        stats.glyph_evictions = trim_frame_atlases(atlas, private.as_deref_mut(), signature);
-        stats.atlas_rasterizations = atlas.rasterizations;
-        (stats.atlas_upload_bytes, stats.atlas_uploads) = uploads
-            .atlas(&device, atlas)
-            .inspect_err(|_| pins.clear())?;
-        stats.deferred_glyph_rasters = atlas.deferred;
-        stats.reclaimed_tiles = atlas.reclaimed_tiles;
-        (stats.atlas_pages, stats.atlas_bytes) = atlas.usage();
-        pass.glyph_pressure = atlas.pressure;
-        if let Some(private) = private {
-            uploads
-                .atlas(&device, private)
-                .inspect_err(|_| pins.clear())?;
-            pass.glyph_pressure = pass.glyph_pressure.max(private.pressure);
-        }
         let mut backdrop_ct = 0;
         let mut captures_in_layer = false;
         let mut scene_layers = [false; 2];
@@ -1227,19 +1408,17 @@ impl WgpuUiRenderer {
                     BatchResources::None
                 }
                 Draw(DrawPipeline::Glyph(page)) | Draw(DrawPipeline::PrivateGlyph(page)) => {
-                    let (public, private) = state
-                        .sandbox
-                        .as_ref()
-                        .map_or((&self.atlas, self.private_atlas.as_deref()), |sandbox| {
-                            (&sandbox.public, sandbox.private.as_deref())
-                        });
-                    let atlas = if matches!(batch.key.op, Draw(DrawPipeline::PrivateGlyph(_))) {
-                        private.expect("prepared private glyph atlas")
-                    } else {
-                        public
-                    };
                     let (binding, distance) =
-                        atlas.binding(page).ok_or(RenderError::GlyphAtlasFull)?;
+                        if matches!(batch.key.op, Draw(DrawPipeline::PrivateGlyph(_))) {
+                            state
+                                .sandbox
+                                .as_ref()
+                                .map_or(self.private_atlas.as_deref(), |s| s.private.as_deref())
+                                .and_then(|atlas| atlas.binding(page))
+                        } else {
+                            pins.iter().find_map(|pin| pin.public_binding(page))
+                        }
+                        .ok_or(RenderError::GlyphAtlasFull)?;
                     used.mark(if distance {
                         UsedPipelines::DISTANCE_GLYPH
                     } else {
@@ -1420,6 +1599,7 @@ impl WgpuUiRenderer {
         Arc::get_mut(&mut state.glyph_pins)
             .expect("unique frame glyph pins")
             .mark_prepared();
+        state.pins_released = false;
         state.prepared = Some(pass);
         state.last_stats = stats;
         state.observe_retained_capacity(&self.device);
@@ -1480,7 +1660,7 @@ impl WgpuUiRenderer {
         let glyphs = state
             .sandbox
             .as_deref_mut()
-            .map(|sandbox| (&mut pins, Some(sandbox), &mut state.glyph_ink));
+            .map(|sandbox| (&mut pins, Some(sandbox), &mut state.glyph_ink, None));
         let collected = self.collect(&mut geometry, list, pass, &mut revisions, fonts, glyphs);
         if let Some(sandbox) = state.sandbox.as_deref_mut() {
             sandbox.public.clear_superseded_pins();
@@ -1501,7 +1681,9 @@ impl WgpuUiRenderer {
             super::admission::admit_attachments(&geometry, pass, state.backdrop.as_deref())?;
             if let Some(quota) = pass.signature.sandbox {
                 super::admission::admit_sandbox(&geometry, pass, quota, state.backdrop.as_deref())?;
-                if !self.capabilities.backdrop && !geometry.backdrops.is_empty() {
+                if !self.capabilities.backdrop
+                    && (!geometry.backdrops.is_empty() || geometry.reads_destination())
+                {
                     return Err(RenderError::UnsupportedBackdropTarget);
                 }
                 if self.isolated_layer_target().is_none() && geometry.layers.active_count > 0 {
@@ -1558,19 +1740,6 @@ impl WgpuUiRenderer {
         result
     }
 
-    fn frame_atlases<'a>(
-        &'a mut self,
-        sandbox: Option<&'a mut super::admission::SandboxPass>,
-    ) -> (
-        &'a mut crate::atlas::GlyphAtlas,
-        &'a mut Option<Box<crate::atlas::GlyphAtlas>>,
-    ) {
-        match sandbox {
-            Some(sandbox) => (&mut sandbox.public, &mut sandbox.private),
-            None => (&mut self.atlas, &mut self.private_atlas),
-        }
-    }
-
     fn prepare_fallback(
         &self,
         state: &UiPassState,
@@ -1585,35 +1754,42 @@ impl WgpuUiRenderer {
             return Some(Reason::NoPreviousFrame);
         };
         let old = frame.signature;
-        Some(if frame.awaiting_staging_submission {
-            Reason::StagingNotSubmitted
-        } else if frame.unresolved_font {
-            Reason::UnresolvedFont
-        } else if state.has_deferred_glyphs() {
-            Reason::DeferredGlyphs
-        } else if frame.queue.as_ref() != uploads.queue() {
-            Reason::UploadPathChanged
-        } else if old.draw_list != signature.draw_list
-            || old.paint_payloads != signature.paint_payloads
-        {
-            Reason::DrawListChanged
-        } else if old.logical_size != signature.logical_size
-            || old.scale != signature.scale
-            || old.world_space != signature.world_space
-            || frame.pixel_extent != pixel_extent
-        {
-            Reason::SurfaceChanged
-        } else if old.target != signature.target {
-            Reason::TargetChanged
-        } else if old.admission != signature.admission || old.sandbox != signature.sandbox {
-            Reason::AdmissionChanged
-        } else if frame.consulted_atlas && frame.atlas_revision != atlas_revision {
-            Reason::AtlasChanged
-        } else if !self.resources_current(&state.revisions) {
-            Reason::ResourcesChanged
-        } else {
-            return None;
-        })
+        Some(
+            if state.pins_released
+                || old.mode != signature.mode
+                || old.text_mode != signature.text_mode
+            {
+                Reason::AtlasChanged
+            } else if frame.awaiting_staging_submission {
+                Reason::StagingNotSubmitted
+            } else if frame.unresolved_font {
+                Reason::UnresolvedFont
+            } else if state.has_deferred_glyphs() {
+                Reason::DeferredGlyphs
+            } else if frame.queue.as_ref() != uploads.queue() {
+                Reason::UploadPathChanged
+            } else if old.draw_list != signature.draw_list
+                || old.paint_payloads != signature.paint_payloads
+            {
+                Reason::DrawListChanged
+            } else if old.logical_size != signature.logical_size
+                || old.scale != signature.scale
+                || old.world_space != signature.world_space
+                || frame.pixel_extent != pixel_extent
+            {
+                Reason::SurfaceChanged
+            } else if old.target != signature.target {
+                Reason::TargetChanged
+            } else if old.admission != signature.admission || old.sandbox != signature.sandbox {
+                Reason::AdmissionChanged
+            } else if frame.consulted_atlas && frame.atlas_revision != atlas_revision {
+                Reason::AtlasChanged
+            } else if !self.resources_current(&state.revisions) {
+                Reason::ResourcesChanged
+            } else {
+                return None;
+            },
+        )
     }
 
     fn resources_current(&self, revisions: &ResourceRevisions) -> bool {
@@ -1656,21 +1832,6 @@ impl WgpuUiRenderer {
         }
         changed
     }
-}
-
-fn trim_frame_atlases(
-    atlas: &mut GlyphAtlas,
-    private: Option<&mut GlyphAtlas>,
-    signature: PrepareSignature,
-) -> u32 {
-    let limit = signature.admission.glyph_evictions(signature.sandbox);
-    atlas.max_evictions = limit;
-    atlas.trim_after_prepare();
-    if let Some(private) = private {
-        private.max_evictions = private_eviction_limit(signature);
-        private.trim_after_prepare();
-    }
-    atlas.evictions
 }
 
 pub(super) fn private_eviction_limit(signature: PrepareSignature) -> u32 {

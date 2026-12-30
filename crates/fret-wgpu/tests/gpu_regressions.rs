@@ -12,6 +12,8 @@ mod plan39_material_admission;
 mod plan39_world_sdf;
 #[path = "gpu_regressions/plan40_world_mtsdf.rs"]
 mod plan40_world_mtsdf;
+#[path = "gpu_regressions/shared_glyph_cache.rs"]
+mod shared_glyph_cache;
 #[path = "gpu_regressions/wave5c_upload_scroll.rs"]
 mod wave5c_upload_scroll;
 #[path = "gpu_regressions/wave6_plan15a.rs"]

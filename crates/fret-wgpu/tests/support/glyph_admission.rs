@@ -229,10 +229,7 @@ fn recycling_one_atlas_page_forgets_its_glyphs_and_icons_and_keeps_pinned_tiles(
     let (adapter, device, queue) = noop_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
-    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-        max_pages: 2,
-        max_bytes: 2 * 32 * 32,
-    });
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(2, 2 * 32 * 32));
     let surface = UiSurface::Offscreen {
         width: 64.0,
         height: 64.0,

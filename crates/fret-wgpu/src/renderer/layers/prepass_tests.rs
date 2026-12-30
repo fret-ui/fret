@@ -77,6 +77,53 @@ fn submit(renderer: &WgpuUiRenderer, state: &mut UiPassState, queue: &wgpu::Queu
 }
 
 #[test]
+fn rejected_sandbox_destination_reads_preserve_the_admitted_pass() {
+    let (mut renderer, queue, target) = renderer_for_layers();
+    renderer.capabilities.backdrop = false;
+    let mut state = renderer.create_sandbox_pass_state(Default::default());
+    let mut admitted = DrawList::new();
+    let bounds = Rect::new(8., 8., 24., 24.);
+    admitted.push_quad(
+        bounds,
+        UiColor::WHITE,
+        Default::default(),
+        1.,
+        Default::default(),
+    );
+    renderer
+        .prepare(&mut state, &queue, &admitted, target, surface(128.))
+        .unwrap();
+    for (mode, effect) in [
+        (
+            BlendMode::SrcOver,
+            Some(LayerEffect::default().with_blur(3.)),
+        ),
+        (BlendMode::Difference, None),
+    ] {
+        let mut rejected = DrawList::new();
+        layer_rect(&mut rejected, bounds, effect, |_| {});
+        if let DrawCmd::PushLayer { blend_mode, .. } = &mut rejected.commands_mut()[0] {
+            *blend_mode = mode;
+        }
+        assert!(matches!(
+            renderer.prepare(&mut state, &queue, &rejected, target, surface(128.)),
+            Err(RenderError::UnsupportedBackdropTarget)
+        ));
+        assert_eq!(
+            state.prepared.as_ref().unwrap().signature.draw_list,
+            admitted.cache_key()
+        );
+        renderer
+            .prepare(&mut state, &queue, &admitted, target, surface(128.))
+            .unwrap();
+        assert_eq!(
+            state.prepare_reuse_outcome(),
+            Some(crate::PrepareReuseOutcome::Hit)
+        );
+    }
+}
+
+#[test]
 fn warmed_layer_preparation_and_submission_traversal_allocate_nothing() {
     let (mut renderer, queue, target) = renderer_for_layers();
     let mut state = renderer.create_pass_state();

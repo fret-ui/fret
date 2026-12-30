@@ -27,7 +27,10 @@ pub mod test_support;
 #[cfg(feature = "vello")]
 pub mod vello_layer;
 
-pub use atlas::GlyphAtlasPressure;
+pub use atlas::{
+    FrameGlyphBudget, GlyphAtlasBudget, GlyphAtlasPressure, GlyphPriority, SharedGlyphCache,
+    StaticGlyphEntry, StaticGlyphPageDesc, StaticPageHandle, StaticPageSource,
+};
 pub use batch::BatchBreak;
 pub use fret_render::{AlphaMode, BatchBreakCounts, BatchBreakReason, ColorTransfer};
 pub use readback::{AsyncReadbackQueue, ReadbackError, ReadbackTicket, Rgba8Readback};
@@ -41,6 +44,9 @@ pub use renderer::{
     RendererPipelineCache, RendererRequirements, SandboxRenderQuota, SdrPresentationAlpha,
     StagedRecording, StagingUploadToken, TextureLease, TextureSamplerDesc, TextureTransaction,
     UiPassState, UiRenderPass, WgpuUiRenderer, ortho_projection,
+};
+pub use renderer::{
+    GlyphPrewarmBudget, GlyphPrewarmRequest, GlyphWarmupProgress, RenderBudgetPreset,
 };
 pub use sprite::{SpriteUploadError, upload_srgb_sprite};
 pub use staging::{

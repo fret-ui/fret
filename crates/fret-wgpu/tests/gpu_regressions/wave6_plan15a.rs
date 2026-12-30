@@ -809,10 +809,7 @@ fn rare_cjk_scroll_defers_new_rasters_without_evicting_host_glyphs() {
     let mut gpu = Gpu::new();
     let mut host = gpu.renderer.create_pass_state();
     let mut quota = SandboxRenderQuota::default();
-    quota.glyph_atlas = GlyphAtlasBudget {
-        max_pages: 3,
-        max_bytes: 6 * 1024 * 1024,
-    };
+    quota.glyph_atlas = GlyphAtlasBudget::new(3, 6 * 1024 * 1024);
     quota.max_new_glyphs_per_frame = NonZeroU32::new(8).unwrap();
     quota.max_glyph_evictions_per_frame = 1;
     let mut restricted = gpu.renderer.create_sandbox_pass_state(quota);
@@ -841,12 +838,16 @@ fn rare_cjk_scroll_defers_new_rasters_without_evicting_host_glyphs() {
         gpu.renderer
             .prewarm_glyphs(
                 &gpu.queue,
-                host_scope,
-                (surface(SIZE), glam::Mat4::IDENTITY.to_cols_array_2d()),
-                [common],
+                fret_wgpu::GlyphPrewarmRequest::new(
+                    host_scope,
+                    (surface(SIZE), glam::Mat4::IDENTITY.to_cols_array_2d()),
+                    &[common],
+                    fret_render::GlyphRunSource::Text { start: 0, count: 1 }
+                ),
                 &fonts
             )
-            .unwrap(),
+            .unwrap()
+            .newly_rasterized,
         1
     );
     host_list.push_glyph_run(&[common], Color::WHITE);

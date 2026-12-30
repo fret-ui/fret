@@ -76,6 +76,12 @@ pub fn register_studio_materials(
         wgpu::TextureFormat::Rgba16Float,
         wgpu::TextureFormat::Rgb10a2Unorm,
     ] {
+        if renderer
+            .validate_target(PassTargetKey::new(format))
+            .is_err()
+        {
+            continue;
+        }
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(crate::debug_labels::PIPELINE_STUDIO_SV),
             layout: Some(&layout),

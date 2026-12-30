@@ -54,6 +54,15 @@ impl Drop for ResolveTarget {
     }
 }
 
+fn depth_usage(transient: Option<bool>, store: wgpu::StoreOp, reload: bool) -> wgpu::TextureUsages {
+    use wgpu::TextureUsages as Usage;
+    let mut usage = Usage::RENDER_ATTACHMENT;
+    if transient == Some(true) && store == wgpu::StoreOp::Discard && !reload {
+        usage |= Usage::TRANSIENT_ATTACHMENT;
+    }
+    usage
+}
+
 impl TargetConversion {
     pub(super) fn layer_target(
         &mut self,
@@ -118,7 +127,13 @@ impl TargetConversion {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: DEPTH_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    // vello_gpu 0.5 strip passes store depth and may load it again.
+                    // Transient depth is legal only for clear/discard consumers.
+                    usage: depth_usage(
+                        device.adapter_info().transient_saves_memory,
+                        wgpu::StoreOp::Store,
+                        true,
+                    ),
                     view_formats: &[],
                 })
                 .create_view(&debug_labels::view_descriptor(

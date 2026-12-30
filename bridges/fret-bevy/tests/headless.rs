@@ -45,7 +45,7 @@ fn records_fret_and_host_draws_in_sdr_and_hdr_msaa_passes() {
     let info = adapter.get_info();
     eprintln!("Headless adapter: {} ({:?})", info.name, info.backend);
     let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: WgpuUiRenderer::required_limits(),
+        required_limits: fret_wgpu::RendererRequirements::for_adapter(&adapter).required_limits(),
         required_features: WgpuUiRenderer::required_features(),
         ..Default::default()
     }))

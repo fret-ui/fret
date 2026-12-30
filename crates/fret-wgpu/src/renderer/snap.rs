@@ -457,6 +457,7 @@ fn glyph_scale_animation_reuses_one_distance_field_per_glyph() {
     let budget = GlyphAtlasBudget {
         max_pages: 2,
         max_bytes: 2 * 1024 * 1024,
+        ..Default::default()
     };
     // Seed one coverage page and leave the second slot for the distance-field phase.
     atlas.set_budget(GlyphAtlasBudget {

@@ -37,15 +37,17 @@ impl PageKind {
         matches!(self, Self::Distance | Self::DistanceMtsdf)
     }
 
-    // Each atlas admits one distance format at a time. Both formats share the
-    // sandbox's distance append slot and count as one family in page sizing.
-    pub(super) const FAMILIES: usize = 3;
+    pub(super) const FAMILIES: usize = Self::COUNT;
 
     pub fn append_index(self) -> usize {
-        if self.is_distance() {
-            Self::Distance as usize
-        } else {
-            self as usize
+        self as usize
+    }
+
+    pub fn format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::Color => wgpu::TextureFormat::Rgba8UnormSrgb,
+            Self::DistanceMtsdf => wgpu::TextureFormat::Rgba8Unorm,
+            Self::Coverage | Self::Distance => wgpu::TextureFormat::R8Unorm,
         }
     }
 
@@ -83,6 +85,7 @@ pub(super) struct Page {
     pub kind: PageKind,
     pub pin: Arc<PageLease>,
     pub used: u64,
+    pub last_frame: u64,
     backing: Option<Backing>,
     uploads: Uploads,
 }
@@ -94,33 +97,38 @@ struct Backing {
 
 #[derive(Debug, Default)]
 pub(super) struct PageLease {
+    pub static_binding: Option<wgpu::BindGroup>,
     retired: AtomicBool,
     prepared: AtomicUsize,
 }
 
 impl PageLease {
     pub fn retire(&self) {
-        self.retired.store(true, Ordering::Relaxed);
+        self.retired.store(true, Ordering::Release);
     }
 
     pub fn reuse(&self) {
-        self.retired.store(false, Ordering::Relaxed);
+        self.retired.store(false, Ordering::Release);
     }
 
     pub fn is_retired(&self) -> bool {
-        self.retired.load(Ordering::Relaxed)
+        self.retired.load(Ordering::Acquire)
     }
 
     pub fn acquire_prepared(&self) {
-        self.prepared.fetch_add(1, Ordering::Relaxed);
+        self.prepared.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn release_prepared(&self) {
-        self.prepared.fetch_sub(1, Ordering::Relaxed);
+        self.prepared.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    pub fn prepared_count(&self) -> usize {
+        self.prepared.load(Ordering::Acquire)
     }
 
     pub fn is_prepared(&self) -> bool {
-        self.prepared.load(Ordering::Relaxed) != 0
+        self.prepared_count() != 0
     }
 }
 
@@ -132,6 +140,7 @@ struct Uploads {
 }
 
 struct Region {
+    upload_serial: u64,
     origin: wgpu::Origin3d,
     size: wgpu::Extent3d,
     offset: usize,
@@ -160,6 +169,7 @@ impl Page {
             uploads: Uploads::default(),
             pin: Arc::default(),
             used: 0,
+            last_frame: 0,
         }
     }
 
@@ -184,11 +194,7 @@ impl Page {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: match self.kind {
-                    PageKind::Color => wgpu::TextureFormat::Rgba8UnormSrgb,
-                    PageKind::DistanceMtsdf => wgpu::TextureFormat::Rgba8Unorm,
-                    PageKind::Coverage | PageKind::Distance => wgpu::TextureFormat::R8Unorm,
-                },
+                format: self.kind.format(),
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
@@ -225,6 +231,10 @@ impl Page {
 
     pub fn is_cold(&self, serial: u64) -> bool {
         self.used != serial && !self.is_pinned()
+    }
+
+    pub fn layers(&self) -> u32 {
+        self.allocators.len() as u32
     }
 
     pub fn byte_len(&self) -> u64 {
@@ -406,10 +416,15 @@ impl Page {
         self.allocators
             .iter_mut()
             .for_each(BucketedAtlasAllocator::clear);
-        self.uploads_submitted();
+        self.uploads_submitted(u64::MAX);
     }
 
-    pub fn write(&mut self, [x, y, z]: [u32; 3], image: &RasterImage) -> [u32; 2] {
+    pub fn write(
+        &mut self,
+        [x, y, z]: [u32; 3],
+        image: &RasterImage,
+        upload_serial: &mut u64,
+    ) -> [u32; 2] {
         let (width, height) = (image.placement.width, image.placement.height);
         let size = wgpu::Extent3d {
             width: width + 2 * PADDING,
@@ -435,7 +450,9 @@ impl Page {
         {
             dst[pad_bytes..pad_bytes + row_bytes].copy_from_slice(src);
         }
+        *upload_serial += 1;
         self.uploads.regions.push(Region {
+            upload_serial: *upload_serial,
             origin: wgpu::Origin3d { x, y, z },
             size,
             offset,
@@ -526,9 +543,29 @@ impl Page {
         Ok(bytes.len() as u64)
     }
 
-    pub fn uploads_submitted(&mut self) {
-        self.uploads.bytes.clear();
-        self.uploads.regions.clear();
-        self.uploads.merged.clear();
+    #[cfg(feature = "test-support")]
+    pub(super) fn pending_uploads(&self) -> usize {
+        self.uploads.regions.len()
+    }
+
+    pub fn uploads_submitted(&mut self, serial: u64) {
+        let Uploads {
+            bytes,
+            regions,
+            merged,
+        } = &mut self.uploads;
+        merged.clear();
+        regions.retain(|region| region.upload_serial > serial);
+        // Staging sorts regions spatially. Payloads stay in write order.
+        if let Some(offset) = regions.iter().map(|region| region.offset).min() {
+            if offset != 0 {
+                bytes.drain(..offset);
+                for region in regions {
+                    region.offset -= offset;
+                }
+            }
+        } else {
+            bytes.clear();
+        }
     }
 }

@@ -96,9 +96,19 @@ fn prepare(
     list: &DrawList,
     surface: UiSurface,
     fonts: &impl FontResolver,
+    mode: DistanceFieldMode,
 ) -> FrameStats {
     let stats = renderer
-        .prepare_with_resolver(state, &gpu.2, list, TARGET, surface, fonts)
+        .prepare_with(
+            state,
+            &gpu.2,
+            list,
+            TARGET,
+            surface,
+            fret_wgpu::PrepareConfig::new()
+                .with_fonts(fonts)
+                .with_distance_field_mode(mode),
+        )
         .unwrap();
     assert_eq!(stats.glyph_instances as usize, list.glyphs().len());
     assert_eq!(stats.deferred_glyph_rasters, 0);
@@ -320,8 +330,7 @@ fn world_mtsdf_preserves_sharp_latin_and_cjk_corners_at_six_times_zoom() {
         let clip = Homography2d::from_mat4_z0(world.world_clip_matrix(camera).unwrap());
         let reference = render_reference(&list, &fonts, tilt, camera);
         let [sdf, mtsdf] = [DistanceFieldMode::Sdf, DistanceFieldMode::Mtsdf].map(|mode| {
-            renderer.set_distance_field_mode(mode);
-            prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+            prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts, mode);
             let image = render_gpu(&gpu, &renderer, &state, camera);
             for &glyph in list.glyphs() {
                 assert_glyph_ink(&image, &reference, clip, glyph);
@@ -389,10 +398,7 @@ fn runtime_switch_preserves_prepared_draws_and_accounts_for_rgba_pages() {
     let mut state = renderer.create_pass_state();
     let layers = u64::from(4.min(device.limits().max_texture_array_layers));
     let sdf_bytes = layers * 512 * 512;
-    let budget = GlyphAtlasBudget {
-        max_pages: 1,
-        max_bytes: 4 * sdf_bytes,
-    };
+    let budget = GlyphAtlasBudget::new(1, 4 * sdf_bytes);
     renderer.set_glyph_atlas_budget(budget);
     let mut list = DrawList::new();
     list.push_glyph_run(&[glyph(LATIN, 0, 'T', 48, 150.0, 82.0)], Color::WHITE);
@@ -400,19 +406,41 @@ fn runtime_switch_preserves_prepared_draws_and_accounts_for_rgba_pages() {
     let world = surface(1.0, 0.0);
     let camera = camera(6.0);
 
-    assert_eq!(renderer.distance_field_mode(), DistanceFieldMode::Sdf);
-    let sdf = prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+    let sdf = prepare(
+        &gpu,
+        &mut renderer,
+        &mut state,
+        &list,
+        world,
+        &fonts,
+        DistanceFieldMode::Sdf,
+    );
     assert_eq!((sdf.atlas_pages, sdf.atlas_bytes), (1, sdf_bytes));
     let first = render_gpu(&gpu, &renderer, &state, camera);
     assert!(first.iter().any(|pixel| pixel[3] == 255));
     let mut peer = renderer.create_pass_state();
-    prepare(&gpu, &mut renderer, &mut peer, &list, world, &fonts);
+    prepare(
+        &gpu,
+        &mut renderer,
+        &mut peer,
+        &list,
+        world,
+        &fonts,
+        DistanceFieldMode::Sdf,
+    );
 
-    renderer.set_distance_field_mode(DistanceFieldMode::Mtsdf);
-    assert_eq!(renderer.distance_field_mode(), DistanceFieldMode::Mtsdf);
     assert_eq!(render_gpu(&gpu, &renderer, &state, camera), first);
     let deferred = renderer
-        .prepare_with_resolver(&mut state, &gpu.2, &list, TARGET, world, &fonts)
+        .prepare_with(
+            &mut state,
+            &gpu.2,
+            &list,
+            TARGET,
+            world,
+            fret_wgpu::PrepareConfig::new()
+                .with_fonts(&fonts)
+                .with_distance_field_mode(DistanceFieldMode::Mtsdf),
+        )
         .unwrap();
     assert_eq!(
         (
@@ -429,7 +457,15 @@ fn runtime_switch_preserves_prepared_draws_and_accounts_for_rgba_pages() {
     assert_eq!(render_gpu(&gpu, &renderer, &peer, camera), first);
     drop(peer);
 
-    let mtsdf = prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+    let mtsdf = prepare(
+        &gpu,
+        &mut renderer,
+        &mut state,
+        &list,
+        world,
+        &fonts,
+        DistanceFieldMode::Mtsdf,
+    );
     assert_eq!((mtsdf.atlas_pages, mtsdf.atlas_bytes), (1, 4 * sdf_bytes));
     assert!(mtsdf.atlas_bytes <= budget.max_bytes);
     assert_eq!(mtsdf.atlas_upload_bytes, 4 * sdf.atlas_upload_bytes);
@@ -438,8 +474,15 @@ fn runtime_switch_preserves_prepared_draws_and_accounts_for_rgba_pages() {
     assert!(multi.iter().any(|pixel| pixel[3] == 255));
     assert_ne!(multi, first);
 
-    renderer.set_distance_field_mode(DistanceFieldMode::Sdf);
-    let restored = prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+    let restored = prepare(
+        &gpu,
+        &mut renderer,
+        &mut state,
+        &list,
+        world,
+        &fonts,
+        DistanceFieldMode::Sdf,
+    );
     assert_eq!((restored.atlas_pages, restored.atlas_bytes), (1, sdf_bytes));
     assert_eq!(restored.atlas_rasterizations, 1);
     assert_eq!(render_gpu(&gpu, &renderer, &state, camera), first);
@@ -456,10 +499,7 @@ fn sandbox_single_page_peerless_distance_field_mode_round_trip() {
     let layers = u64::from(4.min(device.limits().max_texture_array_layers));
     let sdf_bytes = layers * 512 * 512;
     let mut quota = SandboxRenderQuota::default();
-    quota.glyph_atlas = GlyphAtlasBudget {
-        max_pages: 1,
-        max_bytes: 4 * sdf_bytes,
-    };
+    quota.glyph_atlas = GlyphAtlasBudget::new(1, 4 * sdf_bytes);
     let mut state = renderer.create_sandbox_pass_state(quota);
     let mut list = DrawList::new();
     list.push_glyph_run(&[glyph(LATIN, 0, 'T', 48, 150.0, 82.0)], Color::WHITE);
@@ -497,8 +537,15 @@ fn sandbox_single_page_peerless_distance_field_mode_round_trip() {
         read_pixels(device, queue.submit([encoder.finish()]), &readback)
     };
 
-    assert_eq!(renderer.distance_field_mode(), DistanceFieldMode::Sdf);
-    let sdf = prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+    let sdf = prepare(
+        &gpu,
+        &mut renderer,
+        &mut state,
+        &list,
+        world,
+        &fonts,
+        DistanceFieldMode::Sdf,
+    );
     assert_eq!((sdf.atlas_pages, sdf.atlas_bytes), (1, sdf_bytes));
     assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
     let first = render_sandbox(&renderer, &state);
@@ -506,7 +553,6 @@ fn sandbox_single_page_peerless_distance_field_mode_round_trip() {
 
     // Switching Sdf -> Mtsdf on a peerless single-page sandbox must roll back cleanly on
     // preflight failure, then succeed on the very first valid frame with zero deferrals.
-    renderer.set_distance_field_mode(DistanceFieldMode::Mtsdf);
     assert_eq!(render_sandbox(&renderer, &state), first);
     let mut failing = DrawList::new();
     failing.push_glyph_run(
@@ -517,12 +563,29 @@ fn sandbox_single_page_peerless_distance_field_mode_round_trip() {
         Color::WHITE,
     );
     assert!(matches!(
-        renderer.prepare_with_resolver(&mut state, queue, &failing, TARGET, world, &fonts),
+        renderer.prepare_with(
+            &mut state,
+            queue,
+            &failing,
+            TARGET,
+            world,
+            fret_wgpu::PrepareConfig::new()
+                .with_fonts(&fonts)
+                .with_distance_field_mode(DistanceFieldMode::Mtsdf)
+        ),
         Err(RenderError::MissingFont(99))
     ));
     assert_eq!(render_sandbox(&renderer, &state), first);
 
-    let mtsdf = prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+    let mtsdf = prepare(
+        &gpu,
+        &mut renderer,
+        &mut state,
+        &list,
+        world,
+        &fonts,
+        DistanceFieldMode::Mtsdf,
+    );
     assert_eq!(
         (
             mtsdf.atlas_pages,
@@ -538,9 +601,16 @@ fn sandbox_single_page_peerless_distance_field_mode_round_trip() {
     assert_ne!(multi, first);
 
     // Switching back Mtsdf -> Sdf on the same peerless sandbox must also complete on frame 1.
-    renderer.set_distance_field_mode(DistanceFieldMode::Sdf);
     assert_eq!(render_sandbox(&renderer, &state), multi);
-    let restored = prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+    let restored = prepare(
+        &gpu,
+        &mut renderer,
+        &mut state,
+        &list,
+        world,
+        &fonts,
+        DistanceFieldMode::Sdf,
+    );
     assert_eq!(
         (
             restored.atlas_pages,
@@ -567,9 +637,17 @@ fn sandbox_single_page_peerless_distance_field_mode_round_trip() {
         },
     )
     .unwrap();
-    renderer.set_distance_field_mode(DistanceFieldMode::Mtsdf);
     let blocked = renderer
-        .prepare_with_resolver(&mut state, queue, &list, TARGET, world, &fonts)
+        .prepare_with(
+            &mut state,
+            queue,
+            &list,
+            TARGET,
+            world,
+            fret_wgpu::PrepareConfig::new()
+                .with_fonts(&fonts)
+                .with_distance_field_mode(DistanceFieldMode::Mtsdf),
+        )
         .unwrap();
     assert_eq!(
         (
@@ -587,7 +665,15 @@ fn sandbox_single_page_peerless_distance_field_mode_round_trip() {
         read_pixels(device, queue.submit([encoder.finish()]), &readback);
     assert_eq!(inflight_pixels, first);
 
-    let recovered = prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+    let recovered = prepare(
+        &gpu,
+        &mut renderer,
+        &mut state,
+        &list,
+        world,
+        &fonts,
+        DistanceFieldMode::Mtsdf,
+    );
     assert_eq!(
         (
             recovered.atlas_pages,
@@ -643,13 +729,28 @@ fn mtsdf_retains_stroke_bold_and_bitmap_fallbacks() {
     );
     let world = surface(1.0, 0.35);
     let camera = camera(5.0);
-    prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+    prepare(
+        &gpu,
+        &mut renderer,
+        &mut state,
+        &list,
+        world,
+        &fonts,
+        DistanceFieldMode::Sdf,
+    );
     let baseline = render_gpu(&gpu, &renderer, &state, camera);
-    renderer.set_distance_field_mode(DistanceFieldMode::Mtsdf);
-    let stats = prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+    let stats = prepare(
+        &gpu,
+        &mut renderer,
+        &mut state,
+        &list,
+        world,
+        &fonts,
+        DistanceFieldMode::Mtsdf,
+    );
     assert_eq!(
-        stats.atlas_pages, 3,
-        "RGBA distance, color strike and mask strike"
+        stats.atlas_pages, 4,
+        "both distances, color strike and mask strike"
     );
     let fallback = render_gpu(&gpu, &renderer, &state, camera);
     assert_eq!(fallback, baseline);
@@ -672,13 +773,18 @@ fn mtsdf_retains_stroke_bold_and_bitmap_fallbacks() {
     }
     state.purge_vram();
     let max_bytes = u64::from(4.min(device.limits().max_texture_array_layers)) * 4 * 14 * 14;
-    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-        max_pages: 1,
-        max_bytes,
-    });
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(1, max_bytes));
     list.clear();
     list.push_glyph_run(&[glyph(LATIN, 0, 'T', 48, 121.0, 80.0)], Color::WHITE);
-    let coverage = prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+    let coverage = prepare(
+        &gpu,
+        &mut renderer,
+        &mut state,
+        &list,
+        world,
+        &fonts,
+        DistanceFieldMode::Mtsdf,
+    );
     assert_eq!(coverage.atlas_pages, 1);
     assert!(coverage.atlas_bytes <= max_bytes);
     let image = render_gpu(&gpu, &renderer, &state, camera);

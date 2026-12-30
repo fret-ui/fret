@@ -297,6 +297,9 @@ pub struct RendererRequirements {
     bg_images: bool,
     anisotropic: bool,
     adapter_limits: Option<wgpu::Limits>,
+    available: wgpu::Features,
+    requested: wgpu::Features,
+    native: bool,
 }
 
 impl RendererRequirements {
@@ -307,14 +310,49 @@ impl RendererRequirements {
             bg_images: false,
             anisotropic: false,
             adapter_limits: None,
+            available: wgpu::Features::empty(),
+            requested: wgpu::Features::empty(),
+            native: false,
         }
     }
 
-    /// Selects supported paint paths and caps the request at the adapter's limits,
-    /// even when the adapter falls short of the baseline. Larger texture dimensions
-    /// require [`wgpu::Limits::using_resolution`] on the result of [`Self::required_limits`].
+    /// Requests WebGPU defaults clamped to every adapter limit, including alignments.
     pub fn for_adapter(adapter: &wgpu::Adapter) -> Self {
-        Self::from_support(adapter.limits(), adapter.get_downlevel_capabilities().flags)
+        Self {
+            available: adapter.features(),
+            ..Self::from_support(adapter.limits(), adapter.get_downlevel_capabilities().flags)
+        }
+    }
+
+    /// Requests full adapter limits. Optional device features remain opt-in.
+    pub fn native_for_adapter(adapter: &wgpu::Adapter) -> Self {
+        Self {
+            native: true,
+            ..Self::for_adapter(adapter)
+        }
+    }
+
+    /// Enables supported texture binding arrays and non-uniform indexing.
+    pub fn with_bindless_textures(mut self) -> Self {
+        if self
+            .available
+            .contains(wgpu::Features::TEXTURE_BINDING_ARRAY)
+        {
+            self.requested |= self.available & (wgpu::Features::TEXTURE_BINDING_ARRAY | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
+        }
+        self
+    }
+
+    /// Requests driver pipeline caching when advertised by this adapter.
+    pub fn with_pipeline_cache(mut self) -> Self {
+        self.requested |= self.available & wgpu::Features::PIPELINE_CACHE;
+        self
+    }
+
+    /// Requests half precision shader arithmetic when available.
+    pub fn with_shader_f16(mut self) -> Self {
+        self.requested |= self.available & wgpu::Features::SHADER_F16;
+        self
     }
 
     fn from_support(limits: wgpu::Limits, flags: DownlevelFlags) -> Self {
@@ -324,6 +362,7 @@ impl RendererRequirements {
             bg_images,
             anisotropic: flags.contains(DownlevelFlags::ANISOTROPIC_FILTERING),
             adapter_limits: Some(limits),
+            ..Self::baseline()
         }
     }
 
@@ -359,12 +398,22 @@ impl RendererRequirements {
         flags
     }
 
-    /// Starts with downlevel defaults, adjusts paint requirements, then clamps
-    /// all limits to the adapter when created with [`Self::for_adapter`]. To use
-    /// the adapter's full texture dimensions, call
-    /// `request.required_limits().using_resolution(adapter.limits())` with the
-    /// same adapter. Other limits keep their clamped values.
+    /// Returns selected device limits. The explicit baseline minimizes storage bindings.
     pub fn required_limits(&self) -> wgpu::Limits {
+        if let Some(cap) = &self.adapter_limits {
+            if self.native {
+                return cap.clone();
+            }
+            let mut limits = wgpu::Limits::defaults().or_worse_values_from(cap);
+            if self
+                .requested
+                .contains(wgpu::Features::TEXTURE_BINDING_ARRAY)
+            {
+                limits.max_binding_array_elements_per_shader_stage =
+                    cap.max_binding_array_elements_per_shader_stage;
+            }
+            return limits;
+        }
         let mut limits = wgpu::Limits::downlevel_defaults();
         limits.max_storage_buffers_per_shader_stage = if self.gradients {
             INDEXED_PAINT_STORAGE_BUFFERS
@@ -376,22 +425,86 @@ impl RendererRequirements {
                 .max_samplers_per_shader_stage
                 .max(INDEXED_BG_IMAGE_SAMPLERS);
         }
-        match &self.adapter_limits {
-            Some(cap) => limits.or_worse_values_from(cap),
-            None => limits,
-        }
+        limits
     }
 
-    /// All supported tiers use core device features only.
+    /// Enabled, supported opt-in features.
     pub const fn required_features(&self) -> wgpu::Features {
-        wgpu::Features::empty()
+        self.requested
     }
+}
+
+pub(super) fn validate_device(
+    limits: &wgpu::Limits,
+    flags: DownlevelFlags,
+) -> Result<(), RenderError> {
+    for (met, reason) in [
+        (
+            flags.contains(DownlevelFlags::VERTEX_STORAGE),
+            "VERTEX_STORAGE is unavailable",
+        ),
+        (
+            flags.contains(DownlevelFlags::FRAGMENT_STORAGE),
+            "FRAGMENT_STORAGE is unavailable",
+        ),
+        (
+            limits.max_storage_buffers_per_shader_stage >= BASELINE_STORAGE_BUFFERS,
+            "two storage buffers per shader stage are required",
+        ),
+        (
+            limits.max_samplers_per_shader_stage >= 1
+                && limits.max_sampled_textures_per_shader_stage >= 1,
+            "a sampler and sampled texture are required",
+        ),
+        (limits.max_bind_groups >= 4, "four bind groups are required"),
+        (
+            limits.max_dynamic_uniform_buffers_per_pipeline_layout >= 1
+                && limits.max_uniform_buffers_per_shader_stage >= 1,
+            "a dynamic uniform buffer is required",
+        ),
+        (
+            limits.max_uniform_buffer_binding_size >= super::uniforms::binding_size().get(),
+            "uniform binding is too small for globals",
+        ),
+        (
+            limits
+                .max_storage_buffer_binding_size
+                .min(limits.max_buffer_size)
+                >= size_of::<super::clip::GpuClip>() as u64,
+            "storage binding is too small for clips",
+        ),
+    ] {
+        if !met {
+            return Err(RenderError::UnsupportedDevice(reason));
+        }
+    }
+    Ok(())
 }
 
 /// Features verified for the adapter used to create the renderer's device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RendererCapabilities {
+    /// Device limit for bind groups.
+    pub max_bind_groups: u32,
+    /// Device limit for storage buffers per shader stage.
+    pub max_storage_buffers_per_shader_stage: u32,
+    /// Device limit for sampled textures per shader stage.
+    pub max_sampled_textures_per_shader_stage: u32,
+    /// Device limit for texture dimension 2d.
+    pub max_texture_dimension_2d: u32,
+    /// Device limit for texture array layers.
+    pub max_texture_array_layers: u32,
+    /// Whether the device enabled texture binding array.
+    pub texture_binding_array: bool,
+    /// Whether the device enabled shader f16.
+    pub shader_f16: bool,
+    /// Whether the device enabled immediates.
+    pub immediates: bool,
+    /// Whether the device enabled pipeline cache.
+    pub pipeline_cache: bool,
+    /// Adapter hint for tile-local attachments.
+    pub transient_saves_memory: Option<bool>,
     /// Whether the baseline storage and texture sampling requirements are met.
     pub storage_buffers: bool,
     /// Whether this device can bind indexed gradient payloads.
@@ -410,6 +523,14 @@ pub struct RendererCapabilities {
 }
 
 impl RendererCapabilities {
+    pub(super) fn supports_linear_sdr(&self) -> bool {
+        let features = self.attachments.format_features(TextureFormat::Rgba8Unorm);
+        features
+            .allowed_usages
+            .contains(Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING)
+            && features.flags.contains(FormatFlags::BLENDABLE)
+    }
+
     /// Returns the explicit pass and feature constraints for backdrop blur on this renderer.
     pub fn backdrop_capabilities(&self) -> BackdropCapabilities {
         BackdropCapabilities {
@@ -460,7 +581,22 @@ impl RendererCapabilities {
                 .contains(DownlevelFlags::ANISOTROPIC_FILTERING),
             rgba16float,
             isolated_layer_format,
-            backdrop: storage_buffers && rgba16float,
+            max_bind_groups: limits.max_bind_groups,
+            max_storage_buffers_per_shader_stage: limits.max_storage_buffers_per_shader_stage,
+            max_sampled_textures_per_shader_stage: limits.max_sampled_textures_per_shader_stage,
+            max_texture_dimension_2d: limits.max_texture_dimension_2d,
+            max_texture_array_layers: limits.max_texture_array_layers,
+            texture_binding_array: attachments
+                .enabled
+                .contains(wgpu::Features::TEXTURE_BINDING_ARRAY),
+            shader_f16: attachments.enabled.contains(wgpu::Features::SHADER_F16),
+            immediates: attachments.enabled.contains(wgpu::Features::IMMEDIATES),
+            pipeline_cache: attachments.enabled.contains(wgpu::Features::PIPELINE_CACHE),
+            transient_saves_memory: adapter.get_info().transient_saves_memory,
+            backdrop: storage_buffers
+                && rgba16float
+                && limits.max_sampled_textures_per_shader_stage >= 4
+                && limits.max_uniform_buffers_per_shader_stage >= 2,
             attachments,
         }
     }
@@ -605,11 +741,9 @@ fn validate_sample_count(
 }
 
 impl WgpuUiRenderer {
-    /// Returns the baseline limits to request when creating a device for the renderer.
-    /// Indexed paint also needs three storage buffers per shader stage and, for background images,
-    /// three samplers per shader stage.
+    /// WebGPU defaults. Prefer [RendererRequirements::for_adapter] on constrained adapters.
     pub fn required_limits() -> wgpu::Limits {
-        RendererRequirements::baseline().required_limits()
+        wgpu::Limits::defaults()
     }
 
     /// Returns the mandatory wgpu device feature flags. The baseline requires none.
@@ -684,7 +818,7 @@ mod tests {
             request
                 .required_limits()
                 .max_storage_buffers_per_shader_stage,
-            BASELINE_STORAGE_BUFFERS
+            wgpu::Limits::defaults().max_storage_buffers_per_shader_stage
         );
         let request = request
             .with_indexed_bg_images(true)
@@ -704,8 +838,81 @@ mod tests {
             assert!(!RendererCapabilities::for_device(&adapter, &device).storage_buffers);
             assert!(matches!(
                 WgpuUiRenderer::new(&device, &adapter),
-                Err(RenderError::UnsupportedDevice)
+                Err(RenderError::UnsupportedDevice(_))
             ));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn constrained_devices_construct_renderers_with_their_actual_paint_tier() {
+        for (storage, colors) in [(3, 3), (2, 4)] {
+            let (adapter, device, _) = super::super::noop_device_with_limits(wgpu::Limits {
+                max_storage_buffers_per_shader_stage: storage,
+                max_color_attachments: colors,
+                max_texture_dimension_2d: 4096,
+                max_bind_groups: 4,
+                ..Default::default()
+            });
+            let caps = RendererCapabilities::for_device(&adapter, &device);
+            assert!(caps.storage_buffers);
+            assert_eq!(caps.max_storage_buffers_per_shader_stage, storage);
+            assert_eq!(caps.max_texture_dimension_2d, 4096);
+            assert_eq!(
+                (caps.indexed_gradients, caps.indexed_bg_images),
+                (storage == 3, storage == 3)
+            );
+            let renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+            assert_eq!(renderer.capabilities(), caps);
+        }
+    }
+
+    #[test]
+    fn adapter_limit_profiles() {
+        let flags = DownlevelFlags::VERTEX_STORAGE | DownlevelFlags::FRAGMENT_STORAGE;
+        for (groups, storage, colors, dimension, vertex, native) in [
+            (4, 8, 8, 8192, true, false),
+            (4, 3, 3, 4096, true, false),
+            (4, 2, 4, 4096, true, false),
+            (4, 2, 4, 4096, false, false),
+            (8, 16, 8, 16384, true, true),
+        ] {
+            let cap = wgpu::Limits {
+                max_bind_groups: groups,
+                max_storage_buffers_per_shader_stage: storage,
+                max_color_attachments: colors,
+                max_texture_dimension_2d: dimension,
+                ..Default::default()
+            };
+            let mut supported = flags;
+            supported.set(DownlevelFlags::VERTEX_STORAGE, vertex);
+            let mut req = RendererRequirements::from_support(cap.clone(), supported);
+            assert!(req.required_limits().check_limits(&cap));
+            if native {
+                assert_eq!(req.required_limits(), wgpu::Limits::defaults());
+                req.native = true;
+                req.available = Features::TEXTURE_BINDING_ARRAY
+                    | Features::PIPELINE_CACHE
+                    | Features::SHADER_F16;
+            }
+            let req = req
+                .with_bindless_textures()
+                .with_pipeline_cache()
+                .with_shader_f16();
+            assert_eq!(req.required_features(), req.available);
+            let limits = req.required_limits();
+            if vertex {
+                validate_device(&limits, supported).unwrap();
+                assert_eq!(limits, cap);
+                assert_eq!(
+                    paint_support(&limits, supported),
+                    [true, storage >= 3, storage >= 3]
+                );
+            } else {
+                assert!(
+                    matches!(validate_device(&limits, supported), Err(RenderError::UnsupportedDevice(reason)) if reason.contains("VERTEX_STORAGE"))
+                );
+            }
         }
     }
 

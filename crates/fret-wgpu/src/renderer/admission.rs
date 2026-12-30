@@ -8,6 +8,126 @@ use super::{
     BackdropState, Geometry, LayerState, PreparedPass, RenderError, WgpuUiRenderer, bucket_extent,
 };
 
+/// Memory and retention defaults independent of shader and binding capabilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderBudgetPreset {
+    /// Tile-based mobile hardware and low memory devices.
+    Compact,
+    /// Integrated and unknown adapters.
+    Balanced,
+    /// Discrete GPUs.
+    Desktop,
+}
+impl RenderBudgetPreset {
+    /// Suggests a starting point without changing device feature requests.
+    pub fn recommended_for(adapter: &wgpu::Adapter) -> Self {
+        let info = adapter.get_info();
+        Self::select(
+            info.device_type,
+            info.transient_saves_memory,
+            &adapter.limits(),
+            cfg!(target_os = "macos"),
+            cfg!(any(target_os = "ios", target_os = "android")),
+        )
+    }
+
+    fn select(
+        device: wgpu::DeviceType,
+        transient: Option<bool>,
+        limits: &wgpu::Limits,
+        macos: bool,
+        mobile: bool,
+    ) -> Self {
+        let constrained = limits.max_texture_dimension_2d <= 8192
+            || limits.max_storage_buffers_per_shader_stage < 8;
+        if device == wgpu::DeviceType::Cpu
+            || mobile
+            || (transient == Some(true) && (!macos || constrained))
+        {
+            Self::Compact
+        } else if device == wgpu::DeviceType::DiscreteGpu {
+            Self::Desktop
+        } else {
+            Self::Balanced
+        }
+    }
+    /// Returns editable dynamic atlas limits.
+    pub fn glyph_atlas_budget(self) -> GlyphAtlasBudget {
+        let (max_pages, mib, max_page_extent, distance_array_layers) = match self {
+            Self::Compact => (16, 8, 512, 1),
+            Self::Balanced => (32, 32, 1024, 2),
+            Self::Desktop => (64, 64, 1024, 4),
+        };
+        GlyphAtlasBudget {
+            max_pages,
+            max_bytes: mib * 1024 * 1024,
+            max_page_extent,
+            distance_array_layers,
+        }
+    }
+    /// Returns editable offscreen admission limits.
+    pub fn gpu_admission_limits(self) -> GpuAdmissionLimits {
+        let divisor = match self {
+            Self::Compact => 4,
+            Self::Balanced => 2,
+            Self::Desktop => 1,
+        };
+        let mut limits = GpuAdmissionLimits::default();
+        limits.max_offscreen_megapixels /= divisor;
+        limits.max_isolated_layers /= divisor;
+        limits.max_backdrop_blurs /= divisor;
+        if self == Self::Compact {
+            limits.max_attachment_megapixels /= divisor;
+            limits.max_attachment_dimension = 4096;
+        }
+        limits
+    }
+    /// Suggested idle age for SharedGlyphCache::trim_idle_pages.
+    pub fn idle_frames(self) -> u64 {
+        match self {
+            Self::Compact => 30,
+            Self::Balanced => 120,
+            Self::Desktop => 300,
+        }
+    }
+}
+
+#[test]
+fn budget_presets_distinguish_desktop_metal_from_mobile_tile_renderers() {
+    use RenderBudgetPreset::{Balanced, Compact, Desktop};
+    use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu};
+    let high = wgpu::Limits {
+        max_texture_dimension_2d: 16384,
+        ..Default::default()
+    };
+    let low = wgpu::Limits {
+        max_storage_buffers_per_shader_stage: 3,
+        max_texture_dimension_2d: 4096,
+        ..Default::default()
+    };
+    for (device, transient, limits, macos, mobile, expected) in [
+        (IntegratedGpu, Some(true), &high, true, false, Balanced),
+        (IntegratedGpu, Some(true), &low, true, false, Compact),
+        (IntegratedGpu, Some(true), &high, false, true, Compact),
+        (IntegratedGpu, Some(true), &low, false, true, Compact),
+        (IntegratedGpu, None, &low, false, true, Compact),
+        (IntegratedGpu, Some(true), &low, false, false, Compact),
+        (IntegratedGpu, None, &high, false, false, Balanced),
+        (DiscreteGpu, Some(false), &high, false, false, Desktop),
+        (Cpu, None, &high, false, false, Compact),
+    ] {
+        assert_eq!(
+            RenderBudgetPreset::select(device, transient, limits, macos, mobile),
+            expected
+        );
+    }
+    let mut budget = AttachmentBudget::new(
+        Balanced.gpu_admission_limits(),
+        high.max_texture_dimension_2d,
+    );
+    budget.reserve([6144, 3456], 1).unwrap();
+}
+
 /// Per-preparation GPU work and glyph residency budget for one restricted mount.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -35,6 +155,7 @@ impl Default for SandboxRenderQuota {
             glyph_atlas: GlyphAtlasBudget {
                 max_pages: 4,
                 max_bytes: 4 * 1024 * 1024,
+                ..Default::default()
             },
             max_new_glyphs_per_frame: NonZeroU32::new(64).unwrap(),
             max_glyph_evictions_per_frame: 2,
@@ -55,7 +176,7 @@ impl SandboxPass {
         public.set_budget(quota.glyph_atlas);
         public.max_new_glyphs = quota.max_new_glyphs_per_frame.get();
         public.max_page_extent = 512;
-        public.append_pages = Some([None; 3]);
+        public.append_pages = Some([None; 4]);
         Self {
             quota,
             public,

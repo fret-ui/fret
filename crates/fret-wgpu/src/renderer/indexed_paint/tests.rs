@@ -365,7 +365,7 @@ fn record(
 
 #[test]
 fn wave3c_two_storage_bindings_keep_legacy_draws_available() {
-    let (mut renderer, queue) = setup(WgpuUiRenderer::required_limits());
+    let (mut renderer, queue) = setup(crate::RendererRequirements::baseline().required_limits());
     let mut state = renderer.create_pass_state();
     let mut list = DrawList::new();
     list.push_quad(
@@ -509,7 +509,7 @@ fn requested_tiers_match_device_capabilities_and_staging() {
     use crate::RendererRequirements;
 
     let base = RendererRequirements::baseline();
-    assert_eq!(base.required_limits(), WgpuUiRenderer::required_limits());
+    assert_eq!(wgpu::Limits::defaults(), WgpuUiRenderer::required_limits());
     assert_eq!(
         base.required_features(),
         WgpuUiRenderer::required_features()

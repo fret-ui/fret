@@ -90,7 +90,7 @@ pub struct RecordStats {
     /// Actual draws, including second blend passes and excluding culled batches.
     pub draw_calls: u64,
     /// Bind-group writes by group index, including dynamic uniform offsets.
-    pub bind_group_updates: [u64; 4],
+    pub bind_group_updates: [u64; 8],
     /// Render pipeline changes.
     pub pipeline_updates: u64,
     /// Hardware scissor writes, including restoration of caller state.
@@ -141,7 +141,9 @@ impl<'a> DrawCommands<'a, '_> {
             self.texture = None;
         }
         self.pass.set_bind_group(index, binding, offsets);
-        self.stats.bind_group_updates[index as usize] += 1;
+        if let Some(count) = self.stats.bind_group_updates.get_mut(index as usize) {
+            *count += 1;
+        }
     }
 
     fn set_texture(&mut self, group: Cow<'a, wgpu::BindGroup>) {
@@ -484,6 +486,9 @@ impl WgpuUiRenderer {
             return Err(RenderError::ForeignPassState);
         }
         if let Some(frame) = &state.prepared {
+            if state.pins_released {
+                return Err(RenderError::AtlasPinsReleased);
+            }
             if state.revisions.textures.values().any(|texture| {
                 texture
                     .binding
@@ -1455,7 +1460,7 @@ mod tests {
                 scissor_updates,
             } = ui.stats();
             assert_eq!(draw_calls, 10);
-            assert_eq!(bind_group_updates, [2, 10, 0, 0]);
+            assert_eq!(bind_group_updates, [2, 10, 0, 0, 0, 0, 0, 0]);
             assert_eq!(pipeline_updates, 4);
             assert_eq!(scissor_updates, 0);
         }

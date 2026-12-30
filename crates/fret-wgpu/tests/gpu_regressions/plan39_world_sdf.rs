@@ -387,10 +387,7 @@ fn world_outline_falls_back_to_coverage_when_distance_padding_cannot_fit() {
     let mut state = renderer.create_pass_state();
     // Four distance-field layers fit at most 14 texels per side, all consumed by their
     // spread and filter padding. The single-layer coverage page has room for the glyph.
-    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
-        max_pages: 1,
-        max_bytes: 4 * 14 * 14,
-    });
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(1, 4 * 14 * 14));
     let mut list = DrawList::new();
     list.push_glyph_run(&[glyph(FONT, 0, '8', 24.0, [35.25, 43.625])], Color::WHITE);
     let fonts = font_resolver(|_| Some(font_source(FONT)));

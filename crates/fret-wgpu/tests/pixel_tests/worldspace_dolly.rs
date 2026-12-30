@@ -336,11 +336,20 @@ fn worldspace_dolly_compares_bitmap_sdf_and_mtsdf_without_reuploads() {
         ),
     ] {
         let mut renderer = WgpuUiRenderer::new(device, adapter).unwrap();
-        renderer.set_distance_field_mode(mode);
+
         let mut state = renderer.create_pass_state();
         let fonts = font_resolver(|_| Some(font(data)));
         let warm = renderer
-            .prepare_with_resolver(&mut state, queue, list, TARGET, world(1), &fonts)
+            .prepare_with(
+                &mut state,
+                queue,
+                list,
+                TARGET,
+                world(1),
+                fret_wgpu::PrepareConfig::new()
+                    .with_fonts(&fonts)
+                    .with_distance_field_mode(mode),
+            )
             .unwrap();
         assert_eq!(
             (
@@ -368,7 +377,16 @@ fn worldspace_dolly_compares_bitmap_sdf_and_mtsdf_without_reuploads() {
 
         for (pose @ [density, yaw], checkpoint) in dolly_frames() {
             let stats = renderer
-                .prepare_with_resolver(&mut state, queue, list, TARGET, world(1), &fonts)
+                .prepare_with(
+                    &mut state,
+                    queue,
+                    list,
+                    TARGET,
+                    world(1),
+                    fret_wgpu::PrepareConfig::new()
+                        .with_fonts(&fonts)
+                        .with_distance_field_mode(mode),
+                )
                 .unwrap();
             assert_eq!(
                 (
