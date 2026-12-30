@@ -29,7 +29,7 @@ pub(super) type GlyphCollection<'a> = (
     Option<&'a mut GlyphAtlas>,
 );
 use crate::TextureSamplerDesc;
-use crate::atlas::{AtlasRasterSource, GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPagePin};
+use crate::atlas::{AtlasRasterSource, GlyphAtlas, GlyphInkCache, GlyphPagePin};
 
 pub(super) fn quad_pipeline(
     effects: [f32; 4],
@@ -111,6 +111,31 @@ fn resolve_glyph_run(
     .ok_or(RenderError::InvalidGlyphRange)
 }
 
+// Restricted private text has one page. Delay only its batch keys until we
+// know the run's scissor. Instance data and quota charges stay per glyph.
+#[derive(Debug)]
+pub(super) struct PrivateRun {
+    key: BatchKey,
+    bounds: Bounds,
+    count: usize,
+}
+
+fn sandbox_pixels(bounds: Bounds, scale: f32) -> [i32; 4] {
+    let scale = f64::from(scale);
+    let [x, y] = bounds
+        .min
+        .map(|edge| (f64::from(edge) * scale).floor() as i32);
+    let [right, bottom] = bounds
+        .max
+        .map(|edge| (f64::from(edge) * scale).ceil() as i32);
+    [
+        x,
+        y,
+        right.saturating_sub(x).max(0),
+        bottom.saturating_sub(y).max(0),
+    ]
+}
+
 impl WgpuUiRenderer {
     pub(super) fn collect<'a>(
         &mut self,
@@ -148,6 +173,7 @@ impl WgpuUiRenderer {
         geometry.shading_extent = pass.pixel_extent;
         geometry.shaded_pixels = 0;
         geometry.batcher.begin();
+        geometry.private_run = None;
         if list.debug_labels_enabled() {
             let labels = geometry.labels.get_or_insert_with(Box::default);
             labels.layers.clear();
@@ -596,6 +622,7 @@ impl WgpuUiRenderer {
                     };
                     pass.consulted_atlas = true;
                     let private = matches!(source, GlyphSource::Text(_, true));
+                    pass.has_private_text |= private;
                     let base_color = color.to_array();
                     let (effective_transform, fold_offset) = if let Some(t) = pure_translation {
                         (0, Some(t))
@@ -691,7 +718,7 @@ impl WgpuUiRenderer {
                                     }
                                 },
                             );
-                            stats.glyph_instances += 1;
+                            stats.glyph_instances += u32::from(!private);
                         }
                     };
                     match source {
@@ -717,15 +744,7 @@ impl WgpuUiRenderer {
                                             linear,
                                         )
                                         .into_private();
-                                        atlas.set_budget(GlyphAtlasBudget {
-                                            max_pages: if restricted { 1 } else { 4 },
-                                            max_bytes: if restricted {
-                                                256 * 1024
-                                            } else {
-                                                4 * 1024 * 1024
-                                            },
-                                            ..Default::default()
-                                        });
+                                        atlas.set_budget(pass.signature.private_glyph_budget);
                                         if restricted {
                                             atlas.max_new_glyphs = 16;
                                         }
@@ -801,6 +820,9 @@ impl WgpuUiRenderer {
                                     fold_offset,
                                     &mut stats,
                                 );
+                            }
+                            if private && restricted {
+                                geometry.finish_private_run();
                             }
                         }
                         GlyphSource::Icon(icon, bounds) => {
@@ -1127,6 +1149,23 @@ impl WgpuUiRenderer {
 }
 
 impl Geometry {
+    fn finish_private_run(&mut self) {
+        if let Some(PrivateRun {
+            mut key,
+            bounds,
+            count,
+        }) = self.private_run.take()
+        {
+            key.scissor = Some(HardwareScissor::Pixels(sandbox_pixels(
+                bounds,
+                self.sandbox_scale,
+            )));
+            for _ in 0..count {
+                self.batcher.push(key, bounds);
+            }
+        }
+    }
+
     fn check_sandbox_flux(&self, pass: &PreparedPass) -> Result<(), RenderError> {
         if let (Some(flux), Some(quota)) = (self.sandbox_flux, pass.signature.sandbox) {
             GpuAdmissionResource::SandboxPixelFlux.check(flux, quota.max_pixel_flux)?;
@@ -1294,25 +1333,17 @@ impl Geometry {
         ordering: Option<Bounds>,
         make: impl FnOnce(&mut Self, u32) -> T,
     ) {
-        if !matches!(key.op, PreparedOp::Backdrop(_))
-            && let Some(pixels) =
-                PixelRegion::crop(visible, self.sandbox_scale, self.shading_extent)
+        if !matches!(
+            key.op,
+            PreparedOp::Backdrop(_) | Draw(DrawPipeline::PrivateGlyph(_))
+        ) && let Some(pixels) =
+            PixelRegion::crop(visible, self.sandbox_scale, self.shading_extent)
         {
             self.shaded_pixels = self.shaded_pixels.saturating_add(pixel_area(pixels.size));
         }
         if let Some(flux) = &mut self.sandbox_flux {
             let bounds = self.world_bounds.unwrap_or(visible);
-            let scale = f64::from(self.sandbox_scale);
-            let [x, y] = bounds
-                .min
-                .map(|edge| (f64::from(edge) * scale).floor() as i32);
-            let [right, bottom] = bounds
-                .max
-                .map(|edge| (f64::from(edge) * scale).ceil() as i32);
-            let [width, height] = [
-                right.saturating_sub(x).max(0),
-                bottom.saturating_sub(y).max(0),
-            ];
+            let [x, y, width, height] = sandbox_pixels(bounds, self.sandbox_scale);
             // The restricted root pass enforces the prepared projection and viewport.
             // Unpadded identity image and glyph vertices are already inside
             // the outward-rounded rectangle (and clipped by the root viewport).
@@ -1350,13 +1381,25 @@ impl Geometry {
         } else {
             ordering
         };
-        if let Some(ordering) = ordering {
+        let private_scissor =
+            matches!(key.op, Draw(DrawPipeline::PrivateGlyph(_))) && key.scissor.is_some();
+        if private_scissor {
+            key.scissor = None;
+            let run = self.private_run.get_or_insert(PrivateRun {
+                key,
+                bounds: visible,
+                count: 0,
+            });
+            debug_assert_eq!(run.key, key);
+            run.bounds = run.bounds.union(visible);
+            run.count += 1;
+        } else if let Some(ordering) = ordering {
             self.batcher
                 .push_with_visible_bounds(key, ordering, visible);
         } else {
             self.batcher.push(key, visible);
         }
-        let clip = if matches!(key.op, Draw(DrawPipeline::Custom(_))) {
+        let clip = if private_scissor || matches!(key.op, Draw(DrawPipeline::Custom(_))) {
             self.materialize_clip(clip.chain)
         } else {
             self.materialize_clip_for_bounds(clip, ordering.unwrap_or(visible))
@@ -1382,7 +1425,7 @@ mod tests {
             .pipelines
             .insert(target, super::super::PipelineSet::default());
 
-        renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
+        renderer.set_glyph_atlas_budget(crate::GlyphAtlasBudget {
             max_pages: 2,
             max_bytes: 2 * 32 * 32,
             ..Default::default()

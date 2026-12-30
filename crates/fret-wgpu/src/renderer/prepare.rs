@@ -409,7 +409,7 @@ impl StagingUploadToken<'_> {
         self.state.prepare_reuse_outcome()
     }
 
-    /// Visits batch boundaries in draw order without allocating a trace buffer.
+    /// Visits batch boundaries in draw order. Private text frames omit the trace.
     pub fn batch_trace(&self) -> impl Iterator<Item = BatchBreak> + '_ {
         self.state.batch_trace()
     }
@@ -948,19 +948,27 @@ impl WgpuUiRenderer {
             && state.sandbox.is_none()
             && list.glyphs().is_empty()
             && self.atlas.needs_maintenance();
-        let atlas_revision = if let Some(sandbox) = &mut state.sandbox {
+        let private_glyph_budget = if state.sandbox.is_some() {
+            super::admission::SandboxPass::private_budget(self.private_glyph_budget)
+        } else {
+            self.private_glyph_budget
+        };
+        let (public_atlas, private_atlas) = if let Some(sandbox) = &mut state.sandbox {
             sandbox.public.collect_retired_pages();
             if let Some(private) = &mut sandbox.private {
                 private.collect_retired_pages();
+                private.update_budget(private_glyph_budget);
             }
-            sandbox.public.revision()
-        } else if public {
-            self.atlas.revision()
+            (sandbox.public.revisions(), sandbox.private.as_deref())
         } else {
-            self.private_atlas
-                .as_deref()
-                .map_or(0, GlyphAtlas::revision)
+            let shared = if public {
+                self.atlas.revisions()
+            } else {
+                Default::default()
+            };
+            (shared, self.private_atlas.as_deref())
         };
+        let private_atlas = private_atlas.map(GlyphAtlas::revisions).unwrap_or_default();
         let paint_payloads = list.paint_payloads();
         if let Some(entries) = &runs {
             let mut previous = None;
@@ -1009,6 +1017,7 @@ impl WgpuUiRenderer {
             world_space: matches!(surface, UiSurface::WorldSpace3D { .. }),
             admission: self.admission_limits,
             sandbox: state.sandbox.as_ref().map(|sandbox| sandbox.quota),
+            private_glyph_budget,
             target,
         };
         let Some(viewport_size) = validated_viewport(surface) else {
@@ -1035,7 +1044,14 @@ impl WgpuUiRenderer {
             .as_ref()
             .is_some_and(|frame| frame.runs != runs);
         let reuse = self
-            .prepare_fallback(state, signature, pixel_extent, uploads, atlas_revision)
+            .prepare_fallback(
+                state,
+                signature,
+                pixel_extent,
+                uploads,
+                public_atlas,
+                private_atlas,
+            )
             .or(runs_changed.then_some(PrepareFallbackReason::AtlasChanged))
             .or_else(|| {
                 (!scroll_groups_match(&state.frame_buffers.scroll_groups, offsets))
@@ -1121,9 +1137,17 @@ impl WgpuUiRenderer {
                 private.begin_frame();
                 private.max_evictions = private_eviction_limit(signature);
                 private.touch_pinned_pages(&state.glyph_pins.pages);
-                if private.needs_trim() {
+                if signature.sandbox.is_some()
+                    || (private.needs_trim() && private.max_evictions == 0)
+                {
+                    private.trim_to_budget();
+                } else if private.needs_trim() {
                     private.trim_after_prepare();
                 }
+                (
+                    state.last_stats.private_atlas_pages,
+                    state.last_stats.private_atlas_bytes,
+                ) = private.usage();
             }
             if !offsets.is_empty() {
                 let shaded = scroll_shaded_pixels(
@@ -1143,13 +1167,6 @@ impl WgpuUiRenderer {
             state.observe_retained_capacity(&self.device);
             return Ok((state.last_stats, PaintUploads::default()));
         }
-        let private_revision = state
-            .sandbox
-            .as_ref()
-            .map_or(self.private_atlas.as_deref(), |sandbox| {
-                sandbox.private.as_deref()
-            })
-            .map_or(0, GlyphAtlas::revision);
         if state.prepared.as_ref().is_some_and(|p| {
             runs_changed
                 || p.signature.mode != signature.mode
@@ -1165,8 +1182,8 @@ impl WgpuUiRenderer {
                 world_space: signature.world_space,
                 pixel_extent,
             },
-            atlas_revision,
-            private_revision,
+            public_atlas.content,
+            private_atlas.content,
         );
         let mut pass = PreparedPass {
             runs,
@@ -1174,15 +1191,18 @@ impl WgpuUiRenderer {
             queue: uploads.queue().cloned(),
             signature,
             surface,
-            atlas_revision,
+            public_atlas,
+            private_atlas,
             consulted_atlas: false,
+            has_private_text: false,
             shared_upload_serial: None,
             awaiting_staging_submission: false,
             reuse: PrepareReuseOutcome::Miss(
                 reuse.unwrap_or(PrepareFallbackReason::NoPreviousFrame),
             ),
             unresolved_font: false,
-            glyph_pressure: crate::GlyphAtlasPressure::None,
+            retry_pressure: crate::GlyphAtlasPressure::None,
+            budget_exhausted: false,
             viewport_size,
             pixel_extent,
             max_texture_dimension: self
@@ -1208,7 +1228,8 @@ impl WgpuUiRenderer {
                 && frame.signature.world_space == signature.world_space
                 && frame.signature.admission == signature.admission
                 && frame.signature.target == signature.target
-                && (!frame.consulted_atlas || frame.atlas_revision == atlas_revision)
+                && (!frame.consulted_atlas || frame.public_atlas.content == public_atlas.content)
+                && (!frame.has_private_text || frame.private_atlas.content == private_atlas.content)
                 && self.resources_current(&state.revisions)
         });
         let mut faces = super::warmup::Faces::default();
@@ -1347,7 +1368,7 @@ impl WgpuUiRenderer {
             )
         });
         if let Some(a) = shared.as_deref_mut() {
-            pass.atlas_revision = a.revision();
+            pass.public_atlas = a.revisions();
             faces.remember(a, list.font_scope());
         }
         let mut stats = match admitted {
@@ -1433,7 +1454,8 @@ impl WgpuUiRenderer {
                 pass.shared_upload_serial = Some(atlas.upload_serial());
             }
             atlas.report(&mut stats, false);
-            pass.glyph_pressure = atlas.pressure;
+            pass.retry_pressure = atlas.retry_pressure;
+            pass.budget_exhausted = atlas.budget_exhausted;
             atlas
                 .snapshot_bindings(pins)
                 .inspect_err(|_| pins.clear())?;
@@ -1451,11 +1473,20 @@ impl WgpuUiRenderer {
         }
         if let Some(private) = private {
             private.max_evictions = private_eviction_limit(signature);
-            private.trim_after_prepare();
+            // A private atlas may have been created during collection.
+            pass.private_atlas = private.revisions();
+            if private.max_evictions == 0 && private.needs_trim() {
+                // The previous pins protected rollback until admission succeeded.
+                private.trim_to_budget();
+            } else {
+                private.trim_after_prepare();
+            }
             uploads
                 .atlas(&self.device, private)
                 .inspect_err(|_| pins.clear())?;
-            pass.glyph_pressure = pass.glyph_pressure.max(private.pressure);
+            (stats.private_atlas_pages, stats.private_atlas_bytes) = private.usage();
+            pass.retry_pressure = pass.retry_pressure.max(private.retry_pressure);
+            pass.budget_exhausted |= private.budget_exhausted;
         }
         let [instances_resized, clips_resized] =
             buffers.grow(&self.device, size, clip_bytes, limit);
@@ -1734,6 +1765,11 @@ impl WgpuUiRenderer {
             self.ensure_used_pipelines(prefix_key, prefix_used);
         }
         stats.instance_upload_bytes += paint_uploads.bytes;
+        if pass.has_private_text {
+            // Preserve the zero/nonzero staging signal without exposing the glyph stride.
+            stats.instance_upload_bytes = stats.instance_upload_bytes.next_multiple_of(4096);
+        }
+        stats.peak_vram_estimate_bytes = stats.atlas_residency_bytes();
         if let Some(presentation) = &mut state.sdr_surface {
             presentation.prepare(self, pixel_extent);
             stats.add_pass_pixels(presentation.blit_pass_pixels(pixel_extent));
@@ -1890,7 +1926,8 @@ impl WgpuUiRenderer {
         signature: PrepareSignature,
         pixel_extent: [u32; 2],
         uploads: &PrepareUploads<'_>,
-        atlas_revision: u64,
+        public_atlas: crate::atlas::AtlasRevisions,
+        private_atlas: crate::atlas::AtlasRevisions,
     ) -> Option<PrepareFallbackReason> {
         use PrepareFallbackReason as Reason;
 
@@ -1926,7 +1963,12 @@ impl WgpuUiRenderer {
                 Reason::TargetChanged
             } else if old.admission != signature.admission || old.sandbox != signature.sandbox {
                 Reason::AdmissionChanged
-            } else if frame.consulted_atlas && frame.atlas_revision != atlas_revision {
+            } else if (frame.consulted_atlas && frame.public_atlas.content != public_atlas.content)
+                || (frame.has_private_text && frame.private_atlas.content != private_atlas.content)
+                || (frame.budget_exhausted
+                    && (frame.public_atlas.capacity != public_atlas.capacity
+                        || frame.private_atlas.capacity != private_atlas.capacity))
+            {
                 Reason::AtlasChanged
             } else if !self.resources_current(&state.revisions) {
                 Reason::ResourcesChanged
@@ -2442,6 +2484,100 @@ fn warmed_hud_fill_update_reuses_batch_and_upload_storage() {
         });
         assert_eq!(actual.bytes_total, raw.bytes_total, "HUD frame {sample}");
         assert_eq!(actual.count_total, raw.count_total, "HUD frame {sample}");
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn reuse_reclaims_over_budget_private_pages_after_inflight_pins_release() {
+    use fret_render::{
+        Color, FontSource, GlyphKey, GlyphRunSource, PositionedGlyph, font_resolver,
+    };
+    use skrifa::{FontRef, MetadataProvider};
+    let (adapter, device, queue) = super::noop_device();
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+    let surface = UiSurface::Offscreen {
+        width: 128.,
+        height: 128.,
+        scale_factor: 1.,
+    };
+    let data = font_test_data::AHEM;
+    let fonts = font_resolver(|_| {
+        Some(FontSource {
+            data,
+            index: 0,
+            normalized_coords: &[],
+            embolden: false,
+            skew_degrees: None,
+        })
+    });
+    let glyph = PositionedGlyph {
+        key: GlyphKey {
+            font_id: 0,
+            glyph_id: FontRef::from_index(data, 0)
+                .unwrap()
+                .charmap()
+                .map('A')
+                .unwrap()
+                .to_u32() as u16,
+            size_px_q4: 24 * 16,
+        },
+        x: 8.,
+        y: 48.,
+    };
+    let mut list = DrawList::new();
+    list.append_glyphs_at(&[glyph], [0.; 2]);
+    list.push_glyph_pass(
+        GlyphRunSource::PrivateText { start: 0, count: 1 },
+        Color::WHITE,
+        [0.; 2],
+        0.,
+    );
+    let empty = DrawList::new();
+    for sandbox in [true, false] {
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        renderer.set_gpu_admission_limits(super::GpuAdmissionLimits {
+            max_glyph_evictions_per_frame: 0,
+            ..Default::default()
+        });
+        let mut state = if sandbox {
+            renderer.create_sandbox_pass_state(Default::default())
+        } else {
+            renderer.create_pass_state()
+        };
+        let stats = renderer
+            .prepare_with_resolver(&mut state, &queue, &list, target, surface, &fonts)
+            .unwrap();
+        assert_eq!(stats.private_atlas_pages, 1);
+        let inflight = Arc::clone(&state.glyph_pins);
+        renderer.set_private_glyph_atlas_budget(crate::GlyphAtlasBudget::new(0, 0));
+        for _ in 0..2 {
+            let pinned = renderer
+                .prepare(&mut state, &queue, &empty, target, surface)
+                .unwrap();
+            assert_eq!(pinned.private_atlas_bytes, stats.private_atlas_bytes);
+            assert_eq!(pinned.peak_vram_estimate_bytes, stats.private_atlas_bytes);
+        }
+        assert_eq!(
+            state.prepare_reuse_outcome(),
+            Some(PrepareReuseOutcome::Hit)
+        );
+        drop(inflight);
+        let freed = renderer
+            .prepare(&mut state, &queue, &empty, target, surface)
+            .unwrap();
+        assert_eq!(
+            state.prepare_reuse_outcome(),
+            Some(PrepareReuseOutcome::Hit)
+        );
+        assert_eq!(
+            (
+                freed.private_atlas_pages,
+                freed.private_atlas_bytes,
+                freed.peak_vram_estimate_bytes
+            ),
+            (0, 0, 0)
+        );
     }
 }
 

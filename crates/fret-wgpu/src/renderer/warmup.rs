@@ -145,9 +145,9 @@ pub struct GlyphWarmupProgress {
     pub newly_rasterized: u32,
     /// Placements without ink.
     pub empty: u32,
-    /// Placements requiring a retry.
+    /// Unfulfilled placements, including budget drops. Check pressure before retrying.
     pub deferred: u32,
-    /// Most restrictive reason for deferral.
+    /// Strongest retryable pressure, then budget exhaustion once retries are complete.
     pub pressure: GlyphAtlasPressure,
 }
 impl WgpuUiRenderer {
@@ -205,7 +205,7 @@ impl WgpuUiRenderer {
         let result = glyphs
             .iter()
             .try_for_each(|&glyph| -> Result<(), RenderError> {
-                let before = (a.rasterizations, a.deferred);
+                let before = (a.rasterizations, a.deferred, a.budget_dropped);
                 let tile = a.tile(
                     &self.device,
                     (
@@ -224,7 +224,9 @@ impl WgpuUiRenderer {
                 match tile {
                     Some(_) if a.rasterizations == before.0 => progress.already_resident += 1,
                     Some(_) => progress.newly_rasterized += 1,
-                    None if a.deferred != before.1 => progress.deferred += 1,
+                    None if a.deferred != before.1 || a.budget_dropped != before.2 => {
+                        progress.deferred += 1
+                    }
                     None => progress.empty += 1,
                 }
                 Ok(())
@@ -234,7 +236,7 @@ impl WgpuUiRenderer {
             self.glyph_pin_scratch = pins;
         }
         a.flush(&self.device, queue)?;
-        progress.pressure = a.pressure;
+        progress.pressure = a.retry_pressure.with_budget_status(a.budget_exhausted);
         result.map(|()| progress)
     }
 }

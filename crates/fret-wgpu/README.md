@@ -49,11 +49,14 @@ notify both objects with `mark_device_lost` when loss is observed. Device identi
 best-effort within one `wgpu::Instance`; callers must ensure that resources share provenance.
 
 Glyph pages use coldest-first eviction with a four-page maximum per preparation.
-Transient pressure defers misses instead of evicting tiles used by the current frame or
-leased by an in-flight pass. A working set that cannot fit even after those older leases
-expire returns `RenderError::GlyphAtlasFull`. Hosts can tighten the eviction cap through
-`GpuAdmissionLimits` and explicitly release unused glyph pages under memory pressure.
-Private text uses a separate quota; public glyph eviction and deferral counters exclude it.
+Preparation skips glyphs that cannot fit after all permitted evictions and keeps the
+rest of the frame drawable. Check `has_deferred_glyphs()` for retryable work and
+`has_budget_dropped_glyphs()` independently for omissions. Retryable pressure takes
+priority until that work completes. `GlyphAtlasPressure::BudgetExhausted` alone
+needs no automatic retry. Increase the budget, release unused pages, clear the atlas,
+or reduce demand before trying again. Hosts can limit evictions with
+`GpuAdmissionLimits`. Private text uses an isolated atlas and a separate budget.
+Public glyph counts, evictions, deferrals and drops exclude private text.
 
 External texture registration and replacement return a `Result`. Supply a live single-sample,
 filterable 2D view with `TEXTURE_BINDING` usage from the renderer's wgpu device and instance.

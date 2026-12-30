@@ -65,6 +65,20 @@ impl RenderBudgetPreset {
             distance_array_layers,
         }
     }
+    /// Returns the renderer-local private text residency limits.
+    pub fn private_glyph_atlas_budget(self) -> GlyphAtlasBudget {
+        let (max_pages, kib, max_page_extent) = match self {
+            Self::Compact => (1, 512, 512),
+            Self::Balanced => (2, 2048, 1024),
+            Self::Desktop => (4, 4096, 1024),
+        };
+        GlyphAtlasBudget {
+            max_pages,
+            max_bytes: kib * 1024,
+            max_page_extent,
+            distance_array_layers: 1,
+        }
+    }
     /// Returns editable offscreen admission limits.
     pub fn gpu_admission_limits(self) -> GpuAdmissionLimits {
         let divisor = match self {
@@ -170,7 +184,69 @@ pub(super) struct SandboxPass {
     pub private: Option<Box<GlyphAtlas>>,
 }
 
+#[test]
+fn private_budgets_respect_device_tiers_and_tighten_monotonically() {
+    use RenderBudgetPreset::{Balanced, Compact, Desktop};
+    for (preset, pages, kib, extent) in [
+        (Compact, 1, 512, 512),
+        (Balanced, 2, 2048, 1024),
+        (Desktop, 4, 4096, 1024),
+    ] {
+        let budget = preset.private_glyph_atlas_budget();
+        assert_eq!(
+            (
+                budget.max_pages,
+                budget.max_bytes,
+                budget.max_page_extent,
+                budget.distance_array_layers
+            ),
+            (pages, kib * 1024, extent, 1)
+        );
+    }
+    let cap = GlyphAtlasBudget {
+        max_pages: 1,
+        max_bytes: 256 * 1024,
+        max_page_extent: 512,
+        distance_array_layers: 1,
+    };
+    assert_eq!(
+        SandboxPass::private_budget(GlyphAtlasBudget::new(8, 16 << 20)),
+        cap
+    );
+    for host in [
+        GlyphAtlasBudget::new(0, 0),
+        GlyphAtlasBudget::new(1, 0),
+        GlyphAtlasBudget::new(0, 128),
+        GlyphAtlasBudget {
+            max_page_extent: 256,
+            distance_array_layers: 0,
+            ..cap
+        },
+    ] {
+        let restricted = SandboxPass::private_budget(host);
+        assert_eq!(
+            restricted,
+            GlyphAtlasBudget {
+                max_pages: host.max_pages,
+                max_bytes: host.max_bytes,
+                max_page_extent: host.max_page_extent.min(cap.max_page_extent),
+                distance_array_layers: host.distance_array_layers.min(cap.distance_array_layers)
+            }
+        );
+        assert_eq!(SandboxPass::private_budget(restricted), restricted);
+    }
+}
+
 impl SandboxPass {
+    pub(super) fn private_budget(host: GlyphAtlasBudget) -> GlyphAtlasBudget {
+        GlyphAtlasBudget {
+            max_pages: host.max_pages.min(1),
+            max_bytes: host.max_bytes.min(256 * 1024),
+            max_page_extent: host.max_page_extent.min(512),
+            distance_array_layers: host.distance_array_layers.min(1),
+        }
+    }
+
     pub fn new(renderer: &WgpuUiRenderer, quota: SandboxRenderQuota) -> Self {
         let mut public = renderer.empty_glyph_atlas();
         public.set_budget(quota.glyph_atlas);

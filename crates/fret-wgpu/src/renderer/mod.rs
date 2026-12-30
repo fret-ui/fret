@@ -285,8 +285,8 @@ pub enum RenderError {
     /// The supplied face for a local font ID could not be loaded.
     #[error("font {0} contains invalid face data")]
     InvalidFont(u32),
-    /// This frame's visible glyph working set cannot fit even after older GPU work drains.
-    #[error("the visible glyph working set exceeds the atlas budget")]
+    /// A required atlas page or binding is missing after allocation.
+    #[error("missing glyph atlas page or binding")]
     GlyphAtlasFull,
     /// The frame exceeds the device's storage binding limit for instance data.
     #[error("the frame's instance data exceeds the device storage binding limit")]
@@ -439,7 +439,7 @@ pub struct FrameStats {
     pub quad_instances: u32,
     /// Sprite instances prepared for atlas sampling.
     pub sprite_instances: u32,
-    /// Text glyph and vector icon instances prepared for atlas sampling.
+    /// Public text glyph and vector icon instances prepared for atlas sampling.
     pub glyph_instances: u32,
     /// Prepared draws sampling external texture views.
     pub external_textures: u32,
@@ -452,10 +452,11 @@ pub struct FrameStats {
     /// Counts grouped by the reason for each draw boundary.
     pub batch_breaks: BatchBreakCounts,
     /// Bytes uploaded to instance, clip, decoration, and indexed paint storage.
+    /// Rounded up to 4 KiB for private text to avoid reporting exact instance counts.
     pub instance_upload_bytes: u64,
     /// Physical pixel area of the prepared surface.
     pub viewport_pixels: u64,
-    /// Sum of the outward-rounded, clipped pixel bounds of emitted primitives.
+    /// Sum of outward-rounded, clipped pixel bounds, excluding private text.
     /// World panels use surface-local raster pixels before camera projection.
     /// Scroll-aware prepares evaluate moving quads at their active scroll offsets without
     /// overscan padding and refresh this estimate on offset-only reuse frames.
@@ -497,8 +498,8 @@ pub struct FrameStats {
     pub layer_attachment_bytes: u64,
     /// Texture bytes resident in active backdrop captures and filter targets after the prepass.
     pub backdrop_attachment_bytes: u64,
-    /// Estimated public atlas, peak offscreen attachment, and instance upload bytes.
-    /// Finalized by layer preparation, including on frames with no offscreen draws.
+    /// Estimated public and private atlas, peak offscreen attachment, and instance upload bytes.
+    /// Prepare reports atlas residency. Layer preparation adds attachment and upload bytes.
     pub peak_vram_estimate_bytes: u64,
     /// Public atlas page evictions or recycles. Does not include private text.
     pub glyph_evictions: u32,
@@ -508,6 +509,12 @@ pub struct FrameStats {
     pub atlas_pages: usize,
     /// Public atlas texture bytes charged to this pass, including retired leases.
     pub atlas_bytes: u64,
+    /// Resident and retired private atlas pages for this pass, without glyph details.
+    pub private_atlas_pages: usize,
+    /// Resident and retired private atlas texture bytes for this pass.
+    pub private_atlas_bytes: u64,
+    /// Visible public glyphs and icons omitted because the atlas budget was exhausted.
+    pub budget_dropped_glyphs: u32,
     /// Public glyph raster requests deferred to the next preparation.
     pub deferred_glyph_rasters: u32,
 }
@@ -541,7 +548,7 @@ impl FrameStats {
         self.pass_pixel_traffic = self.viewport_pixels;
         self.layer_attachment_bytes = 0;
         self.backdrop_attachment_bytes = 0;
-        self.peak_vram_estimate_bytes = 0;
+        self.peak_vram_estimate_bytes = self.atlas_residency_bytes();
     }
 
     fn add_pass_pixels(&mut self, pixels: u64) {
@@ -558,9 +565,13 @@ impl FrameStats {
         let active = layers.saturating_add(backdrop).saturating_add(presentation);
         self.peak_offscreen_attachment_bytes = active.max(previous);
         self.peak_vram_estimate_bytes = self
-            .atlas_bytes
+            .atlas_residency_bytes()
             .saturating_add(self.peak_offscreen_attachment_bytes)
             .saturating_add(self.instance_upload_bytes);
+    }
+
+    fn atlas_residency_bytes(&self) -> u64 {
+        self.atlas_bytes.saturating_add(self.private_atlas_bytes)
     }
 
     fn backdrop_copy(&mut self, texture: &wgpu::Texture, [width, height]: [u32; 2]) {
@@ -642,6 +653,7 @@ struct Geometry {
     shading_extent: [u32; 2],
     shaded_pixels: u64,
     sandbox_flux: Option<u64>,
+    private_run: Option<geometry::PrivateRun>,
     sandbox_scale: f32,
     sandbox_samples: u32,
     sandbox_exact_screen: bool,
@@ -660,6 +672,7 @@ struct PrepareSignature {
     world_space: bool,
     admission: GpuAdmissionLimits,
     sandbox: Option<SandboxRenderQuota>,
+    private_glyph_budget: GlyphAtlasBudget,
     target: PassTargetKey,
 }
 
@@ -712,9 +725,12 @@ struct PreparedPass {
     awaiting_staging_submission: bool,
     reuse: PrepareReuseOutcome,
     unresolved_font: bool,
-    glyph_pressure: crate::GlyphAtlasPressure,
-    atlas_revision: u64,
+    retry_pressure: crate::GlyphAtlasPressure,
+    budget_exhausted: bool,
+    public_atlas: crate::atlas::AtlasRevisions,
+    private_atlas: crate::atlas::AtlasRevisions,
     consulted_atlas: bool,
+    has_private_text: bool,
     shared_upload_serial: Option<u64>,
     viewport_size: [f32; 2],
     pixel_extent: [u32; 2],
@@ -724,7 +740,6 @@ struct PreparedPass {
 
 /// Reusable instance storage, batching, and uniforms for one surface.
 /// Submit all recorded draws before preparing this same state again.
-#[derive(Debug)]
 pub struct UiPassState {
     renderer_id: Arc<()>,
     frame_buffers: FrameBuffers,
@@ -748,6 +763,16 @@ pub struct UiPassState {
     hdr_headroom: Option<f32>,
     target_encoding: ColorTransfer,
     glyph_display_transfer: ColorTransfer,
+}
+
+// The geometry, upload buffers and ink cache can retain private text after a pass.
+impl std::fmt::Debug for UiPassState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UiPassState")
+            .field("prepared", &self.prepared.is_some())
+            .field("last_stats", &self.last_stats)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Drop for UiPassState {
@@ -832,9 +857,11 @@ impl UiPassState {
     }
 
     /// Visits the prepared batch boundaries in draw order without allocating a trace buffer.
+    /// Frames with private text omit the trace because instance offsets reveal run lengths.
     pub fn batch_trace(&self) -> impl Iterator<Item = crate::BatchBreak> + '_ {
         self.prepared
             .iter()
+            .filter(|pass| !pass.has_private_text)
             .flat_map(|_| self.geometry.batcher.trace())
     }
 
@@ -845,15 +872,27 @@ impl UiPassState {
 
     /// Whether another prepare is needed to finish glyph work for the current frame.
     pub fn has_deferred_glyphs(&self) -> bool {
-        self.glyph_atlas_pressure() != crate::GlyphAtlasPressure::None
+        self.prepared
+            .as_ref()
+            .is_some_and(|frame| frame.retry_pressure != crate::GlyphAtlasPressure::None)
     }
 
-    /// Reports the strongest blocker for deferred glyphs in the latest prepared frame.
+    /// Whether the prepared frame omitted glyphs that cannot fit the current budget.
+    pub fn has_budget_dropped_glyphs(&self) -> bool {
+        self.prepared
+            .as_ref()
+            .is_some_and(|frame| frame.budget_exhausted)
+    }
+
+    /// Reports retryable pressure first. Check [Self::has_budget_dropped_glyphs]
+    /// separately for simultaneous budget omissions.
     pub fn glyph_atlas_pressure(&self) -> crate::GlyphAtlasPressure {
         self.prepared
             .as_ref()
             .map_or(crate::GlyphAtlasPressure::None, |frame| {
-                frame.glyph_pressure
+                frame
+                    .retry_pressure
+                    .with_budget_status(frame.budget_exhausted)
             })
     }
 
@@ -926,7 +965,6 @@ impl RendererPipelineCache {
 }
 
 /// Device-shared pipelines, glyph atlas, textures, and custom materials.
-#[derive(Debug)]
 pub struct WgpuUiRenderer {
     device: wgpu::Device,
     capabilities: RendererCapabilities,
@@ -952,12 +990,23 @@ pub struct WgpuUiRenderer {
     materials: FxHashMap<(MaterialId, PassTargetKey), Arc<Material>>,
     atlas: SharedGlyphCache,
     private_atlas: Option<Box<GlyphAtlas>>,
+    private_glyph_budget: GlyphAtlasBudget,
     max_new_glyphs: u32,
     gamma: GammaParams,
     registration_serial: u64,
     next_material_id: u32,
     pipeline_owners: FxHashMap<PassTargetKey, Arc<()>>,
     pass_pin_pool: Arc<PassPinPool>,
+}
+
+// Admission scratch can contain the previous restricted pass's instance data.
+impl std::fmt::Debug for WgpuUiRenderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WgpuUiRenderer")
+            .field("capabilities", &self.capabilities)
+            .field("private_glyph_budget", &self.private_glyph_budget)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SharedGlyphCache {
@@ -1045,6 +1094,8 @@ impl WgpuUiRenderer {
             materials: FxHashMap::default(),
             atlas,
             private_atlas: None,
+            private_glyph_budget: RenderBudgetPreset::recommended_for(adapter)
+                .private_glyph_atlas_budget(),
             max_new_glyphs: crate::FrameGlyphBudget::default().max_new_glyphs,
             gamma: GammaParams::platform_default(),
             registration_serial: 0,
@@ -1171,9 +1222,39 @@ impl WgpuUiRenderer {
     }
 
     /// Sets limits for the shared public glyph and vector mask atlas.
-    /// Secret text has a separate budget of four pages and 4 MiB of texels.
     pub fn set_glyph_atlas_budget(&mut self, budget: GlyphAtlasBudget) {
         self.atlas.lock().set_budget(budget);
+    }
+
+    /// Sets private text limits immediately. Restricted passes apply their tighter
+    /// limits at the next prepare. Leased pages remain valid until released.
+    pub fn set_private_glyph_atlas_budget(&mut self, budget: GlyphAtlasBudget) {
+        let budget = GlyphAtlasBudget {
+            max_page_extent: budget.max_page_extent.min(2048),
+            distance_array_layers: budget.distance_array_layers.min(4),
+            ..budget
+        };
+        self.private_glyph_budget = budget;
+        if let Some(atlas) = &mut self.private_atlas {
+            atlas.set_budget(budget);
+        }
+    }
+
+    /// Returns the configured private text limits before sandbox restrictions.
+    pub fn private_glyph_atlas_budget(&self) -> GlyphAtlasBudget {
+        self.private_glyph_budget
+    }
+
+    /// Releases unpinned private pages oldest first until the byte target is met.
+    /// Returns the number of pages released.
+    pub fn trim_idle_private_glyph_pages(
+        &mut self,
+        min_idle_frames: u64,
+        target_bytes: u64,
+    ) -> usize {
+        self.private_atlas.as_mut().map_or(0, |atlas| {
+            atlas.trim_idle_pages(min_idle_frames, target_bytes)
+        })
     }
 
     /// Clones the public cache handle for another surface on this device.
@@ -1230,10 +1311,11 @@ impl WgpuUiRenderer {
     /// Releases atlas pages with no prepared or in-flight glyph tiles.
     /// Preparation also collects pages retired by a dropped pass, at the per-frame cap.
     pub fn reclaim_unused_glyph_pages(&mut self) -> usize {
-        if let Some(atlas) = self.private_atlas.as_mut() {
-            atlas.reclaim_unused_pages();
-        }
-        self.atlas.lock().reclaim_unused_pages()
+        let private = self
+            .private_atlas
+            .as_mut()
+            .map_or(0, |atlas| atlas.reclaim_unused_pages());
+        self.atlas.lock().reclaim_unused_pages() + private
     }
 
     /// Counts resident pages in the shared public atlas.

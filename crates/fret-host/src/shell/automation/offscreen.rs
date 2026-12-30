@@ -154,7 +154,6 @@ fn render_gpu(
                 break;
             }
             match pass.glyph_atlas_pressure() {
-                GlyphAtlasPressure::None => break,
                 GlyphAtlasPressure::WorkQuota => {
                     if stats.atlas_rasterizations == 0
                         && stats.glyph_evictions == 0
@@ -171,6 +170,7 @@ fn render_gpu(
                 GlyphAtlasPressure::AwaitingSubmit | GlyphAtlasPressure::PinnedByPeer => {
                     return Err(Error::Frame);
                 }
+                _ => break,
             }
         }
         if pass.has_deferred_glyphs() {

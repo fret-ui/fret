@@ -63,6 +63,8 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 pub(super) struct Reclaim {
     pub pending: AtomicBool,
     pub over_budget: AtomicBool,
+    // Shared with the cache so a prepare hit can check capacity without locking.
+    pub(super) capacity_revision: AtomicU64,
     wake: Mutex<Option<Wake>>,
 }
 impl fmt::Debug for Reclaim {
@@ -119,8 +121,11 @@ impl SharedGlyphCache {
         self.0.reclaim.pending.load(Ordering::Acquire)
             || self.0.reclaim.over_budget.load(Ordering::Acquire)
     }
-    pub(crate) fn revision(&self) -> u64 {
-        self.0.revision.load(Ordering::Acquire)
+    pub(crate) fn revisions(&self) -> AtlasRevisions {
+        AtlasRevisions {
+            content: self.0.revision.load(Ordering::Acquire),
+            capacity: self.0.reclaim.capacity_revision.load(Ordering::Acquire),
+        }
     }
     pub(super) fn publish(&self, atlas: &mut GlyphAtlas) {
         atlas.revision = atlas.revision.wrapping_add(1);
@@ -172,24 +177,7 @@ impl SharedGlyphCache {
     }
     /// Releases unused dynamic pages, oldest first, until the target byte count is met.
     pub fn trim_idle_pages(&self, min_idle_frames: u64, target_bytes: u64) -> usize {
-        let mut a = self.lock();
-        let retire = a.retire_pages.pending.swap(false, Ordering::AcqRel);
-        a.release_retired_pages();
-        let mut freed = 0;
-        let mut bytes = a.usage().1;
-        while bytes > target_bytes {
-            let Some((i, p)) = a.oldest_page(|p| {
-                !p.is_pinned() && a.frame_id.saturating_sub(p.last_frame) >= min_idle_frames
-            }) else {
-                break;
-            };
-            bytes -= p.byte_len();
-            a.remove_page(i);
-            freed += 1;
-        }
-        let usage = a.usage();
-        a.finish_trim(usage, retire);
-        freed
+        self.lock().trim_idle_pages(min_idle_frames, target_bytes)
     }
     pub(crate) fn prepare(
         &self,
@@ -326,6 +314,9 @@ impl GlyphAtlas {
         stats.reclaimed_tiles = self.reclaimed_tiles;
         stats.atlas_rasterizations = self.rasterizations;
         stats.deferred_glyph_rasters = self.deferred;
+        if !reuse {
+            stats.budget_dropped_glyphs = self.budget_dropped;
+        }
         (stats.atlas_pages, stats.atlas_bytes) = self.usage();
     }
 }
