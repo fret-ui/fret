@@ -1,7 +1,7 @@
 @fret(1)
 import "../themes/radius.fret" as radii
 
-import { app_target } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
 import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
@@ -12,6 +12,20 @@ import { Icon, Icons } from "@fret_ui/icons"
 import { FieldSkin, SingleLineEditorInk } from "./field.fret"
 
 import { FocusSkin } from "./chrome.fret"
+
+export skin SearchClearSkin {
+    ...FocusSkin(validates: false)
+    ...InteractiveSurfaceMotionSkin
+    align_x: .center
+    align_y: .center
+    radius: radii::radius_reveal()
+    corner_smoothing: radii::radius_smoothing()
+    border: { width: 1px, color: .transparent }
+    when .pressed { bg: $AppTokens.surface.pressed }
+    else when .hover { bg: $AppTokens.surface.hover }
+    when .high_contrast && (.hover || .pressed) { border_color: $AppTokens.text.primary }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
 
 export component SearchInput(
     inout query: String = state(""),
@@ -24,30 +38,36 @@ export component SearchInput(
     disabled: Bool = false,
     autofocus: Bool = false,
     aria_invalid: Bool = false,
+    invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event submit()
+    event change(String)
+    let is_invalid = invalid || aria_invalid
+    // Keep the frame height stable as the clear action appears at large text scales.
+    let clear_size = max(app_target($env.pointer_coarse, 24dp), 1.5rem)
     row(
         key: "search_frame",
         read_only: read_only,
         w: 100%,
-        skin: FieldSkin(invalid: aria_invalid),
+        skin: FieldSkin(invalid: is_invalid),
         gap: $AppTokens.space.xs,
         align_y: .center,
+        pad_start: $AppDensityTokens.control.pad_x,
         pad_end: $AppTokens.space.xs,
-        pad_y: $AppTokens.space.xs,
+        pad_y: 0.25rem - 1px,
         focus_mode: .click,
         forward_focus: &editor,
         ...root,
         disabled: disabled,
-        aria_invalid: aria_invalid,
+        aria_invalid: is_invalid,
     )
         as export part frame: Skin<Paint>
         // Resolve the editor and its optional trailing actions as a group at mount.
         // First focus after a clear must not replay the host value over the live draft.
         @item_group
         @visual_from(&editor, .focused, .invalid, .readonly, .disabled) {
-        Icon(glyph: $Icons.search, color: $AppTokens.text.muted, a11y: .decorative)
+        Icon(glyph: $Icons.search, size: 1rem, color: $AppTokens.text.muted, a11y: .decorative)
             @visual_from(&editor, .disabled) {
             when .disabled { color: $AppTokens.text.disabled }
         }
@@ -55,21 +75,24 @@ export component SearchInput(
             key: "search_input",
             w: 1fr,
             skin: SingleLineEditorInk(coarse: $env.pointer_coarse),
+            h: clamp(clear_size, .fit, .unbounded),
             placeholder: placeholder,
             a11y_label: label,
             autofocus: autofocus,
             disabled: disabled,
-            aria_invalid: aria_invalid,
+            aria_invalid: is_invalid,
             value <=>? query using .change,
             ime_purpose: .search,
             enter_key_hint: .search,
             clear_on_escape: true,
         ) as export part input: Skin<Paint, Typography> {
             on submit => emit self::submit()
+            on change(next) => emit self::change(next)
         }
         if let count = match_count {
             text(
                 f"{count}",
+                direction: .ltr,
                 font_numeric: .tabular,
                 color: $AppTokens.text.muted,
                 role: .status,
@@ -82,12 +105,8 @@ export component SearchInput(
         if !read_only {
             button(
                 key: "search_clear",
-                skin: [FocusSkin(validates: false), InteractiveSurfaceMotionSkin],
-                border: { width: 1px, color: #00000000 },
-                size: app_target($env.pointer_coarse, 24dp),
-                align_x: .center,
-                align_y: .center,
-                radius: radii::radius_reveal(),
+                skin: SearchClearSkin,
+                size: clear_size,
                 hit: .opaque,
                 a11y_label: clear_label,
                 disabled: disabled,
@@ -96,14 +115,9 @@ export component SearchInput(
                 as export part clear: Skin<Paint>
                 @visual_from(&editor, .active, .readonly, .disabled) {
                 when !.active || .readonly { display: .none }
-                when .hover { bg: $AppTokens.surface.hover }
-                when .hover || .pressed {
-                    when .high_contrast { border_color: $AppTokens.text.primary }
-                }
-                when .pressed { bg: $AppTokens.surface.pressed }
                 Icon(
                     glyph: $Icons.close,
-                    size: 14dp,
+                    size: 0.875rem,
                     color: $AppTokens.text.secondary,
                     a11y: .decorative,
                 ) @visual_from(&editor, .disabled) {

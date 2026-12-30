@@ -642,7 +642,7 @@ export component Scene() {{
             ui.dispatch(InputEvent::TextCommit("123456".into()));
             ui.pump(Duration::ZERO).unwrap();
             let group = ui.tree.parent(editor).unwrap();
-            let check = |ui: &FretTester, state: &str| {
+            let check = |ui: &FretTester, state: &str, expect_group: bool| {
                 let rings = ui
                     .tree
                     .node_ids()
@@ -656,17 +656,22 @@ export component Scene() {{
                                 .is_some_and(|d| d.ring_width > 0. && d.ring_color.a > 0.)
                     })
                     .collect::<Vec<_>>();
-                assert_eq!(rings, [group], "{theme}/{kind}/{state}");
-                let b = required_bounds(ui, group);
+                let expected = if expect_group {
+                    group
+                } else {
+                    package_fixtures::parts(ui, "slot")
+                        .find(|&id| ui.tree.state_attr(id, "data-active") == Some("true"))
+                        .expect("active PIN slot")
+                };
+                assert_eq!(rings, [expected], "{theme}/{kind}/{state}");
+                let b = required_bounds(ui, expected);
                 let image = CpuGoldenRenderer::default().capture(ui).unwrap().image;
-                let y = (b.y + b.height / 2.) as u32;
-                assert_ne!(
-                    image.pixel(b.x as u32 - 2, y),
-                    image.pixel(b.x as u32 - 6, y)
-                );
+                let x = (b.x + b.width / 2.) as u32;
+                let top = b.y.round() as u32;
+                assert_ne!(image.pixel(x, top - 1), image.pixel(x, top - 6));
                 save_fixture_capture(&image, &format!("{kind}-{theme}-{state}.png"));
             };
-            check(&ui, "focus");
+            check(&ui, "focus", kind == "SecretPinInput");
             if kind == "SecretPinInput" {
                 for slot in package_fixtures::parts(&ui, "slot") {
                     assert_eq!(ui.tree.state_attr(slot, "data-active"), None);
@@ -700,7 +705,7 @@ export component Scene() {{
                     craft_harness::modified_key_down(&mut ui, key.clone(), modifiers);
                     ui.pump(Duration::ZERO).unwrap();
                 }
-                check(&ui, state);
+                check(&ui, state, true);
                 assert_eq!(
                     package_fixtures::parts(&ui, "slot")
                         .filter(|&id| ui.tree.state_attr(id, "data-active") == Some("true"))

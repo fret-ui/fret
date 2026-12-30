@@ -169,13 +169,8 @@ fn pin_entry_tracks_the_active_slot_and_completes_in_rtl() {
         ui.tree.style(slots[2]).unwrap().border_color,
         ui.tree.style(slots[3]).unwrap().border_color
     );
-    let frame = ui
-        .tree
-        .style(ui.tree.parent(editor).unwrap())
-        .unwrap()
-        .decoration
-        .unwrap();
-    assert!(frame.ring_width > 0.0 && frame.ring_color.a > 0.0);
+    let active_ring = ui.tree.style(slots[2]).unwrap().decoration.unwrap();
+    assert!(active_ring.ring_width > 0.0 && active_ring.ring_color.a > 0.0);
     let surface = Rect::new(0.0, 0.0, viewport.size[0], viewport.size[1]);
     for id in ["sample-code", "invalid-code", "disabled-code"] {
         assert!(

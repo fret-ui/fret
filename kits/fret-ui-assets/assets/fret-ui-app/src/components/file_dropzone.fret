@@ -3,9 +3,100 @@ import "../themes/radius.fret" as radii
 
 import { AppTokens } from "../themes/light.fret"
 
+import { AppDensityTokens } from "../themes/comfortable.fret"
+
 import { Icon, Icons } from "@fret_ui/icons"
 
 import { AppTextSkin, FocusSkin } from "./chrome.fret"
+
+import { ButtonSizeSkin } from "./button.fret"
+
+import { FieldDescriptionSkin, FieldErrorSkin, FieldLabelSkin } from "./field.fret"
+
+export skin FileDropzoneSkin(invalid: Bool = false) {
+    w: 100%
+    align_x: .center
+    align_y: .center
+    pad: $AppTokens.space.xl
+    radius: radii::radius_xl()
+    corner_smoothing: radii::radius_smoothing()
+    bg: $AppTokens.surface.raised
+    bg_clip: .border_box
+    border: { width: 1px, color: $AppTokens.border.default }
+    border_style: .dashed
+    cursor: .default
+    text_style: $AppTokens.font.body
+    text_align: .center
+    @transition(prop: .bg, duration: $AppTokens.motion.border, curve: .ease_out)
+    @transition(prop: .border_color, duration: $AppTokens.motion.border, curve: .ease_out)
+    ...FocusSkin(validates: false)
+    when .drop_target {
+        bg: $AppTokens.accent.selection_subtle
+        border_color: $AppTokens.accent.selection_mark
+        border_style: .solid
+    }
+    else when .pressed { bg: $AppTokens.surface.pressed }
+    else when .hover {
+        bg: $AppTokens.surface.hover
+        when !.focus_visible { border_color: $AppTokens.border.strong }
+    }
+    when invalid || .invalid {
+        border_color: $AppTokens.status.danger
+        when .drop_target { bg: $AppTokens.status.danger_tint }
+        when !.focus_visible && !.high_contrast {
+            box_shadow: {
+                spread: $AppTokens.focus.halo_width - $AppTokens.space.hairline,
+                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha),
+            }
+        }
+    }
+    // Validation and drag feedback own the edge, so focus needs its own contrast.
+    when .focus_visible && (invalid || .invalid || .drop_target) {
+        outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus }
+    }
+    when .disabled {
+        bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.elevated, 0.5)
+        color: $AppTokens.text.disabled
+        when .high_contrast {
+            border_color: $AppTokens.border.strong
+            border_style: .dashed
+        }
+    }
+    when .high_contrast && !.drop_target && !.focus_visible && !invalid && !.invalid {
+        border_color: $AppTokens.border.strong
+    }
+    when .pressed || .drop_target || .disabled || .reduced_motion || .high_contrast {
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+    when invalid || .invalid || .focus_visible {
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+}
+
+export skin FileDropzoneIconSkin {
+    size: 2.5rem
+    margin_bottom: $AppTokens.space.xs
+    radius: radii::radius_lg()
+    corner_smoothing: radii::radius_smoothing()
+    bg: $AppTokens.surface.elevated
+    border: { width: 1px, color: .transparent }
+    when .high_contrast { border_color: $AppTokens.border.strong }
+}
+
+export skin FileDropzoneBrowseSkin {
+    ...ButtonSizeSkin(size: .Sm)
+    w: clamp(0dp, .fit, 100%)
+    h: clamp($AppDensityTokens.control.height_sm, .fit, .unbounded)
+    align_x: .center
+    align_y: .center
+    pad_x: 12dp
+    corner_smoothing: radii::radius_smoothing()
+    bg: $AppTokens.surface.base
+    border: { width: 1px, color: $AppTokens.border.input }
+    hit: .none
+    when .high_contrast { border_color: $AppTokens.border.strong }
+}
 
 export component FileDropzone(
     label: String = t("fret-ui-app-dropzone-label"),
@@ -25,19 +116,13 @@ export component FileDropzone(
 ) {
     event browse()
     event drop()
+    let is_invalid = invalid || error != ""
+    let show_keyboard_hint = show_browse && keyboard_hint != ""
     col(w: 100%, gap: $AppTokens.space.xs, skin: AppTextSkin, ...root, disabled: disabled)
         as export part root: Skin<Paint> {
         button &target(
             key: "file_dropzone",
-            align_x: .center,
-            align_y: .center,
-            w: 100%,
-            pad: $AppTokens.space.xl,
-            bg: $AppTokens.surface.raised,
-            radius: radii::radius_lg(),
-            border: { width: 1px, color: $AppTokens.border.default },
-            border_style: .dashed,
-            skin: FocusSkin,
+            skin: FileDropzoneSkin(invalid: is_invalid),
             disabled: disabled,
             drop_kinds: {
                 kind: "external-files",
@@ -46,92 +131,70 @@ export component FileDropzone(
                 max_files: max_files,
                 max_file_size: max_file_size,
             },
-            aria_invalid: invalid || error != "",
-            a11y_label: show_browse ? browse_label : label,
+            aria_invalid: is_invalid,
+            a11y_label: show_browse && browse_label != "" ? browse_label : label,
             described_by: hint != "" ? &dropzone_hint : (
-                show_browse && keyboard_hint != "" ? &keyboard_hint_text : null
+                show_keyboard_hint ? &keyboard_hint_text : null
             ),
             aria_errormessage: error != "" ? &dropzone_error : null,
         ) as export part target: Skin<Paint> {
-            @transition(prop: .bg, duration: $AppTokens.motion.border, curve: .ease_out)
             on click => emit self::browse()
             on drop => emit self::drop()
-            when .hover { bg: $AppTokens.surface.hover }
-            when .drop_target {
-                bg: $AppTokens.accent.selection_subtle;
-                @transition(prop: .bg, duration: 0ms, curve: .linear)
-                border_color: $AppTokens.accent.selection_mark;
-                border_style: .solid
-            }
-            when .invalid { border_color: $AppTokens.status.danger }
-            when .invalid && .drop_target { bg: $AppTokens.status.danger_tint }
-            when .pressed {
-                bg: $AppTokens.surface.pressed;
-                @transition(prop: .bg, duration: 0ms, curve: .linear)
-            }
-            when .disabled {
-                @transition(prop: .bg, duration: 0ms, curve: .linear)
-                opacity: 0.55
-                color: $AppTokens.text.disabled
-                when .high_contrast {
-                    opacity: 1.0
-                    border_color: $AppTokens.border.strong
-                    border_style: .dashed
-                }
-            }
-            col(w: 100%, align_x: .center, gap: $AppTokens.space.sm, hit: .none) {
+            col(w: 100%, align_x: .center, gap: 0.5rem, hit: .none) {
                 if show_icon {
-                    Icon(
-                        glyph: $Icons.folder_open,
-                        size: 24dp,
-                        color: $AppTokens.text.secondary,
-                        a11y: .decorative,
-                    ) as export part icon: Skin<Paint> @visual_from(&target, .disabled) {
-                        when .disabled { color: $AppTokens.text.disabled }
+                    stack(skin: FileDropzoneIconSkin, a11y: .decorative) {
+                        Icon(glyph: $Icons.folder_open, size: 1.25rem, anchor: .center)
+                            as export part icon: Skin<Paint>
                     }
                 }
-                text(label, font_weight: 500, overflow_wrap: .anywhere)
-                    as export part label: Skin<Paint, Typography>
-                    @visual_from(&target, .disabled) {
-                    when .disabled { color: $AppTokens.text.disabled }
-                }
+                text(
+                    label,
+                    skin: FieldLabelSkin(invalid: is_invalid),
+                    w: 100%,
+                    overflow_wrap: .anywhere,
+                ) as export part label: Skin<Paint, Typography>
                 if hint != "" {
+                    // A single description target carries both visible lines when present.
                     text &dropzone_hint(
                         hint,
-                        color: $AppTokens.text.secondary,
+                        skin: FieldDescriptionSkin,
+                        w: 100%,
+                        a11y_label: show_keyboard_hint ? f"{hint} {keyboard_hint}" : null,
                         overflow_wrap: .anywhere,
-                    )
-                        as export part hint: Skin<Paint, Typography>
-                        @visual_from(&target, .disabled) {
-                        when .disabled { color: $AppTokens.text.disabled }
-                    }
+                    ) as export part hint: Skin<Paint, Typography>
                 }
-                if show_browse {
-                    if keyboard_hint != "" {
-                        text &keyboard_hint_text(
-                            keyboard_hint,
-                            key: "file_dropzone_keyboard_hint",
-                            color: $AppTokens.text.secondary,
-                            overflow_wrap: .anywhere,
-                        ) @visual_from(&target, .disabled) {
-                            when .disabled { color: $AppTokens.text.disabled }
-                        }
+                if show_keyboard_hint {
+                    text &keyboard_hint_text(
+                        keyboard_hint,
+                        key: "file_dropzone_keyboard_hint",
+                        skin: FieldDescriptionSkin,
+                        w: 100%,
+                        overflow_wrap: .anywhere,
+                        aria_hidden: hint != "",
+                    )
+                }
+                if show_browse && browse_label != "" {
+                    row(skin: FileDropzoneBrowseSkin, a11y: .decorative)
+                        as export part browse: Skin<Paint> {
+                        text(browse_label, w: flex_fit(1), overflow_wrap: .anywhere)
                     }
-                    text(browse_label, font_weight: 500) as export part browse: Skin<Paint>
                 }
             }
         }
         if error != "" {
             text &dropzone_error(
                 error,
-                color: $AppTokens.status.danger_ink,
+                skin: FieldErrorSkin,
+                w: 100%,
                 role: .alert,
                 overflow_wrap: .anywhere,
                 selectable: true,
             ) as export part error: Skin<Paint, Typography>
         }
-        col(role: .list, gap: $AppTokens.space.xs) as export part files: Skin<Paint> {
-            slot files
+        if has_slot(files) {
+            col(role: .list, gap: $AppTokens.space.xs) as export part files: Skin<Paint> {
+                slot files
+            }
         }
     }
 }

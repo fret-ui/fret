@@ -899,16 +899,24 @@ export component Fixture() {{
             "{theme_expr}: disabled PinInput slot border style"
         );
         assert_eq!(
-            disabled_slot_style.opacity == 1.0,
-            expected_hc,
-            "{theme_expr}: disabled PinInput slot opacity"
+            disabled_slot_style.opacity, 1.0,
+            "{theme_expr}: disabled PinInput slot uses calibrated ink without opacity fade"
+        );
+        assert_eq!(
+            disabled_slot_style.text_color,
+            palette("$text.disabled"),
+            "{theme_expr}: disabled PinInput slot ink"
         );
 
         let dropzone_style = ui.tree.style(keyed(&ui, "file_dropzone")).unwrap();
         assert_eq!(
-            dropzone_style.opacity == 1.0,
-            expected_hc,
-            "{theme_expr}: disabled FileDropzone opacity"
+            dropzone_style.opacity, 1.0,
+            "{theme_expr}: disabled FileDropzone uses calibrated ink without opacity fade"
+        );
+        assert_eq!(
+            dropzone_style.text_color,
+            palette("$text.disabled"),
+            "{theme_expr}: disabled FileDropzone ink"
         );
 
         let clear = keyed(&ui, "search_clear");

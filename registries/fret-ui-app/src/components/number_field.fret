@@ -5,7 +5,7 @@ import { app_target } from "../themes/comfortable.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
-import { Icons } from "@fret_ui/icons"
+import { Icon, Icons } from "@fret_ui/icons"
 
 import { FocusOutlineSkin } from "./chrome.fret"
 
@@ -32,10 +32,13 @@ component NumberEditor(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::DragNumber {
     event change(Number?)
-    row &number(
+    row(
         key: "number_frame",
         w: 100%,
-        skin: FieldSkin,
+        skin: FieldSkin(invalid: invalid),
+        pad_x: $AppTokens.space.xs,
+        // The border and inset together leave 24dp for the steppers at 32dp.
+        pad_y: $AppTokens.space.xs - 1px,
         gap: $AppTokens.space.xs,
         align_y: .center,
         focus_mode: .click,
@@ -55,17 +58,13 @@ component NumberEditor(
         disabled: disabled,
     ) as export part frame: Skin<Paint> @visual_from(&editor, .focused, .readonly) {
         slot prefix
-        row &decrease(
+        row(
             key: "number_decrease",
             skin: NumberStepSkin(coarse: $env.pointer_coarse),
             hit: .opaque,
             a11y_label: t("fret-ui-app-number-field-decrease", args: { label: label }),
         ) @wire(headless::DragNumber::Decrease) as export part decrease: Skin<Paint> {
-            icon($Icons.minus, size: 16dp, a11y: .decorative, color: $AppTokens.text.secondary)
-                @visual_from(&decrease, .hover, .pressed, .disabled) {
-                when .hover || .pressed { color: $AppTokens.text.primary }
-                when .disabled { color: $AppTokens.text.disabled }
-            }
+            Icon(glyph: $Icons.minus, size: 0.875rem)
         }
         text &editor(
             "",
@@ -81,32 +80,30 @@ component NumberEditor(
         ) @wire(headless::DragNumber::Input) as export part input: Skin<Paint, Typography> {
             when invalid { aria_invalid: true }
         }
-        row &increase(
+        row(
             key: "number_increase",
             skin: NumberStepSkin(coarse: $env.pointer_coarse),
             hit: .opaque,
             a11y_label: t("fret-ui-app-number-field-increase", args: { label: label }),
         ) @wire(headless::DragNumber::Increase) as export part increase: Skin<Paint> {
-            icon($Icons.plus, size: 16dp, a11y: .decorative, color: $AppTokens.text.secondary)
-                @visual_from(&increase, .hover, .pressed, .disabled) {
-                when .hover || .pressed { color: $AppTokens.text.primary }
-                when .disabled { color: $AppTokens.text.disabled }
-            }
+            Icon(glyph: $Icons.plus, size: 0.875rem)
         }
         slot suffix
     }
 }
 
-skin NumberStepSkin(coarse: Bool) {
+export skin NumberStepSkin(coarse: Bool = false) {
     ...FocusOutlineSkin
-    size: app_target(coarse, 24dp)
+    size: max(app_target(coarse, 24dp), 1.5rem)
     align_x: .center
     align_y: .center
-    radius: radii::radius_xs()
-    border: { width: 1px, color: #00000000 }
+    radius: radii::radius_sm()
+    corner_smoothing: radii::radius_smoothing()
+    border: { width: 1px, color: .transparent }
     color: $AppTokens.text.secondary
-    cursor: .pointer
+    cursor: .default
     ...InstantPressMotionSkin
+    when .hover || .pressed { color: $AppTokens.text.primary }
     when .pressed {
         bg: $AppTokens.surface.pressed
         border_color: $AppTokens.border.strong
@@ -123,6 +120,7 @@ export component NumberField(
     label: String = t("fret-ui-app-amount"),
     description: String = "",
     error: String = "",
+    invalid: Bool = false,
     disabled: Bool = false,
     required: Bool = false,
     required_message: String = "",
@@ -141,18 +139,19 @@ export component NumberField(
     autofocus: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    event change(Number?)
     Field &number_field(
         required: required,
         required_message: required_message,
         label: label,
         description: description,
         error: error,
+        invalid: invalid,
         disabled: disabled,
         message_mode: message_mode,
         ...root,
     ) {
-        fill(invalid) {
+        export part { root, label, description, error }
+        fill(invalid: field_invalid) {
             NumberEditor(
                 read_only: read_only,
                 value <=>? value,
@@ -167,19 +166,15 @@ export component NumberField(
                 wheel_focus_required: wheel_focus_required,
                 autofocus: autofocus,
                 label: label,
-                invalid: invalid,
+                invalid: field_invalid,
                 disabled: disabled,
             ) @visual_from(&number_field, .invalid) {
-                on change(next) => emit self::change(next)
+                export on { change }
                 export part { frame, input, decrease, increase }
-                fill prefix {
-                    slot prefix
-                }
-                fill suffix {
-                    slot suffix
-                }
+                fill prefix => slot prefix
+                fill suffix => slot suffix
             }
         }
-        fill error => slot
+        fill error => slot error
     }
 }

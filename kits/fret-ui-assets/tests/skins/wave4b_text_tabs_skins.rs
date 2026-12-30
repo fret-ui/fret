@@ -376,17 +376,9 @@ NumberField(value <=> high)
                 .pseudo_state(other_boundary)
                 .contains(PseudoState::DISABLED)
         );
-        let icon_color = |button| {
-            ui.tree
-                .style(ui.tree.children(button)[0])
-                .unwrap()
-                .text_color
-        };
+        let icon_color = |button| ui.tree.node_foreground(ui.tree.children(button)[0]);
         assert_ne!(icon_color(enabled), icon_color(disabled));
-        assert_eq!(
-            icon_color(disabled),
-            ui.tree.style(disabled).unwrap().text_color
-        );
+        assert_eq!(icon_color(disabled), ui.tree.node_foreground(disabled));
     }
 }
 
