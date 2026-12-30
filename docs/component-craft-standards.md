@@ -29,6 +29,27 @@ never steals clicks or focus from enclosing triggers.
 
 ### Motion Cadence & Presence
 
+- Select motion strictly across Fret's three layout-safe tiers rather than
+  attempting per-frame CSS-style width/height transitions:
+  1. **Tier 1 — Paint & composite `@transition`** (`skin`, node, `@mod`): only
+     the 16 non-layout channels (`opacity`, colors, `box_shadow`, `transform`
+     components). Use for press/hover/focus feedback, checkmark/rating
+     micro-motion (`100ms`–`120ms`), and `phase: .enter`/`.exit` presence
+     (`Alert`/`Tag` fade-scale exit, `ActionBar` edge slide).
+  2. **Tier 2 — Target-layout `@flip(duration: ..., mode: .redraw)`** (component
+     nodes only; forbidden in `skin` and `@mod`): Taffy solves the target box
+     once (supporting `.fit`, `1fr`, `%`, and `clamp(...)`) while paint-time
+     projection interpolates bounds and translates children without stretching
+     or per-frame reflow. Prefer for active indicators (`Tabs`,
+     `SegmentedControl`, `DockTabBar`), reordered items, and self-contained box
+     size shifts.
+  3. **Tier 3 — Natural-extent clip-reveal** (`UiTree::set_reveal_start_extent`
+     / `reveal_natural_extent` spring owned by headless controllers): use when
+     collapsing/expanding regions must push siblings continuously without
+     mid-flight text re-wrapping (`Accordion`, `Collapsible`, `AppSidebar` /
+     `SplitPane`, `Sidebar`, `InspectorSection`). Always snap at `0ms` under
+     `$env.prefers_reduced_motion` and high contrast, and keep an explicit `0ms`
+     opt-out for dense Studio workbenches.
 - Give `.pressed` immediate feedback on buttons, menu items, toggles, and tabs.
   Override any animated property that changes in the press state with a
   property-specific `@transition(prop: .bg, duration: 0ms, curve: .linear)` or

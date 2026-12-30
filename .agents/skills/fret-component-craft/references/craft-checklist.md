@@ -43,12 +43,20 @@ Run four mandatory adversarial probes.
 
 ## Motion, Idle Quiescence & Verification
 
+Choose the lowest motion tier that expresses the transition without triggering per-frame layout reflow or mid-flight text re-wrapping:
+
+1. **Tier 1 — Paint & Composite `@transition` (`skin`, node, `@mod`)**: Strictly restricted to the 16 layout-free channels (`opacity`, `bg`, `border_color`, `tint`, `box_shadow`, `color`, `transform`, `x`, `y`, `rotate`, `scale`, `scale_x`, `scale_y`, `pivot`, `origin_x`, `origin_y`). Never attempt layout properties (`.w`/`.h`/`.pad`/`.gap` -> `E212`). Use for press/hover/focus colors, micro-scales (`Checkbox`/`Radio` check-mark pop-in, `Rating` star feedback), opacity/transform enter & exit (`Alert`/`Tag` exit, `ActionBar` slide-in), and overlay transitions.
+2. **Tier 2 — Target-Layout `@flip(duration: ..., mode: .redraw)` (component node only; forbidden in `skin` and `@mod`)**: Taffy solves the final layout once (supporting `.fit`, `1fr`, `%`, and `clamp(...)` seamlessly) and interpolates painted bounds + child translation with zero per-frame reflow and zero text/corner stretching. Prefer for shared-element indicators (`Tabs`, `SegmentedControl`, `DockTabBar`), list/chip reorder (`Sortable`, `Combobox`), badge/chip width adjustments, and self-contained box geometry shifts.
+3. **Tier 3 — Natural-Extent Clip-Reveal (controller-owned `reveal_start_extent` / `reveal_natural_extent` spring)**: Reserve exclusively for collapsing/expanding regions where siblings must push/follow continuously AND inner content must keep its natural width/height without re-wrapping mid-flight (`Accordion`, `Collapsible`, `AppSidebar` / `SplitPane`, `Sidebar`, `InspectorSection`). Always obey `$env.prefers_reduced_motion` / high contrast (`0ms` snap), use critically damped `~160ms`–`200ms` curves (`damping 1.0`, zero bounce), and allow `0ms` opt-out for power-user workbenches.
+
 | State | Default |
 |---|---|
 | Press | Immediate `0ms` feedback in `when .pressed` (`PointerLease::claim_pressed` for captured controls). |
-| Hover, border, thumb & focus | `80ms`–`120ms` `.ease_out` via `@transition`. |
-| Anchored popup | `100ms`–`150ms` opacity + subtle scale/micro-slide (`phase: .enter`/`.exit`); verify mid-exit reopen (`IS_EXITING_SNAPSHOT`). |
-| Sheet or drawer | Edge slide `200ms`–`260ms` `.ease_out` enter, `160ms`–`200ms` `.ease_in` exit; coordinated scrim/blur across nested modals. |
+| Hover, border, thumb & focus | `80ms`–`120ms` `.ease_out` via Tier 1 `@transition`. |
+| Checkmark / indicator micro-motion | `100ms`–`120ms` `.ease_out` subtle scale/opacity (`Checkbox`/`Radio` indicator, `Rating` star); instant under reduced motion. |
+| Anchored popup & floating bar | `100ms`–`160ms` opacity + subtle scale or `4dp`–`12dp` slide (`phase: .enter`/`.exit`; `ActionBar`, `Popover`, `Menu`, `Tooltip`); verify mid-exit reopen (`IS_EXITING_SNAPSHOT`). |
+| Dismissible inline (`Alert`, `Tag`) | `120ms` `phase: .exit` opacity + subtle scale (`0.96`) teardown; zero layout thrash. |
+| Sheet, drawer & collapsible chrome | Edge slide `200ms`–`260ms` `.ease_out` enter, `160ms`–`200ms` `.ease_in` exit; `AppSidebar`/`Sidebar`/`Accordion`/`Collapsible` `180ms`–`200ms` critically damped reveal (`damping 1.0`) with fixed inner extent to prevent text reflow; Studio `InspectorSection` optional `0ms` / `120ms`–`150ms`. |
 | Preferences & idle | Snap spatial motion under `$env.prefers_reduced_motion`; disable blur and raise scrim opacity under reduced transparency or high contrast. Assert `WakeDemand::Parked` for 10 consecutive settled frames (no telemetry store feedback loops). |
 
 Render resting, hover, pressed, focused, open, selected, invalid, and disabled states as applicable. Visually inspect real **RTX 4090 Vulkan** PNGs via `read_file` across Light, Dark, High Contrast, RTL, 2× scale, and coarse pointer. For official App, Studio, Game, and icon registries, mirror `registries/` byte-for-byte into `kits/fret-ui-assets/assets/` via `python3 tools/sync_registries.py` and pass `parity`, `fret api-check`, `craft_oracle`, and affected `gpu_goldens`.
