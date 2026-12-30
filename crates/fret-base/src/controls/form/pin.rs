@@ -125,6 +125,29 @@ impl PinInput {
         editor.is_live_in(tree).then_some(editor.node)
     }
 
+    fn input_projection(
+        &self,
+        writable: bool,
+        local: bool,
+        private: bool,
+        invalid: bool,
+        selected: bool,
+    ) -> Projection {
+        let mut projection = Projection::default();
+        projection
+            .pseudo
+            .set(P::READ_ONLY, !(writable || self.private_editor && local));
+        projection.pseudo.set(P::INVALID, invalid && !private);
+        projection.pseudo.set(P::SELECTED, selected && !private);
+        // Native accessibility edits need the PIN policy before Core limits the draft.
+        projection.attr("data-pin-pattern", self.pattern.as_str());
+        projection.attr(
+            "data-pin-length",
+            smol_str::format_smolstr!("{}", self.length),
+        );
+        projection
+    }
+
     fn project_slots(
         &self,
         projector: &ControlProjector,
@@ -157,6 +180,7 @@ impl PinInput {
         } else {
             edit.map_or(0..0, |edit| edit.selection())
         };
+        let range_selected = focus && !selection.is_empty() && !private;
         let caret_slot = self
             .pattern
             .slots(&text[..caret])
@@ -167,6 +191,21 @@ impl PinInput {
             .map(|(byte, g)| (byte, g.len()))
             .collect::<SmallVec<[_; MAX_PIN_LENGTH]>>()
             .into_iter();
+        if let Some(input) = input {
+            projector.project(
+                tree,
+                control.spec,
+                input,
+                Some(INPUT),
+                self.input_projection(
+                    control.writable(),
+                    control.self_backed(),
+                    private,
+                    control.issue().is_some(),
+                    range_selected,
+                ),
+            );
+        }
         let mut visible_caret_slot = None;
         for (i, slot) in control
             .parts
@@ -651,17 +690,7 @@ impl BaseRuntime {
                 set_pin_secret(tree, input, false);
             }
             tree.set_control_focus_mode(input, Some(FocusMode::All));
-            let mut projection = Projection::default();
-            projection
-                .pseudo
-                .set(P::READ_ONLY, !(writable || pin.private_editor && local));
-            projection.pseudo.set(P::INVALID, invalid && !private);
-            // Native accessibility edits need the PIN policy before Core limits the draft.
-            projection.attr("data-pin-pattern", pin.pattern.as_str());
-            projection.attr(
-                "data-pin-length",
-                smol_str::format_smolstr!("{}", pin.length),
-            );
+            let projection = pin.input_projection(writable, local, private, invalid, false);
             projector.project(tree, control.spec, input, Some(INPUT), projection);
             if !pin.private_editor && pin.queued.is_none() {
                 let composing = tree.text_commit_is_ime(input);

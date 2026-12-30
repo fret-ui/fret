@@ -61,20 +61,39 @@ mod virtual_list;
 fn binary_reload_fixtures_match_their_sources() {
     use fret_data::{patch::CompiledModule, runtime::FretBundle};
 
+    let fixtures_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let original = include_str!("../fixtures/bundle_reload.fret").replace("\r\n", "\n");
     let structure = include_str!("../fixtures/bundle_reload_structure.fret").replace("\r\n", "\n");
     let reparent = include_str!("../fixtures/bundle_reload_reparent.fret").replace("\r\n", "\n");
     let layer = include_str!("../fixtures/bundle_reload_layer.fret").replace("\r\n", "\n");
-    for (source, bytes) in [
-        (original.clone(), bundle_reload::ORIGINAL),
+    for (name, source, bytes) in [
         (
+            "bundle_reload.fretb",
+            original.clone(),
+            bundle_reload::ORIGINAL,
+        ),
+        (
+            "bundle_reload_paint.fretb",
             original.replace("opacity: 0.5", "opacity: 0.75"),
             bundle_reload::PAINT,
         ),
-        (structure, bundle_reload::STRUCTURE),
-        (reparent, bundle_reload::REPARENT),
-        (layer.clone(), bundle_reload::LAYER),
         (
+            "bundle_reload_structure.fretb",
+            structure,
+            bundle_reload::STRUCTURE,
+        ),
+        (
+            "bundle_reload_reparent.fretb",
+            reparent,
+            bundle_reload::REPARENT,
+        ),
+        (
+            "bundle_reload_layer.fretb",
+            layer.clone(),
+            bundle_reload::LAYER,
+        ),
+        (
+            "bundle_reload_layer_closed.fretb",
             layer
                 .replace("open: open", "open: false")
                 .replace("\"Open\"", "\"Updated\""),
@@ -83,6 +102,10 @@ fn binary_reload_fixtures_match_their_sources() {
     ] {
         let image = FretBundle::compile_single_module(&source).unwrap();
         let module = CompiledModule::from_verified_bundle(image, fret_base::CONTROL_TAGS).unwrap();
-        assert!(module.fretb_bytes() == Some(bytes));
+        if std::env::var_os("FRET_UPDATE_FIXTURES").is_some() {
+            std::fs::write(fixtures_dir.join(name), module.fretb_bytes().unwrap()).unwrap();
+            continue;
+        }
+        assert!(module.fretb_bytes() == Some(bytes), "{name}");
     }
 }

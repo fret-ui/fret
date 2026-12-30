@@ -20,7 +20,7 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
         (HoldButton, None) => &["active"],
         (TextEdit, None) => &["invalid"],
         (Field, None | Some("input" | "error")) | (Fieldset | Form, None) => &["invalid"],
-        (PinInput, Some("input")) => &["invalid"],
+        (PinInput, Some("input")) => &["invalid", "selected"],
         (PinInput, Some("caret")) => &["active"],
         (PinInput, Some("slot")) => &["active", "selected"],
         (DragNumber, None | Some("input" | "handle" | "decrease" | "increase")) => {

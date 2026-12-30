@@ -143,7 +143,7 @@ pub(crate) const PIN_INPUT: ControlSpec = ControlSpec {
         project(
             Some(INPUT),
             Role::TextInput,
-            P::READ_ONLY.union(P::INVALID),
+            P::READ_ONLY.union(P::INVALID).union(P::SELECTED),
             &["data-pin-pattern", "data-pin-length"],
         ),
         project(Some(CARET), Role::Auto, P::empty(), &["data-active"]),

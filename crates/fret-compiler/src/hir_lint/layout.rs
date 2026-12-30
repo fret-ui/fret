@@ -377,6 +377,10 @@ impl Walk<'_> {
             }
         }
         if text
+            && !matches!(
+                control,
+                Some(Controller::ScrollArea | Controller::ScrollBar)
+            )
             && matches!(
                 tag,
                 "col"

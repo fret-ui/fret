@@ -906,7 +906,7 @@ fn controller_schema_matches_runtime() {
     for spec in CONTROL_SPECS.iter() {
         bytes.extend_from_slice(format!("{:?}", spec.projections).as_bytes());
     }
-    assert_eq!(fret_compiler::blake3_64(&bytes), 17768667220986118875);
+    assert_eq!(fret_compiler::blake3_64(&bytes), 13122017399297711443);
     for (c, r) in [(0, 0), (1, 0), (0, 1), (30, 1), (255, 1), (26, 7)] {
         assert!(WireRole::from_ids(c, r).is_none());
     }

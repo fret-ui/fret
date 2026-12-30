@@ -436,8 +436,12 @@ export component Main() {
         assert_eq!(style.background.a, 1.0);
         let children = scene.tree.children(avatar);
         assert_eq!(children.len(), count);
-        assert_eq!(scene.mount.part(children[0]), Some("initials"));
+        assert_eq!(scene.mount.part(children[0]), Some("fallback"));
         assert!(scene.tree.eligibility(children[0]).is_painted());
+        let fallback_children = scene.tree.children(children[0]);
+        assert_eq!(fallback_children.len(), 1);
+        assert_eq!(scene.mount.part(fallback_children[0]), Some("initials"));
+        assert!(scene.tree.eligibility(fallback_children[0]).is_painted());
         if count == 2 {
             assert_eq!(scene.mount.part(children[1]), Some("image"));
         }

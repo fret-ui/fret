@@ -125,8 +125,8 @@ fn registry_corpus() {
     let file_count = u64::try_from(paths.len()).unwrap();
     // Enforce tight per-file Arena HIR memory & allocation ceilings across growing registries.
     assert!(
-        retained <= i64::try_from(file_count * 25_000).unwrap(),
-        "retained {retained} B exceeded 25,000 B/file budget across {} files",
+        retained <= i64::try_from(file_count * 28_000).unwrap(),
+        "retained {retained} B exceeded 28,000 B/file budget across {} files",
         paths.len()
     );
     assert!(

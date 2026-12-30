@@ -14,11 +14,11 @@ use fret_tooling::oracle::{
     CoverageLimit, FocusBaseline, LayoutInput, LayoutInspection, LayoutIssueKind, LayoutPolicy,
     Measurements, MixedChannelScrubObservation, ModalExitProbe, OracleFinding, OracleReport,
     OracleStatus, OracleVerdict, ProportionalLockObservation, TextScaleSample, ValidationCue,
-    ValidationFrame, WakeObservation, inspect_focus, inspect_high_contrast_disabled, inspect_idle,
-    inspect_layout, inspect_mixed_channel_step, inspect_proportional_lock, inspect_resting_border,
-    inspect_stale_modal_backdrop, inspect_text_scale, inspect_text_scale_glyph_coverage,
-    inspect_text_scale_overlay_focus, inspect_text_scale_overlay_tail_glyphs,
-    inspect_validation_persistence, inspect_wake_pair,
+    ValidationFrame, WakeObservation, inspect_drawlist_focus, inspect_focus,
+    inspect_high_contrast_disabled, inspect_idle, inspect_layout, inspect_mixed_channel_step,
+    inspect_proportional_lock, inspect_resting_border, inspect_stale_modal_backdrop,
+    inspect_text_scale, inspect_text_scale_glyph_coverage, inspect_text_scale_overlay_focus,
+    inspect_text_scale_overlay_tail_glyphs, inspect_validation_persistence, inspect_wake_pair,
 };
 
 #[test]
@@ -1337,4 +1337,174 @@ fn app_resting_border_uses_linear_compositing_and_its_own_range() {
             .verdict,
         OracleVerdict::Fail
     );
+}
+
+#[test]
+fn transparent_proxy_input_attributes_focus_ring_on_overlapping_slot() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        sized(160.0, 60.0).with(|style| {
+            style.flex_direction = FlexDirection::Row;
+            style.padding.left = Some(Length::Px(12.0));
+            style.padding.top = Length::Px(12.0);
+            style.gap = Length::Px(16.0);
+        }),
+    );
+    let group = tree.spawn(
+        NodeKind::Box,
+        sized(80.0, 32.0).with(|style| {
+            style.flex_direction = FlexDirection::Row;
+        }),
+    );
+    let slot = tree.spawn(
+        NodeKind::Box,
+        sized(32.0, 32.0).with(|style| {
+            style.background = Color::from_srgb8(24, 24, 28, 255);
+            style.border_width = 1.0;
+            style.border_color = Color::from_srgb8(80, 80, 90, 255);
+        }),
+    );
+    let proxy = tree.spawn(
+        NodeKind::Box,
+        sized(80.0, 32.0).with(|style| {
+            style.margin.left = Some(Length::Px(-32.0));
+            style.opacity = 0.0;
+            style.focus_mode = FocusMode::All;
+        }),
+    );
+    let bystander = tree.spawn(
+        NodeKind::Box,
+        sized(24.0, 32.0).with(|style| {
+            style.background = Color::from_srgb8(24, 24, 28, 255);
+        }),
+    );
+    tree.append_child(root, group).unwrap();
+    tree.append_child(root, bystander).unwrap();
+    tree.append_child(group, slot).unwrap();
+    tree.append_child(group, proxy).unwrap();
+    tree.layout(
+        LayoutPass::new(ViewportMetrics::new([160.0, 60.0])).for_root(root, RootSizing::Surface),
+    );
+    assert!(
+        tree.visual_bounds(slot)
+            .unwrap()
+            .intersection(tree.visual_bounds(proxy).unwrap())
+            .is_some()
+    );
+    assert!(
+        tree.visual_bounds(bystander)
+            .unwrap()
+            .intersection(tree.visual_bounds(proxy).unwrap())
+            .is_none()
+    );
+
+    let baseline = FocusBaseline::capture(&tree, tree.node_ids());
+    let mut paint = PaintCache::new();
+    paint.enable_damage_tracking();
+    let mut text = TextLayoutCache::new();
+    let mut resting = DrawList::new();
+    extract_draw_list(&tree, root, &mut text, &mut paint, 1.0, &mut resting);
+
+    let _ = tree.dispatch(
+        root,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Tab, Default::default()),
+            repeat: false,
+        },
+        Default::default(),
+    );
+    assert_eq!(tree.focused(), Some(proxy));
+    assert!(tree.focus_visible());
+
+    let surface = Rect::new(0.0, 0.0, 160.0, 60.0);
+    // Neither the group nor any overlapping slot painted a ring yet -> Fail.
+    let mut focused = DrawList::new();
+    extract_draw_list(&tree, root, &mut text, &mut paint, 1.0, &mut focused);
+    assert_eq!(
+        inspect_focus(&tree, root, surface, &baseline, &paint, Color::BLACK)
+            .unwrap()
+            .verdict,
+        OracleVerdict::Fail
+    );
+    assert_eq!(
+        inspect_drawlist_focus(
+            &tree,
+            root,
+            surface,
+            &resting,
+            &focused,
+            &paint,
+            Color::BLACK
+        )
+        .unwrap()
+        .verdict,
+        OracleVerdict::Fail
+    );
+
+    // Painting a ring on a non-overlapping outside sibling must still Fail.
+    tree.node_mut(bystander)
+        .unwrap()
+        .edit_style(|style| {
+            style.decoration = Some(QuadDecoration::default().with(|d| {
+                d.ring_width = 2.0;
+                d.ring_color = Color::WHITE;
+            }));
+        })
+        .unwrap();
+    extract_draw_list(&tree, root, &mut text, &mut paint, 1.0, &mut focused);
+    assert_eq!(
+        inspect_focus(&tree, root, surface, &baseline, &paint, Color::BLACK)
+            .unwrap()
+            .verdict,
+        OracleVerdict::Fail
+    );
+
+    // Painting the ring on the overlapping slot inside the proxy's group -> Pass!
+    tree.node_mut(slot)
+        .unwrap()
+        .edit_style(|style| {
+            style.decoration = Some(QuadDecoration::default().with(|d| {
+                d.ring_width = 2.0;
+                d.ring_color = Color::WHITE;
+            }));
+        })
+        .unwrap();
+    extract_draw_list(&tree, root, &mut text, &mut paint, 1.0, &mut focused);
+    let style_finding =
+        inspect_focus(&tree, root, surface, &baseline, &paint, Color::BLACK).unwrap();
+    assert_eq!(
+        style_finding.verdict,
+        OracleVerdict::Pass,
+        "{style_finding:?}"
+    );
+    assert!(matches!(
+        style_finding.measurements,
+        Measurements::Focus {
+            indicator_node_id: Some(id),
+            ..
+        } if id == slot
+    ));
+    let draw_finding = inspect_drawlist_focus(
+        &tree,
+        root,
+        surface,
+        &resting,
+        &focused,
+        &paint,
+        Color::BLACK,
+    )
+    .unwrap();
+    assert_eq!(
+        draw_finding.verdict,
+        OracleVerdict::Pass,
+        "{draw_finding:?}"
+    );
+    assert!(matches!(
+        draw_finding.measurements,
+        Measurements::Focus {
+            indicator_node_id: Some(id),
+            ..
+        } if id == slot
+    ));
 }

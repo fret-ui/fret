@@ -317,8 +317,10 @@ export component Avatar(
         AvatarFallback(initials: initials) {
             export part { fallback, initials }
         }
-        AvatarImage(texture: texture, image_error: image_error) {
-            export part image = image
+        if !image_error && texture != null {
+            AvatarImage(texture: texture, image_error: false) {
+                export part image = image
+            }
         }
     }
 }

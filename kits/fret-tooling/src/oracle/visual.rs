@@ -112,17 +112,10 @@ pub fn inspect_focus(
         mapping.physical_point([0.0; 2]).map(|pixel| pixel / dpi)
     });
     let mut best: Option<Evidence> = None;
-    for owner in ancestors(tree, target).take_while(|&node| tree.interaction_root(node) == root) {
+    for owner in focus_indicator_candidates(tree, target, root) {
         let Some(style) = tree.style(owner) else {
             continue;
         };
-        if owner != target
-            && !tree
-                .pseudo_state(owner)
-                .intersects(PseudoState::FOCUS_WITHIN | PseudoState::FOCUS_VISIBLE_WITHIN)
-        {
-            continue;
-        }
         if ancestors(tree, owner)
             .any(|node| tree.style(node).is_some_and(|style| style.opacity <= 0.0))
         {
@@ -300,6 +293,61 @@ fn ring_bands(
         inset: offset < 0.0,
         uniform_backdrop: offset >= 0.0 || far <= 0.0,
     })
+}
+
+pub(super) fn focus_indicator_candidates(
+    tree: &UiTree,
+    target: NodeId,
+    root: NodeId,
+) -> Vec<NodeId> {
+    let mut owners: Vec<NodeId> = ancestors(tree, target)
+        .take_while(|&node| tree.interaction_root(node) == root)
+        .filter(|&node| {
+            node == target
+                || tree
+                    .pseudo_state(node)
+                    .intersects(PseudoState::FOCUS_WITHIN | PseudoState::FOCUS_VISIBLE_WITHIN)
+        })
+        .collect();
+    // Transparent proxy inputs (such as hidden OTP/PIN overlays) may paint their
+    // focus indicator on a visible descendant inside their immediate composite
+    // parent whose bounds intersect the proxy's hit box.
+    if tree.style(target).is_some_and(|style| style.opacity <= 0.0)
+        && !tree.layers().is_layer_root(target)
+        && let Some(parent) = tree.parent(target)
+        && tree.interaction_root(parent) == root
+        && tree
+            .pseudo_state(parent)
+            .intersects(PseudoState::FOCUS_WITHIN | PseudoState::FOCUS_VISIBLE_WITHIN)
+        && let Some(proxy_bounds) = tree.visual_bounds(target)
+        && proxy_bounds.width > 0.0
+        && proxy_bounds.height > 0.0
+    {
+        let mut stack: Vec<NodeId> = tree.children(parent).to_vec();
+        while let Some(node) = stack.pop() {
+            if node == target
+                || tree.layers().is_layer_root(node)
+                || tree.interaction_root(node) != root
+            {
+                continue;
+            }
+            let Some(style) = tree.style(node) else {
+                continue;
+            };
+            if style.opacity <= 0.0 {
+                continue;
+            }
+            if tree.visual_bounds(node).is_some_and(|bounds| {
+                bounds.width > 0.0
+                    && bounds.height > 0.0
+                    && bounds.intersection(proxy_bounds).is_some()
+            }) {
+                owners.push(node);
+            }
+            stack.extend(tree.children(node));
+        }
+    }
+    owners
 }
 
 fn ancestors(tree: &UiTree, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {

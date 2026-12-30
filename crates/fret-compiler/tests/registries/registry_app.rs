@@ -206,6 +206,7 @@ export component RegistryApp(contrast: Bool = false) {
                             AvatarImage(texture: null)
                             AvatarBadge(tone: .Success)
                         }
+                        AvatarGroupCount(count: 3)
                     }
                     Breadcrumb(items: choices, interactive: true)
                     BreadcrumbRoot(label: "Trail") {
@@ -234,7 +235,9 @@ export component RegistryApp(contrast: Bool = false) {
                     Separator(label: "Controls")
                 }
                 ButtonGroup() {
+                    ButtonGroupText(label: "Action")
                     Button(label: "Apply", variant: .Solid) { override part trigger { when .focus_visible { outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus } } } }
+                    ButtonGroupSeparator()
                     HoldButton(label: "Confirm", hold_ms: 600)
                     IconButton(icon: $Icons.settings, a11y_label: "Settings")
                 }
@@ -252,6 +255,9 @@ export component RegistryApp(contrast: Bool = false) {
                                 InputGroupAddon(align: .InlineStart) { InputGroupText(label: "https://") }
                                 InputGroupInput(value <=> text_value, placeholder: "workspace")
                                 InputGroupAddon(align: .InlineEnd) { InputGroupButton(label: "Reset", size: .Xs) }
+                            }
+                            InputGroup(orientation: .Vertical) {
+                                InputGroupTextarea(value <=> text_value, placeholder: "Release notes")
                             }
                             FieldDescription(description: "Preview host")
                             FieldError()
@@ -720,7 +726,7 @@ fn app_modules() -> Vec<String> {
 #[test]
 fn app_inventory_exports_and_format_are_canonical() {
     let modules = app_modules();
-    assert_eq!(MODULES.len(), 77);
+    assert_eq!(MODULES.len(), 81);
     assert_eq!(
         modules,
         MODULES

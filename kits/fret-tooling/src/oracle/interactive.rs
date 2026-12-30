@@ -15,7 +15,7 @@ use fret_render::{ClipPolygon, ClipShape, Color, DrawCmd, DrawList, Rect};
 
 use super::{
     CoverageLimit, Measurements, OracleFinding, OracleStatus, OracleVerdict, valid_bounds,
-    visual::{background, contrast_ratio, over},
+    visual::{background, contrast_ratio, focus_indicator_candidates, over},
     wake::WakeObservation,
 };
 
@@ -156,7 +156,8 @@ fn inspect_focus_frame(
         return None;
     }
 
-    let owners: Vec<(NodeId, Rect)> = focus_owners(tree, target, root)
+    let owners: Vec<(NodeId, Rect)> = focus_indicator_candidates(tree, target, root)
+        .into_iter()
         .filter_map(|node| {
             let bounds = tree.visual_bounds(node)?;
             (bounds.width > 0.0 && bounds.height > 0.0).then_some((node, bounds))
@@ -1669,21 +1670,6 @@ pub fn inspect_interactive_preference_replay(
         finding = finding.at(tree, node);
     }
     finding
-}
-
-fn focus_owners(tree: &UiTree, target: NodeId, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
-    std::iter::successors(Some(target), |&node| {
-        (!tree.layers().is_layer_root(node))
-            .then(|| tree.parent(node))
-            .flatten()
-    })
-    .take_while(move |&node| tree.interaction_root(node) == root)
-    .filter(move |&node| {
-        node == target
-            || tree
-                .pseudo_state(node)
-                .intersects(PseudoState::FOCUS_WITHIN | PseudoState::FOCUS_VISIBLE_WITHIN)
-    })
 }
 
 fn quad_rect_matches_owner(quad: Rect, owner: Rect) -> bool {

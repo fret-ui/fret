@@ -478,6 +478,20 @@ pub(crate) fn preference_override(b: &BodyHir, e: ExprId) -> bool {
 }
 
 const DISABLED: u32 = fret_loader::PseudoStateMask::DISABLED;
+// Only transient interaction states are implicitly suppressed while disabled.
+// Persistent model, validation, disclosure, lifecycle, and structural states
+// (such as .checked, .indeterminate, .selected, .invalid, .open, .first_item)
+// remain active under .disabled while Tier 2 `when .disabled` rules win on
+// overlapping properties.
+const TRANSIENT_INTERACTIVE: u32 = fret_loader::PseudoStateMask::HOVERED
+    | fret_loader::PseudoStateMask::ACTIVE
+    | fret_loader::PseudoStateMask::FOCUSED
+    | fret_loader::PseudoStateMask::FOCUS_VISIBLE
+    | fret_loader::PseudoStateMask::FOCUS_WITHIN
+    | fret_loader::PseudoStateMask::FOCUS_VISIBLE_WITHIN
+    | fret_loader::PseudoStateMask::DRAG_OVER
+    | fret_loader::PseudoStateMask::DRAGGING
+    | fret_loader::PseudoStateMask::RESIZING;
 // Compiler-only axes never enter PseudoStateMask.
 pub(crate) const RTL: u32 = 1 << 24;
 pub(crate) const PREFERENCE: u32 = 1 << 25;
@@ -491,9 +505,8 @@ pub(crate) struct Cascade {
 }
 impl Cascade {
     pub fn child(self, mask: u32, enabled_only: bool, preference_override: bool) -> Self {
-        use fret_loader::PseudoStateMask as P;
         let explicit_disabled = self.explicit_disabled || mask & DISABLED != 0;
-        let interactive = mask & !(RTL | PREFERENCE | DISABLED | P::FIRST_ITEM | P::LAST_ITEM) != 0;
+        let interactive = mask & TRANSIENT_INTERACTIVE != 0;
         let tier = if mask & PREFERENCE != 0 && preference_override {
             3
         } else if mask & DISABLED != 0 && !enabled_only {

@@ -762,17 +762,23 @@ fn all_pseudo_receivers_use_rom_bit_order() {
         let lut = db.theme_skin_lut(p).unwrap();
         let table = lut.states.values().next().unwrap();
         let bit = 1u32 << index;
+        // Only the 9 transient interaction bits (hover, pressed, focused, focus_visible,
+        // drop_target, focus_within, focus_visible_within, dragging, resizing) trigger
+        // `auto_disabled_gate`; persistent model, validation, disclosure, lifecycle, and
+        // structural bits stay active under `.disabled`.
+        let auto_gated = matches!(index, 0 | 1 | 2 | 3 | 5 | 8 | 15 | 20 | 21);
         assert_eq!(
             table.pseudo_mask,
-            if index >= 22 {
-                bit
-            } else {
+            if auto_gated {
                 bit | fret_loader::PseudoStateMask::DISABLED
-            }
+            } else {
+                bit
+            },
+            "{name}"
         );
         assert_eq!(
             table.row_for(0, bit | 16).unwrap().is_empty(),
-            index < 22 && index != 4,
+            auto_gated,
             "{name}"
         );
         assert_eq!(table.row_for(0, bit).unwrap(), [(0, false)], "{name}");
@@ -1126,4 +1132,49 @@ export component App() { BadWrap() }
 "#,
         Some("E411"),
     );
+}
+
+#[test]
+fn auto_disabled_gate_preserves_model_states_and_gates_transient_interactions() {
+    let src = r#"
+skin ChoiceMark {
+    opacity: 0.0
+    bg: #ffffff
+    when .checked {
+        opacity: 1.0
+        bg: #111111
+    }
+    when .hover {
+        bg: #222222
+    }
+    when .checked && .hover {
+        bg: #333333
+    }
+    when .disabled {
+        bg: #888888
+    }
+}
+export component App() {
+    row(skin: ChoiceMark)
+}
+"#;
+    let (mut db, p, f) = project(src);
+    let sema = db.module_semantics(f).unwrap();
+    let errors: Vec<_> = sema
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let lut = db.theme_skin_lut(p).unwrap();
+    let skin_owner = db
+        .module_scope(f)
+        .unwrap()
+        .resolve("ChoiceMark")
+        .unwrap()
+        .owner;
+    let table = lut.states.get(&skin_owner).expect("ChoiceMark LUT");
+    // Guard order: 0=.checked, 1=.hover, 2=.checked && .hover, 3=.disabled
+    assert_eq!(table.auto_disabled_gate, vec![false, true, true, false]);
+    assert_eq!(table.tiers, vec![1, 1, 1, 2]);
 }

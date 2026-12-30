@@ -43,6 +43,7 @@ struct TextSample {
     presented: bool,
     editor: bool,
     deferred_to_scroll: bool,
+    overflowed_scroll_tail: bool,
     glyphs: GlyphCoverage,
 }
 
@@ -164,6 +165,7 @@ impl TextScaleSample {
                     presented: presented.contains(&(node, ppem)),
                     editor: tree.text_edit(node).is_some(),
                     deferred_to_scroll: rem && off_scrollport(tree, node),
+                    overflowed_scroll_tail: rem && overflowed_scroll_tail(tree, node),
                     glyphs: glyphs.get(&node).copied().unwrap_or_default(),
                 },
             );
@@ -359,6 +361,52 @@ fn off_scrollport(tree: &UiTree, node: NodeId) -> bool {
     })
 }
 
+fn overflowed_scroll_tail(tree: &UiTree, node: NodeId) -> bool {
+    let Some(bounds) = tree.visual_bounds(node) else {
+        return false;
+    };
+    successors(Some(node), |&ancestor| {
+        tree.parent(ancestor)
+            .filter(|_| !tree.layers().is_layer_root(ancestor))
+    })
+    .skip(1)
+    .any(|ancestor| {
+        let limit = tree.scroll_limit(ancestor);
+        let offset = tree.scroll_offset(ancestor);
+        limit.iter().any(|range| range.abs() > 0.5)
+            && surface_scroll_viewport(tree, ancestor).is_some_and(|clip| {
+                [
+                    (
+                        [
+                            bounds.x,
+                            bounds.x + bounds.width,
+                            clip.x,
+                            clip.x + clip.width,
+                        ],
+                        limit[0],
+                        offset[0],
+                    ),
+                    (
+                        [
+                            bounds.y,
+                            bounds.y + bounds.height,
+                            clip.y,
+                            clip.y + clip.height,
+                        ],
+                        limit[1],
+                        offset[1],
+                    ),
+                ]
+                .into_iter()
+                .any(|([start, end, near, far], range, scroll)| {
+                    scroll.abs() <= 0.5
+                        && ((range > 0.5 && start >= near - 0.5 && end > far + 0.5)
+                            || (range < -0.5 && end <= far + 0.5 && start < near - 0.5))
+                })
+            })
+    })
+}
+
 fn node_path(tree: &UiTree, root: NodeId, mut node: NodeId) -> Option<NodePath> {
     let mut path = Vec::new();
     while node != root {
@@ -399,7 +447,7 @@ pub fn inspect_text_scale(
     {
         expected_sizes += 1;
         let matched = scaled.nodes.get(path).filter(|after| {
-            (after.presented || after.deferred_to_scroll)
+            (after.presented || after.overflowed_scroll_tail)
                 && after.ppem > before.ppem
                 && before
                     .ppem
@@ -615,6 +663,7 @@ mod tests {
                     presented: true,
                     editor: false,
                     deferred_to_scroll: false,
+                    overflowed_scroll_tail: false,
                     glyphs: GlyphCoverage::default(),
                 },
             )]),
