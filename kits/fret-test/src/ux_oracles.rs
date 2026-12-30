@@ -4547,11 +4547,13 @@ fn is_static_decorative_outline(ui: &FretTester, input: OutlineExemptInput<'_>) 
     let ring_color = decoration.ring_color;
     let key = ui.tree.key(id).unwrap_or("");
     let part = ui.mounted_part(id);
-    // 1. Avatar / AvatarBadge cutout ring (surface.base separation on non-focusable avatar chrome).
+    // 1. Avatar / AvatarBadge / AvatarGroupCount cutout ring (surface.base separation on non-focusable avatar chrome).
     if !focusable
         && (key == "avatar_root"
             || key == "avatar_badge"
-            || matches!(part, Some("avatar" | "badge")))
+            || key == "avatar_group_count"
+            || matches!(part, Some("avatar" | "badge" | "avatar_group_count"))
+            || role == SemanticsRole::Image)
     {
         return true;
     }

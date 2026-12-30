@@ -2249,10 +2249,14 @@ impl<'a> Build<'a> {
             .get(owner.id, index)
             .cloned()
             .unwrap_or_default();
+        let own_controller = controller
+            .and_then(|name| crate::schema::registered_tag(&self.mount.bundle.tags, name))
+            .map(|spec| spec.wire_id())
+            .filter(|&id| id != 0);
         for &(instance, directive) in site.root_directives.iter().rev() {
             let owner = &self.mount.bundle.rom.owners[&self.mount.bundle.instances[instance].owner];
             if let Some(outer) = self.mount.bundle.rom.attachments.get(owner.id, directive) {
-                metadata.merge(outer)?;
+                metadata.merge(outer, own_controller)?;
                 continue;
             }
             collect_directive(

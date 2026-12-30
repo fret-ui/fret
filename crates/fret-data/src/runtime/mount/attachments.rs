@@ -29,18 +29,63 @@ struct Watch {
 impl Site {
     pub(super) fn has_bindings(&self) -> bool {
         self.portal
+            || self.multi_role.is_some()
             || !self.patches.is_empty()
             || !self.providers.is_empty()
             || !self.consumers.is_empty()
     }
-    pub(super) fn merge(&mut self, other: &Self) -> Result<(), LoadError> {
+    pub(super) fn merge(
+        &mut self,
+        other: &Self,
+        own_controller: Option<u8>,
+    ) -> Result<(), LoadError> {
         self.group |= other.group;
         self.portal |= other.portal;
         self.patches.extend_from_slice(&other.patches);
-        self.attach(other.wire)?;
+        if let Some(multi) = other.multi_role {
+            self.attach_multi_role(multi)?;
+        }
+        self.merge_wire(other.wire, own_controller)?;
         self.providers.extend_from_slice(&other.providers);
         self.consumers.extend_from_slice(&other.consumers);
         Ok(())
+    }
+    fn attach_multi_role(&mut self, wire: WireAttachment) -> Result<(), LoadError> {
+        if wire.is_present() {
+            if self.multi_role.is_some_and(|existing| existing != wire) {
+                return Err(INVALID);
+            }
+            self.multi_role = Some(wire);
+        }
+        Ok(())
+    }
+    fn merge_wire(
+        &mut self,
+        wire: WireAttachment,
+        own_controller: Option<u8>,
+    ) -> Result<(), LoadError> {
+        if !wire.is_present() || self.wire == wire {
+            return Ok(());
+        }
+        if !self.wire.is_present() {
+            self.wire = wire;
+            return Ok(());
+        }
+        // A wrapper control's concrete root can participate in one enclosing controller role
+        // (`self.wire` -> `part_name`) while keeping its own wrapped controller role
+        // (`self.multi_role` -> `self_part`), matching `KitMultiRole`.
+        if own_controller == Some(self.wire.controller_id())
+            && wire.controller_id() != self.wire.controller_id()
+        {
+            let self_wire = std::mem::replace(&mut self.wire, wire);
+            return self.attach_multi_role(self_wire);
+        }
+        if own_controller == Some(wire.controller_id())
+            && self.wire.controller_id() != wire.controller_id()
+        {
+            return self.attach_multi_role(wire);
+        }
+        Err(INVALID)
     }
     fn attach(&mut self, wire: WireAttachment) -> Result<(), LoadError> {
         if wire.is_present() {
@@ -520,6 +565,9 @@ impl MountedBundle {
             && next.bundle.nodes[new].wire.is_present()
             && self.bundle.nodes[old].wire != next.bundle.nodes[new].wire
         {
+            return false;
+        }
+        if left.and_then(|s| s.multi_role) != right.and_then(|s| s.multi_role) {
             return false;
         }
         if left.is_none() && right.is_none() && self.bundle.nodes[old].wire.is_absent() {

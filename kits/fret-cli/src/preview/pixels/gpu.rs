@@ -53,10 +53,35 @@ pub(super) fn rasterize(
     });
     let view = target.create_view(&Default::default());
     let mut renderer = WgpuUiRenderer::new(&device, &adapter)?;
+    renderer.set_max_new_glyphs_per_frame(std::num::NonZeroU32::MAX);
     let mut state = renderer.create_pass_state();
     state.set_glyph_display_transfer(ColorTransfer::Srgb);
-    let initial =
+    let mut initial =
         renderer.prepare_with_resolver(&mut state, &queue, list, TARGET, surface, text)?;
+    let mut stalled_passes = 0u8;
+    for _ in 0..64 {
+        if !state.has_deferred_glyphs() {
+            break;
+        }
+        let next =
+            renderer.prepare_with_resolver(&mut state, &queue, list, TARGET, surface, text)?;
+        initial.atlas_upload_bytes = initial
+            .atlas_upload_bytes
+            .saturating_add(next.atlas_upload_bytes);
+        initial.atlas_uploads = initial.atlas_uploads.saturating_add(next.atlas_uploads);
+        initial.instance_upload_bytes = initial
+            .instance_upload_bytes
+            .saturating_add(next.instance_upload_bytes);
+        if next.atlas_rasterizations == 0 && next.glyph_evictions == 0 && next.reclaimed_tiles == 0
+        {
+            stalled_passes += 1;
+            if stalled_passes >= 2 {
+                break;
+            }
+        } else {
+            stalled_passes = 0;
+        }
+    }
     let mut encoder = device.create_command_encoder(&Default::default());
     record_frame(&renderer, &mut state, &mut encoder, &view, [width, height])?;
     let warmed = if settled && report.metrics.is_some() {

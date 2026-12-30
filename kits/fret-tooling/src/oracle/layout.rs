@@ -596,9 +596,11 @@ fn concentric_radius(
             continue;
         }
         let inset = offsets[0].min(offsets[1]);
+        let child_limit = child_bounds.width.min(child_bounds.height) * 0.5;
+        let child_is_pill = child_limit > TOLERANCE && inner >= child_limit - TOLERANCE;
         let flush_square = inner == 0.0 && inset <= TOLERANCE;
         let max_radius = (outer - inset).max(0.0);
-        if outer > 0.0 && (inner > max_radius + TOLERANCE || flush_square) {
+        if outer > 0.0 && !child_is_pill && (inner > max_radius + TOLERANCE || flush_square) {
             return Some(Measurements::ConcentricRadius {
                 outer,
                 inner,

@@ -39,7 +39,7 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
                 | "vertical_thumb",
             ),
         ) => &["active", "invalid"],
-        (Meter, None | Some("fill" | "reading")) | (Listbox, None) => &["invalid"],
+        (Meter, None | Some("fill" | "value")) | (Listbox, None) => &["invalid"],
         (Select | Combobox | Autocomplete | CommandPalette, None | Some("trigger" | "content"))
         | (Autocomplete | CommandPalette, Some("input"))
         | (CommandPalette, Some("results")) => &["open", "invalid"],
