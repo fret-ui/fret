@@ -493,3 +493,588 @@ export component Main() {
     assert_eq!(mount.named_node("swatch"), Some(swatch));
     assert_eq!(background(&tree, swatch), BLUE);
 }
+
+#[test]
+fn sparse_root_patch_is_atomic_and_only_relayouts_geometry_readers() {
+    use fret_data::HostThemePatch;
+    let source = r##"@fret(1)
+tokens Palette { accent: Color = #000000; span: Length = 12px; font: Length = 14px; ratio: Number = 1.0; enabled: Bool = false; alias: Color = #ffffff }
+theme base for Palette { accent = #ff0000 }
+theme panel for Palette { accent = #00ff00 }
+export component Main() {
+    col {
+        frame &global(bg: $Palette.accent, w: $Palette.span, h: 10px, opacity: $Palette.ratio)
+        text &label("Theme", font_size: $Palette.font)
+        frame &local(bg: $Palette.accent) @theme(apply: panel)
+        frame &patched(bg: $Palette.accent) @theme(patch: {$Palette.accent: #ffffff})
+        frame &alias(bg: $Palette.alias) @theme(patch: {$Palette.alias: $Palette.accent})
+        frame &flag(bg: $Palette.enabled ? #ffffff : #000000)
+    }
+}
+"##;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let module = fret_data::parse_blueprint(source)
+        .unwrap()
+        .compile(&[])
+        .unwrap();
+    let mut mount = module
+        .mount(&mut tree, &mut store, "Main", Default::default())
+        .unwrap();
+    let [global, local, patched, flag] =
+        ["global", "local", "patched", "flag"].map(|key| mount.named_node(key).unwrap());
+    mount
+        .set_themes(&mut tree, &mut store, ["base".into()])
+        .unwrap();
+    let pass = || LayoutPass::new(ViewportMetrics::new([400., 300.]));
+    tree.layout(pass());
+    let paint = HostThemePatch::new()
+        .with_color("$Palette.accent", RED)
+        .with_color("Palette.accent", BLUE);
+    assert_eq!(paint.len(), 1);
+    mount
+        .set_theme_patch(&mut tree, &mut store, paint.clone())
+        .unwrap();
+    assert_eq!(
+        [global, local, patched].map(|id| background(&tree, id)),
+        [BLUE, GREEN, Color::WHITE]
+    );
+    assert!(!tree.needs_layout(&pass()));
+    let alias = mount.named_node("alias").unwrap();
+    assert_eq!(background(&tree, alias), BLUE);
+    assert_eq!(
+        fret_data::ReadScopedPath::<UiValue>::token("Palette.alias", None)
+            .get_at(&store, &mount, alias),
+        Some(&UiValue::Color(BLUE))
+    );
+    assert_eq!(
+        fret_data::ReadScopedPath::<UiValue>::token("Palette.accent", None).get(&store, &mount),
+        Some(&UiValue::Color(BLUE))
+    );
+    for key in [
+        "Palette.unknown",
+        "$view.hud_scale",
+        "$env.prefers_high_contrast",
+        "Palette.span",
+    ] {
+        let invalid = HostThemePatch::default()
+            .with_color("Palette.accent", GREEN)
+            .with_bool(key, true);
+        assert!(
+            mount
+                .set_theme_patch(&mut tree, &mut store, invalid)
+                .is_err()
+        );
+        assert_eq!(background(&tree, global), BLUE);
+        assert!(!tree.needs_layout(&pass()));
+    }
+    let wider = paint
+        .with_length("Palette.span", Length::Px(30.))
+        .with_number("Palette.ratio", 0.5)
+        .with_bool("Palette.enabled", true);
+    mount
+        .set_theme_patch(&mut tree, &mut store, wider.clone())
+        .unwrap();
+    assert!(tree.needs_layout(&pass()));
+    tree.layout(pass());
+    assert_eq!(
+        tree.style(global).unwrap().w,
+        Some(AxisSizing::Length(Length::Px(30.)))
+    );
+    assert_eq!(tree.style(global).unwrap().opacity, 0.5);
+    assert_eq!(background(&tree, flag), Color::WHITE);
+    mount
+        .set_theme_patch(
+            &mut tree,
+            &mut store,
+            wider.with_length("Palette.font", Length::Px(24.)),
+        )
+        .unwrap();
+    assert!(tree.needs_layout(&pass()));
+    mount.clear_theme_patch(&mut tree, &mut store).unwrap();
+    assert_eq!(background(&tree, global), RED);
+    assert_eq!(
+        tree.style(global).unwrap().w,
+        Some(AxisSizing::Length(Length::Px(12.)))
+    );
+}
+
+#[test]
+fn reload_relocates_qualified_host_keys_and_forgets_removed_or_retyped_slots() {
+    let source = r##"@fret(1)
+tokens Palette { first: Color = #000000; keep: Color = #000000; last: Color = #000000; caption: String = "default" }
+export component Main() { frame &box_node(bg: $Palette.keep); text &caption($Palette.caption) }
+"##;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let patch = fret_data::HostThemePatch::new()
+        .with_color("Palette.first", RED)
+        .with_color("Palette.keep", BLUE)
+        .with_color("Palette.last", GREEN)
+        .with_token("Palette.caption", UiValue::from("runtime text"));
+    mount.set_theme_patch(&mut tree, &mut store, patch).unwrap();
+    let next = source
+        .replace("first: Color = #000000; ", "")
+        .replace("last: Color = #000000", "last: Bool = false");
+    let again = source.replace(
+        "frame &box_node",
+        "frame &a(bg: $Palette.first); frame &b(bg: $Palette.last); frame &box_node",
+    );
+    for revised in [next, again] {
+        let next = FretBundle::compile_single_module(&revised).unwrap();
+        mount
+            .reload(&next, "Main", &mut tree, &mut store, Default::default())
+            .unwrap();
+        assert_eq!(
+            tree.text_content(mount.named_node("caption").unwrap())
+                .unwrap()
+                .as_str(),
+            "runtime text"
+        );
+        assert_eq!(
+            background(&tree, mount.named_node("box_node").unwrap()),
+            BLUE
+        );
+    }
+    for name in ["a", "b"] {
+        assert_eq!(
+            background(&tree, mount.named_node(name).unwrap()),
+            Color::BLACK
+        );
+    }
+}
+
+#[test]
+fn nested_hud_scale_updates_lexical_portals_and_sanitizes_invalid_inputs() {
+    let source = r#"@fret(1)
+extern readonly factor: Number
+export component Main() {
+    col &surface(w: 240px, h: 120px) @portal_host(space: .local, clip: .panel, modal: .local) {
+        col &scope(w: 10dp, hud_scale: factor) {
+            frame &child(w: 10dp, h: 1rem)
+            frame &nested(hud_scale: 2.0, w: 10dp, h: 1px * $view.hud_scale)
+            frame &popup(w: 10dp, h: 1px * $view.hud_scale)
+                @portal(to: &surface) @anchor_to(&opener, placement: .bottom_start, collision: .none)
+        }
+        frame &opener(w: 10dp, h: 10px)
+    }
+}
+"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let factor = store.path("factor");
+    assert!(store.set(factor, UiValue::F64(1.5)));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[factor]),
+        )
+        .unwrap();
+    for (raw, expected) in [(1.5, 1.5), (2., 2.), (0., 1.), (-1., 1.), (f64::NAN, 1.)] {
+        let _ = store.set(factor, UiValue::F64(raw));
+        mount.flush(&mut tree, &mut store).unwrap();
+        for (name, scale) in [
+            ("scope", expected),
+            ("child", expected),
+            ("nested", expected * 2.),
+            ("popup", expected),
+            ("opener", 1.),
+        ] {
+            let style = tree.style(mount.named_node(name).unwrap()).unwrap();
+            assert_eq!(
+                style.w,
+                Some(AxisSizing::Length(Length::Px(10. * scale))),
+                "{raw} {name}"
+            );
+            if name == "child" {
+                assert_eq!(style.h, Some(AxisSizing::Length(Length::Rem(scale))));
+            }
+            if matches!(name, "nested" | "popup") {
+                assert_eq!(style.h, Some(AxisSizing::Length(Length::Px(scale))));
+            }
+        }
+    }
+}
+
+#[test]
+fn pooled_rows_inherit_first_of_one_or_two_lexical_patches_above_host_density_and_tokens() {
+    for extra in ["", "frame @theme(patch: {$Palette.ink: #00ff00})"] {
+        let source = r##"@fret(1)
+tokens Palette { ink: Color = #000000; accent: Color = #000000; zoom: Number = 1.0 }
+export component Main() {
+    col(hud_scale: $Palette.zoom) @theme(patch: {$Palette.ink: #ff0000}) { col &container_node }
+    EXTRA
+}
+component Row() {
+    frame &card(bg: $Palette.ink, w: 10dp, h: 1px * $view.hud_scale)
+    frame &badge(bg: $Palette.accent)
+}
+"##
+        .replace("EXTRA", extra);
+        let module = fret_data::parse_blueprint(&source)
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = module
+            .mount(&mut tree, &mut store, "Main", Default::default())
+            .unwrap();
+        let container = mount.named_node("container_node").unwrap();
+        let mut pool = fret_data::patch::VirtualRowPool::new(module, "Row", 1, [] as [&str; 0]);
+        for (zoom, color) in [(1.5, BLUE), (2., GREEN)] {
+            let patch = fret_data::HostThemePatch::new()
+                .with_color("Palette.ink", BLUE)
+                .with_color("Palette.accent", color)
+                .with_number("Palette.zoom", zoom);
+            mount.set_theme_patch(&mut tree, &mut store, patch).unwrap();
+            pool.inherit_themes(&mut tree, &mut store, &mount, container)
+                .unwrap();
+            pool.reconcile(&mut tree, &mut store, container, [(1, &[][..])])
+                .unwrap();
+            let row = pool.row_mount(&1).unwrap();
+            let card = row.named_node("card").unwrap();
+            assert_eq!(background(&tree, card), RED);
+            assert_eq!(background(&tree, row.named_node("badge").unwrap()), color);
+            assert_eq!(
+                tree.style(card).unwrap().w,
+                Some(AxisSizing::Length(Length::Px(10. * zoom as f32)))
+            );
+            assert_eq!(
+                tree.style(card).unwrap().h,
+                Some(AxisSizing::Length(Length::Px(zoom as f32)))
+            );
+        }
+    }
+}
+
+#[test]
+fn hud_scale_reaches_component_arguments_and_event_payloads_in_the_same_flush() {
+    use fret_core::{ChangeSource, EventKind, UiAction};
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly zoom: Number
+action resize(Length)
+component Child(factor: Number) { frame(w: 1px * factor) }
+export component Main() {
+    col(hud_scale: zoom) {
+        col {
+            Child &child(factor: $view.hud_scale)
+            button &trigger { on click => emit resize(10dp) }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let zoom = store.path("zoom");
+    assert!(store.set(zoom, UiValue::F64(1.5)));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[zoom])
+                .with_actions(&["resize"]),
+        )
+        .unwrap();
+    for scale in [1.5, 2.0] {
+        let _ = store.set(zoom, UiValue::F64(scale));
+        mount.flush(&mut tree, &mut store).unwrap();
+        let child = mount.named_node("child").unwrap();
+        assert_eq!(
+            tree.style(child).unwrap().w,
+            Some(AxisSizing::Length(Length::Px(scale as f32)))
+        );
+        assert!(tree.trigger(
+            mount.named_node("trigger").unwrap(),
+            &EventKind::Click,
+            ChangeSource::Programmatic
+        ));
+        let actions: Vec<_> = store
+            .publish_frame(&mut tree, [&mut mount])
+            .unwrap()
+            .into_actions()
+            .collect();
+        assert!(
+            matches!(actions.as_slice(), [UiAction::Trigger {payload: Some(UiValue::Length(Length::Px(value))), ..}] if *value == scale as f32 * 10.),
+            "{actions:?}"
+        );
+    }
+}
+
+#[test]
+fn host_patch_numeric_domains_are_atomic() {
+    use fret_data::HostThemePatch;
+    let module = fret_data::parse_blueprint(
+        r#"@fret(1)
+tokens Palette {
+    ratio: Ratio = 0.5
+    scale: RatioScale = 1.0x
+    time: Duration = 100ms
+    count: Int = 1
+    label: String = "default"
+    width: Length = 1px
+}
+export component Main() { frame &panel(w: $Palette.width, hud_scale: 2.0) }
+"#,
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = module
+        .mount(&mut tree, &mut store, "Main", Default::default())
+        .unwrap();
+    let valid = HostThemePatch::new()
+        .with_number("Palette.ratio", 1.0)
+        .with_number("Palette.scale", 0.5)
+        .with_number("Palette.time", 0.0)
+        .with_int("Palette.count", 7)
+        .with_str("Palette.label", "active")
+        .with_dp("Palette.width", 10.0);
+    mount
+        .set_theme_patch(&mut tree, &mut store, valid.clone())
+        .unwrap();
+    for (key, value) in [
+        ("Palette.count", UiValue::I64(7)),
+        ("Palette.label", UiValue::from("active")),
+    ] {
+        assert_eq!(
+            fret_data::ReadScopedPath::<UiValue>::token(key, None).get(&store, &mount),
+            Some(&value)
+        );
+    }
+    for (key, bad) in [
+        ("Palette.ratio", -0.1),
+        ("Palette.ratio", 1.01),
+        ("Palette.scale", 0.0),
+        ("Palette.scale", -1.0),
+        ("Palette.time", -1.0),
+        ("Palette.time", f64::INFINITY),
+    ] {
+        let invalid = valid
+            .clone()
+            .with_dp("Palette.width", 20.0)
+            .with_number(key, bad);
+        assert!(
+            mount
+                .set_theme_patch(&mut tree, &mut store, invalid)
+                .is_err(),
+            "{key} {bad}"
+        );
+        assert_eq!(
+            tree.style(mount.named_node("panel").unwrap()).unwrap().w,
+            Some(AxisSizing::Length(Length::Px(20.0)))
+        );
+    }
+}
+
+#[test]
+fn hud_scale_guards_and_structural_branches_use_the_current_parent() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly zoom: Number
+export component Main() {
+    col(hud_scale: zoom) {
+        col {
+            if $view.hud_scale > 1.5 { frame &large(w: 10px) }
+            col(hud_scale: 2.0) {
+                if 1dp > 3px { frame &scaled(w: 10px) }
+            }
+            frame &guarded(w: 10dp) { when $view.hud_scale > 1.0 { hud_scale: 0.5 } }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let zoom = store.path("zoom");
+    assert!(store.set(zoom, UiValue::F64(1.0)));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[zoom]),
+        )
+        .unwrap();
+    assert!(mount.named_node("large").is_none());
+    for (scale, width) in [(2.0, 10.0), (1.8, 9.0), (1.0, 10.0)] {
+        assert!(store.set(zoom, UiValue::F64(scale)));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(mount.named_node("large").is_some(), scale > 1.5);
+        assert_eq!(mount.named_node("scaled").is_some(), scale > 1.5);
+        assert_eq!(
+            tree.style(mount.named_node("guarded").unwrap()).unwrap().w,
+            Some(AxisSizing::Length(Length::Px(width)))
+        );
+    }
+}
+
+#[test]
+fn entering_keyed_rows_keep_their_hud_scale_for_events() {
+    use fret_core::{ChangeSource, EventKind, UiAction};
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly scales: List<Int>
+action emit_len(Length)
+export component Main() {
+    col &list {
+        for s in scales key s {
+            col(hud_scale: s) { button { on click => emit emit_len(10dp) } }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let scales = store.path("scales");
+    assert!(store.set(scales, UiValue::List([UiValue::I64(1)].into())));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[scales])
+                .with_actions(&["emit_len"]),
+        )
+        .unwrap();
+    assert!(store.set(
+        scales,
+        UiValue::List([UiValue::I64(1), UiValue::I64(3)].into())
+    ));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let row = tree.children(mount.named_node("list").unwrap())[1];
+    let button = tree.children(row)[0];
+    assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
+    let actions: Vec<_> = store
+        .publish_frame(&mut tree, [&mut mount])
+        .unwrap()
+        .into_actions()
+        .collect();
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [UiAction::Trigger {
+                payload: Some(UiValue::Length(Length::Px(30.0))),
+                ..
+            }]
+        ),
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn hud_scale_guard_does_not_read_its_own_previous_result() {
+    let source = r#"@fret(1)
+extern readonly tick: Number
+export component Main() {
+    col(hud_scale: 2.0) {
+        frame &child(w: 10dp, h: 1px * tick) {
+            when $view.hud_scale > 1.0 { hud_scale: 0.5 }
+        }
+    }
+}"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let tick = store.path("tick");
+    assert!(store.set(tick, UiValue::F64(1.0)));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[tick]),
+        )
+        .unwrap();
+    let child = mount.named_node("child").unwrap();
+    for height in [2.0, 3.0, 4.0] {
+        assert!(store.set(tick, UiValue::F64(height)));
+        mount.flush(&mut tree, &mut store).unwrap();
+        let style = tree.style(child).unwrap();
+        assert_eq!(style.h, Some(AxisSizing::Length(Length::Px(height as f32))));
+        assert_eq!(style.w, Some(AxisSizing::Length(Length::Px(10.0))));
+    }
+}
+
+#[test]
+fn sandbox_scrim_blur_enforces_static_bounds_and_radius_limit() {
+    use fret_data::{
+        GpuAdmissionResource, GpuSurfaceBounds, MountId, SandboxPolicy, SandboxTags,
+        ValidationKind, patch::CustomTagSpec, runtime::BundleError,
+    };
+    use std::num::NonZeroU32;
+
+    let make_policy = |max_blur_radius| {
+        let mut policy = SandboxPolicy::for_mount(MountId("mod.scrim".into()));
+        policy.gpu_surface = Some(GpuSurfaceBounds {
+            attachment_extent: [512, 512],
+            max_scale: 2.0,
+            max_samples_per_pixel: NonZeroU32::MIN,
+        });
+        policy.limits.gpu.max_blur_radius = max_blur_radius;
+        policy.limits.gpu.max_backdrop_blurs = 2;
+        policy
+    };
+    let mount_with = |source: &str, max_blur_radius: u32| {
+        let bundle = FretBundle::compile_single_module(source).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let namespace = MountId("mod.scrim".into());
+        let policy = make_policy(max_blur_radius);
+        let tags = [CustomTagSpec::new("dialog", &[]).with_sandbox_tag(SandboxTags::BOX)];
+        let opts = BundleMountOptions::default()
+            .with_tags(&tags)
+            .with(|options| {
+                options.sandbox = Some(&policy);
+                options.namespace = Some(&namespace);
+            });
+        bundle.mount("Main", &mut tree, &mut store, opts)
+    };
+
+    // Unproved dp scrim_blur must fail closed even under a generous blur radius limit.
+    let err = mount_with(
+        r#"@fret(1)
+export component Main() {
+    col(hud_scale: 2.0) {
+        dialog(open: true, scrim_blur: 16dp) {
+            frame(w: 10px, h: 10px) @wire(headless::Dialog::Content)
+        }
+    }
+}"#,
+        512,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            BundleError::Sandbox(ref issue) if issue.kind == ValidationKind::GpuBoundsUnproved
+        ),
+        "{err:?}"
+    );
+
+    // Proved conditional px scrim_blur (upper bound 12px * 2.0 scale = 24px) is admitted at 24
+    // and rejected with BlurRadius limit at 23.
+    let conditional = r#"@fret(1)
+export component Main() {
+    state heavy: Bool = true
+    dialog(open: true, scrim_blur: heavy ? 12px : 4px) {
+        frame(w: 10px, h: 10px) @wire(headless::Dialog::Content)
+    }
+}"#;
+    assert!(mount_with(conditional, 24).is_ok());
+    let limit_err = mount_with(conditional, 23).unwrap_err();
+    assert!(
+        matches!(
+            limit_err,
+            BundleError::Sandbox(ref issue)
+                if issue.kind == ValidationKind::GpuLimit(GpuAdmissionResource::BlurRadius)
+        ),
+        "{limit_err:?}"
+    );
+}

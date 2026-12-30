@@ -353,7 +353,12 @@ impl ExprChecker<'_> {
                     }
                 }
                 if let Some(k) = key {
-                    bad |= !fields.iter().any(|(n, _)| n == k) || !seen.insert(k);
+                    // DuplicateField already diagnoses this fill. A signature hint
+                    // would repeat the invalid named binders.
+                    if !seen.insert(k) {
+                        return;
+                    }
+                    bad |= !fields.iter().any(|(n, _)| n == k);
                 } else {
                     full_arity = true;
                 }
@@ -471,6 +476,13 @@ impl ExprChecker<'_> {
             Context::Node
         };
         let ctrl = tag.and_then(Controller::for_tag);
+        if key == "hud_scale"
+            && (env.restrict_hud_scale
+                || matches!(b.root().kind, ItemKind::Skin | ItemKind::ModOverride))
+        {
+            self.resolver.error_at(self.owner, attribute, "E205",
+                "`hud_scale` requires a node declaration or a data-only when guard. Skins, part overrides, pseudo states and container queries cannot set it");
+        }
         if key == "secret" && ctrl == Some(Controller::TextEdit) {
             if conditional {
                 self.resolver.error_at(

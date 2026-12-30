@@ -24,17 +24,19 @@ use crate::{PathId, SurfaceEnvironment, store::bundle_changes::Subscription};
 const SHORTCUT_PLATFORM_TOKEN: Address = (1, ENV_SHORTCUT_USES_COMMAND_SLOT);
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Features(u8);
+pub(super) struct Features(u16);
 
 impl Features {
-    pub(super) const DISABLED: u8 = 1;
-    pub(super) const INVALID: u8 = 2;
-    pub(super) const SKIN: u8 = 4;
-    pub(super) const PORTAL: u8 = 8;
-    pub(super) const FOCUS_REQUEST: u8 = 16;
-    pub(super) const MOTION: u8 = 32;
-    pub(super) const COMMAND_CONTEXT: u8 = 64;
-    pub(super) const FOCUS_POLICY: u8 = 128;
+    pub(super) const DISABLED: u16 = 1;
+    pub(super) const INVALID: u16 = 2;
+    pub(super) const SKIN: u16 = 4;
+    pub(super) const PORTAL: u16 = 8;
+    pub(super) const FOCUS_REQUEST: u16 = 16;
+    pub(super) const MOTION: u16 = 32;
+    pub(super) const COMMAND_CONTEXT: u16 = 64;
+    pub(super) const FOCUS_POLICY: u16 = 128;
+
+    pub(super) const HUD_SCALE: u16 = 256;
 
     pub(super) fn read(props: &[Property]) -> Self {
         use BuiltinProp::*;
@@ -45,6 +47,7 @@ impl Features {
                     Self::DISABLED
                 }
                 PropKey::Builtin(AriaInvalid | A11yInvalid) => Self::INVALID,
+                PropKey::Builtin(HudScale) => Self::HUD_SCALE,
                 PropKey::Builtin(Skin) => Self::SKIN,
                 PropKey::Portal => Self::PORTAL,
                 PropKey::Focus => Self::FOCUS_REQUEST,
@@ -57,7 +60,7 @@ impl Features {
         Self(features)
     }
 
-    pub(super) fn has(self, mask: u8) -> bool {
+    pub(super) fn has(self, mask: u16) -> bool {
         self.0 & mask != 0
     }
 }
@@ -472,6 +475,7 @@ impl<T: Copy + Eq + std::hash::Hash> EdgeSet<T> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct TokenReader {
+    original: Address,
     scope: Option<usize>,
     target: Target,
 }
@@ -488,6 +492,7 @@ struct Readers {
     transparency_preference: Edges,
     surface_motion: Edges,
     theme: FxHashMap<usize, Edges>,
+    scale: FxHashMap<usize, Edges>,
     tokens: Edges,
     token_readers: FxHashMap<Address, EdgeSet<TokenReader>>,
     direction: FxHashMap<NodeId, Edges>,
@@ -640,6 +645,13 @@ impl Link<'_> {
             let target = (offset + index) as Target;
             let scope = Some(index);
             let query = (offset + mount.bundle.nodes.len() + index) as Target;
+            // Index lexical descendants, including portal content. Only authored
+            // density providers pay for edges, never unrelated sibling trees.
+            if let Some(provider) = mount.scale_provider(node.theme_parent) {
+                let readers = self.readers.scale.entry(provider).or_default();
+                push(readers, target);
+                push(readers, query);
+            }
             if let Some((tokens, units)) =
                 mount
                     .bundle
@@ -774,19 +786,38 @@ impl Link<'_> {
         }
     }
 
-    fn theme_selectors(&mut self, steps: &[ports::ValueStep], target: Target) {
+    fn lexical_selectors(&mut self, steps: &[ports::ValueStep], target: Target) {
         let mount = self.mount;
-        let mut scopes: Vec<_> = self.readers.theme.keys().copied().collect();
+        // A provider may read another provider or a theme selector. Link each
+        // once to force a fresh projection before probing structural choices.
+        let mut scopes: Vec<_> = self
+            .readers
+            .theme
+            .keys()
+            .chain(self.readers.scale.keys())
+            .copied()
+            .collect();
         let mut linked = FxHashSet::default();
         while let Some(index) = scopes.pop() {
             if !linked.insert(index) {
                 continue;
             }
             let node = &mount.bundle.nodes[index];
+            // Even a constant multiplier depends on the entire provider chain.
+            if node.has_hud_scale()
+                && let Some(parent) = mount.scale_provider(node.theme_parent)
+            {
+                scopes.push(parent);
+            }
             let dags = node
                 .props
                 .iter()
-                .filter(|prop| prop.binding.key == PropKey::Theme)
+                .filter(|prop| {
+                    matches!(
+                        prop.binding.key,
+                        PropKey::Theme | PropKey::Builtin(BuiltinProp::HudScale)
+                    )
+                })
                 .flat_map(|prop| {
                     prop.guards
                         .iter()
@@ -797,13 +828,14 @@ impl Link<'_> {
                             prop.binding.dag,
                         )))
                 });
-            let previous = self.readers.theme.len();
+            let previous = self.readers.theme.len() + self.readers.scale.len();
             self.structural_dags(steps, dags, target);
-            if self.readers.theme.len() != previous {
+            if self.readers.theme.len() + self.readers.scale.len() != previous {
                 scopes.extend(
                     self.readers
                         .theme
                         .keys()
+                        .chain(self.readers.scale.keys())
                         .filter(|index| !linked.contains(*index)),
                 );
             }
@@ -833,8 +865,12 @@ impl Link<'_> {
             if !visited.insert(input) {
                 continue;
             }
-            self.dag(dag, frame, node, target);
             let bundle = &self.mount.bundle.program;
+            if self.link_dag(bundle, None, dag, frame, (node, node), target)
+                && let Some(provider) = self.mount.scale_provider(node)
+            {
+                push(self.readers.scale.entry(provider).or_default(), target);
+            }
             let chunks = self.mount.bundle.rom.split_lets(bundle, dag);
             for dag in std::iter::once(dag)
                 .chain(chunks.iter().map(|c| c.dag))
@@ -949,10 +985,41 @@ impl Link<'_> {
         }
     }
 
-    fn token(&mut self, address: Address, scope: Option<usize>, target: Target) {
+    fn token(&mut self, original: Address, scope: Option<usize>, target: Target) {
         self.theme(scope, target);
+        // Patch references are static, so index the final address once. A named
+        // theme may still hide this reader at publication time.
+        let mut address = original;
+        for i in std::iter::successors(scope, |&i| self.mount.bundle.nodes[i].theme_parent) {
+            for id in self
+                .mount
+                .bundle
+                .lifecycle
+                .attachments
+                .patches(i)
+                .iter()
+                .rev()
+            {
+                if let Some(ctx) = id
+                    .patch_index()
+                    .and_then(|index| self.mount.bundle.program.theme_patches().get(index))
+                    && self
+                        .mount
+                        .bundle
+                        .pools
+                        .theme_layer(ctx.canonical_hash, &mut address)
+                        .is_some()
+                {
+                    return;
+                }
+            }
+        }
         let readers = self.readers.token_readers.entry(address).or_default();
-        let reader = TokenReader { scope, target };
+        let reader = TokenReader {
+            original,
+            scope,
+            target,
+        };
         if readers.last() != Some(&reader) {
             readers.push(reader);
         }
@@ -1215,9 +1282,11 @@ impl Link<'_> {
         frame: Option<usize>,
         (scope, subject): (Option<usize>, Option<usize>),
         target: Target,
-    ) {
+    ) -> bool {
         let id = dag;
-        let Some(root) = bundle.dag(id) else { return };
+        let Some(root) = bundle.dag(id) else {
+            return false;
+        };
         let rom = layer.map_or(self.mount.bundle.rom.as_ref(), |l| &l.rom);
         if rom.reads_keyed_table(bundle, id) {
             let keyed = &mut self.readers.keyed;
@@ -1250,6 +1319,7 @@ impl Link<'_> {
                 }
             }
         }
+        let mut reads_density = false;
         for dag in std::iter::once(root).chain(
             rom.split_lets(bundle, id)
                 .iter()
@@ -1292,9 +1362,12 @@ impl Link<'_> {
                     OP_LOAD_TOKEN if u16::from_le_bytes([op[2], op[3]]) < 2 => 0,
                     _ => ALL_UNITS,
                 };
+                reads_density |= mask & (FONT | DENSITY) != 0;
                 self.readers.add_units(mask, target);
             }
             for source in dag.sources() {
+                reads_density |= source.opcode == OP_LOAD_TOKEN
+                    && (source.a, source.b) == crate::runtime::VIEW_HUD_SCALE;
                 match source.opcode {
                     OP_LOAD_EXTERN | OP_LOAD_PARAM | OP_LOAD_STATE | OP_LOAD_CONTEXT => {
                         self.path(
@@ -1413,6 +1486,7 @@ impl Link<'_> {
                 }
             }
         }
+        reads_density
     }
 }
 
@@ -1745,7 +1819,7 @@ impl BranchInputs {
             );
         }
         let theme_selection = mount.bundle.branches.len() + mount.bundle.loop_dags.len();
-        link.theme_selectors(steps, theme_selection as Target);
+        link.lexical_selectors(steps, theme_selection as Target);
         virtual_rows.append(&mut link.virtual_rows);
         let readers = link.readers;
         let samples = readers
@@ -2377,7 +2451,7 @@ impl AdmissionInputs {
                 link.structural_dags(steps, dags, 0);
             }
         }
-        link.theme_selectors(steps, 0);
+        link.lexical_selectors(steps, 0);
         virtual_rows.append(&mut link.virtual_rows);
         Self {
             keyed: !link.readers.keyed.targets.is_empty(),
@@ -2403,7 +2477,8 @@ fn quota_property(key: PropKey) -> bool {
             | PropKey::Transition
             | PropKey::ScrimBlur
             | PropKey::Builtin(
-                BuiltinProp::BackdropBlur
+                BuiltinProp::HudScale
+                    | BuiltinProp::BackdropBlur
                     | BuiltinProp::FilterBlur
                     | BuiltinProp::DropShadow
                     | BuiltinProp::Mask
@@ -2428,7 +2503,10 @@ fn portal_property(key: PropKey, portal: bool, endpoint: bool) -> bool {
                         | BuiltinProp::Open
                 )
         )
-        || key == PropKey::PortalHost
+        || matches!(
+            key,
+            PropKey::PortalHost | PropKey::Builtin(BuiltinProp::HudScale)
+        )
         || portal
             && matches!(
                 key,
@@ -2652,6 +2730,7 @@ impl Invalidation {
             outputs,
             environment_tokens,
             theme,
+            scale,
             token_readers,
             direction,
             layout,
@@ -2699,7 +2778,18 @@ impl Invalidation {
         for (index, &step) in steps.iter().enumerate() {
             let target = index as Target;
             for (frame, node, dag) in step.inputs(mount) {
-                link.dag(dag, frame, node, target);
+                // Component arguments can consume density ahead of node projection.
+                if link.link_dag(
+                    &mount.bundle.program,
+                    None,
+                    dag,
+                    frame,
+                    (node, node),
+                    target,
+                ) && let Some(provider) = mount.scale_provider(node)
+                {
+                    push(link.readers.scale.entry(provider).or_default(), target);
+                }
             }
             if let Some(slot) = step.output_slot(mount) {
                 link.slot(slot, target);
@@ -3519,6 +3609,18 @@ impl Invalidation {
         });
     }
 
+    pub(super) fn scale_changed(&mut self, index: usize) {
+        if let Some(targets) = self.readers.scale.get(&index) {
+            self.work.extend(targets);
+        }
+        if let Some(branches) = &mut self.branches {
+            let branches = branches.get_mut().unwrap_or_else(PoisonError::into_inner);
+            for &branch in branches.readers.scale.get(&index).into_iter().flatten() {
+                branches.queue.insert(branch as usize);
+            }
+        }
+    }
+
     pub(super) fn theme_changed(&mut self, index: usize) {
         if let Some(targets) = self.readers.theme.get(&index) {
             self.work.extend(targets);
@@ -3533,23 +3635,28 @@ impl Invalidation {
 
     pub(super) fn inherited_theme_changed(&mut self, mount: &MountedBundle, changed: &[Address]) {
         for &address in changed {
-            for &TokenReader { scope, target } in self
+            for &TokenReader {
+                original,
+                scope,
+                target,
+            } in self
                 .readers
                 .token_readers
                 .get(&address)
                 .into_iter()
                 .flatten()
             {
+                let mut resolved = original;
                 let masked =
                     std::iter::successors(scope, |&index| mount.bundle.nodes[index].theme_parent)
                         .any(|index| {
                             mount
                                 .bundle
                                 .pools
-                                .theme_override(&mount.bundle.nodes[index].themes, address)
+                                .theme_override(&mount.bundle.nodes[index].themes, &mut resolved)
                                 .is_some()
                         });
-                if !masked {
+                if !masked && resolved == address {
                     self.work.extend(std::slice::from_ref(&target));
                 }
             }

@@ -32,6 +32,42 @@ pub(super) struct Token {
     pub(super) words: [u32; 4],
 }
 
+// Host text has no ROM string index. Borrow it during projection and only
+// retain an owned reference in the patch and in store readback keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum TokenValue<S> {
+    Packed(Token),
+    Text(S),
+}
+
+pub(super) type OwnedToken = TokenValue<std::sync::Arc<str>>;
+pub(super) type ResolvedToken<'a> = TokenValue<&'a std::sync::Arc<str>>;
+
+impl<S> TokenValue<S> {
+    pub(super) fn tag(&self) -> u8 {
+        match self {
+            Self::Packed(token) => token.tag,
+            Self::Text(_) => 9,
+        }
+    }
+
+    pub(super) fn packed(self) -> Option<Token> {
+        match self {
+            Self::Packed(token) => Some(token),
+            Self::Text(_) => None,
+        }
+    }
+}
+
+impl OwnedToken {
+    fn borrow(&self) -> ResolvedToken<'_> {
+        match self {
+            Self::Packed(token) => TokenValue::Packed(*token),
+            Self::Text(text) => TokenValue::Text(text),
+        }
+    }
+}
+
 pub(super) const INK_SENTINEL: u8 = 254;
 pub(super) const TOKEN_REF: u8 = 255;
 impl Token {
@@ -71,16 +107,20 @@ pub(super) struct Theme {
 
 impl Theme {
     pub(super) fn include_diff(&self, diff: &mut ThemeScopeDiff) {
-        let schema = usize::from(self.schema);
-        let lane = schema / 64;
-        let bit = 1 << (schema % 64);
-        diff.paint |= self.diff & THEME_PAINT != 0;
-        if self.diff & THEME_METRICS != 0 {
-            diff.metrics[lane] |= bit;
-        }
-        if self.diff & THEME_LAYOUT != 0 {
-            diff.layout[lane] |= bit;
-        }
+        include_schema(diff, self.schema, self.diff);
+    }
+}
+
+fn include_schema(diff: &mut ThemeScopeDiff, schema: u16, effects: u8) {
+    let schema = usize::from(schema);
+    let lane = schema / 64;
+    let bit = 1 << (schema % 64);
+    diff.paint |= effects & THEME_PAINT != 0;
+    if effects & THEME_METRICS != 0 {
+        diff.metrics[lane] |= bit;
+    }
+    if effects & THEME_LAYOUT != 0 {
+        diff.layout[lane] |= bit;
     }
 }
 
@@ -157,29 +197,62 @@ impl Pools {
         })
     }
 
-    pub(super) fn theme_override(&self, names: &[u64], (schema, slot): Address) -> Option<Token> {
-        let mut address = (schema, slot);
-        for name in names.iter().rev() {
-            if let Some(theme) = self.themes.get(name)
-                && theme.schema == address.0
-                && let Some(&value) = theme.values.get(&address.1)
-            {
-                if let Some(next) = value.reference() {
-                    address = next;
-                } else {
-                    return Some(value);
-                }
-            }
+    // References forward the lookup to the next outer layer, even across
+    // the row boundary. Only the end of the cascade may use schema defaults.
+    pub(super) fn theme_layer(&self, name: u64, address: &mut Address) -> Option<Token> {
+        let theme = self
+            .themes
+            .get(&name)
+            .filter(|theme| theme.schema == address.0)?;
+        let value = *theme.values.get(&address.1)?;
+        if let Some(next) = value.reference() {
+            *address = next;
+            None
+        } else {
+            Some(value)
         }
-        (address != (schema, slot))
-            .then(|| self.tokens.get(&address).copied())
-            .flatten()
+    }
+
+    pub(super) fn theme_override(&self, names: &[u64], address: &mut Address) -> Option<Token> {
+        names
+            .iter()
+            .rev()
+            .find_map(|&name| self.theme_layer(name, address))
+    }
+
+    pub(super) fn root_token<'a>(
+        &self,
+        names: &[u64],
+        style: &'a super::RootStyle,
+        mut address: Address,
+    ) -> Option<ResolvedToken<'a>> {
+        self.resolve_root_token(names, style, &mut address)
+    }
+
+    pub(super) fn resolve_root_token<'a>(
+        &self,
+        names: &[u64],
+        style: &'a super::RootStyle,
+        address: &mut Address,
+    ) -> Option<ResolvedToken<'a>> {
+        let (base, lexical) = names.split_at(names.len().saturating_sub(style.lexical_count));
+        self.theme_override(lexical, address)
+            .map(TokenValue::Packed)
+            .or_else(|| {
+                style
+                    .patch
+                    .as_ref()?
+                    .get(address)
+                    .map(|(_, token)| token.borrow())
+            })
+            .or_else(|| self.theme_override(base, address).map(TokenValue::Packed))
+            .or_else(|| self.tokens.get(address).copied().map(TokenValue::Packed))
     }
 
     pub(super) fn theme_delta(
         &self,
-        before: &[u64],
-        after: &[u64],
+        (before, old): (&[u64], &super::RootStyle),
+        (after, new): (&[u64], &super::RootStyle),
     ) -> smallvec::SmallVec<[Address; 8]> {
         let mut addresses: smallvec::SmallVec<[_; 8]> = before
             .iter()
@@ -187,14 +260,13 @@ impl Pools {
             .filter_map(|name| self.themes.get(name))
             .flat_map(|theme| theme.values.keys().map(|&slot| (theme.schema, slot)))
             .collect();
+        for patch in [&old.patch, &new.patch].into_iter().flatten() {
+            addresses.extend(patch.keys().copied());
+        }
         addresses.sort_unstable();
         addresses.dedup();
-        addresses.retain(|address| {
-            let resolve = |names: &[u64]| {
-                self.theme_override(names, *address)
-                    .or_else(|| self.tokens.get(address).copied())
-            };
-            resolve(before) != resolve(after)
+        addresses.retain(|&mut address| {
+            self.root_token(before, old, address) != self.root_token(after, new, address)
         });
         addresses
     }
@@ -762,12 +834,12 @@ pub(super) fn advance(
     })
 }
 
-pub(super) fn length(bits: u64, density: f32) -> Option<Length> {
+pub(super) fn length(bits: u64, density: super::vm::UnitScale) -> Option<Length> {
     let number = f32::from_bits(bits as u32);
     let length = match (bits >> 32) as u32 {
         LEN_TAG_PX => Length::Px(number),
-        LEN_TAG_DP => Length::Px(number * density),
-        LEN_TAG_REM => Length::Rem(number),
+        LEN_TAG_DP => Length::Px(number * density.dp),
+        LEN_TAG_REM => Length::Rem(number * density.rem),
         6 => Length::Percent(number),
         LEN_TAG_VW => Length::Vw(number),
         LEN_TAG_VH => Length::Vh(number),

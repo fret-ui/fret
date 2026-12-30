@@ -361,6 +361,7 @@ export component SidebarProvider(
 }
 
 export component Sidebar(
+    key: String = "sidebar",
     label: String = t("fret-ui-app-sidebar-navigation"),
     collapsible: SidebarCollapsible = .Icon,
     width: Length? = null,
@@ -384,7 +385,7 @@ export component Sidebar(
     ) {
         frame(display: .none) @wire(headless::Collapsible::Trigger)
         col(
-            key: "sidebar",
+            key: key,
             w: collapsed ? rail_width : resolved_w,
             h: 100%,
             pad: 6dp,

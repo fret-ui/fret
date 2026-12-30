@@ -21,21 +21,27 @@ pub use fret_loader::schema::{AnchorPlacementKeyword, controller_keywords};
 pub(crate) use mount::ExternType;
 pub use mount::{
     AnchorPlacementOverrides, BundleAction, BundleEntryPort, BundleExtern, BundleMaterialBinding,
-    BundleMountOptions, LowerFault, LowerFaultKind, ModMount, MountedBundle, UnseededExtern,
-    VirtualViewportSummary,
+    BundleMountOptions, HostThemePatch, LowerFault, LowerFaultKind, ModMount, MountedBundle,
+    UnseededExtern, VirtualViewportSummary,
 };
 pub(crate) use vm::is_portable_length;
 
 static NULL_VALUE: crate::UiValue = crate::UiValue::Null;
 
+const VIEW_HUD_SCALE: (u16, u16) = (0, 6);
+
 /// Resolves the reserved `$view` and `$env` token schemas as typed VM inputs.
 fn builtin_token_input(
     env: Option<crate::SurfaceEnvironment>,
+    density: vm::UnitScale,
     schema: u16,
     slot: u16,
     rtl: bool,
     reduced_motion: bool,
 ) -> Option<vm::Input<'static>> {
+    if (schema, slot) == VIEW_HUD_SCALE {
+        return Some(vm::Input::Bits(f64::from(density.dp).to_bits()));
+    }
     let bits = crate::environment::builtin_token(env, schema, slot, rtl, reduced_motion);
     if (schema, slot) == (1, 7) {
         // The v1 verifier pins this input to String?. The compiler projects

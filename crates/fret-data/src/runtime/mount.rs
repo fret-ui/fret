@@ -117,6 +117,8 @@ pub struct BundleMountOptions<'a> {
     /// Hashes of inherited lexical themes, in ascending order of precedence.
     #[doc(hidden)]
     pub inherited_row_themes: &'a [u64],
+    #[doc(hidden)]
+    pub row_context: Option<&'a crate::patch::ThemeStack>,
     /// Optional host binding hash pin from generated host bindings.
     pub host_schema_hash: Option<[u8; 16]>,
     /// Surface inputs for `$view` and `$env`, supplied explicitly by the host.
@@ -894,7 +896,9 @@ struct BundleEffects {
     skin: bool,
     motion: bool,
     blur: f32,
+    scrim_blur: f32,
     spatial_blur: f32,
+    unproved_shadow: bool,
     spatial_filters: u64,
 }
 
@@ -934,18 +938,16 @@ impl BundleEffects {
                 self.isolation |= active;
                 self.spatial_filters += u64::from(active) * 11;
                 if active {
-                    self.spatial_blur = self
-                        .spatial_blur
-                        .max(static_drop_shadow_blur(bundle, binding.dag).unwrap_or(64.0));
+                    let bound = static_blur_upper_bound_px(bundle, binding.dag);
+                    // Keep the existing minimum reservation for unproved shadows,
+                    // but never treat that reservation as proof of a ceiling.
+                    self.unproved_shadow |= bound.is_none();
+                    self.spatial_blur = self.spatial_blur.max(bound.unwrap_or(64.0));
                 }
             }
             "filter_blur" => {
-                let radius = match constant() {
-                    Some((TY_LENGTH_ID, bits)) if (bits >> 32) as u32 == LEN_TAG_PX => {
-                        f32::from_bits(bits as u32).max(0.0)
-                    }
-                    _ => return Err(BundleError::Sandbox(bundle_gpu_bounds())),
-                };
+                let radius = static_blur_upper_bound_px(bundle, binding.dag)
+                    .ok_or_else(|| BundleError::Sandbox(bundle_gpu_bounds()))?;
                 self.isolation |= radius > 0.0;
                 self.spatial_blur = self.spatial_blur.max(radius);
                 self.spatial_filters += u64::from(radius > 0.0) * 9;
@@ -971,14 +973,14 @@ impl BundleEffects {
             "skin" => self.skin = true,
             "@animation:track" | "@transition:prop" => self.motion = true,
             "backdrop_blur" => {
-                let radius = match constant() {
-                    Some((TY_NULL_LITERAL, _)) => 0.0,
-                    Some((TY_LENGTH_ID, bits)) if (bits >> 32) as u32 == LEN_TAG_PX => {
-                        f32::from_bits(bits as u32)
-                    }
-                    _ => return Err(BundleError::Sandbox(bundle_gpu_bounds())),
-                };
+                let radius = static_blur_upper_bound_px(bundle, binding.dag)
+                    .ok_or_else(|| BundleError::Sandbox(bundle_gpu_bounds()))?;
                 self.blur = self.blur.max(radius);
+            }
+            "scrim_blur" => {
+                let radius = static_blur_upper_bound_px(bundle, binding.dag)
+                    .ok_or_else(|| BundleError::Sandbox(bundle_gpu_bounds()))?;
+                self.scrim_blur = self.scrim_blur.max(radius);
             }
             _ => {}
         }
@@ -997,7 +999,9 @@ impl BundleEffects {
             skin,
             motion,
             blur,
+            scrim_blur,
             spatial_blur,
+            unproved_shadow,
             spatial_filters,
         } = other;
         self.isolation |= isolation;
@@ -1010,54 +1014,61 @@ impl BundleEffects {
         self.skin |= skin;
         self.motion |= motion;
         self.blur = self.blur.max(blur);
+        self.scrim_blur = self.scrim_blur.max(scrim_blur);
         self.spatial_blur = self.spatial_blur.max(spatial_blur);
+        self.unproved_shadow |= unproved_shadow;
         self.spatial_filters = self.spatial_filters.saturating_add(spatial_filters);
     }
 }
 
-fn static_drop_shadow_blur(bundle: &FretBundle, id: u32) -> Option<f32> {
+/// The loader verifies topological register order. Track a nonnegative px
+/// ceiling for lengths, and the blur field for shadow record constructors.
+fn static_blur_upper_bound_px(bundle: &FretBundle, id: u32) -> Option<f32> {
     use super::bundle::ConstantValue::Bits;
-    use fret_loader::{
-        LEN_TAG_DP, LEN_TAG_PX, TY_LENGTH_ID,
-        expr_dag::{OP_CONST_SCALAR, OP_MAKE_COMPOSITE},
-        schema::text_shadow_record::BLUR_4,
-    };
+    use fret_loader::{schema::text_shadow_record::BLUR_4, *};
 
     let dag = bundle.dag(id)?;
-    let (ops, _) = dag.ops.as_chunks::<8>();
-    let mut index = ops.len().checked_sub(1)?;
-    // Walk the verified record constructor to the register that supplies blur.
-    let blur = loop {
-        let [op, flags, a, b, c, d, e, f] = *ops.get(index)?;
-        let field = u16::from_le_bytes([e, f]);
-        let prior = usize::from(u16::from_le_bytes([a, b]));
-        let value = usize::from(u16::from_le_bytes([c, d]));
-        match (op, flags & 7) {
-            (OP_MAKE_COMPOSITE, 0b110) if BLUR_4 == 0 && value < index => break value,
-            (OP_MAKE_COMPOSITE, 0b010 | 0b011) if usize::from(field) == BLUR_4 && value < index => {
-                break value;
+    let ops = dag.ops.as_chunks::<8>().0;
+    let mut bounds = [None::<f32>; MAX_DAG_LEN];
+    for (i, &[code, flags, al, ah, bl, bh, cl, ch]) in ops.iter().enumerate() {
+        let a = u16::from_le_bytes([al, ah]);
+        let b = u16::from_le_bytes([bl, bh]);
+        let c = u16::from_le_bytes([cl, ch]);
+        let bound = |r: u16| bounds[usize::from(r)];
+        let pair = |x, y| bound(x).zip(bound(y));
+        let length = dag.reg_types[i] == TY_LENGTH_ID;
+        bounds[i] = match (code, flags & 7) {
+            (OP_CONST_SCALAR, _) => {
+                let value = bundle.constant(dag.const_base.checked_add(u32::from(a))?)?;
+                match (value.ty, value.value) {
+                    (TY_NULL_LITERAL, _) => Some(0.0),
+                    (TY_LENGTH_ID, Bits(bits)) => {
+                        match ((bits >> 32) as u32, f32::from_bits(bits as u32)) {
+                            (LEN_TAG_PX, v) if v.is_finite() => Some(v.max(0.0)),
+                            (LEN_TAG_DP, 0.0) => Some(0.0),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
             }
-            (OP_MAKE_COMPOSITE, 0b011) if prior < index => index = prior,
-            _ => return None,
-        }
-    };
-    let [OP_CONST_SCALAR, _, lo, hi, ..] = *ops.get(blur)? else {
-        return None;
-    };
-    let constant = bundle.constant(
-        dag.const_base
-            .checked_add(u16::from_le_bytes([lo, hi]).into())?,
-    )?;
-    let (TY_LENGTH_ID, Bits(bits)) = (constant.ty, constant.value) else {
-        return None;
-    };
-    let radius = f32::from_bits(bits as u32);
-    // Px is independent of the environment. Zero dp is density-independent too.
-    match ((bits >> 32) as u32, radius) {
-        (LEN_TAG_PX, radius) if radius.is_finite() => Some(radius.max(0.0)),
-        (LEN_TAG_DP, 0.0) => Some(0.0),
-        _ => None,
+            // SELECT stores the predicate in c. PHI stores the branch index there.
+            (OP_SELECT | OP_PHI_MERGE, _) => pair(a, b).map(|(x, y)| x.max(y)),
+            // Fret clamp(lo, value, hi) evaluates max(lo, min(value, hi)).
+            (OP_PURE_CLAMP, 7) if length => pair(a, c).map(|(lo, hi)| lo.max(hi)),
+            (OP_PURE_ARITH | OP_PURE_CLAMP, 3) if length => pair(a, b).and_then(|(x, y)| match c {
+                ARITH_MIN => Some(x.min(y)),
+                ARITH_MAX => Some(x.max(y)),
+                ARITH_ADD if (x + y).is_finite() => Some(x + y),
+                _ => None,
+            }),
+            (OP_MAKE_COMPOSITE, 6) if BLUR_4 == 0 => bound(b),
+            (OP_MAKE_COMPOSITE, 2 | 3) if usize::from(c) == BLUR_4 => bound(b),
+            (OP_MAKE_COMPOSITE, 3) => bound(a),
+            _ => None,
+        };
     }
+    bounds[ops.len().checked_sub(1)?]
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1079,6 +1090,8 @@ struct Property {
 
 #[derive(Debug)]
 struct Retained {
+    local_hud_scale: f32,
+    effective_hud_scale: f32,
     wire: fret_loader::WireAttachment,
     node: NodeId,
     identity: build::SiteIdentity,
@@ -1239,6 +1252,9 @@ struct CandidateImage {
 }
 
 pub(crate) mod host_binding;
+mod host_theme;
+pub use host_theme::HostThemePatch;
+pub(crate) use host_theme::RootStyle;
 
 struct EntryInputs {
     namespace: MountId,
@@ -1346,6 +1362,7 @@ struct MountedImage {
     virtual_budgets: BTreeMap<usize, BTreeMap<SmolStr, crate::patch::WindowBudget>>,
     virtual_row_roots: BTreeMap<usize, build::VirtualRowRoot>,
     structure_generation: u64,
+    root_style: RootStyle,
     inherited_row_themes: SmallVec<[u64; 4]>,
     globals: FxHashMap<u16, UiValue>,
     record_fields: Arc<BTreeMap<u16, Vec<SmolStr>>>,
@@ -1871,6 +1888,7 @@ impl FretBundle {
             package,
             schema_names,
             inherited_row_themes,
+            row_context,
             host_schema_hash,
             environment,
             input_roles,
@@ -1887,6 +1905,12 @@ impl FretBundle {
             namespace,
             capture_properties,
         } = options;
+        let root_style = row_context
+            .map(|row| &row.style)
+            .or_else(|| prior.and_then(|(_, r)| r.inherited_themes.map(|(_, style)| style)))
+            .or_else(|| previous.map(MountedBundle::root_style))
+            .map(|style| style.relocate(&pools))
+            .unwrap_or_default();
         Box::new(MountedBundle {
             host: MountHostState {
                 tree: tree.id(),
@@ -2012,6 +2036,7 @@ impl FretBundle {
                 virtual_budgets: BTreeMap::new(),
                 virtual_row_roots: BTreeMap::new(),
                 structure_generation: 0,
+                root_style,
                 inherited_row_themes: SmallVec::from_slice(inherited_row_themes),
                 globals: FxHashMap::default(),
                 record_fields,
@@ -2174,6 +2199,7 @@ impl MountedBundle {
         }
         let mut drag = false;
         let mut blur = 0.0_f32;
+        let mut unproved_shadow = false;
         let mut filter_attachments = 0_u64;
         for (index, node) in self.bundle.nodes.indexed() {
             let mut effects = BundleEffects::default();
@@ -2201,25 +2227,43 @@ impl MountedBundle {
                     effects.consider(&self.bundle.program, binding)?;
                 }
             }
+            if matches!(
+                node.tag.as_str(),
+                "dialog" | "alert_dialog" | "sheet" | "drawer" | "command_palette"
+            ) {
+                effects.overlay = true;
+            }
             if effects.skin {
                 effects.combine(skin);
             }
             let faded = effects.fade || effects.motion && animated_fade;
             let branch = branches[index];
             let content = !matches!(node.defaults.kind, NodeKind::Box);
-            let overlapping = branch || content && effects.paint || effects.blur > 0.0;
+            let overlapping = branch
+                || content && effects.paint
+                || effects.blur > 0.0
+                || effects.scrim_blur > 0.0;
             budget.isolated_layers += u64::from(effects.isolation || faded && overlapping);
             budget.clip_paths += u64::from(effects.polygon) + u64::from(effects.rounded);
-            budget.backdrop_blurs +=
-                u64::from(effects.blur > 0.0) * (1 + u64::from(effects.overlay));
-            blur = blur.max(effects.blur).max(effects.spatial_blur);
+            budget.backdrop_blurs += u64::from(effects.blur > 0.0)
+                * (1 + u64::from(effects.overlay))
+                + u64::from(effects.scrim_blur > 0.0);
+            unproved_shadow |= effects.unproved_shadow;
+            blur = blur
+                .max(effects.blur)
+                .max(effects.scrim_blur)
+                .max(effects.spatial_blur);
             filter_attachments = filter_attachments.saturating_add(effects.spatial_filters);
             drag |= effects.drag;
         }
         budget.nesting_depth = budget.isolated_layers;
-        sandbox
+        let demand = sandbox
             .bound_bundle_gpu(budget, blur, filter_attachments, drag)
-            .map_err(BundleError::Sandbox)
+            .map_err(BundleError::Sandbox)?;
+        if unproved_shadow {
+            return Err(BundleError::Sandbox(bundle_gpu_bounds()));
+        }
+        Ok(demand)
     }
 
     pub(crate) fn sandbox_gpu_budget(&self) -> GpuAdmissionBudget {

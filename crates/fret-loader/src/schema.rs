@@ -388,6 +388,7 @@ impl_builtin_props! {
         (Min, "min", Number, true, 0, true, "Numeric controller minimum."),
         (Max, "max", Number, true, 0, true, "Numeric controller maximum."),
         (Display, "display", Keyword, false, CAP_LAYOUT, false, "Layout participation mode (`display`).", DisplayKeyword::NAMES),
+        (HudScale, "hud_scale", Number, false, CAP_LAYOUT, true, "Multiplier for logical density and rem in this subtree."),
         (AspectRatio, "aspect_ratio", Number, true, CAP_LAYOUT, true, "Preferred aspect ratio (`aspect_ratio`)."),
         (Overflow, "overflow", Keyword, false, CAP_LAYOUT, true, "Overflow behavior on both axes (`overflow`).", OverflowKeyword::NAMES),
         (OverflowX, "overflow_x", Keyword, false, CAP_LAYOUT, true, "Horizontal overflow behavior (`overflow_x`).", OverflowKeyword::NAMES),

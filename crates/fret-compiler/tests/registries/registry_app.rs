@@ -720,7 +720,7 @@ fn app_modules() -> Vec<String> {
 #[test]
 fn app_inventory_exports_and_format_are_canonical() {
     let modules = app_modules();
-    assert_eq!(MODULES.len(), 77);
+    assert_eq!(MODULES.len(), 81);
     assert_eq!(
         modules,
         MODULES

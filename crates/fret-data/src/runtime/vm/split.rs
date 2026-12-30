@@ -147,7 +147,7 @@ impl<T: VmInputs> VmInputs for Inputs<'_, T> {
         self.parent.root_font_size()
     }
 
-    fn density(&self) -> f32 {
+    fn density(&self) -> super::UnitScale {
         self.parent.density()
     }
 

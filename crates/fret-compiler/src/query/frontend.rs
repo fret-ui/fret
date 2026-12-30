@@ -14,7 +14,7 @@ pub enum FrontendStatus {
     BudgetExceeded,
 }
 #[derive(Clone, Debug)]
-pub(super) struct Snapshot(pub Arc<Parse>);
+pub(super) struct Snapshot(pub Arc<Parse>, bool);
 impl PartialEq for Snapshot {
     fn eq(&self, other: &Self) -> bool {
         self.0.source() == other.0.source() && self.0.diagnostics() == other.0.diagnostics()
@@ -22,7 +22,13 @@ impl PartialEq for Snapshot {
 }
 impl Snapshot {
     pub fn parse(source: Arc<str>) -> Self {
-        Self(Arc::new(fret_syntax::parse_shared(source)))
+        let parsed = Arc::new(fret_syntax::parse_shared(source));
+        // Fill binder rules are shared with the formatter. Cache the result once
+        // per revision, including modules where the parser needed no recovery.
+        let invalid_fill = parsed.diagnostics().is_empty()
+            && parsed.source().contains("fill")
+            && !crate::module_syntax_diagnostics(&parsed).is_empty();
+        Self(parsed, invalid_fill)
     }
     pub fn lower(&self, previous: Option<(&Lowered, &str)>) -> Result<Lowered, QueryError> {
         hir::lower_incremental(self.0.cursor(), previous).map_err(QueryError::Arena)
@@ -41,7 +47,7 @@ impl Snapshot {
             FrontendStatus::BudgetExceeded
         } else if ds.iter().any(|d| d.code == D::UnsupportedGrammarRevision) {
             FrontendStatus::UnsupportedVersion
-        } else if !ds.is_empty() {
+        } else if !ds.is_empty() || self.1 {
             FrontendStatus::Recovered
         } else {
             FrontendStatus::Valid
@@ -57,7 +63,9 @@ impl QueryDb {
     pub fn frontend_status(&mut self, file: FileId) -> Result<FrontendStatus, QueryError> {
         self.request(|db| Ok(db.snapshot(file)?.status()))
     }
-    /// Parser diagnostics remain available even when strict queries fail.
+    /// Returns parser recovery diagnostics only. Strict queries also run
+    /// `module_syntax_diagnostics` and may reject invalid fill binders even
+    /// when this list is empty.
     pub fn diagnostics(&mut self, file: FileId) -> Result<Arc<[Diagnostic]>, QueryError> {
         Ok(self.parse_file(file)?.diagnostics().into())
     }

@@ -327,7 +327,7 @@ fn box_shadow(
         spread: pixels(5)?,
     };
     if let Some(limit_dp) = limit_dp {
-        let density = units.density;
+        let density = units.density.surface_dp;
         let extent = 32.0 * density;
         shadow.blur = shadow.blur.min(limit_dp.min(64.0) * density);
         shadow.offset = shadow.offset.map(|px| px.clamp(-extent, extent));
@@ -336,7 +336,10 @@ fn box_shadow(
     Some(shadow.sanitized())
 }
 
-pub(super) fn clip_path(value: vm::ValueRef<'_>, density: f32) -> Option<fret_core::ClipPath> {
+pub(super) fn clip_path(
+    value: vm::ValueRef<'_>,
+    density: vm::UnitScale,
+) -> Option<fret_core::ClipPath> {
     use fret_core::layout::Length;
 
     let mut points = [[Length::Auto; 2]; fret_render::MAX_CLIP_POLYGON_VERTICES];

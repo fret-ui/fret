@@ -728,9 +728,15 @@ impl Sandbox {
             }
             demand.blur_radius = radius as u64;
             let [width, height] = bounds.attachment_extent.map(u64::from);
-            let attachments = (1 + demand.isolated_layers * 3 + demand.backdrop_blurs * 9)
-                .checked_add(filter_attachments)
-                .ok_or_else(bundle_gpu_bounds)?;
+            // Charge the capture, two ping-pong targets and every possible
+            // reduction at the full rounded attachment extent. A proved radius
+            // limits how many reductions can actually be requested.
+            let reductions = fret_render::LayerBlur::new(blur, bounds.max_scale)
+                .map_or(0, |plan| u64::from(plan.reductions()));
+            let attachments =
+                (1 + demand.isolated_layers * 3 + demand.backdrop_blurs * (3 + reductions))
+                    .checked_add(filter_attachments)
+                    .ok_or_else(bundle_gpu_bounds)?;
             demand.offscreen_samples = (width * height)
                 .checked_mul(u64::from(bounds.max_samples_per_pixel.get()))
                 .and_then(|samples| samples.checked_mul(attachments))

@@ -741,7 +741,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             capacity,
             axis: FlexDirection::Column,
             surface: None,
-            themes: ThemeStack::new(),
+            themes: ThemeStack::default(),
             owner: None,
             slots: Vec::new(),
             live: FxHashMap::default(),
@@ -794,8 +794,8 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
     }
 
     #[doc(hidden)]
-    pub fn has_theme_overrides(&self, _store: &DataStore, themes: &[SmolStr]) -> bool {
-        self.themes.as_slice() == themes
+    pub fn has_theme_overrides(&self, _store: &DataStore, themes: &ThemeStack) -> bool {
+        &self.themes == themes
     }
 
     /// Counts mounted slots, including parked slots that are hidden and ready to reuse.

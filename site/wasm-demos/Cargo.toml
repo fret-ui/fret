@@ -62,9 +62,10 @@ fret-render = { path = "../../crates/fret-render" }
 fret-syntax = { path = "../../crates/fret-syntax" }
 fret-core = { path = "../../crates/fret-core" }
 fret-cpu = { path = "../../crates/fret-cpu" }
-fret-data = { path = "../../crates/fret-data", default-features = false, features = ["source"] }
+fret-data = { path = "../../crates/fret-data", default-features = false, features = ["hot-reload"] }
 fret-editor = { path = "../../kits/fret-editor" }
-serde = "1"
+fret-ui-assets = { path = "../../kits/fret-ui-assets", default-features = false }
+serde = { version = "1", features = ["derive"] }
 
 # Keep dependency optimization aligned with the root workspace.
 [profile.dev]

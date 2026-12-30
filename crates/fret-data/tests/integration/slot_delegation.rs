@@ -100,7 +100,11 @@ export component Main() {
         ("empty", &[]),
         ("custom_empty", &[]),
     ] {
-        assert_eq!(text_under(&tree, mount.named_node(name).unwrap()), expected);
+        assert_eq!(
+            text_under(&tree, mount.named_node(name).unwrap()),
+            expected,
+            "{name}"
+        );
     }
 }
 

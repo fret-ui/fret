@@ -134,7 +134,7 @@ struct CacheKey {
     owner: u16,
     record: usize,
     generation: u64,
-    density: f32,
+    density: vm::UnitScale,
     font: f32,
     viewport: [f32; 2],
     timing: Timing,
@@ -1051,9 +1051,10 @@ fn sample(
         return None;
     }
     let n = match lane {
-        P::TranslateX | P::TranslateY if is_mod => {
-            n.clamp(-16.0 * units.density, 16.0 * units.density)
-        }
+        P::TranslateX | P::TranslateY if is_mod => n.clamp(
+            -16.0 * units.density.surface_dp,
+            16.0 * units.density.surface_dp,
+        ),
         P::Rotation if is_mod => n.clamp(-15.0f32.to_radians(), 15.0f32.to_radians()),
         P::ScaleX | P::ScaleY if is_mod => n.clamp(0.5, 1.5),
         P::OriginX | P::OriginY | P::Opacity => n.clamp(0.0, 1.0),

@@ -12,7 +12,6 @@ use crate::runtime::{
 };
 use crate::{BlueprintError, DataStore, sandbox::Sandbox};
 use fret_core::{NodeId, UiTree};
-use smol_str::SmolStr;
 use std::sync::Arc;
 
 pub(in crate::patch) struct PreparedPoolSlot {
@@ -212,7 +211,7 @@ impl MountedBundle {
         &self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        overrides: &[SmolStr],
+        overrides: &ThemeStack,
     ) -> Result<Option<PreparedPoolSlot>, VirtualRowPoolError> {
         self.prepare_bundle_pool_update(
             (tree, store),
@@ -228,15 +227,15 @@ impl MountedBundle {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        (program, overrides): (&Arc<CompiledModule>, &[SmolStr]),
+        (program, overrides): (&Arc<CompiledModule>, &ThemeStack),
         prepared: Option<PreparedPoolSlot>,
     ) -> Result<(), VirtualRowPoolError> {
         if let Some(plan) = prepared {
             self.publish_pool_slot(tree, store, plan)?;
         }
         self.source_info_mut().program = Arc::clone(program);
-        if self.source_info().row_themes.as_ref() != overrides {
-            self.source_info_mut().row_themes = overrides.into();
+        if &self.source_info().row_themes != overrides {
+            self.source_info_mut().row_themes = overrides.clone();
         }
         Ok(())
     }
@@ -247,7 +246,7 @@ impl MountedBundle {
         store: &mut DataStore,
         program: &Arc<CompiledModule>,
         (contract, same_initializers): (&PoolMountContract, bool),
-        overrides: &[SmolStr],
+        overrides: &ThemeStack,
         layout: RetainedRowLayout<'_>,
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
         self.prepare_bundle_pool_update(
@@ -263,7 +262,7 @@ impl MountedBundle {
         &self,
         (tree, store): (&mut UiTree, &mut DataStore),
         program: &CompiledModule,
-        overrides: impl IntoIterator<Item = impl AsRef<str>>,
+        overrides: &ThemeStack,
         update: PoolSlotUpdate,
         retained: Option<(RetainedRowLayout<'_>, bool, &PoolMountContract)>,
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
@@ -293,10 +292,11 @@ impl MountedBundle {
             let bundle = program
                 .bundle()
                 .ok_or(VirtualRowPoolError::IncompatibleTemplate)?;
-            let inherited_row_themes = theme_hashes(overrides);
+            let inherited_row_themes = theme_hashes(overrides.as_slice());
             let options = BundleMountOptions {
                 environment,
                 inherited_row_themes: &inherited_row_themes,
+                row_context: Some(overrides),
                 capture_properties: true,
                 ..Default::default()
             };
@@ -420,10 +420,11 @@ impl MountedBundle {
                 .program
                 .bundle()
                 .ok_or(VirtualRowPoolError::IncompatibleTemplate)?;
-            let inherited_row_themes = theme_hashes(&self.source_info().row_themes);
+            let inherited_row_themes = theme_hashes(self.source_info().row_themes.as_slice());
             let options = BundleMountOptions {
                 environment: store.surface_environment(self.tree_id(), self.source_info().surface),
                 inherited_row_themes: &inherited_row_themes,
+                row_context: Some(&self.source_info().row_themes),
                 ..Default::default()
             };
             let prepared = super::bundle::with_options(
@@ -491,7 +492,7 @@ impl super::SourceMount {
             true,
         )
         .map_err(|error| program.source.attach_error_source(error.into()))?;
-        mount.row_themes = themes.as_slice().into();
+        mount.row_themes = themes.clone();
         Ok(mount)
     }
 
@@ -507,7 +508,7 @@ impl super::SourceMount {
             .program
             .bundle()
             .ok_or(VirtualRowPoolError::IncompatibleTemplate)?;
-        let inherited_row_themes = theme_hashes(&self.row_themes);
+        let inherited_row_themes = theme_hashes(self.row_themes.as_slice());
         let rtl = inherited_rtl.unwrap_or_else(|| {
             container.map_or_else(
                 || tree.root_direction().is_rtl(),
@@ -523,6 +524,7 @@ impl super::SourceMount {
             capture_properties: true,
             environment: store.surface_environment(tree.id(), self.surface),
             inherited_row_themes: &inherited_row_themes,
+            row_context: Some(&self.row_themes),
             ..Default::default()
         };
         let mut row = RowSeed::new(seed.names, seed.values, seed.fallback);

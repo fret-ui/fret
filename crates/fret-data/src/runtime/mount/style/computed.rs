@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime::mount) struct PixelUnits {
-    pub(in crate::runtime::mount) density: f32,
+    pub(in crate::runtime::mount) density: vm::UnitScale,
     pub(in crate::runtime::mount) view: ViewportMetrics,
     pub(in crate::runtime::mount) bounds: [f32; 2],
     pub(in crate::runtime::mount) basis: fret_core::layout::PercentBasis,
@@ -54,8 +54,8 @@ impl PixelUnits {
             .map(|(unit, coefficient)| {
                 let factor = match unit {
                     Px => 1.0,
-                    Dp => self.density,
-                    Rem => self.view.root_font_size,
+                    Dp => self.density.dp,
+                    Rem => self.view.root_font_size * self.density.rem,
                     Percent => {
                         return f64::from(
                             self.basis.resolve(self.bounds, self.view.root_font_size),
@@ -94,7 +94,7 @@ impl PropertyFaults<'_> {
         &mut self,
         style: &mut NodeStyle,
         source: vm::ValueRef<'_>,
-        density: f32,
+        density: vm::UnitScale,
     ) {
         self.defer_field(style, self.prop.as_str(), Some(source), density);
     }
@@ -104,7 +104,7 @@ impl PropertyFaults<'_> {
         style: &mut NodeStyle,
         name: &str,
         source: Option<vm::ValueRef<'_>>,
-        density: f32,
+        density: vm::UnitScale,
     ) {
         self.defer(source, density, |ops| {
             style.set_border_box_length(name, ops)
@@ -114,7 +114,7 @@ impl PropertyFaults<'_> {
     pub(super) fn defer(
         &mut self,
         source: Option<vm::ValueRef<'_>>,
-        density: f32,
+        density: vm::UnitScale,
         set: impl FnOnce(&[CalcOp]) -> Option<()>,
     ) {
         let Some(source) = source else {
@@ -131,7 +131,7 @@ impl PropertyFaults<'_> {
         style: &mut NodeStyle,
         source: vm::ValueRef<'_>,
         value: vm::LengthValue,
-        density: f32,
+        density: vm::UnitScale,
     ) -> Option<Length> {
         let length = if value.is_calc() {
             source
@@ -149,7 +149,7 @@ impl PropertyFaults<'_> {
 
 pub(in crate::runtime::mount) fn with_relative_program<T>(
     source: vm::ValueRef<'_>,
-    density: f32,
+    density: vm::UnitScale,
     use_ops: impl FnOnce(&[CalcOp]) -> Option<T>,
 ) -> Option<T> {
     match source.as_length().filter(|v| v.has_percent()) {
@@ -168,7 +168,11 @@ pub(in crate::runtime::mount) fn with_relative_program<T>(
     }
 }
 
-fn computed_length(style: &mut NodeStyle, value: vm::LengthValue, density: f32) -> Option<Length> {
+fn computed_length(
+    style: &mut NodeStyle,
+    value: vm::LengthValue,
+    density: vm::UnitScale,
+) -> Option<Length> {
     value
         .to_core(density)
         .or_else(|| style.linear_length(value.core_terms(density)))
@@ -194,7 +198,7 @@ pub(in crate::runtime::mount) type ComputedStyles = rustc_hash::FxHashMap<NodeId
 pub(in crate::runtime::mount) struct ComputedStyle {
     lengths: ComputedLengths,
     style: NodeStyle,
-    density: f32,
+    density: vm::UnitScale,
 }
 
 impl ComputedStyle {
@@ -211,7 +215,7 @@ impl ComputedLengths {
         &mut self,
         source: vm::ValueRef<'_>,
         length: vm::LengthValue,
-        density: f32,
+        density: vm::UnitScale,
     ) -> Option<DeferredLength> {
         if let Some(linear) = length.linear() {
             return Some(DeferredLength::Linear(linear));
@@ -228,7 +232,7 @@ impl ComputedLengths {
         &self,
         style: &mut NodeStyle,
         length: DeferredLength,
-        density: f32,
+        density: vm::UnitScale,
     ) -> Option<Length> {
         match length {
             DeferredLength::Linear(value) => computed_length(style, value, density),
@@ -241,7 +245,7 @@ impl ComputedLengths {
         style: &mut NodeStyle,
         [width, height]: [bool; 2],
         value: vm::ValueRef<'_>,
-        density: f32,
+        density: vm::UnitScale,
         faults: &mut PropertyFaults<'_>,
     ) {
         let (axis, deferred) = match simple_sizing(value, density) {
@@ -275,7 +279,7 @@ impl ComputedLengths {
         style: &mut NodeStyle,
         index: usize,
         value: vm::ValueRef<'_>,
-        density: f32,
+        density: vm::UnitScale,
         faults: &mut PropertyFaults<'_>,
     ) {
         let input = value.as_length();
@@ -300,7 +304,7 @@ impl ComputedLengths {
     pub(super) fn resolve_style(
         &self,
         style: NodeStyle,
-        density: f32,
+        density: vm::UnitScale,
         node: NodeId,
         faults: &mut LowerFaults,
     ) -> NodeStyle {
@@ -345,7 +349,7 @@ impl ComputedLengths {
     pub(super) fn publish(
         self,
         mut style: NodeStyle,
-        density: f32,
+        density: vm::UnitScale,
         node: &mut fret_core::NodeMut<'_>,
         cache: &mut ComputedStyles,
         faults: &mut LowerFaults,
@@ -427,7 +431,7 @@ pub(super) enum SimpleSizing<'a> {
     Invalid,
 }
 
-pub(super) fn simple_sizing(value: vm::ValueRef<'_>, density: f32) -> SimpleSizing<'_> {
+pub(super) fn simple_sizing(value: vm::ValueRef<'_>, density: vm::UnitScale) -> SimpleSizing<'_> {
     match value.as_size() {
         Some(size) => match sizing(size, |length| length.to_core(density)) {
             Ok(axis) => SimpleSizing::Ready(Some(axis)),
@@ -484,7 +488,7 @@ fn sizing<L>(
 pub(super) fn grid_tracks(
     style: &mut NodeStyle,
     value: vm::ValueRef<'_>,
-    density: f32,
+    density: vm::UnitScale,
     faults: &mut PropertyFaults<'_>,
 ) -> Option<Vec<fret_core::layout::GridTrack>> {
     use fret_core::layout::{GridMax, GridMin, GridTrack, RepetitionCount, TrackSize};
@@ -550,8 +554,12 @@ mod tests {
             ..Default::default()
         };
         let mut faults = LowerFaults::default();
-        let style =
-            lengths.resolve_style(NodeStyle::default(), 2.0, NodeId::default(), &mut faults);
+        let style = lengths.resolve_style(
+            NodeStyle::default(),
+            vm::UnitScale::new(None, 2.0),
+            NodeId::default(),
+            &mut faults,
+        );
         assert_eq!((style.w, style.offset_y), (None, None));
         assert_eq!(faults.count, 2);
         assert_eq!(faults.samples[0].property(), "w");

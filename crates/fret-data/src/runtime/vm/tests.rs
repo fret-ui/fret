@@ -646,8 +646,12 @@ fn length_division_requires_commensurable_units_and_avoids_density_drift() {
         fn viewport(&self) -> Option<ViewportMetrics> {
             Some(ViewportMetrics::new([400., 200.]))
         }
-        fn density(&self) -> f32 {
-            self.density
+        fn density(&self) -> super::UnitScale {
+            super::UnitScale {
+                surface_dp: self.density,
+                dp: self.density,
+                rem: 1.0,
+            }
         }
     }
     let bundle = FretBundle::compile_single_module(

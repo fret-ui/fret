@@ -472,6 +472,11 @@ impl MountedBundle {
                     .keyed
                     .as_ref()
                     .is_some_and(|k| k.flat && k.rows.len() == scratch.entering.len())
+                || candidate
+                    .bundle
+                    .nodes
+                    .iter()
+                    .any(|node| node.has_lexical_style())
                 || candidate.has_container_readers()
                 || !candidate
                     .bundle

@@ -799,6 +799,7 @@ general_properties! {
         "font-weight" => FontWeight,
         "font-width",
         "gradient-angle",
+        "hud-scale" => HudScale,
         "inset-shadow-blur",
         "inset-shadow-offset-x",
         "inset-shadow-offset-y",

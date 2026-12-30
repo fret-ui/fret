@@ -714,7 +714,7 @@ impl Projection<'_> {
                 self.typography.decoration.thickness = self.pixels(value).map(|width| {
                     let width = width.max(0.0);
                     if input.layer.is_some() {
-                        width.min(8.0 * self.units.density)
+                        width.min(8.0 * density.surface_dp)
                     } else {
                         width
                     }
@@ -723,7 +723,7 @@ impl Projection<'_> {
             TextUnderlineOffset => {
                 self.typography.decoration.offset = self.pixels(value).map(|offset| {
                     if input.layer.is_some() {
-                        let limit = 16.0 * self.units.density;
+                        let limit = 16.0 * density.surface_dp;
                         offset.clamp(-limit, limit)
                     } else {
                         offset
@@ -742,7 +742,7 @@ impl Projection<'_> {
                 self.typography.stroke = (|| {
                     let mut width = self.pixels(value.field(1)?)?.max(0.0);
                     if input.layer.is_some() {
-                        width = width.min(4.0 * self.units.density);
+                        width = width.min(4.0 * self.units.density.surface_dp);
                     }
                     Some(fret_core::text::TextStroke {
                         width,
@@ -779,7 +779,7 @@ impl Projection<'_> {
                         0.0
                     };
                     let limit = if input.layer.is_some() {
-                        8.0 * self.units.density
+                        8.0 * self.units.density.surface_dp
                     } else {
                         f32::MAX
                     };
@@ -812,7 +812,7 @@ impl Projection<'_> {
                 let limit = input.layer.map(|layer| layer.summary.max_blur_radius_dp);
                 let shadows = paint::box_shadows(value, self.units, limit);
                 if limit.is_some() {
-                    let density = self.units.density.max(f32::MIN_POSITIVE);
+                    let density = self.units.density.surface_dp.max(f32::MIN_POSITIVE);
                     for shadow in &shadows {
                         let radius_dp = shadow.blur / density;
                         self.mod_usage.blur_radius_dp =
@@ -857,7 +857,7 @@ impl Projection<'_> {
                     .unwrap_or_default()
                     .max(0.);
                 self.typography.shadow_blur = if input.layer.is_some() {
-                    blur.min(4. * density)
+                    blur.min(4. * density.surface_dp)
                 } else {
                     blur
                 };
@@ -871,7 +871,8 @@ impl Projection<'_> {
                             .value_pixels(y?)?,
                     ];
                     if input.layer.is_some() {
-                        offset = offset.map(|n| n.clamp(-8. * density, 8. * density));
+                        offset = offset
+                            .map(|n| n.clamp(-8. * density.surface_dp, 8. * density.surface_dp));
                     }
                     Some(fret_core::text::TextShadow {
                         offset,
@@ -999,6 +1000,8 @@ impl Projection<'_> {
                     LayoutDirection::Inherit
                 };
             }
+            // Density is established before projecting any unit-bearing property.
+            HudScale => (),
             AspectRatio => self.style.aspect_ratio = number(value).filter(|&n| n > 0.0),
             Gap => {
                 self.style.gap = value
@@ -1497,7 +1500,7 @@ impl Projection<'_> {
                 self.style.drop_shadow = if let (Some(mut shadow), Some(layer)) =
                     (shadow, input.layer)
                 {
-                    let density = self.units.density.max(f32::MIN_POSITIVE);
+                    let density = self.units.density.surface_dp.max(f32::MIN_POSITIVE);
                     let radius =
                         (shadow.blur / density).min(layer.summary.max_blur_radius_dp.min(64.0));
                     shadow.blur = radius * density;
@@ -1944,7 +1947,7 @@ pub(in crate::runtime::mount) fn container_layout(
     base: &NodeStyle,
     name: &str,
     value: vm::ValueRef<'_>,
-    density: f32,
+    density: vm::UnitScale,
 ) -> ContainerQueryLayout {
     use BuiltinProp::*;
     let mut layout = ContainerQueryLayout::default();

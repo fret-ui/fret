@@ -32,7 +32,7 @@ fn authored_value(prop: BuiltinProp) -> String {
         Bg | Tint | BorderColor | BorderStartColor | BorderEndColor | BorderLeftColor
         | BorderRightColor | BorderTopColor | BorderBottomColor | Color | FallbackColor | Fill
         | CaretColor | SelectionColor | PlaceholderColor | TextDecorationColor => "#369",
-        AspectRatio | Scale | ScaleX | ScaleY => "1.25",
+        AspectRatio | HudScale | Scale | ScaleX | ScaleY => "1.25",
         Opacity | BackdropSaturation | OriginX | OriginY | VisibleRatio | RadialFill
         | CornerSmoothing => "0.75",
         BorderGradient | TextGradient => "linear_gradient(35deg, [(#369, 0%), (#fed, 100%)])",

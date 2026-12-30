@@ -958,7 +958,7 @@ impl MountedBundle {
 
 pub(super) fn needs_full_projection(node: &Retained) -> bool {
     node.host_container && node.host_slot.is_none()
-        || node.theme_scope.is_some()
+        || node.has_lexical_style()
         || node
             .props
             .iter()
