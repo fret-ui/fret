@@ -883,10 +883,10 @@ fn compound_overlays_visual_and_runtime_parity() {
         assert!(ui.tree.is_painted(alert_media));
         let media_bounds = ui.tree.visual_bounds(alert_media).unwrap();
         assert!(
-            (62.0..=66.0).contains(&media_bounds.width)
-                && (62.0..=66.0).contains(&media_bounds.height)
+            (38.0..=42.0).contains(&media_bounds.width)
+                && (38.0..=42.0).contains(&media_bounds.height)
                 && rect_contains(alert_bounds, media_bounds, 0.5),
-            "{slug}: AlertDialogMedia {media_bounds:?} must be 64dp inside {alert_bounds:?}"
+            "{slug}: AlertDialogMedia {media_bounds:?} must be 40dp (Nova size-10) inside {alert_bounds:?}"
         );
         let cancel_rect = ui.tree.visual_bounds(alert_cancel).unwrap();
         let confirm_rect = ui.tree.visual_bounds(alert_confirm).unwrap();
@@ -975,12 +975,13 @@ fn compound_overlays_visual_and_runtime_parity() {
             "{slug}: AlertDialog(.Default) footer actions must sit horizontally on one row: cancel={def_cancel_rect:?} confirm={def_confirm_rect:?}"
         );
         assert!(
-            ((def_footer_rect.x + def_footer_rect.width)
+            (((def_footer_rect.x + def_footer_rect.width)
                 - (def_confirm_rect.x + def_confirm_rect.width))
+                - 16.0)
                 .abs()
                 <= 2.0
                 && def_cancel_rect.x > def_footer_rect.x + 20.0,
-            "{slug}: AlertDialog(.Default) flow footer must be right-aligned within {def_footer_rect:?}, got cancel={def_cancel_rect:?} confirm={def_confirm_rect:?}"
+            "{slug}: AlertDialog(.Default) flush bg-muted/50 footer must right-align actions with 16dp inset within {def_footer_rect:?}, got cancel={def_cancel_rect:?} confirm={def_confirm_rect:?}"
         );
         if slug == "dark" {
             save_if_requested(&ui, "p74-compound-dark-alert-default-open.png");

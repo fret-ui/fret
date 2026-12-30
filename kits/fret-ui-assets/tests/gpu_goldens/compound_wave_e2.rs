@@ -1007,9 +1007,15 @@ fn compound_wave_e2_themes_and_interactions() {
             expanded_inset.width > inset_rect.width + 100.0,
             "{slug}: inset should grow when sidebar collapses"
         );
+        let group_label_id = keyed(&ui, "wave_e2_group_label");
         assert!(
-            !ui.tree.is_painted(keyed(&ui, "wave_e2_group_label")),
-            "{slug}: SidebarGroupLabel must hide in collapsed icon rail"
+            !ui.tree.is_painted(group_label_id)
+                || ui.tree.style(group_label_id).unwrap().opacity <= 0.01,
+            "{slug}: SidebarGroupLabel must hide visually in collapsed icon rail"
+        );
+        assert!(
+            !ui.tree.eligibility(group_label_id).is_focus_eligible(),
+            "{slug}: SidebarGroupLabel must be aria-hidden in collapsed icon rail"
         );
         let collapsed_capture = capture_and_verify(
             &ui,

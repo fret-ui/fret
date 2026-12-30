@@ -5,6 +5,8 @@ import { AppTokens } from "../themes/light.fret"
 
 import { app_target } from "../themes/comfortable.fret"
 
+import { Icon } from "@fret_ui/icons"
+
 import { AppTextSkin } from "./chrome.fret"
 
 import {
@@ -29,23 +31,51 @@ export enum AlertDialogSize { Default, Sm }
 
 context alert_dialog_size: AlertDialogSize = .Default
 
+context alert_dialog_open: Bool = false
+
+context alert_dialog_body_pad: Length = 0dp
+
+export skin AlertDialogContentSkin {
+    ...ElevatedSurfaceSkin(elevation: .Modal)
+    pad: 0dp
+}
+
+export skin AlertDialogFooterSkin {
+    bg: $AppTokens.surface.muted_subtle
+    border_top: { width: 1px, color: $AppTokens.border.subtle }
+    pad: $AppTokens.space.lg
+    radius: .concentric
+    radius_top: 0dp
+    when .high_contrast { border_top: { width: 1px, color: $AppTokens.border.strong } }
+}
+
+export skin AlertDialogMediaSkin {
+    size: 40dp
+    radius: radii::radius_md()
+    corner_smoothing: radii::radius_smoothing()
+    bg: $AppTokens.surface.elevated
+    margin_bottom: $AppTokens.space.sm
+}
+
 export component AlertDialogRoot(
-    inout open: Bool = state(false),
+    inout? open: Bool,
+    default_open: Bool = false,
     attached: Bool = false,
     request_open: Bool = false,
     request_cancel: Bool = false,
     dismiss_on_backdrop: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::AlertDialog {
-    event open_change()
+    event open_change(Bool)
     let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
-    col(
+    col &dialog(
         key: "alert_dialog",
         w: .fit,
         gap: $AppTokens.space.sm,
         skin: AppTextSkin,
         ...root,
         open <=>? open,
+        default_open: default_open,
         trigger_wrapper: attached,
         delegate_open: request_open,
         delegate_close: request_cancel,
@@ -54,7 +84,8 @@ export component AlertDialogRoot(
         scrim_color: scrim.color,
         scrim_blur: scrim.blur,
     ) as export part root: Skin<Paint> {
-        on open_change => emit self::open_change()
+        provide alert_dialog_open: &dialog.open
+        on open_change(open: next) => emit self::open_change(next)
         slot
     }
 }
@@ -67,6 +98,7 @@ export component AlertDialogTrigger(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::AlertDialog::Trigger {
     event open()
+    consume alert_dialog_open as is_open
     let coarse = $env.pointer_coarse
     let icon_side = button_extent(.Md, coarse)
     row(
@@ -87,7 +119,7 @@ export component AlertDialogTrigger(
             h: clamp(button_extent(size, true), .fit, button_height_limit(size))
         }
         on click => {
-            if !attached {
+            if !attached && !is_open {
                 emit self::open()
             }
         }
@@ -101,33 +133,45 @@ export component AlertDialogTrigger(
 
 export component AlertDialogContent(
     size: AlertDialogSize = .Default,
-    ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
+    pad: Length = $AppTokens.space.lg,
+    gap: Length = $AppTokens.space.lg,
+    ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::AlertDialog::Content {
     event dismiss()
+    let has_header = has_slot(header)
     col(
         key: "dialog_panel",
-        w: clamp(0dp, size == .Sm ? 320dp : 512dp, max(0px, 100vw - 2 * $AppTokens.space.sm)),
-        h: clamp(0dp, .fit, min(560dp, max(0dp, 100vh - 24dp))),
-        skin: [ElevatedSurfaceSkin(elevation: .Modal), ModalMotionSkin],
-        gap: $AppTokens.space.md,
-        pad: $AppTokens.space.xl,
-        radius: radii::radius_lg(),
+        w: clamp(0dp, size == .Sm ? 320dp : 512dp, max(0px, 100vw - 32dp)),
+        h: clamp(0dp, .fit, min(560dp, max(0dp, 100vh - 32dp))),
+        skin: [AlertDialogContentSkin, ModalMotionSkin],
+        overflow: .clip,
         anchor: .center,
         ...root,
     ) as export part content: Skin<Paint, Typography> {
         provide alert_dialog_size: size
+        provide alert_dialog_body_pad: 0dp
         on dismiss => emit self::dismiss()
-        slot header
+        if has_header {
+            col(w: 100%, h: .fit, pad_x: pad, pad_top: pad) {
+                slot header
+            }
+        }
         scroll_view(
             w: 100%,
             h: clamp(0dp, .fit, 1fr),
-            gap: $AppTokens.space.md,
+            pad: pad,
+            pad_top: has_header ? (has_slot() ? gap : 0dp) : pad,
+            gap: gap,
+            radius: .parent_radius,
             axis: .y,
             overscroll: .contain,
         ) as export part body: Skin<Paint> {
+            provide alert_dialog_body_pad: pad
             slot
         }
-        slot footer
+        if has_slot(footer) {
+            slot footer
+        }
     }
 }
 
@@ -144,18 +188,16 @@ export component AlertDialogHeader(...root: Props<Layout, Paint, Typography, A11
     }
 }
 
-export component AlertDialogMedia(...root: Props<Layout, Paint, Typography, A11y>) {
-    row(
-        size: 64dp,
-        radius: radii::radius_md(),
-        corner_smoothing: radii::radius_smoothing(),
-        bg: $AppTokens.surface.elevated,
-        align_x: .center,
-        align_y: .center,
-        margin_bottom: $AppTokens.space.sm,
-        ...root,
-    ) {
-        slot
+export component AlertDialogMedia(
+    icon: AssetRef<Icon>? = null,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    row(skin: AlertDialogMediaSkin, align_x: .center, align_y: .center, ...root) {
+        slot {
+            if let glyph = icon {
+                Icon(glyph: glyph, size: min(1.5rem, 28dp), a11y: .decorative)
+            }
+        }
     }
 }
 
@@ -169,6 +211,7 @@ export component AlertDialogTitle(
         key: "dialog_title",
         w: 100%,
         skin: DialogTitleSkin,
+        overflow_wrap: .anywhere,
         text_align: dialog_size == .Sm ? .center : .start,
         ...root,
     ) as export part overlay_title: Skin<Paint, Typography>
@@ -192,13 +235,29 @@ export component AlertDialogDescription(
 
 export component AlertDialogFooter(...root: Props<Layout, Paint, Typography, A11y>) {
     consume alert_dialog_size as dialog_size
-    frame(w: 100%, h: .fit, ...root) as export part footer: Skin<Paint> {
+    consume alert_dialog_body_pad as body_pad
+    // A footer authored inline scrolls with the body. A named footer stays pinned.
+    frame(
+        w: body_pad == 0dp ? 100% : 100% + 2 * body_pad,
+        h: .fit,
+        margin_x: -body_pad,
+        margin_bottom: -body_pad,
+        skin: AlertDialogFooterSkin,
+        ...root,
+    ) as export part footer: Skin<Paint> {
         if dialog_size == .Sm {
             grid(w: 100%, cols: [1fr, 1fr], gap: $AppTokens.space.sm) {
                 slot
             }
         } else {
-            flow(w: 100%, dir: .row, wrap: true, distribute: .end, gap: $AppTokens.space.sm) {
+            flow(
+                w: 100%,
+                dir: .row,
+                wrap: true,
+                align_y: .center,
+                distribute: .end,
+                gap: $AppTokens.space.sm,
+            ) {
                 slot
             }
         }
@@ -318,7 +377,9 @@ export component AlertDialogAction(
 
 /// Confirmation of irreversible actions. The controller owns focus and dismissal.
 export component ConfirmDialog(
-    inout open: Bool = state(false),
+    inout? open: Bool,
+    default_open: Bool = false,
+    size: AlertDialogSize = .Default,
     title: String = t("fret-ui-app-confirm-title"),
     description: String = "",
     impact: String = "",
@@ -333,41 +394,39 @@ export component ConfirmDialog(
     dismiss_on_backdrop: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    event open()
     event cancel()
     event confirm()
-    event open_change()
+    let show_description = description != "" && description != title
+    let has_body = show_description || impact != "" || has_slot(body)
     AlertDialogRoot(
         key: "confirm_dialog",
         w: 100%,
         ...root,
         open <=>? open,
+        default_open: default_open,
         attached: attached,
         request_open: request_open,
         request_cancel: request_cancel,
         dismiss_on_backdrop: dismiss_on_backdrop,
     ) {
         export part root = root
-        on open_change => emit self::open_change()
+        export on { open_change }
         AlertDialogTrigger(label: trigger_label, attached: attached) {
             export part trigger = trigger
-            on open => {
-                if !open {
-                    emit self::open()
-                }
-            }
+            export on { open }
             fill => slot trigger
         }
-        AlertDialogContent() {
+        AlertDialogContent(size: size, gap: has_body ? $AppTokens.space.lg : 0dp) {
             export part { content, body }
             on dismiss => emit self::cancel()
             fill header {
                 AlertDialogHeader() {
+                    slot media
                     AlertDialogTitle(title: title)
                 }
             }
             fill {
-                if description != "" && description != title {
+                if show_description {
                     AlertDialogDescription(description: description)
                 }
                 if impact != "" {
@@ -420,7 +479,9 @@ export component ConfirmDialog(
 }
 
 export component AlertDialog(
-    inout open: Bool = state(false),
+    inout? open: Bool,
+    default_open: Bool = false,
+    size: AlertDialogSize = .Default,
     title: String = t("fret-ui-app-confirm-title"),
     description: String = "",
     impact: String = "",
@@ -435,12 +496,10 @@ export component AlertDialog(
     dismiss_on_backdrop: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    event open()
-    event cancel()
-    event open_change()
-    event confirm()
     ConfirmDialog(
         open <=>? open,
+        default_open: default_open,
+        size: size,
         title: title,
         description: description,
         impact: impact,
@@ -456,12 +515,7 @@ export component AlertDialog(
         ...root,
     ) {
         export part { root, trigger, content, body, footer, safe_action }
-        on open => emit self::open()
-        on cancel => emit self::cancel()
-        on open_change => emit self::open_change()
-        on confirm => emit self::confirm()
-        fill trigger => slot trigger
-        fill body => slot body
-        fill actions => slot actions
+        export on { open, cancel, open_change, confirm }
+        export slot { trigger, media, body, footer, actions }
     }
 }

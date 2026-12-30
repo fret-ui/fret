@@ -436,9 +436,9 @@ export component SidebarGroupLabel(
         color: $AppTokens.text.muted,
         font_size: $AppTokens.font.size_xs,
         font_weight: 500,
-        display: collapsed ? .none : .auto,
         opacity: collapsed ? 0.0 : 1.0,
         aria_hidden: collapsed,
+        hit: collapsed ? .none : .auto,
         ...root,
     )
         @transition(

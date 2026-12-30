@@ -466,7 +466,7 @@ export component Story() {
     // Delegating components may own no node spans. Check their mounted roots by handle.
     let catalog = package_fixtures::fixture(
         r#"@fret(1)
-import { AccordionContent, AccordionRoot, AccordionSection, AccordionTrigger, Alert, AlertDialog, Avatar, AvatarGroup, AvatarGroupCount, AvatarRoot, Breadcrumb, Button, ButtonGroup, ButtonGroupSeparator, ButtonGroupText, Card, CheckboxGroup, Collapsible, ComboboxEmpty, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, ConfirmDialog, ContextMenu, ContextMenuCheckboxItem, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuLabel, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DialogClose, DialogContent, Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHandle, DrawerHeader, DrawerTitle, DrawerTrigger, DropdownMenuArrow, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, Empty, EmptyState, FieldError, HoldButton, HoverCard, HoverCardArrow, IconButton, InputGroupButton, KbdSequence, Menu, NumberField, Pagination, PaginationContent, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious, PaginationRoot, PinInput, Popover, PopoverArrow, Progress, ProgressIndicator, ProgressLabel, ProgressRoot, ProgressTrack, ProgressValue, RadioGroup, RadioGroupIndicator, RadioGroupItem, RadioGroupRoot, RangeSlider, SecretPinInput, SegmentedControl, SegmentedControlItem, SegmentedControlRoot, Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectRoot, SelectSeparator, SelectTrigger, Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, Tag, TagDismiss, TextArea, TooltipArrow, TooltipContent, TooltipTrigger, light } from "@fret_ui/app"
+import { AccordionContent, AccordionRoot, AccordionSection, AccordionTrigger, Alert, AlertDialog, Avatar, AvatarGroup, AvatarGroupCount, AvatarRoot, Breadcrumb, Button, ButtonGroup, ButtonGroupSeparator, ButtonGroupText, Card, CheckboxGroup, Collapsible, ComboboxEmpty, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, ConfirmDialog, ContextMenu, ContextMenuCheckboxItem, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuLabel, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DialogClose, DialogContent, Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHandle, DrawerHeader, DrawerTitle, DrawerTrigger, DropdownMenuArrow, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, Empty, EmptyState, FieldError, HoldButton, HoverCard, HoverCardArrow, HoverCardTrigger, IconButton, InputGroupButton, KbdSequence, Menu, NumberField, Pagination, PaginationContent, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious, PaginationRoot, PinInput, Popover, PopoverArrow, Progress, ProgressIndicator, ProgressLabel, ProgressRoot, ProgressTrack, ProgressValue, RadioGroup, RadioGroupIndicator, RadioGroupItem, RadioGroupRoot, RangeSlider, SecretPinInput, SegmentedControl, SegmentedControlItem, SegmentedControlRoot, Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectRoot, SelectSeparator, SelectTrigger, Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, Tag, TagDismiss, TextArea, TooltipArrow, TooltipContent, TooltipTrigger, light } from "@fret_ui/app"
 import { Icons } from "@fret_ui/icons"
 
 export component Story() {
@@ -672,7 +672,7 @@ export component Story() {
                 }
             }
             hover_card(open: true) {
-                button(w: 80dp, h: 28dp) @wire(headless::HoverCard::Trigger)
+                HoverCardTrigger &hover_card_trigger(label: "Preview")
                 col @wire(headless::HoverCard::Content) {
                     HoverCardArrow &hover_card_arrow()
                 }
@@ -790,6 +790,11 @@ export component Story() {
             "components/tooltip.fret",
             "TooltipTrigger",
             "tooltip_trigger",
+        ),
+        (
+            "components/tooltip.fret",
+            "HoverCardTrigger",
+            "hover_card_trigger",
         ),
         (
             "components/edge_overlays.fret",

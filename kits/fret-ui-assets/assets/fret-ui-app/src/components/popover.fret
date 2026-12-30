@@ -1,6 +1,4 @@
 @fret(1)
-import "../themes/radius.fret" as radii
-
 import { AppTokens } from "../themes/light.fret"
 
 import { app_target } from "../themes/comfortable.fret"
@@ -35,7 +33,8 @@ export(package) fn anchor_align(align: PopupAlign) -> AnchorAlign {
 context popover_open_state: Bool = false
 
 export component PopoverRoot(
-    inout open: Bool = state(false),
+    inout? open: Bool,
+    default_open: Bool = false,
     side: PopupSide = .Bottom,
     align: PopupAlign = .Center,
     placement_gap: Int = 4,
@@ -58,6 +57,7 @@ export component PopoverRoot(
         skin: AppTextSkin,
         ...root,
         open <=>? open,
+        default_open: default_open,
         side: anchor_side(side),
         align: anchor_align(align),
         placement_gap: 1dp * placement_gap,
@@ -130,25 +130,33 @@ export component PopoverAnchor(
     }
 }
 
+export skin PopoverContentSkin {
+    ...PopupPanelSkin
+    // Keep the arrow on the panel edge and the inset inside the scroll clip.
+    pad: 0dp
+    font_size: $AppTokens.font.size_sm
+}
+
 export component PopoverContent(
     show_arrow: Bool = false,
-    ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
+    pad: Length = min(0.625rem, 16dp),
+    ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::Popover::Content {
     event dismiss()
     col(
         key: "popover_content",
         w: clamp(0dp, 288dp, max(0dp, 100vw - 16dp)),
         h: clamp(0dp, .fit, min(480dp, max(0dp, 100vh - 24dp))),
-        skin: PopupPanelSkin,
-        pad: 16dp,
-        radius: radii::radius_lg(),
+        skin: PopoverContentSkin,
         ...root,
     ) as export part content: Skin<Paint, Typography> {
         on dismiss => emit self::dismiss()
         scroll_view(
             w: 100%,
             h: clamp(0dp, .fit, 1fr),
-            gap: $AppTokens.space.md,
+            pad: pad,
+            gap: 10dp,
+            radius: .parent_radius,
             axis: .y,
             overscroll: .contain,
         ) {
@@ -164,7 +172,7 @@ export component PopoverContent(
 }
 
 export component PopoverHeader(...root: Props<Layout, Paint, Typography, A11y>) {
-    col(key: "popover_header", w: 100%, h: .fit, gap: $AppTokens.space.xs, ...root) {
+    col(key: "popover_header", w: 100%, h: .fit, gap: 2dp, ...root) {
         slot
     }
 }
@@ -256,7 +264,8 @@ export component PopoverArrow() {
 }
 
 export component Popover(
-    inout open: Bool = state(false),
+    inout? open: Bool,
+    default_open: Bool = false,
     title: String = t("fret-ui-app-details"),
     description: String = "",
     trigger_label: String = t("fret-ui-app-show-details"),
@@ -276,6 +285,7 @@ export component Popover(
     event dismiss()
     PopoverRoot(
         open <=>? open,
+        default_open: default_open,
         side: side,
         align: align,
         placement_gap: placement_gap,
@@ -297,14 +307,22 @@ export component Popover(
             export part { content, arrow }
             on dismiss => emit self::dismiss()
             fill direct {
-                PopoverHeader() {
-                    PopoverTitle(title: title)
-                    if description != "" && description != title {
-                        PopoverDescription(description: description)
+                if title != "" || description != "" {
+                    PopoverHeader() {
+                        if title != "" {
+                            PopoverTitle(title: title)
+                        }
+                        if description != "" && description != title {
+                            PopoverDescription(description: description)
+                        }
                     }
                 }
-                slot body
-                slot footer
+                if has_slot(body) {
+                    slot body
+                }
+                if has_slot(footer) {
+                    slot footer
+                }
             }
         }
     }

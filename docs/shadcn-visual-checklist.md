@@ -103,10 +103,10 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 
 ## Wave 4 — Overlays, Popovers, Menus & Command
 
-- [ ] **`AlertDialog` / `ConfirmDialog` (`confirm_dialog.fret`)** — Fix `T1` (`inout? open`), Nova `AlertDialogMedia` & `bg-muted/50` footer.
-- [ ] **`Sheet` / `Drawer` (`edge_overlays.fret`)** — Fix `T1` (`inout? open`), Nova + Vaul fidelity.
-- [ ] **`Popover` suite (`popover.fret`)** — Fix `T1` (`inout? open`), Nova `p-2.5 gap-2.5 ring-1`.
-- [ ] **`Tooltip` / `HoverCard` (`tooltip.fret`)** — Fix `T1` (`inout? open`).
+- [x] **`AlertDialog` / `ConfirmDialog` (`confirm_dialog.fret`)** — Fixed `T1`/`T2` (`inout? open`, `default_open`, `open_change(Bool)`), Nova `16dp` pad, `radius_xl()`, flush `.concentric` `bg-muted/50` `border-t` `AlertDialogFooter`, Nova `40dp` (`size-10`) `AlertDialogMedia`, flattened direct `scroll_view` body (matching `Dialog`, zero redundant inner `col` wrapper), `T20` scroll-shell partition, empty slot collapse, exported `AlertDialogContentSkin`/`AlertDialogFooterSkin`/`AlertDialogMediaSkin`, verified real-GPU Light/Dark/HC/RTL/2×/Sm PNGs + `compound_overlays` & `family3_skins`.
+- [x] **`Sheet` / `Drawer` (`edge_overlays.fret`)** — Fixed `T1` (`inout? open`, `default_open`), Nova + Vaul `4×100dp` pill (`corner_smoothing: 0.0`, `36dp` breathing hit strip), `radius_xl()` + `corner_smoothing` on Drawer, guarded all 8 `EdgeMotion` animations with `when !.reduced_motion && !.high_contrast`, `.transparent`, `16dp` Nova pad, `1rem` close icon, HC `border.strong`, `T20` scroll-shell partition, exported `EdgeSheetSkin`/`DrawerHandlePillSkin`/`EdgeTitleSkin`, verified 8 real-GPU PNGs + `drawer_vaul` (uncovered & fixed P0 `CORE-04` `f64`/`f32` `bounds`/`relative_bounds` 1-ULP infinite drift bug).
+- [x] **`Popover` suite (`popover.fret`)** — Fixed `T1` (`inout? open`, `default_open`), Nova `p-2.5` (`min(0.625rem, 16dp)`) & `10dp` gap, `T20` `Props<Layout - pad>` scroll-shell partition keeping `PopoverArrow` outside scrollport, `has_slot` empty header/body/footer collapse, exported `PopoverContentSkin`, verified real-GPU Light/Dark/HC/RTL/2×/Arrow PNGs + `compound_popovers` & `family3_skins`.
+- [x] **`Tooltip` / `HoverCard` (`tooltip.fret`)** — Fixed `T1` (`inout? open`, `default_open`, `open_change`), Nova `has-data-[slot=kbd]:pr-1.5` tightened `6dp` trailing pad when `message != "" && has_slot()` (RTL-mirrored), Nova `HoverCardContent` (`256dp`, `10dp` `p-2.5`, `T20` padding partition, empty collapse), `.transparent`, `rem` icons, exported `TooltipContentSkin`/`HoverCardContentSkin`, verified real-GPU Light/Dark/HC/RTL/2×/Kbd PNGs + `compound_popovers`.
 - [ ] **`DropdownMenu` / `ContextMenu` / `MenuBar` / `Menu` / `Submenu` (`menu.fret`)**
 - [ ] **`Select` suite (`select.fret`)**
 - [ ] **`Combobox` / `Autocomplete` / `TagInput` (`combobox.fret`)**
