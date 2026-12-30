@@ -241,7 +241,7 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-dopesheet": {"dopesheet", "rustc-hash", "smallvec", "smol_str", "thiserror"},
     "fret-editor": set(),
     "fret-rich-editor": set(),
-    "fret-rich-doc": {"unicode-segmentation", "smallvec", "smol_str", "thiserror", "serde", "serde_json"},
+    "fret-rich-doc": {"pulldown-cmark", "unicode-segmentation", "smallvec", "smol_str", "thiserror", "serde", "serde_json"},
     "fret-editor-core": {"unicode-segmentation"},
     "fret-editor-ai": set(),
     "fret-editor-diff": {"unicode-segmentation"},
@@ -4534,11 +4534,32 @@ def first_dependency_chain(
     return None
 
 
+def check_markdown_dependency(workspace: dict, member: dict, errors: list[str]) -> None:
+    # Cargo disallows `optional` in workspace.dependencies. The inheriting
+    # member owns optionality and must not opt defaults back in.
+    shared = workspace.get("workspace", {}).get("dependencies", {}).get("pulldown-cmark")
+    local = member.get("dependencies", {}).get("pulldown-cmark")
+    if not isinstance(shared, dict) or shared.get("default-features") is not False:
+        errors.append("kits/Cargo.toml: pulldown-cmark must disable default-features")
+    if (not isinstance(local, dict) or local.get("workspace") is not True
+            or local.get("optional") is not True or local.get("default-features", False) is not False):
+        errors.append("fret-rich-doc: pulldown-cmark must remain optional and inherit disabled defaults")
+    for path, dep in (("kits/Cargo.toml", shared), ("kits/fret-rich-doc/Cargo.toml", local)):
+        if isinstance(dep, dict):
+            enabled = {"default", "html", "getopts"}.intersection(dep.get("features", ()))
+            if enabled:
+                errors.append(f"{path}: forbidden pulldown-cmark features: {', '.join(sorted(enabled))}")
+
+
 def check_dependency_closures(cargo: CargoQueries, manifest: str, packages: set[str], errors: list[str]) -> None:
     for kit in sorted(packages & {"fret-editor-ai", "fret-editor-diff", "fret-editor-lsp", "fret-rich-doc", "fret-rich-editor"}):
         modes = ((), ("--no-default-features",))
         if kit in {"fret-rich-doc", "fret-rich-editor"}:
             modes += (("--all-features",),)
+        if kit == "fret-rich-doc":
+            check_markdown_dependency(read_manifest(ROOT / manifest),
+                                      read_manifest(ROOT / "kits/fret-rich-doc/Cargo.toml"), errors)
+            modes += tuple(("--features", name) for name in ("serde", "html", "markdown", "stream"))
         for flags in modes:
             tree = cargo.output(
                 "tree", "--locked", *flags, "--manifest-path", manifest,
@@ -4550,9 +4571,12 @@ def check_dependency_closures(cargo: CargoQueries, manifest: str, packages: set[
                 if kit == "fret-rich-doc":
                     forbidden = (name.startswith("fret-") and name != "fret-editor-core"
                                  or name.startswith("tree-sitter")
+                                 or name in {"getopts", "pulldown-cmark-escape"}
                                  or in_families(name, MINIMAL_FORBIDDEN_FAMILIES)
                                  or name in MINIMAL_FORBIDDEN | HOST_DEPS | {"parley", "taffy", "egui", "iced", "tokio", "tower-lsp-server"}
-                                 or "--all-features" not in flags and name.startswith("serde"))
+                                 or "--all-features" not in flags and (
+                                     name.startswith("serde") and "serde" not in flags
+                                     or name in {"pulldown-cmark", "unicase"} and not {"markdown", "stream"}.intersection(flags)))
                 elif kit == "fret-rich-editor":
                     forbidden = (name.startswith(("fret-platform-", "tree-sitter")) or name in HOST_DEPS | {
                         "fret-base", "fret-data", "fret-loader", "fret-compiler", "fret-host",

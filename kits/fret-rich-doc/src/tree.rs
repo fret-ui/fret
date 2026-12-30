@@ -1007,7 +1007,7 @@ impl DocState {
         }
         if let ParentId::Block(id) = parent {
             let owner = self.block_by_id(id)?.kind();
-            if !owner.container() || (owner.list() && !k.list_child()) {
+            if !owner.accepts_flow_child(k) {
                 return Err(Schema);
             }
         }

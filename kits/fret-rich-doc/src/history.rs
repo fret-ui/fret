@@ -817,6 +817,7 @@ fn transport(
                 *length = edit.new_length();
                 found = true;
             }
+            StepMap::Convert(block, _) if *block != id => {}
             StepMap::Text(..) | StepMap::Mark(..) => {}
             _ => return Err(Schema),
         }

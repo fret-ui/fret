@@ -64,8 +64,12 @@ impl A11yRunTokenTable {
     }
 }
 impl RichEditorView {
+    pub(super) fn layout_current(&self) -> bool {
+        self.flow.prepared == Some((self.state().revision(), self.ime.generation))
+    }
     pub(super) fn runs_current(&self) -> bool {
-        self.tokens.published == Some((self.state().revision(), self.ime.generation))
+        self.layout_current()
+            && self.tokens.published == Some((self.state().revision(), self.ime.generation))
     }
     pub(super) fn publish_runs(&mut self) {
         let endpoints = self
@@ -271,5 +275,333 @@ impl TextA11ySource for RichEditorView {
             _ => return Err(Rejected),
         }
         Ok(TextInputOutcome::Applied)
+    }
+}
+
+use fret_core::semantics::{
+    SemanticsActions as Actions, SemanticsFlags as Flags, SemanticsNode, SemanticsRole as Role,
+};
+
+/// A visible authoring affordance alongside the flat native text projection.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct CompanionSemanticItem {
+    /// Document identity of the owning block.
+    pub block_id: Id,
+    /// Zero for the block, positive for links and overlay parts.
+    pub sub_id: u32,
+    /// Parent key within this projection, or the host's companion root.
+    pub parent: Option<(Id, u32)>,
+    /// Visible portion of the item in viewport coordinates.
+    pub bounds: Rect,
+    /// Host-mountable accessibility data.
+    pub node: SemanticsNode,
+}
+impl CompanionSemanticItem {
+    fn block(block_id: Id, bounds: Rect, role: Role) -> Self {
+        Self {
+            block_id,
+            sub_id: 0,
+            parent: None,
+            bounds,
+            node: SemanticsNode::new(role),
+        }
+    }
+}
+fn block_semantics(
+    s: &DocState,
+    n: &doc::BlockNode,
+    header: bool,
+    bounds: Rect,
+) -> Option<CompanionSemanticItem> {
+    let id = n.id();
+    let mut item = CompanionSemanticItem::block(id, bounds, Role::Group);
+    let node = &mut item.node;
+    node.role = match n.kind() {
+        Kind::Heading { level } => {
+            node.level = Some(*level as usize);
+            Role::Heading
+        }
+        Kind::BulletListItem | Kind::OrderedListItem { .. } => {
+            let mut parent = s.parent_of(id).ok()?;
+            node.position_in_set = Some(s.sibling_index(id).ok()? + 1);
+            node.size_of_set = Some(s.child_count(parent).ok()?);
+            let mut level = 1;
+            while let ParentId::Block(p) = parent {
+                level += 1;
+                parent = s.parent_of(p).ok()?;
+            }
+            node.level = Some(level);
+            Role::ListItem
+        }
+        Kind::TaskListItem { checked } => {
+            node.actions |= Actions::ACTIVATE;
+            node.flags.set(Flags::CHECKED, *checked);
+            Role::CheckBox
+        }
+        Kind::Toggle { collapsed } => {
+            node.actions |= Actions::ACTIVATE | Actions::EXPAND | Actions::COLLAPSE;
+            node.flags |= if *collapsed {
+                Flags::COLLAPSED
+            } else {
+                Flags::EXPANDED
+            };
+            Role::Button
+        }
+        Kind::TableCell => {
+            if header {
+                Role::ColumnHeader
+            } else {
+                Role::Cell
+            }
+        }
+        Kind::CodeBlock { language } => {
+            node.properties_mut().role_description = Some("code block".into());
+            node.label = (!language.is_empty()).then(|| language.as_str().into());
+            Role::Region
+        }
+        Kind::Quote => {
+            node.properties_mut().role_description = Some("blockquote".into());
+            Role::Region
+        }
+        Kind::Callout { tone, .. } => {
+            node.properties_mut().role_description = Some("callout".into());
+            if matches!(tone.as_str(), "warning" | "danger") {
+                Role::Alert
+            } else {
+                Role::Region
+            }
+        }
+        Kind::Divider => Role::Separator,
+        Kind::Paragraph
+            if n.inline()?
+                .marks()
+                .spans()
+                .iter()
+                .any(|m| matches!(m.mark(), doc::MarkKind::Link(_))) =>
+        {
+            Role::Group
+        }
+        _ => return None,
+    };
+    Some(item)
+}
+impl RichEditorView {
+    /// Publish a parent-first, viewport-only companion window sharing the run count limit.
+    pub fn companion_semantics(&self, out: &mut Vec<CompanionSemanticItem>) {
+        out.clear();
+        if self.protected || !self.runs_current() {
+            return;
+        }
+        let cap = self.config.projection.max_runs;
+        if cap == 0 {
+            return;
+        }
+        let bounds = self.flow.bounds;
+        if let Some(menu) = &self.authoring.slash
+            && self
+                .flow
+                .caret
+                .is_some_and(|r| r.intersection(bounds).is_some())
+        {
+            let id = menu.trigger_block;
+            let mut panel = CompanionSemanticItem::block(id, menu.anchor_rect, Role::Menu);
+            panel.sub_id = u32::MAX;
+            out.push(panel);
+            for (i, index) in menu.visible().take(cap - 1).enumerate() {
+                let mut row = CompanionSemanticItem::block(id, menu.row(i), Role::MenuItem);
+                row.sub_id = u32::MAX - 1 - index as u32;
+                row.parent = Some((id, u32::MAX));
+                row.node.label = Some(menu.items[index].label.as_str().into());
+                row.node
+                    .flags
+                    .set(Flags::SELECTED, index == menu.highlighted);
+                row.node.actions |= Actions::ACTIVATE;
+                out.push(row);
+            }
+        } else if self
+            .flow
+            .selection
+            .iter()
+            .any(|r| r.intersection(bounds).is_some())
+            && let Some(t) = self.selection_toolbar()
+            && let Some([_, p]) = self.selection
+        {
+            let mut bar = CompanionSemanticItem::block(p.block(), t.anchor_rect, Role::Toolbar);
+            bar.sub_id = u32::MAX;
+            out.push(bar);
+        }
+        let s = self.state();
+        let mut table_index: Option<usize> = None;
+        let mut last_row = None;
+        for i in &self.flow.items {
+            if out.len() >= cap {
+                break;
+            }
+            let Some(rect) = i.rect.intersection(bounds) else {
+                continue;
+            };
+            if i.replaced_object {
+                continue;
+            }
+            let Ok(n) = s.block_by_id(i.id) else { continue };
+            let Some(mut item) = block_semantics(s, n, i.header, rect) else {
+                continue;
+            };
+            if i.id != i.row_id {
+                if last_row != Some(i.row_id) {
+                    let Ok(ParentId::Block(table)) = s.parent_of(i.row_id) else {
+                        continue;
+                    };
+                    let Ok(Kind::Table { columns }) = s.block_by_id(table).map(|n| n.kind()) else {
+                        continue;
+                    };
+                    let Some(row_rect) = i.row_rect.intersection(bounds) else {
+                        continue;
+                    };
+                    if let Some(idx) = table_index
+                        && out[idx].block_id == table
+                    {
+                        let r = &mut out[idx].bounds;
+                        r.height = row_rect.y + row_rect.height - r.y;
+                    } else {
+                        table_index = Some(out.len());
+                        let mut t = CompanionSemanticItem::block(table, row_rect, Role::Table);
+                        t.node.size_of_set = s.child_count(ParentId::Block(table)).ok();
+                        t.node.properties_mut().column_count = Some(columns.len());
+                        out.push(t);
+                        if out.len() == cap {
+                            break;
+                        }
+                    }
+                    let mut row = CompanionSemanticItem::block(i.row_id, row_rect, Role::Row);
+                    row.parent = Some((table, 0));
+                    row.node.position_in_set = s.sibling_index(i.row_id).ok().map(|j| j + 1);
+                    row.node.size_of_set = s.child_count(ParentId::Block(table)).ok();
+                    out.push(row);
+                    last_row = Some(i.row_id);
+                    if out.len() == cap {
+                        break;
+                    }
+                }
+                item.parent = Some((i.row_id, 0));
+            }
+            let Some(leaf) = self.leaf(*i) else { continue };
+            let text = &leaf.entry.text;
+            if n.inline().is_some() && !text.is_empty() && item.node.role != Role::Group {
+                item.node.label =
+                    Some(text[..text.floor_char_boundary(text.len().min(256))].into());
+            }
+            let mut group = if item.node.role == Role::Group {
+                Some(item)
+            } else {
+                out.push(item);
+                None
+            };
+            let Some(inline) = n.inline() else { continue };
+            if i.splice.is_some() {
+                continue;
+            }
+            let mut sub_id = 0;
+            for span in inline.marks().spans() {
+                if out.len() == cap {
+                    break;
+                }
+                let doc::MarkKind::Link(url) = span.mark() else {
+                    continue;
+                };
+                sub_id += 1;
+                let mut first = None;
+                leaf.rects(span.range().clone(), |r| {
+                    if first.is_none() {
+                        first = r.intersection(bounds);
+                    }
+                });
+                let Some(r) = first else { continue };
+                if let Some(parent) = group.take() {
+                    if cap - out.len() < 2 {
+                        break;
+                    }
+                    out.push(parent);
+                }
+                let mut link = CompanionSemanticItem::block(i.id, r, Role::Link);
+                link.sub_id = sub_id;
+                link.parent = Some((i.id, 0));
+                link.node.label = text.get(span.range().clone()).map(Into::into);
+                link.node.description = Some(url.as_str().into());
+                out.push(link);
+            }
+        }
+    }
+    /// Route a visible menu item. Link metadata is read-only.
+    pub fn apply_companion_sub_action(
+        &mut self,
+        block_id: Id,
+        sub_id: u32,
+        action: Actions,
+    ) -> Result<bool, DocError> {
+        if sub_id == 0 {
+            return self.apply_companion_semantic_action(block_id, action);
+        }
+        if self.protected
+            || self.is_composing()
+            || !self.runs_current()
+            || action != Actions::ACTIVATE
+        {
+            return Ok(false);
+        }
+        let Some(menu) = &self.authoring.slash else {
+            return Ok(false);
+        };
+        let Some(index) = (u32::MAX - 1).checked_sub(sub_id).map(|i| i as usize) else {
+            return Ok(false);
+        };
+        if block_id != menu.trigger_block
+            || !menu
+                .visible()
+                .take(self.config.projection.max_runs.saturating_sub(1))
+                .any(|i| i == index)
+            || !self
+                .flow
+                .caret
+                .is_some_and(|r| r.intersection(self.flow.bounds).is_some())
+        {
+            return Ok(false);
+        }
+        self.authoring.custom = self.select_slash_command(index)?;
+        Ok(true)
+    }
+    /// Apply an advertised task or disclosure action in one undo frame.
+    pub fn apply_companion_semantic_action(
+        &mut self,
+        block_id: Id,
+        action: Actions,
+    ) -> Result<bool, DocError> {
+        if self.protected || self.is_composing() {
+            return Ok(false);
+        }
+        if self.state().visible_row_of(block_id)? == doc::VisibleRowLoc::HiddenInCollapsed {
+            return Ok(false);
+        }
+        let next = match self.state().block_by_id(block_id)?.kind() {
+            Kind::TaskListItem { checked } if action == Actions::ACTIVATE => {
+                Kind::TaskListItem { checked: !*checked }
+            }
+            Kind::Toggle { collapsed } => {
+                let next = match action {
+                    Actions::ACTIVATE => !*collapsed,
+                    Actions::EXPAND => false,
+                    Actions::COLLAPSE => true,
+                    _ => return Ok(false),
+                };
+                if next == *collapsed {
+                    return Ok(false);
+                }
+                Kind::Toggle { collapsed: next }
+            }
+            _ => return Ok(false),
+        };
+        self.apply(Step::ConvertBlock(block_id, next))?;
+        Ok(true)
     }
 }

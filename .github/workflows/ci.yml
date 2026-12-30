@@ -134,13 +134,17 @@ jobs:
           cargo clippy --locked --manifest-path kits/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --locked --manifest-path editors/tree-sitter-fret/Cargo.toml --all-targets -- -D warnings
           cargo check --locked --manifest-path kits/Cargo.toml -p fret-editor-treesitter --no-default-features
+          cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-rich-editor --no-default-features --all-targets -- -D warnings
           cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-diff --no-default-features --all-targets -- -D warnings
           cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-diff --features editor-view --all-targets -- -D warnings
+          cargo test --locked --manifest-path kits/Cargo.toml -p fret-rich-editor --no-default-features
           cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor-diff --features editor-view
-          cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-rich-doc --no-default-features --all-targets -- -D warnings
-          cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-rich-doc --features serde --all-targets -- -D warnings
-          cargo test --locked --manifest-path kits/Cargo.toml -p fret-rich-doc --no-default-features
-          cargo test --locked --manifest-path kits/Cargo.toml -p fret-rich-doc --features serde
+          for mode in --no-default-features "--features serde" "--features html" "--features markdown" "--features stream" --all-features; do
+            read -ra flags <<< "$mode"
+            cargo check --locked --manifest-path kits/Cargo.toml -p fret-rich-doc "${flags[@]}"
+            cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-rich-doc "${flags[@]}" --all-targets -- -D warnings
+            cargo test --locked --manifest-path kits/Cargo.toml -p fret-rich-doc "${flags[@]}"
+          done
           cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-ai --no-default-features --all-targets -- -D warnings
           cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-ai --features editor-view --all-targets -- -D warnings
           cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor-ai --no-default-features
@@ -192,6 +196,7 @@ jobs:
       - uses: ./.github/actions/install-rust
         with:
           target: wasm32-unknown-unknown
+          components: clippy
 
       - name: Check all hostless, WebGPU and kit crates on wasm32
         run: |
@@ -200,10 +205,16 @@ jobs:
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --features vello
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --example embedded_3d_sandbox
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-datetime -p fret-dockspace -p fret-dopesheet -p fret-editor -p fret-editor-core -p fret-rich-doc -p fret-rich-editor -p fret-editor-ai -p fret-editor-diff -p fret-editor-lsp -p fret-game -p fret-graph -p fret-table -p fret-timeline -p fret-grid -p fret-fluent -p fret-tooling -p fret-ui-assets
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-rich-editor
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-rich-editor --no-default-features
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-diff --features editor-view
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-rich-doc --no-default-features
-          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-ai --no-default-features
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-rich-doc --features serde
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-rich-doc --features html
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-rich-doc --features markdown
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-rich-doc --features stream
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-rich-doc --all-features
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-ai --no-default-features
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-ai --features editor-view
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-lsp --features editor-view
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-game --features graph
@@ -216,6 +227,16 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
+
+      - name: Lint and run rich document tests on wasm32
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: node tests/wasm.cjs
+        run: |
+          for mode in --no-default-features "--features serde" "--features html" "--features markdown" "--features stream" --all-features; do
+            read -ra flags <<< "$mode"
+            cargo clippy --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-rich-doc "${flags[@]}" --all-targets -- -D warnings
+            cargo test --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-rich-doc "${flags[@]}" --tests
+          done
 
       - name: Run real headless browser WASM E2E
         run: python3 tools/verify_wasm_browser.py --target-dir "$CARGO_TARGET_DIR"
@@ -309,7 +330,7 @@ jobs:
           PY
           args=(--locked --config "$config" --target-dir "$RUNNER_TEMP/stack-target")
           cargo test "${args[@]}" --manifest-path kits/Cargo.toml -p fret-editor-core --lib traversal_stack_and_allocations
-          cargo test "${args[@]}" --manifest-path kits/Cargo.toml -p fret-rich-doc traversal_and_mutation_fit_one_mib_stack
+          cargo test "${args[@]}" --manifest-path kits/Cargo.toml -p fret-rich-doc --all-features --test kernel -- traversal_and_mutation_fit_one_mib_stack nested_import_budget_and_stack
           cargo test "${args[@]}" --manifest-path kits/Cargo.toml -p fret-rich-editor --test virtual_scroll_and_alloc rich_editor_fits_one_mib_stack
           cargo test "${args[@]}" --manifest-path kits/Cargo.toml -p fret-editor --test live_editor_surface editor_fits_one_mib_stack
           cargo test "${args[@]}" -p fret-compiler --test integration compiler_ratchets::adversarial_nesting_fits_one_mib_stack

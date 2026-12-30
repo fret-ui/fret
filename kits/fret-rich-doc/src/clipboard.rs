@@ -4,33 +4,13 @@ use serde::{
     de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor},
 };
 use std::fmt;
-/// Lossless clipboard representation shared by Fret hosts.
-pub const FRET_RICH_DOC_MIME: &str = "application/x-fret-rich-doc+json";
-/// Resource ceilings applied before publishing decoded content.
-#[derive(Debug, Clone, Copy)]
-#[non_exhaustive]
-pub struct DecodeLimits {
-    /// Maximum wire bytes.
-    pub max_bytes: usize,
-    /// Maximum number of structural records.
-    pub max_blocks: usize,
-    /// Maximum distance from the root.
-    pub max_depth: u16,
-}
-impl Default for DecodeLimits {
-    fn default() -> Self {
-        Self {
-            max_bytes: 4 * 1024 * 1024,
-            max_blocks: 10000,
-            max_depth: 16,
-        }
-    }
-}
 // Flat preorder records decouple JSON recursion from document depth and keep
 // allocator state, ropes and persistent storage out of the wire contract.
 #[derive(Serialize)]
 struct Envelope {
     version: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edges: Option<SliceEdges>,
     slice: Slice,
 }
 #[derive(Serialize)]
@@ -117,39 +97,46 @@ impl<'de> Visitor<'de> for SliceReader {
     }
 }
 impl<'de> Visitor<'de> for EnvelopeReader {
-    type Value = Slice;
+    type Value = (Slice, Option<SliceEdges>);
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a versioned clipboard envelope")
     }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Slice, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
         #[derive(Deserialize)]
         #[serde(field_identifier, rename_all = "lowercase")]
         enum Field {
             Version,
+            Edges,
             Slice,
         }
-        let mut version = false;
+        let mut version = None;
+        let mut edges = None;
         let mut slice = None;
         while let Some(key) = map.next_key()? {
             match key {
-                Field::Version if version => return Err(A::Error::duplicate_field("version")),
-                Field::Version => {
-                    if map.next_value::<u16>()? != 1 {
-                        return Err(A::Error::custom("unsupported clipboard version"));
-                    }
-                    version = true;
+                Field::Version if version.is_some() => {
+                    return Err(A::Error::duplicate_field("version"));
                 }
+                Field::Version => version = Some(map.next_value::<u16>()?),
+                Field::Edges if edges.is_some() => return Err(A::Error::duplicate_field("edges")),
+                Field::Edges => edges = Some(map.next_value()?),
                 Field::Slice if slice.is_some() => return Err(A::Error::duplicate_field("slice")),
                 Field::Slice => slice = Some(map.next_value_seed(SliceReader(self.0))?),
             }
         }
-        if !version {
-            return Err(A::Error::missing_field("version"));
+        if !matches!((version, edges), (Some(1), None) | (Some(2), Some(_))) {
+            return Err(A::Error::custom("unsupported clipboard version"));
         }
-        slice.ok_or_else(|| A::Error::missing_field("slice"))
+        Ok((
+            slice.ok_or_else(|| A::Error::missing_field("slice"))?,
+            edges,
+        ))
     }
 }
-fn read_slice(bytes: &[u8], max_blocks: usize) -> serde_json::Result<Slice> {
+fn read_slice(bytes: &[u8], max_blocks: usize) -> serde_json::Result<(Slice, Option<SliceEdges>)> {
     let mut decoder = serde_json::Deserializer::from_slice(bytes);
     let slice = decoder.deserialize_map(EnvelopeReader(max_blocks))?;
     decoder.end()?;
@@ -191,7 +178,7 @@ impl DocSlice {
     pub fn encode(&self) -> Result<Vec<u8>> {
         let slice = match self {
             Self::Inline(c) => Slice::Inline(Content::encode(c)),
-            Self::Blocks(blocks) => {
+            Self::Blocks(blocks) | Self::Fragment(blocks, _) => {
                 for b in blocks {
                     if !b.kind.flow() {
                         return Err(Schema);
@@ -216,14 +203,29 @@ impl DocSlice {
                 Slice::Blocks(records)
             }
         };
-        serde_json::to_vec(&Envelope { version: 1, slice }).map_err(|_| DocError::Clipboard)
+        let edges = match self {
+            Self::Fragment(blocks, e) => {
+                e.validate(blocks)?;
+                Some(*e)
+            }
+            _ => None,
+        };
+        serde_json::to_vec(&Envelope {
+            version: if edges.is_some() { 2 } else { 1 },
+            edges,
+            slice,
+        })
+        .map_err(|_| DocError::Clipboard)
     }
     /// Decode a bounded envelope, checking version, grid shape and inline invariants.
     pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<Self> {
         if bytes.len() > limits.max_bytes {
             return Err(DocError::Clipboard);
         }
-        match read_slice(bytes, limits.max_blocks).map_err(|_| DocError::Clipboard)? {
+        let (slice, edges) =
+            read_slice(bytes, limits.max_blocks).map_err(|_| DocError::Clipboard)?;
+        match slice {
+            Slice::Inline(_) if edges.is_some() => Err(DocError::Clipboard),
             Slice::Inline(c) => Ok(Self::Inline(Arc::new(c.decode()?))),
             Slice::Blocks(records) => {
                 let mut records = records.into_iter();
@@ -236,7 +238,13 @@ impl DocSlice {
                     b.validate(1, limits.max_depth)?;
                     blocks.push(b)
                 }
-                Ok(Self::Blocks(blocks))
+                Ok(match edges {
+                    Some(e) => {
+                        e.validate(&blocks)?;
+                        Self::Fragment(blocks, e)
+                    }
+                    None => Self::Blocks(blocks),
+                })
             }
         }
     }

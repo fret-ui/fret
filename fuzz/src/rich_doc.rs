@@ -1231,3 +1231,173 @@ pub fn regression_seeds() {
     tree.0[0].text = "abcfgz".into();
     tree.check(d.state());
 }
+
+fn validated(blocks: Vec<Block>) -> Arc<DocState> {
+    DocState::new(
+        DocumentId(NonZeroU64::MIN),
+        DocumentSchema::default(),
+        blocks,
+    )
+    .unwrap()
+}
+fn chunks(input: &str, width: usize, mut seed: u64) -> StreamStats {
+    let limits = DecodeLimits::default();
+    let expected = import_markdown(input, limits).unwrap();
+    let mut stream = StreamRegion::new(limits);
+    let mut rest = input.as_bytes();
+    let mut stable = vec![];
+    while !rest.is_empty() {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let n = if width == 0 {
+            1 + seed as usize % 17
+        } else {
+            width
+        };
+        let (chunk, next) = rest.split_at(rest.len().min(n));
+        rest = next;
+        let preview = stream.push_bytes(chunk).unwrap();
+        assert!(preview.blocks().starts_with(&stable));
+        stable.extend_from_slice(&preview.blocks()[stable.len()..preview.stable_len()]);
+        validated(preview.blocks().to_vec());
+    }
+    let stats = stream.stats();
+    assert_eq!(stats.total_bytes, input.len());
+    assert!(
+        stats.preview_bytes_parsed <= 8 * stats.total_bytes + 4096,
+        "{stats:?}"
+    );
+    let actual = stream.finish().unwrap();
+    assert_eq!(actual, expected);
+    validated(actual);
+    stats
+}
+/// Reparse the same UTF-8 input across byte, delimiter and random boundaries.
+pub fn stream_chunk_invariance() {
+    let fence = format!("```rust\n{}", "let a = \"🌍\";\n".repeat(2400));
+    for input in [
+        "[foo] and [alias][foo]\n\n[foo]: https://example.com\n",
+        "- first\nlazy continuation\n\n  next\n  - [x] nested\n  - [ ] task\n\n> quote\n> > - nested\n> >   - ~~strike~~ and `code`",
+        "中文 👨‍👩‍👧‍👦 🦀🌍\n===\n\n|一|two|\n|---|---|\n|崩|**bold**|\n",
+        "a\r\n\r\n  ~~~~js\r\n  ```\r\n  ~~~\r\n  ~~~~  \r\n\r\n```\nx\n```\nnext",
+        &fence,
+    ] {
+        chunks(input, 1, 1);
+        for seed in [13, 799, 0x4b68_b927] {
+            chunks(input, 0, seed);
+        }
+    }
+    let stats = chunks(&format!("```rs\n{}", "x".repeat(65536)), 64, 1);
+    assert_eq!(stats.fence_fast_bytes, 65536);
+    assert_eq!(stats.preview_reparses, 0);
+    chunks(&"p".repeat(32768), 64, 1);
+    chunks(&"- more\n".repeat(512), 64, 1);
+    chunks(&format!("a|b\n---|---\n{}", "c|d\n".repeat(256)), 64, 1);
+}
+/// Validate adapters and lossless paste through a fresh document, independent
+/// of source identities and of the direction of the copied range.
+pub fn formats_and_extraction() {
+    let limits = DecodeLimits::default();
+    let html = "<h2>Hi</h2><p><b>x</b><a href='javas&#99;ript:x'>y</a></p><pre><code class='language-rust'>x &lt; y</code></pre><table><tr><th>a</th><th>b</th></tr><tr><td>c</td></tr></table>";
+    let blocks = import_html(html, limits).unwrap();
+    assert_eq!(
+        blocks[1].content.marks().spans(),
+        [MarkSpan::new(0..1, MarkKind::Bold)]
+    );
+    assert_eq!(
+        import_html(&export_html(&validated(blocks.clone())), limits).unwrap(),
+        blocks
+    );
+    let md = "# Hi\n\n[no](data:text) **ok**\n\n- [x] task\n\n```rust\n```body\n```";
+    let blocks = import_markdown(md, limits).unwrap();
+    assert_eq!(
+        blocks[1].content.marks().spans(),
+        [MarkSpan::new(3..5, MarkKind::Bold)]
+    );
+    assert_eq!(
+        import_markdown(&export_markdown(&validated(blocks.clone())), limits).unwrap(),
+        blocks
+    );
+    for input in [
+        &format!("{}text{}", "<div>".repeat(500), "</div>".repeat(500)),
+        "<table><tr><td><b>a<td>b<tr><td>c",
+        "<ul><li>x<h2>header</h2><hr></ul>",
+        "<a href='broken",
+        "<table><tr></table><!--unclosed",
+    ] {
+        validated(import_html(input, limits).unwrap());
+    }
+    for input in [
+        &format!("{} word", ">".repeat(200)),
+        "**[a](broken",
+        "- > > ```\n\n",
+        "- # heading\n\n  ---\n",
+    ] {
+        validated(import_markdown(input, limits).unwrap());
+    }
+    let doc = validated(vec![
+        paragraph("abc"),
+        quote("ef", vec![paragraph("gh")]),
+        grid(),
+        code("xyz"),
+    ]);
+    let id = |i| doc.editable_at(i).unwrap().id();
+    let range = |a, b| DocSelection::Text(DocPoint::new(id(a), 1), DocPoint::new(id(b), 2));
+    for (selection, expected) in [
+        (range(0, 0), "b"),
+        (range(0, 2), "bc\nef\ngh"),
+        (range(3, 4), "b\ncd"),
+        (range(4, 5), "d\nxy"),
+        (range(0, 3), "bc\nef\ngh\nab"),
+        (
+            DocSelection::Blocks(vec![id(2), id(1), id(0), id(0)]),
+            "abc\nef\ngh",
+        ),
+    ] {
+        let slice = doc.extract_selection(&selection).unwrap();
+        if let DocSelection::Text(a, b) = selection {
+            assert_eq!(
+                doc.extract_selection(&DocSelection::Text(b, a)).unwrap(),
+                slice
+            )
+        }
+        assert_eq!(slice.plain_text(), expected);
+        let decoded = DocSlice::decode(&slice.encode().unwrap(), limits).unwrap();
+        assert_eq!(slice, decoded);
+        let target = validated(vec![paragraph("")]);
+        let paste = DocSelection::Blocks(vec![target.child(Root, 0).unwrap()]);
+        let result = replace_selection(&target, &paste, decoded).unwrap();
+        assert_eq!(result.state().native_text().to_string(), expected);
+        if let DocSlice::Blocks(flow) = slice {
+            assert_eq!(result.state().export_blocks(), flow)
+        }
+    }
+}
+
+/// Bound both parser input and structural expansion independently of the fuzzer.
+/// Compare byte-fragment decoding with one lossy conversion and a single parse.
+pub fn format_differential(input: &[u8]) {
+    let input = &input[..input.len().min(4096)];
+    let text = String::from_utf8_lossy(input);
+    let mut limits = DecodeLimits::default();
+    limits.max_bytes = text.len();
+    limits.max_depth = 1 + u16::from(input.first().copied().unwrap_or_default() % 16);
+    limits.max_blocks = 1 + usize::from(input.last().copied().unwrap_or_default());
+    let expected = import_markdown(&text, limits);
+    let mut stream = StreamRegion::new(limits);
+    let mut rest = input;
+    while let Some(&first) = rest.first() {
+        let (chunk, tail) = rest.split_at((1 + usize::from(first % 31)).min(rest.len()));
+        stream.push_bytes(chunk).unwrap();
+        rest = tail;
+    }
+    assert_eq!(stream.finish(), expected);
+    for blocks in [expected, import_html(&text, limits)].into_iter().flatten() {
+        let slice = DocSlice::Blocks(blocks);
+        let bytes = slice.encode().unwrap();
+        let mut wire = limits;
+        wire.max_bytes = bytes.len();
+        assert_eq!(DocSlice::decode(&bytes, wire).unwrap(), slice);
+    }
+}

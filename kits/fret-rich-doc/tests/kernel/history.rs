@@ -1123,3 +1123,34 @@ fn skip_insert_preserves_none_row_changes_on_pure_text_frames() {
         "pure text frame must keep row_changes() == None across identical skip row deltas"
     );
 }
+
+#[test]
+fn divider_conversion_commutes_with_independent_skip_in_both_directions() {
+    let mut d = doc(vec![para(""), para("abc")]);
+    let (a, b) = (root(&d, 0), root(&d, 1));
+    d.transact(
+        [
+            Step::ConvertBlock(a, BlockKind::Divider),
+            Step::text(b, 0..1, "A"),
+        ],
+        HistoryPolicy::Record,
+    )
+    .unwrap();
+    d.apply(Step::text(b, 1..2, "B")).unwrap();
+    d.undo().unwrap();
+    d.transact([Step::text(b, 3..3, "!")], HistoryPolicy::Skip)
+        .unwrap();
+    assert_eq!((d.history().undo_len(), d.history().redo_len()), (1, 1));
+    assert!(d.undo().unwrap());
+    assert_eq!(d.state().export_blocks(), [para(""), para("abc!")]);
+    d.transact([Step::text(b, 4..4, "?")], HistoryPolicy::Skip)
+        .unwrap();
+    assert!(d.redo().unwrap());
+    assert!(d.redo().unwrap());
+    assert_eq!(
+        d.state().export_blocks(),
+        [Block::new(BlockKind::Divider, ""), para("ABc!?")]
+    );
+    assert_eq!((root(&d, 0), root(&d, 1)), (a, b));
+    assert_eq!(d.history().barriers(), 0);
+}

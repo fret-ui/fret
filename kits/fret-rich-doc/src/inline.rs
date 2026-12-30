@@ -242,6 +242,16 @@ enum Store {
 /// Relative gaps allow prefix edits to touch only one root-to-leaf path.
 #[derive(Debug, Clone)]
 pub struct InlineObjects(Store, usize);
+impl PartialEq for InlineObjects {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Store::Compact(a), Store::Compact(b)) => a == b,
+            (Store::Tree(a), Store::Tree(b)) if Arc::ptr_eq(a, b) => true,
+            _ => self.entries() == other.entries(),
+        }
+    }
+}
+impl Eq for InlineObjects {}
 impl Default for InlineObjects {
     fn default() -> Self {
         Self(Store::Compact(Gaps::new()), 0)
@@ -324,6 +334,18 @@ pub enum BlockText {
     /// Shared editor rope.
     Rope(Box<Rope>),
 }
+impl PartialEq for BlockText {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Compact(a), Self::Compact(b)) => a == b,
+            (Self::Rope(a), Self::Rope(b)) => a == b,
+            (Self::Rope(r), Self::Compact(s)) | (Self::Compact(s), Self::Rope(r)) => {
+                r.as_ref() == s.as_ref()
+            }
+        }
+    }
+}
+impl Eq for BlockText {}
 impl BlockText {
     fn new(s: &str) -> Self {
         if s.len() > 16384 {
@@ -369,7 +391,7 @@ impl BlockText {
     }
 }
 /// Validated rich text with a bijection between sentinels and objects.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineContent {
     text: BlockText,
     marks: AttributedSpans,
@@ -382,6 +404,49 @@ impl Default for InlineContent {
     }
 }
 impl InlineContent {
+    /// Copy an editable byte interval, rebasing objects and clipped attributes.
+    pub fn slice(&self, range: Range<usize>) -> Result<Self> {
+        if range.start > range.end || !self.valid(range.start, true) || !self.valid(range.end, true)
+        {
+            return Err(InvalidBoundary);
+        }
+        if range == (0..self.len()) {
+            return Ok(self.clone());
+        }
+        let text = match &self.text {
+            BlockText::Compact(s) => s[range.clone()].to_owned(),
+            BlockText::Rope(r) => r
+                .slice(range.clone())
+                .map_err(|_| InvalidBoundary)?
+                .to_string(),
+        };
+        let objects = self
+            .objects
+            .entries()
+            .into_iter()
+            .filter(|(p, _)| range.contains(p))
+            .map(|(p, o)| (p - range.start, o))
+            .collect();
+        let mut marks = AttributedSpans::default();
+        for span in self.marks.spans() {
+            let start = span.range.start.max(range.start);
+            let end = span.range.end.min(range.end);
+            if start < end {
+                marks.0.push(MarkSpan::new(
+                    start - range.start..end - range.start,
+                    span.mark.clone(),
+                ));
+            }
+        }
+        // Clipping may tie previously distinct starts, changing paint order.
+        marks.normalize();
+        Ok(Self {
+            text: BlockText::new(&text),
+            utf16: text.encode_utf16().count(),
+            marks,
+            objects: InlineObjects::new(objects),
+        })
+    }
     /// Plain input with unattached sentinels sanitized.
     pub fn plain(s: &str) -> Self {
         if s.contains(OBJECT) {
@@ -521,5 +586,25 @@ impl InlineContent {
                 })
                 .sum::<usize>()
             + self.objects.1
+    }
+}
+
+#[cfg(feature = "stream")]
+impl InlineContent {
+    // Streaming code uses a rope from the first append, even below the normal
+    // promotion threshold. Never rebuild a compact prefix on each byte.
+    pub(super) fn append_code(&mut self, delta: &str) -> Result<()> {
+        debug_assert!(self.is_plain() && !delta.contains(OBJECT));
+        if let BlockText::Compact(s) = &self.text {
+            self.text = BlockText::Rope(Box::new(Rope::from_text(s)))
+        }
+        let BlockText::Rope(r) = &mut self.text else {
+            unreachable!()
+        };
+        let end = r.len_bytes();
+        r.replace_range(end..end, delta)
+            .map_err(|_| CapacityExhausted)?;
+        self.utf16 += delta.encode_utf16().count();
+        Ok(())
     }
 }

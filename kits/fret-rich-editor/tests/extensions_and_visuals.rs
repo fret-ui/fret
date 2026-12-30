@@ -79,19 +79,27 @@ fn versioned_backfill() {
     assert!(!a.accept_height(prior))
 }
 fn render(list: &DrawList, cache: &TextLayoutCache) -> (Vec<u8>, fret_cpu::CpuFrameStats) {
+    render_at(list, cache, [W, H], 1.)
+}
+fn render_at(
+    list: &DrawList,
+    cache: &TextLayoutCache,
+    [width, height]: [u32; 2],
+    scale_factor: f32,
+) -> (Vec<u8>, fret_cpu::CpuFrameStats) {
     assert!(list.is_balanced());
-    let stride = W as usize * 4;
-    let mut pixels = vec![0; stride * H as usize];
+    let stride = width as usize * 4;
+    let mut pixels = vec![0; stride * height as usize];
     let stats = CpuUiRenderer::default()
         .render(
             list,
             CpuTarget {
                 pixels: &mut pixels,
-                width: W,
-                height: H,
+                width,
+                height,
                 stride,
                 format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.,
+                scale_factor,
             },
             DamageRegion::FULL,
             cache,
@@ -136,54 +144,132 @@ fn layer_order() {
     assert_eq!(sample(140), [233, 243, 255]);
     assert_eq!(sample(240), [0, 0, 255]);
 }
-fn scene(theme: RichEditorTheme) -> (DrawList, TextLayoutCache) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Variant {
+    Light,
+    Dark,
+    Contrast,
+    Rtl,
+    Hidpi,
+}
+impl Variant {
+    fn scale(self) -> f32 {
+        if self == Self::Hidpi { 2. } else { 1. }
+    }
+    fn size(self) -> [u32; 2] {
+        match self {
+            Self::Hidpi => [1280, 1280],
+            Self::Rtl => [640, 460],
+            _ => [640, 640],
+        }
+    }
+}
+fn scene(variant: Variant) -> (DrawList, TextLayoutCache) {
     use BlockKind::*;
+    let text = "Release candidate   \u{fffc}    Open changelog    Review draft";
+    let review = text.find("Review").unwrap();
+    let link = text.find("Open").unwrap();
     let mut rich = Block::default();
     rich.content = InlineContent::from_parts(
-        "office   Review the draft   \u{fffc}    open notes",
-        vec![(28, InlineObject::default())],
+        text,
+        vec![(text.find(OBJECT).unwrap(), InlineObject::default())],
         vec![
-            MarkSpan::new(2..3, MarkKind::Underline),
-            MarkSpan::new(2..3, MarkKind::TextColor(0xe93631ff)),
-            MarkSpan::new(2..3, MarkKind::Highlight(0xffdf88ff)),
-            MarkSpan::new(9..15, MarkKind::Bold),
-            MarkSpan::new(20..25, MarkKind::Strike),
-            MarkSpan::new(35..45, MarkKind::Link("notes".into())),
+            MarkSpan::new(link..link + 14, MarkKind::Link("notes".into())),
+            MarkSpan::new(review..review + 6, MarkKind::Bold),
+            MarkSpan::new(review + 7..text.len(), MarkKind::Strike),
         ],
     )
     .unwrap();
+    let mixed = "Language preview    שלום 123";
     let mut rtl = Block::default();
     rtl.content = InlineContent::from_parts(
-        "שלום 123",
+        mixed,
         vec![],
-        vec![MarkSpan::new(9..12, MarkKind::Bold)],
+        vec![MarkSpan::new(mixed.len() - 3..mixed.len(), MarkKind::Bold)],
     )
     .unwrap();
-    let mut v = view(
-        vec![
-            Block::new(Heading { level: 1 }, "Release notes"),
-            rich,
-            rtl,
-            Block::new(
-                Callout {
-                    tone: "info".into(),
-                    icon: "".into(),
-                },
-                "Preview changes before publishing.",
-            ),
-            Block::new(Quote, "A short quote from the design review."),
-            Block::new(Toggle { collapsed: true }, "Earlier revisions"),
-            Block::new(TaskListItem { checked: true }, "Update examples"),
-            Block::new(OrderedListItem { start: 2 }, "Check compatibility"),
-            Block::table(vec![vec!["Platform", "State"], vec!["Desktop", "Ready"]]),
-            Block::new(
-                CodeBlock {
-                    language: "rust".into(),
-                },
-                "let total = items.len();",
-            ),
-            Block::new(Divider, ""),
-        ],
+    #[cfg(feature = "formats")]
+    let mut blocks = import_markdown("# Release notes", DecodeLimits::default()).unwrap();
+    #[cfg(not(feature = "formats"))]
+    let mut blocks = vec![Block::new(Heading { level: 1 }, "Release notes")];
+    let rtl_scene = variant == Variant::Rtl;
+    if rtl_scene {
+        blocks[0] = Block::new(Heading { level: 1 }, "עדכוני גרסה 2.4");
+    }
+    blocks.extend([
+        rich,
+        rtl,
+        Block::new(
+            Callout {
+                tone: "info".into(),
+                icon: String::new(),
+            },
+            if rtl_scene {
+                "תצוגה מקדימה לפני פרסום"
+            } else {
+                "Preview changes before publishing."
+            },
+        ),
+        Block::new(
+            Quote,
+            if rtl_scene {
+                "הערות מתוך Design Review"
+            } else {
+                "Check every example against the new API."
+            },
+        ),
+        Block::new(Toggle { collapsed: true }, "Earlier revisions"),
+        Block::new(
+            TaskListItem { checked: true },
+            if rtl_scene {
+                "עדכון דוגמאות"
+            } else {
+                "Update examples"
+            },
+        ),
+        Block::new(OrderedListItem { start: 2 }, "Check compatibility"),
+        Block::table(vec![
+            vec!["Platform", "State"],
+            vec!["Desktop", if rtl_scene { "מוכן" } else { "Ready" }],
+        ]),
+        Block::new(
+            CodeBlock {
+                language: "rust".into(),
+            },
+            "let total = items.len();",
+        ),
+        Block::new(Divider, ""),
+    ]);
+    if !rtl_scene {
+        blocks.push(Block::new(Heading { level: 3 }, "Next steps"));
+        blocks.push(Block::new(
+            BulletListItem,
+            "Share the draft with the release team.",
+        ));
+    }
+    let theme = match variant {
+        Variant::Dark => RichEditorTheme::dark(),
+        Variant::Contrast => RichEditorTheme::high_contrast(),
+        _ => RichEditorTheme::light(),
+    };
+    let config = RichEditorConfig::default().with(|c| {
+        c.scale_factor = variant.scale();
+        c.show_authoring_chrome = true;
+        if rtl_scene {
+            c.direction = fret_core::text::TextDirection::Rtl;
+            c.block_spacing = 5.;
+        } else {
+            c.block_spacing = 12.;
+        }
+    });
+    let mut v = RichEditorView::new(
+        RichDocument::new(
+            DocumentId(1.try_into().unwrap()),
+            Default::default(),
+            blocks,
+        )
+        .unwrap(),
+        config,
         theme,
     );
     let mut cache = TextLayoutCache::with_bundled_fonts();
@@ -191,8 +277,52 @@ fn scene(theme: RichEditorTheme) -> (DrawList, TextLayoutCache) {
     cache.register_font_bytes(include_bytes!(
         "../../../registries/fret-ui-app/fonts/JetBrainsMonoVariable.ttf"
     ));
-    v.set_focused(false);
-    let stats = v.prepare_frame(B, &mut cache);
+    let bounds = Rect::new(0., 0., 640., if rtl_scene { 460. } else { 640. });
+    let id = v.state().editable_at(1).unwrap().id();
+    match variant {
+        Variant::Light | Variant::Hidpi => v
+            .set_selection(DocPoint::new(id, review), DocPoint::new(id, review + 6))
+            .unwrap(),
+        Variant::Dark => {
+            let p = DocPoint::new(id, text.len());
+            v.set_selection(p, p).unwrap();
+            v.type_text("  /").unwrap();
+            v.slash_menu_key(RichKey::Down).unwrap();
+        }
+        _ => v.set_focused(false),
+    }
+    let stats = v.prepare_frame(bounds, &mut cache);
+    let task = v.state().editable_at(6).unwrap().id();
+    let r = v.query().block_rect(task).unwrap();
+    let pos = [r.x + 5., r.y + 6.];
+    match variant {
+        Variant::Light | Variant::Hidpi => {
+            let card = v.selection_toolbar().unwrap().anchor_rect;
+            let query = v.query();
+            let title = query
+                .paragraph(v.state().editable_at(0).unwrap().id())
+                .unwrap();
+            assert!(card.x > 12. + title.width());
+            assert_eq!(v.hover_block_at(pos).unwrap().block_id, task);
+        }
+        Variant::Dark => assert_eq!(v.slash_menu().unwrap().highlighted, 1),
+        Variant::Contrast => {
+            assert!(v.begin_block_drag(task, pos));
+            let target = v.query().block_rect(id).unwrap();
+            assert!(
+                v.update_block_drag([30., target.y + target.height - 1.])
+                    .is_some()
+            );
+        }
+        Variant::Rtl => {
+            for i in 0..v.state().editable_count() {
+                if let Some(p) = v.query().paragraph(v.state().editable_at(i).unwrap().id()) {
+                    assert!(p.missing_glyphs().is_empty(), "leaf {i}");
+                }
+            }
+        }
+    }
+    v.prepare_frame(bounds, &mut cache);
     assert!(stats.visited_rows >= 12);
     let query = v.query();
     let rtl = query
@@ -203,7 +333,7 @@ fn scene(theme: RichEditorTheme) -> (DrawList, TextLayoutCache) {
     assert!(
         rtl.runs()
             .iter()
-            .any(|r| !r.is_rtl && r.byte_range.end >= 12)
+            .any(|r| !r.is_rtl && r.byte_range.end >= mixed.len())
     );
     let mut count = 0;
     v.query()
@@ -218,30 +348,48 @@ fn scene(theme: RichEditorTheme) -> (DrawList, TextLayoutCache) {
 }
 #[test]
 fn rich_palettes() {
-    for (name, theme) in [
-        ("light", RichEditorTheme::light()),
-        ("dark", RichEditorTheme::dark()),
-        ("contrast", RichEditorTheme::high_contrast()),
+    for (name, variant) in [
+        ("light", Variant::Light),
+        ("dark", Variant::Dark),
+        ("contrast", Variant::Contrast),
+        ("rtl", Variant::Rtl),
+        ("hidpi_2x", Variant::Hidpi),
     ] {
-        let (list, cache) = scene(theme);
-        let (p, _) = render(&list, &cache);
+        let (list, cache) = scene(variant);
+        let [width, height] = variant.size();
+        let (p, _) = render_at(&list, &cache, variant.size(), variant.scale());
+        assert_eq!(p.len(), (width * height * 4) as usize);
         assert!(
             p.as_chunks::<4>()
                 .0
                 .iter()
                 .filter(|c| c[..3] != p[..3])
                 .count()
-                > 10000
+                > (width * height / 30) as usize
         );
-        if let Some(dir) = std::env::var_os("FRET_RICH_EDITOR_DUMP_PNG_DIR") {
-            let file =
-                std::fs::File::create(std::path::PathBuf::from(dir).join(format!("{name}.png")))
-                    .unwrap();
-            let mut enc = png::Encoder::new(file, W, H);
-            enc.set_color(png::ColorType::Rgba);
-            enc.set_depth(png::BitDepth::Eight);
-            enc.write_header().unwrap().write_image_data(&p).unwrap()
+        // The light callout rail is four logical pixels at either density.
+        if matches!(variant, Variant::Light | Variant::Hidpi) {
+            let scale = variant.scale() as usize;
+            let start = (150 * scale * width as usize + 12 * scale) * 4;
+            let pixels = p[start..].as_chunks::<4>().0;
+            let rail = pixels
+                .iter()
+                .take_while(|pixel| pixel[..3] == [40, 106, 196])
+                .count();
+            assert_eq!(rail, 4 * scale);
         }
+        dump_pixels(name, [width, height], &p);
+    }
+}
+fn dump_pixels(name: &str, [width, height]: [u32; 2], p: &[u8]) {
+    if let Some(dir) = std::env::var_os("FRET_RICH_EDITOR_DUMP_PNG_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::fs::File::create(std::path::PathBuf::from(dir).join(format!("{name}.png")))
+            .unwrap();
+        let mut enc = png::Encoder::new(file, width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(p).unwrap()
     }
 }
 // The bundled face has no standard ligature lookup. Install a small, deterministic
@@ -350,24 +498,30 @@ fn paint_only_does_not_shape() {
 fn gpu_rich_editor_parity() {
     use fret_test::golden::{CpuCapture, GoldenRenderer, GoldenTolerance, RgbaImage};
     let mut renderer = GoldenRenderer::new().unwrap();
-    let (list, cache) = scene(RichEditorTheme::dark());
-    let (pixels, stats) = render(&list, &cache);
-    let cpu = CpuCapture {
-        image: RgbaImage::from_rgba8([W, H], pixels).unwrap(),
-        stats,
-    };
-    let gpu = renderer
-        .capture_draw_list_with_resolver(&list, [W, H], 1., &cache)
-        .unwrap();
-    gpu.assert_cpu_parity(
-        "rich-editor.png",
-        &cpu,
-        GoldenTolerance {
-            max_channel_delta: 24,
-            max_differing_pixels: (W * H / 100) as usize,
-        },
-    )
-    .unwrap()
+    for (name, variant) in [
+        ("rich-editor.png", Variant::Dark),
+        ("rich-editor-2x.png", Variant::Hidpi),
+    ] {
+        let (list, cache) = scene(variant);
+        let [w, h] = variant.size();
+        let (pixels, stats) = render_at(&list, &cache, variant.size(), variant.scale());
+        let cpu = CpuCapture {
+            image: RgbaImage::from_rgba8([w, h], pixels).unwrap(),
+            stats,
+        };
+        let gpu = renderer
+            .capture_draw_list_with_resolver(&list, [w, h], variant.scale(), &cache)
+            .unwrap();
+        gpu.assert_cpu_parity(
+            name,
+            &cpu,
+            GoldenTolerance {
+                max_channel_delta: 24,
+                max_differing_pixels: (w * h / 100) as usize,
+            },
+        )
+        .unwrap()
+    }
 }
 
 #[test]
@@ -680,4 +834,73 @@ fn clause_resolution_is_complete_order_independent_for_selected_targets() {
         );
     }
     assert_eq!(resolve(&[empty]), vec![(0..4, Solid, 1.)]);
+}
+
+#[test]
+fn rtl_chrome_repaints_selection_without_layout_and_caps_the_right_edge() {
+    let config = RichEditorConfig::default().with(|c| {
+        c.direction = fret_core::text::TextDirection::Rtl;
+        c.show_authoring_chrome = true;
+        c.block_spacing = 16.;
+    });
+    let mut v = RichEditorView::new(
+        RichDocument::new(
+            DocumentId(1.try_into().unwrap()),
+            Default::default(),
+            vec![
+                Block::new(BlockKind::Paragraph, ""),
+                Block::new(BlockKind::Paragraph, "Destination"),
+                Block::new(BlockKind::Paragraph, "Source"),
+            ],
+        )
+        .unwrap(),
+        config,
+        RichEditorTheme::light(),
+    );
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    v.type_text("/head").unwrap();
+    v.prepare_frame(B, &mut cache);
+    let paint = |v: &RichEditorView| {
+        let mut list = DrawList::new();
+        v.paint(&mut list);
+        render(&list, &cache).0
+    };
+    let first = paint(&v);
+    let menu = v.slash_menu().unwrap().anchor_rect;
+    let pixel = |pixels: &[u8], x: f32, y: f32| {
+        let start = 4 * (y as usize * W as usize + x as usize);
+        <[u8; 4]>::try_from(&pixels[start..start + 4]).unwrap()
+    };
+    v.slash_menu_key(RichKey::Down).unwrap();
+    let next = paint(&v);
+    let sample = |pixels: &[u8], row: f32| pixel(pixels, menu.x + 20., menu.y + 18. + row * 28.);
+    assert_ne!(sample(&first, 0.), sample(&next, 0.));
+    assert_eq!(sample(&first, 0.), sample(&next, 1.));
+    let ink = |start: f32| {
+        (0..72).any(|dx| {
+            (0..18).any(|dy| {
+                pixel(&next, start + dx as f32, menu.y + 9. + dy as f32) != sample(&next, 0.)
+            })
+        })
+    };
+    assert!(!ink(menu.x + 12.) && ink(menu.x + menu.width - 86.));
+    v.dismiss_slash_menu();
+    let id = v.state().editable_at(2).unwrap().id();
+    let r = v
+        .query()
+        .block_rect(v.state().editable_at(1).unwrap().id())
+        .unwrap();
+    assert!(v.begin_block_drag(id, [30., r.y + 1.]));
+    let line = v.block_drag().unwrap().target.unwrap().indicator_rect;
+    let drag = paint(&v);
+    assert_eq!(
+        pixel(&drag, line.x + line.width + 1., line.y),
+        pixel(&drag, line.x + 12., line.y)
+    );
+    assert_ne!(
+        pixel(&drag, line.x - 2., line.y),
+        pixel(&drag, line.x + 12., line.y)
+    );
+    dump_pixels("rtl_menu", [W, H], &next);
+    dump_pixels("rtl_drag", [W, H], &drag);
 }

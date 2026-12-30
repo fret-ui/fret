@@ -23,6 +23,7 @@ impl RichEditorView {
             self.nav.affinity != nav.affinity || self.nav.anchor_affinity != nav.anchor_affinity;
         self.nav = nav;
         if moved || self.selection != Some([a, b]) {
+            self.selection_changed();
             self.selection = Some([a, b]);
             self.ime.selection_gen += 1;
             self.paint_rev += 1;
@@ -36,6 +37,7 @@ impl RichEditorView {
         self.selection.map(|[a, b]| DocSelection::Text(a, b))
     }
     pub(super) fn after_change(&mut self, old: &DocState, commit: &doc::Commit, undo: bool) {
+        self.reset_authoring();
         self.rebase_pending(old, commit, undo);
         self.shapes.remap(self.doc.state(), commit, undo);
         self.flow.changed(
@@ -61,16 +63,26 @@ impl RichEditorView {
     }
     /// Apply one structural or inline command in the document's undo history.
     pub fn apply(&mut self, step: Step) -> Result<(), DocError> {
+        self.record([step], |c, before| Ok(c.map_selection(before)))
+    }
+    pub(super) fn record(
+        &mut self,
+        steps: impl IntoIterator<Item = Step>,
+        resolve: impl FnOnce(
+            &doc::Commit,
+            &Option<DocSelection>,
+        ) -> Result<Option<DocSelection>, DocError>,
+    ) -> Result<(), DocError> {
         if self.is_composing() {
             return Err(DocError::StalePatch);
         }
         let old = self.doc.snapshot();
         let before = self.directed();
         let commit = self.doc.transact_with_selection(
-            [step],
+            steps,
             doc::HistoryPolicy::Record,
             before.clone(),
-            |c| Ok(c.map_selection(&before)),
+            |c| resolve(c, &before),
         )?;
         self.after_change(&old, &commit, false);
         Ok(())

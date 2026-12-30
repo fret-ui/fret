@@ -16,6 +16,8 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 mod a11y;
+mod authoring;
+mod clipboard;
 mod code_pool;
 mod config;
 mod extensions;
@@ -25,14 +27,21 @@ mod input;
 mod layout;
 mod navigation;
 mod paint;
+mod reactions;
 mod shaping;
+#[cfg(feature = "formats")]
+mod stream;
 mod theme;
+pub use a11y::CompanionSemanticItem;
+pub use authoring::*;
+pub use clipboard::*;
 pub use code_pool::PromotionOutcome;
 pub use config::*;
 pub use extensions::*;
 pub use ime::ActiveNativeWindow;
 pub use layout::FrameStats;
 pub use navigation::*;
+pub use reactions::*;
 pub use theme::*;
 fn unique() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -68,6 +77,10 @@ pub struct RichEditorView {
     paint_rev: u64,
     blink: bool,
     focused: bool,
+    reactions: Vec<Box<dyn RichReaction>>,
+    authoring: authoring::Authoring,
+    #[cfg(feature = "formats")]
+    markdown: Option<stream::RichMarkdownStream>,
 }
 impl std::fmt::Debug for RichEditorView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -107,7 +120,14 @@ impl RichEditorView {
             paint_rev: 1,
             blink: true,
             focused: true,
+            reactions: vec![],
+            authoring: Default::default(),
+            #[cfg(feature = "formats")]
+            markdown: None,
         };
+        if v.config.markdown_shortcuts {
+            v.add_reaction(MarkdownShortcutReaction);
+        }
         v.refresh_window();
         v
     }
@@ -139,6 +159,7 @@ impl RichEditorView {
     /// Set focus and suspend the caret when inactive.
     pub fn set_focused(&mut self, value: bool) {
         if !value {
+            self.reset_authoring();
             self.cancel_composition();
             self.flush_pending_stream();
         }
@@ -162,6 +183,7 @@ impl RichEditorView {
             if self.cancel_composition() {
                 self.flush_pending_stream();
             }
+            self.reset_authoring();
             self.protected = value;
             self.ime.generation += 1;
             self.flow.hosts.clear();

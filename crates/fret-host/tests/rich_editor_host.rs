@@ -1679,3 +1679,315 @@ fn bounds_for_range_covers_synthetic_breaks_and_cross_leaf_crlf() {
         assert_eq!(first_line.precision(), TextGeometryPrecision::Exact);
     }
 }
+
+fn portable_offer(rich: &RichClipboardOffer) -> fret_host::ClipboardOffer {
+    let mut offer = fret_host::ClipboardOffer::new();
+    if !rich.plain_text().is_empty() {
+        offer = offer.with_text(rich.plain_text());
+    }
+    offer
+}
+#[test]
+fn divider_survives_native_offer_without_plain_text() {
+    let divider = Block::new(BlockKind::Divider, "");
+    let mut h = Host::new(vec![divider.clone(), para("after")]);
+    h.v.set_selection(h.point(0, 0), h.point(0, 1)).unwrap();
+    let rich = h.v.copy_selection().unwrap().unwrap();
+    let offer = portable_offer(&rich)
+        .with_html(rich.html().unwrap())
+        .with_binary(FRET_RICH_DOC_MIME, rich.rich_json().unwrap())
+        .unwrap();
+    assert_eq!(offer.text(), None);
+    let (mime, bytes) = offer.binary().unwrap();
+    assert_eq!(mime, FRET_RICH_DOC_MIME);
+    let item = RichClipboardOffer::default()
+        .with_html(offer.html().unwrap())
+        .with_rich_json(bytes.to_vec());
+    let p = h.point(0, 1);
+    h.v.set_selection(p, p).unwrap();
+    assert_eq!(
+        h.v.paste_clipboard(&item, Default::default()),
+        Ok(ClipboardPasteSource::RichJson)
+    );
+    assert_eq!(
+        h.v.state().export_blocks(),
+        [divider.clone(), divider, para("after")]
+    );
+}
+#[test]
+fn clipboard_offer_negotiates_fidelity_without_system_clipboard_io() {
+    use ClipboardPasteSource::*;
+    let mut block = para("note");
+    block.content =
+        InlineContent::from_parts("note", vec![], vec![MarkSpan::new(0..4, MarkKind::Bold)])
+            .unwrap();
+    let mut h = Host::new(vec![block.clone()]);
+    h.v.set_selection(h.point(0, 0), h.point(0, 4)).unwrap();
+    let rich = h.v.copy_selection().unwrap().unwrap();
+    let plain = portable_offer(&rich);
+    let html = plain.clone().with_html(rich.html().unwrap());
+    let native = html
+        .clone()
+        .with_binary(FRET_RICH_DOC_MIME, rich.rich_json().unwrap())
+        .unwrap();
+    let corrupt = html
+        .clone()
+        .with_binary(FRET_RICH_DOC_MIME, b"corrupt")
+        .unwrap();
+    for (offer, expected) in [
+        (native, RichJson),
+        (corrupt, Html),
+        (html, Html),
+        (plain, PlainText),
+    ] {
+        let mut item = RichClipboardOffer::new(offer.text().unwrap_or_default());
+        if let Some(markup) = offer.html() {
+            item = item.with_html(markup)
+        }
+        if let Some((FRET_RICH_DOC_MIME, data)) = offer.binary() {
+            item = item.with_rich_json(data.to_vec());
+        }
+        let mut target = Host::new(vec![para("")]);
+        assert_eq!(
+            target.v.paste_clipboard(&item, Default::default()).unwrap(),
+            expected
+        );
+        assert_eq!(
+            target.v.state().export_blocks(),
+            [if expected == PlainText {
+                para("note")
+            } else {
+                block.clone()
+            }]
+        );
+        assert!(target.v.undo().unwrap());
+        assert_eq!(target.public().text(), "");
+    }
+}
+
+#[test]
+fn companion_window_mounts_alongside_native_text_and_routes_actions() {
+    use BlockKind::*;
+    use accesskit::{Role, Toggled, TreeId};
+    use fret_core::semantics::{SemanticsActions as A, SemanticsRole as R};
+    let mut link = para("Read guide");
+    link.content = InlineContent::from_parts(
+        "Read guide",
+        vec![],
+        vec![MarkSpan::new(
+            5..10,
+            MarkKind::Link("https://example.org".into()),
+        )],
+    )
+    .unwrap();
+    let mut blocks = vec![
+        Block::new(Heading { level: 2 }, "Release"),
+        Block::new(TaskListItem { checked: true }, "Ready"),
+        Block::new(Toggle { collapsed: false }, "Details"),
+        Block::table(vec![
+            vec!["Name", "State"],
+            vec!["Core", "Ready"],
+            vec!["UI", "Ready"],
+        ]),
+        Block::new(BulletListItem, "Install"),
+        Block::new(Divider, ""),
+        link,
+        code("let i = 1;"),
+        Block::new(Quote, "Good"),
+        Block::new(
+            Callout {
+                tone: "warning".into(),
+                icon: String::new(),
+            },
+            "Warning",
+        ),
+    ];
+    blocks.resize(10000, Block::new(Heading { level: 3 }, "Far away"));
+    let mut h = Host::new(blocks);
+    let bounds = Rect::new(0., 0., 480., 620.);
+    for id in [h.ui.root, h.bridge.node()] {
+        h.ui.tree.node_mut(id).unwrap().set_bounds(bounds).unwrap();
+    }
+    let stats = h.v.prepare_frame(bounds, &mut h.cache);
+    let mut items = vec![];
+    h.v.companion_semantics(&mut items);
+    assert!(stats.visited_rows < 32 && items.len() <= stats.visited_rows + 6);
+    let find = |role| items.iter().find(|i| i.node.role == role).unwrap();
+    assert_eq!(find(R::Link).node.label.as_deref(), Some("guide"));
+    assert_eq!(
+        find(R::Link).node.description.as_deref(),
+        Some("https://example.org")
+    );
+    assert_eq!(
+        find(R::Table)
+            .node
+            .properties
+            .as_ref()
+            .unwrap()
+            .column_count,
+        Some(2)
+    );
+    assert_eq!(find(R::ListItem).node.position_in_set, Some(5));
+    assert!(find(R::Table).bounds.height > find(R::Row).bounds.height);
+    assert_eq!(
+        find(R::Alert)
+            .node
+            .properties
+            .as_ref()
+            .unwrap()
+            .role_description
+            .as_deref(),
+        Some("callout")
+    );
+    let mut ids = std::collections::HashMap::new();
+    for item in &items {
+        assert_eq!(item.bounds.intersection(bounds), Some(item.bounds));
+        let parent = item.parent.map_or(h.ui.root, |key| ids[&key]);
+        let id =
+            h.ui.tree
+                .spawn_child(parent, NodeKind::Box, NodeStyle::default())
+                .unwrap();
+        let mut node = h.ui.tree.node_mut(id).unwrap();
+        node.set_bounds(item.bounds).unwrap();
+        node.set_semantics(Some(item.node.clone())).unwrap();
+        assert!(ids.insert((item.block_id, item.sub_id), id).is_none());
+    }
+    let mut adapter = Accessibility::default();
+    adapter.set_active(true);
+    adapter.begin_custom_text_publish(&h.ui.tree, h.ui.root, TreeId::ROOT);
+    h.bridge
+        .publish(&h.ui.tree, &mut adapter, &h.v, (0., 0.))
+        .unwrap();
+    adapter.finish_custom_text_publish();
+    let mut updates = adapter.update(
+        &h.ui.tree,
+        h.ui.root,
+        &mut h.cache,
+        GraftTarget {
+            tree_id: TreeId::ROOT,
+            scale: 1.,
+        },
+    );
+    let tree = accesskit_consumer::Tree::new(updates.remove(0), true);
+    let mounted = |id| {
+        tree.state()
+            .node_by_tree_local_id(adapter.published_id(id).unwrap(), TreeId::ROOT)
+            .unwrap()
+    };
+    assert!(mounted(h.bridge.node()).children().len() > 0);
+    let companion = |role| {
+        let i = find(role);
+        mounted(ids[&(i.block_id, i.sub_id)])
+    };
+    for (source, target) in [
+        (R::Heading, Role::Heading),
+        (R::CheckBox, Role::CheckBox),
+        (R::Button, Role::Button),
+        (R::Table, Role::Table),
+        (R::Row, Role::Row),
+        (R::ColumnHeader, Role::ColumnHeader),
+        (R::Cell, Role::Cell),
+        (R::ListItem, Role::ListItem),
+        (R::Separator, Role::Splitter),
+        (R::Link, Role::Link),
+    ] {
+        assert_eq!(companion(source).role(), target);
+    }
+    assert_eq!(companion(R::Table).data().row_count(), Some(3));
+    assert_eq!(companion(R::Table).data().column_count(), Some(2));
+    assert_eq!(companion(R::Row).data().size_of_set(), Some(3));
+    assert!(!find(R::Link).node.actions.contains(A::ACTIVATE));
+    assert_eq!(companion(R::Heading).level(), Some(2));
+    assert_eq!(companion(R::CheckBox).toggled(), Some(Toggled::True));
+    assert_eq!(companion(R::Button).data().is_expanded(), Some(true));
+    let task = find(R::CheckBox).block_id;
+    let toggle = find(R::Button).block_id;
+    for (id, action, kind) in [
+        (task, A::ACTIVATE, TaskListItem { checked: false }),
+        (toggle, A::COLLAPSE, Toggle { collapsed: true }),
+        (toggle, A::ACTIVATE, Toggle { collapsed: true }),
+    ] {
+        let before = h.v.state().block_by_id(id).unwrap().kind().clone();
+        assert!(h.v.apply_companion_semantic_action(id, action).unwrap());
+        assert_eq!(h.v.state().block_by_id(id).unwrap().kind(), &kind);
+        assert!(h.v.undo().unwrap());
+        assert_eq!(h.v.state().block_by_id(id).unwrap().kind(), &before);
+    }
+    h.v.companion_semantics(&mut items);
+    assert!(items.is_empty());
+    h.v.jump_to_row(9000);
+    h.v.prepare_frame(bounds, &mut h.cache);
+    h.v.companion_semantics(&mut items);
+    assert!(!items.is_empty() && items.len() < 24);
+    assert!(items.iter().all(|i| i.node.level == Some(3)));
+    h.v.set_protected(true);
+    h.v.prepare_frame(bounds, &mut h.cache);
+    h.v.companion_semantics(&mut items);
+    assert!(items.is_empty());
+    assert!(
+        !h.v.apply_companion_semantic_action(task, A::ACTIVATE)
+            .unwrap()
+    );
+}
+
+#[test]
+fn companion_menu_routes_to_editor_and_hidden_descendants_decline() {
+    use fret_core::semantics::{SemanticsActions as A, SemanticsRole as R};
+    let mut h = Host::new(vec![
+        para(""),
+        Block::new(BlockKind::Toggle { collapsed: true }, "more").with_children(vec![Block::new(
+            BlockKind::TaskListItem { checked: false },
+            "task",
+        )]),
+    ]);
+    let task = h.v.state().block_at_rank(2).unwrap();
+    assert!(
+        !h.v.apply_companion_semantic_action(task, A::ACTIVATE)
+            .unwrap()
+    );
+    h.v.type_text("/head").unwrap();
+    h.v.prepare_frame(Rect::new(0., 0., 360., 260.), &mut h.cache);
+    let mut items = vec![];
+    h.v.companion_semantics(&mut items);
+    let item = items
+        .iter()
+        .filter(|i| i.node.role == R::MenuItem)
+        .nth(2)
+        .unwrap();
+    assert!(
+        h.v.apply_companion_sub_action(item.block_id, item.sub_id, A::ACTIVATE)
+            .unwrap()
+    );
+    assert_eq!(
+        h.v.state().block_by_id(item.block_id).unwrap().kind(),
+        &BlockKind::Heading { level: 3 }
+    );
+}
+
+#[test]
+fn companion_omits_link_group_until_the_link_scrolls_into_view() {
+    use fret_core::semantics::SemanticsRole as R;
+    let text = "paragraph\n".repeat(20) + "guide";
+    let mut block = para("");
+    block.content = InlineContent::from_parts(
+        &text,
+        vec![],
+        vec![MarkSpan::new(
+            text.len() - 5..text.len(),
+            MarkKind::Link("https://example.org".into()),
+        )],
+    )
+    .unwrap();
+    let mut h = Host::new(vec![block]);
+    let mut items = vec![];
+    h.v.prepare_frame(VIEW, &mut h.cache);
+    h.v.companion_semantics(&mut items);
+    assert!(items.is_empty());
+    h.v.set_scroll(h.v.scroll_limit());
+    h.v.prepare_frame(VIEW, &mut h.cache);
+    h.v.companion_semantics(&mut items);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].node.role, R::Group);
+    assert_eq!(items[1].node.role, R::Link);
+    assert_eq!(items[1].parent, Some((items[0].block_id, 0)));
+}

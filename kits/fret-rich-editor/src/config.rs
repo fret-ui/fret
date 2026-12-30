@@ -4,6 +4,12 @@ use fret_editor::{StepBudget, WindowedProjectionConfig};
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct RichEditorConfig {
+    /// Maximum synchronous reaction transactions per user gesture.
+    pub max_reaction_iterations: usize,
+    /// Enable Markdown shortcuts on explicit typing and Enter.
+    pub markdown_shortcuts: bool,
+    /// Paint built-in authoring overlays in the prepared surface.
+    pub show_authoring_chrome: bool,
     /// Paragraph type size.
     pub body_size: f32,
     /// Type sizes in heading order.
@@ -48,6 +54,9 @@ pub struct RichEditorConfig {
 impl Default for RichEditorConfig {
     fn default() -> Self {
         Self {
+            max_reaction_iterations: 4,
+            markdown_shortcuts: false,
+            show_authoring_chrome: false,
             body_size: 16.,
             heading_sizes: [32., 27., 23., 20., 18., 16.],
             code_size: 14.,

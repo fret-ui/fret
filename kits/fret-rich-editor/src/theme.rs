@@ -4,6 +4,14 @@ use fret_editor::EditorTheme;
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct RichEditorTheme {
+    /// Floating menu and toolbar background.
+    pub chrome_surface: Color,
+    /// Hairline around floating controls.
+    pub chrome_border: Color,
+    /// Highlight for active marks and commands.
+    pub chrome_highlight: Color,
+    /// Block insertion rule.
+    pub drop_indicator: Color,
     /// Surface color.
     pub surface: Color,
     /// Body color.
@@ -75,6 +83,10 @@ impl RichEditorTheme {
     pub fn light() -> Self {
         Self {
             editor: EditorTheme::light(),
+            chrome_surface: rgba(0xffffffff),
+            chrome_border: rgba(0xa9b9ceff),
+            chrome_highlight: rgba(0xdeebffff),
+            drop_indicator: rgba(0x1463d5ff),
             surface: rgba(0xffffffff),
             body: rgba(0x293441ff),
             heading: rgba(0x132236ff),
@@ -104,6 +116,10 @@ impl RichEditorTheme {
     pub fn dark() -> Self {
         Self {
             editor: EditorTheme::dark(),
+            chrome_surface: rgba(0x242c39ff),
+            chrome_border: rgba(0x56677fff),
+            chrome_highlight: rgba(0x334c70ff),
+            drop_indicator: rgba(0x8dbfffff),
             surface: rgba(0x16191fff),
             body: rgba(0xd8dee9ff),
             heading: rgba(0xf1f6ffff),
@@ -133,6 +149,10 @@ impl RichEditorTheme {
     pub fn high_contrast() -> Self {
         Self {
             editor: EditorTheme::high_contrast(),
+            chrome_surface: rgba(0x000000ff),
+            chrome_border: rgba(0xffffffff),
+            chrome_highlight: rgba(0x034878ff),
+            drop_indicator: rgba(0xffff00ff),
             surface: rgba(0x000000ff),
             body: rgba(0xffffffff),
             heading: rgba(0xffffffff),

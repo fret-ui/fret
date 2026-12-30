@@ -43,3 +43,38 @@ automatically. Custom dispatchers should call that hook after the last request
 in each batch. Frame preparation and intermediate IME synchronization never
 flush the queue. A failed flush leaves the batch available through
 `take_pending_stream` and reports the error through `take_stream_error`.
+
+## Authoring
+
+Send ordinary typing through `type_text` and commands through `key`. Use
+`insert_text` for literal replacements. Set `markdown_shortcuts` to opt in to
+Markdown conversions, or register `RichReaction` implementations with
+`add_reaction`. Each accepted plan gets its own undo frame. The default budget
+is four plans per gesture. Reactions never process native composition, pasted
+fragments, stream updates or history replay.
+
+The slash menu, selection toolbar and block grip expose viewport-local
+projections without taking focus. Set `show_authoring_chrome` to paint the
+built-in overlays. Route formatting to `toggle_mark`, and drive reordering with
+`begin_block_drag`, `update_block_drag` and `finish_block_drag`. Cancel the drag
+on capture loss. A custom command returns its identifier from
+`execute_slash_command` or `select_slash_command(index)`. Use `take_slash_command`
+after keyboard or `apply_companion_sub_action` dispatch.
+Mount `companion_semantics` alongside the native text surface, using
+`(block_id, sub_id)` as the key within this view. Retire absent keys on each
+publication. The host routes link destinations and custom commands.
+
+The default `formats` feature enables rich JSON and sanitized HTML clipboard
+interchange and incremental Markdown. Pass a `RichClipboardOffer` to
+`paste_clipboard` with the host's decode limits. The minimal build accepts
+plain text. Protected content cannot be copied or cut.
+
+Use `begin_markdown_stream` at a sibling gap, feed byte chunks with
+`push_markdown_stream_bytes`, then call `finish_markdown_stream` to resolve
+references across the entire region. One stream may be active per view. During
+native composition, pending Markdown bytes share `max_pending_bytes` with the
+step queue. Final publication follows the same native batch boundary. A conflicting queue or
+an edit inside the live region returns `StalePatch` before consuming new bytes.
+Use `take_pending_stream` to recover queued steps. `is_streaming_markdown`
+reports an active parser, and `cancel_markdown_stream` drops deferred bytes
+while retaining published content.

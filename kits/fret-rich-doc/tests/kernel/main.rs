@@ -3,8 +3,11 @@ use fret_rich_doc::*;
 use std::{num::NonZeroU64, sync::Arc};
 mod history;
 mod inline;
+mod interchange;
 mod projection;
 mod selection;
+#[cfg(feature = "stream")]
+mod stream;
 mod table;
 fn doc(blocks: Vec<Block>) -> RichDocument {
     RichDocument::new(
@@ -184,55 +187,59 @@ fn three_orders_and_native_prefixes() {
 }
 #[test]
 fn traversal_and_mutation_fit_one_mib_stack() {
+    let run = || {
+        let mut d = doc(nest(
+            vec![
+                quote("a", vec![para("a"); 5000]),
+                quote("b", vec![para("b"); 5000]),
+            ],
+            14,
+        ));
+        let a = d.state().block_at_rank(14).unwrap();
+        let b = d.state().block_at_rank(5015).unwrap();
+        let last = d.state().block_at_rank(10015).unwrap();
+        let before = d.snapshot();
+        for step in [Step::JoinBlock(a, b), Step::SplitBlock(a, 1, 4873)] {
+            let c = d.apply(step).unwrap();
+            let stats = c.state().stats();
+            assert!(
+                stats.pages < 100 && stats.block_loc_writes < 128,
+                "{stats:?}"
+            );
+            assert_eq!(
+                d.state()
+                    .row_at_visible_index(d.state().visible_row_count() - 1),
+                Some(last)
+            );
+            assert_eq!(
+                d.state().structural_rank(last).unwrap() + 1,
+                d.state().total_blocks()
+            );
+        }
+        assert_eq!(before.parent_of(last), Ok(Owner(b)));
+        d.apply(Step::text(last, 0..0, "✅")).unwrap();
+        assert_eq!(d.state().stats().block_loc_writes, 0);
+        d.undo().unwrap();
+        d.redo().unwrap();
+        let mut wide = doc(vec![para("x"); 10000]);
+        let original = wide.snapshot();
+        wide.apply(Step::WrapInContainer(Root, 17..9983, BlockKind::Quote))
+            .unwrap();
+        assert!(wide.state().stats().pages < 100);
+        wide.apply(Step::UnwrapContainer(root(&wide, 17))).unwrap();
+        assert!(wide.state().stats().pages < 100);
+        for i in (0..10000).step_by(31) {
+            let id = root(&wide, i);
+            assert_eq!(original.child(Root, i), Some(id));
+            assert_eq!(wide.state().sibling_index(id), Ok(i))
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    run();
+    #[cfg(not(target_arch = "wasm32"))]
     std::thread::Builder::new()
         .stack_size(1024 * 1024)
-        .spawn(|| {
-            let mut d = doc(nest(
-                vec![
-                    quote("a", vec![para("a"); 5000]),
-                    quote("b", vec![para("b"); 5000]),
-                ],
-                14,
-            ));
-            let a = d.state().block_at_rank(14).unwrap();
-            let b = d.state().block_at_rank(5015).unwrap();
-            let last = d.state().block_at_rank(10015).unwrap();
-            let before = d.snapshot();
-            for step in [Step::JoinBlock(a, b), Step::SplitBlock(a, 1, 4873)] {
-                let c = d.apply(step).unwrap();
-                let stats = c.state().stats();
-                assert!(
-                    stats.pages < 100 && stats.block_loc_writes < 128,
-                    "{stats:?}"
-                );
-                assert_eq!(
-                    d.state()
-                        .row_at_visible_index(d.state().visible_row_count() - 1),
-                    Some(last)
-                );
-                assert_eq!(
-                    d.state().structural_rank(last).unwrap() + 1,
-                    d.state().total_blocks()
-                );
-            }
-            assert_eq!(before.parent_of(last), Ok(Owner(b)));
-            d.apply(Step::text(last, 0..0, "✅")).unwrap();
-            assert_eq!(d.state().stats().block_loc_writes, 0);
-            d.undo().unwrap();
-            d.redo().unwrap();
-            let mut wide = doc(vec![para("x"); 10000]);
-            let original = wide.snapshot();
-            wide.apply(Step::WrapInContainer(Root, 17..9983, BlockKind::Quote))
-                .unwrap();
-            assert!(wide.state().stats().pages < 100);
-            wide.apply(Step::UnwrapContainer(root(&wide, 17))).unwrap();
-            assert!(wide.state().stats().pages < 100);
-            for i in (0..10000).step_by(31) {
-                let id = root(&wide, i);
-                assert_eq!(original.child(Root, i), Some(id));
-                assert_eq!(wide.state().sibling_index(id), Ok(i))
-            }
-        })
+        .spawn(run)
         .unwrap()
         .join()
         .unwrap()
@@ -278,4 +285,46 @@ fn typed_lists_roundtrip() {
     assert_eq!(decoded.encode().unwrap(), bytes);
     let invalid = String::from_utf8(bytes).unwrap().replace("42", "0");
     assert!(DocSlice::decode(invalid.as_bytes(), DecodeLimits::default()).is_err())
+}
+
+#[test]
+fn preflight_and_public_steps_share_body_and_grid_rules() {
+    let mut d = doc(vec![
+        table(),
+        para("text"),
+        Block::new(BlockKind::Divider, ""),
+        code("a"),
+    ]);
+    for (i, kind) in [
+        (0, BlockKind::Quote),
+        (1, table().kind),
+        (2, BlockKind::Paragraph),
+        (1, BlockKind::Divider),
+    ] {
+        let id = root(&d, i);
+        assert_eq!(
+            d.state().check_placement(id, Root, &kind),
+            Err(DocError::Schema)
+        );
+        assert_eq!(
+            d.state().check_conversion(id, &kind, false),
+            Err(DocError::Schema)
+        );
+        assert_eq!(
+            d.apply(Step::ConvertBlock(id, kind)).unwrap_err(),
+            DocError::Schema
+        );
+    }
+    assert!(
+        d.state()
+            .check_conversion(root(&d, 1), &BlockKind::Divider, true)
+            .is_ok()
+    );
+    let id = root(&d, 3);
+    let c = ChangeSet::from_edits(1, [TextEdit::insert(1, "\u{fffc}")]).unwrap();
+    assert_eq!(
+        d.apply(Step::ReplaceCodeText(id, c)).unwrap_err(),
+        DocError::Schema
+    );
+    assert_eq!(d.state().export_blocks()[3], code("a"));
 }

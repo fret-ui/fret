@@ -91,6 +91,8 @@ pub enum RichKey {
     Backspace,
     /// Remove next grapheme or join.
     Delete,
+    /// Dismiss an active authoring gesture.
+    Escape,
     /// Restore previous document state.
     Undo,
     /// Replay document history.
@@ -163,12 +165,21 @@ impl RichEditorView {
         cache: &mut TextLayoutCache,
     ) -> Result<(), DocError> {
         use RichKey::*;
+        if self.slash_menu_key(key)? {
+            return Ok(());
+        }
+        if key == Escape {
+            self.cancel_block_drag();
+            return Ok(());
+        }
+        if key == Enter && (self.is_composing() || self.run_reactions(ReactionTrigger::Enter)?) {
+            return Ok(());
+        }
+        let filtering = key == Backspace && self.authoring.slash.is_some();
         if self.cancel_composition() {
             self.flush_pending_stream();
         }
-        if self.flow.prepared != Some((self.state().revision(), self.ime.generation))
-            && self.flow.bounds.width > 0.
-        {
+        if !self.layout_current() && self.flow.bounds.width > 0. {
             self.prepare_frame(self.flow.bounds, cache);
         }
         let [anchor, p] = self.selection.ok_or(DocError::InvalidBoundary)?;
@@ -214,7 +225,11 @@ impl RichEditorView {
                     } else {
                         n.prev_editable_offset(p.offset())
                     };
-                    return self.replace([p, Point::new(id, q)], "", None);
+                    self.replace([p, Point::new(id, q)], "", None)?;
+                    if filtering {
+                        self.refresh_slash();
+                    }
+                    return Ok(());
                 }
                 return self.insert_text("");
             }

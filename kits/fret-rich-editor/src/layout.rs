@@ -630,11 +630,15 @@ impl RichEditorView {
         }
         self.prepare_code(cache);
         self.prepare_selection();
+        self.flow.prepared = Some((s.revision(), self.ime.generation));
         self.publish_runs();
+        self.update_authoring_geometry();
+        if self.config.show_authoring_chrome {
+            self.prepare_chrome(cache);
+        }
         let f = &mut self.flow;
         f.stats.shape_hits = f.stats.cache_hits;
         f.stats.shape_misses = f.stats.shape_count;
-        let version = (s.revision(), self.ime.generation);
         let selection = self.selection.map(|p| self.ime.display_selection(&s, p));
         let visible = || {
             f.items
@@ -652,7 +656,6 @@ impl RichEditorView {
             f.published_selection = selection;
         }
         f.published_scroll = f.scroll;
-        f.prepared = Some(version);
         f.stats
     }
     fn measure_row(
@@ -703,7 +706,13 @@ impl RichEditorView {
         };
         let bounds = self.flow.bounds;
         let width = effective_width(s, id, bounds, self.config.indent);
-        let x = bounds.x + (bounds.width - width - 12.).max(12.);
+        let rtl = self.config.direction == fret_core::text::TextDirection::Rtl;
+        let x = bounds.x
+            + if rtl {
+                12.
+            } else {
+                (bounds.width - width - 12.).max(12.)
+            };
         let (pad, top, bottom) = match n.kind() {
             Kind::TableRow => {
                 let p = self.config.cell_padding;
@@ -730,7 +739,7 @@ impl RichEditorView {
             } else {
                 id
             };
-            let lx = x + j as f32 * col;
+            let lx = x + (if rtl { count - j - 1 } else { j }) as f32 * col;
 
             self.flow.items.push(Item {
                 id: leaf,

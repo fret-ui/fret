@@ -16,6 +16,9 @@ workspace = true
 [features]
 default = []
 serde = ["dep:serde", "dep:serde_json"]
+html = []
+markdown = ["dep:pulldown-cmark"]
+stream = ["markdown"]
 
 [dependencies]
 fret-editor-core.workspace = true
@@ -25,3 +28,4 @@ smol_str.workspace = true
 thiserror.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+pulldown-cmark = { workspace = true, optional = true }

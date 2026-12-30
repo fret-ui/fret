@@ -34,6 +34,84 @@ pub enum Step {
     /// Change grid structure while retaining the table identity.
     TableStructurePatch(RichBlockId, TableMutation),
 }
+impl DocState {
+    /// Check the schema and depth budget for a new flow block before building
+    /// its children. A table requires two further levels for rows and cells.
+    pub fn check_insertion(&self, parent: ParentId, kind: &BlockKind) -> Result<()> {
+        let levels = if matches!(kind, BlockKind::Table { .. }) {
+            3
+        } else {
+            1
+        };
+        if self.depth(parent)? + levels > self.schema.max_depth.min(64) {
+            return Err(DocError::Depth);
+        }
+        self.admissible(parent, kind, &None)
+    }
+    /// Validate a whole forest at its actual insertion depth.
+    pub fn check_insert_blocks(&self, parent: ParentId, blocks: &[Block]) -> Result<()> {
+        let depth = self.depth(parent)? + 1;
+        for block in blocks {
+            self.admissible(parent, &block.kind, &None)?;
+            block.validate(depth, self.schema.max_depth.min(64))?;
+        }
+        Ok(())
+    }
+    /// Validate a conversion, optionally assuming the caller clears the body first.
+    pub fn check_conversion(
+        &self,
+        id: RichBlockId,
+        kind: &BlockKind,
+        clear_content: bool,
+    ) -> Result<()> {
+        let node = self.block_by_id(id)?;
+        node.check_body_conversion(kind, clear_content)?;
+        self.admissible(self.parent_of(id)?, kind, &node.children_root)
+    }
+    /// Check a move or change of kind with the existing content and children.
+    pub fn check_placement(
+        &self,
+        id: RichBlockId,
+        parent: ParentId,
+        kind: &BlockKind,
+    ) -> Result<()> {
+        let node = self.block_by_id(id)?;
+        if !node.kind.flow() {
+            return Err(Schema);
+        }
+        if node.kind() != kind {
+            node.check_body_conversion(kind, false)?;
+        }
+        let mut ancestor = parent;
+        let mut depth = 1 + node.subtree_height();
+        while let ParentId::Block(owner) = ancestor {
+            if owner == id {
+                return Err(Schema);
+            }
+            depth += 1;
+            ancestor = self.parent_of(owner)?;
+        }
+        if depth > self.schema.max_depth.min(64) {
+            return Err(DocError::Depth);
+        }
+        self.admissible(parent, kind, &node.children_root)
+    }
+}
+impl BlockNode {
+    fn check_body_conversion(&self, kind: &BlockKind, clear: bool) -> Result<()> {
+        let divider = *self.kind == BlockKind::Paragraph
+            && *kind == BlockKind::Divider
+            && (clear || self.end() == 0);
+        if self.kind.grid()
+            || kind.grid()
+            || (self.kind.atomic() != kind.atomic() && !divider)
+            || (!clear && kind.code() && self.inline().is_some_and(|i| !i.is_plain()))
+        {
+            return Err(Schema);
+        }
+        Ok(())
+    }
+}
 impl Step {
     /// Plain rich-text replacement.
     pub fn text(id: RichBlockId, r: Range<usize>, s: &str) -> Self {
@@ -404,6 +482,9 @@ impl Candidate {
     }
     fn code_edit(&mut self, id: RichBlockId, c: &ChangeSet, public: bool) -> Result<()> {
         let mut n = self.state.block_by_id(id)?.clone();
+        if c.inserted_text().contains(OBJECT) {
+            return Err(Schema);
+        }
         if public && c.edits().any(|e| !n.boundary(e.from) || !n.boundary(e.to)) {
             return Err(InvalidBoundary);
         }
@@ -463,7 +544,8 @@ impl Candidate {
                 StepMap::Mark(id, span.range.clone(), len)
             }
             InsertBlock(parent, i, b) => {
-                b.validate(self.state.depth(parent)? + 1, self.state.schema.max_depth)?;
+                self.state
+                    .check_insert_blocks(parent, std::slice::from_ref(&b))?;
                 let n = self.create(*b, None)?;
                 let id = n.id;
                 self.place(parent, i, n)?;
@@ -480,37 +562,24 @@ impl Candidate {
             JoinBlock(a, b) => self.join(a, b)?,
             ConvertBlock(id, k) => {
                 let mut n = self.state.block_by_id(id)?.clone();
-                if n.kind.grid() || k.grid() || n.kind.atomic() != k.atomic() {
-                    return Err(Schema);
-                }
-                self.state
-                    .admissible(self.state.parent_of(id)?, &k, &n.children_root)?;
+                self.state.check_conversion(id, &k, false)?;
+                let divider = !n.kind.atomic() && k.atomic();
                 if n.kind.code() != k.code() {
-                    if n.inline().is_some_and(|i| !i.is_plain()) || n.text().contains(OBJECT) {
-                        return Err(Schema);
-                    }
                     n.body = Body::new(&k, InlineContent::plain(&n.text()))
                 }
                 n.kind = Arc::new(k);
-                let len = n.end();
+                let change = if divider {
+                    ChangeDesc::from_edits(0, [fret_editor_core::ChangeSpec::insert(0, 1)])
+                        .map_err(|_| InvalidBoundary)?
+                } else {
+                    ChangeDesc::empty(n.end())
+                };
                 self.change(n)?;
-                StepMap::Convert(id, ChangeDesc::empty(len))
+                StepMap::Convert(id, change)
             }
             MoveSubtree(id, parent, i) => {
                 let node = self.state.blocks.get(id).ok_or(MissingBlock)?.clone();
-                if !node.kind.flow() {
-                    return Err(Schema);
-                }
-                let mut p = parent;
-                while let ParentId::Block(owner) = p {
-                    if owner == id {
-                        return Err(Schema);
-                    }
-                    p = self.state.parent_of(owner)?;
-                }
-                self.depth_check(parent, 1, node.subtree_height())?;
-                self.state
-                    .admissible(parent, &node.kind, &node.children_root)?;
+                self.state.check_placement(id, parent, &node.kind)?;
                 if self.state.parent_of(id)? == parent && self.state.sibling_index(id)? == i {
                     return Ok(());
                 }

@@ -15,14 +15,35 @@ mod inline;
 mod mapping;
 mod selection;
 mod tree;
-#[cfg(feature = "serde")]
-pub use clipboard::*;
 pub use edit::*;
 pub use history::*;
 pub use inline::*;
 pub use mapping::*;
 pub use selection::*;
 pub use tree::*;
+
+/// Lossless clipboard representation shared by Fret hosts.
+pub const FRET_RICH_DOC_MIME: &str = "application/x-fret-rich-doc+json";
+/// Resource ceilings applied before publishing decoded content.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct DecodeLimits {
+    /// Maximum wire bytes.
+    pub max_bytes: usize,
+    /// Maximum number of structural records.
+    pub max_blocks: usize,
+    /// Maximum distance from the root.
+    pub max_depth: u16,
+}
+impl Default for DecodeLimits {
+    fn default() -> Self {
+        Self {
+            max_bytes: 4 * 1024 * 1024,
+            max_blocks: 10000,
+            max_depth: 16,
+        }
+    }
+}
 
 macro_rules! identifier {
     ($name:ident,$description:literal) => {
@@ -171,7 +192,8 @@ impl BlockKind {
             Self::BulletListItem | Self::OrderedListItem { .. } | Self::TaskListItem { .. }
         )
     }
-    fn container(&self) -> bool {
+    /// Whether the block can own a nested flow.
+    pub fn container(&self) -> bool {
         self.list()
             || matches!(
                 self,
@@ -183,6 +205,9 @@ impl BlockKind {
     }
     fn list_child(&self) -> bool {
         self.container() || self.code() || matches!(self, Self::Paragraph)
+    }
+    fn accepts_flow_child(&self, child: &Self) -> bool {
+        self.container() && child.flow() && (!self.list() || child.list_child())
     }
     fn valid(&self) -> bool {
         !matches!(self, Self::Heading{level} if !(1..=6).contains(level))
@@ -208,7 +233,7 @@ impl Default for DocumentSchema {
     }
 }
 /// Identity-free subtree for insertion and interchange.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Block {
     /// Semantic type.
@@ -279,11 +304,7 @@ impl Block {
                 }
             }
             _ => {
-                if self
-                    .children
-                    .iter()
-                    .any(|c| !k.container() || !c.kind.flow() || (k.list() && !c.kind.list_child()))
-                {
+                if self.children.iter().any(|c| !k.accepts_flow_child(&c.kind)) {
                     return Err(Schema);
                 }
             }
@@ -294,3 +315,18 @@ impl Block {
         Ok(())
     }
 }
+
+#[cfg(any(feature = "html", feature = "markdown"))]
+mod format;
+#[cfg(feature = "html")]
+mod html;
+#[cfg(feature = "html")]
+pub use html::*;
+#[cfg(feature = "markdown")]
+mod markdown;
+#[cfg(feature = "markdown")]
+pub use markdown::*;
+#[cfg(feature = "stream")]
+mod stream;
+#[cfg(feature = "stream")]
+pub use stream::*;

@@ -35,10 +35,10 @@ pub(super) struct Session {
     pub mark: Option<ProvisionalComposition>,
     window: Option<ActiveNativeWindow>,
     target: Option<TextTargetStamp>,
-    pending: Vec<Step>,
-    pending_bytes: usize,
+    pub(super) pending: Vec<Step>,
+    pub(super) pending_bytes: usize,
     stream_error: Option<DocError>,
-    stale_queue: bool,
+    pub(super) stale_queue: bool,
 }
 pub(super) struct ProvisionalComposition {
     cancel_selection: [Point; 2],
@@ -548,7 +548,20 @@ impl RichEditorView {
     /// Publish buffered input once after the host has dispatched the entire native batch.
     /// Failed batches remain available through [`Self::take_pending_stream`].
     pub fn flush_pending_stream(&mut self) {
-        if self.is_composing() || self.ime.pending.is_empty() || self.ime.stale_queue {
+        if self.is_composing() || self.ime.stale_queue {
+            return;
+        }
+        self.flush_pending_text();
+        #[cfg(feature = "formats")]
+        if self.ime.pending.is_empty()
+            && let Err(error) = self.flush_markdown()
+        {
+            self.ime.stream_error = Some(error);
+        }
+    }
+    // Markdown publication calls this half of the flush to avoid re-entry.
+    pub(super) fn flush_pending_text(&mut self) {
+        if self.is_composing() || self.ime.stale_queue || self.ime.pending.is_empty() {
             return;
         }
         let old = self.doc.snapshot();
@@ -581,6 +594,12 @@ impl RichEditorView {
             false
         }
     }
+    fn step_budget(&self) -> usize {
+        let budget = self.config.max_pending_bytes;
+        #[cfg(feature = "formats")]
+        let budget = budget.saturating_sub(self.markdown.as_ref().map_or(0, |m| m.pending.len()));
+        budget
+    }
     /// Admit plain text stream steps. During composition the bounded queue is flushed as one history skip.
     pub fn queue_or_apply_stream_steps(&mut self, steps: Vec<Step>) -> Result<(), DocError> {
         if self.ime.stale_queue {
@@ -598,11 +617,7 @@ impl RichEditorView {
             self.after_change(&old, &commit, false);
             return Ok(());
         }
-        self.ime.pending_bytes = stream_charge(
-            self.ime.pending_bytes,
-            &steps,
-            self.config.max_pending_bytes,
-        )?;
+        self.ime.pending_bytes = stream_charge(self.ime.pending_bytes, &steps, self.step_budget())?;
         self.ime.pending.extend(steps);
         Ok(())
     }
@@ -788,6 +803,7 @@ impl TextInputTarget for RichEditorView {
         self.is_composing()
     }
     fn retire_surface(&mut self) {
+        self.reset_authoring();
         self.cancel_composition();
         self.flush_pending_stream();
         self.ime.target = None;
@@ -950,6 +966,7 @@ impl TextInputTarget for RichEditorView {
                 self.flow
                     .hosts
                     .retain(|id, _| !next.covers_object(state, *id));
+                self.reset_authoring();
                 self.ime.mark = Some(next);
                 self.pool.composing = single_code.then_some(owner);
                 self.ime.generation += 1;
@@ -1073,7 +1090,7 @@ impl RichEditorView {
         }
         let mut mapped = self.ime.pending.clone();
         match rebase_queue(&mut mapped, old, self.doc.state(), commit, undo)
-            .and_then(|()| stream_charge(0, &mapped, self.config.max_pending_bytes))
+            .and_then(|()| stream_charge(0, &mapped, self.step_budget()))
         {
             Ok(bytes) => {
                 self.ime.pending = mapped;

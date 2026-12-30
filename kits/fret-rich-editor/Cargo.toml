@@ -11,6 +11,13 @@ readme = "README.md"
 exclude = ["/tests/"]
 
 [features]
+default = ["formats"]
+formats = [
+    "fret-rich-doc/serde",
+    "fret-rich-doc/html",
+    "fret-rich-doc/markdown",
+    "fret-rich-doc/stream",
+]
 gpu-tests = ["fret-test/golden"]
 
 [dependencies]

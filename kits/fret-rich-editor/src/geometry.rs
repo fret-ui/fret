@@ -151,8 +151,15 @@ impl Leaf<'_> {
         Some((self.entry.text_origin() + h.byte_offset, h.affinity))
     }
 }
+pub(super) fn leading_x(r: Rect, width: f32, c: &RichEditorConfig) -> f32 {
+    if c.direction == fret_core::text::TextDirection::Rtl {
+        r.x + r.width - width
+    } else {
+        r.x
+    }
+}
 pub(super) fn control_rect(k: &Kind, r: Rect, c: &RichEditorConfig) -> Option<Rect> {
-    let x = r.x + 4.;
+    let x = leading_x(r, 22., c) + 4.;
     let y = r.y + c.body_size * c.text_scale * c.line_height * 0.5;
     Some(match k {
         Kind::TaskListItem { .. } => Rect::new(x, y - 7., 14., 14.),

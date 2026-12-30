@@ -61,6 +61,20 @@ impl ClipboardOffer {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Borrow the plain representation without accessing the system clipboard.
+    pub fn text(&self) -> Option<&str> {
+        self.text.as_deref()
+    }
+    /// Borrow the HTML representation.
+    pub fn html(&self) -> Option<&str> {
+        self.html.as_deref()
+    }
+    /// Borrow the normalized MIME type and its application-defined payload.
+    pub fn binary(&self) -> Option<(&str, &[u8])> {
+        self.binary
+            .as_ref()
+            .map(|(name, data)| (name.as_str(), data.as_slice()))
+    }
     #[must_use]
     pub fn with_text(mut self, text: impl Into<String>) -> Self {
         self.text = Some(text.into());

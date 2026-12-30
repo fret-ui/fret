@@ -1740,3 +1740,82 @@ fn rich_doc_join_boundaries() {
 fn rich_doc_depth_table_clipboard_and_mirror_skip() {
     fret_fuzz::rich_doc::regression_seeds()
 }
+
+#[test]
+fn rich_doc_stream_chunk_invariance() {
+    fret_fuzz::rich_doc::stream_chunk_invariance()
+}
+#[test]
+fn rich_doc_formats_and_extraction() {
+    fret_fuzz::rich_doc::formats_and_extraction()
+}
+
+#[test]
+fn rich_doc_tight_chunk_limits_and_format_differential() {
+    use fret_rich_doc::*;
+    for (input, budget) in [
+        ("a\n\n[x]: /url\n", 1),
+        ("a\n===\n", 1),
+        ("- a\n- b", 2),
+        ("x|y\n---|---\na|b\n", 7),
+    ] {
+        fret_fuzz::rich_doc::format_differential(input.as_bytes());
+        let mut limits = DecodeLimits::default();
+        limits.max_blocks = budget;
+        let mut region = StreamRegion::new(limits);
+        for byte in input.as_bytes().chunks(1) {
+            region.push_bytes(byte).unwrap();
+        }
+        assert_eq!(
+            region.finish().unwrap(),
+            import_markdown(input, limits).unwrap()
+        );
+    }
+    for bytes in [
+        b"<p><b>one</b> <i>two</i></p>".as_slice(),
+        b"```rs\n\xff\n```\t\n",
+        b"\xf0\xa0\x80",
+    ] {
+        fret_fuzz::rich_doc::format_differential(bytes);
+    }
+}
+#[test]
+fn rich_doc_open_paste_and_mixed_divider_skip() {
+    use fret_rich_doc::*;
+    let blocks = vec![
+        Block::new(BlockKind::Paragraph, "ab"),
+        Block::new(BlockKind::Paragraph, "cd"),
+    ];
+    let mut d = RichDocument::new(
+        DocumentId(1.try_into().unwrap()),
+        Default::default(),
+        blocks.clone(),
+    )
+    .unwrap();
+    let [a, b] = [0, 1].map(|i| d.state().editable_at(i).unwrap().id());
+    let sel = DocSelection::Text(DocPoint::new(b, 1), DocPoint::new(a, 1));
+    let bytes = d.state().extract_selection(&sel).unwrap().encode().unwrap();
+    d.replace_selection(sel, DocSlice::decode(&bytes, Default::default()).unwrap())
+        .unwrap();
+    assert_eq!(d.state().export_blocks(), blocks);
+    d.transact(
+        [
+            Step::text(a, 0..2, ""),
+            Step::ConvertBlock(a, BlockKind::Divider),
+            Step::text(b, 0..1, "C"),
+        ],
+        HistoryPolicy::Record,
+    )
+    .unwrap();
+    d.transact([Step::text(b, 2..2, "!")], HistoryPolicy::Skip)
+        .unwrap();
+    assert_eq!(d.history().barriers(), 0);
+    assert!(d.undo().unwrap());
+    assert_eq!(d.state().block_by_id(b).unwrap().text(), "cd!");
+    assert!(d.redo().unwrap());
+    assert_eq!(
+        d.state().block_by_id(a).unwrap().kind(),
+        &BlockKind::Divider
+    );
+    assert_eq!(d.state().block_by_id(b).unwrap().text(), "Cd!");
+}

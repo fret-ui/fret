@@ -138,7 +138,7 @@ fret-data = { path = "../crates/fret-data", default-features = false, features =
 fret-editor-core = { path = "../kits/fret-editor-core" }
 fret-editor = { path = "../kits/fret-editor" }
 fret-loader = { path = "../crates/fret-loader" }
-fret-rich-doc = { path = "../kits/fret-rich-doc", features = ["serde"] }
+fret-rich-doc = { path = "../kits/fret-rich-doc", features = ["serde", "html", "markdown", "stream"] }
 fret-render = { path = "../crates/fret-render" }
 fret-syntax = { path = "../crates/fret-syntax" }
 fret-test = { path = "../kits/fret-test", default-features = false, features = ["stateful"] }
