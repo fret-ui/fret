@@ -955,9 +955,6 @@ style_columns! {
         /// Paint-domain corner radius derivation policy (`Explicit`, `Concentric`, `ParentRadius`).
         corner_radius_mode in corner_radius_modes: CornerRadiusMode [PAINT_HIT] = CornerRadiusMode::Explicit => "radius-mode" =>
             read_radius_mode_keyword(v)?,
-        /// Amount of continuous curvature at rounded corners, between zero and one.
-        corner_smoothing in corner_smoothings: f32 [PAINT_HIT] = 0.0 => "corner-smoothing" =>
-            fret_render::corner_smoothing(v.pixel_scalar()?),
         /// Cascade precedence mask (per top/bottom row) where physical corner radii beat logical ones.
         corner_physical_wins in corner_physical_wins: [u8; 2] [PAINT_HIT] = [0; 2],
         /// High-level pointer hit-testing policy (`Auto` resolves decorative icons/sprites to `.none`).
@@ -1020,6 +1017,11 @@ style_columns! {
             if *v == UiValue::Null { None } else { Some(v.pixel_scalar()? as i32) },
         /// Paint-only border widths. Layout uses `border_width` and `border_width_overrides`.
         paint_border in paint_borders: BorderWidths [Dirty::PAINT | Dirty::HIT],
+        /// Amount of continuous curvature at rounded corners, between zero and one.
+        /// `None` resolves to `0.0` on explicit corners and inherits from the enclosing
+        /// concentric parent when `corner_radius_mode` is `Concentric` or `ParentRadius`.
+        corner_smoothing in corner_smoothings: f32 [PAINT_HIT] => "corner-smoothing" =>
+            if *v == UiValue::Null { None } else { Some(fret_render::corner_smoothing(v.pixel_scalar()?)) },
         /// Additional box paint such as gradients, shadows, or background layers.
         decoration in decorations: QuadDecoration [Dirty::PAINT],
     }
@@ -1182,7 +1184,7 @@ impl NodeStyle {
         };
         self.reveal_width = self.reveal_width.map(reveal);
         self.reveal_height = self.reveal_height.map(reveal);
-        self.corner_smoothing = fret_render::corner_smoothing(self.corner_smoothing);
+        self.corner_smoothing = self.corner_smoothing.map(fret_render::corner_smoothing);
         self
     }
 }
@@ -1352,6 +1354,8 @@ impl UiTree {
     }
 }
 
+type HitCornerKey = (Corners, CornerRadiusMode, Option<f32>);
+
 #[derive(PartialEq)]
 pub(super) struct StyleKeys {
     pub(super) order: (Display, i32, [bool; 2]),
@@ -1361,7 +1365,7 @@ pub(super) struct StyleKeys {
     pub(super) hit: (
         PointerFilter,
         HitMode,
-        (Corners, CornerRadiusMode, f32),
+        HitCornerKey,
         BorderWidths,
         EdgeInsets,
         Option<CursorIcon>,
@@ -1446,7 +1450,7 @@ impl StyleColumns {
                 (
                     self.resolved_corners(id, direction),
                     self.corner_radius_mode(id).copied().unwrap_or_default(),
-                    self.corner_smoothing(id).copied().unwrap_or_default(),
+                    self.corner_smoothing(id).copied(),
                 ),
                 self.painted_border(id, direction),
                 self.hit_slop(id).copied().unwrap_or(EdgeInsets::ZERO),

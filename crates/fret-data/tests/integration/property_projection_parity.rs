@@ -1043,7 +1043,10 @@ export component Main() {{
             assert_eq!(scene.node("card"), card);
             assert_eq!(scene.node("heading"), heading);
             let style = scene.style("card");
-            assert_eq!(style.corner_smoothing, if cleared { 0.0 } else { 0.6 });
+            assert_eq!(
+                style.corner_smoothing,
+                Some(if cleared { 0.0 } else { 0.6 })
+            );
             let border = style
                 .decoration
                 .as_ref()
@@ -1086,7 +1089,10 @@ export component Main() {{
                         .then(|| list.resolve_cmd(command).unwrap())
                 })
                 .unwrap();
-            assert_eq!(quad.quad.corner_smoothing, style.corner_smoothing);
+            assert_eq!(
+                quad.quad.corner_smoothing,
+                scene.tree.resolved_corner_smoothing(card)
+            );
             assert_eq!(
                 quad.decoration.and_then(|style| style.border_gradient),
                 border.map(|fill| fill.as_view())

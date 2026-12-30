@@ -38,6 +38,9 @@ impl<'a> DefaultEnv<'a> {
     pub(crate) fn types_mut(&mut self) -> &mut Types {
         &mut self.image.types
     }
+    pub(crate) fn string(&self, id: u32) -> Option<&str> {
+        self.image.strings.get(id)
+    }
     pub(crate) fn project(&mut self, arena: &sema::TypeArena, id: sema::TypeId) -> Option<u16> {
         self.image.project(self.symbols.inputs, arena, id, 0).ok()
     }
@@ -2526,6 +2529,28 @@ impl EmitFrame<'_, '_, '_, '_> {
                     opcode: OP_IS_PROVIDED,
                     a,
                     b: 0,
+                },
+            )));
+        }
+        if name == "has_slot" {
+            let symbol = match args {
+                [] => u32::MAX,
+                [HirArg::Value(e)] => {
+                    let inner = sema::unwrap_group(self.body, *e);
+                    let Some(&HirExpr::Ident(sym)) = self.body.exprs().get(inner) else {
+                        return Err(INVALID);
+                    };
+                    let slot_name = self.body.text(sym).ok_or(INVALID)?;
+                    self.image.strings.id(slot_name)?
+                }
+                _ => return Err(INVALID),
+            };
+            return Ok(Some(Expr::new(
+                TY_BOOL_ID,
+                E::Load {
+                    opcode: OP_HAS_SLOT,
+                    a: symbol as u16,
+                    b: (symbol >> 16) as u16,
                 },
             )));
         }

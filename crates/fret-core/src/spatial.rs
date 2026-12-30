@@ -2020,6 +2020,23 @@ impl UiTree {
         axes: [bool; 2],
         corners: Corners,
     ) -> ClipBox {
+        self.padding_clip_with_corners_and_smoothing(
+            id,
+            bounds,
+            axes,
+            corners,
+            self.resolved_corner_smoothing(id),
+        )
+    }
+
+    pub(crate) fn padding_clip_with_corners_and_smoothing(
+        &self,
+        id: NodeId,
+        bounds: Rect,
+        axes: [bool; 2],
+        corners: Corners,
+        corner_smoothing: f32,
+    ) -> ClipBox {
         let gutter = self.scrollbar_insets(id);
         let direction = self.layout.direction(id);
         let mut border = self.styles.painted_border(id, direction);
@@ -2032,12 +2049,7 @@ impl UiTree {
             *border += gutter;
         }
         let bounds = self.align_non_overflowing_scroll_clip(id, bounds, axes, border);
-        ClipBox::padding_box(bounds, corners, border, axes).with_corner_smoothing(
-            self.styles
-                .corner_smoothing(id)
-                .copied()
-                .unwrap_or_default(),
-        )
+        ClipBox::padding_box(bounds, corners, border, axes).with_corner_smoothing(corner_smoothing)
     }
 
     /// Aligns the clip box of a non-overflowing, un-scrolled scroll container for sub-pixel

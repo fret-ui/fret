@@ -3326,9 +3326,8 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                 }
                 if let Ok(body) = nested(b, payload, Control::Scope) {
                     self.block(body, Tag::Body, None).await?;
-                } else if !f.has_binder_list {
-                    self.rec_mut(r)?.flags = ROM_FILL_RELAY;
                 }
+                self.rec_mut(r)?.flags = ROM_FILL_RELAY;
                 self.locals = old;
                 self.end(slot)?;
                 self.end(r)

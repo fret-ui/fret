@@ -1,14 +1,18 @@
 use std::{fmt, num::NonZeroU32, sync::Arc};
 
 use fret_render::{Color, Gradient, GradientView};
+use slotmap::{SlotMap, SparseSecondaryMap};
 
 use crate::{
     DirtyFlags, NodeId, NodeKind, UiTree,
     runtime::{StrRef, TextLeafPayload},
-    text::{ResolvedTextStyle, TextContent, TextOverflow, TextShadow, TextStroke, TextStyle},
+    text::{
+        ResolvedTextStyle, TextContent, TextDecoration, TextDecorationOverride,
+        TextDecorationStyle, TextOverflow, TextShadow, TextStroke, TextStyle,
+    },
 };
 
-use super::KindColumn;
+use super::{KindColumn, NodeLinks, theme_scope::ThemeScopes, update_sparse};
 
 #[derive(Debug, Default)]
 pub(super) struct TextLeaf {
@@ -28,6 +32,100 @@ impl TextEffects {
     pub(super) fn is_empty(self) -> bool {
         self.stroke.is_none() && self.shadow.is_none()
     }
+}
+
+pub(crate) fn resolve_text_decoration_in(
+    id: NodeId,
+    base: TextDecoration,
+    overrides: &SparseSecondaryMap<NodeId, TextDecorationOverride>,
+    theme_scopes: &ThemeScopes,
+    links: &SlotMap<NodeId, NodeLinks>,
+) -> TextDecoration {
+    if let Some(decoration) = theme_scopes.frozen_decoration(id) {
+        return decoration;
+    }
+    if overrides.is_empty() {
+        return base;
+    }
+    let mut line = None;
+    let mut style = None;
+    let mut color = None;
+    let mut thickness = None;
+    let mut offset = None;
+    let mut cursor = Some(id);
+    let mut remaining = links.len();
+    while let Some(node) = cursor {
+        if remaining == 0 {
+            break;
+        }
+        remaining -= 1;
+        if let Some(ov) = overrides.get(node) {
+            if line.is_none() {
+                line = ov.line;
+            }
+            if style.is_none() {
+                style = ov.style;
+            }
+            if color.is_none() {
+                color = ov.color;
+            }
+            if thickness.is_none() {
+                thickness = ov.thickness;
+            }
+            if offset.is_none() {
+                offset = ov.offset;
+            }
+        }
+        if node == id {
+            // Leaf's own Rust-API `TextStyle::decoration` takes precedence over
+            // ancestor `text_decoration_overrides`, while yielding to `id`'s own
+            // `text_decoration_overrides`.
+            if line.is_none() && !base.line.is_empty() {
+                line = Some(base.line);
+            }
+            if style.is_none() && base.style != TextDecorationStyle::Solid {
+                style = Some(base.style);
+            }
+            if color.is_none() && base.color.is_some() {
+                color = base.color;
+            }
+            if thickness.is_none() && base.thickness.is_some() {
+                thickness = base.thickness;
+            }
+            if offset.is_none() && base.offset.is_some() {
+                offset = base.offset;
+            }
+        }
+        if line.is_some()
+            && style.is_some()
+            && color.is_some()
+            && thickness.is_some()
+            && offset.is_some()
+        {
+            break;
+        }
+        if theme_scopes.is_typography_reset(node) {
+            break;
+        }
+        cursor = theme_scopes.lexical_parent(node, links);
+    }
+    let mut resolved = base;
+    if let Some(l) = line {
+        resolved.line = l;
+    }
+    if let Some(s) = style {
+        resolved.style = s;
+    }
+    if let Some(c) = color {
+        resolved.color = Some(c);
+    }
+    if let Some(t) = thickness {
+        resolved.thickness = Some(t);
+    }
+    if let Some(o) = offset {
+        resolved.offset = Some(o);
+    }
+    resolved
 }
 
 impl KindColumn {
@@ -360,6 +458,45 @@ impl UiTree {
         self.mark_dirty(id, DirtyFlags::PAINT);
     }
 
+    /// Publishes sparse inheritable text decoration overrides (`text_decoration*`).
+    pub fn set_node_text_decoration(
+        &mut self,
+        id: NodeId,
+        decoration: Option<TextDecorationOverride>,
+    ) {
+        if !self.links.contains_key(id) || self.is_exiting_snapshot(id) {
+            return;
+        }
+        let decoration = decoration
+            .map(TextDecorationOverride::normalized)
+            .filter(|d| !d.is_empty());
+        if update_sparse(&mut self.text_decoration_overrides, id, decoration) {
+            self.ink_extent_changed(id);
+            self.mark_subtree_paint(id);
+            self.mark_dirty(id, DirtyFlags::PAINT);
+            self.layout.invalidate_text_envelope(id);
+            if !self.children(id).is_empty() || self.theme_scopes.has_lexical_children(id) {
+                self.layout.clear_text_envelopes();
+                self.dirty_visuals = true;
+                self.invalidate_global_paint();
+            }
+        }
+    }
+
+    pub(crate) fn resolve_node_text_decoration(
+        &self,
+        id: NodeId,
+        base: TextDecoration,
+    ) -> TextDecoration {
+        resolve_text_decoration_in(
+            id,
+            base,
+            &self.text_decoration_overrides,
+            &self.theme_scopes,
+            &self.links,
+        )
+    }
+
     pub(super) fn resolve_leaf_text_effects(&self, id: NodeId) -> TextEffects {
         let Some(leaf) = self.kinds.text_leaves.get(id) else {
             return TextEffects::default();
@@ -395,6 +532,7 @@ impl UiTree {
         let effects = self.text_effects(id);
         style.stroke = effects.stroke.or(style.stroke);
         style.shadow = effects.shadow.or(style.shadow);
+        style.decoration = self.resolve_node_text_decoration(id, style.decoration);
         style
     }
 

@@ -451,6 +451,86 @@ export component SaveButton() {
 }
 
 #[test]
+fn loading_button_is_tab_focusable_unless_authored_disabled() {
+    let mut ui = Harness::new(
+        r#"@fret(1)
+action save() = "save"
+export component Toolbar() {
+    row(gap: 8px) {
+        base_button(key: "prev", w: 60px, h: 32px)
+        base_button(key: "loading", loading: true, w: 80px, h: 32px) {
+            on press => emit save()
+        }
+        base_button(key: "disabled-loading", disabled: true, loading: true, w: 80px, h: 32px) {
+            on press => emit save()
+        }
+        base_button(key: "next", w: 60px, h: 32px)
+    }
+}"#,
+        "Toolbar",
+    );
+    ui.focus("prev");
+    ui.key(KeyCode::Tab);
+    assert_eq!(
+        ui.tree.focused(),
+        Some(ui.node("loading")),
+        "loading button must remain Tab-focusable when not explicitly disabled"
+    );
+    assert_eq!(ui.semantics("loading").properties.unwrap().busy, Some(true));
+    assert!(
+        ui.semantics("loading")
+            .flags
+            .contains(SemanticsFlags::DISABLED)
+    );
+    ui.key(KeyCode::Enter);
+    ui.key(KeyCode::Space);
+    assert_eq!(ui.action_count("save"), 0);
+
+    ui.key(KeyCode::Tab);
+    assert_eq!(
+        ui.tree.focused(),
+        Some(ui.node("next")),
+        "explicitly disabled loading button must remain skipped by Tab traversal"
+    );
+
+    // Dynamically toggling `disabled` on a loading button (or on an ancestor container)
+    // must immediately strip Tab focus and A::FOCUS without requiring Choices re-projection.
+    let loading = ui.node("loading");
+    assert!(
+        ui.semantics("loading")
+            .actions
+            .contains(SemanticsActions::FOCUS),
+        "non-disabled loading button exposes FOCUS action"
+    );
+    ui.tree
+        .set_pseudo_state(loading, fret_core::PseudoState::DISABLED, true);
+    assert!(
+        !ui.semantics("loading")
+            .actions
+            .contains(SemanticsActions::FOCUS),
+        "dynamically disabled loading button must lose FOCUS action immediately"
+    );
+    ui.focus("prev");
+    ui.key(KeyCode::Tab);
+    assert_eq!(
+        ui.tree.focused(),
+        Some(ui.node("next")),
+        "dynamically disabled loading button must be skipped by Tab traversal"
+    );
+    ui.tree
+        .set_pseudo_state(loading, fret_core::PseudoState::DISABLED, false);
+    assert!(
+        ui.semantics("loading")
+            .actions
+            .contains(SemanticsActions::FOCUS),
+        "re-enabling loading button must restore FOCUS action immediately"
+    );
+    ui.focus("prev");
+    ui.key(KeyCode::Tab);
+    assert_eq!(ui.tree.focused(), Some(loading));
+}
+
+#[test]
 fn automatic_radio_continues_to_the_latest_focused_item_after_receipt() {
     for (reject, move_focus) in [(false, false), (true, false), (false, true)] {
         let mut ui = Harness::new(RACK, "SignalRack");

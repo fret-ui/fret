@@ -570,7 +570,7 @@ fn polygonal_visibility_uses_smoothed_corner_boundaries() {
                 .with(|style| {
                     style.clip_children = true;
                     style.corners = fret_render::Corners::all(80.0);
-                    style.corner_smoothing = smoothing;
+                    style.corner_smoothing = Some(smoothing);
                 }),
             );
         }

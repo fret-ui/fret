@@ -1080,6 +1080,8 @@ impl Link<'_> {
                                 BuiltinProp::Outline
                                     | BuiltinProp::TextOutline
                                     | BuiltinProp::TextShadow
+                                    | BuiltinProp::TextDecorationThickness
+                                    | BuiltinProp::TextUnderlineOffset
                                     | BuiltinProp::BoxShadow
                             )
                         ) {

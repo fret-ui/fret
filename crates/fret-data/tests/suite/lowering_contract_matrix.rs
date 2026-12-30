@@ -580,7 +580,10 @@ fn ratio_percentages_reach_numeric_paint_and_transform_slots() {
     );
     let node = |name| mount.named_node(name).unwrap();
     assert_eq!(tree.style(node("panel")).unwrap().opacity, 0.5);
-    assert_eq!(tree.style(node("panel")).unwrap().corner_smoothing, 0.25);
+    assert_eq!(
+        tree.style(node("panel")).unwrap().corner_smoothing,
+        Some(0.25)
+    );
     assert_eq!(tree.transform(node("panel")).unwrap().origin, [0.5, 0.25]);
     assert_eq!(
         tree.text_style(node("caption")).unwrap().reveal,

@@ -184,6 +184,42 @@ impl TextDecoration {
     }
 }
 
+/// Sparse per-node decoration overrides that inherit from containers to descendant text leaves.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TextDecorationOverride {
+    /// Explicit line mask (`Some(TextDecorationLine::empty())` clears inherited lines).
+    pub line: Option<TextDecorationLine>,
+    /// Explicit underline stroke pattern.
+    pub style: Option<TextDecorationStyle>,
+    /// Explicit decoration ink override.
+    pub color: Option<Color>,
+    /// Explicit line thickness in logical pixels.
+    pub thickness: Option<f32>,
+    /// Explicit baseline offset in logical pixels.
+    pub offset: Option<f32>,
+}
+
+impl TextDecorationOverride {
+    /// Reports whether every override field is unset.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.line.is_none()
+            && self.style.is_none()
+            && self.color.is_none()
+            && self.thickness.is_none()
+            && self.offset.is_none()
+    }
+
+    /// Sanitizes non-finite and negative thickness values into valid paint parameters.
+    #[must_use]
+    pub fn normalized(mut self) -> Self {
+        self.thickness = self.thickness.filter(|v| v.is_finite()).map(|v| v.max(0.0));
+        self.offset = self.offset.filter(|v| v.is_finite());
+        self
+    }
+}
+
 impl TextStyle {
     pub(super) fn update_effect(&mut self, name: &str, value: &UiValue) -> Option<bool> {
         let reset = *value == UiValue::Null;

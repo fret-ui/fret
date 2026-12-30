@@ -98,6 +98,7 @@ crate::fingerprint::abi_constants! { VM_CONSTANTS;
     /// Shares the wire byte with `OP_KEY_CHORD` and uses a distinct register mask.
     pub const OP_BOUNDED_LOOKUP: u8 = 0x23;
     pub const OP_KEYED_LOOKUP: u8 = 0x24;
+    pub const OP_HAS_SLOT: u8 = 0x25;
     pub const LOOKUP_REG_MASK: u8 = 0b101;
     /// Immediate B selects a struct field ordinal or membership in a scalar list.
     pub const LOOKUP_CONTAINS: u16 = u16::MAX;
@@ -736,7 +737,7 @@ pub fn verify_single_flat_expr_dag(
 
         let is_pure_op = (OP_CONST_SCALAR..=OP_VARIANT_PAYLOAD_GET).contains(&opcode)
             || opcode == OP_KEYED_LOOKUP;
-        let is_app_op = (OP_LOAD_PARAM..=OP_KEY_CHORD).contains(&opcode);
+        let is_app_op = (OP_LOAD_PARAM..=OP_KEY_CHORD).contains(&opcode) || opcode == OP_HAS_SLOT;
         match owner_kind {
             DagOwnerKind::ModOverride => {
                 if !is_pure_op {
@@ -1187,6 +1188,17 @@ pub fn verify_single_flat_expr_dag(
                     || c_is_reg
                     || arg_c != 0
                     || source_ty_of(opcode, arg_a, arg_b).is_none()
+                {
+                    return Err(LoadError::InvalidExprDagTopology);
+                }
+                TY_BOOL_ID
+            }
+            OP_HAS_SLOT => {
+                if a_is_reg
+                    || b_is_reg
+                    || c_is_reg
+                    || arg_c != 0
+                    || source_ty_of(opcode, arg_a, arg_b) != Some(TY_BOOL_ID)
                 {
                     return Err(LoadError::InvalidExprDagTopology);
                 }

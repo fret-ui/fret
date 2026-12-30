@@ -27,10 +27,11 @@ fn authored_value(prop: BuiltinProp) -> String {
         | BorderEndWidth | BorderLeftWidth | BorderRightWidth | BorderTopWidth
         | BorderBottomWidth | Radius | RadiusTopStart | RadiusTopEnd | RadiusBottomStart
         | RadiusBottomEnd | BackdropBlur | FilterBlur | X | Y | FontSize | LetterSpacing
-        | HitSlop | Len | StrokeWidth | FitTolerance => "8px",
+        | TextDecorationThickness | TextUnderlineOffset | HitSlop | Len | StrokeWidth
+        | FitTolerance => "8px",
         Bg | Tint | BorderColor | BorderStartColor | BorderEndColor | BorderLeftColor
         | BorderRightColor | BorderTopColor | BorderBottomColor | Color | FallbackColor | Fill
-        | CaretColor | SelectionColor | PlaceholderColor => "#369",
+        | CaretColor | SelectionColor | PlaceholderColor | TextDecorationColor => "#369",
         AspectRatio | Scale | ScaleX | ScaleY => "1.25",
         Opacity | BackdropSaturation | OriginX | OriginY | VisibleRatio | RadialFill
         | CornerSmoothing => "0.75",
@@ -117,7 +118,7 @@ fn authored_value(prop: BuiltinProp) -> String {
         | Overscroll | Dir | Axis | Align | AlignX | AlignY | Distribute | SelfAlign
         | SelfAlignX | SelfAlignY | SelfCrossAlign | Anchor | BlendMode | Isolation | Mask
         | TextAlign | FontStyle | FontNumeric | OverflowWrap | TypographyBoundary
-        | VisibleCharsMode | Hit | FocusMode | Focusable | Fit | PixelSnap | Sampling
+        | TextDecoration | TextDecorationStyle | VisibleCharsMode | Hit | FocusMode | Focusable | Fit | PixelSnap | Sampling
         | NineSliceX | NineSliceY | A11y | Role | A11yRole | A11yLive | AriaLive
         | AriaOrientation | AriaSort | AriaCurrent | Cursor | DragEffect | DropZones
         | TouchAction | Layer | SafeArea | FillRule | StrokeLinecap | StrokeLinejoin | Truncate => {

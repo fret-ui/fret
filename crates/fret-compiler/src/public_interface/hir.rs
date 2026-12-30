@@ -8,8 +8,8 @@ use std::{
 
 use fret_loader::{
     ENTRY_PORT_FLAG_INOUT, ENTRY_PORT_FLAG_REQUIRED, EntryPortDesc, EntryPortKind,
-    NULLABLE_TYPE_BIT, NominalTypeKind, OP_IS_PROVIDED, OP_LOAD_CONTEXT, OP_LOAD_EXTERN,
-    OP_LOAD_I18N, OP_LOAD_PARAM, OP_LOAD_STATE, OP_LOAD_TOKEN, TY_LENGTH_ID,
+    NULLABLE_TYPE_BIT, NominalTypeKind, OP_HAS_SLOT, OP_IS_PROVIDED, OP_LOAD_CONTEXT,
+    OP_LOAD_EXTERN, OP_LOAD_I18N, OP_LOAD_PARAM, OP_LOAD_STATE, OP_LOAD_TOKEN, TY_LENGTH_ID,
 };
 
 use super::{
@@ -1646,6 +1646,16 @@ impl<'a> Builder<'a> {
                                 .find(|&(_, &(slot, _))| slot == *a)
                                 .map_or("", |(n, _)| n.as_str());
                             hash_text(&mut hash, name);
+                        }
+                        OP_HAS_SLOT => {
+                            hash.update(b"has_slot");
+                            let symbol = u32::from(*a) | (u32::from(*b) << 16);
+                            if symbol == u32::MAX {
+                                hash.update(&[0]);
+                            } else {
+                                hash.update(&[1]);
+                                hash_text(&mut hash, self.defaults.string(symbol).unwrap_or(""));
+                            }
                         }
                         OP_LOAD_TOKEN => {
                             hash.update(b"load");

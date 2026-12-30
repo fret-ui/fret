@@ -11,9 +11,9 @@ use fret_core::{
 };
 use fret_loader::{
     ActionDesc, Blake3Hasher, DagOwnerKind, EXTERN_FLAG_READONLY, OP_CONST_COLOR, OP_CONST_SCALAR,
-    OP_FIELD_OR_TUPLE_GET, OP_INDEX_LIST, OP_IS_PROVIDED, OP_LOAD_CONTAINER, OP_LOAD_CONTEXT,
-    OP_LOAD_EXTERN, OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_STATE, OP_LOAD_TOKEN, OP_SELECT,
-    TY_BOOL_ID, blake3_64, type_assignable_to_slot,
+    OP_FIELD_OR_TUPLE_GET, OP_HAS_SLOT, OP_INDEX_LIST, OP_IS_PROVIDED, OP_LOAD_CONTAINER,
+    OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_STATE,
+    OP_LOAD_TOKEN, OP_SELECT, TY_BOOL_ID, blake3_64, type_assignable_to_slot,
 };
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
@@ -567,6 +567,7 @@ struct Frame {
     parameters: rustc_hash::FxHashMap<u16, UiValue>,
     host_parameters: SmallVec<[u16; 4]>,
     provided: SmallVec<[u16; 4]>,
+    supplied_slots: SmallVec<[u32; 4]>,
     values: rustc_hash::FxHashMap<u16, UiValue>,
     contexts: rustc_hash::FxHashMap<u16, UiValue>,
     channels: BTreeMap<u16, WriteChannel>,
@@ -606,6 +607,19 @@ impl Frame {
                 },
             );
         }
+        let mut supplied_slots = SmallVec::new();
+        if mount.bundle.program.owner_uses_has_slot(instance.owner)
+            && let Some(def) = mount.bundle.rom.owners.get(&instance.owner)
+        {
+            for record in &def.records {
+                if record.tag == rom::SLOT
+                    && !supplied_slots.contains(&record.symbol)
+                    && mount.has_slot(index, record.symbol)
+                {
+                    supplied_slots.push(record.symbol);
+                }
+            }
+        }
         Self {
             owner: instance.owner,
             caller: instance.caller,
@@ -617,6 +631,7 @@ impl Frame {
             parameters: instance.parameters.clone(),
             host_parameters: instance.host_parameters.clone(),
             provided: instance.provided.clone(),
+            supplied_slots,
             values: instance.values.clone(),
             contexts: instance.contexts.clone(),
             channels: instance.channels.clone(),
@@ -3116,6 +3131,15 @@ impl vm::VmInputs for Inputs<'_> {
                     })
                     .any(|frame| frame.provided.contains(&a)),
                 )),
+                OP_HAS_SLOT => {
+                    let symbol = u32::from(a) | (u32::from(b) << 16);
+                    vm::Input::Bits(u64::from(
+                        std::iter::successors(Some(frame), |frame| {
+                            self.snapshot.frames.get(frame.lexical_parent?)
+                        })
+                        .any(|frame| frame.supplied_slots.contains(&symbol)),
+                    ))
+                }
                 OP_LOAD_TOKEN if a < 2 => crate::runtime::builtin_token_input(
                     self.environment,
                     a,

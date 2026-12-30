@@ -459,6 +459,127 @@ fn skin_variant_and_pseudo_state_lut_budgets_are_enforced() {
                 .any(|diagnostic| diagnostic.message.contains(message))
         );
     }
+
+    // Shared discrete argument expressions across attached skins deduplicate into one axis,
+    // and compile-time literal arguments pin that axis to cardinality 1.
+    let shared_args = app(r#"
+enum Variant { V0, V1, V2, V3, V4, V5, V6 }
+enum Size { S0, S1, S2, S3, S4, S5 }
+skin Base(variant: Variant = .V0) { when variant == .V0 { opacity: 0.9 } }
+skin Sizing(size: Size = .S0) { when size == .S0 { opacity: 0.8 } }
+skin Joined(variant: Variant = .V0) { when variant == .V1 { opacity: 0.7 } }
+export component Shared(variant: Variant = .V0, size: Size = .S0) {
+    row(skin: [Base(variant), Sizing(size), Joined(variant)])
+}
+export component Pinned() {
+    row(skin: [Base(variant: .V0), Sizing(size: .S0), Joined(variant: .V1)])
+}
+"#);
+    clean(&shared_args);
+    assert!(shared_args.fretb.is_some());
+
+    // Distinct unshared discrete arguments still multiply and enforce the 64-variant limit.
+    let unshared_args = app(r#"
+enum Variant { V0, V1, V2, V3, V4, V5, V6 }
+enum Size { S0, S1, S2, S3, S4, S5 }
+skin Base(variant: Variant = .V0) { when variant == .V0 { opacity: 0.9 } }
+skin Sizing(size: Size = .S0) { when size == .S0 { opacity: 0.8 } }
+skin Joined(variant: Variant = .V0) { when variant == .V1 { opacity: 0.7 } }
+export component Exceeded(a: Variant = .V0, b: Variant = .V1, size: Size = .S0) {
+    row(skin: [Base(a), Sizing(size), Joined(b)])
+}
+"#);
+    contains(&unshared_args, "E416");
+
+    // Distinct `$env.*` fields must NOT collapse into one shared axis.
+    let env_distinct = app(r#"
+skin FiveFlags(a: Bool = false, b: Bool = false, c: Bool = false, d: Bool = false, e: Bool = false) {
+    when a { opacity: 0.9 }
+}
+skin FlagA(v: Bool = false) { when v { opacity: 0.8 } }
+skin FlagB(v: Bool = false) { when v { opacity: 0.7 } }
+export component EnvDistinct(a: Bool = false, b: Bool = false, c: Bool = false, d: Bool = false, e: Bool = false) {
+    row(skin: [FiveFlags(a, b, c, d, e), FlagA($env.high_contrast), FlagB($env.reduced_motion)])
+}
+"#);
+    contains(&env_distinct, "E416");
+
+    // Parameterless pseudo-state DotMembers (`.hover`, `.pressed`) on Bool skin params
+    // are dynamic axes (not cardinality-1 literals), while repeated `.hover` deduplicates.
+    let pseudo_distinct = app(r#"
+skin FiveFlags(a: Bool = false, b: Bool = false, c: Bool = false, d: Bool = false, e: Bool = false) {
+    when a { opacity: 0.9 }
+}
+skin FlagA(v: Bool = false) { when v { opacity: 0.8 } }
+skin FlagB(v: Bool = false) { when v { opacity: 0.7 } }
+export component PseudoDistinct(a: Bool = false, b: Bool = false, c: Bool = false, d: Bool = false, e: Bool = false) {
+    row(skin: [FiveFlags(a, b, c, d, e), FlagA(.hover), FlagB(.pressed)])
+}
+"#);
+    contains(&pseudo_distinct, "E416");
+
+    let pseudo_shared = app(r#"
+skin FiveFlags(a: Bool = false, b: Bool = false, c: Bool = false, d: Bool = false, e: Bool = false) {
+    when a { opacity: 0.9 }
+}
+skin FlagA(v: Bool = false) { when v { opacity: 0.8 } }
+skin FlagB(v: Bool = false) { when v { opacity: 0.7 } }
+export component PseudoShared(a: Bool = false, b: Bool = false, c: Bool = false, d: Bool = false, e: Bool = false) {
+    row(skin: [FiveFlags(a, b, c, d, e), FlagA(.hover), FlagB(.hover)])
+}
+"#);
+    clean(&pseudo_shared);
+
+    // Module `const`, qualified enum variants, and shared field projections work soundly,
+    // and empty structs cannot zero-collapse E416.
+    let const_and_field = app(r#"
+enum Variant { V0, V1, V2, V3, V4, V5, V6 }
+struct Cfg { variant: Variant }
+const fixed_flag: Bool = true
+skin SixFlags(a: Bool = false, b: Bool = false, c: Bool = false, d: Bool = false, e: Bool = false, f: Bool = false) {
+    when a { opacity: 0.9 }
+}
+skin OneBool(v: Bool = false) { when v { opacity: 0.8 } }
+skin OneVar(v: Variant = .V0) { when v == .V0 { opacity: 0.7 } }
+skin OneVar2(v: Variant = .V0) { when v == .V1 { opacity: 0.6 } }
+export component Valid(
+    a: Bool = false, b: Bool = false, c: Bool = false,
+    d: Bool = false, e: Bool = false, f: Bool = false,
+    cfg: Cfg,
+) {
+    row(skin: [SixFlags(a, b, c, d, e, f), OneBool(fixed_flag), OneVar(Variant::V0)])
+    col(skin: [OneVar(cfg.variant), OneVar2(cfg.variant)])
+}
+"#);
+    clean(&const_and_field);
+
+    let uppercase_const =
+        fret_syntax::parse("@fret(1)\nconst FIXED: Bool = true\nexport component App() { row }\n");
+    assert!(
+        uppercase_const
+            .diagnostics()
+            .iter()
+            .any(|d| d.message.contains("snake_case")),
+        "{:#?}",
+        uppercase_const.diagnostics()
+    );
+
+    let empty_struct_cannot_bypass = app(r#"
+struct Empty {}
+skin FiveFlags(a: Bool = false, b: Bool = false, c: Bool = false, d: Bool = false, e: Bool = false) {
+    when a { opacity: 0.9 }
+}
+skin TwoFlags(x: Bool = false, y: Bool = false) { when x { opacity: 0.8 } }
+skin WithEmpty(empty: Empty) { opacity: 0.7 }
+export component App(
+    a: Bool = false, b: Bool = false, c: Bool = false,
+    d: Bool = false, e: Bool = false, x: Bool = false, y: Bool = false,
+    empty: Empty,
+) {
+    row(skin: [FiveFlags(a, b, c, d, e), TwoFlags(x, y), WithEmpty(empty)])
+}
+"#);
+    contains(&empty_struct_cannot_bypass, "E416");
 }
 
 #[test]

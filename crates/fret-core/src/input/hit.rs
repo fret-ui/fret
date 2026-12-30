@@ -589,10 +589,7 @@ impl UiTree {
             .with_corner_smoothing(if use_bounds_box {
                 0.0
             } else {
-                self.styles
-                    .corner_smoothing(id)
-                    .copied()
-                    .unwrap_or_default()
+                self.resolved_corner_smoothing(id)
             })
             .resolve(None);
         let body = inside && contour.contains(local);

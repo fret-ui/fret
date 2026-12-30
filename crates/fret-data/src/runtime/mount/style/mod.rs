@@ -14,10 +14,10 @@ use fret_core::{
     layout::LayoutDirection, text::TextEditConfig,
 };
 use fret_loader::{
-    NULLABLE_TYPE_BIT, NominalTypeKind, OP_CONST_SCALAR, OP_IS_PROVIDED, OP_LOAD_CONTAINER,
-    OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_I18N, OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE,
-    OP_LOAD_SCROLL_CAN_SCROLL, OP_LOAD_SCROLL_PROGRESS, OP_LOAD_STATE, OP_LOAD_TOKEN,
-    TY_NULL_LITERAL, TY_U64_ID, blake3_64,
+    NULLABLE_TYPE_BIT, NominalTypeKind, OP_CONST_SCALAR, OP_HAS_SLOT, OP_IS_PROVIDED,
+    OP_LOAD_CONTAINER, OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_I18N, OP_LOAD_PARAM,
+    OP_LOAD_PSEUDO_STATE, OP_LOAD_SCROLL_CAN_SCROLL, OP_LOAD_SCROLL_PROGRESS, OP_LOAD_STATE,
+    OP_LOAD_TOKEN, TY_NULL_LITERAL, TY_U64_ID, blake3_64,
 };
 
 use crate::{PathPrivacy, UiValue};
@@ -827,6 +827,13 @@ impl vm::VmInputs for Inputs<'_> {
                 self.instance
                     .is_some_and(|instance| self.mount.provided(instance, a)),
             )),
+            OP_HAS_SLOT => {
+                let symbol = u32::from(a) | (u32::from(b) << 16);
+                vm::Input::Bits(u64::from(
+                    self.instance
+                        .is_some_and(|instance| self.mount.has_slot(instance, symbol)),
+                ))
+            }
             OP_LOAD_TOKEN if a < 2 => crate::runtime::builtin_token_input(
                 self.environment,
                 a,

@@ -5026,6 +5026,61 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     .insert(expr_id.index(), BindingTarget::Builtin(name));
                 return self.prim(PrimitiveType::Bool);
             }
+            "has_slot" => {
+                self.binding_targets
+                    .insert(expr_id.index(), BindingTarget::Builtin(name));
+                if self.body.root().kind != ItemKind::Component {
+                    self.expr_error(
+                        expr_id,
+                        "E205",
+                        "has_slot is only valid inside a component body",
+                    );
+                    return self.prim(PrimitiveType::Bool);
+                }
+                let requested = match arg_slice.as_slice() {
+                    [] => Some(None),
+                    [HirArg::Value(arg)] => {
+                        let inner = unwrap_group(self.body, *arg);
+                        if let Some(&HirExpr::Ident(sym)) = self.body.exprs().get(inner) {
+                            Some(self.body.text(sym))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                match requested {
+                    None => {
+                        self.expr_error(
+                            expr_id,
+                            "E205",
+                            "has_slot expects zero arguments or a declared slot name",
+                        );
+                    }
+                    Some(slot_name) => {
+                        let declared = self
+                            .body
+                            .slots()
+                            .values()
+                            .iter()
+                            .any(|slot| slot.name.and_then(|n| self.body.text(n)) == slot_name)
+                            || self.body.forwards().values().iter().any(|forward| {
+                                forward.kind == crate::hir::ForwardKind::Slot
+                                    && forward.effective_outer.and_then(|n| self.body.text(n))
+                                        == slot_name
+                            });
+                        if !declared {
+                            let label = slot_name.unwrap_or("default");
+                            self.expr_error(
+                                expr_id,
+                                "E205",
+                                format!("unknown slot `{label}` in has_slot(...)"),
+                            );
+                        }
+                    }
+                }
+                return self.prim(PrimitiveType::Bool);
+            }
             "span" => return self.check_span_call(expr_id, &arg_slice, env).await,
             "rich" => return self.check_rich_call(expr_id, &arg_slice, env).await,
             "t" => {

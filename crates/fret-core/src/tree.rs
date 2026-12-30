@@ -436,7 +436,7 @@ mod item_group;
 mod mod_runtime;
 mod node;
 mod paint_slots;
-mod text_scratch;
+pub(crate) mod text_scratch;
 pub(crate) mod theme_scope;
 pub use mod_runtime::{ModFrameDiagnostic, ModFrameUsage, ModRuntimeId};
 pub use paint_slots::ThemedBackground;
@@ -787,8 +787,10 @@ tree_columns! {
         pub(crate) parked_panels: SparseSecondaryMap<NodeId, crate::OccupantEpoch>,
         pub(crate) text_edits: SparseSecondaryMap<NodeId, TextEditState>,
         pub(crate) text_decorations: SparseSecondaryMap<NodeId, crate::text::TextDecorationOverlay>,
+        pub(crate) text_decoration_overrides: SparseSecondaryMap<NodeId, crate::text::TextDecorationOverride>,
         themed_backgrounds: SparseSecondaryMap<NodeId, ThemedBackground>,
         pub(crate) frozen_corners: SparseSecondaryMap<NodeId, Corners>,
+        pub(crate) frozen_corner_smoothing: SparseSecondaryMap<NodeId, f32>,
         frozen_backgrounds: SparseSecondaryMap<NodeId, paint_slots::FrozenBackground>,
         flow_indices: SparseSecondaryMap<NodeId, item_group::FlowIndex>,
         flow_slots: SparseSecondaryMap<NodeId, usize>,
@@ -1346,6 +1348,31 @@ impl UiTree {
                 if let Some(v)=value { *corner=v; }
             }
             corners
+        };
+        /// Resolves the node's effective continuous corner curvature (`0.0..=1.0`),
+        /// inheriting along the `concentric_parent` chain when `corner_radius_mode` is
+        /// `.concentric` or `.parent_radius` and the node did not author an explicit
+        /// `corner_smoothing` override (including `Some(0.0)` to opt out).
+        pub fn resolved_corner_smoothing(&self, id: NodeId) -> f32 = {
+            if !self.links.contains_key(id) {
+                return 0.0;
+            }
+            let mut node = id;
+            loop {
+                if let Some(&smoothing) = self.frozen_corner_smoothing.get(node) {
+                    return smoothing;
+                }
+                if let Some(&smoothing) = self.styles.corner_smoothing(node) {
+                    return smoothing;
+                }
+                if self.corner_radius_mode(node) == CornerRadiusMode::Explicit {
+                    return 0.0;
+                }
+                let Some(parent) = self.concentric_parent(node) else {
+                    return 0.0;
+                };
+                node = parent;
+            }
         };
         pub(crate) fn derived_corner_overrides(&self,id:NodeId)->Option<[Option<f32>;4]> = {
             let &[ts,te,be,bs]=self.styles.logical_corners(id)?;
@@ -3181,11 +3208,7 @@ impl UiTree {
             }
             let paint = paint.with(|options| {
                 options.corners = self.resolved_corners(id);
-                options.corner_smoothing = self
-                    .styles
-                    .corner_smoothing(id)
-                    .copied()
-                    .unwrap_or_default();
+                options.corner_smoothing = self.resolved_corner_smoothing(id);
             });
             return crate::paint::AtlasSpritePaint::new(region, bounds, fit, mirrored, paint)?
                 .point_to_uv(self, id, point, texture_size);

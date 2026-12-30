@@ -245,6 +245,136 @@ impl MountedBundle {
         .any(|frame| frame.provided.contains(&slot))
     }
 
+    pub(super) fn has_slot(&self, index: usize, symbol: u32) -> bool {
+        let Some(frame) = self.bundle.instances.get(index) else {
+            return false;
+        };
+        let mut slot_name = if symbol == u32::MAX {
+            None
+        } else {
+            let Some(name) = self.bundle.program.string(symbol) else {
+                return false;
+            };
+            Some(name)
+        };
+        let mut caller = frame.caller;
+        let mut depth = 0usize;
+        let program = &self.bundle.program;
+        let rom = &self.bundle.rom;
+        let instances = &self.bundle.instances;
+        loop {
+            let Some((caller_instance, call_record)) = caller else {
+                return false;
+            };
+            let Some(frame) = instances.get(caller_instance) else {
+                return false;
+            };
+            let Some(caller_owner) = rom.owners.get(&frame.owner) else {
+                return false;
+            };
+            let Some(body) = caller_owner
+                .children(call_record)
+                .find_map(|(i, r)| (r.tag == rom::NODE_BODY).then_some(i))
+            else {
+                return false;
+            };
+            let is_content =
+                |tag| matches!(tag, rom::NODE | rom::IF | rom::MATCH | rom::FOR | rom::SLOT);
+            let body_has_content = |body_idx: usize| {
+                caller_owner
+                    .children(body_idx)
+                    .any(|(_, r)| is_content(r.tag))
+            };
+            let explicit_fill = caller_owner.children(body).find_map(|(i, r)| {
+                (r.tag == rom::FILL && program.string(r.symbol) == slot_name).then_some(i)
+            });
+            let slot_index = if let Some(fill) = explicit_fill {
+                let Some(fill_record) = caller_owner.records.get(fill) else {
+                    return false;
+                };
+                let mut children = caller_owner
+                    .children(fill)
+                    .filter(|(_, r)| r.tag != rom::FILL_ARG)
+                    .peekable();
+                let Some((first_i, first_r)) = children.next() else {
+                    return false;
+                };
+                let has_more = children.peek().is_some();
+                if fill_record.flags & rom::FILL_RELAY == 0 {
+                    if !has_more && first_r.tag == rom::BODY {
+                        return body_has_content(first_i);
+                    }
+                    return std::iter::once((first_i, first_r))
+                        .chain(children)
+                        .any(|(i, r)| {
+                            if r.tag == rom::BODY {
+                                body_has_content(i)
+                            } else {
+                                is_content(r.tag)
+                            }
+                        });
+                }
+                if !has_more && first_r.tag == rom::BODY {
+                    let mut content = caller_owner
+                        .children(first_i)
+                        .filter(|(_, r)| is_content(r.tag));
+                    let Some((si, sr)) = content.next() else {
+                        return false;
+                    };
+                    if sr.tag != rom::SLOT || content.next().is_some() {
+                        return true;
+                    }
+                    si
+                } else {
+                    let mut content = std::iter::once((first_i, first_r))
+                        .chain(children)
+                        .filter(|(_, r)| is_content(r.tag));
+                    let Some((si, sr)) = content.next() else {
+                        return false;
+                    };
+                    if sr.tag != rom::SLOT || content.next().is_some() {
+                        return true;
+                    }
+                    si
+                }
+            } else if slot_name.is_some() {
+                return false;
+            } else {
+                let mut content = caller_owner
+                    .children(body)
+                    .filter(|(_, r)| is_content(r.tag));
+                let Some((first_i, first_r)) = content.next() else {
+                    return false;
+                };
+                if content.next().is_some() || first_r.tag != rom::SLOT {
+                    return true;
+                }
+                first_i
+            };
+            let has_fallback = caller_owner.children(slot_index).any(|(i, r)| {
+                if r.tag == rom::SLOT_ARGS {
+                    false
+                } else if r.tag == rom::BODY {
+                    body_has_content(i)
+                } else {
+                    is_content(r.tag)
+                }
+            });
+            if has_fallback {
+                return true;
+            }
+            depth += 1;
+            if depth > 64 {
+                return false;
+            }
+            let Some(slot_record) = caller_owner.records.get(slot_index) else {
+                return false;
+            };
+            slot_name = program.string(slot_record.symbol);
+            caller = frame.caller;
+        }
+    }
+
     pub(super) fn value_slot(&self, frame: Option<usize>, opcode: u8, slot: u16) -> ProbeSlot {
         (
             frame.and_then(|frame| self.lexical_value_frame(frame, opcode, slot)),

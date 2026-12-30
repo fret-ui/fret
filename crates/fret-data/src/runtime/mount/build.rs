@@ -1876,13 +1876,15 @@ impl<'a> Build<'a> {
             } else {
                 return Ok(true);
             };
+            let is_content =
+                |tag| matches!(tag, rom::NODE | rom::IF | rom::MATCH | rom::FOR | rom::SLOT);
             let has_fallback = owner.children(slot_index).any(|(i, r)| {
                 if r.tag == rom::SLOT_ARGS {
                     false
                 } else if r.tag == rom::BODY {
-                    owner.children(i).next().is_some()
+                    owner.children(i).any(|(_, child)| is_content(child.tag))
                 } else {
-                    true
+                    is_content(r.tag)
                 }
             });
             if has_fallback {

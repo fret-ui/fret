@@ -44,9 +44,28 @@ fn children(b: &BodyHir, e: ExprId, env: &LocalEnv) -> Vec<ExprId> {
             out.push(input);
             out.extend(domains::branches(b, e));
         }
+        Some(HirExpr::Call { callee, args }) => {
+            // `has_slot(slot_name)` and `is_provided(Scope)` take compile-time
+            // symbol names, not value expressions; do not walk them as value
+            // dependencies or let them collide with same-named output/let bindings.
+            if matches!(
+                b.exprs().get(unwrap_group(b, callee)),
+                Some(HirExpr::Ident(sym)) if matches!(b.text(*sym), Some("has_slot" | "is_provided"))
+            ) {
+                return out;
+            }
+            for arg in args.get(b.args()).unwrap_or_default() {
+                if let HirArg::Named(_, x)
+                | HirArg::Value(x)
+                | HirArg::Spread(x)
+                | HirArg::Interpolate(x, _) = *arg
+                {
+                    out.push(x);
+                }
+            }
+        }
         Some(
-            HirExpr::Call { args, .. }
-            | HirExpr::DotMember { args, .. }
+            HirExpr::DotMember { args, .. }
             | HirExpr::List(args)
             | HirExpr::Tuple(args)
             | HirExpr::Record(args)

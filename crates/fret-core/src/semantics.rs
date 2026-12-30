@@ -1811,7 +1811,19 @@ impl UiTree {
             .remove(NAVIGATION_ACTIONS - A::SHOW_CONTEXT_MENU);
         if node.flags.intersects(F::DISABLED | F::HIDDEN) {
             node.actions = A::empty();
-            if !node.flags.contains(F::HIDDEN) && self.control_focus_when_disabled(id) {
+            let keep_busy_focus = self.control_semantics.get(id).is_some_and(|control| {
+                control.aria_disabled
+                    && control
+                        .properties
+                        .as_deref()
+                        .is_some_and(|props| props.busy == Some(true))
+            }) && !self.has_presentation_flag(id, F::DISABLED)
+                && !self
+                    .authored_semantics(id)
+                    .is_some_and(|sem| sem.flags.contains(F::DISABLED));
+            if !node.flags.contains(F::HIDDEN)
+                && (self.control_focus_when_disabled(id) || keep_busy_focus)
+            {
                 node.actions = A::FOCUS;
             }
         } else {

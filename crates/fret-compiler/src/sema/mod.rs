@@ -322,7 +322,16 @@ pub(crate) fn root_keys(key: &str) -> &[&str] {
         "radius_top" => &["radius_top_start", "radius_top_end"],
         "radius_bottom" => &["radius_bottom_start", "radius_bottom_end"],
         "border" => &["border", "border_width", "border_color", "border_style"],
-        "pad" | "padding" => &["pad", "padding"],
+        "pad" | "padding" => &[
+            "pad",
+            "padding",
+            "pad_x",
+            "pad_y",
+            "pad_top",
+            "pad_bottom",
+            "pad_start",
+            "pad_end",
+        ],
         _ => &[],
     }
 }

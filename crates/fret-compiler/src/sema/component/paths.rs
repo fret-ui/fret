@@ -56,8 +56,87 @@ enum Walk {
     SlotFallback(String),
     Discard,
 }
+#[derive(Clone, Copy, Default)]
+struct PropCount {
+    spread: (u32, u32),
+    param: (u8, u8),
+    total: (u32, u32),
+}
+
+impl PropCount {
+    const SPREAD: Self = Self {
+        spread: (1, 1),
+        param: (0, 0),
+        total: (1, 1),
+    };
+    const PARAM: Self = Self {
+        spread: (0, 0),
+        param: (1, 1),
+        total: (1, 1),
+    };
+
+    fn merge(self, other: Self, alternative: bool) -> Self {
+        if alternative {
+            Self {
+                spread: (
+                    self.spread.0.min(other.spread.0),
+                    self.spread.1.max(other.spread.1),
+                ),
+                param: (
+                    self.param.0.min(other.param.0),
+                    self.param.1.max(other.param.1),
+                ),
+                total: (
+                    self.total.0.min(other.total.0),
+                    self.total.1.max(other.total.1),
+                ),
+            }
+        } else {
+            let spread_lo = self.spread.0.saturating_add(other.spread.0);
+            let spread_hi = self.spread.1.saturating_add(other.spread.1);
+            let param_lo = self.param.0 | other.param.0;
+            let param_hi = self.param.1 | other.param.1;
+            let total_lo = self
+                .total
+                .0
+                .saturating_add(other.spread.0)
+                .max(self.spread.0.saturating_add(other.total.0))
+                .max(spread_lo.saturating_add(u32::from(param_lo)));
+            let total_hi = self
+                .total
+                .1
+                .saturating_add(other.total.1)
+                .min(spread_hi.saturating_add(u32::from(param_hi)));
+            Self {
+                spread: (spread_lo, spread_hi),
+                param: (param_lo, param_hi),
+                total: (total_lo, total_hi),
+            }
+        }
+    }
+
+    fn looped(self) -> Self {
+        if self.spread.1 > 0 {
+            Self {
+                spread: (0, u32::MAX),
+                param: (0, self.param.1),
+                total: (0, u32::MAX),
+            }
+        } else {
+            Self {
+                spread: (0, 0),
+                param: (0, self.param.1),
+                total: (0, u32::from(self.param.1)),
+            }
+        }
+    }
+}
+
 #[derive(Clone, Default)]
-struct Counts(BTreeMap<Site, (u32, u32)>);
+struct Counts {
+    sites: BTreeMap<Site, (u32, u32)>,
+    props: BTreeMap<Site, PropCount>,
+}
 fn placed_at(placement: Placement, roles: &[Option<&str>]) -> bool {
     let direct = roles.len() == 1;
     match placement {
@@ -71,32 +150,56 @@ fn placed_at(placement: Placement, roles: &[Option<&str>]) -> bool {
 impl Counts {
     fn add_roles(&mut self, roles: &WireCounts) {
         for (&(controller, role), &(lo, hi)) in roles {
-            let entry = self.0.entry(Site::Role(controller, role)).or_default();
+            let entry = self.sites.entry(Site::Role(controller, role)).or_default();
             entry.0 = entry.0.saturating_add(lo);
             entry.1 = entry.1.saturating_add(hi);
         }
     }
 
     fn add(&mut self, k: Site) {
-        let n = self.0.entry(k).or_default();
-        n.0 += 1;
-        n.1 += 1;
+        if matches!(k, Site::Prop(..)) {
+            let entry = self.props.entry(k).or_default();
+            *entry = entry.merge(PropCount::SPREAD, false);
+        } else {
+            let n = self.sites.entry(k).or_default();
+            n.0 += 1;
+            n.1 += 1;
+        }
     }
+
+    fn add_param_prop(&mut self, k: Site) {
+        let entry = self.props.entry(k).or_default();
+        *entry = entry.merge(PropCount::PARAM, false);
+    }
+
+    fn prop_count(&self, k: &Site) -> (u32, u32) {
+        self.props.get(k).map_or((0, 0), |p| p.total)
+    }
+
     fn merge(&mut self, other: Self, alternative: bool) {
         if alternative {
-            for (k, n) in &mut self.0 {
-                if !other.0.contains_key(k) {
+            for (k, n) in &mut self.sites {
+                if !other.sites.contains_key(k) {
                     n.0 = 0;
                 }
             }
+            for (k, p) in &mut self.props {
+                if !other.props.contains_key(k) {
+                    *p = p.merge(PropCount::default(), true);
+                }
+            }
         }
-        for (key, (lo, hi)) in other.0 {
-            let n = self.0.entry(key).or_default();
+        for (key, (lo, hi)) in other.sites {
+            let n = self.sites.entry(key).or_default();
             *n = if alternative {
                 (n.0.min(lo), n.1.max(hi))
             } else {
                 (n.0.saturating_add(lo), n.1.saturating_add(hi))
             };
+        }
+        for (key, prop) in other.props {
+            let entry = self.props.entry(key).or_default();
+            *entry = entry.merge(prop, alternative);
         }
     }
 }
@@ -171,6 +274,7 @@ struct Check<'a, 'b> {
     root: Option<NodeId>,
     root_wire: Option<WireRole>,
     atoms: BTreeMap<String, u8>,
+    body_exclusions: BTreeSet<String>,
     grant: Counts,
     scopes: ScopeContract,
     handles: BTreeMap<String, (Option<NodeId>, Option<OwnerId>)>,
@@ -298,25 +402,25 @@ impl Check<'_, '_> {
                         .merge(rhs, alternative);
                 }
                 Walk::Loop => {
-                    for (key, bounds) in &mut counts.last_mut().expect("loop path counts").0 {
-                        if matches!(key, Site::Prop(..)) {
-                            *bounds = (0, u32::MAX);
-                        } else {
-                            bounds.1 = u32::MAX;
-                        }
+                    let loop_counts = counts.last_mut().expect("loop path counts");
+                    for bounds in loop_counts.sites.values_mut() {
+                        bounds.1 = u32::MAX;
+                    }
+                    for prop in loop_counts.props.values_mut() {
+                        *prop = prop.looped();
                     }
                 }
                 Walk::Controller(controller, defaults) => {
                     let children = counts.last_mut().expect("controller path counts");
                     children.merge(defaults, false);
                     self.check_counts(controller, children, true);
-                    children.0.retain(|k, _| matches!(k, Site::Prop(..)));
+                    children.sites.retain(|k, _| matches!(k, Site::Prop(..)));
                 }
                 Walk::RequireRoles(name, required) => {
                     let actual = counts.last().expect("replacement counts");
                     for (controller, role) in required {
                         if actual
-                            .0
+                            .sites
                             .get(&Site::Role(controller, role))
                             .is_none_or(|&(lo, _)| lo == 0)
                             && let Some(wire) = WireRole::from_ids(controller, role)
@@ -332,7 +436,7 @@ impl Check<'_, '_> {
                 }
                 Walk::CollectFill(name) => {
                     let children = counts.last_mut().expect("slot controller counts");
-                    children.0 = std::mem::take(&mut children.0)
+                    children.sites = std::mem::take(&mut children.sites)
                         .into_iter()
                         .map(|(key, range)| {
                             let key = match key {
@@ -358,13 +462,13 @@ impl Check<'_, '_> {
                         effective.add_roles(&group.fixed);
                         for slot in &group.slots {
                             let mut filled = false;
-                            for (key, &range) in &children.0 {
+                            for (key, &range) in &children.sites {
                                 if let Site::Fill(name, site) = key
                                     && name == slot
                                 {
                                     filled = true;
                                     let Some(site) = site else { continue };
-                                    let n = effective.0.entry((**site).clone()).or_default();
+                                    let n = effective.sites.entry((**site).clone()).or_default();
                                     n.0 = n.0.saturating_add(range.0);
                                     n.1 = n.1.saturating_add(range.1);
                                 }
@@ -377,12 +481,12 @@ impl Check<'_, '_> {
                             self.check_counts(ctrl, &effective, true);
                         }
                     }
-                    children.0.retain(|k, _| !matches!(k, Site::Fill(..)));
+                    children.sites.retain(|k, _| !matches!(k, Site::Fill(..)));
                 }
                 Walk::SlotFallback(slot_name) => {
                     let fallback = counts.last_mut().expect("slot fallback counts");
                     let mut roles = BTreeMap::new();
-                    fallback.0.retain(|k, v| {
+                    fallback.sites.retain(|k, v| {
                         let (lo, hi) = *v;
                         match *k {
                             Site::Role(c, r) => {
@@ -665,28 +769,33 @@ impl Check<'_, '_> {
                     }
                 }
                 HirStmt::Attr(a) => {
-                    // A named parameter may explicitly carry a property omitted
-                    // from the bulk forwarding site (for example pad: pad).
+                    // A named parameter may explicitly forward an atomic root
+                    // property excluded from a `...root<Cap - key>` spread in
+                    // this component (for example `gap: gap` or `pad_top: pad_top`).
+                    // Family exclusions (`Layout - pad`) must also be declared on
+                    // the signature (`...root: Props<Layout - pad>`) so callers
+                    // cannot pass sibling keys (`pad_x`, `pad_y`) that would be
+                    // silently dropped.
                     if let Some(&HirAttr::Property(Some(key), value)) = b.attrs().get(a)
                         && let Some(name) = b.text(key)
-                        && self.atoms.contains_key(name)
-                        && body_path_string(b, unwrap_group(b, value)).as_deref() == Some(name)
+                        && self.body_exclusions.contains(name)
+                        && let Some(param) = body_path_string(b, unwrap_group(b, value))
+                        && param == name
                         && b.params()
                             .values()
                             .iter()
-                            .any(|p| b.text(p.name) == Some(name))
+                            .any(|p| b.text(p.name) == Some(param.as_str()))
                     {
-                        for site in self.grant.0.keys() {
-                            if matches!(site, Site::Prop(_, k) if k == name || crate::sema::root_keys(name).contains(&k.as_str()))
-                            {
-                                counts.add(site.clone());
+                        for site in self.grant.props.keys() {
+                            if matches!(site, Site::Prop(_, k) if k == name) {
+                                counts.add_param_prop(site.clone());
                             }
                         }
                     }
                     if let Some(HirAttr::Spread(caps)) = b.attrs().get(a) {
                         match *caps {
                             SpreadCaps::Whole => {
-                                if self.root != Some(id) || self.grant.0.is_empty() {
+                                if self.root != Some(id) || self.grant.props.is_empty() {
                                     self.r.error_at(
                                         self.owner,
                                         id,
@@ -694,7 +803,7 @@ impl Check<'_, '_> {
                                         "whole root spread requires a declared unique root",
                                     );
                                 }
-                                for k in self.grant.0.keys() {
+                                for k in self.grant.props.keys() {
                                     if let Some(c) = c
                                         && let Site::Prop(bit, name) = k
                                         && (bit & !c.root_capability_mask.unwrap_or_default() != 0
@@ -713,7 +822,7 @@ impl Check<'_, '_> {
                             SpreadCaps::Explicit(slice) => {
                                 let parts = self.caps(slice);
                                 if let Some(c) = c
-                                    && parts.0.keys().any(|k| match k {
+                                    && parts.props.keys().any(|k| match k {
                                         Site::Prop(bit, name) => {
                                             bit & !c.root_capability_mask.unwrap_or_default() != 0
                                                 || c.root_exclusions.contains(name)
@@ -814,7 +923,10 @@ impl Check<'_, '_> {
                                 "wrong owner or placement for @wire",
                             );
                         }
-                        let entry = counts.0.entry(Site::Role(ctrl_id, role_id)).or_default();
+                        let entry = counts
+                            .sites
+                            .entry(Site::Role(ctrl_id, role_id))
+                            .or_default();
                         entry.0 = entry.0.saturating_add(lo);
                         entry.1 = entry.1.saturating_add(hi);
                     }
@@ -898,7 +1010,7 @@ impl Check<'_, '_> {
     }
     fn check_counts(&mut self, c: &ControllerSpec, counts: &Counts, nested: bool) {
         let slots: Vec<_> = counts
-            .0
+            .sites
             .keys()
             .filter_map(|site| match site {
                 Site::Slot(name) => Some(name),
@@ -907,7 +1019,7 @@ impl Check<'_, '_> {
             .collect();
         if nested && !slots.is_empty() {
             let fixed = counts
-                .0
+                .sites
                 .iter()
                 .filter_map(|(site, &range)| match *site {
                     Site::Role(ctrl, role) if ctrl == c.id.0 => Some(((ctrl, role), range)),
@@ -929,7 +1041,7 @@ impl Check<'_, '_> {
         for spec in c.roles {
             let key = (c.id.0, spec.wire.role.0);
             let (lo, hi) = effective
-                .0
+                .sites
                 .get(&Site::Role(key.0, key.1))
                 .copied()
                 .unwrap_or_default();
@@ -1052,7 +1164,25 @@ pub(super) fn validate<'a>(
                 .flat_map(|c| c.root_exclusions.iter().map(String::as_str)),
         )
         .flat_map(|k| std::iter::once(k).chain(crate::sema::root_keys(k).iter().copied()))
-        .map(|k| (k.into(), crate::sema::root_caps(k)))
+        .filter_map(|k| {
+            let caps = crate::sema::root_caps(k);
+            (caps != 0).then(|| (k.into(), caps))
+        })
+        .collect();
+    let body_exclusions = b
+        .attrs()
+        .values()
+        .iter()
+        .filter_map(|attr| match *attr {
+            HirAttr::Spread(SpreadCaps::Explicit(slice)) => Some(slice),
+            _ => None,
+        })
+        .flat_map(|slice| slice.get(b.caps().values()).unwrap_or_default())
+        .flat_map(|cap| cap.exclusions.get(b.names()).unwrap_or_default())
+        .filter_map(|s| b.text(*s))
+        .flat_map(|k| std::iter::once(k).chain(crate::sema::root_keys(k).iter().copied()))
+        .filter(|k| crate::sema::root_caps(k) != 0)
+        .map(str::to_owned)
         .collect();
     let mut check = Check {
         r,
@@ -1061,6 +1191,7 @@ pub(super) fn validate<'a>(
         root,
         root_wire: wraps.and_then(|w| w.wire_role),
         atoms,
+        body_exclusions,
         grant: Counts::default(),
         scopes: Default::default(),
         handles: Default::default(),
@@ -1079,7 +1210,7 @@ pub(super) fn validate<'a>(
     if let Some(ctrl) = controller
         && owns_controller
     {
-        for (site, &range) in &counts.0 {
+        for (site, &range) in &counts.sites {
             if let Site::Role(controller, role) = *site {
                 check
                     .scopes
@@ -1089,7 +1220,7 @@ pub(super) fn validate<'a>(
         }
         check.check_counts(ctrl, &counts, false);
     } else {
-        for (site, &range) in &counts.0 {
+        for (site, &range) in &counts.sites {
             match *site {
                 Site::Role(ctrl_id, role_id) => {
                     check.scopes.wire_roles.insert((ctrl_id, role_id), range);
@@ -1098,10 +1229,11 @@ pub(super) fn validate<'a>(
             }
         }
     }
-    if check.grant.0.values().any(|n| n.1 > 1)
-        || counts.0.iter().any(|(k, n)| {
-            matches!(k, Site::Prop(..)) && (n.1 > 1 || !check.grant.0.contains_key(k))
-        })
+    if check.grant.props.values().any(|p| p.total.1 > 1)
+        || counts
+            .props
+            .iter()
+            .any(|(k, p)| p.total.1 > 1 || !check.grant.props.contains_key(k))
     {
         check
             .r
@@ -1109,9 +1241,9 @@ pub(super) fn validate<'a>(
     }
     if let Some(missing) = check
         .grant
-        .0
+        .props
         .keys()
-        .find(|k| counts.0.get(k).is_none_or(|n| n.0 == 0))
+        .find(|k| counts.prop_count(k).0 == 0)
     {
         check.r.error_owner(
             owner,
@@ -1176,9 +1308,9 @@ pub(super) fn validate<'a>(
         .filter(|k| {
             !check
                 .grant
-                .0
+                .props
                 .keys()
-                .any(|site| matches!(site,Site::Prop(_,name) if name==*k))
+                .any(|site| matches!(site, Site::Prop(_, name) if name == *k))
         })
         .cloned()
         .collect();

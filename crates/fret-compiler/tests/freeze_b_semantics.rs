@@ -138,12 +138,73 @@ fn partitions() {
         None,
     );
     check(
-        "export component App(pad: Length, ...root: Props<Layout>) { row(...root<Layout - pad>) {col(pad: pad)} }",
+        "export component App(pad: Length, ...root: Props<Layout - pad>) { row(...root<Layout - pad>) { col(pad_x: pad, pad_top: pad); col(pad_x: pad, pad_y: pad) } }",
         None,
+    );
+    // Excluding the whole `pad` family from an inner spread while keeping `...root: Props<Layout>`
+    // in the signature must fail E411 so sibling keys like `pad_y` cannot be silently dropped.
+    check(
+        "export component App(pad: Length, ...root: Props<Layout>) { row(...root<Layout - pad>) { col(pad_x: pad) } }",
+        Some("E411"),
+    );
+    // Atomic parameter forwarding (`gap: gap`) satisfies a matching single-key exclusion
+    // idempotently across children and cleanly across disjoint if/else branches.
+    check(
+        "export component App(gap: Length, ...root: Props<Layout>) { row(...root<Layout - gap>) { col(gap: gap); col(gap: gap) } }",
+        None,
+    );
+    check(
+        "export component App(flag: Bool, gap: Length, ...root: Props<Layout>) { if flag { row(...root<Layout>) } else { row(...root<Layout - gap>) { col(gap: gap) } } }",
+        None,
+    );
+    check(
+        "export component App(gap: Length, ...root: Props<Layout>) { row(...root<Layout - gap>) { col(...root<Layout>); col(gap: gap) } }",
+        Some("E411"),
+    );
+    // A child component's `Layout - pad` exclusions must not pollute an unrelated parent's `...root<Layout>`.
+    check(
+        "component Inner(...root: Props<Layout - pad>) { col(...root<Layout - pad>) } export component Outer(pad: Length = 8dp, ...root: Props<Layout>) { col(...root<Layout>) { Inner(); row(pad_x: pad) {} } }",
+        None,
+    );
+    check(
+        "component Child(...root: Props<Layout - pad>) { col(...root<Layout - pad>) } export component App() { Child(pad_x: 8dp) }",
+        Some("E412"),
     );
     check(
         "export component App(...root: Props<Layout>) { row(...root<Layout - pad>) }",
         Some("E411"),
+    );
+}
+#[test]
+fn has_slot_validation() {
+    check(
+        "export component App() { col { if has_slot() { slot }; if has_slot(footer) { slot footer } } }",
+        None,
+    );
+    // A slot name matching a local `let` binding must not create a false provenance dependency.
+    check(
+        "export component App() { let footer = has_slot(footer); col { if footer { slot footer } } }",
+        None,
+    );
+    check(
+        "component Child() { col { slot footer } } export component App() { Child { fill footer => slot footer }; if has_slot(footer) { row } }",
+        None,
+    );
+    check(
+        "export component App() { if has_slot(missing) { row } }",
+        Some("E205"),
+    );
+    check(
+        "export component App() { if has_slot() { row } }",
+        Some("E205"),
+    );
+    check(
+        "skin Bad { when has_slot() { opacity: 0.5 } } export component App() { row(skin: Bad) }",
+        Some("E205"),
+    );
+    check(
+        "export component App() { col { if has_slot(\"footer\") { slot footer } } }",
+        Some("E205"),
     );
 }
 #[test]

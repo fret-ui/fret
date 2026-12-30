@@ -2148,32 +2148,59 @@ fn node_visual_resets(body: &BodyHir, node: &HirNode) -> (bool, bool) {
     (typo_reset, backdrop_reset)
 }
 
+pub(super) struct AttachedSkinCall {
+    pub(super) skin: SkinSummary,
+    pub(super) args: Vec<HirArg>,
+    pub(super) arm_scope: Option<usize>,
+    pub(super) arm_locals: BTreeSet<String>,
+}
+
 pub(super) fn collect_attached_skins(
     universe: &SemaUniverse<'_>,
     file: FileId,
     body: &BodyHir,
     node: &HirNode,
 ) -> Vec<SkinSummary> {
+    collect_attached_skin_calls(universe, file, body, node)
+        .into_iter()
+        .map(|call| call.skin)
+        .collect()
+}
+
+pub(super) fn collect_attached_skin_calls(
+    universe: &SemaUniverse<'_>,
+    file: FileId,
+    body: &BodyHir,
+    node: &HirNode,
+) -> Vec<AttachedSkinCall> {
     let Some(skin_expr) = node_prop_expr(body, node, "skin") else {
         return Vec::new();
     };
-    let mut pending = vec![skin_expr];
+    let mut pending: Vec<(ExprId, Option<usize>, BTreeSet<String>)> =
+        vec![(skin_expr, None, BTreeSet::new())];
+    let mut next_arm_scope = 0usize;
     let mut out = Vec::new();
-    while let Some(eid) = pending.pop() {
+    while let Some((eid, arm_scope, arm_locals)) = pending.pop() {
         let eid = unwrap_group(body, eid);
         let Some(expr) = body.exprs().get(eid) else {
             continue;
         };
         let mut name_expr = None;
+        let mut call_args = Vec::new();
         match *expr {
             HirExpr::Ident(_) | HirExpr::Path(_) | HirExpr::Specialized(_) => {
                 name_expr = Some(eid);
             }
-            HirExpr::Call { callee, .. } => name_expr = Some(callee),
+            HirExpr::Call { callee, args } => {
+                name_expr = Some(callee);
+                call_args = args.get(body.args()).unwrap_or_default().to_vec();
+            }
             HirExpr::List(args) => {
                 for arg in args.get(body.args()).unwrap_or_default() {
                     match *arg {
-                        HirArg::Value(e) | HirArg::Spread(e) => pending.push(e),
+                        HirArg::Value(e) | HirArg::Spread(e) => {
+                            pending.push((e, arm_scope, arm_locals.clone()));
+                        }
                         _ => {}
                     }
                 }
@@ -2183,23 +2210,32 @@ pub(super) fn collect_attached_skins(
                 else_expr,
                 ..
             } => {
-                pending.push(then_expr);
-                pending.push(else_expr);
+                pending.push((then_expr, arm_scope, arm_locals.clone()));
+                pending.push((else_expr, arm_scope, arm_locals.clone()));
             }
             HirExpr::Binary {
                 op: crate::hir::BinaryOp::Coalesce,
                 lhs,
                 rhs,
             } => {
-                pending.push(lhs);
-                pending.push(rhs);
+                pending.push((lhs, arm_scope, arm_locals.clone()));
+                pending.push((rhs, arm_scope, arm_locals.clone()));
             }
             HirExpr::Match { arms, .. } => {
                 for arm in body.block(arms).unwrap_or_default() {
-                    if let HirStmt::ValueArm(ab) = *arm
-                        && let Some(HirStmt::Expr(e)) = body.block(ab).unwrap_or_default().last()
-                    {
-                        pending.push(*e);
+                    if let HirStmt::ValueArm(ab) = *arm {
+                        let stmts = body.block(ab).unwrap_or_default();
+                        if let Some(HirStmt::Expr(e)) = stmts.last() {
+                            let scope_id = next_arm_scope;
+                            next_arm_scope += 1;
+                            let mut locals = arm_locals.clone();
+                            for stmt in stmts {
+                                if let HirStmt::Pattern(pat) = *stmt {
+                                    collect_pattern_binders(body, pat, &mut locals);
+                                }
+                            }
+                            pending.push((*e, Some(scope_id), locals));
+                        }
                     }
                 }
             }
@@ -2211,10 +2247,49 @@ pub(super) fn collect_attached_skins(
             && sym.kind == ItemKind::Skin
             && let Some(skin) = universe.skins.get(&sym.owner)
         {
-            out.push(skin.clone());
+            out.push(AttachedSkinCall {
+                skin: skin.clone(),
+                args: call_args,
+                arm_scope,
+                arm_locals,
+            });
         }
     }
     out
+}
+
+fn collect_pattern_binders(
+    body: &BodyHir,
+    pat: crate::hir::Handle<crate::hir::HirPattern>,
+    out: &mut BTreeSet<String>,
+) {
+    use crate::hir::HirPattern;
+    let mut stack = vec![pat];
+    while let Some(id) = stack.pop() {
+        let Some(p) = body.patterns().get(id) else {
+            continue;
+        };
+        match *p {
+            HirPattern::Bind(sym) => {
+                if let Some(name) = body.text(sym) {
+                    out.insert(name.to_owned());
+                }
+            }
+            HirPattern::Named(_, child) => {
+                stack.push(child);
+            }
+            HirPattern::Alternative(block)
+            | HirPattern::Tuple(block)
+            | HirPattern::Variant(_, block, _) => {
+                for stmt in body.block(block).unwrap_or_default() {
+                    if let HirStmt::Pattern(child) = *stmt {
+                        stack.push(child);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn build_host_projection(

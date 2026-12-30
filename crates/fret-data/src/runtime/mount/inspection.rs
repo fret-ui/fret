@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use fret_core::{NodeId, PathId, PseudoState, UiTree};
 use fret_loader::{
-    OP_IS_PROVIDED, OP_LOAD_CONTAINER, OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_I18N,
+    OP_HAS_SLOT, OP_IS_PROVIDED, OP_LOAD_CONTAINER, OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_I18N,
     OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_SCROLL_CAN_SCROLL, OP_LOAD_SCROLL_PROGRESS,
     OP_LOAD_STATE, OP_LOAD_TOKEN,
 };
@@ -1024,7 +1024,8 @@ impl MountedBundle {
             | OP_LOAD_SCROLL_PROGRESS
             | OP_LOAD_SCROLL_CAN_SCROLL
             | OP_LOAD_I18N
-            | OP_IS_PROVIDED => return true,
+            | OP_IS_PROVIDED
+            | OP_HAS_SLOT => return true,
             OP_LOAD_PARAM | OP_LOAD_STATE | OP_LOAD_CONTEXT => {}
             _ => return false,
         }

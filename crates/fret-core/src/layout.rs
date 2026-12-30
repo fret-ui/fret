@@ -22,12 +22,13 @@ use crate::runtime::{
 };
 use crate::semantics::{A11yChanges, ControlSemantics, SemanticsNode, SemanticsRole};
 use crate::text::{
-    FirstLine, ResolvedTextStyle, TextBlock, TextContent, TextEditState, TextLayoutCache,
-    TextPresentation, TextStyle, TextVerticalAlign,
+    FirstLine, ResolvedTextStyle, TextBlock, TextContent, TextDecorationOverride, TextEditState,
+    TextLayoutCache, TextPresentation, TextStyle, TextVerticalAlign,
 };
 use crate::tree::{
     DirtyFlags, KindColumn, NodeId, NodeKind, NodeLinks, UiTree, accessors, records,
-    release_column, style::StyleColumns, theme_scope::ThemeScopes,
+    release_column, style::StyleColumns, text_scratch::resolve_text_decoration_in,
+    theme_scope::ThemeScopes,
 };
 use crate::{
     OccupantId, SurfaceMapping,
@@ -1497,6 +1498,7 @@ struct LeafSources<'a> {
     kinds: &'a KindColumn,
     links: &'a SlotMap<NodeId, NodeLinks>,
     styles: &'a SparseSecondaryMap<NodeId, TextStyle>,
+    decorations: &'a SparseSecondaryMap<NodeId, TextDecorationOverride>,
     theme: &'a ThemeScopes,
     alignment: &'a SparseSecondaryMap<NodeId, TextVerticalAlign>,
     edits: &'a SparseSecondaryMap<NodeId, TextEditState>,
@@ -1557,7 +1559,15 @@ impl LeafSources<'_> {
                     let style = self
                         .theme
                         .resolve_text_style(id, self.links, self.viewport, style);
-                    self.kinds.resolve_text_leaf(id, style)
+                    let mut style = self.kinds.resolve_text_leaf(id, style);
+                    style.decoration = resolve_text_decoration_in(
+                        id,
+                        style.decoration,
+                        self.decorations,
+                        self.theme,
+                        self.links,
+                    );
+                    style
                 } else {
                     style
                 };
@@ -2136,6 +2146,10 @@ impl LayoutState {
         if self.resize_observers.remove(id).is_some() {
             self.resized_nodes.retain(|(node, _)| *node != id);
         }
+    }
+
+    pub(crate) fn clear_text_envelopes(&mut self) {
+        self.measured_text_envelopes.clear();
     }
 
     pub(crate) fn reparent(&mut self, child: NodeId, parent: Option<NodeId>) {
@@ -3841,6 +3855,7 @@ fn check_leaf_measurements(
         kinds: &tree.kinds,
         links: &tree.links,
         styles: &tree.text_styles,
+        decorations: &tree.text_decoration_overrides,
         theme: &tree.theme_scopes,
         alignment: &tree.text_alignments,
         edits: &tree.text_edits,
@@ -4415,6 +4430,7 @@ fn solve_layout_root(
         kinds: &tree.kinds,
         links: &tree.links,
         styles: &tree.text_styles,
+        decorations: &tree.text_decoration_overrides,
         theme: &tree.theme_scopes,
         alignment: &tree.text_alignments,
         edits: &tree.text_edits,

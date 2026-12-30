@@ -1347,7 +1347,9 @@ impl Choices {
             if let Some(ws) = self.wrapped_sortable_handle
                 && ws.enabled
             {
-                activation_keys |= ControlKeys::SPACE | ControlKeys::ENTER;
+                if !self.loading || ws.keyboard_dragging {
+                    activation_keys |= ControlKeys::SPACE | ControlKeys::ENTER;
+                }
                 if ws.keyboard_dragging {
                     activation_keys |=
                         ControlKeys::HORIZONTAL | ControlKeys::VERTICAL | ControlKeys::EDGES;

@@ -584,6 +584,51 @@ fn concentric_frame_handles_asymmetric_padding_clamping_and_3_level_nesting_with
     assert_eq!(tree.resolved_corners(l3_concentric), Corners::all(12.0));
     assert_eq!(tree.resolved_corners(l3_parent), Corners::all(16.0));
 
+    // Inherit corner_smoothing along .concentric / .parent_radius chains, with explicit 0.0 opt-out.
+    tree.node_mut(l1)
+        .unwrap()
+        .edit_style(|s| s.corner_smoothing = Some(0.6))
+        .unwrap();
+    let l3_opt_out = tree
+        .spawn_child(
+            l2,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(12.0);
+                s.height = Length::Px(12.0);
+                s.background = WHITE;
+                s.corner_radius_mode = CornerRadiusMode::Concentric;
+                s.corner_smoothing = Some(0.0);
+            }),
+        )
+        .unwrap();
+    let l3_explicit = tree
+        .spawn_child(
+            l2,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(12.0);
+                s.height = Length::Px(12.0);
+                s.corners = Corners::all(6.0);
+            }),
+        )
+        .unwrap();
+    tree.layout(LayoutPass::new(viewport));
+    assert_eq!(tree.resolved_corner_smoothing(l1), 0.6);
+    assert_eq!(tree.resolved_corner_smoothing(l2), 0.6);
+    assert_eq!(tree.resolved_corner_smoothing(l3_concentric), 0.6);
+    assert_eq!(tree.resolved_corner_smoothing(l3_parent), 0.6);
+    assert_eq!(tree.resolved_corner_smoothing(l3_opt_out), 0.0);
+    assert_eq!(tree.resolved_corner_smoothing(l3_explicit), 0.0);
+    // Clean up extra verification children so downstream assertions on L1..L3b stay identical.
+    assert!(tree.remove_subtree(l3_opt_out));
+    assert!(tree.remove_subtree(l3_explicit));
+    tree.node_mut(l1)
+        .unwrap()
+        .edit_style(|s| s.corner_smoothing = None)
+        .unwrap();
+    tree.layout(LayoutPass::new(viewport));
+
     let mut text = TextLayoutCache::new();
     let mut cache = PaintCache::new();
     let mut list = DrawList::new();

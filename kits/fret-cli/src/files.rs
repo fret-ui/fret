@@ -708,13 +708,23 @@ impl Files {
                 .and_then(toml::Value::as_table_mut)
             {
                 for (id, dependency) in dependencies {
+                    if id == owner_id {
+                        continue;
+                    }
                     let has_mount = self.packages.contains_key(id)
-                        || embedded
-                            .as_ref()
-                            .is_some_and(|assets| assets.uri(&parent.join(id).join("fret.toml")).is_some());
+                        || embedded.as_ref().is_some_and(|assets| {
+                            assets.uri(&parent.join(id).join("fret.toml")).is_some()
+                        });
                     if has_mount
                         && let Some(spec) = dependency.as_table_mut()
-                        && spec.contains_key("path")
+                        && spec
+                            .get("path")
+                            .and_then(toml::Value::as_str)
+                            .is_some_and(|raw| {
+                                !raw.is_empty()
+                                    && !Path::new(raw).is_absolute()
+                                    && !raw.starts_with(['/', '\\'])
+                            })
                     {
                         let mut from = owner_id.split('/').peekable();
                         let mut to = id.split('/').peekable();
@@ -767,7 +777,7 @@ impl Files {
                     .flatten()
                     .map(|bytes| {
                         if let Some(owner_id) = mounted_id
-                            && path.file_name().is_some_and(|name| name == "fret.toml")
+                            && path == parent.join(owner_id).join("fret.toml")
                         {
                             rewrite_mounted_manifest(owner_id, bytes)
                         } else {
@@ -1450,5 +1460,111 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("source changed"));
+    }
+}
+
+#[cfg(test)]
+mod mount_rewrite_tests {
+    use super::*;
+
+    #[test]
+    fn mounted_package_rewrites_transitive_relative_path_dependency() {
+        let root =
+            std::env::temp_dir().join(format!("fret-cli-mount-rewrite-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let root = dunce::canonicalize(&root).unwrap();
+        let icons_dir = root.join("external_icons");
+        let app_dir = root.join("external_app");
+        let preview_dir = root.join("preview");
+        fs::create_dir_all(icons_dir.join("src")).unwrap();
+        fs::create_dir_all(app_dir.join("src")).unwrap();
+        fs::create_dir_all(&preview_dir).unwrap();
+
+        fs::write(
+            icons_dir.join("fret.toml"),
+            r#"[package]
+name = "@test/icons"
+version = "1.0.0"
+role = "library"
+fret = "1"
+entry = "src/lib.fret"
+
+[exports]
+"." = "src/lib.fret"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            icons_dir.join("src/lib.fret"),
+            "@fret(1)\nexport component Glyph() { box(w: 12dp, h: 12dp) }\n",
+        )
+        .unwrap();
+
+        // Notice `path = "../does_not_exist_under_mount_root"` mirrors `../fret-ui-icons`
+        // when `@test/app` is mounted via `--package` into an unrelated preview directory.
+        fs::write(
+            app_dir.join("fret.toml"),
+            r#"[package]
+name = "@test/app"
+version = "1.0.0"
+role = "library"
+fret = "1"
+entry = "src/lib.fret"
+
+[exports]
+"." = "src/lib.fret"
+
+[dependencies]
+"@test/icons" = { version = "1.0.0", path = "../unmounted_relative_icons" }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            app_dir.join("src/lib.fret"),
+            "@fret(1)\nimport { Glyph } from \"@test/icons\"\nexport component Chip() { row { Glyph() } }\n",
+        )
+        .unwrap();
+
+        fs::write(
+            preview_dir.join("fret.toml"),
+            r#"[package]
+name = "@test/preview"
+version = "1.0.0"
+role = "app"
+fret = "1"
+entry = "preview.fret"
+
+[dependencies]
+"@test/app" = "1.0.0"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            preview_dir.join("preview.fret"),
+            "@fret(1)\nimport { Chip } from \"@test/app\"\nexport component Main() { Chip() }\n",
+        )
+        .unwrap();
+
+        let mut packages = BTreeMap::new();
+        packages.insert("@test/app".to_owned(), app_dir.clone());
+        packages.insert("@test/icons".to_owned(), icons_dir.clone());
+        let sources = Sources {
+            packages,
+            ..Default::default()
+        };
+        let (files, _) = sources
+            .resolve(&preview_dir.join("preview.fret"))
+            .expect("resolve preview project with mounted packages");
+        let output = files
+            .compile_at(&preview_dir, |_| None, None)
+            .expect("compile_at must rewrite transitive relative paths inside mounted packages");
+        assert!(
+            output.diagnostics.is_empty(),
+            "unexpected diagnostics: {:?}",
+            output.diagnostics
+        );
+        assert!(output.fretb().is_some());
+        let _ = fs::remove_dir_all(&root);
     }
 }

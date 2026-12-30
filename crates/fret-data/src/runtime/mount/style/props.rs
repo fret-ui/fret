@@ -679,6 +679,57 @@ impl Projection<'_> {
             }
             TypographyBoundary => self.typography_reset = variant(value, "reset"),
             TextGradient => self.typography.gradient = value.as_gradient(),
+            TextDecoration => {
+                use fret_core::text::TextDecorationLine as L;
+                use fret_loader::schema::TextDecorationKeyword as K;
+                self.typography.decoration.line = if value.is_null() == Ok(true) {
+                    None
+                } else {
+                    value.as_u64().and_then(K::from_hash).map(|k| match k {
+                        K::None => L::empty(),
+                        K::Underline => L::UNDERLINE,
+                        K::LineThrough => L::LINE_THROUGH,
+                        K::Overline => L::OVERLINE,
+                    })
+                };
+            }
+            TextDecorationStyle => {
+                use fret_core::text::TextDecorationStyle as S;
+                use fret_loader::schema::TextDecorationStyleKeyword as K;
+                self.typography.decoration.style = if value.is_null() == Ok(true) {
+                    None
+                } else {
+                    value.as_u64().and_then(K::from_hash).map(|k| match k {
+                        K::Solid => S::Solid,
+                        K::Wavy => S::Wavy,
+                        K::Dotted => S::Dotted,
+                        K::Dashed => S::Dashed,
+                    })
+                };
+            }
+            TextDecorationColor => {
+                self.typography.decoration.color = value.as_color();
+            }
+            TextDecorationThickness => {
+                self.typography.decoration.thickness = self.pixels(value).map(|width| {
+                    let width = width.max(0.0);
+                    if input.layer.is_some() {
+                        width.min(8.0 * self.units.density)
+                    } else {
+                        width
+                    }
+                });
+            }
+            TextUnderlineOffset => {
+                self.typography.decoration.offset = self.pixels(value).map(|offset| {
+                    if input.layer.is_some() {
+                        let limit = 16.0 * self.units.density;
+                        offset.clamp(-limit, limit)
+                    } else {
+                        offset
+                    }
+                });
+            }
             TextOutline => {
                 // Mod typography cannot retain percentages. Explicitly clear an
                 // earlier application's relative target even for a null override.
@@ -1346,9 +1397,7 @@ impl Projection<'_> {
                 };
             }
             CornerSmoothing => {
-                self.style.corner_smoothing = number(value)
-                    .map(fret_render::corner_smoothing)
-                    .unwrap_or(defaults.corner_smoothing);
+                self.style.corner_smoothing = number(value).map(fret_render::corner_smoothing);
             }
             RadiusTopStart => {
                 self.style.logical_corners[0] = self.pixels(value).map(|n| n.max(0.0))

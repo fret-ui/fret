@@ -893,3 +893,192 @@ export component Main(){col &host @portal_host(space:.local,clip:.panel,modal:.l
     m.flush(&mut t, &mut s).unwrap();
     assert_eq!(t.style(target).unwrap().opacity, 0.25);
 }
+
+#[test]
+fn text_decoration_inherits_from_container_skin_and_stops_at_typography_boundary() {
+    use fret_core::layout::{LayoutPass, ViewportMetrics};
+    use fret_core::paint::{PaintCache, extract_draw_list};
+    use fret_core::text::{TextDecorationLine, TextDecorationStyle, TextLayoutCache};
+    use fret_render::{Color, DrawCmd, DrawList};
+
+    let b = image(
+        r#"@fret(1)
+skin LinkSkin {
+    text_decoration: .underline
+    text_decoration_style: .wavy
+    text_decoration_color: #ff0000
+    text_decoration_thickness: 2dp
+    text_underline_offset: 3dp
+}
+export component Main() {
+    col(w: 240dp, h: 120dp) {
+        row(skin: LinkSkin) {
+            text &inherited("Underlined")
+            text &cleared("Plain", text_decoration: .none)
+            row(typography_boundary: .reset) {
+                text &reset("Reset")
+            }
+        }
+    }
+}"#,
+    );
+    let (mut t, mut s) = (UiTree::new(), DataStore::new());
+    let m = b.mount("Main", &mut t, &mut s, Default::default()).unwrap();
+    let [inherited, cleared, reset] =
+        ["inherited", "cleared", "reset"].map(|k| m.named_node(k).unwrap());
+    const FONT: &[u8] = include_bytes!("../../../registries/fret-ui-app/fonts/InterVariable.ttf");
+    let make_cache = || {
+        let mut cache = TextLayoutCache::new();
+        assert_eq!(cache.register_font_bytes(FONT), 1);
+        cache
+    };
+    let mut text_cache = make_cache();
+    t.layout(LayoutPass::new(ViewportMetrics::new([240.0, 120.0])).with_text(&mut text_cache, 1.0));
+    let mut list = DrawList::new();
+    extract_draw_list(
+        &t,
+        m.root(),
+        &mut text_cache,
+        &mut PaintCache::default(),
+        1.0,
+        &mut list,
+    );
+    let red = Color::from_srgb8(255, 0, 0, 255);
+    let has_red_quad = |dl: &DrawList| {
+        dl.commands().iter().any(|cmd| {
+            matches!(
+                cmd,
+                DrawCmd::SdfQuad { fill, .. } if *fill == red
+            )
+        })
+    };
+    assert!(
+        has_red_quad(&list),
+        "inherited text_decoration_color must emit decoration geometry in draw list"
+    );
+    assert!(
+        t.text_style(inherited)
+            .is_none_or(|st| st.decoration.line.is_empty()),
+        "container inheritance must not mutate child node's authored TextStyle directly"
+    );
+    let inherited_dec = {
+        let mut cache = make_cache();
+        t.layout(LayoutPass::new(ViewportMetrics::new([240.0, 120.0])).with_text(&mut cache, 1.0));
+        // Verify cleared and reset leaves do not carry underline quads when isolated.
+        let mut sub_cleared = DrawList::new();
+        extract_draw_list(
+            &t,
+            cleared,
+            &mut cache,
+            &mut PaintCache::default(),
+            1.0,
+            &mut sub_cleared,
+        );
+        let mut sub_reset = DrawList::new();
+        extract_draw_list(
+            &t,
+            reset,
+            &mut cache,
+            &mut PaintCache::default(),
+            1.0,
+            &mut sub_reset,
+        );
+        (has_red_quad(&sub_cleared), has_red_quad(&sub_reset))
+    };
+    assert_eq!(
+        inherited_dec,
+        (false, false),
+        "text_decoration: .none and typography_boundary: .reset must suppress inherited underlines"
+    );
+    let _ = (TextDecorationLine::UNDERLINE, TextDecorationStyle::Wavy);
+}
+
+#[test]
+fn has_slot_tracks_named_default_empty_and_relayed_fills() {
+    let b = image(
+        r#"@fret(1)
+component Frame() {
+    col {
+        text(has_slot() ? "body:yes" : "body:no", key: "body")
+        text(has_slot(footer) ? "footer:yes" : "footer:no", key: "footer")
+        if has_slot(footer) {
+            row(key: "footer-wrap") { slot footer }
+        }
+        slot
+    }
+}
+component RelayCard() {
+    Frame() {
+        fill footer => slot footer
+        slot
+    }
+}
+component FallbackCard() {
+    Frame() {
+        fill footer => slot footer { text("default-footer") }
+    }
+}
+component ExportDefaultCard() {
+    Frame() {
+        export slot
+    }
+}
+component EmptyFallbackRelay() {
+    Frame() {
+        fill footer => slot footer {}
+    }
+}
+export component Main() {
+    col {
+        col(key: "direct-empty") { Frame() {} }
+        col(key: "direct-empty-fill") { Frame() { fill footer {} } }
+        col(key: "direct-let-only") { Frame() { fill footer { let unused = 1 } } }
+        col(key: "direct-explicit-default") { Frame() { fill { text("explicit") } } }
+        col(key: "direct-filled") {
+            Frame() {
+                fill footer { text("ok") }
+                text("hi")
+            }
+        }
+        col(key: "relay-empty") { RelayCard() }
+        col(key: "relay-filled") {
+            RelayCard() {
+                fill footer { text("relayed-footer") }
+                text("relayed-body")
+            }
+        }
+        col(key: "export-default-empty") { ExportDefaultCard() }
+        col(key: "export-default-filled") { ExportDefaultCard() { text("forwarded") } }
+        col(key: "empty-fallback-relay") { EmptyFallbackRelay() }
+        col(key: "fallback-card") { FallbackCard() }
+    }
+}"#,
+    );
+    let (mut t, mut s) = (UiTree::new(), DataStore::new());
+    let m = b.mount("Main", &mut t, &mut s, Default::default()).unwrap();
+    let label = |group: &str, key: &str| {
+        let root = t.find_by_key(m.root(), group).unwrap();
+        let node = t.find_by_key(root, key).unwrap();
+        match t.text_content(node).unwrap() {
+            fret_core::text::TextContent::Plain(text) => text.to_owned(),
+            other => panic!("expected plain text, got {other:?}"),
+        }
+    };
+    assert_eq!(label("direct-empty", "body"), "body:no");
+    assert_eq!(label("direct-empty", "footer"), "footer:no");
+    assert_eq!(label("direct-empty-fill", "footer"), "footer:no");
+    assert_eq!(label("direct-let-only", "footer"), "footer:no");
+    assert_eq!(label("direct-explicit-default", "body"), "body:yes");
+    assert_eq!(label("direct-filled", "body"), "body:yes");
+    assert_eq!(label("direct-filled", "footer"), "footer:yes");
+    let direct_filled = t.find_by_key(m.root(), "direct-filled").unwrap();
+    assert!(t.find_by_key(direct_filled, "footer-wrap").is_some());
+    assert_eq!(label("relay-empty", "body"), "body:no");
+    assert_eq!(label("relay-empty", "footer"), "footer:no");
+    assert_eq!(label("relay-filled", "body"), "body:yes");
+    assert_eq!(label("relay-filled", "footer"), "footer:yes");
+    assert_eq!(label("export-default-empty", "body"), "body:no");
+    assert_eq!(label("export-default-filled", "body"), "body:yes");
+    assert_eq!(label("empty-fallback-relay", "footer"), "footer:no");
+    assert_eq!(label("fallback-card", "footer"), "footer:yes");
+}

@@ -1437,7 +1437,7 @@ impl<'a> Builder<'a> {
             OP_LOAD_PSEUDO_STATE if ty == TY_BOOL_ID => {
                 fret_loader::PseudoStateMask::from_split_u16(a, b)?;
             }
-            OP_LOAD_TOKEN | OP_IS_PROVIDED => self.record_source(opcode, a, b, ty)?,
+            OP_LOAD_TOKEN | OP_IS_PROVIDED | OP_HAS_SLOT => self.record_source(opcode, a, b, ty)?,
             OP_LOAD_PARAM
             | OP_LOAD_EXTERN
             | OP_LOAD_STATE
@@ -1850,7 +1850,8 @@ impl Verification<'_> {
             | OP_LOAD_SCROLL_CAN_SCROLL
             | OP_LOAD_TOKEN
             | OP_LOAD_I18N
-            | OP_IS_PROVIDED => {
+            | OP_IS_PROVIDED
+            | OP_HAS_SLOT => {
                 let index = self
                     .sources
                     .binary_search_by_key(&(opcode, a, b), |source| {

@@ -66,7 +66,7 @@ pub use rich::{
 pub use semantics::SemanticTextRun;
 pub use style::{
     FontFeatureSettings, FontVariationSettings, TextDecoration, TextDecorationLine,
-    TextDecorationStyle, TextShadow, TextStroke,
+    TextDecorationOverride, TextDecorationStyle, TextShadow, TextStroke,
 };
 
 use std::{

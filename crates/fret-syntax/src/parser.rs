@@ -650,7 +650,25 @@ impl<'a> Parser<'a> {
         if token.kind == K::Ident && valid(self.text(token)) {
             return Some(self.bump());
         }
-        self.missing(D::InvalidIdentifier, "expected identifier");
+        let message = if token.kind == K::Ident {
+            let text = self.text(token);
+            let expects_snake = valid("a") && !valid("A");
+            let expects_pascal = !valid("a") && valid("A");
+            if expects_snake && text.bytes().any(|b| b.is_ascii_uppercase()) {
+                "expected snake_case identifier (value, const, and key names must be lowercase)"
+            } else if expects_pascal {
+                "expected PascalCase identifier (type, component, and skin names must start uppercase with no underscores)"
+            } else if text.contains("__") {
+                "identifier cannot contain consecutive underscores (`__`)"
+            } else if scalar_word(text) || value(text) {
+                "reserved keyword cannot be used as an identifier"
+            } else {
+                "expected identifier"
+            }
+        } else {
+            "expected identifier"
+        };
+        self.missing(D::InvalidIdentifier, message);
         if token.kind == K::Ident {
             self.bump();
         }

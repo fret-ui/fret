@@ -40,6 +40,10 @@ impl Strings {
         Ok(id)
     }
 
+    pub(crate) fn get(&self, id: u32) -> Option<&str> {
+        self.values.get(id as usize).map(String::as_str)
+    }
+
     fn encode_id(&mut self, value: &str, bytes: &mut Vec<u8>) -> Result<(), LoadError> {
         bytes.extend_from_slice(&self.id(value)?.to_le_bytes());
         Ok(())

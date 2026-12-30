@@ -147,6 +147,7 @@ struct FrozenTypography {
     tokens: [Option<ThemeMetricValue>; 10],
     foreground: Option<Color>,
     effects: TextEffects,
+    decoration: Option<crate::text::TextDecoration>,
     optical_control: Option<bool>,
     vertical_align: Option<TextVerticalAlign>,
 }
@@ -248,9 +249,19 @@ impl ThemeScopes {
         false
     }
 
-    fn lexical_parent(&self, id: NodeId, links: &SlotMap<NodeId, NodeLinks>) -> Option<NodeId> {
+    pub(crate) fn lexical_parent(
+        &self,
+        id: NodeId,
+        links: &SlotMap<NodeId, NodeLinks>,
+    ) -> Option<NodeId> {
         let physical = links.get(id)?.parent;
         self.lexical_parents.get(id).copied().or(physical)
+    }
+
+    pub(super) fn has_lexical_children(&self, id: NodeId) -> bool {
+        self.lexical_children
+            .get(id)
+            .is_some_and(|children| !children.is_empty())
     }
 
     fn rendered_parent(&self, id: NodeId, links: &SlotMap<NodeId, NodeLinks>) -> Option<NodeId> {
@@ -459,6 +470,14 @@ impl ThemeScopes {
             }
         }
         uses
+    }
+
+    pub(super) fn is_typography_reset(&self, id: NodeId) -> bool {
+        self.typography.get(id).is_some_and(|t| t.reset)
+    }
+
+    pub(super) fn frozen_decoration(&self, id: NodeId) -> Option<crate::text::TextDecoration> {
+        self.frozen.get(id)?.decoration
     }
 
     pub(crate) fn resolve_text_style<'a>(
@@ -1864,6 +1883,10 @@ impl UiTree {
         }
         let optical_control = is_text.then(|| self.display_presentation(id).optical_control);
         let vertical_align = is_text.then(|| self.text_vertical_align(id));
+        let decoration = is_text.then(|| {
+            let base = crate::text::TextStyle::defaulted(self.text_style(id)).decoration;
+            self.resolve_node_text_decoration(id, base)
+        });
         let metrics = self
             .theme_scopes
             .metrics
@@ -1905,6 +1928,7 @@ impl UiTree {
                 tokens,
                 foreground,
                 effects,
+                decoration,
                 optical_control,
                 vertical_align,
             },

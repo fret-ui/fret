@@ -280,11 +280,24 @@ impl ActiveDrag {
     }
 }
 
-pub(super) fn drag_start_or_cancel_payload(
-    key: &RowKey,
-    container: Option<&RowKey>,
-    index: usize,
-) -> UiValue {
+pub(super) fn handle_aria_disabled(tree: &UiTree, start: NodeId, stop_at: NodeId) -> bool {
+    let mut cur = Some(start);
+    while let Some(node) = cur {
+        if tree
+            .control_semantics(node)
+            .is_some_and(|s| s.aria_disabled)
+        {
+            return true;
+        }
+        if node == stop_at {
+            break;
+        }
+        cur = tree.parent(node);
+    }
+    false
+}
+
+fn drag_start_or_cancel_payload(key: &RowKey, container: Option<&RowKey>, index: usize) -> UiValue {
     UiValue::Object(Arc::new(
         [
             (SmolStr::new_inline("key"), key.to_value()),
@@ -1194,6 +1207,12 @@ impl Sortable {
             focus_node,
             source,
         } = req;
+        if handle_aria_disabled(tree, focus_node, item.node())
+            || handle_identity
+                .is_some_and(|hi| handle_aria_disabled(tree, hi.target.node, item.node()))
+        {
+            return false;
+        }
         let wants_start_event = runtime.has_control_action(id, item.node(), "drag_start");
         let payload = {
             let (controls, floating) = (&mut runtime.controls, &mut runtime.floating);
@@ -2256,14 +2275,17 @@ impl Sortable {
                 let anchor_node = handle_identity
                     .map(|hi| hi.target.node)
                     .unwrap_or_else(|| item.node());
-                if !ControlAdmission::Routed(surface, seat).allows(
-                    input.tree,
-                    anchor_node,
-                    Interaction::Pointer,
-                ) || input
-                    .tree
-                    .input_route_policy_for_seat(surface, seat, anchor_node)
-                    == InputRoutePolicy::EngineOnly
+                if handle_aria_disabled(input.tree, hit, item.node())
+                    || handle_aria_disabled(input.tree, anchor_node, item.node())
+                    || !ControlAdmission::Routed(surface, seat).allows(
+                        input.tree,
+                        anchor_node,
+                        Interaction::Pointer,
+                    )
+                    || input
+                        .tree
+                        .input_route_policy_for_seat(surface, seat, anchor_node)
+                        == InputRoutePolicy::EngineOnly
                 {
                     return false;
                 }

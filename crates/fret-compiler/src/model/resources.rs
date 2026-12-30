@@ -167,6 +167,16 @@ pub(crate) fn mod_property_cost(
             LEN_TAG_REM => !(-0.1..=0.5).contains(&v),
             _ => true,
         }),
+        "text_decoration_thickness" => length.is_some_and(|(tag, v)| match tag {
+            LEN_TAG_DP | LEN_TAG_PX => !(0.0..=8.0).contains(&v),
+            LEN_TAG_REM => !(0.0..=0.5).contains(&v),
+            _ => true,
+        }),
+        "text_underline_offset" => length.is_some_and(|(tag, v)| match tag {
+            LEN_TAG_DP | LEN_TAG_PX => v.abs() > 16.0,
+            LEN_TAG_REM => v.abs() > 1.0,
+            _ => true,
+        }),
         "scale" | "scale_x" | "scale_y" => number.is_some_and(|n| !(0.5..=1.5).contains(&n)),
         "rotate" => number.is_some_and(|r| r.to_degrees().abs() > 15.0),
         "backdrop_blur" | "filter_blur" => {

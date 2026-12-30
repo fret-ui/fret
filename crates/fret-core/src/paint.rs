@@ -139,6 +139,22 @@ fn resolve_concentric_corners(
     corners
 }
 
+fn resolve_concentric_smoothing(tree: &UiTree, id: NodeId, parent_smoothing: Option<f32>) -> f32 {
+    if let Some(&smoothing) = tree.frozen_corner_smoothing.get(id) {
+        return smoothing;
+    }
+    if let Some(&smoothing) = tree.styles.corner_smoothing(id) {
+        return smoothing;
+    }
+    if tree.corner_radius_mode(id) == CornerRadiusMode::Explicit {
+        return 0.0;
+    }
+    if tree.concentric_parent(id).is_none() {
+        return 0.0;
+    }
+    parent_smoothing.unwrap_or_else(|| tree.resolved_corner_smoothing(id))
+}
+
 mod damage;
 mod focus_ring;
 mod isolation;
@@ -511,6 +527,7 @@ struct PaintContext {
     clip: Option<Rect>,
     focus_clip_count: usize,
     concentric_depth: usize,
+    concentric_smoothing: Option<f32>,
     space: ProjectionSpace,
     subpixel: bool,
     layout_origin: Option<[f32; 2]>,
@@ -1218,6 +1235,10 @@ impl UiTree {
         if !matches!(self.kinds[id], NodeKind::Text(_))
             || self.text_edit(id).is_some()
             || self.kinds.has_leaf_ink_effects(id)
+            || !self
+                .resolve_node_text_decoration(id, Default::default())
+                .line
+                .is_empty()
         {
             return None;
         }
@@ -1407,6 +1428,7 @@ fn extract_impl<const PUBLIC: bool>(
         clip: mapped_clip,
         focus_clip_count: focus_clips.len(),
         concentric_depth: concentric.len(),
+        concentric_smoothing: None,
         space: ProjectionSpace::new(TransformSpace::IDENTITY),
         subpixel: false,
         layout_origin: None,
@@ -1674,6 +1696,7 @@ fn extract_impl<const PUBLIC: bool>(
             if has_concentric {
                 concentric.push(ConcentricFrame::ZERO);
                 ctx.concentric_depth = concentric.len();
+                ctx.concentric_smoothing = Some(0.0);
             }
             if track_focus_clips && let Some(clip) = panel_clip {
                 focus_clips.push(FocusClip {
@@ -1715,8 +1738,15 @@ fn extract_impl<const PUBLIC: bool>(
                     } else {
                         styles.resolved_corners(id, tree.layout.direction(id))
                     };
-                    let outer_clip = isolation::has_area(panel_draw_bounds)
-                        .then(|| ClipBox::new(panel_draw_bounds, panel_corners));
+                    let panel_smoothing = if has_concentric {
+                        resolve_concentric_smoothing(tree, id, ctx.concentric_smoothing)
+                    } else {
+                        styles.corner_smoothing(id).copied().unwrap_or(0.0)
+                    };
+                    let outer_clip = isolation::has_area(panel_draw_bounds).then(|| {
+                        ClipBox::new(panel_draw_bounds, panel_corners)
+                            .with_corner_smoothing(panel_smoothing)
+                    });
                     let parent_ctx = ctx;
                     if let Some(local) = panel_sample.local {
                         let snap = if ctx.subpixel || panel_sample.space.preserve_pixel_edges {
@@ -1908,6 +1938,11 @@ fn extract_impl<const PUBLIC: bool>(
             } else {
                 None
             };
+            let node_smoothing = if has_concentric {
+                resolve_concentric_smoothing(tree, id, ctx.concentric_smoothing)
+            } else {
+                styles.corner_smoothing(id).copied().unwrap_or(0.0)
+            };
             let push_concentric =
                 has_concentric && index < end && flags.display() != Display::Contents;
             if index < end && (layout_origin != ctx.layout_origin || push_concentric) {
@@ -1922,6 +1957,7 @@ fn extract_impl<const PUBLIC: bool>(
                 if let Some(corners) = node_corners.filter(|_| push_concentric) {
                     concentric.push(ConcentricFrame::from_corners(corners));
                     ctx.concentric_depth = concentric.len();
+                    ctx.concentric_smoothing = Some(node_smoothing);
                 }
             }
             if bounds.width > 0.0 && bounds.height > 0.0 {
@@ -1963,8 +1999,18 @@ fn extract_impl<const PUBLIC: bool>(
                     }
                 } else {
                     let style = match node_corners {
-                        Some(corners) => PaintStyle::with_corners(tree, id, corners),
-                        None => PaintStyle::new(tree, id),
+                        Some(corners) => PaintStyle::with_corners_and_smoothing(
+                            tree,
+                            id,
+                            corners,
+                            node_smoothing,
+                        ),
+                        None => PaintStyle::with_corners_and_smoothing(
+                            tree,
+                            id,
+                            tree.resolved_corners(id),
+                            node_smoothing,
+                        ),
                     };
                     paint_node(
                         tree,
@@ -2007,9 +2053,21 @@ fn extract_impl<const PUBLIC: bool>(
         } else {
             styles.resolved_corners(id, tree.layout.direction(id))
         };
-        let mut style = PaintStyle::with_corners(tree, id, node_corners);
+        let node_smoothing = if has_concentric {
+            resolve_concentric_smoothing(tree, id, ctx.concentric_smoothing)
+        } else {
+            styles.corner_smoothing(id).copied().unwrap_or(0.0)
+        };
+        let mut style =
+            PaintStyle::with_corners_and_smoothing(tree, id, node_corners, node_smoothing);
         let mut child_clip = clips.then(|| {
-            sample.clip(tree.padding_clip_with_corners(id, sample.outer, clip_axes, style.corners))
+            sample.clip(tree.padding_clip_with_corners_and_smoothing(
+                id,
+                sample.outer,
+                clip_axes,
+                style.corners,
+                style.corner_smoothing,
+            ))
         });
         if let Some(glide) = sample.glide {
             style.border = glide.current.border(style.border);
@@ -2360,6 +2418,11 @@ fn extract_impl<const PUBLIC: bool>(
                 clip: descendant_clip,
                 focus_clip_count: focus_clips.len(),
                 concentric_depth: concentric.len(),
+                concentric_smoothing: if push_concentric {
+                    Some(style.corner_smoothing)
+                } else {
+                    ctx.concentric_smoothing
+                },
                 space: child_space,
                 subpixel,
                 layout_origin,
@@ -2860,16 +2923,26 @@ struct PaintStyle<'a> {
 
 impl<'a> PaintStyle<'a> {
     fn new(tree: &'a UiTree, id: NodeId) -> Self {
-        Self::with_corners(tree, id, tree.resolved_corners(id))
+        Self::with_corners_and_smoothing(
+            tree,
+            id,
+            tree.resolved_corners(id),
+            tree.resolved_corner_smoothing(id),
+        )
     }
 
-    fn with_corners(tree: &'a UiTree, id: NodeId, corners: Corners) -> Self {
+    fn with_corners_and_smoothing(
+        tree: &'a UiTree,
+        id: NodeId,
+        corners: Corners,
+        corner_smoothing: f32,
+    ) -> Self {
         let styles = &tree.styles;
         let direction = tree.layout.direction(id);
         Self {
             visual: &styles.visual[id],
             corners,
-            corner_smoothing: styles.corner_smoothing(id).copied().unwrap_or_default(),
+            corner_smoothing,
             border: styles.painted_border(id, direction),
             border_colors: styles.resolved_border_colors(id, direction),
             decoration: styles.decoration(id),

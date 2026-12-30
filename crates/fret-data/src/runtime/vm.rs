@@ -437,7 +437,9 @@ impl Op {
             DagOwnerKind::AppSkin | DagOwnerKind::ModSkin => OP_LOAD_PARAM,
             DagOwnerKind::ModOverride => OP_VARIANT_PAYLOAD_GET,
         };
-        self.code == OP_KEYED_LOOKUP || (OP_CONST_SCALAR..=max).contains(&self.code)
+        self.code == OP_KEYED_LOOKUP
+            || (kind == DagOwnerKind::AppComponent && self.code == OP_HAS_SLOT)
+            || (OP_CONST_SCALAR..=max).contains(&self.code)
     }
 }
 
@@ -867,7 +869,8 @@ fn execute<'a>(
         | OP_LOAD_CONTAINER
         | OP_LOAD_SCROLL_PROGRESS
         | OP_LOAD_SCROLL_CAN_SCROLL
-        | OP_IS_PROVIDED => load(x, source, tree),
+        | OP_IS_PROVIDED
+        | OP_HAS_SLOT => load(x, source, tree),
         OP_PURE_ARITH => arithmetic(x, tree),
         OP_PURE_CLAMP => clamp(x),
         OP_PURE_COLOR_OP => color(x),
@@ -1095,13 +1098,16 @@ fn load<'a>(x: Operands<'_, 'a>, source: Source, tree: &Scratch<'_>) -> VmResult
         0,
         if source.opcode == OP_LOAD_PSEUDO_STATE {
             0
-        } else if token || source.opcode == OP_IS_PROVIDED {
+        } else if token || matches!(source.opcode, OP_IS_PROVIDED | OP_HAS_SLOT) {
             4
         } else {
             6
         },
     )?;
-    if source.opcode == OP_LOAD_PSEUDO_STATE || source.opcode == OP_IS_PROVIDED {
+    if matches!(
+        source.opcode,
+        OP_LOAD_PSEUDO_STATE | OP_IS_PROVIDED | OP_HAS_SLOT
+    ) {
         x.exact(TY_BOOL_ID)?;
     }
     let scope = x.read.scope;

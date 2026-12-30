@@ -516,6 +516,11 @@ impl_builtin_props! {
         (TextOutline, "text_outline", Record, false, CAP_TYPOGRAPHY, true, "Text outline stroke (`text_outline`)."),
         (TextShadow, "text_shadow", Record, false, CAP_TYPOGRAPHY, true, "Text drop shadow (`text_shadow`)."),
         (TextGradient, "text_gradient", Gradient, true, CAP_TYPOGRAPHY, true, "Gradient filling text glyphs (`text_gradient`)."),
+        (TextDecoration, "text_decoration", Keyword, false, CAP_TYPOGRAPHY, true, "Text decoration line (`text_decoration`).", TextDecorationKeyword::NAMES),
+        (TextDecorationStyle, "text_decoration_style", Keyword, false, CAP_TYPOGRAPHY, true, "Text decoration stroke style (`text_decoration_style`).", TextDecorationStyleKeyword::NAMES),
+        (TextDecorationColor, "text_decoration_color", Color, false, CAP_TYPOGRAPHY, true, "Text decoration line color (`text_decoration_color`)."),
+        (TextDecorationThickness, "text_decoration_thickness", NonPercentLength, false, CAP_TYPOGRAPHY, true, "Text decoration line thickness (`text_decoration_thickness`)."),
+        (TextUnderlineOffset, "text_underline_offset", NonPercentLength, false, CAP_TYPOGRAPHY, true, "Underline baseline offset (`text_underline_offset`)."),
         (TypographyBoundary, "typography_boundary", Keyword, false, 0, true, "Typography inheritance boundary (`typography_boundary`).", TypographyBoundaryKeyword::NAMES),
         (VisibleRatio, "visible_ratio", Number, true, CAP_TYPOGRAPHY, true, "Fractional text reveal (`visible_ratio`)."),
         (VisibleChars, "visible_chars", Int, true, CAP_TYPOGRAPHY, true, "Character-count text reveal (`visible_chars`)."),
@@ -851,6 +856,11 @@ impl BuiltinProp {
                     | Self::Outline
                     | Self::TextShadow
                     | Self::TextOutline
+                    | Self::TextDecoration
+                    | Self::TextDecorationStyle
+                    | Self::TextDecorationColor
+                    | Self::TextDecorationThickness
+                    | Self::TextUnderlineOffset
                     | Self::DropShadow
                     | Self::BoxShadow
                     | Self::BackdropBlur
@@ -1643,6 +1653,34 @@ define_keyword_enum! {
         Inherit => "inherit",
         /// Reset typography inheritance at this subtree.
         Reset => "reset",
+    }
+}
+
+define_keyword_enum! {
+    /// Closed keyword domain for `text_decoration`.
+    pub enum TextDecorationKeyword {
+        /// No decoration line.
+        None => "none",
+        /// Underline beneath baseline.
+        Underline => "underline",
+        /// Line through glyph centers.
+        LineThrough => "line_through",
+        /// Line above ascenders.
+        Overline => "overline",
+    }
+}
+
+define_keyword_enum! {
+    /// Closed keyword domain for `text_decoration_style`.
+    pub enum TextDecorationStyleKeyword {
+        /// Continuous solid line.
+        Solid => "solid",
+        /// Sinusoidal wavy line.
+        Wavy => "wavy",
+        /// Dotted line.
+        Dotted => "dotted",
+        /// Dashed line.
+        Dashed => "dashed",
     }
 }
 

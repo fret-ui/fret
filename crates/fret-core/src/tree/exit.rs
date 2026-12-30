@@ -612,6 +612,8 @@ impl UiTree {
             {
                 tree.frozen_corners
                     .insert(node, tree.resolved_corners(node));
+                tree.frozen_corner_smoothing
+                    .insert(node, tree.resolved_corner_smoothing(node));
             }
             tree.freeze_typography_for_exit(node);
             tree.exclude_exiting_snapshot_from_layout(node);
@@ -653,6 +655,7 @@ impl UiTree {
             tree.exit_snapshots.frozen_flips.remove(node);
             tree.exit_snapshots.layers.remove(node);
             tree.frozen_corners.remove(node);
+            tree.frozen_corner_smoothing.remove(node);
             tree.thaw_typography_for_exit(node);
             if node != root {
                 tree.sync_item_group_for_child(node);

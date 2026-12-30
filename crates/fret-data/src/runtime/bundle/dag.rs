@@ -91,9 +91,13 @@ pub(super) struct DagTable {
     reg_types: Vec<u16>,
     pub(super) reads_hdr_env: bool,
     pub(super) reads_scroll_queries: bool,
+    has_slot_owners: Vec<u16>,
 }
 
 impl DagTable {
+    pub(super) fn owner_uses_has_slot(&self, owner: u16) -> bool {
+        self.has_slot_owners.binary_search(&owner).is_ok()
+    }
     pub(super) fn len(&self) -> usize {
         self.count
     }
@@ -174,9 +178,14 @@ impl DagTable {
                 return Err(INVALID);
             }
             let reads_scroll_queries = dag.scroll_fields() != 0;
+            let uses_has_slot = dag.sources().any(|source| source.opcode == OP_HAS_SLOT);
+            let owner = dag.owner;
             let (types, reads_hdr_env) = verify.dag(dag, const_count)?;
             table.reads_hdr_env |= reads_hdr_env;
             table.reads_scroll_queries |= reads_scroll_queries;
+            if uses_has_slot && !table.has_slot_owners.contains(&owner) {
+                table.has_slot_owners.push(owner);
+            }
             let op_end = op_start.checked_add(op_count).ok_or(INVALID)?;
             table
                 .reg_types
@@ -186,6 +195,7 @@ impl DagTable {
             op_start = op_end;
             const_base = end;
         }
+        table.has_slot_owners.sort_unstable();
         Ok(table)
     }
 
@@ -302,7 +312,8 @@ impl Verification<'_> {
                 | OP_LOAD_CONTAINER
                 | OP_LOAD_SCROLL_PROGRESS
                 | OP_LOAD_SCROLL_CAN_SCROLL
-                | OP_IS_PROVIDED => (opcode, a, b),
+                | OP_IS_PROVIDED
+                | OP_HAS_SLOT => (opcode, a, b),
                 _ => continue,
             };
             let index = find_source(dag.sources, source).ok_or(INVALID)?;
@@ -348,6 +359,13 @@ impl Verification<'_> {
                 owner == DagOwnerKind::AppComponent && a <= 1 && b == 0 && ty == expected
             }
             OP_IS_PROVIDED => b == 0 && ty == TY_BOOL_ID,
+            OP_HAS_SLOT => {
+                let symbol = u32::from(a) | (u32::from(b) << 16);
+                owner == DagOwnerKind::AppComponent
+                    && ty == TY_BOOL_ID
+                    && (symbol == u32::MAX
+                        || self.symbols.string(self.raw_symbols, symbol).is_some())
+            }
             OP_LOAD_I18N => b == 0 && self.i18n_result(a) == Some(ty),
             OP_LOAD_PARAM | OP_LOAD_STATE | OP_LOAD_CONTEXT => b == 0,
             _ => false,

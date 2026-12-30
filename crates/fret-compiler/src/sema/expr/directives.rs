@@ -4,6 +4,113 @@ use super::*;
 use crate::hir::{AttachmentKind, BinaryOp, UnaryOp};
 use crate::sema::{self, ConstValue as V};
 
+fn is_constant_discrete_arg(
+    universe: &SemaUniverse<'_>,
+    file: crate::query::FileId,
+    body: &BodyHir,
+    expr_id: ExprId,
+    is_nominal_enum: bool,
+    local_names: &BTreeSet<&str>,
+) -> bool {
+    let expr_id = unwrap_group(body, expr_id);
+    match body.exprs().get(expr_id) {
+        Some(HirExpr::Literal(Literal::Bool(_) | Literal::Null)) => true,
+        // Parameterless dot-members are compile-time constants only for discrete enum
+        // variants (`.Solid`). For `Bool` parameters, `.hover`, `.pressed`, `.invalid`,
+        // `.rtl`, `.high_contrast`, `.reduced_motion`, etc. lower to dynamic runtime queries.
+        Some(HirExpr::DotMember {
+            has_argument_list: false,
+            ..
+        }) => is_nominal_enum,
+        Some(HirExpr::Ident(sym)) => body.text(*sym).is_some_and(|name| {
+            !local_names.contains(name)
+                && universe
+                    .resolve(file, name)
+                    .is_some_and(|sym| sym.kind == ItemKind::Const)
+        }),
+        Some(HirExpr::Path(segs)) => {
+            let Some(names) = segs.get(body.names()) else {
+                return false;
+            };
+            if names.len() >= 2 {
+                let mut prefix = String::new();
+                for (i, &s) in names[..names.len() - 1].iter().enumerate() {
+                    if i != 0 {
+                        prefix.push_str("::");
+                    }
+                    let Some(part) = body.text(s) else {
+                        return false;
+                    };
+                    prefix.push_str(part);
+                }
+                if is_nominal_enum
+                    && universe
+                        .resolve(file, &prefix)
+                        .is_some_and(|sym| sym.kind == ItemKind::Enum)
+                {
+                    return true;
+                }
+            }
+            body_path_string(body, expr_id).is_some_and(|path| {
+                universe
+                    .resolve(file, &path)
+                    .is_some_and(|sym| sym.kind == ItemKind::Const)
+            })
+        }
+        _ => false,
+    }
+}
+
+fn skin_axis_key(
+    body: &BodyHir,
+    expr_id: ExprId,
+    is_bool: bool,
+    arm_scope: Option<usize>,
+    arm_locals: &BTreeSet<String>,
+) -> Option<String> {
+    let expr_id = unwrap_group(body, expr_id);
+    match *body.exprs().get(expr_id)? {
+        HirExpr::DotMember {
+            name,
+            has_argument_list: false,
+            ..
+        } if is_bool => Some(format!(".{}", body.text(name)?)),
+        HirExpr::TokenRef(segs, _) => {
+            let names = segs.get(body.names())?;
+            let mut out = String::from("$");
+            for (i, &sym) in names.iter().enumerate() {
+                if i != 0 {
+                    out.push('.');
+                }
+                out.push_str(body.text(sym)?);
+            }
+            Some(out)
+        }
+        HirExpr::Field {
+            base,
+            field,
+            optional,
+            ..
+        } => {
+            let parent = skin_axis_key(body, base, false, arm_scope, arm_locals)?;
+            let sep = if optional { "?." } else { "." };
+            Some(format!("{parent}{sep}{}", body.text(field)?))
+        }
+        HirExpr::Ident(sym) => {
+            let name = body.text(sym)?;
+            if arm_locals.contains(name)
+                && let Some(scope) = arm_scope
+            {
+                Some(format!("@arm{scope}::{name}"))
+            } else {
+                Some(name.to_owned())
+            }
+        }
+        HirExpr::Path(_) | HirExpr::Specialized(_) => body_path_string(body, expr_id),
+        _ => None,
+    }
+}
+
 fn curve(b: &BodyHir, e: ExprId) -> bool {
     let Some(HirExpr::DotMember { name, args, .. }) = b.exprs().get(unwrap_group(b, e)) else {
         return false;
@@ -90,13 +197,15 @@ impl ExprChecker<'_> {
                 })
             }),
             HirExpr::Call { callee, .. } => body_path_string(b, callee).is_none_or(|name| {
-                matches!(name.as_str(), "t" | "input_prompt" | "is_provided")
-                    || self
-                        .universe
-                        .resolve(self.owner.file, &name)
-                        .is_some_and(|s| {
-                            !matches!(s.kind, ItemKind::Struct | ItemKind::Enum | ItemKind::Fn)
-                        })
+                matches!(
+                    name.as_str(),
+                    "t" | "input_prompt" | "is_provided" | "has_slot"
+                ) || self
+                    .universe
+                    .resolve(self.owner.file, &name)
+                    .is_some_and(|s| {
+                        !matches!(s.kind, ItemKind::Struct | ItemKind::Enum | ItemKind::Fn)
+                    })
             }),
             HirExpr::HandleRef(_) | HirExpr::Error | HirExpr::Lambda { .. } | HirExpr::Block(_) => {
                 true
@@ -729,35 +838,114 @@ impl ExprChecker<'_> {
                 self.resolver
                     .error_at(self.owner, id, "E212", "@flip conflicts with choreography");
             }
-            let mut variants = 1usize;
-            for skin in
-                crate::sema::component::collect_attached_skins(self.universe, self.owner.file, b, n)
-            {
-                if let Some(o) = skin.owner
+            let mut local_names = BTreeSet::new();
+            for param in b.params().values() {
+                if let Some(name) = b.text(param.name) {
+                    local_names.insert(name);
+                }
+            }
+            for stmt in b.stmts() {
+                if let HirStmt::Binder(sym) = *stmt
+                    && let Some(name) = b.text(sym)
+                {
+                    local_names.insert(name);
+                }
+            }
+            for pat in b.patterns().values() {
+                if let HirPattern::Bind(sym) = *pat
+                    && let Some(name) = b.text(sym)
+                {
+                    local_names.insert(name);
+                }
+            }
+            let mut unshared_variants = 1usize;
+            let mut shared_axes = BTreeMap::<(String, TypeId), usize>::new();
+            for call in crate::sema::component::collect_attached_skin_calls(
+                self.universe,
+                self.owner.file,
+                b,
+                n,
+            ) {
+                if let Some(o) = call.skin.owner
                     && let Some((_, _, sb)) = self.universe.body(o)
                 {
-                    for p in sb.params().values() {
-                        if let Some(t) = p.ty
-                            && let Ok(t) =
-                                self.resolver
-                                    .resolve_hir_type(o, sb, t, &Default::default())
-                        {
-                            let size = match self
-                                .resolver
-                                .types
-                                .get(self.resolver.types.strip_option(t))
-                            {
-                                TypeKind::Nominal(d) => d.members.len(),
-                                TypeKind::Primitive(crate::sema::types::PrimitiveType::Bool) => 2,
+                    let mut positional = Vec::new();
+                    let mut named = BTreeMap::<&str, ExprId>::new();
+                    for arg in &call.args {
+                        match *arg {
+                            HirArg::Value(e) => positional.push(e),
+                            HirArg::Named(k, e) => {
+                                if let Some(name) = b.text(k) {
+                                    named.insert(name, e);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    for (idx, p) in sb.params().values().iter().enumerate() {
+                        let Some(t) = p.ty else { continue };
+                        let Ok(t) = self
+                            .resolver
+                            .resolve_hir_type(o, sb, t, &Default::default())
+                        else {
+                            continue;
+                        };
+                        let base_ty = self.resolver.types.strip_option(t);
+                        let (size, is_nominal_enum, is_bool) =
+                            match self.resolver.types.get(base_ty) {
+                                TypeKind::Nominal(d)
+                                    if matches!(
+                                        d.kind,
+                                        crate::sema::types::NominalKind::Enum
+                                            | crate::sema::types::NominalKind::PreludeEnum
+                                    ) && !d.members.is_empty()
+                                        && d.members
+                                            .iter()
+                                            .all(|(_, payload)| payload.is_none()) =>
+                                {
+                                    (d.members.len(), true, false)
+                                }
+                                TypeKind::Primitive(crate::sema::types::PrimitiveType::Bool) => {
+                                    (2, false, true)
+                                }
                                 _ => continue,
                             };
-                            variants = variants.saturating_mul(
-                                size + usize::from(self.resolver.types.is_option(t)),
-                            );
+                        let axis_size = size + usize::from(self.resolver.types.is_option(t));
+                        let bound = sb
+                            .text(p.name)
+                            .and_then(|name| named.get(name).copied())
+                            .or_else(|| positional.get(idx).copied());
+                        if let Some(arg_expr) = bound {
+                            let arg_expr = unwrap_group(b, arg_expr);
+                            if is_constant_discrete_arg(
+                                self.universe,
+                                self.owner.file,
+                                b,
+                                arg_expr,
+                                is_nominal_enum,
+                                &local_names,
+                            ) {
+                                continue;
+                            }
+                            if let Some(key) = skin_axis_key(
+                                b,
+                                arg_expr,
+                                is_bool,
+                                call.arm_scope,
+                                &call.arm_locals,
+                            ) {
+                                let entry = shared_axes.entry((key, base_ty)).or_insert(axis_size);
+                                *entry = (*entry).max(axis_size);
+                                continue;
+                            }
                         }
+                        unshared_variants = unshared_variants.saturating_mul(axis_size);
                     }
                 }
             }
+            let variants = shared_axes
+                .values()
+                .fold(unshared_variants, |acc, &axis| acc.saturating_mul(axis));
             if variants > 64 {
                 self.resolver.error_at(
                     self.owner,

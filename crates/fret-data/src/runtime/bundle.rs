@@ -527,6 +527,10 @@ impl FretBundle {
         )
     }
 
+    pub(in crate::runtime) fn owner_uses_has_slot(&self, owner: u16) -> bool {
+        self.0.verified.dags.owner_uses_has_slot(owner)
+    }
+
     pub(super) fn reads_scroll_queries(&self) -> bool {
         self.0.verified.dags.reads_scroll_queries
     }

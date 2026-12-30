@@ -595,8 +595,15 @@ impl ExprChecker<'_> {
                     )
             }
             "dense" | "selectable" => numeric.is_some(),
-            "opacity" | "role" | "cursor" | "ime_purpose" | "font_size" | "line_height"
-            | "letter_spacing" => boolean,
+            "opacity"
+            | "role"
+            | "cursor"
+            | "ime_purpose"
+            | "font_size"
+            | "line_height"
+            | "letter_spacing"
+            | "text_decoration_thickness"
+            | "text_underline_offset" => boolean,
             "max_lines" => numeric.is_some_and(|(v, _)| v < 1. || v.fract() != 0.),
             "min_lines" => {
                 numeric.is_some_and(|(v, _)| !(1.0..=64.0).contains(&v) || v.fract() != 0.)
@@ -693,7 +700,13 @@ impl ExprChecker<'_> {
                         } else {
                             matches!(
                                 key,
-                                "display" | "font_style" | "sampling" | "mask" | "blend_mode"
+                                "display"
+                                    | "font_style"
+                                    | "sampling"
+                                    | "mask"
+                                    | "blend_mode"
+                                    | "text_decoration"
+                                    | "text_decoration_style"
                             )
                         }
                     }

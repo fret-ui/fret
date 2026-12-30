@@ -138,7 +138,8 @@ never steals clicks or focus from enclosing triggers.
 - **Corners, `@item_group`, and clipping.** Prefer paint-domain `radius:
   .concentric` / `.parent_radius` (resolved in a `16 B` preorder paint stack
   using `max(0, parent_corner - min(border_h + pad_h, border_v + pad_v))` per
-  corner, with optional per-corner overrides like `radius_start: 4dp`) and
+  corner, with optional per-corner overrides like `radius_start: 4dp` and
+  automatic `corner_smoothing` inheritance unless explicitly overridden) and
   logical edge-pair radii (`radius_start`, `radius_end`, `radius_top`,
   `radius_bottom`) instead of hand-subtracting nested corner radii. Use pure
   `@item_group` on joined strips (`ButtonGroup`, `ToggleGroup`) to drive
@@ -149,6 +150,13 @@ never steals clicks or focus from enclosing triggers.
   surviving as hardcoded `999dp`/`9999dp` literals. Check flush children at
   rounded corners. A popup search header flush with the outer contour uses a
   bottom divider and shares the panel's exposed corners.
+- **Loading focus & native text decoration.** Loading buttons (`Button(loading:
+  true)` / `HoldButton(loading: true)`) retain keyboard focus via
+  `focus_when_disabled = true` (when not authored `disabled`) while suppressing
+  activation so screen readers can announce `busy` + `aria-disabled` without
+  dropping focus. Link-style triggers use native `text_decoration: .underline`
+  and `text_underline_offset` (inherited from container skins to child text
+  leaves) instead of bottom-border hacks.
 - **Desktop-first conventions.** Buttons, tabs, checkboxes, and dense workbench
   controls use the `default` arrow cursor; reserve the `pointer` hand cursor
   for navigation links. Never hide critical actions behind hover-only

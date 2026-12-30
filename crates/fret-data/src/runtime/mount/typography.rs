@@ -3,7 +3,7 @@
 use fret_core::{
     layout::Length,
     runtime::{LayoutNodeFlags as Flags, MetricField::Literal, TextMetrics},
-    text::{Alignment, FontStyle, OverflowWrap, TextShadow, TextStroke},
+    text::{Alignment, FontStyle, OverflowWrap, TextDecorationOverride, TextShadow, TextStroke},
 };
 use fret_loader::{SafeBytes, SectionKind, TextStyleTokenSlots, blake3_64, schema::BuiltinProp};
 use smol_str::SmolStr;
@@ -44,6 +44,7 @@ pub(super) struct Typography {
     pub(super) shadow: Option<TextShadow>,
     pub(super) shadow_blur: f32,
     pub(super) gradient: Option<vm::GradientValue>,
+    pub(super) decoration: TextDecorationOverride,
     names: [Option<Option<SmolStr>>; 2],
 }
 
@@ -56,6 +57,7 @@ impl Typography {
                 super::paint::gradient_paint(value, fret_render::GradientColorSpace::Linear)
             }),
         );
+        tree.set_node_text_decoration(id, (!self.decoration.is_empty()).then_some(self.decoration));
     }
 
     pub(super) fn pooled(

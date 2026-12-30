@@ -397,7 +397,7 @@ fn backdrop_blur_covers_the_squircle_shoulders_on_both_backends() {
     for (name, corner_smoothing) in [("round", 0.0), ("squircle", 0.6)] {
         tree.node_mut(card)
             .unwrap()
-            .edit_style(|style| style.corner_smoothing = corner_smoothing)
+            .edit_style(|style| style.corner_smoothing = Some(corner_smoothing))
             .unwrap();
         extract_draw_list(&tree, root, &mut text, &mut cache, 1.0, &mut list);
         let (actual, expected) = render_pair(&gpu, &mut renderer, &mut state, &list);

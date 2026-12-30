@@ -2116,3 +2116,130 @@ fn keyed_lookup_is_pure_and_requires_exact_operands() {
         }
     }
 }
+
+#[test]
+fn op_has_slot_is_app_component_only_and_rejects_malformed_shapes() {
+    let valid_op = [enc_op(
+        OP_HAS_SLOT,
+        false,
+        false,
+        false,
+        TY_BOOL_ID,
+        7,
+        0,
+        0,
+    )];
+    let ok = verify_single_flat_expr_dag(
+        valid_op.as_flattened(),
+        DagVerification {
+            role: BundleRole::App,
+            owner_kind: DagOwnerKind::AppComponent,
+            allow_mod_hdr_headroom: false,
+            expected_result_ty_id: TY_BOOL_ID,
+        },
+        &FixtureTypes,
+        |op, _, _| (op == OP_HAS_SLOT).then_some(TY_BOOL_ID),
+        |_, _, _, _| None,
+    );
+    assert!(
+        ok.is_ok(),
+        "valid OP_HAS_SLOT in AppComponent failed: {ok:?}"
+    );
+
+    for (role, owner_kind, expected_err) in [
+        (
+            BundleRole::Mod,
+            DagOwnerKind::ModOverride,
+            LoadError::ModForbiddenBinarySection,
+        ),
+        (
+            BundleRole::Mod,
+            DagOwnerKind::ModSkin,
+            LoadError::ModForbiddenBinarySection,
+        ),
+        (
+            BundleRole::App,
+            DagOwnerKind::AppSkin,
+            LoadError::InvalidExprDagTopology,
+        ),
+    ] {
+        let err = verify_single_flat_expr_dag(
+            valid_op.as_flattened(),
+            DagVerification {
+                role,
+                owner_kind,
+                allow_mod_hdr_headroom: false,
+                expected_result_ty_id: TY_BOOL_ID,
+            },
+            &FixtureTypes,
+            |op, _, _| (op == OP_HAS_SLOT).then_some(TY_BOOL_ID),
+            |_, _, _, _| None,
+        )
+        .unwrap_err();
+        assert_eq!(err, expected_err, "unexpected error for {owner_kind:?}");
+    }
+
+    for (ops, source_ty) in [
+        (
+            [enc_op(OP_HAS_SLOT, true, false, false, TY_BOOL_ID, 0, 0, 0)],
+            Some(TY_BOOL_ID),
+        ),
+        (
+            [enc_op(
+                OP_HAS_SLOT,
+                false,
+                false,
+                false,
+                TY_BOOL_ID,
+                7,
+                0,
+                1,
+            )],
+            Some(TY_BOOL_ID),
+        ),
+        (
+            [enc_op(
+                OP_HAS_SLOT,
+                false,
+                false,
+                false,
+                TY_BOOL_ID,
+                7,
+                0,
+                0,
+            )],
+            Some(TY_INT_ID),
+        ),
+        (
+            [enc_op(
+                OP_HAS_SLOT,
+                false,
+                false,
+                false,
+                TY_BOOL_ID,
+                7,
+                0,
+                0,
+            )],
+            None,
+        ),
+    ] {
+        let err = verify_single_flat_expr_dag(
+            ops.as_flattened(),
+            DagVerification {
+                role: BundleRole::App,
+                owner_kind: DagOwnerKind::AppComponent,
+                allow_mod_hdr_headroom: false,
+                expected_result_ty_id: TY_BOOL_ID,
+            },
+            &FixtureTypes,
+            |op, _, _| (op == OP_HAS_SLOT).then_some(source_ty).flatten(),
+            |_, _, _, _| None,
+        );
+        assert_eq!(
+            err,
+            Err(LoadError::InvalidExprDagTopology),
+            "malformed OP_HAS_SLOT must fail closed"
+        );
+    }
+}
