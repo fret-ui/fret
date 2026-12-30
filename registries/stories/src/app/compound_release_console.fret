@@ -1,4 +1,4 @@
-// fret-story {"schema": 1, "title": "Compound release console", "symbols": ["SidebarProvider", "Sidebar", "SidebarHeader", "SidebarContent", "SidebarFooter", "SidebarGroup", "SidebarGroupLabel", "SidebarMenu", "SidebarMenuItem", "SidebarMenuButton", "SidebarTrigger", "SidebarInset", "FieldRoot", "FieldLabel", "FieldDescription", "FieldError", "FieldContent", "FieldSeparator", "InputGroup", "InputGroupAddon", "InputGroupButton", "InputGroupText", "InputGroupInput", "BreadcrumbRoot", "BreadcrumbList", "BreadcrumbItem", "BreadcrumbLink", "BreadcrumbPage", "BreadcrumbSeparator", "BreadcrumbEllipsis", "PaginationRoot", "PaginationContent", "PaginationItem", "PaginationLink", "PaginationPrevious", "PaginationNext", "PaginationEllipsis", "CheckboxGroupRoot", "CheckboxGroupSelectAll", "CheckboxGroupItem", "SegmentedControlRoot", "SegmentedControlItem", "AlertRoot", "AlertTitle", "AlertDescription", "AlertAction", "EmptyRoot", "EmptyHeader", "EmptyMedia", "EmptyTitle", "EmptyDescription", "EmptyContent", "StepperRoot", "StepperItem", "StepperTrigger", "StepperIndicator", "StepperTitle", "StepperDescription", "StepperSeparator", "AvatarRoot", "AvatarImage", "AvatarFallback", "AvatarBadge", "AvatarGroup", "AvatarGroupCount"], "viewport": [1120, 820]}
+// fret-story {"schema": 1, "title": "Compound release console", "symbols": ["SidebarProvider", "Sidebar", "SidebarHeader", "SidebarContent", "SidebarFooter", "SidebarGroup", "SidebarGroupLabel", "SidebarMenu", "SidebarMenuItem", "SidebarMenuButton", "SidebarTrigger", "SidebarInset", "FieldRoot", "FieldLabel", "FieldDescription", "FieldError", "FieldContent", "FieldSeparator", "InputGroup", "InputGroupAddon", "InputGroupButton", "InputGroupText", "InputGroupInput", "InputGroupTextarea", "BreadcrumbRoot", "BreadcrumbList", "BreadcrumbItem", "BreadcrumbLink", "BreadcrumbPage", "BreadcrumbSeparator", "BreadcrumbEllipsis", "PaginationRoot", "PaginationContent", "PaginationItem", "PaginationLink", "PaginationPrevious", "PaginationNext", "PaginationEllipsis", "CheckboxGroupRoot", "CheckboxGroupSelectAll", "CheckboxGroupItem", "SegmentedControlRoot", "SegmentedControlItem", "AlertRoot", "AlertTitle", "AlertDescription", "AlertAction", "EmptyRoot", "EmptyHeader", "EmptyMedia", "EmptyTitle", "EmptyDescription", "EmptyContent", "StepperRoot", "StepperItem", "StepperTrigger", "StepperIndicator", "StepperTitle", "StepperDescription", "StepperSeparator", "AvatarRoot", "AvatarImage", "AvatarFallback", "AvatarBadge", "AvatarGroup", "AvatarGroupCount"], "viewport": [1120, 820]}
 @fret(1)
 @story("app.compound-release-console")
 
@@ -225,24 +225,30 @@ export component Story() {
                                     app::FieldLabel(label: "Subdomain", required: true)
                                     app::FieldContent() {
                                         app::InputGroup(invalid: domain_invalid, direction: .ltr) {
-                                            app::InputGroupAddon(align: .InlineStart) {
-                                                app::InputGroupText(label: "https://")
+                                            fill prefix {
+                                                app::InputGroupAddon(align: .InlineStart) {
+                                                    app::InputGroupText(label: "https://")
+                                                }
                                             }
-                                            app::InputGroupInput(
-                                                key: "domain_input",
-                                                value <=> domain,
-                                                placeholder: "workspace",
-                                                invalid: domain_invalid,
-                                            )
-                                            app::InputGroupAddon(align: .InlineEnd) {
-                                                app::InputGroupText(label: ".fret.dev")
-                                                app::InputGroupButton(
-                                                    key: "domain_clear",
-                                                    label: "Reset",
-                                                    variant: .Ghost,
-                                                    size: .Xs,
-                                                ) {
-                                                    on activate => emit write_intent(domain, "")
+                                            fill {
+                                                app::InputGroupInput(
+                                                    key: "domain_input",
+                                                    value <=> domain,
+                                                    placeholder: "workspace",
+                                                    invalid: domain_invalid,
+                                                )
+                                            }
+                                            fill suffix {
+                                                app::InputGroupAddon(align: .InlineEnd) {
+                                                    app::InputGroupText(label: ".fret.dev")
+                                                    app::InputGroupButton(
+                                                        key: "domain_clear",
+                                                        label: "Reset",
+                                                        variant: .Ghost,
+                                                        size: .Xs,
+                                                    ) {
+                                                        on activate => emit write_intent(domain, "")
+                                                    }
                                                 }
                                             }
                                         }
@@ -251,6 +257,17 @@ export component Story() {
                                         )
                                         if domain_invalid {
                                             app::FieldError(message: "Subdomain is required.")
+                                        }
+                                    }
+                                }
+                                app::FieldRoot(label: "Release summary") {
+                                    app::FieldLabel(label: "Release summary")
+                                    app::FieldContent() {
+                                        app::InputGroup(orientation: .Vertical) {
+                                            app::InputGroupTextarea(
+                                                default_value: "Prepared release notes.",
+                                                placeholder: "Add release notes",
+                                            )
                                         }
                                     }
                                 }

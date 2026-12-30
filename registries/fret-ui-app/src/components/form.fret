@@ -1,13 +1,39 @@
 @fret(1)
-import { AppTokens } from "../themes/light.fret"
+import { AppTokens, motion_instant } from "../themes/light.fret"
 
 import { AppTextSkin, action_button_height } from "./chrome.fret"
 
-import { ActionButtonSkin, ButtonInkSkin } from "./button.fret"
+import { ActionButtonSkin, ButtonVariant } from "./button.fret"
 
 import { FieldMessageMode, form_message_mode } from "./field.fret"
 
 const click_cue: AssetRef<Cue> = "cues/click.wav"
+
+export skin FormSkin {
+    ...AppTextSkin
+    w: 100%
+    gap: 20dp
+}
+
+export skin FormActionsSkin {
+    w: 100%
+    distribute: .end
+    align_y: .center
+    gap: $AppTokens.space.sm
+}
+
+skin FormActionSkin(variant: ButtonVariant, coarse: Bool) {
+    ...ActionButtonSkin(variant: variant)
+    w: clamp(88dp, .fit, 100%)
+    h: clamp(action_button_height(coarse), .fit, .unbounded)
+    when !.high_contrast && !.reduced_motion {
+        @transition(prop: .y, duration: $AppTokens.motion.normal, curve: .ease_out)
+        when .pressed {
+            transform: { y: 1px }
+            @transition(prop: .y, duration: motion_instant, curve: .linear)
+        }
+    }
+}
 
 export component Form(
     label: String = "",
@@ -25,57 +51,53 @@ export component Form(
     let resolved_mode: FieldMessageMode? = message_mode ?? (show_submit ? .Reserve : null)
     col(
         key: "form",
-        w: 100%,
-        gap: $AppTokens.space.xl,
-        skin: AppTextSkin,
+        skin: FormSkin,
+        a11y_label: label,
         ...root,
         disabled: disabled,
         cue_asset: click_cue,
         cue_haptic: .light,
-        a11y_label: label,
     ) as export part root: Skin<Layout, Paint> {
         provide form_message_mode: resolved_mode
         on submit => emit self::submit()
         on reset => emit self::reset()
-        if show_label {
-            col(display: .contents) @wire(headless::Form::Label) {
+        if show_label && has_slot(label) {
+            col(w: 100%)
+                @wire(headless::Form::Label)
+                as export part label: Skin<Paint, Typography> {
                 slot label
             }
         }
         slot
-        flow(
-            w: 100%,
-            dir: .row,
-            wrap: true,
-            distribute: .end,
-            gap: 8dp,
-            display: show_submit || show_reset ? .auto : .contents,
-        ) {
-            slot reset {
-                if show_reset {
-                    row &reset_button(
-                        skin: ActionButtonSkin(variant: .Outline),
-                        h: clamp(action_button_height($env.pointer_coarse), .fit, 80dp),
-                        a11y_label: reset_label,
-                        disabled: disabled,
-                    ) @wire(headless::Form::Reset) as export part reset: Skin<Paint, Typography> {
-                        text(reset_label, skin: ButtonInkSkin(variant: .Outline))
-                            @visual_from(&reset_button, .disabled)
+        if show_submit || show_reset || has_slot(reset) || has_slot(submit) {
+            flow(dir: .row, wrap: true, skin: FormActionsSkin)
+                as export part actions: Skin<Layout, Paint> {
+                slot reset {
+                    if show_reset {
+                        row(
+                            key: "reset_button",
+                            skin: FormActionSkin(variant: .Outline, coarse: $env.pointer_coarse),
+                            a11y_label: reset_label,
+                            disabled: disabled,
+                        )
+                            @wire(headless::Form::Reset)
+                            as export part reset: Skin<Paint, Typography> {
+                            text(reset_label, text_align: .center, overflow_wrap: .anywhere)
+                        }
                     }
                 }
-            }
-            slot submit {
-                if show_submit {
-                    row &submit_button(
-                        skin: ActionButtonSkin,
-                        h: clamp(action_button_height($env.pointer_coarse), .fit, 80dp),
-                        a11y_label: submit_label,
-                        disabled: disabled,
-                    )
-                        @wire(headless::Form::Trigger)
-                        as export part trigger: Skin<Paint, Typography> {
-                        text(submit_label, skin: ButtonInkSkin(variant: .Solid))
-                            @visual_from(&submit_button, .disabled)
+                slot submit {
+                    if show_submit {
+                        row(
+                            key: "submit_button",
+                            skin: FormActionSkin(variant: .Solid, coarse: $env.pointer_coarse),
+                            a11y_label: submit_label,
+                            disabled: disabled,
+                        )
+                            @wire(headless::Form::Trigger)
+                            as export part trigger: Skin<Paint, Typography> {
+                            text(submit_label, text_align: .center, overflow_wrap: .anywhere)
+                        }
                     }
                 }
             }

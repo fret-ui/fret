@@ -15,7 +15,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use fret_cpu::{CpuFrameStats, CpuPixelFormat, CpuRenderError, CpuTarget, CpuUiRenderer};
 #[cfg(feature = "golden")]
 use fret_render::MaterialId;
-use fret_render::{Color, DamageRegion, Rect};
+use fret_render::{Color, DamageRegion, DrawCmd, GlyphRunSource, Rect};
 #[cfg(feature = "golden")]
 use fret_wgpu::{
     FrameStats, MaterialDesc, PassTargetKey, ReadbackError, RenderSlotCall, Rgba8Readback,
@@ -394,6 +394,42 @@ impl CpuGoldenRenderer {
             bytes: vec![0; image_len([width, height])?],
         };
         let stats = self.redraw(tester, &mut image, DamageRegion::FULL)?;
+        Ok(CpuCapture { image, stats })
+    }
+
+    /// Captures the rendered backdrop without text glyph runs so pixel-based WCAG
+    /// contrast checks sample true rendered surfaces without anti-aliased glyph ink
+    /// contaminating tight cap-height text boxes.
+    pub fn capture_backdrop(&mut self, tester: &FretTester) -> Result<CpuCapture, GoldenError> {
+        let (_, size @ [width, height]) = capture_viewport(tester)?;
+        let mut image = RgbaImage {
+            size,
+            bytes: vec![0; image_len([width, height])?],
+        };
+        let mut backdrop_list = tester.draw_list().clone();
+        for cmd in backdrop_list.commands_mut() {
+            if let DrawCmd::GlyphRun {
+                source:
+                    GlyphRunSource::Text { count, .. } | GlyphRunSource::PrivateText { count, .. },
+                ..
+            } = cmd
+            {
+                *count = 0;
+            }
+        }
+        let stats = self.0.render(
+            &backdrop_list,
+            CpuTarget {
+                pixels: &mut image.bytes,
+                width,
+                height,
+                stride: width as usize * 4,
+                format: CpuPixelFormat::Rgba8Srgb,
+                scale_factor: tester.scale_factor(),
+            },
+            DamageRegion::FULL,
+            &tester.text,
+        )?;
         Ok(CpuCapture { image, stats })
     }
 

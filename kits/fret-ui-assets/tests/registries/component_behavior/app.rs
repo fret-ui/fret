@@ -302,12 +302,23 @@ Field(label: "Name", description: "Use a short name", error: error, disabled: di
         );
     }
     let palette = registry_palette("app", "light");
-    let feedback = [keyed(&ui, "field_label"), keyed(&ui, "field_hint")];
+    let field_label = keyed(&ui, "field_label");
+    let field_hint = keyed(&ui, "field_hint");
+    let field_error = keyed(&ui, "field_error");
+    assert_eq!(
+        ui.tree.style(field_label).unwrap().text_color,
+        palette("$status.danger")
+    );
+    assert_eq!(
+        ui.tree.style(field_error).unwrap().text_color,
+        palette("$status.danger")
+    );
+    assert_eq!(
+        ui.tree.style(field_hint).unwrap().text_color,
+        palette("$text.muted")
+    );
+    let feedback = [field_label, field_hint];
     for part in feedback {
-        assert_eq!(
-            ui.tree.style(part).unwrap().text_color,
-            palette("$status.danger")
-        );
         assert!(
             !ui.tree
                 .semantic_flags(part)

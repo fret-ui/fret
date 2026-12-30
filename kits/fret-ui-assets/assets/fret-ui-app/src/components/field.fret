@@ -30,25 +30,45 @@ export(package) skin SingleLineEditorInk(coarse: Bool = false) {
 
 export skin FieldSkin(invalid: Bool = false) {
     ...EditorInk
-    h: clamp($AppDensityTokens.control.height, .fit, 88dp)
+    let danger_halo = with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha)
+    h: clamp(max($AppDensityTokens.control.height, 1.75rem), .fit, 88dp)
     pad_x: $AppDensityTokens.control.pad_x + 4dp
-    pad_y: $AppTokens.space.xs
+    pad_y: 0.25rem
     radius: radii::radius_lg()
+    corner_smoothing: radii::radius_smoothing()
     bg: $AppTokens.surface.input
     bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     border: { width: 1px, color: $AppTokens.border.input }
     @transition(prop: .border_color, duration: $AppTokens.motion.border, curve: .ease_out)
-    when .hover && !.focused {
-        border_color: mix_color($AppTokens.border.input, $AppTokens.border.strong, 0.25)
-        when .high_contrast { border_color: $AppTokens.border.strong }
-    }
     when invalid || .invalid {
-        border_color: $AppTokens.status.danger;
-        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+        border_color: $AppTokens.status.danger
+        // Reserve the outline for focus so a validation halo never hides keyboard navigation.
+        when .focused {
+            outline: { width: $AppTokens.focus.halo_width, color: danger_halo }
+            // Light surfaces need a stronger keyboard cue than the translucent error tint.
+            when .focus_visible_within {
+                outline: {
+                    width: $AppTokens.focus.halo_width,
+                    color: $AppTokens.surface.dark ? danger_halo : with_alpha(
+                        $AppTokens.status.danger,
+                        0.8,
+                    ),
+                }
+            }
+            when .high_contrast {
+                outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.status.danger }
+            }
+        }
+        else {
+            when !.high_contrast {
+                box_shadow: {
+                    spread: $AppTokens.focus.halo_width - $AppTokens.space.hairline,
+                    color: danger_halo,
+                }
+            }
+        }
     }
-    when .readonly { bg: mix_color($AppTokens.surface.input, $AppTokens.surface.hover, 0.65) }
-    when .focused {
-        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    else when .focused {
         border_color: $AppTokens.focus.edge_color
         outline: {
             width: $AppTokens.focus.halo_width,
@@ -57,50 +77,93 @@ export skin FieldSkin(invalid: Bool = false) {
         when .high_contrast {
             outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
         }
-        when invalid || .invalid {
-            border_color: $AppTokens.status.danger
-            outline: {
-                width: $AppTokens.focus.halo_width,
-                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha),
-            }
-            when .high_contrast {
-                outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.status.danger }
-            }
-        }
     }
+    else when .hover {
+        border_color: mix_color($AppTokens.border.input, $AppTokens.border.strong, 0.25)
+        when .high_contrast { border_color: $AppTokens.border.strong }
+    }
+    when .focused || invalid || .invalid || .high_contrast || .reduced_motion {
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+    when .readonly { bg: mix_color($AppTokens.surface.input, $AppTokens.surface.hover, 0.65) }
     when .disabled {
-        bg: mix_color($AppTokens.surface.input, $AppTokens.surface.elevated, 0.25)
+        bg: mix_color($AppTokens.surface.input, $AppTokens.surface.elevated, 0.8)
         when .high_contrast { border_style: .dashed }
     }
+}
+
+export skin FieldRootSkin {
+    ...AppTextSkin
+    text_style: $AppTokens.font.body
+    gap: $AppTokens.space.sm
+}
+
+export skin FieldLabelSkin(invalid: Bool = false, disabled: Bool = false) {
+    font_size: $AppTokens.font.size_md
+    font_weight: 500
+    line_height: 1.4x
+    color: $AppTokens.text.primary
+    when invalid || .invalid { color: $AppTokens.status.danger_ink }
+    when disabled || .disabled { color: $AppTokens.text.disabled }
+}
+
+export skin FieldDescriptionSkin(disabled: Bool = false) {
+    color: $AppTokens.text.muted
+    font_size: $AppTokens.font.size_md
+    line_height: 1.5x
+    when disabled || .disabled { color: $AppTokens.text.disabled }
+}
+
+export skin FieldErrorSkin {
+    color: $AppTokens.status.danger_ink
+    font_size: $AppTokens.font.size_md
+    line_height: 1.4x
+    gap: $AppTokens.space.xs
+}
+
+export skin FieldSeparatorSkin {
+    align_y: .center
+    gap: $AppTokens.space.sm
+    color: $AppTokens.text.muted
+    font_size: $AppTokens.font.size_md
+}
+
+skin FieldRuleSkin {
+    w: 1fr
+    h: $AppTokens.space.hairline
+    bg: $AppTokens.border.subtle
 }
 
 export component Field(
     label: String = t("fret-ui-app-text"),
     description: String = "",
     error: String = "",
+    invalid: Bool = false,
     disabled: Bool = false,
     required: Bool = false,
     required_message: String = "",
     message_mode: FieldMessageMode? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Field {
+    event change(String)
     consume form_message_mode as inherited_mode
     let resolved_mode = message_mode ?? inherited_mode ?? .Auto
     let has_error = error != ""
+    let is_invalid = invalid || has_error
+    let show_runtime_error = !invalid || has_error || has_slot(error) || required || resolved_mode == .Reserve
     let replace_hint = resolved_mode == .ReplaceHint
     let hide_hint = replace_hint && has_error
     col &field(
         key: "field",
         w: 100%,
-        gap: $AppTokens.space.xs,
-        skin: AppTextSkin,
-        text_style: $AppTokens.font.body,
-        aria_invalid: has_error,
+        skin: FieldRootSkin,
+        aria_invalid: is_invalid,
         ...root,
         a11y_label: label,
         disabled: disabled,
         required: required,
         required_message: required_message == "" ? t("fret-ui-app-field-required") : required_message,
+        valid: invalid ? false : null,
         error: error,
         labelled_by: label != "" ? &field_label : null,
         described_by: description != "" && !hide_hint ? &field_hint : (
@@ -108,51 +171,51 @@ export component Field(
         ),
         aria_errormessage: has_error ? &field_error : null,
     ) as export part root: Skin<Layout, Paint, Typography> {
-        when has_error { aria_invalid: true }
+        on change(value: next) => emit self::change(next)
+        when is_invalid { aria_invalid: true }
         when .invalid {
             aria_errormessage: &field_error
             when replace_hint || description == "" { described_by: &field_error }
         }
         if label != "" {
-            text &field_label(label, key: "field_label", font_weight: 500, overflow_wrap: .anywhere)
+            text &field_label(
+                label,
+                key: "field_label",
+                skin: FieldLabelSkin(invalid: is_invalid),
+                overflow_wrap: .anywhere,
+            )
                 @wire(headless::Field::Label)
                 as export part label: Skin<Paint, Typography>
-                @visual_from(&field, .invalid, .disabled) {
-                when .invalid { color: $AppTokens.status.danger_ink }
-                when .disabled { color: $AppTokens.text.disabled }
-            }
+                @visual_from(&field, .invalid, .disabled)
         }
-        col(w: 100%) @wire(headless::Field::Input) as export part input: Skin<Paint> {
-            slot(invalid: has_error)
+        col(w: 100%, display: has_slot() ? .auto : .none)
+            @wire(headless::Field::Input)
+            as export part input: Skin<Paint> {
+            slot(invalid: is_invalid)
         }
         if description != "" {
             text &field_hint(
                 description,
                 key: "field_hint",
                 display: hide_hint ? .none : .auto,
-                color: $AppTokens.text.secondary,
-                font_size: $AppTokens.font.size_md,
+                skin: FieldDescriptionSkin,
                 overflow_wrap: .anywhere,
                 selectable: true,
             )
                 as export part description: Skin<Paint, Typography>
                 @visual_from(&field, .invalid, .disabled) {
-                when .invalid { color: $AppTokens.status.danger_ink }
                 when replace_hint && .invalid { display: .none }
-                when .disabled { color: $AppTokens.text.disabled }
             }
         }
         col(w: 100%, display: resolved_mode == .Reserve || has_error ? .auto : .none)
             @visual_from(&field, .invalid) {
-            when .invalid { display: .auto }
+            when show_runtime_error && .invalid { display: .auto }
             // Reserve the slot's layout space even when custom feedback spans multiple lines.
             col &field_error(
                 key: "field_error",
                 w: 100%,
                 h: clamp(1.375rem, .fit, .unbounded),
-                color: $AppTokens.status.danger_ink,
-                font_size: $AppTokens.font.size_md,
-                line_height: 1.2x,
+                skin: FieldErrorSkin,
                 role: .alert,
                 a11y_label: error,
                 opacity: has_error ? 1.0 : 0.0,
@@ -172,8 +235,6 @@ export component Field(
                         error,
                         key: description == "" ? "field_hint" : "field_error_text",
                         w: 100%,
-                        font_size: $AppTokens.font.size_md,
-                        line_height: 1.2x,
                         overflow_wrap: .anywhere,
                         selectable: true,
                     )
@@ -189,6 +250,8 @@ context field_invalid: Bool = false
 
 context field_disabled: Bool = false
 
+context field_required: Bool = false
+
 context field_orientation: LayoutOrientation = .Vertical
 
 export component FieldRoot(
@@ -201,6 +264,7 @@ export component FieldRoot(
     label: String = "",
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Field {
+    event change(String)
     let vertical = orientation == .Vertical
     let has_error = invalid || error != ""
     flow(
@@ -209,9 +273,7 @@ export component FieldRoot(
         wrap: false,
         w: 100%,
         align_y: vertical ? .stretch : .start,
-        gap: vertical ? $AppTokens.space.xs : $AppTokens.space.md,
-        skin: AppTextSkin,
-        text_style: $AppTokens.font.body,
+        skin: FieldRootSkin,
         a11y_label: label != "" ? label : null,
         aria_invalid: has_error,
         ...root,
@@ -221,8 +283,10 @@ export component FieldRoot(
         valid: invalid ? false : null,
         error: error,
     ) as export part root: Skin<Layout, Paint, Typography> {
+        on change(value: next) => emit self::change(next)
         provide field_invalid: has_error
         provide field_disabled: disabled
+        provide field_required: required
         provide field_orientation: orientation
         slot
     }
@@ -237,17 +301,17 @@ export component FieldLabel(
 ) wraps headless::Field::Label {
     consume field_invalid as ctx_invalid
     consume field_disabled as ctx_disabled
-    let is_invalid = invalid || ctx_invalid
-    let is_disabled = disabled || ctx_disabled
+    consume field_required as ctx_required
+    consume field_orientation as orientation
+    let show_required = required || ctx_required
     row(
         key: "field_label",
+        display: label != "" || has_slot() ? .auto : .none,
         w: clamp(0dp, .fit, 100%),
-        gap: $AppTokens.space.xs,
+        h: orientation == .Horizontal ? clamp($AppDensityTokens.control.height, .fit, .unbounded) : .fit,
+        gap: $AppTokens.space.sm,
         align_y: .center,
-        color: is_disabled ? $AppTokens.text.disabled : is_invalid ? $AppTokens.status.danger_ink : $AppTokens.text.primary,
-        font_size: $AppTokens.font.size_md,
-        font_weight: 500,
-        line_height: 1.4x,
+        skin: FieldLabelSkin(invalid: invalid || ctx_invalid, disabled: disabled || ctx_disabled),
         a11y_label: label != "" ? label : null,
         ...root,
     ) as export part label: Skin<Paint, Typography> {
@@ -256,7 +320,7 @@ export component FieldLabel(
                 text(label, overflow_wrap: .anywhere, a11y: .decorative)
             }
         }
-        if required {
+        if show_required {
             text("*", color: $AppTokens.status.danger_ink, a11y: .decorative)
         }
     }
@@ -267,7 +331,8 @@ export component FieldContent(...root: Props<Layout, Paint, Typography, A11y>) w
     col(
         key: "field_content",
         w: orientation == .Horizontal ? 1fr : 100%,
-        gap: $AppTokens.space.xs,
+        gap: 2dp,
+        display: has_slot() ? .auto : .none,
         ...root,
     ) as export part input: Skin<Layout, Paint, Typography> {
         slot
@@ -280,13 +345,11 @@ export component FieldDescription(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     consume field_disabled as ctx_disabled
-    let is_disabled = disabled || ctx_disabled
     col(
         key: "field_description",
         w: 100%,
-        color: is_disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
-        font_size: $AppTokens.font.size_sm,
-        line_height: 1.4x,
+        display: description != "" || has_slot() ? .auto : .none,
+        skin: FieldDescriptionSkin(disabled: disabled || ctx_disabled),
         ...root,
     ) as export part description: Skin<Paint, Typography> {
         slot {
@@ -302,17 +365,17 @@ export component FieldError(
     errors: List<String> = [],
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    let has_custom = message != "" || len(errors) > 0
+    // Only the automatic fallback belongs to the controller. Custom alerts stay live independently.
+    let has_custom = has_slot() || message != "" || len(errors) > 0
     col(
         key: "field_error",
         w: 100%,
-        gap: $AppTokens.space.xs,
-        color: $AppTokens.status.danger_ink,
-        font_size: $AppTokens.font.size_sm,
-        line_height: 1.4x,
+        skin: FieldErrorSkin,
+        display: has_custom ? .auto : .none,
         role: has_custom ? .alert : .auto,
         ...root,
-    ) as export part field_error: Skin<Paint, Typography> {
+    ) as export part field_error: Skin<Paint, Typography> @visual_from(&auto_error, .invalid) {
+        when .invalid { display: .auto }
         slot {
             if message != "" {
                 text(message, w: 100%, overflow_wrap: .anywhere, selectable: true)
@@ -321,8 +384,8 @@ export component FieldError(
                 text(errors[0], w: 100%, overflow_wrap: .anywhere, selectable: true)
                     as export part custom_error_text: Skin<Paint, Typography>
             } else if len(errors) > 1 {
-                col(w: 100%, gap: 2dp, role: .list) {
-                    for item in errors key item {
+                col(w: 100%, gap: $AppTokens.space.xs, role: .list) {
+                    for item, index in errors key f"{item}#{index}" {
                         text(
                             f"• {item}",
                             w: 100%,
@@ -333,7 +396,7 @@ export component FieldError(
                     }
                 }
             } else {
-                col(w: 100%, role: .alert)
+                col &auto_error(w: 100%, role: .alert)
                     @wire(headless::Field::Error)
                     as export part error: Skin<Paint, Typography> {
                     text(
@@ -355,25 +418,22 @@ export component FieldSeparator(
     label: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    let has_label = label != "" || has_slot()
     row(
         key: "field_separator",
         w: 100%,
-        h: .fit,
-        align_y: .center,
-        gap: label != "" ? $AppTokens.space.sm : 0dp,
+        skin: FieldSeparatorSkin,
         role: .separator,
         aria_orientation: .horizontal,
         ...root,
     ) as export part separator: Skin<Paint, Typography> {
-        frame(w: 1fr, h: 1px, bg: $AppTokens.border.subtle, a11y: .decorative)
-            as export part line: Skin<Paint>
-        slot {
-            if label != "" {
-                text(label, color: $AppTokens.text.muted, font_size: $AppTokens.font.size_xs)
+        frame(skin: FieldRuleSkin, a11y: .decorative) as export part line: Skin<Paint>
+        if has_label {
+            slot {
+                text(label, overflow_wrap: .anywhere)
                     as export part separator_label: Skin<Paint, Typography>
             }
+            frame(skin: FieldRuleSkin, a11y: .decorative) as export part line: Skin<Paint>
         }
-        frame(w: 1fr, h: 1px, bg: $AppTokens.border.subtle, a11y: .decorative)
-            as export part line: Skin<Paint>
     }
 }

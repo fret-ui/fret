@@ -1,28 +1,83 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppTextSkin } from "./chrome.fret"
 
+export enum FieldLegendVariant { Legend, Label }
+
+export skin FieldsetSkin(bordered: Bool = false) {
+    ...AppTextSkin
+    gap: $AppTokens.space.lg
+    when bordered {
+        pad: $AppTokens.space.lg
+        radius: radii::radius_lg()
+        corner_smoothing: radii::radius_smoothing()
+        border: { width: 1px, color: $AppTokens.border.ring }
+        when .invalid { border_color: $AppTokens.status.danger }
+        when .high_contrast { border_color: $AppTokens.border.strong }
+    }
+}
+
+export skin FieldsetLegendSkin(
+    variant: FieldLegendVariant = .Legend,
+    has_description: Bool = false,
+) {
+    // Nova cancels the legend margin when a description immediately follows.
+    margin_bottom: has_description && variant == .Legend ? 0dp : 6dp
+    font_weight: 500
+    font_size: match variant {
+        .Legend => $AppTokens.font.size_lg,
+        .Label => $AppTokens.font.size_md,
+    }
+    line_height: 1.5x
+    text_align: .start
+}
+
 export component Fieldset(
     label: String = "",
     disabled: Bool = false,
+    description: String = "",
+    legend_variant: FieldLegendVariant = .Legend,
+    bordered: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Fieldset {
+    let has_legend = label != "" || has_slot(legend)
+    let has_description = description != "" || has_slot(description)
     col &fieldset(
         w: 100%,
-        gap: $AppTokens.space.sm,
-        skin: AppTextSkin,
+        skin: FieldsetSkin(bordered: bordered),
+        a11y_label: label != "" ? label : null,
+        described_by: has_description ? &hint : null,
         ...root,
-        a11y_label: label,
         disabled: disabled,
     ) as export part root: Skin<Layout, Paint, Typography> {
-        if label != "" {
-            text(label, font_weight: 600, overflow_wrap: .anywhere)
-                @wire(headless::Fieldset::Label)
-                as export part label: Skin<Paint, Typography>
-                @visual_from(&fieldset, .invalid, .disabled) {
-                when .invalid { color: $AppTokens.status.danger_ink }
-                when .disabled { color: $AppTokens.text.disabled }
+        if has_legend {
+            row(
+                w: 100%,
+                skin: FieldsetLegendSkin(variant: legend_variant, has_description: has_description),
+            ) @wire(headless::Fieldset::Label) as export part label: Skin<Paint, Typography> {
+                when &fieldset.invalid { color: $AppTokens.status.danger_ink }
+                when &fieldset.disabled { color: $AppTokens.text.disabled }
+                slot legend {
+                    text(label, w: 100%, overflow_wrap: .anywhere)
+                }
+            }
+        }
+        if has_description {
+            col &hint(
+                w: 100%,
+                color: $AppTokens.text.muted,
+                font_size: $AppTokens.font.size_md,
+                font_weight: 400,
+                line_height: 1.5x,
+                text_align: .start,
+            ) as export part description: Skin<Paint, Typography> {
+                when &fieldset.disabled { color: $AppTokens.text.disabled }
+                slot description {
+                    text(description, w: 100%, overflow_wrap: .anywhere, selectable: true)
+                }
             }
         }
         slot

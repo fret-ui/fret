@@ -273,6 +273,7 @@ fn form_feedback_keeps_an_active_submit_stable_during_consumer_replay() {
             .unwrap()
             .part(PartId("trigger"))
             .unwrap();
+        let layout_bounds = ui.tree.bounds(save).unwrap();
         let bounds = ui.tree.visual_bounds(save).unwrap();
         let point = [
             bounds.x + bounds.width * 0.5,
@@ -284,7 +285,7 @@ fn form_feedback_keeps_an_active_submit_stable_during_consumer_replay() {
             ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, point));
             assert!(ui.store.set(issue, message.into()));
             ui.pump(Duration::ZERO).unwrap();
-            assert_eq!(ui.tree.visual_bounds(save), Some(bounds));
+            assert_eq!(ui.tree.bounds(save), Some(layout_bounds));
             assert_eq!(node(&ui, "input"), input_node);
             assert_eq!(ui.tree.occupant_id(input_node), input_occupant);
             replay.update(&ui);

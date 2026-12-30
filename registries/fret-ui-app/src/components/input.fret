@@ -1,4 +1,6 @@
 @fret(1)
+import { AppDensityTokens } from "../themes/comfortable.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 import { Field, FieldMessageMode, FieldSkin, SingleLineEditorInk } from "./field.fret"
@@ -27,33 +29,43 @@ export component Input(
     input_mode: InputMode? = null,
     ime_purpose: ImePurpose = .Normal,
     enter_key_hint: EnterKeyHint? = null,
+    invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event submit()
     event change(String)
+    let has_prefix = has_slot(prefix)
+    let has_suffix = has_slot(suffix)
     Field(
         label: label,
         description: description,
         error: error,
+        invalid: invalid,
         disabled: disabled,
         required: required,
         required_message: required_message,
         message_mode: message_mode,
         ...root,
     ) {
-        fill(invalid) {
+        export part { root, label, description, error }
+        fill(invalid: field_invalid) {
+            let is_invalid = invalid || field_invalid
             row(
                 key: "input_frame",
                 w: 100%,
                 align_y: .center,
                 gap: $AppTokens.space.xs,
-                skin: FieldSkin,
+                skin: FieldSkin(invalid: is_invalid),
+                // Include the FieldSkin border in the inset so a 24dp action fits at 32dp.
+                pad_y: 0.25rem - 1px,
                 focus_mode: .click,
                 forward_focus: &editor,
-                aria_invalid: invalid,
+                aria_invalid: is_invalid,
             )
                 as export part frame: Skin<Paint>
                 @visual_from(&editor, .focused, .invalid, .readonly, .disabled) {
+                when has_prefix { pad_start: $AppDensityTokens.control.pad_x }
+                when has_suffix { pad_end: $AppDensityTokens.control.pad_x }
                 slot prefix
                 text_input &editor(
                     key: "input",
@@ -76,11 +88,12 @@ export component Input(
                         .Search => .search,
                     },
                     a11y_label: label,
-                    aria_invalid: invalid,
+                    aria_invalid: is_invalid,
                     font_numeric: numeric ? .tabular : .proportional,
                 ) as export part input: Skin<Paint, Typography> {
                     on submit => emit self::submit()
                     on change(next) => emit self::change(next)
+                    when numeric { direction: .ltr }
                     when max_length != null { max_length: max_length ?? 0 }
                     when input_mode != null {
                         input_mode: match input_mode {

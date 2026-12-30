@@ -60,14 +60,14 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 
 ## Wave 2 — Form Inputs & Choice Controls
 
-- [ ] **`Field` / `FieldRoot`..`FieldSeparator` (`field.fret`)**
-- [ ] **`FieldGroup` (`field_group.fret`)**
-- [ ] **`Fieldset` (`fieldset.fret`)**
-- [ ] **`Form` (`form.fret`)**
-- [ ] **`Input` (`input.fret`)**
-- [ ] **`InputGroup` suite (`input_group.fret`)**
+- [x] **`Field` / `FieldRoot`..`FieldSeparator` (`field.fret`)** — Unified `FieldSkin` SSOT (`corner_smoothing`, elastic `0.25rem` `pad_y`, resting subtle danger halo + WCAG-compliant focused danger ring on Light/Dark/HC), added `Field(invalid: Bool)` + `change(String)` event, aligned `Field` description to stay muted when invalid (matching `FieldRoot`+`FieldDescription` & Nova `.cn-field-description`), horizontal `FieldLabel` optical baseline centering, composite loop keys in `FieldError`, `has_slot()` single-hairline `FieldSeparator`, exported 6 public skins, verified real-GPU Light/Dark/HC/RTL/2×/Narrow/Invalid PNGs.
+- [x] **`FieldGroup` (`field_group.fret`)** — Optional `title` enabling pure-stack `<FieldGroup>` usage with full empty-header collapse (`title != "" || description != "" || has_slot(header_action)`), Nova `16dp`/`500` heading + muted description + `20dp` field rhythm, `flex_fit(1)` logical-end wrapping for `header_action` at 2×/RTL, HC `1px` danger error banner with `corner_smoothing`, exported `FieldGroupSkin` & `FieldGroupErrorSkin`, verified real-GPU PNGs.
+- [x] **`Fieldset` (`fieldset.fret`)** — Added Nova `FieldLegendVariant` (`Legend` `size_lg` / `Label` `size_md`), optional `description` & `bordered` container, `slot legend` / `slot description`, exported `FieldsetSkin` & `FieldsetLegendSkin`, verified real-GPU Light/Dark/HC/RTL/2×/Narrow PNGs.
+- [x] **`Form` (`form.fret`)** — Full `headless::Form` (`Label`, `Reset`, `Trigger`, `submit`/`reset` events, `provide form_message_mode`), `has_slot()` collapse eliminating `display: .contents` hacks on empty labels/actions, `FormActionSkin` with tactile `1px` press detent & wrapping action row, exported `FormSkin` & `FormActionsSkin`, verified real-GPU Light/Dark/HC/RTL/2×/Focus PNGs.
+- [x] **`Input` (`input.fret`)** — Added `invalid: Bool` forwarded to `Field` (red label + border without blank error gap), forwarded `export part { root, label, description, error }`, per-side `has_slot(prefix)` / `has_slot(suffix)` optical padding tightening fitting `24dp` inline actions inside `32dp` Nova height, RTL-safe `numeric` (`direction: .ltr` + `.tabular`), unified onto `FieldSkin` SSOT, verified real-GPU Light/Dark/HC/RTL/2×/Focus/Parts PNGs.
+- [x] **`InputGroup` suite (`input_group.fret`)** — Added `InputGroupTextarea` (vertical borderless multiline editor with three-state `inout?` + `default_value`), `InputGroupSkin` / `InputGroupAddonSkin` / `InputGroupTextSkin` unified onto `FieldSkin` SSOT, named `prefix`/`suffix` slots eliminating double focus rings on inline `InputGroupButton`, `rem`-scaled `InputGroupButton` icons, removed outer `group_content` halo clipping, verified real-GPU Light/Dark/HC/RTL/2×/Focus-Input/Focus-Btn PNGs.
 - [ ] **`NumberField` (`number_field.fret`)**
-- [ ] **`TextArea` (`text_area.fret`)**
+- [x] **`TextArea` (`text_area.fret`)** — Deduplicated 3 copy-pasted `text_area` branches into single `TextAreaFrame` via `inout?` commit-policy inheritance + `export on`, added `event change(String)`, `message_mode`, `fill error => slot error`, `export part { root, label, description, error }`, elastic `max(height * 1dp, 4.5rem)` + `0.5rem` `pad_y` + `1.5x` line height, forwarded `invalid` to `Field` & unified `TextAreaFrameSkin` onto `FieldSkin` SSOT, verified real-GPU Light/Dark/HC/RTL/2×/Focus/Invalid-Focus PNGs.
 - [ ] **`SearchInput` (`search_input.fret`)**
 - [ ] **`PasswordInput` (`password_input.fret`)**
 - [ ] **`PinInput` / `SecretPinInput` (`pin_input.fret`)**

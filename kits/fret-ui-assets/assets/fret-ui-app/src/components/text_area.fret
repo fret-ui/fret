@@ -1,21 +1,60 @@
 @fret(1)
-import { AppTokens } from "../themes/light.fret"
+import { EditorInk, Field, FieldMessageMode, FieldSkin } from "./field.fret"
 
-import { EditorInk, Field, FieldSkin } from "./field.fret"
+export skin TextAreaFrameSkin(invalid: Bool = false) {
+    ...FieldSkin(invalid: invalid)
+    pad_y: 0.5rem
+}
 
-component TextAreaFrame(height: Int) {
+export skin TextAreaEditorSkin {
+    ...EditorInk
+    w: 100%
+    h: 100%
+    line_height: 1.5x
+}
+
+struct TextAreaOptions {
+    label: String
+    placeholder: String
+    height: Int
+    disabled: Bool
+    read_only: Bool
+    invalid: Bool
+    autofocus: Bool
+    max_length: Int?
+}
+
+component TextAreaFrame(inout? value: String, options: TextAreaOptions) {
+    event submit()
+    event change(String)
     frame(
         key: "text_area_frame",
         w: 100%,
-        h: height * 1dp,
-        skin: FieldSkin,
-        pad_y: $AppTokens.space.sm,
+        h: max(options.height * 1dp, 4.5rem),
+        skin: TextAreaFrameSkin(invalid: options.invalid),
         focus_mode: .click,
         forward_focus: &editor,
+        aria_invalid: options.invalid,
     )
         as export part frame: Skin<Paint>
         @visual_from(&editor, .focused, .invalid, .readonly, .disabled) {
-        slot(handle: &editor)
+        text_area &editor(
+            key: "text_area",
+            skin: TextAreaEditorSkin,
+            value <=>? value,
+            placeholder: options.placeholder,
+            a11y_label: options.label,
+            disabled: options.disabled,
+            read_only: options.read_only,
+            autofocus: options.autofocus,
+            aria_invalid: options.invalid,
+            primary_enter_submit: true,
+            overscroll: .propagate,
+        ) as export part input: Skin<Paint, Typography> {
+            on submit => emit self::submit()
+            on change(next) => emit self::change(next)
+            when options.max_length != null { max_length: options.max_length ?? 0 }
+        }
     }
 }
 
@@ -34,79 +73,50 @@ export component TextArea(
     required_message: String = "",
     autofocus: Bool = false,
     max_length: Int? = null,
+    message_mode: FieldMessageMode? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    event submit()
     Field(
         label: label,
         description: description,
         error: error,
+        invalid: invalid,
         required: required,
         required_message: required_message,
         disabled: disabled,
+        message_mode: message_mode,
         ...root,
     ) {
+        export part { root, label, description, error }
         fill(field_invalid) {
-            TextAreaFrame(height: height) as export part frame = frame {
-                if commit == "blur" {
-                    text_area(
-                        key: "text_area",
-                        w: 100%,
-                        h: 100%,
-                        skin: EditorInk,
-                        value <=>? value using .blur,
-                        placeholder: placeholder,
-                        a11y_label: label,
-                        disabled: disabled,
-                        read_only: read_only,
-                        autofocus: autofocus,
-                        aria_invalid: invalid || field_invalid,
-                        primary_enter_submit: true,
-                        overscroll: .propagate,
-                    ) as export part input: Skin<Paint, Typography> {
-                        on submit => emit self::submit()
-                        when max_length != null { max_length: max_length ?? 0 }
-                    }
-                } else if commit == "enter" {
-                    text_area(
-                        key: "text_area",
-                        w: 100%,
-                        h: 100%,
-                        skin: EditorInk,
-                        value <=>? value using .enter,
-                        placeholder: placeholder,
-                        a11y_label: label,
-                        disabled: disabled,
-                        read_only: read_only,
-                        autofocus: autofocus,
-                        aria_invalid: invalid || field_invalid,
-                        primary_enter_submit: true,
-                        overscroll: .propagate,
-                    ) as export part input: Skin<Paint, Typography> {
-                        on submit => emit self::submit()
-                        when max_length != null { max_length: max_length ?? 0 }
-                    }
-                } else {
-                    text_area(
-                        key: "text_area",
-                        w: 100%,
-                        h: 100%,
-                        skin: EditorInk,
-                        value <=>? value using .change,
-                        placeholder: placeholder,
-                        a11y_label: label,
-                        disabled: disabled,
-                        read_only: read_only,
-                        autofocus: autofocus,
-                        aria_invalid: invalid || field_invalid,
-                        primary_enter_submit: true,
-                        overscroll: .propagate,
-                    ) as export part input: Skin<Paint, Typography> {
-                        on submit => emit self::submit()
-                        when max_length != null { max_length: max_length ?? 0 }
-                    }
+            let options: TextAreaOptions = {
+                label: label,
+                placeholder: placeholder,
+                height: height,
+                disabled: disabled,
+                read_only: read_only,
+                invalid: invalid || field_invalid,
+                autofocus: autofocus,
+                max_length: max_length,
+            }
+            // The editor inherits the commit policy from this binding.
+            if commit == "blur" {
+                TextAreaFrame(value <=>? value using .blur, options: options) {
+                    export part { frame, input }
+                    export on { submit, change }
+                }
+            } else if commit == "enter" {
+                TextAreaFrame(value <=>? value using .enter, options: options) {
+                    export part { frame, input }
+                    export on { submit, change }
+                }
+            } else {
+                TextAreaFrame(value <=>? value using .change, options: options) {
+                    export part { frame, input }
+                    export on { submit, change }
                 }
             }
         }
+        fill error => slot error
     }
 }

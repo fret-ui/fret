@@ -784,26 +784,26 @@ export component Fixture() {
     let compact_trigger = Finder::TestId("compact-btn").find(&ui.snapshot())[0];
     let icon_trigger = Finder::TestId("icon-btn").find(&ui.snapshot())[0];
 
-    let press_surface = ui.tree.parent(press_trigger).unwrap();
-    let hold_surface = ui.tree.parent(hold_trigger).unwrap();
+    let press_parent = ui.tree.parent(press_trigger).unwrap();
+    let hold_parent = ui.tree.parent(hold_trigger).unwrap();
+    let compact_parent = ui.tree.parent(compact_trigger).unwrap();
+    assert_eq!(
+        press_parent, compact_parent,
+        "Button must mount wrapper-free directly inside its parent container"
+    );
+    assert_eq!(
+        hold_parent, compact_parent,
+        "HoldButton must mount wrapper-free directly inside its parent container"
+    );
 
     let press_rect = ui.tree.bounds(press_trigger).unwrap();
     let hold_rect = ui.tree.bounds(hold_trigger).unwrap();
-    let press_outer = ui.tree.bounds(press_surface).unwrap();
-    let hold_outer = ui.tree.bounds(hold_surface).unwrap();
 
     // 280dp container minus 2 * 16dp padding = 248dp full content width.
-    for (name, rect, outer) in [
-        ("press", press_rect, press_outer),
-        ("hold", hold_rect, hold_outer),
-    ] {
+    for (name, rect) in [("press", press_rect), ("hold", hold_rect)] {
         assert!(
-            (rect.width - 248.0).abs() < 0.01,
-            "{name} trigger width must fill 248dp, got {rect:?}"
-        );
-        assert!(
-            (outer.width - 248.0).abs() < 0.01 && (rect.x - outer.x).abs() < 0.01,
-            "{name} surface {outer:?} and trigger {rect:?} must align"
+            (rect.width - 248.0).abs() < 0.01 && (rect.x - 16.0).abs() < 0.01,
+            "{name} trigger must fill 248dp at x=16dp, got {rect:?}"
         );
     }
 

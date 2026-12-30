@@ -252,7 +252,8 @@ fn text_area_editor_colors_and_stationary_danger_ring_cover_all_palettes() {
             } else if palette == "dark" {
                 0.40
             } else {
-                0.20
+                // Light keyboard focus elevates the danger halo to satisfy WCAG 1.4.11 (>= 3:1).
+                0.80
             }
         );
         assert!(halo.shadows.is_empty());

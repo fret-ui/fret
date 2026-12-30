@@ -705,7 +705,13 @@ pub fn assert_drawlist_text_contrast_with_required(
                     .then_some((glyph, visible))
             })
             .collect();
-        let rendered = CpuGoldenRenderer::default().capture(ui).unwrap().image;
+        // Capture the pure rendered backdrop (text glyph runs suppressed) so compact
+        // medium/bold labels like "Week" at subpixel y offsets are never contaminated by
+        // their own anti-aliased glyph ink when sampling rendered-backdrop contrast.
+        let rendered = CpuGoldenRenderer::default()
+            .capture_backdrop(ui)
+            .unwrap()
+            .image;
         let [img_w, img_h] = rendered.size();
         for (id, label, bounds, min_ratio, eff_opacity) in needs_review {
             // Only evaluate NeedsReview nodes that actually emitted visible glyphs inside an
@@ -741,11 +747,9 @@ pub fn assert_drawlist_text_contrast_with_required(
             }
             let fg = ui.tree.node_foreground(id);
             let fg_eff = Color::from_linear(fg.r, fg.g, fg.b, fg.a * eff_opacity);
-            // Sample across the text bounding box without mutating UiTree. Roughly 65-85% of pixels
-            // inside any line box (including cap-height-trimmed button captions) are untouched
-            // backdrop, while glyph ink pixels monotonically lower contrast toward 1.0; the median
-            // therefore recovers the true rendered backdrop contrast while still failing bad
-            // solid or gradient backdrops.
+            // Sample across the text bounding box on the glyph-free backdrop image without
+            // mutating UiTree. Every pixel reflects the true composited surface/gradient
+            // behind the glyphs, with zero glyph-ink contamination.
             let step_x = ((x1 - x0) / 32).max(1);
             let step_y = ((y1 - y0) / 8).max(1);
             let mut box_ratios = Vec::<f32>::new();
