@@ -55,8 +55,7 @@ use fret_core::{
     semantics::SemanticsNode,
 };
 use fret_loader::{
-    BundleRole, ControlWrapDesc, DOMAIN_PKGID, EXTERN_FLAG_CONTAINS_SECRET,
-    EXTERN_FLAG_IS_OUTER_SECRET, EXTERN_FLAG_READONLY, EntryPortDesc, EntryPortKind,
+    BundleRole, ControlWrapDesc, DOMAIN_PKGID, EXTERN_FLAG_READONLY, EntryPortDesc, EntryPortKind,
     ExternSlotDesc, LoadError, MaterialParamLayout, MountProfile, PoolRelocationBase,
     StaticAdmissionSummary, blake3_64, blake3_128_domain, check_mod_admission_and_semver,
 };
@@ -69,7 +68,7 @@ use crate::sandbox::{
     Sandbox, SandboxLimit, SandboxPolicy, ValidationKind, bundle_gpu_bounds, issue,
 };
 use crate::{
-    DataStore, PathId, PathPrivacy, SurfaceEnvironment, UiValue,
+    DataStore, PathId, SurfaceEnvironment, UiValue,
     store::{DroppedMounts, MountToken, StoreId, next_id},
 };
 use crate::{MountId, PathOrigin, SourceSpan};
@@ -330,7 +329,7 @@ fn match_type_graph(
 ) -> bool {
     use fret_loader::{FIRST_NOMINAL_TYPE_ID, NULLABLE_TYPE_BIT};
     if old_ty & !NULLABLE_TYPE_BIT < FIRST_NOMINAL_TYPE_ID {
-        return old_ty == new_ty && old.taint(old_ty) == new.taint(new_ty);
+        return old_ty == new_ty && old.is_valid_type(old_ty) && new.is_valid_type(new_ty);
     }
     let mut checked = BTreeSet::new();
     let mut pending = vec![(old_ty, new_ty)];
@@ -340,7 +339,7 @@ fn match_type_graph(
         }
         let left_base = left & !NULLABLE_TYPE_BIT;
         let right_base = right & !NULLABLE_TYPE_BIT;
-        if (left ^ right) & NULLABLE_TYPE_BIT != 0 || old.taint(left) != new.taint(right) {
+        if (left ^ right) & NULLABLE_TYPE_BIT != 0 {
             return false;
         }
         if left_base < FIRST_NOMINAL_TYPE_ID || right_base < FIRST_NOMINAL_TYPE_ID {
@@ -367,14 +366,8 @@ fn match_type_graph(
 }
 
 impl ExternType {
-    fn secret_inner(&self) -> Option<u16> {
-        (self.bundle.nominal_kind(self.ty) == Some(fret_loader::NominalTypeKind::SecretWrap))
-            .then(|| self.bundle.child_type(self.ty, 0))
-            .flatten()
-    }
-
     fn underlying_type(&self) -> u16 {
-        self.secret_inner().unwrap_or(self.ty) & !fret_loader::NULLABLE_TYPE_BIT
+        self.ty & !fret_loader::NULLABLE_TYPE_BIT
     }
 
     fn storage_kind(&self) -> Option<crate::ValueKind> {
@@ -407,9 +400,7 @@ impl ExternType {
         }
         let ty = self.underlying_type();
         match kind {
-            ValueKind::Null => {
-                (self.ty | self.secret_inner().unwrap_or_default()) & NULLABLE_TYPE_BIT != 0
-            }
+            ValueKind::Null => self.ty & NULLABLE_TYPE_BIT != 0,
             ValueKind::U64 => {
                 matches!(
                     ty,
@@ -465,10 +456,7 @@ impl ExternType {
         }
         let mut ty = self.ty;
         for step in steps {
-            let mut parent = ty & !NULLABLE_TYPE_BIT;
-            if self.bundle.nominal_kind(parent) == Some(NominalTypeKind::SecretWrap) {
-                parent = self.bundle.child_type(parent, 0)? & !NULLABLE_TYPE_BIT;
-            }
+            let parent = ty & !NULLABLE_TYPE_BIT;
             let ordinal = match (self.bundle.nominal_kind(parent)?, step) {
                 (NominalTypeKind::List, ValueStep::Index(_)) => 0,
                 (NominalTypeKind::Struct | NominalTypeKind::Tuple, ValueStep::Index(index)) => {
@@ -625,37 +613,20 @@ impl HostBus {
                 .filter_map(|&path| Some((path, store.resolve_path(path)?)))
                 .find(|(_, name)| blake3_64(name.as_bytes()) == descriptor.key_hash);
             if let Some((path, name)) = explicitly_bound {
-                let is_secret = descriptor.flags
-                    & (EXTERN_FLAG_IS_OUTER_SECRET | EXTERN_FLAG_CONTAINS_SECRET)
-                    != 0;
                 let read_only = descriptor.flags & EXTERN_FLAG_READONLY != 0;
                 if let Some(sandbox) = sandbox {
                     let span = SourceSpan::default();
                     sandbox
                         .access(store, name, PathOrigin::Host, !read_only, span)
                         .map_err(BundleError::Sandbox)?;
-                    if is_secret {
-                        return Err(BundleError::Sandbox(issue(
-                            ValidationKind::ReadPath,
-                            span,
-                            "restricted App cannot bind a secret extern",
-                        )));
-                    }
                     if let Some(value) = store.public_value(path) {
                         sandbox.check_value(value).map_err(BundleError::Sandbox)?;
                     }
-                }
-                if is_secret != (store.privacy(path) == Some(PathPrivacy::Secret)) {
-                    return Err(mount_error(
-                        "E501",
-                        "extern privacy does not match the host binding",
-                    ));
                 }
                 let slot = u16::try_from(descriptor.slot_id).map_err(|_| QUOTA)?;
                 let (_, ty) = externs.remove(&slot).ok_or(INVALID)?;
                 let contract = crate::store::Extern {
                     read_only,
-                    secret: is_secret,
                     bundle_type: ExternType {
                         bundle: bundle.clone(),
                         record_fields: Arc::clone(record_fields),
@@ -732,7 +703,6 @@ impl HostBus {
                             .string(binding.name)
                             .is_some_and(|name| blake3_64(name.as_bytes()) == port.port_name_hash)
                     })
-                    .filter(|binding| binding.taint == fret_loader::TAINT_PUBLIC)
                     .and_then(|binding| binding.slot)
                     .ok_or(INVALID)?;
                 bound.outputs.insert(port.port_id, output);
@@ -1333,6 +1303,15 @@ struct MountInputs {
 }
 
 /// Compiled and retained state with a single publication lifetime.
+pub(super) enum ColdSecret {
+    /// Initial secret string evaluated before `activate_events` moves it to `DataStore::SecretSlot`.
+    Initial(zeroize::Zeroizing<String>),
+    /// Non-string initial secret value held only until `activate_events`.
+    InitialValue(UiValue),
+    /// Surviving `PathPrivacy::Secret` slot in `DataStore` during reload/scoped candidate staging.
+    Surviving(PathId),
+}
+
 struct MountedImage {
     row_admission: Option<row_pool::RowAdmissionState>,
     prior_indices: Option<Arc<reload::PriorIndices>>,
@@ -1345,6 +1324,8 @@ struct MountedImage {
     lifecycle: NodeLifecycle,
     instances: Slots<Instance>,
     port_schedule: ports::Schedule,
+    secret_targets: BTreeSet<WriteTarget>,
+    cold_secrets: BTreeMap<WriteTarget, ColdSecret>,
     structural_reads: BTreeSet<WriteTarget>,
     structural_theme_schemas: [u64; 4],
     structural_paths: BTreeSet<PathId>,
@@ -2001,6 +1982,8 @@ impl FretBundle {
                 lifecycle: Default::default(),
                 instances: Slots::default(),
                 port_schedule: ports::Schedule::default(),
+                secret_targets: BTreeSet::new(),
+                cold_secrets: BTreeMap::new(),
                 structural_reads: BTreeSet::new(),
                 structural_theme_schemas: [0; 4],
                 structural_paths: BTreeSet::new(),
@@ -2879,10 +2862,7 @@ impl MountedBundle {
                 }
                 owner
                     .refs(declaration)
-                    .find(|binding| {
-                        binding.taint == fret_loader::TAINT_PUBLIC
-                            && self.bundle.program.string(binding.name) == Some(name)
-                    })?
+                    .find(|binding| self.bundle.program.string(binding.name) == Some(name))?
                     .slot
             });
         let slot = slots.next()?;
@@ -2896,10 +2876,7 @@ impl MountedBundle {
             .iter()
             .filter(|record| record.tag == rom::STATE)
             .flat_map(|record| owner.refs(record))
-            .find(|binding| {
-                binding.taint == fret_loader::TAINT_PUBLIC
-                    && self.bundle.program.string(binding.name) == Some(name)
-            })?
+            .find(|binding| self.bundle.program.string(binding.name) == Some(name))?
             .slot
     }
 
@@ -3523,7 +3500,7 @@ impl MountedBundle {
         let imports = pools.relocate_imports(&self.bundle.pools, bundle)?;
         let mut mod_to_host_types = BTreeMap::new();
         let table_imports =
-            pools.table_imports(&self.bundle.bus, bundle, &mut mod_to_host_types)?;
+            pools.table_imports(&self.bundle.bus, store, bundle, &mut mod_to_host_types)?;
         let mut overrides = rom::overrides(bundle)?;
         let mut stale_parts = 0;
         for entry in &overrides {

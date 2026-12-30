@@ -488,7 +488,7 @@ impl Image {
                 .copied()
                 .unwrap_or_default()
                 .to_le_bytes();
-            types_bytes.extend([h.kind as u8, h.declared_taint, a, b]);
+            types_bytes.extend([h.kind as u8, 0, a, b]);
             words(&mut types_bytes, [h.child_offset]);
             halves(&mut types_bytes, [h.child_count]);
             types_bytes.extend([c, d]);

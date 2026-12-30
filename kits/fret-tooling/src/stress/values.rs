@@ -34,7 +34,6 @@ struct Sample<'a> {
     label: &'a str,
     row: Option<usize>,
     key: bool,
-    secret: bool,
     local: bool,
     collections: usize,
 }
@@ -122,7 +121,6 @@ impl Synthesizer {
         shape: &TypeShape,
         name: &str,
         label: &str,
-        secret: bool,
         local: bool,
     ) -> Option<UiValue> {
         self.remaining = MAX_VALUE_NODES;
@@ -132,7 +130,6 @@ impl Synthesizer {
                 label,
                 row: None,
                 key: false,
-                secret,
                 local,
                 collections: 0,
             },
@@ -179,14 +176,6 @@ impl Synthesizer {
                 self.value(inner, sample, next)
                     .or_else(|| (!sample.key).then_some(UiValue::Null))
             }
-            TypeShape::Secret(inner) => self.value(
-                inner,
-                Sample {
-                    secret: true,
-                    ..sample
-                },
-                next,
-            ),
             TypeShape::Scalar(kind) => self.scalar(*kind, sample),
             TypeShape::List(item) => Some(
                 (0..self.collection_len(sample))
@@ -221,9 +210,7 @@ impl Synthesizer {
                     let value = field
                         .default
                         .as_ref()
-                        .filter(|_| {
-                            !field_sample.key && !field_sample.secret && !prose_field(&field.name)
-                        })
+                        .filter(|_| !field_sample.key && !prose_field(&field.name))
                         .and_then(|value| literal_default(&field.ty, value))
                         .or_else(|| self.value(&field.ty, field_sample, next))?;
                     values.push((&field.name, value));
@@ -323,13 +310,6 @@ impl Synthesizer {
         }
         if self.variant == StressVariant::Empty {
             return "".into();
-        }
-        if sample.secret {
-            return if self.variant == StressVariant::Overflow {
-                "stress-only-not-a-secret-".repeat(6).into()
-            } else {
-                format!("stress-only-not-a-secret-{ordinal:04}").into()
-            };
         }
         if self.variant.rtl() {
             return format!("معاينة المحتوى التجريبي {ordinal:02} (Fret)").into();

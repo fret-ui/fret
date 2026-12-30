@@ -13,7 +13,7 @@ fn claiming_a_record_routes_existing_fields_to_the_host_across_reload() {
     };
     use fret_data::{
         EditMode, MountSettleContext, PathStep, SettleBackend, SettleToken, StackPath, TargetSlot,
-        UiAction, ValueTaint, WriteContext, WriteLens, WriteRejection, WriterAuthority,
+        UiAction, WriteContext, WriteLens, WriteRejection, WriterAuthority,
     };
     struct Toggle<'s>(bool, SettleToken<'s>);
 
@@ -131,8 +131,7 @@ export component Main(inout prefs: Settings = state({ checked: false, count: 7 }
             matches!(action, UiAction::SetPath { path, mode: EditMode::Absolute(UiValue::Bool(value)), tx: id, .. }
                 if path == leaf && value == accept && id == tx)
         );
-        let ctx = WriteContext::new(EditPhase::Commit, SeatId::PRIMARY, tx, ValueTaint::Public)
-            .with_edit_key(&action);
+        let ctx = WriteContext::new(EditPhase::Commit, SeatId::PRIMARY, tx).with_edit_key(&action);
         let token = SettleToken::new(
             &mut backend,
             TargetSlot::EntryPort {

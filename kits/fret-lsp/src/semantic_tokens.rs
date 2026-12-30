@@ -1001,7 +1001,6 @@ fn classify_ident(token: &SyntaxToken, parent: &SyntaxNode, out: &mut Vec<RawTok
                 | "fn"
                 | "extern"
                 | "readonly"
-                | "secret"
                 | "action"
                 | "bus"
                 | "state"

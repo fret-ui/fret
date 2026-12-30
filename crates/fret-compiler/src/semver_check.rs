@@ -147,15 +147,6 @@ impl EntryParameterTypes {
             if !seen.insert(pair) {
                 continue;
             }
-            let is_secret = |graph: &Self, id| {
-                graph
-                    .shapes
-                    .get(&id)
-                    .is_some_and(|s| s.kind == NominalTypeKind::SecretWrap as u8)
-            };
-            if is_secret(old, pair.0) != is_secret(self, pair.1) {
-                return Some(SecrecyChanged);
-            }
             if is_valid_builtin_base(pair.0) || is_valid_builtin_base(pair.1) {
                 // VM admission is by UiValue representation. Only Ratio constrains finite
                 // floats. Asset handles and unit discriminants are subsets of U64.
@@ -215,7 +206,6 @@ impl EntryParameterTypes {
 enum InputCompatibility {
     Compatible,
     Narrowed,
-    SecrecyChanged,
 }
 
 /// Host-to-Mod and host FFI contracts recorded by an App build.
@@ -573,7 +563,6 @@ impl ParameterDiff<'_> {
             let message = match compatibility {
                 Some(InputCompatibility::Compatible) => continue,
                 Some(InputCompatibility::Narrowed) => "narrowed the accepted values of",
-                Some(InputCompatibility::SecrecyChanged) => "changed the secrecy contract of",
                 None => {
                     self.missing_types = true;
                     continue;

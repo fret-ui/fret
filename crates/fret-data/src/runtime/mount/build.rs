@@ -10,7 +10,7 @@ use fret_core::{CommitPolicy, NodeId, UiTree, semantics::SemanticsFlags};
 use fret_loader::{
     NULLABLE_TYPE_BIT, OP_BRANCH_FALSE, OP_FIELD_OR_TUPLE_GET, OP_INDEX_LIST, OP_IS_PROVIDED,
     OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_PARAM, OP_LOAD_STATE, OP_PHI_MERGE, OP_SELECT,
-    TAINT_PUBLIC, blake3_64,
+    blake3_64,
 };
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -648,7 +648,12 @@ impl MountedBundle {
             .computed_faults
             .clone_from(&current.scratch.computed_faults);
         for (&slot, value) in &mut self.bundle.globals {
-            if let Some(current) = current.global_value(store, slot) {
+            if current
+                .diagnostic_input_path(None, OP_LOAD_STATE, slot)
+                .is_some_and(|path| store.privacy(path) == Some(crate::PathPrivacy::Secret))
+            {
+                *value = UiValue::Null;
+            } else if let Some(current) = current.global_value(store, slot) {
                 *value = current.clone();
             }
         }
@@ -676,12 +681,22 @@ impl MountedBundle {
                 ..Instance::default()
             };
             for (&slot, value) in &mut entry.values {
-                if let Some(current) = current.event_state(store, index, slot) {
+                if current
+                    .diagnostic_input_path(Some(index), OP_LOAD_STATE, slot)
+                    .is_some_and(|path| store.privacy(path) == Some(crate::PathPrivacy::Secret))
+                {
+                    *value = UiValue::Null;
+                } else if let Some(current) = current.event_state(store, index, slot) {
                     *value = current.clone();
                 }
             }
             for (&slot, value) in &mut entry.parameters {
-                if let Some(current) = current.backing_value(store, index, slot) {
+                if current
+                    .diagnostic_input_path(Some(index), OP_LOAD_PARAM, slot)
+                    .is_some_and(|path| store.privacy(path) == Some(crate::PathPrivacy::Secret))
+                {
+                    *value = UiValue::Null;
+                } else if let Some(current) = current.backing_value(store, index, slot) {
                     *value = current.clone();
                 }
             }
@@ -859,6 +874,7 @@ impl<'a> Build<'a> {
             node.features = super::dirty::Features::read(&node.props);
         }
         mount.reindex_nodes();
+        mount.classify_secret_targets(self.store, self.prior_state);
         Ok(())
     }
     fn settle_branches(&mut self) -> Result<bool, BundleError> {
@@ -901,6 +917,8 @@ impl<'a> Build<'a> {
         self.mount.clear_staging();
         self.mount.bundle.nodes.clear();
         self.mount.bundle.instances.clear();
+        self.mount.bundle.secret_targets.clear();
+        self.mount.bundle.cold_secrets.clear();
         self.mount.bundle.virtual_windows.clear();
         self.mount.bundle.port_schedule = Default::default();
         {
@@ -1104,12 +1122,9 @@ impl<'a> Build<'a> {
                     );
                     // A supplied inout seeds its backing only on first admission or reset.
                     // Structural expressions run before the surviving paths are rebound.
-                    let taint = default.map_or(fret_loader::TAINT_PUBLIC, |binding| binding.taint);
                     Some(
                         self.prior_state
-                            .and_then(|prior| {
-                                prior.backing_value(self.mount, self.store, id, slot, taint)
-                            })
+                            .and_then(|prior| prior.backing_value(self.mount, self.store, id, slot))
                             .unwrap_or(value)
                             .clone(),
                     )
@@ -1172,13 +1187,8 @@ impl<'a> Build<'a> {
                 );
                 let previous = (mode != 0)
                     .then(|| {
-                        self.prior_state?.backing_value(
-                            self.mount,
-                            self.store,
-                            id,
-                            slot,
-                            default.taint,
-                        )
+                        self.prior_state?
+                            .backing_value(self.mount, self.store, id, slot)
                     })
                     .flatten();
                 previous.cloned().or_else(|| {
@@ -1445,13 +1455,7 @@ impl<'a> Build<'a> {
             if tag == rom::STATE
                 && let Some(slot) = binding.slot
                 && let Some(value) = self.prior_state.and_then(|prior| {
-                    prior.component_value(
-                        self.mount,
-                        self.store,
-                        site.instance,
-                        slot,
-                        binding.taint,
-                    )
+                    prior.component_value(self.mount, self.store, site.instance, slot)
                 })
             {
                 self.mount.bundle.instances[site.instance]
@@ -2190,6 +2194,12 @@ impl<'a> Build<'a> {
                         .is_none_or(|name| style::property_key(tag, name) != property)
                 });
                 if let Some(binding) = self.write_channel(instance, actual) {
+                    if secret && !binding.fields.is_empty() {
+                        return Err(super::mount_error(
+                            "E410",
+                            "secret text editor cannot bind a composite field projection; bind a dedicated string state or host path",
+                        ));
+                    }
                     writebacks.push((property, binding));
                 }
             }
@@ -2820,14 +2830,9 @@ impl<'a> Build<'a> {
                     return None;
                 }
                 let path = external.path;
-                let expect_secret = actual.value.taint != TAINT_PUBLIC
-                    || external.descriptor.flags
-                        & (fret_loader::EXTERN_FLAG_IS_OUTER_SECRET
-                            | fret_loader::EXTERN_FLAG_CONTAINS_SECRET)
-                        != 0;
                 if !self.store.is_host_source(path)
-                    || (self.store.privacy(path) == Some(crate::PathPrivacy::Secret))
-                        != expect_secret
+                    || (self.mount.bundle.sandbox.is_some()
+                        && self.store.privacy(path) == Some(crate::PathPrivacy::Secret))
                 {
                     return None;
                 }
@@ -3009,7 +3014,6 @@ impl<'a> Build<'a> {
                 let binding = bindings.next().ok_or(rom::INVALID)?;
                 if bounds.next().is_some()
                     || bindings.next().is_some()
-                    || binding.taint != TAINT_PUBLIC
                     || bundle.string(binding.name) != Some("@bounded:max")
                 {
                     return Err(rom::INVALID.into());

@@ -469,7 +469,7 @@ import { AccordionContent, AccordionRoot, AccordionSection, AccordionTrigger, Al
 import { Icons } from "@fret_ui/icons"
 
 export component Story() {
-    state secret: Secret<String> = ""
+    state secret: String = ""
     state limits: List<Number> = [20.0, 80.0]
     state acc_open: String? = "a"
     state col_open: Bool = true

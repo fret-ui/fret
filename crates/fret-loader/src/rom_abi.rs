@@ -310,17 +310,8 @@ crate::fingerprint::abi_constants! { ROM_CONSTANTS;
     pub const ROM_NODE_DECORATIVE: u16 = 1 << 9;
     pub const ROM_NODE_CONTENTS: u16 = 1 << 10;
     pub const ROM_NODE_HIDDEN: u16 = 1 << 11;
-    /// Fixed text measurement and zero scrollable overflow, including empty text.
-    pub const ROM_NODE_CONSTANT_GEOMETRY: u16 = 1 << 12;
-    /// Both baselines come from the primary font's static metrics.
-    pub const ROM_NODE_STATIC_BASELINE: u16 = 1 << 13;
     /// Opt-in `@item_group` container flag maintaining `.first_item`/`.last_item` (`G08`).
     pub const ROM_NODE_ITEM_GROUP: u16 = 1 << 14;
-    pub const ROM_NODE_LOCKED_SECRET_TEXT: u16 = ROM_NODE_SECRET
-        | ROM_NODE_CLIP_X
-        | ROM_NODE_CLIP_Y
-        | ROM_NODE_CONSTANT_GEOMETRY
-        | ROM_NODE_STATIC_BASELINE;
     pub const ROM_NODE_FLAGS: u16 = ROM_NODE_COMPONENT
         | ROM_NODE_TEXT
         | ROM_NODE_SECRET
@@ -333,8 +324,6 @@ crate::fingerprint::abi_constants! { ROM_CONSTANTS;
         | ROM_NODE_DECORATIVE
         | ROM_NODE_CONTENTS
         | ROM_NODE_HIDDEN
-        | ROM_NODE_CONSTANT_GEOMETRY
-        | ROM_NODE_STATIC_BASELINE
         | ROM_NODE_ITEM_GROUP;
 
     pub const ROM_FILL_RELAY: u16 = 1 << 0;
@@ -718,6 +707,9 @@ fn verify_record_layout(
             .u8_at(0)
             .and_then(NominalTypeKind::from_u8)
             .ok_or(INVALID)?;
+        if header.u8_at(1) != Some(0) {
+            return Err(INVALID);
+        }
         let first = header.u32_le(4).ok_or(INVALID)? as usize;
         let count = header.u16_le(8).ok_or(INVALID)?;
         let child = |i: u16| {
@@ -846,12 +838,10 @@ pub(crate) fn verify_template_bindings(
                 let ty = binding.u16_le(10).ok_or(INVALID)?;
                 if desc.u16_le(6) != Some(ty)
                     || desc.u16_le(10) != Some(owner.id)
-                    || desc.u8_at(8) != binding.u8_at(12)
+                    || desc.u8_at(8) != Some(0)
+                    || binding.u8_at(12) != Some(0)
                 {
                     return Err(INVALID);
-                }
-                if binding.u8_at(12) != Some(crate::TAINT_PUBLIC) {
-                    continue;
                 }
                 verify_record_layout(prop, ty, SafeBytes(types))?;
                 let first = desc.u32_le(0).ok_or(INVALID)? as usize;
@@ -1257,7 +1247,8 @@ fn verify_tree(
     {
         let row = SafeBytes(row);
         let pool = row.u8_at(13).ok_or(INVALID)?;
-        if pool > ROM_BINDING_MAX_POOL
+        if row.u8_at(12) != Some(0)
+            || pool > ROM_BINDING_MAX_POOL
             || row.u16_le(14) != Some(0)
             || (pool == 0 && row.u32_le(16) != Some(0))
         {

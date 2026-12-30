@@ -471,6 +471,34 @@ impl ExprChecker<'_> {
             Context::Node
         };
         let ctrl = tag.and_then(Controller::for_tag);
+        if key == "secret" && ctrl == Some(Controller::TextEdit) {
+            if conditional {
+                self.resolver.error_at(
+                    self.owner,
+                    attribute,
+                    "E205",
+                    "text editor `secret` must be a static constant `Bool` on the node, not conditional",
+                );
+            } else if target.is_some_and(|t| t.forwarded) {
+                self.resolver.error_at(
+                    self.owner,
+                    attribute,
+                    "E205",
+                    "text editor `secret` must be declared directly on the text editor node as a static constant `Bool`",
+                );
+            } else if !matches!(
+                self.resolver
+                    .eval_const_expr(self.owner, b, e, &BTreeMap::new(), None),
+                Some(crate::sema::ConstValue::Bool(_))
+            ) {
+                self.resolver.error_at(
+                    self.owner,
+                    attribute,
+                    "E205",
+                    "`secret` on text editors requires a compile-time constant `Bool`",
+                );
+            }
+        }
         let native = ctrl.and_then(|c| c.property(key)).or_else(|| {
             let prop = BuiltinProp::from_name(key)?;
             (matches!(prop, BuiltinProp::Min | BuiltinProp::Max) && prop.accepts_host(tag?))
@@ -713,8 +741,7 @@ impl ExprChecker<'_> {
             prim,
             Some(PrimitiveType::Number | PrimitiveType::Int | PrimitiveType::Ratio)
         );
-        // The taint sink below the property check owns secret diagnostics.
-        let valid = if t.is_indeterminate(ty) || t.taint(ty) != Taint::Public {
+        let valid = if t.is_indeterminate(ty) {
             true
         } else if t.is_null(ty) {
             property.is_none_or(|p| p.source_nullable() && p.accepts_host(tag.unwrap_or_default()))
@@ -1056,18 +1083,12 @@ impl ExprChecker<'_> {
                         else_expr,
                     }) => {
                         let boolean = frame.prim(PrimitiveType::Bool);
-                        let ty = frame.check_expr_assigned(cond, env, boolean);
-                        frame.check_sink(cond, ty, TaintSink::ControlFlowCondition);
+                        frame.check_expr_assigned(cond, env, boolean);
                         frame.child((then_expr, env.clone())).await;
                         frame.child((else_expr, env.clone())).await;
                     }
                     Some(HirExpr::Match { input, arms }) => {
                         let ty = frame.check_expr(input, env, None);
-                        frame.check_sink(
-                            input,
-                            ty,
-                            TaintSink::DiscriminantOrNullCheck("a match scrutinee"),
-                        );
                         let mut pats = Vec::new();
                         for a in b.block(arms).unwrap_or_default() {
                             if let HirStmt::ValueArm(sc) = *a

@@ -539,7 +539,6 @@ fn contains_generic_param(
             sema::TypeKind::Unknown | sema::TypeKind::Error => return true,
             sema::TypeKind::Option(inner)
             | sema::TypeKind::List(inner)
-            | sema::TypeKind::Secret(inner)
             | sema::TypeKind::VirtualAdapter(inner) => stack.push(*inner),
             sema::TypeKind::KeyedTable(k, v) => stack.extend([*k, *v]),
             sema::TypeKind::Tuple(ts) => stack.extend(ts.iter().copied()),

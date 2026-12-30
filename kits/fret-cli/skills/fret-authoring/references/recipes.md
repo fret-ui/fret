@@ -112,7 +112,7 @@ export component WorkbenchDemo() {
     TransformWorkbench(secret_token: "demo")
 }
 
-component TransformWorkbench(secret_token: Secret<String>) {
+component TransformWorkbench(secret_token: String) {
     state lead_ratio: Ratio = 0.35
 
     col(w: 480dp, h: 240dp, pad: 12dp, gap: 6dp, split_scope: { ratio: lead_ratio, min: 120dp, max: 240dp }) {

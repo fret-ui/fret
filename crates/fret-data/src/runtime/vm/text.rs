@@ -382,13 +382,13 @@ pub(super) fn format_part<'a>(
     if !matches!(x.op.regs(), 2 | 3) || (x.op.regs() == 2 && a != 0) {
         return Err(VmFault::InvalidDag);
     }
-    x.lifted(TY_STRING_ID, x.joined())?;
+    x.exact(TY_STRING_ID)?;
     let value = x.arg(1)?;
     let allowed = matches!(
-        value.ty.inner,
+        value.ty.id,
         TY_STRING_ID | TY_INT_ID | TY_U64_ID | TY_NUMBER_ID | TY_RATIO_ID | TY_BOOL_ID
     );
-    if value.ty.any_nullable() || !allowed {
+    if is_nullable(value.ty.id) || !allowed {
         return Err(VmFault::Type);
     }
     let precision = if spec == 0 {
@@ -397,7 +397,7 @@ pub(super) fn format_part<'a>(
         let precision = spec & 0xff;
         if spec != (FMT_PRECISION_FLAG | precision)
             || precision > FMT_MAX_PRECISION
-            || !matches!(value.ty.inner, TY_NUMBER_ID | TY_RATIO_ID)
+            || !matches!(value.ty.id, TY_NUMBER_ID | TY_RATIO_ID)
         {
             return Err(VmFault::Type);
         }
@@ -427,9 +427,6 @@ pub(super) fn key_chord<'a>(x: Operands<'_, 'a>, tree: &mut Scratch<'_>) -> VmRe
     const MAX_SPOKEN_NAMES: usize = 64;
 
     x.exact(TY_STRING_ID | NULLABLE_TYPE_BIT)?;
-    if x.joined() != TAINT_PUBLIC {
-        return Err(VmFault::Type);
-    }
     let mode = x.op.operands[2];
     let spoken = x.op.regs() == 7;
     if !spoken && (x.op.regs() != 3 || !matches!(mode, KEY_CHORD_CAPTION | KEY_CHORD_ARIA)) {
@@ -489,7 +486,7 @@ pub(super) fn key_chord<'a>(x: Operands<'_, 'a>, tree: &mut Scratch<'_>) -> VmRe
 }
 
 fn string<'a>(slot: ValSlot<'a>) -> VmResult<Text<'a>> {
-    if slot.ty.any_nullable() || slot.ty.inner != TY_STRING_ID {
+    if is_nullable(slot.ty.id) || slot.ty.id != TY_STRING_ID {
         return Err(VmFault::Type);
     }
     match slot.get()? {
@@ -528,7 +525,7 @@ pub(super) fn localize<'a>(
     {
         return Err(VmFault::InvalidDag);
     }
-    if x.joined() != TAINT_PUBLIC || !matches!(x.out.id, TY_STRING_ID | TY_RICH_TEXT_ID) {
+    if !matches!(x.out.id, TY_STRING_ID | TY_RICH_TEXT_ID) {
         return Err(VmFault::Type);
     }
     if prompt {
@@ -547,7 +544,7 @@ pub(super) fn localize<'a>(
         let Some((_, slot)) = arg else {
             return Ok(None);
         };
-        if slot.ty.any_nullable() || !x.read.scope.is_record(slot.ty.id) {
+        if is_nullable(slot.ty.id) || !x.read.scope.is_record(slot.ty.id) {
             return Err(VmFault::Type);
         }
         let len = x.read.collection_len(slot)?;
@@ -555,22 +552,20 @@ pub(super) fn localize<'a>(
             let value = x.read.field(slot, i)?;
             let ty = value.ty.id;
             value.get()?;
-            if value.ty.taint != TAINT_PUBLIC
-                || if inline {
-                    !matches!(ty, TY_RICH_SPAN_ID | TY_RICH_TEXT_ID)
-                } else {
-                    !prompt
-                        && !matches!(
-                            ty,
-                            TY_STRING_ID
-                                | TY_INT_ID
-                                | TY_U64_ID
-                                | TY_NUMBER_ID
-                                | TY_RATIO_ID
-                                | TY_BOOL_ID
-                        )
-                }
-            {
+            if if inline {
+                !matches!(ty, TY_RICH_SPAN_ID | TY_RICH_TEXT_ID)
+            } else {
+                !prompt
+                    && !matches!(
+                        ty,
+                        TY_STRING_ID
+                            | TY_INT_ID
+                            | TY_U64_ID
+                            | TY_NUMBER_ID
+                            | TY_RATIO_ID
+                            | TY_BOOL_ID
+                    )
+            } {
                 return Err(VmFault::Type);
             }
         }
@@ -732,7 +727,6 @@ fn inline_slot_id(parent: Option<u64>, ordinal: u16, occurrence: u16) -> u64 {
 pub(super) struct Spans<'r, 'a> {
     read: Read<'r, 'a>,
     stack: SpanStack<'a>,
-    public: bool,
 }
 
 /// Nested rich values can use successive segments of the same bounded stack.
@@ -851,7 +845,6 @@ impl<'a> SpanStack<'a> {
         &mut self,
         read: Read<'_, 'a>,
         base: usize,
-        public: bool,
     ) -> VmResult<Option<Span<'a>>> {
         while self.pending.len() > base {
             while self
@@ -965,7 +958,7 @@ impl<'a> SpanStack<'a> {
                         } => {
                             let slot_id = inline_slot_id(inline_id, ordinal, occurrence);
                             let slot = read.field(read.reg(record)?, usize::from(ordinal))?;
-                            if slot.ty.taint != TAINT_PUBLIC || is_nullable(slot.ty.id) {
+                            if is_nullable(slot.ty.id) {
                                 return Err(VmFault::Type);
                             }
                             if slot.ty.id == TY_RICH_TEXT_ID {
@@ -974,9 +967,6 @@ impl<'a> SpanStack<'a> {
                                 self.push(SpanTask::RichField { record, ordinal })?;
                                 self.inline_ids.push((depth, slot_id));
                                 continue;
-                            }
-                            if public && slot.ty.taint != TAINT_PUBLIC {
-                                return Err(VmFault::Type);
                             }
                             let mut span = checked_span(slot)?;
                             if span.inline_size.is_some() && span.text.inline_slot().is_none() {
@@ -988,9 +978,6 @@ impl<'a> SpanStack<'a> {
                 }
                 _ => continue,
             };
-            if public && elem.ty.taint != TAINT_PUBLIC {
-                return Err(VmFault::Type);
-            }
             let mut span = checked_span(elem)?;
             if span.inline_size.is_some()
                 && span.text.inline_slot().is_none()
@@ -1008,7 +995,7 @@ impl<'a> Iterator for Spans<'_, 'a> {
     type Item = VmResult<Span<'a>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match self.stack.next_span(self.read, 0, self.public) {
+        match self.stack.next_span(self.read, 0) {
             Ok(span) => span.map(Ok),
             Err(error) => {
                 self.stack.finish(0);
@@ -1027,10 +1014,10 @@ pub(super) fn rich_span<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
         return Err(VmFault::InvalidDag);
     }
     let a = x.arg(0)?;
-    if a.ty.any_nullable() || !matches!(a.ty.inner, TY_STRING_ID | TY_RICH_SPAN_ID) {
+    if is_nullable(a.ty.id) || !matches!(a.ty.id, TY_STRING_ID | TY_RICH_SPAN_ID) {
         return Err(VmFault::Type);
     }
-    x.lifted(TY_RICH_SPAN_ID, a.ty.taint)?;
+    x.exact(TY_RICH_SPAN_ID)?;
     let mut span = match a.get()? {
         Payload::Text(text) => Span::plain(text),
         Payload::Span(span) => span,
@@ -1038,9 +1025,6 @@ pub(super) fn rich_span<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
     };
     for position in 1..=2 {
         if let Some((reg, value)) = x.optional(position) {
-            if value.ty.taint != TAINT_PUBLIC {
-                return Err(VmFault::Type);
-            }
             let fields = span_style_fields(x.read, value)?;
             if fields == 0 {
                 continue;
@@ -1081,15 +1065,15 @@ fn span_style_fields<'a>(read: Read<'_, 'a>, slot: ValSlot<'a>) -> VmResult<u16>
 
 pub(super) fn rich_text<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
     let [a, _, c] = x.op.operands;
-    x.lifted(TY_RICH_TEXT_ID, x.joined())?;
+    x.exact(TY_RICH_TEXT_ID)?;
     if x.op.regs() == 1 {
         x.shape(1, 6)?;
         let (reg, list) = x.register(0)?;
-        if list.ty.any_nullable() || !x.read.scope.is_kind(list.ty.inner, NominalTypeKind::List) {
+        if is_nullable(list.ty.id) || !x.read.scope.is_kind(list.ty.id, NominalTypeKind::List) {
             return Err(VmFault::Type);
         }
-        let elem = x.read.scope.child(list.ty.inner, 0)?;
-        if elem.any_nullable() || elem.inner != TY_RICH_SPAN_ID {
+        let elem = x.read.scope.child(list.ty.id, 0)?;
+        if is_nullable(elem.id) || elem.id != TY_RICH_SPAN_ID {
             return Err(VmFault::Type);
         }
         x.read.collection_len(list)?;
@@ -1104,7 +1088,7 @@ pub(super) fn rich_text<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
     let previous = x
         .optional(0)
         .map(|(reg, value)| {
-            if value.ty.any_nullable() || value.ty.inner != TY_RICH_TEXT_ID {
+            if is_nullable(value.ty.id) || value.ty.id != TY_RICH_TEXT_ID {
                 return Err(VmFault::Type);
             }
             Ok((reg, x.read.rich_len(value)?))
@@ -1127,7 +1111,7 @@ pub(super) fn rich_text<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
 }
 
 fn checked_span<'a>(slot: ValSlot<'a>) -> VmResult<Span<'a>> {
-    if slot.ty.any_nullable() || slot.ty.inner != TY_RICH_SPAN_ID {
+    if is_nullable(slot.ty.id) || slot.ty.id != TY_RICH_SPAN_ID {
         return Err(VmFault::Type);
     }
     match slot.get()? {
@@ -1158,11 +1142,7 @@ impl<'r, 'a> Read<'r, 'a> {
     pub(super) fn spans(self, slot: ValSlot<'a>) -> Spans<'r, 'a> {
         let mut stack = SpanStack::default();
         let _ = stack.begin(slot);
-        Spans {
-            read: self,
-            stack,
-            public: slot.ty.taint == TAINT_PUBLIC,
-        }
+        Spans { read: self, stack }
     }
 
     #[cfg(all(test, feature = "source"))]
@@ -1266,7 +1246,7 @@ export component App() {{
         assert!(spans.next().is_none());
         assert_eq!(spans.stack.visits, 11);
 
-        let stored = result.value().to_owned_value(&tree, false).unwrap();
+        let stored = result.value().to_owned_value(&tree).unwrap();
         let [span] = stored.as_list().unwrap() else {
             panic!("expected a single stored span");
         };
@@ -1288,11 +1268,7 @@ export component App() {{
             "@fret(1)\nexport component Main() { frame }",
         )
         .unwrap();
-        let ty = |id| Type {
-            id,
-            inner: id,
-            taint: TAINT_PUBLIC,
-        };
+        let ty = |id| Type { id };
         for count in [32, 240] {
             let mut slots = vec![ValSlot::new(
                 ty(TY_RICH_SPAN_ID),

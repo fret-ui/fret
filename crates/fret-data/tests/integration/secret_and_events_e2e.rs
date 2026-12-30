@@ -379,66 +379,23 @@ export component Main() {
 }
 
 #[test]
-fn secret_lifecycle_actions_struct_fields_text_area_and_body_props() {
-    // 1. Multi-line text_area with Secret MUST still require explicit extrinsic height (E501).
-    let missing_h = FretBundle::compile_single_module(
-        r#"@fret(1)
-extern readonly secret notes: String = "host.notes"
-export component Main() {
-    text_area(value: notes, w: 200dp)
-}
-"#,
-    )
-    .unwrap_err();
-    assert_eq!(missing_h.diagnostic_code(), "E501", "{missing_h:?}");
-
-    // 2. Guarded body-property secret text without extrinsic width MUST still fail E501.
-    let body_missing_w = FretBundle::compile_single_module(
-        r#"@fret(1)
-extern readonly secret token: String = "host.token"
-export component Main() {
-    text {
-        when true {
-            text: token
-        }
-    }
-}
-"#,
-    )
-    .unwrap_err();
-    assert_eq!(
-        body_missing_w.diagnostic_code(),
-        "E501",
-        "{body_missing_w:?}"
-    );
-
-    // 3. Valid Secret<T> end-to-end: text_area (with w+h), body-prop text (with w+truncate),
-    // two-way secret state writeback, public field update on ContainsSecret struct state,
-    // and secret-accepting action emit.
+fn secret_editors_allocate_private_local_slots_and_do_not_expose_public_values() {
     let bundle = FretBundle::compile_single_module(
         r#"@fret(1)
-struct Account {
-    username: String
-    token: Secret<String>
-}
-extern readonly secret ext_token: String = "host.token"
-action submit_login(user: String, token: Secret<String>) = "submit_login"
+extern readonly ext_token: String = "host.token"
+action submit_login(user: String) = "submit_login"
 export component Main() {
-    state pw: Secret<String> = "init-secret"
-    state account: Account = { username: "guest", token: ext_token }
-    out active_user: String = account.username
+    state pw: String = "init-secret"
+    state username: String = "guest"
+    out active_user: String = username
     col(w: 240dp, h: 200dp) {
-        text_area(key: "notes", value: ext_token, w: 200dp, h: 48dp)
-        text(key: "masked", w: 160dp, truncate: true) {
-            when true {
-                text: ext_token
-            }
-        }
-        text_input(key: "pw_input", value <=> pw, w: 160dp)
+        text_area(key: "notes", value: ext_token, secret: true, w: 200dp, h: 48dp)
+        text(ext_token, key: "leak", w: 160dp, truncate: true)
+        text_input(key: "pw_input", value <=> pw, secret: true, w: 160dp)
         row(key: "submit", w: 100dp, h: 32dp) {
             on click => {
-                set account.username = "alice"
-                emit submit_login(user: account.username, token: pw)
+                set username = "alice"
+                emit submit_login(user: username)
             }
             text("Submit")
         }
@@ -466,10 +423,11 @@ export component Main() {
     tree.layout(LayoutPass::new(ViewportMetrics::new([320.0, 240.0])));
 
     let notes = tree.find_by_key(mounted.root(), "notes").unwrap();
-    let masked = tree.find_by_key(mounted.root(), "masked").unwrap();
+    let leak = tree.find_by_key(mounted.root(), "leak").unwrap();
     let pw_input = tree.find_by_key(mounted.root(), "pw_input").unwrap();
     assert!(tree.semantic_flags(notes).contains(SemanticsFlags::SECRET));
-    assert!(tree.semantic_flags(masked).contains(SemanticsFlags::SECRET));
+    assert_eq!(tree.text_edit(notes).unwrap().draft(), "s3cr3t-tok");
+    assert_eq!(tree.text_content(leak).map(|s| s.as_str()), Some(""));
     assert!(
         tree.semantic_flags(pw_input)
             .contains(SemanticsFlags::SECRET)
@@ -484,7 +442,6 @@ export component Main() {
         "secret state slot must never be visible via public_value"
     );
 
-    // Click submit: updates account.username (public field of ContainsSecret struct) and emits secret action.
     let submit = tree.find_by_key(mounted.root(), "submit").unwrap();
     assert!(tree.trigger(submit, &EventKind::Click, ChangeSource::Programmatic));
     let actions: Vec<_> = store
@@ -502,5 +459,4 @@ export component Main() {
         panic!("expected submit_login action, got {actions:?}");
     };
     assert_eq!(map.get("user"), Some(&UiValue::from("alice")));
-    assert_eq!(map.get("token"), Some(&UiValue::from("init-secret")));
 }

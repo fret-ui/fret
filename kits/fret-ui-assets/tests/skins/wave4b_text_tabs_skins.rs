@@ -273,12 +273,7 @@ fn runtime_field_validation_moves_the_danger_style_to_the_frame() {
             "password_frame",
         ),
     ] {
-        let mut ui = mount(
-            "dark",
-            r#"state password: Secret<String> = """#,
-            skin,
-            240.0,
-        );
+        let mut ui = mount("dark", r#"state password: String = """#, skin, 240.0);
         let editor = keyed(&ui, editor_key);
         let frame = keyed(&ui, frame_key);
         assert!(ui.tree.set_focus_in(ui.root(), editor));
@@ -467,7 +462,7 @@ fn search_hover_keeps_the_focus_border_with_a_direct_high_contrast_import() {
 fn input_affixes_and_stepper_labels_are_readable_in_dark_and_embedded_buttons_are_concentric() {
     let ui = mount(
         "dark",
-        r#"state password: Secret<String> = ""
+        r#"state password: String = ""
 state query: String = "Workspace""#,
         r#"
 InputGroup(prefix_text: "Workspace", suffix_text: "Projects")

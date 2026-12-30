@@ -435,12 +435,6 @@ impl LintRuleSpec {
                 good: "@fret(1)\nexport component Demo() {\n    scroll_view { for item in @virtual(items, extent: 2rem) { Card(item: item) } }\n}",
                 fix: "Virtualize unbounded data with a stable row extent.",
             },
-            "overbroad_secret_struct" => LintExplanation {
-                rationale: "Wrapping the whole record restricts public fields unnecessarily.",
-                bad: "@fret(1)\nstruct User { name: String, pin: String }\nextern user: Secret<User>",
-                good: "@fret(1)\nstruct User { name: String, pin: Secret<String> }\nextern user: User",
-                fix: "Mark only the sensitive fields as secret.",
-            },
             "redundant_coalesce_or_opt_chain" => LintExplanation {
                 rationale: "A non-null input can never reach the fallback.",
                 bad: "@fret(1)\nexport component Demo() {\n    text(title ?? \"Untitled\")\n}",
@@ -452,12 +446,6 @@ impl LintRuleSpec {
                 bad: "@fret(1)\nexport component Demo() {\n    text(match flag { _ => \"Any\", true => \"On\" })\n}",
                 good: "@fret(1)\nexport component Demo() {\n    text(match flag { true => \"On\", _ => \"Any\" })\n}",
                 fix: "Move specific patterns before the catch-all.",
-            },
-            "redundant_secret_wrap" => LintExplanation {
-                rationale: "The value already carries the required secrecy marking.",
-                bad: "@fret(1)\nexport component Main(pin: Secret<String>) { text(secret(pin), w: 100dp, truncate: true) }",
-                good: "@fret(1)\nexport component Main(pin: Secret<String>) { text(pin, w: 100dp, truncate: true) }",
-                fix: "Retain a single secret boundary.",
             },
             "visual_from_shadows_interactive_pseudo" => LintExplanation {
                 rationale: "Redirected state can hide local pointer feedback.",

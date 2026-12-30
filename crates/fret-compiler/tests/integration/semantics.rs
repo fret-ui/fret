@@ -218,21 +218,4 @@ fn sources_check_declared_fonts_assets_and_canonical_message_keys() {
         ),
         "E607",
     );
-    let output = compile(
-        &mut fs,
-        "export component App(code: Secret<String>) { text(t(\"known\", args: { who: code })) }",
-        manifest,
-    );
-    assert!(
-        output.diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == "E501"
-                && diagnostic.message.contains("A `.ftl` translation")
-                && diagnostic
-                    .message
-                    .contains("Pass only public values to `t(...)`")
-        }),
-        "{:#?}",
-        output.diagnostics
-    );
-    fails(output, "E501");
 }

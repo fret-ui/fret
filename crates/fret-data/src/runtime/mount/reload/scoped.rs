@@ -861,6 +861,39 @@ impl MountedBundle {
             edits,
             |e| &e.scopes,
         );
+        self.bundle.secret_targets = self
+            .bundle
+            .nodes
+            .iter()
+            .filter(|node| node.secret)
+            .flat_map(|node| node.writebacks.iter().map(|(_, channel)| channel.target))
+            .collect();
+        self.bundle.cold_secrets.clear();
+        for (target, secret) in candidate.bundle.cold_secrets {
+            let rebased = match target {
+                super::super::WriteTarget::State {
+                    instance: usize::MAX,
+                    slot,
+                } => super::super::WriteTarget::State {
+                    instance: usize::MAX,
+                    slot,
+                },
+                super::super::WriteTarget::State { instance, slot } => {
+                    super::super::WriteTarget::State {
+                        instance: next_frame(instance),
+                        slot,
+                    }
+                }
+                super::super::WriteTarget::Backing { instance, slot } => {
+                    super::super::WriteTarget::Backing {
+                        instance: next_frame(instance),
+                        slot,
+                    }
+                }
+                super::super::WriteTarget::Extern(path) => super::super::WriteTarget::Extern(path),
+            };
+            self.bundle.cold_secrets.insert(rebased, secret);
+        }
         self.reindex_nodes();
         for (&index, mode) in nodes.next.iter().zip(modes) {
             self.attach_node(tree, store, index, mode);

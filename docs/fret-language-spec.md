@@ -881,7 +881,7 @@ export struct TransferSlotItem {
     icon: AssetRef<Icon>
     stacks: Int
     hotkey: String
-    reservation_code: Secret<String>
+    reservation_code: String
 }
 
 tokens SlotTokens as slot_ui {
@@ -955,7 +955,7 @@ export component InventoryTransfer(
     }
 }
 
-export component StreamerLobbyBadge(lobby_code: Secret<String>) {
+export component StreamerLobbyBadge(lobby_code: String) {
     row(align_y: .center, gap: 8dp) {
         text("Lobby:", color: $GameTokens.muted)
         text(lobby_code, w: 140dp, truncate: true) // locks clip + constant 1*line_height + static primary-font baseline + zero scrollable overflow

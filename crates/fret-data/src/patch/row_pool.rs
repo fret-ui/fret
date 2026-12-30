@@ -400,6 +400,7 @@ struct Slot<K> {
     epoch: OccupantEpoch,
     fields: Box<[PathId]>,
     defaults: Box<[RowDefault]>,
+    secret_resets: Box<[PathId]>,
     focus_policies: BTreeMap<NodeId, fret_core::ScopePolicy>,
 }
 
@@ -1540,9 +1541,13 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         tree.reset_virtual_subtrees(retiring.iter().map(|&index| self.slots[index].mount.root()));
         store.retire_pooled_edits(
             tree,
-            retiring
-                .iter()
-                .flat_map(|&index| self.slots[index].defaults.iter().map(|(path, _)| *path)),
+            retiring.iter().flat_map(|&index| {
+                self.slots[index]
+                    .defaults
+                    .iter()
+                    .map(|(path, _)| *path)
+                    .chain(self.slots[index].secret_resets.iter().copied())
+            }),
         );
         for &index in retiring.iter() {
             let slot = &mut self.slots[index];
@@ -1771,7 +1776,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             mount,
             plan,
         } = slot;
-        let (mut mount, (fields, defaults)) =
+        let (mut mount, (fields, defaults, secret_resets)) =
             mount.publish_new_pool_slot(tree, store, (container, key.is_some()), plan)?;
         let root = mount.root();
         tree.set_root_sizing(root, RootSizing::IntrinsicCrossFill { axis: self.axis })?;
@@ -1790,6 +1795,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             mount,
             fields,
             defaults,
+            secret_resets,
             focus_policies: BTreeMap::new(),
             current_key: key,
             template,
@@ -1916,6 +1922,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                                 names: &self.templates[slot.template].fields,
                                 fields: &slot.fields,
                                 defaults: &slot.defaults,
+                                secret_resets: &slot.secret_resets,
                             },
                         )
                         .map(Some)
@@ -2290,6 +2297,16 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             return Err(VirtualRowPoolError::ForeignOwner);
         }
         for mut slot in self.slots.drain(..) {
+            store.retire_pooled_edits(
+                tree,
+                slot.defaults
+                    .iter()
+                    .map(|(path, _)| *path)
+                    .chain(slot.secret_resets.iter().copied()),
+            );
+            for &path in &slot.secret_resets {
+                store.reset_pooled_secret(path);
+            }
             slot.mount.unmount(tree, store);
         }
         self.owner = None;
@@ -2354,6 +2371,10 @@ impl<K> Slot<K> {
         self.defaults
             .binary_search_by_key(&path.0, |(owned, _)| owned.0)
             .is_ok()
+            || self
+                .secret_resets
+                .binary_search_by_key(&path.0, |owned| owned.0)
+                .is_ok()
     }
 
     fn write(&self, store: &mut DataStore, values: &[UiValue]) {
@@ -2369,6 +2390,9 @@ impl<K> Slot<K> {
             } else {
                 store.restore_pooled_default(*path, default.clone());
             }
+        }
+        for &path in &self.secret_resets {
+            store.reset_pooled_secret(path);
         }
     }
 }

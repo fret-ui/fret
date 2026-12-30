@@ -136,7 +136,6 @@ pub const ENTRY_PORTS: &[EntryPort] = &[
 
 #[derive(::core::fmt::Debug)]
 pub struct SchemaPath<T> {
-    secret: ::core::primitive::bool,
     id: ::fret_data::PathId,
     decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
     encode: fn(T) -> ::core::option::Option<::fret_data::UiValue>,
@@ -156,7 +155,6 @@ impl<T> SchemaPath<T> {
 
     #[must_use]
     pub fn set(self, store: &mut ::fret_data::DataStore, value: T) -> ::core::primitive::bool {
-        if self.secret && store.privacy(self.id) != ::core::option::Option::Some(::fret_data::PathPrivacy::Secret) { return false; }
         (self.encode)(value).is_some_and(|value| store.set(self.id, value))
     }
 }
@@ -171,7 +169,7 @@ impl Paths {
 
     pub fn intern(store: &mut ::fret_data::DataStore) -> Self {
         Self {
-            samples: SchemaPath { id: store.path(Self::SAMPLES), secret: false, decode: fret_decode_2::<false>, encode: fret_encode_2::<false> },
+            samples: SchemaPath { id: store.path(Self::SAMPLES), decode: fret_decode_2::<false>, encode: fret_encode_2::<false> },
         }
     }
 
@@ -489,7 +487,7 @@ type WriteHandler<'a> = dyn for<'s> FnMut(::fret_data::WriteContext<'s>, WriteIn
 impl Bindings {
     #[inline(never)]
     fn dispatch_write(&self, backend: &mut dyn ::fret_data::SettleBackend, action: &::fret_data::UiAction, steps: &[::fret_data::ValueStep<'_>], handler: &mut WriteHandler<'_>) -> ::fret_data::SettleDispatch {
-        use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext, ValueTaint};
+        use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext};
         use ::core::option::Option::{Some, None};
         let UiAction::SetPath {path, phase, seat, tx, ..} = action else {return Dispatch::NotWrite};
         if backend.expected_host_schema_hash() != Some(HOST_SCHEMA_HASH) { return Dispatch::UnmatchedMount; }
@@ -512,7 +510,7 @@ impl Bindings {
         let mut backend = ReceiptBackend {inner:backend, answered:false};
         let mut run = || -> Result<Dispatch,::fret_data::WriteRejection> {
             if root == self.paths.samples.id() {
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                 let intent = { if !steps.is_empty() {return Err(invalid_write())}; if !ctx.is_commit() {let _settled=token.defer_raw(); return Ok(Dispatch::Handled)}; let value=token.absolute_proposal()?; let edit=::fret_data::Edit::new(fret_decode_2::<false>(value).ok_or_else(invalid_write)?,token); WriteIntent::Samples(edit) };
                 let _settled = handler(ctx,intent)?;
@@ -525,6 +523,19 @@ impl Bindings {
             if !backend.answered {backend.inner.acknowledge_port(action,Err(error));}
             Dispatch::Handled
         })
+    }
+}
+
+impl Bindings {
+    /// Issue a one-use receipt for a payload-free submit trigger under a trusted grant.
+    pub fn submit_receipt(&self, grant: &mut ::fret_data::patch::SubmitGrant, mount: &::fret_data::runtime::MountedBundle,
+        tree: &::fret_data::UiTree, store: &mut ::fret_data::DataStore, event: &::fret_data::UiAction,
+    ) -> Result<::fret_data::patch::SubmitReceipt, ::fret_data::patch::SubmitReceiptError> {
+        use ::fret_data::patch::SubmitReceiptError::Mismatch;
+        let ::fret_data::UiAction::Trigger {action, tx, payload: ::core::option::Option::None, ..}=event else {return Err(Mismatch)};
+        let name=self.actions.name(*action).ok_or(Mismatch)?;
+        if Self::verify_mount(mount).is_err() || store.action_interner().resolve(*action) != ::core::option::Option::Some(name) {return Err(Mismatch)}
+        grant.issue(mount,tree,store,*tx)
     }
 }
 

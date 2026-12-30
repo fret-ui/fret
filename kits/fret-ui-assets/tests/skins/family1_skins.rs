@@ -150,7 +150,7 @@ state quantity: Int = 2
 
 state ratio: Number = 5.0
 
-state password: Secret<String> = ""
+state password: String = ""
 
 state notes: String = "Notes"
 

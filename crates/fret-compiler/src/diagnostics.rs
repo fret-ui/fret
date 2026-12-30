@@ -42,7 +42,7 @@ pub enum LintGroup {
     Rtl,
     /// Multi-`@theme` geometry invalidation, Mod admission quotas, exit snapshot duration, and 120 Hz hot loops.
     Perf,
-    /// Two-level `Secret` ergonomics and dead nullability/match patterns.
+    /// Dead nullability and match patterns.
     Security,
     /// Accessibility roles, focus, touch targets, and contrast hooks.
     A11y,
@@ -514,12 +514,6 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
     },
     // Security & typing ergonomics group
     LintRuleSpec {
-        name: "overbroad_secret_struct",
-        group: LintGroup::Security,
-        default_level: LintLevel::Warn,
-        summary: "Secret<Struct> wraps an entire multi-field struct where field-level Secret<T> suffices",
-    },
-    LintRuleSpec {
         name: "redundant_coalesce_or_opt_chain",
         group: LintGroup::Security,
         default_level: LintLevel::Warn,
@@ -530,12 +524,6 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         group: LintGroup::Security,
         default_level: LintLevel::Warn,
         summary: "match arm is shadowed by an earlier exhaustive pattern",
-    },
-    LintRuleSpec {
-        name: "redundant_secret_wrap",
-        group: LintGroup::Security,
-        default_level: LintLevel::Warn,
-        summary: "value is already OuterSecret and needs no additional Secret lift",
     },
     // Accessibility group
     LintRuleSpec {

@@ -1,8 +1,6 @@
 //! Prior ownership indices and survivor slots for candidate construction.
 
-use super::super::{
-    DataStore, MountedBundle, NodeId, UiTree, UiValue, VirtualAdapters, WriteTarget, rom,
-};
+use super::super::{DataStore, MountedBundle, NodeId, UiTree, VirtualAdapters, WriteTarget, rom};
 use super::{
     BundleReconcile, PreparedReload, ReconcileMode, RetainedOutput,
     plan::{compatible_backing, compatible_slot},
@@ -276,15 +274,16 @@ impl<'a> PriorState<'a> {
         store: &'s DataStore,
         index: usize,
         slot: u16,
-        taint: u8,
     ) -> Option<&'s super::super::UiValue> {
         let (index, slot) = self.slots().component_slot(next, index, slot)?;
         let target = WriteTarget::State {
             instance: index,
             slot,
         };
-        self.retained_value(store, target, taint)
-            .or_else(|| self.mount().bundle.instances[index].values.get(&slot))
+        if let Some(path) = self.mount().diagnostic_target_path(target) {
+            return store.public_value(path);
+        }
+        self.mount().bundle.instances[index].values.get(&slot)
     }
 
     pub(in crate::runtime::mount) fn backing_value<'s>(
@@ -293,29 +292,52 @@ impl<'a> PriorState<'a> {
         store: &'s DataStore,
         index: usize,
         slot: u16,
-        taint: u8,
     ) -> Option<&'s super::super::UiValue> {
         let (prior, slot) = self.slots().backing_slot(next, index, slot)?;
         let target = WriteTarget::Backing {
             instance: prior,
             slot,
         };
-        self.retained_value(store, target, taint)
-            .or_else(|| self.mount().bundle.instances[prior].parameters.get(&slot))
+        if let Some(path) = self.mount().diagnostic_target_path(target) {
+            return store.public_value(path);
+        }
+        self.mount().bundle.instances[prior].parameters.get(&slot)
     }
 
-    fn retained_value<'s>(
+    pub(in crate::runtime::mount) fn surviving_path(
         &self,
-        store: &'s DataStore,
+        next: &MountedBundle,
         target: WriteTarget,
-        taint: u8,
-    ) -> Option<&'s UiValue> {
-        let path = self.mount().diagnostic_target_path(target)?;
-        if taint == fret_loader::TAINT_PUBLIC {
-            Some(store.public_value(path).unwrap_or(&UiValue::Null))
-        } else {
-            store.get(path)
-        }
+    ) -> Option<crate::PathId> {
+        let prior_target = match target {
+            WriteTarget::Extern(path) => return Some(path),
+            WriteTarget::State {
+                instance: usize::MAX,
+                slot,
+            } => {
+                let &owner = next.bundle.rom.global_owners.get(&slot)?;
+                let prior = self.global_slot(next, owner, slot)?;
+                WriteTarget::State {
+                    instance: usize::MAX,
+                    slot: prior,
+                }
+            }
+            WriteTarget::State { instance, slot } => {
+                let (prior, slot) = self.slots().component_slot(next, instance, slot)?;
+                WriteTarget::State {
+                    instance: prior,
+                    slot,
+                }
+            }
+            WriteTarget::Backing { instance, slot } => {
+                let (prior, slot) = self.slots().backing_slot(next, instance, slot)?;
+                WriteTarget::Backing {
+                    instance: prior,
+                    slot,
+                }
+            }
+        };
+        self.mount().diagnostic_target_path(prior_target)
     }
 
     pub(in crate::runtime::mount) fn global_slot(
@@ -353,19 +375,18 @@ impl<'a> PriorState<'a> {
             }
         }
         for (&slot, &owner) in &next.bundle.rom.global_owners {
-            if let Some(prior) = self.global_slot(next, owner, slot)
-                && let Some(value) = self
-                    .retained_value(
-                        store,
-                        WriteTarget::State {
-                            instance: usize::MAX,
-                            slot: prior,
-                        },
-                        next.bundle.rom.survivor_keys[&(owner, slot)].taint,
-                    )
-                    .or_else(|| self.mount().bundle.globals.get(&prior))
-            {
-                next.bundle.globals.insert(slot, value.clone());
+            if let Some(prior) = self.global_slot(next, owner, slot) {
+                let target = WriteTarget::State {
+                    instance: usize::MAX,
+                    slot: prior,
+                };
+                let value = match self.mount().diagnostic_target_path(target) {
+                    Some(path) => store.public_value(path),
+                    None => self.mount().bundle.globals.get(&prior),
+                };
+                if let Some(value) = value {
+                    next.bundle.globals.insert(slot, value.clone());
+                }
             }
         }
     }

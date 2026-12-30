@@ -34,7 +34,6 @@ impl PathType {
 
 pub(super) struct PathHandle {
     pub id: u16,
-    pub secret: bool,
     pub name: Name,
     pub ty: PathType,
     pub writable: bool,
@@ -141,7 +140,6 @@ pub(super) fn collect(
             Ok(PathHandle {
                 name,
                 id,
-                secret: false,
                 ty,
                 writable: !layout.readonly,
                 push_constants: Block::for_extern(compiled, id, layout, codecs, options.edition)?,

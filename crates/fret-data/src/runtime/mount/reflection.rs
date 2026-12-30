@@ -3,9 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fret_loader::{
-    ActionDesc, BUILTIN_TYPE_LIMIT, BundleRole, ENTRY_PORT_FLAG_REQUIRED,
-    EXTERN_FLAG_CONTAINS_SECRET, EXTERN_FLAG_IS_OUTER_SECRET, EXTERN_FLAG_READONLY, EntryPortDesc,
-    EntryPortKind, ExternSlotDesc, NULLABLE_TYPE_BIT, OP_LOAD_PARAM, blake3_64,
+    ActionDesc, BUILTIN_TYPE_LIMIT, BundleRole, ENTRY_PORT_FLAG_REQUIRED, EXTERN_FLAG_READONLY,
+    EntryPortDesc, EntryPortKind, ExternSlotDesc, NULLABLE_TYPE_BIT, OP_LOAD_PARAM, blake3_64,
     is_valid_builtin_base,
 };
 use smol_str::SmolStr;
@@ -19,11 +18,11 @@ use crate::{DataStore, UiValue, patch::VirtualAdapters, runtime::EntryParameterE
 /// A host extern declaration and its exact bundle-local type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BundleExtern<'a> {
-    /// Host key hash, storage layout, and access and privacy flags.
+    /// Host key hash, storage layout, and access flags.
     pub descriptor: ExternSlotDesc,
     /// Host key stored on the ROM declaration.
     pub name: &'a str,
-    /// Exact type ID, including nullability and secret wrappers.
+    /// Exact type ID, including nullability.
     pub type_id: u16,
 }
 
@@ -33,12 +32,7 @@ impl BundleExtern<'_> {
         self.descriptor.flags & EXTERN_FLAG_READONLY != 0
     }
 
-    /// Whether this slot or any of its fields contains secret data.
-    pub fn is_secret(&self) -> bool {
-        self.descriptor.flags & (EXTERN_FLAG_IS_OUTER_SECRET | EXTERN_FLAG_CONTAINS_SECRET) != 0
-    }
-
-    /// Whether a public host binding can receive authored writeback.
+    /// Whether a host binding can receive authored writeback.
     pub fn allows_writeback(&self) -> bool {
         self.descriptor.flags == 0
     }
@@ -72,7 +66,7 @@ impl<'a> UnseededExtern<'a> {
     pub fn is_virtual_adapter(&self) -> bool {
         self.virtual_adapter
     }
-    /// Full declaration, including layout hash and privacy flags.
+    /// Full declaration, including layout hash and access flags.
     pub fn declaration(&self) -> BundleExtern<'a> {
         self.declaration
     }
@@ -81,7 +75,7 @@ impl<'a> UnseededExtern<'a> {
 /// A host action from the verified ABI table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BundleAction<'a> {
-    /// Host key hash, dispatch ID, and payload layout and privacy flags.
+    /// Host key hash, dispatch ID, and payload layout hash.
     pub descriptor: ActionDesc,
     /// Host key if a unique matching spelling is present in the string table.
     pub name: Option<&'a str>,

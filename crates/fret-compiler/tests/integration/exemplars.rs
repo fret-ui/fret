@@ -4,16 +4,14 @@ use fret_compiler::{
     blake3_128_domain,
 };
 use fret_loader::{
-    ACTION_FLAG_HAS_SECRET_FIELD, BundleRole, DagOwnerKind, DagTypeTable, DagVerification,
-    EntryPortKind, FIRST_NOMINAL_TYPE_ID, FMT_PRECISION_FLAG, FRETPAK_ENTRY_LEN,
-    FRETPAK_HEADER_LEN, LoadError, MountProfile, NULLABLE_TYPE_BIT, NominalTypeHeader,
-    NominalTypeKind, OP_BRANCH_FALSE, OP_BUILD_RICH_TEXT, OP_CONST_COLOR, OP_CONST_SCALAR,
-    OP_FIELD_OR_TUPLE_GET, OP_FORMAT, OP_LOAD_I18N, OP_LOAD_TOKEN, OP_PHI_MERGE, OP_PURE_COLOR_OP,
-    OP_WRAP_SECRET, RomRecordTag, SafeBytes, SectionKind, StaticAdmissionSummary,
-    TAINT_CONTAINS_SECRET, TAINT_OUTER_SECRET, TAINT_PUBLIC, TY_BOOL_ID, TY_COLOR_ID, TY_INT_ID,
-    TY_STRING_ID, TY_U64_ID, builtin_coarse_ty, check_mod_admission_and_semver, taint_of_type_id,
-    verify_flat_expr_dag_directory, verify_fretpak_envelope, verify_single_flat_expr_dag,
-    verify_static_rgba_slot, verify_type_table,
+    BundleRole, DagOwnerKind, DagTypeTable, DagVerification, EntryPortKind, FIRST_NOMINAL_TYPE_ID,
+    FMT_PRECISION_FLAG, FRETPAK_ENTRY_LEN, FRETPAK_HEADER_LEN, LoadError, MountProfile,
+    NULLABLE_TYPE_BIT, NominalTypeHeader, NominalTypeKind, OP_BRANCH_FALSE, OP_BUILD_RICH_TEXT,
+    OP_CONST_COLOR, OP_CONST_SCALAR, OP_FIELD_OR_TUPLE_GET, OP_FORMAT, OP_LOAD_I18N, OP_LOAD_TOKEN,
+    OP_PHI_MERGE, OP_PURE_COLOR_OP, RomRecordTag, SafeBytes, SectionKind, StaticAdmissionSummary,
+    TY_BOOL_ID, TY_COLOR_ID, TY_INT_ID, TY_STRING_ID, TY_U64_ID, builtin_coarse_ty,
+    check_mod_admission_and_semver, verify_flat_expr_dag_directory, verify_fretpak_envelope,
+    verify_single_flat_expr_dag, verify_static_rgba_slot, verify_type_table,
 };
 
 use crate::frozen_spec::SPEC;
@@ -180,14 +178,14 @@ struct Callsign {
     label: String
 }
 
-action relay(value: Secret<String?>) = "hud.relay"
+action relay(value: String?) = "hud.relay"
 
 export component PhantomHudReadout(
     inout charge: Number,
-    hidden_charge: Secret<Number>,
-    pilot: Secret<Callsign>,
-    tracked: Secret<Callsign?>,
-    guest: Secret<String>? = null,
+    hidden_charge: Number,
+    pilot: Callsign,
+    tracked: Callsign?,
+    guest: String? = null,
 ) {
     event acknowledged()
     out energy: Number = charge
@@ -346,9 +344,9 @@ impl<'a> TypeTable<'a> {
                     assert_eq!(record.u16_le(2), Some(0));
                     assert_eq!(record.u16_le(10), Some(0));
                 }
+                assert_eq!(record.u8_at(1), Some(0));
                 NominalTypeHeader {
                     kind: NominalTypeKind::from_u8(record.u8_at(0).unwrap()).expect("type kind"),
-                    declared_taint: record.u8_at(1).unwrap(),
                     child_offset: record.u32_le(4).unwrap(),
                     child_count: record.u16_le(8).unwrap(),
                 }
@@ -403,20 +401,8 @@ impl<'a> TypeTable<'a> {
         self.unit_variants[bit / 8] & (1 << (bit % 8)) != 0
     }
 
-    fn unwrap_secret(&self, ty: u16) -> Option<u16> {
-        let header = self.header(ty)?;
-        (header.kind == NominalTypeKind::SecretWrap).then(|| self.children_of(header)[0])
-    }
-
-    fn secret_of(&self, inner: u16) -> Option<u16> {
-        let index = self.headers.iter().position(|header| {
-            header.kind == NominalTypeKind::SecretWrap && self.children_of(header) == [inner]
-        })?;
-        Some(FIRST_NOMINAL_TYPE_ID + u16::try_from(index).ok()?)
-    }
-
     fn coarse(&self, ty: u16) -> Option<u8> {
-        let inner = self.unwrap_secret(ty).unwrap_or(ty) & !NULLABLE_TYPE_BIT;
+        let inner = ty & !NULLABLE_TYPE_BIT;
         builtin_coarse_ty(inner).or_else(|| {
             let nominal = self.header(inner)?;
             Some(if nominal.kind == NominalTypeKind::Enum {
@@ -426,21 +412,11 @@ impl<'a> TypeTable<'a> {
             })
         })
     }
-
-    fn taint(&self, ty: u16) -> Option<u8> {
-        taint_of_type_id(ty, &|id| {
-            self.header(id).map(|nominal| nominal.declared_taint)
-        })
-    }
 }
 
 impl DagTypeTable for TypeTable<'_> {
     fn kind(&self, ty: u16) -> Option<NominalTypeKind> {
         Some(self.header(ty)?.kind)
-    }
-
-    fn inherent(&self, ty: u16) -> Option<u8> {
-        Some(self.header(ty)?.declared_taint)
     }
 
     fn coarse(&self, ty: u16) -> Option<u8> {
@@ -461,15 +437,10 @@ impl DagTypeTable for TypeTable<'_> {
         let child = *self.children_of(nominal).get(index)?;
         (!self.is_unit_variant(nominal, index)).then_some(child)
     }
-
-    fn secret_of(&self, inner: u16) -> Option<u16> {
-        Self::secret_of(self, inner)
-    }
 }
 
 #[derive(Debug)]
 struct Dag<'a> {
-    result_taint: u8,
     raw_ops: &'a [u8],
 }
 
@@ -524,7 +495,7 @@ impl<'a> DagPools<'a> {
             let record = SafeBytes(record);
             assert!(record.is_all_zero(3, 8));
             let ty = record.u16_le(0).unwrap();
-            assert_eq!(types.taint(ty), Some(TAINT_PUBLIC));
+            assert!(types.coarse(ty).is_some());
             match record.u8_at(2).unwrap() {
                 0 => assert!(record.is_all_zero(16, 24)),
                 1 => {
@@ -566,7 +537,7 @@ impl<'a> DagPools<'a> {
                     let key = source_key(source);
                     assert!(previous.is_none_or(|previous| previous < key));
                     assert_eq!(source.u8_at(1), Some(0));
-                    assert!(types.taint(source.u16_le(6).unwrap()).is_some());
+                    assert!(types.coarse(source.u16_le(6).unwrap()).is_some());
                     previous = Some(key);
                 }
                 records
@@ -627,7 +598,7 @@ fn verify_dags<'a>(bundle: &Bundle<'a>, types: &TypeTable<'_>) -> Vec<Dag<'a>> {
             let ops_off = desc.u32_le(0).unwrap() as usize;
             let ops_len = usize::from(desc.u16_le(4).unwrap());
             let result = desc.u16_le(6).unwrap();
-            let result_taint = desc.u8_at(8).unwrap();
+            assert_eq!(desc.u8_at(8), Some(0));
             let owner = DagOwnerKind::from_u8(desc.u8_at(9).unwrap()).unwrap();
             let const_base = desc.u32_le(12).unwrap() as usize;
             let const_end = if index + 1 < count {
@@ -653,7 +624,6 @@ fn verify_dags<'a>(bundle: &Bundle<'a>, types: &TypeTable<'_>) -> Vec<Dag<'a>> {
                     owner_kind: owner,
                     allow_mod_hdr_headroom: MountProfile::default().allow_mod_hdr_headroom,
                     expected_result_ty_id: result,
-                    expected_result_taint: result_taint,
                 },
                 types,
                 |opcode, a, b| match opcode {
@@ -665,10 +635,7 @@ fn verify_dags<'a>(bundle: &Bundle<'a>, types: &TypeTable<'_>) -> Vec<Dag<'a>> {
             .unwrap_or_else(|error| {
                 panic!("{role:?} {owner:?} DAG {index} (TypeId {result}): {error}\n{raw_ops:02x?}")
             });
-            Dag {
-                result_taint,
-                raw_ops,
-            }
+            Dag { raw_ops }
         })
         .collect()
 }
@@ -703,7 +670,7 @@ fn frozen_studio_workbench_links_recursive_scene_types() {
     assert!(output.usage.used_font_families.contains("JetBrains Mono"));
 
     let types = TypeTable::verify(&bundle);
-    let (list, node) = types
+    let (_list, node) = types
         .headers
         .iter()
         .enumerate()
@@ -722,7 +689,6 @@ fn frozen_studio_workbench_links_recursive_scene_types() {
             .then_some((header, node))
         })
         .expect("SceneNode must contain List<SceneNode> with a forward reference to SceneNode");
-    assert_eq!(list.declared_taint, TAINT_PUBLIC);
     assert_eq!(
         &types.children_of(node)[..4],
         &[TY_U64_ID, TY_STRING_ID, TY_INT_ID, TY_BOOL_ID]
@@ -747,7 +713,7 @@ fn frozen_studio_workbench_links_recursive_scene_types() {
 }
 
 #[test]
-fn frozen_inventory_app_links_parts_and_secret_types() {
+fn frozen_inventory_app_links_parts_and_nominal_types() {
     let (fs, workspace) = inventory_workspace();
 
     let app_output = compile(&fs, "workshop/inventory", Some(&workspace));
@@ -764,17 +730,8 @@ fn frozen_inventory_app_links_parts_and_secret_types() {
     assert!(app.host_bus().header.control_wrap_count > 0);
     let app_types = TypeTable::verify(&app);
     assert!(app_types.headers.iter().any(|header| {
-        header.kind == NominalTypeKind::SecretWrap
-            && header.declared_taint == TAINT_OUTER_SECRET
-            && app_types.children_of(header) == [TY_STRING_ID]
-    }));
-    assert!(app_types.headers.iter().any(|header| {
         header.kind == NominalTypeKind::Struct
-            && header.declared_taint == TAINT_CONTAINS_SECRET
-            && app_types
-                .children_of(header)
-                .iter()
-                .any(|&field| app_types.unwrap_secret(field) == Some(TY_STRING_ID))
+            && app_types.children_of(header).contains(&TY_STRING_ID)
     }));
     assert!(app_types.headers.iter().any(|header| {
         header.kind == NominalTypeKind::Enum
@@ -782,11 +739,6 @@ fn frozen_inventory_app_links_parts_and_secret_types() {
             && (0..4).all(|index| app_types.is_unit_variant(header, index))
     }));
     let app_dags = verify_dags(&app, &app_types);
-    assert!(
-        app_dags
-            .iter()
-            .any(|dag| dag.result_taint == TAINT_OUTER_SECRET)
-    );
     assert!(
         app_dags
             .iter()
@@ -1162,40 +1114,18 @@ fn phantom_hud_readout_checks_secret_format_rich_text_and_root_ports() {
         assert_eq!(port.port_name_hash, blake3_64(name.as_bytes()));
         assert_eq!(port.port_kind, kind);
     }
-    assert_eq!(bus.action(0).unwrap().flags, ACTION_FLAG_HAS_SECRET_FIELD);
+    assert_eq!(bus.action(0).unwrap().flags, 0);
     let types = TypeTable::verify(&bundle);
     let dags = verify_dags(&bundle, &types);
-    let secret_ops = || {
-        dags.iter()
-            .filter(|dag| dag.result_taint == TAINT_OUTER_SECRET)
-            .flat_map(Dag::ops)
-    };
-    assert!(secret_ops().any(|op| {
+    let all_ops = || dags.iter().flat_map(Dag::ops);
+    assert!(all_ops().any(|op| {
         op[0] == OP_FORMAT && SafeBytes(&op).u16_le(6) == Some(FMT_PRECISION_FLAG | 2)
     }));
-    assert!(secret_ops().any(|op| op[0] == OP_BUILD_RICH_TEXT && op[1] & 0b010 != 0));
-    assert!(secret_ops().any(|op| op[0] == OP_WRAP_SECRET));
+    assert!(all_ops().any(|op| op[0] == OP_BUILD_RICH_TEXT && op[1] & 0b010 != 0));
     assert!(dags.iter().any(|dag| {
-        dag.ops().any(|op| op[0] == OP_WRAP_SECRET)
-            && dag.ops().any(|op| op[0] == OP_BRANCH_FALSE)
-            && dag.ops().any(|op| op[0] == OP_PHI_MERGE)
+        dag.ops().any(|op| op[0] == OP_BRANCH_FALSE) && dag.ops().any(|op| op[0] == OP_PHI_MERGE)
     }));
-    for inner in [TY_STRING_ID, TY_STRING_ID | NULLABLE_TYPE_BIT] {
-        assert!(
-            secret_ops().any(|op| {
-                op[0] == OP_FIELD_OR_TUPLE_GET
-                    && types.unwrap_secret(SafeBytes(&op).u16_le(6).unwrap()) == Some(inner)
-            }),
-            "missing monadic projection for inner TypeId {inner}"
-        );
-    }
-    assert!(dags.iter().any(|dag| {
-        dag.ops().any(|op| {
-            op[0] == OP_FIELD_OR_TUPLE_GET
-                && types.unwrap_secret(SafeBytes(&op).u16_le(6).unwrap())
-                    == Some(TY_STRING_ID | NULLABLE_TYPE_BIT)
-        }) && dag.ops().all(|op| op[0] != OP_BRANCH_FALSE)
-    }));
+    assert!(all_ops().any(|op| op[0] == OP_FIELD_OR_TUPLE_GET));
 }
 
 #[test]
@@ -1211,10 +1141,10 @@ component Read<T>(messages: Inbox<T>) {
     text(f"{first(messages)}", w: 100dp, truncate: true)
 }
 
-export component App(public_values: Inbox<String>, private_values: Inbox<Secret<String>>, fallback: (Int, String?)) {
+export component App(public_values: Inbox<String>, count_values: Inbox<Int>, fallback: (Int, String?)) {
     col {
         Read(messages: public_values)
-        Read(messages: private_values)
+        Read(messages: count_values)
         Read::<String>(messages: public_values)
         text(copy(fallback) ?? "idle")
     }
@@ -1223,21 +1153,14 @@ export component App(public_values: Inbox<String>, private_values: Inbox<Secret<
     let output = compile(&fs, "readout", None);
     let bundle = verify_app(&output, [1, 0, 0]);
     let types = TypeTable::verify(&bundle);
-    let dags = verify_dags(&bundle, &types);
-    assert!(
-        dags.iter()
-            .any(|dag| dag.result_taint == TAINT_OUTER_SECRET)
-    );
+    let _ = verify_dags(&bundle, &types);
 
     const COMPONENT: u16 = 1 << 0;
-    const SECRET_TEXT_LOCK: u16 = (1 << 2) | (1 << 3) | (1 << 4) | (1 << 12) | (1 << 13);
     let rom = SafeBytes(bundle.require_section(SectionKind::TemplateRom));
     assert_eq!(rom.u32_le(0), Some(3));
     let mut offset = 16;
     let mut targets = Vec::new();
-    let mut locked_owner = None;
     for _ in 0..3 {
-        let owner = rom.u16_le(offset).unwrap();
         let binding_count = rom.u32_le(offset + 8).unwrap() as usize;
         let node_count = rom.u32_le(offset + 12).unwrap();
         offset += 16;
@@ -1249,19 +1172,15 @@ export component App(public_values: Inbox<String>, private_values: Inbox<Secret<
             if flags & COMPONENT != 0 && words == 1 {
                 targets.push(rom.u32_le(offset).unwrap());
             }
-            if flags & SECRET_TEXT_LOCK == SECRET_TEXT_LOCK {
-                assert!(locked_owner.replace(u32::from(owner)).is_none());
-            }
             offset += words * 4;
         }
         offset += binding_count * 20;
     }
-    let [public, secret, explicitly_public] = targets.as_slice() else {
+    let [first_str, int_spec, explicit_str] = targets.as_slice() else {
         panic!("expected three component call targets, found {targets:?}");
     };
-    assert_eq!(public, explicitly_public);
-    assert_ne!(public, secret);
-    assert_eq!(Some(*secret), locked_owner);
+    assert_eq!(first_str, explicit_str);
+    assert_ne!(first_str, int_spec);
 }
 
 #[test]

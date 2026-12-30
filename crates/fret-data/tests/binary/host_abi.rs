@@ -13,8 +13,8 @@ use fret_data::{
     runtime::{BundleError, BundleMountOptions, FretBundle},
 };
 use fret_loader::{
-    ENTRY_PORT_FLAG_INOUT, EntryPortKind, NULLABLE_TYPE_BIT, NominalTypeKind, TAINT_OUTER_SECRET,
-    TY_BOOL_ID, TY_INT_ID, TY_STRING_ID, blake3_64,
+    ENTRY_PORT_FLAG_INOUT, EntryPortKind, NULLABLE_TYPE_BIT, NominalTypeKind, TY_BOOL_ID,
+    TY_INT_ID, TY_STRING_ID, blake3_64,
 };
 use fret_render::Color;
 
@@ -211,17 +211,16 @@ fn binary_tables_reflect_unbound_declarations_and_mounted_authority() {
         assert_eq!(decl.descriptor.key_hash, blake3_64(name.as_bytes()));
         assert_ne!(decl.descriptor.type_layout_hash, 0);
     }
-    assert!(contact.is_read_only());
-    assert!(!contact.is_secret() && !contact.allows_writeback());
-    assert!(credential.is_secret() && !credential.allows_writeback());
-    assert_eq!(image.taint(credential.type_id), Some(TAINT_OUTER_SECRET));
-    assert!(module.bundle_host_type(credential.type_id).is_none());
+    assert!(contact.is_read_only() && !contact.allows_writeback());
+    assert!(credential.is_read_only() && !credential.allows_writeback());
+    assert_eq!(credential.type_id, TY_STRING_ID);
     assert_eq!(enabled.type_id, TY_BOOL_ID);
     assert!(!enabled.is_read_only() && enabled.allows_writeback());
     assert_eq!(
         module.public_bundle_externs().unwrap(),
         [
             ("host.contact", true, contact.type_id),
+            ("host.credential", true, TY_STRING_ID),
             ("host.enabled", false, TY_BOOL_ID),
         ]
     );

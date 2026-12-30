@@ -1516,7 +1516,6 @@ fn is_builtin_type_name(name: &str) -> bool {
                 | "Size"
                 | "TrackSize"
                 | "List"
-                | "Secret"
                 | "VirtualAdapter"
                 | "TextStyle"
                 | "VirtualCell"
@@ -1531,8 +1530,7 @@ fn is_builtin_type_name(name: &str) -> bool {
 }
 
 fn is_builtin_fn_name(name: &str) -> bool {
-    matches!(name, "secret" | "asset")
-        || crate::prelude_functions(name).any(|(candidate, _)| candidate == name)
+    name == "asset" || crate::prelude_functions(name).any(|(candidate, _)| candidate == name)
 }
 
 fn snake_slug(raw: &str) -> String {

@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use fret_core::input::{ContextSlotValue, KeyBinding, KeyChord, KeyRoutePolicy};
-use fret_loader::{TAINT_PUBLIC, blake3_64};
+use fret_loader::blake3_64;
 use smol_str::SmolStr;
 
 use super::{BundleError, DataStore, MountedBundle, UiTree, UiValue, events, rom, style, vm};
@@ -40,9 +40,6 @@ impl MountedBundle {
                 let mut values = BTreeMap::new();
                 let mut fields = BTreeMap::new();
                 for binding in owner.refs(record) {
-                    if binding.taint != TAINT_PUBLIC {
-                        return Err(rom::INVALID.into());
-                    }
                     let name = self
                         .bundle
                         .program
@@ -61,7 +58,6 @@ impl MountedBundle {
                                 result.value(),
                                 &self.bundle.record_fields,
                                 tree,
-                                false,
                             ),
                             false => events::host_value(
                                 result.value(),
@@ -146,9 +142,6 @@ impl MountedBundle {
                 let Some(name) = self.bundle.program.string(prop.binding.name) else {
                     continue;
                 };
-                if prop.binding.taint != TAINT_PUBLIC {
-                    continue;
-                }
                 if let Some(key) = name.strip_prefix("@command_context:") {
                     if style::gates_pass(self, &prop.guards, store, tree, index) {
                         let input = style::Inputs::app(

@@ -1,6 +1,5 @@
-//! Security and type ergonomics checks use the precomputed expression types.
+//! Type ergonomics and dead-branch checks use the precomputed expression types.
 use super::*;
-use sema::{TypeKind, types::NominalKind};
 impl Walk<'_> {
     pub(super) fn security(&mut self, r: &mut HirResolver<'_>) {
         let b = self.b;
@@ -23,22 +22,6 @@ impl Walk<'_> {
                 .expr_type(e)
                 .is_some_and(|ty| !typed.types.is_option(ty) && !typed.types.is_indeterminate(ty))
         };
-        for (t, ty) in b.types().iter() {
-            if let HirType::Named { path, .. } = *ty
-                && sema::nominal_name(b, path).as_deref() == Some("Secret")
-                && let Ok(wrapper) = r.resolve_hir_type(self.owner, b, t, &BTreeMap::new())
-                && let Some(inner) = r.types.secret_inner(wrapper)
-                && let TypeKind::Nominal(def) = r.types.get(r.types.strip_option(inner))
-                && def.kind == NominalKind::Struct
-                && def.members.len() > 1
-            {
-                self.lint(
-                    t,
-                    "overbroad_secret_struct",
-                    "declare Secret on individual fields when the other fields can stay public",
-                );
-            }
-        }
         self.precision(typed, r);
         for (id, &e) in b.exprs().iter() {
             let redundant = match e {
@@ -57,23 +40,6 @@ impl Walk<'_> {
                     optional: true,
                     ..
                 } if nonnull(base) => Some("list cannot be null"),
-                HirExpr::Call { callee, args }
-                    if sema::body_path_string(b, callee).as_deref() == Some("secret") =>
-                {
-                    if let Some([HirArg::Value(value)]) = args.get(b.args())
-                        && typed
-                            .expr_type(*value)
-                            .and_then(|ty| typed.types.secret_inner(ty))
-                            .is_some()
-                    {
-                        self.lint(
-                            id,
-                            "redundant_secret_wrap",
-                            "the value is already outer-secret",
-                        );
-                    }
-                    None
-                }
                 _ => None,
             };
             if let Some(msg) = redundant {
@@ -239,9 +205,8 @@ impl Walk<'_> {
         let b = self.b;
         let number = |e: ExprId| {
             t.expr_type(e).is_some_and(|ty| {
-                !t.types.is_any_nullable(ty)
-                    && t.types.as_primitive(t.types.secret_inner(ty).unwrap_or(ty))
-                        == Some(sema::types::PrimitiveType::Number)
+                !t.types.is_option(ty)
+                    && t.types.as_primitive(ty) == Some(sema::types::PrimitiveType::Number)
             })
         };
         let mut work = Vec::new();
@@ -331,18 +296,13 @@ impl Walk<'_> {
 }
 
 fn number_type(b: &BodyHir, a: Block) -> bool {
-    let mut work = vec![a];
-    while let Some(a) = work.pop() {
-        for s in b.block(a).unwrap_or_default() {
-            let HirStmt::Type(h) = *s else { continue };
-            let Some(&HirType::Named { path, args, .. }) = b.types().get(h) else {
-                continue;
-            };
-            match sema::nominal_name(b, path).as_deref() {
-                Some("Number") => return true,
-                Some("Secret") => work.push(args),
-                _ => {}
-            }
+    for s in b.block(a).unwrap_or_default() {
+        let HirStmt::Type(h) = *s else { continue };
+        let Some(&HirType::Named { path, .. }) = b.types().get(h) else {
+            continue;
+        };
+        if sema::nominal_name(b, path).as_deref() == Some("Number") {
+            return true;
         }
     }
     false

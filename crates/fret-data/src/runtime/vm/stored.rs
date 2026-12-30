@@ -15,9 +15,7 @@ use super::scalar::{
     Gradient, GradientKind, GradientValue, LengthValue, SizeAtom, Track, TrackBreadth, TrackValue,
 };
 use super::text::{ResolveText, Rich, Span, SpanStyle, Text};
-use super::value::{
-    Collection, ColorValue, EnumPayload, Payload, Read, Scope, Type, base, is_nullable,
-};
+use super::value::{Collection, ColorValue, EnumPayload, Payload, Read, Scope, Type, base};
 use super::{ValSlot, VmFault, VmResult};
 
 const MAX_STORED_VALUES: usize = 1 << 16;
@@ -28,20 +26,7 @@ pub(super) fn decode<'a>(scope: Scope<'a>, ty: Type, value: &'a UiValue) -> VmRe
     if matches!(value, UiValue::Null) {
         return scope.ui(ty, value);
     }
-    // A present envelope with two layers of nullability carries one item.
-    // This distinguishes a missing inner value from a present list containing null.
-    let value = if has_two_optional_layers(ty) {
-        let [inner] = values(value)? else {
-            return Err(VmFault::Type);
-        };
-        if matches!(inner, UiValue::Null) {
-            return Ok(Payload::SecretNull);
-        }
-        inner
-    } else {
-        value
-    };
-    let inner = base(ty.inner);
+    let inner = base(ty.id);
     match (inner, value) {
         (TY_COLOR_ID, UiValue::Vec4(lanes)) => scope.rgba(*lanes),
         (TY_LENGTH_ID, UiValue::U64(_) | UiValue::List(_)) => {
@@ -73,10 +58,6 @@ pub(super) fn decode<'a>(scope: Scope<'a>, ty: Type, value: &'a UiValue) -> VmRe
     }
 }
 
-fn has_two_optional_layers(ty: Type) -> bool {
-    ty.has_secret_envelope() && is_nullable(ty.id) && is_nullable(ty.inner)
-}
-
 fn values(value: &UiValue) -> VmResult<&[UiValue]> {
     value.as_list().ok_or(VmFault::Type)
 }
@@ -89,20 +70,18 @@ pub(super) fn encode(
     read: Read<'_, '_>,
     slot: ValSlot<'_>,
     tree: &impl ResolveText,
-    allow_secret: bool,
     action_fields: Option<&BTreeMap<u16, Vec<SmolStr>>>,
 ) -> VmResult<UiValue> {
     let mut encoder = Encoder {
         read,
         tree,
-        allow_secret,
         action_fields,
         remaining: MAX_STORED_VALUES,
     };
     encoder.value(slot, 0)
 }
 
-/// Stores a public expression result, retaining storage for fixed-shape records.
+/// Stores an expression result, retaining storage for fixed-shape records.
 pub(super) fn update(
     read: Read<'_, '_>,
     slot: ValSlot<'_>,
@@ -112,7 +91,6 @@ pub(super) fn update(
     let mut encoder = Encoder {
         read,
         tree,
-        allow_secret: false,
         action_fields: None,
         remaining: MAX_STORED_VALUES,
     };
@@ -122,7 +100,6 @@ pub(super) fn update(
 struct Encoder<'r, 'a, T> {
     read: Read<'r, 'a>,
     tree: &'r T,
-    allow_secret: bool,
     action_fields: Option<&'r BTreeMap<u16, Vec<SmolStr>>>,
     remaining: usize,
 }
@@ -134,7 +111,7 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
         destination: &mut UiValue,
         depth: usize,
     ) -> VmResult<()> {
-        if slot.ty.taint != TAINT_PUBLIC || depth >= MAX_DAG_LEN {
+        if depth >= MAX_DAG_LEN {
             return Err(VmFault::Type);
         }
         if let UiValue::List(list) = destination {
@@ -218,9 +195,6 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
             let Some(slot) = self.read.span_style(style)? else {
                 return Ok(UiValue::Null);
             };
-            if !self.allow_secret && slot.ty.taint != TAINT_PUBLIC {
-                return Err(VmFault::Type);
-            }
             Ok(list([
                 UiValue::U64(u64::from(slot.ty.id)),
                 self.value(slot, depth)?,
@@ -253,9 +227,6 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
     }
 
     fn value(&mut self, slot: ValSlot<'a>, depth: usize) -> VmResult<UiValue> {
-        if !self.allow_secret && slot.ty.taint != TAINT_PUBLIC {
-            return Err(VmFault::Type);
-        }
         let action = self.action_fields.is_some();
         if depth
             >= if action {
@@ -271,7 +242,6 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
         let read = self.read;
         let value = match slot.get()? {
             Payload::Null | Payload::InheritInk => return Ok(UiValue::Null),
-            Payload::SecretNull => UiValue::Null,
             Payload::Bool(n) => UiValue::Bool(n),
             Payload::Int(n) => UiValue::I64(n),
             Payload::Uint(n) => UiValue::U64(n),
@@ -318,7 +288,7 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
                 let len = read.collection_len(slot)?;
                 if let Some(names) = self
                     .action_fields
-                    .and_then(|fields| fields.get(&base(slot.ty.inner)))
+                    .and_then(|fields| fields.get(&base(slot.ty.id)))
                     .filter(|names| names.len() == len)
                 {
                     let fields = names
@@ -344,11 +314,7 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
                 }
             }
         };
-        Ok(if has_two_optional_layers(slot.ty) {
-            list([value])
-        } else {
-            value
-        })
+        Ok(value)
     }
 }
 
@@ -601,9 +567,6 @@ pub(super) fn decode_style<'a>(
         return Err(VmFault::Type);
     };
     let ty = scope.ty(u16::try_from(*ty).map_err(|_| VmFault::Type)?)?;
-    if ty.taint != TAINT_PUBLIC {
-        return Err(VmFault::Type);
-    }
     Ok(Some(ValSlot::new(ty, decode(scope, ty, payload)?)))
 }
 

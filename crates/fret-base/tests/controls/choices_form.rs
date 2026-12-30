@@ -1578,11 +1578,11 @@ fn password_confirmation_compares_live_secret_drafts_without_disclosing_text() {
     let source = CROSS_FIELD_FORM
         .replace(
             r#"key: "first","#,
-            r#"key: "first", value: secret("密a7"),"#,
+            r#"key: "first", value: "密a7", secret: true,"#,
         )
         .replace(
             r#"key: "second","#,
-            r#"key: "second", value: secret("密b7"),"#,
+            r#"key: "second", value: "密b7", secret: true,"#,
         );
     let mut ui = Harness::new(&source, "Editor");
     let [form, password, confirm] = ["form", "start", "end"].map(|key| ui.id(key));

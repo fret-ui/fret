@@ -13,15 +13,12 @@ use fret_core::{
     text::TextLayoutCache,
 };
 use fret_data::{
-    DataStore, PathId, SurfaceEnvironment,
+    DataStore, PathId, PathPrivacy, SurfaceEnvironment,
     frame::{PublishedAction, PublishedBatch, SettlementOutcome, SurfaceFrame, SurfaceFrameInput},
     patch::VirtualAdapters,
     runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
 };
-use fret_loader::{
-    DOMAIN_HOSTABI, EXTERN_FLAG_CONTAINS_SECRET, EXTERN_FLAG_IS_OUTER_SECRET, MountProfile,
-    SectionKind, blake3_64, blake3_128_domain,
-};
+use fret_loader::{DOMAIN_HOSTABI, MountProfile, SectionKind, blake3_64, blake3_128_domain};
 use fret_render::DrawList;
 
 use crate::{
@@ -575,18 +572,23 @@ impl Session {
             return Err(FRET_ERR_ASSET);
         }
         let bus = bundle.host_bus().ok_or(FRET_ERR_ASSET)?;
-        let public_externs: BTreeSet<_> = (0..bus.header.extern_count as usize)
+        let declared_externs: BTreeSet<_> = (0..bus.header.extern_count as usize)
             .filter_map(|index| bus.extern_slot(index))
-            .filter(|desc| {
-                desc.flags & (EXTERN_FLAG_IS_OUTER_SECRET | EXTERN_FLAG_CONTAINS_SECRET) == 0
-            })
             .map(|desc| desc.key_hash)
             .collect();
-        let mut extern_paths: Vec<_> = externs
-            .iter()
-            .filter(|name| public_externs.contains(&blake3_64(name.as_bytes())))
-            .map(|name| self.ui.store.path(name))
-            .collect();
+        let mut extern_paths: Vec<_> =
+            externs
+                .iter()
+                .filter(|name| declared_externs.contains(&blake3_64(name.as_bytes())))
+                .filter_map(|name| {
+                    if self.ui.store.find_path(name).is_some_and(|path| {
+                        self.ui.store.privacy(path) == Some(PathPrivacy::Secret)
+                    }) {
+                        return None;
+                    }
+                    Some(self.ui.store.path(name))
+                })
+                .collect();
         extern_paths.sort_unstable();
         extern_paths.dedup();
         let mut role_names = BTreeSet::new();

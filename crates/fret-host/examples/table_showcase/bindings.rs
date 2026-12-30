@@ -164,7 +164,7 @@ fn fret_storage_eq_6(left: &::core::option::Option<::core::primitive::bool>, rig
 }
 
 #[allow(dead_code)]
-pub const HOST_SCHEMA_HASH: HostSchemaHash = [83, 22, 31, 169, 227, 146, 111, 131, 241, 128, 66, 106, 224, 143, 168, 251];
+pub const HOST_SCHEMA_HASH: HostSchemaHash = [26, 35, 13, 225, 122, 131, 245, 167, 213, 180, 234, 34, 21, 68, 225, 203];
 
 /// Fingerprint of all five verified ABI v1 host bus tables.
 pub type HostSchemaHash = [::core::primitive::u8; 16];
@@ -1479,7 +1479,7 @@ type WriteHandler<'a> = dyn for<'s> FnMut(::fret_data::WriteContext<'s>, WriteIn
 impl Bindings {
     #[inline(never)]
     fn dispatch_write(&self, backend: &mut dyn ::fret_data::SettleBackend, action: &::fret_data::UiAction, steps: &[::fret_data::ValueStep<'_>], handler: &mut WriteHandler<'_>) -> ::fret_data::SettleDispatch {
-        use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext, ValueTaint};
+        use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext};
         use ::core::option::Option::{Some, None};
         let UiAction::SetPath {path, phase, seat, tx, ..} = action else {return Dispatch::NotWrite};
         if backend.expected_host_schema_hash() != Some(HOST_SCHEMA_HASH) { return Dispatch::UnmatchedMount; }
@@ -1508,6 +1508,20 @@ impl Bindings {
             if !backend.answered {backend.inner.acknowledge_port(action,Err(error));}
             Dispatch::Handled
         })
+    }
+}
+
+#[allow(dead_code)]
+impl Bindings {
+    /// Issue a one-use receipt for a payload-free submit trigger under a trusted grant.
+    pub fn submit_receipt(&self, grant: &mut ::fret_data::patch::SubmitGrant, mount: &::fret_data::runtime::MountedBundle,
+        tree: &::fret_data::UiTree, store: &mut ::fret_data::DataStore, event: &::fret_data::UiAction,
+    ) -> Result<::fret_data::patch::SubmitReceipt, ::fret_data::patch::SubmitReceiptError> {
+        use ::fret_data::patch::SubmitReceiptError::Mismatch;
+        let ::fret_data::UiAction::Trigger {action, tx, payload: ::core::option::Option::None, ..}=event else {return Err(Mismatch)};
+        let name=self.actions.name(*action).ok_or(Mismatch)?;
+        if Self::verify_mount(mount).is_err() || store.action_interner().resolve(*action) != ::core::option::Option::Some(name) {return Err(Mismatch)}
+        grant.issue(mount,tree,store,*tx)
     }
 }
 

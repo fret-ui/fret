@@ -12,13 +12,13 @@ bus Table {
     action pick(u64) = "legacy.select"
 }
 extern total: Int
-extern password: Secret<String>
-extern pin: Secret<Int>
-extern nonce: Secret<u64>
-export struct Credentials { label: String, pin: Secret<Int> }
+extern password: String
+extern pin: Int
+extern nonce: u64
+export struct Credentials { label: String, pin: Int }
 extern credentials: Credentials
 action reset()
-action login(Secret<String>)
+action login(String)
 export component App(inout selection: Int = state(0)) {
     event changed(Int)
     out result: Int = selection

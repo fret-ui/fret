@@ -9,7 +9,6 @@ use super::{
     FileId, Inputs, Manifest, MemoKey, PackageId, PackageSpec, QueryDb, QueryError, QueryKind as Q,
     Value, extract,
 };
-use crate::model::Taint;
 use crate::sema::component::canonical_nominal_id;
 use crate::{
     Blake3Hasher, CompilerDiagnostic, DependencySpec, LOCKFILE_FILENAME, MANIFEST_FILENAME,
@@ -19,9 +18,9 @@ use crate::{
     manifest::{ManifestLints, parse_manifest_tracked, valid_path},
     normalize_contained_path, parse_semver,
     sema::{
-        ComponentSummary, ComponentTaintSummary, EnumSummary, EventFieldSummary, FnParamSummary,
-        ModuleItemTable, ModuleScope, ParamSummary, ResolvedBinding, ResolvedSymbol, StructSummary,
-        ThemeSummary, TokenSchemaSummary, sort_dedup_diagnostics,
+        ComponentSummary, EnumSummary, EventFieldSummary, FnParamSummary, ModuleItemTable,
+        ModuleScope, ParamSummary, ResolvedBinding, ResolvedSymbol, StructSummary, ThemeSummary,
+        TokenSchemaSummary, sort_dedup_diagnostics,
     },
 };
 
@@ -100,8 +99,6 @@ pub enum PublicExportSymbol {
         owner: OwnerId,
         /// Resolved type label.
         ty: String,
-        /// Taint classification.
-        taint: Taint,
     },
     /// Exported `context`.
     Context {
@@ -109,8 +106,6 @@ pub enum PublicExportSymbol {
         owner: OwnerId,
         /// Resolved type label.
         ty: String,
-        /// Taint classification.
-        taint: Taint,
         /// Whether a default expression is declared.
         has_default: bool,
     },
@@ -179,9 +174,7 @@ pub struct CompiledLibrary {
     pub tokens: BTreeMap<OwnerId, TokenSchemaSummary>,
     /// Themes defined in this package in canonical `OwnerId` order.
     pub themes: BTreeMap<OwnerId, ThemeSummary>,
-    /// Per-component `Secret<T>` taint summary map in canonical `OwnerId` order.
-    pub taint_map: BTreeMap<OwnerId, ComponentTaintSummary>,
-    /// All semantic and taint diagnostics in deterministic `(path, span, code, message)` order.
+    /// All semantic diagnostics in deterministic `(path, span, code, message)` order.
     pub diagnostics: Vec<CompilerDiagnostic>,
     /// Deterministic 64-bit structural digest (first 8 bytes of [`Self::digest`]).
     pub digest_u64: u64,
@@ -1035,12 +1028,10 @@ impl QueryDb {
             }
         }
 
-        let mut taint_map = BTreeMap::new();
         for (&owner, summary) in components {
             if spec.files.contains_key(&owner.file) {
                 diagnostics.extend(summary.diagnostics.iter().cloned());
             }
-            taint_map.insert(owner, summary.contract.taint_surface.clone());
         }
         sort_dedup_diagnostics(&mut diagnostics);
 
@@ -1055,7 +1046,6 @@ impl QueryDb {
             components: components.clone(),
             tokens,
             themes,
-            taint_map,
             diagnostics,
             digest_u64: 0,
             digest: [0; 32],
@@ -1236,7 +1226,6 @@ impl QueryDb {
                     PublicExportSymbol::Constant {
                         owner: sym.owner,
                         ty: c.ty_label.clone(),
-                        taint: c.taint,
                     }
                 } else {
                     PublicExportSymbol::Other {
@@ -1246,14 +1235,13 @@ impl QueryDb {
                 }
             }
             ItemKind::Context => {
-                if let Some((_, ty, taint, has_default)) = tables
+                if let Some((_, ty, has_default)) = tables
                     .get(&sym.owner.file)
                     .and_then(|t| t.contexts.get(&sym.owner))
                 {
                     PublicExportSymbol::Context {
                         owner: sym.owner,
                         ty: ty.clone(),
-                        taint: *taint,
                         has_default: *has_default,
                     }
                 } else {
@@ -1356,11 +1344,7 @@ pub(super) fn compute_library_digest(lib: &CompiledLibrary) -> [u8; 32] {
                     h.update(f.name.as_bytes());
                     h.update(&[0]);
                     h.update(f.ty_label.as_bytes());
-                    h.update(&[
-                        f.taint as u8,
-                        u8::from(f.has_default),
-                        u8::from(f.non_percent),
-                    ]);
+                    h.update(&[u8::from(f.has_default), u8::from(f.non_percent)]);
                 }
             }
             PublicNominalDef::Enum(e) => {
@@ -1421,20 +1405,6 @@ pub(super) fn compute_library_digest(lib: &CompiledLibrary) -> [u8; 32] {
             h.update(&val.digest().to_le_bytes());
         }
     }
-    for (owner, taint) in &lib.taint_map {
-        h.update(b"S:");
-        h.update(&owner.file.raw().to_le_bytes());
-        h.update(&owner.local.canonical_name.to_le_bytes());
-        h.update(&[
-            u8::from(taint.accepts_secret),
-            u8::from(taint.secret_layout_requirements.0),
-            u8::from(taint.secret_layout_requirements.1),
-        ]);
-        for (k, t) in &taint.params {
-            h.update(k.as_bytes());
-            h.update(&[*t as u8]);
-        }
-    }
     for diag in &lib.diagnostics {
         h.update(b"D:");
         h.update(&[diag.severity as u8]);
@@ -1459,7 +1429,7 @@ fn hash_parameters(h: &mut Blake3Hasher, params: &[FnParamSummary]) {
             h.update(&(field.len() as u64).to_le_bytes());
             h.update(field.as_bytes());
         }
-        h.update(&[p.direction as u8, u8::from(p.has_default), p.taint as u8]);
+        h.update(&[p.direction as u8, u8::from(p.has_default)]);
     }
 }
 
@@ -1532,18 +1502,17 @@ fn hash_export_symbol(h: &mut Blake3Hasher, name: &str, sym: &PublicExportSymbol
             h.update(&(*type_parameters as u64).to_le_bytes());
             h.update(returns.as_bytes());
         }
-        PublicExportSymbol::Constant { owner, ty, taint } => {
-            h.update(&[6, *taint as u8]);
+        PublicExportSymbol::Constant { owner, ty } => {
+            h.update(&[6]);
             h.update(&owner.file.raw().to_le_bytes());
             h.update(ty.as_bytes());
         }
         PublicExportSymbol::Context {
             owner,
             ty,
-            taint,
             has_default,
         } => {
-            h.update(&[7, *taint as u8, u8::from(*has_default)]);
+            h.update(&[7, u8::from(*has_default)]);
             h.update(&owner.file.raw().to_le_bytes());
             h.update(ty.as_bytes());
         }

@@ -215,42 +215,15 @@ fn nested_write_normalizes_the_leaf_and_acknowledges_once() {
     let mut model = ui::ViewModel::bind(&bundle, &mut store).unwrap();
     model.table.set_cart(cart.clone());
     model.set_total(5);
-    assert!(bindings.paths.password.set(
-        &mut store,
-        fret_data::Secret::new("private text".to_owned())
-    ));
-    assert!(store.public_value(bindings.paths.password.id()).is_none());
-    assert!(
-        bindings
-            .paths
-            .pin
-            .set(&mut store, fret_data::Secret::new(-123456))
-    );
-    assert!(
-        bindings
-            .paths
-            .nonce
-            .set(&mut store, fret_data::Secret::new(u64::MAX))
-    );
-    assert_eq!(
-        *bindings.paths.nonce.get(&store).unwrap().expose_secret(),
-        u64::MAX
-    );
+    assert!(store.set_typed(bindings.paths.password, "private text".into()));
+    assert!(store.set_typed(bindings.paths.pin, -123456));
+    assert!(store.set_typed(bindings.paths.nonce, u64::MAX));
+    assert_eq!(store.get_typed(bindings.paths.nonce), Some(u64::MAX));
     let credentials = ui::Credentials {
         label: "account".into(),
-        pin: bindings.paths.pin.get(&store).unwrap(),
+        pin: store.get_typed(bindings.paths.pin).unwrap(),
     };
-    assert!(!format!("{credentials:?}").contains("123456"));
     assert!(bindings.paths.credentials.set(&mut store, credentials));
-    assert!(
-        store
-            .public_value(bindings.paths.credentials.id())
-            .is_none()
-    );
-    assert_eq!(
-        format!("{:?}", bindings.paths.password.get(&store).unwrap()),
-        "Secret(••••••)"
-    );
     assert_eq!(model.sync_to_store(&mut store), Ok(2));
     let pick = ui::Action::Table(ui::table::Action::Pick(2));
     assert_eq!(
@@ -333,11 +306,7 @@ fn nested_write_normalizes_the_leaf_and_acknowledges_once() {
             let ui::WriteIntent::Password(edit) = intent else {
                 panic!()
             };
-            let value = edit.copied();
-            assert_eq!(
-                format!("{value:?} {value}"),
-                "Secret(••••••) Secret(••••••)"
-            );
+            assert_eq!(edit.copied(), "hidden password");
             Ok(edit.defer_until_commit())
         }),
         SettleDispatch::Handled
@@ -345,10 +314,10 @@ fn nested_write_normalizes_the_leaf_and_acknowledges_once() {
 }
 
 const FORM: &str = r#"@fret(1)
-extern secret draft: String
+extern draft: String
 action save()
 export component Main() { col &form {
-    text_input &editor(value <=> draft, w: 120px, h: 26px)
+    text_input &editor(value <=> draft, secret: true, w: 120px, h: 26px)
     button &submit { on click => emit save() }
 } }
 "#;
@@ -367,7 +336,8 @@ fn a_trusted_submit_can_be_consumed_only_once() {
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let bindings = form::Bindings::intern(&mut store);
     let draft = bindings.paths.draft;
-    assert!(draft.set(&mut store, fret_data::Secret::new("test value".to_owned())));
+    assert!(store.set_privacy(draft.id(), fret_data::PathPrivacy::Secret));
+    assert!(store.set_secret_str(draft.id(), "test value"));
     let mut mount = fret_data::patch::mount_blueprint(
         &mut tree,
         &mut store,

@@ -7,8 +7,8 @@ use std::{
 };
 
 use fret_loader::{
-    NULLABLE_TYPE_BIT, OP_LOAD_CONTEXT, OP_LOAD_PARAM, OP_LOAD_STATE, TAINT_PUBLIC, TY_BOOL_ID,
-    TY_INT_ID, TY_NUMBER_ID, TY_STRING_ID, type_assignable_to_slot,
+    NULLABLE_TYPE_BIT, OP_LOAD_CONTEXT, OP_LOAD_PARAM, OP_LOAD_STATE, TY_BOOL_ID, TY_INT_ID,
+    TY_NUMBER_ID, TY_STRING_ID, type_assignable_to_slot,
 };
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -751,7 +751,7 @@ pub(super) fn link_native(
             .map(|name| (false, name))
             .chain([(true, name)])
         {
-            for (index, property) in retained.props.iter().enumerate().filter(|(_, property)| {
+            for (index, _property) in retained.props.iter().enumerate().filter(|(_, property)| {
                 property.directive.is_none()
                     && mount
                         .bundle
@@ -761,9 +761,6 @@ pub(super) fn link_native(
                             style::property_matches(&retained.tag, name, property_name)
                         })
             }) {
-                if property.binding.taint != TAINT_PUBLIC {
-                    return Err(rom::INVALID.into());
-                }
                 inputs.push((live, index));
             }
         }

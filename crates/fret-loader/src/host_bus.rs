@@ -6,12 +6,7 @@ crate::fingerprint::abi_constants! { HOST_BUS_CONSTANTS;
     pub const MAX_MATERIAL_PARAM_BYTES: u32 = 64;
 
     pub const EXTERN_FLAG_READONLY: u16 = 1 << 0;
-    pub const EXTERN_FLAG_IS_OUTER_SECRET: u16 = 1 << 1;
-    pub const EXTERN_FLAG_CONTAINS_SECRET: u16 = 1 << 2;
     pub const EXTERN_FLAG_EXPORTED_TABLE: u16 = 1 << 3;
-
-    pub const ACTION_FLAG_HAS_SECRET_FIELD: u32 = 1 << 0;
-    pub const CONTROL_WRAP_FLAG_ACCEPTS_SECRET: u32 = 1 << 0;
 
     pub const ENTRY_PORT_FLAG_REQUIRED: u8 = 1 << 0;
     pub const ENTRY_PORT_FLAG_INOUT: u8 = 1 << 1;
@@ -56,7 +51,6 @@ pub struct ExternSlotDesc {
     pub byte_size: u32,
     pub byte_align: u16,
     pub flags: u16,
-    pub secret_mask_table_offset: u32,
 }
 
 /// Table 2 (`32 B`): Host `action` dispatch descriptor.
@@ -123,7 +117,6 @@ impl<'a> VerifiedHostBusBindings<'a> {
             byte_size: r.u32_le(off + 20)?,
             byte_align: r.u16_le(off + 24)?,
             flags: r.u16_le(off + 26)?,
-            secret_mask_table_offset: r.u32_le(off + 28)?,
         })
     }
 
@@ -258,16 +251,15 @@ pub fn verify_host_bus_bindings(sec: &[u8]) -> Result<VerifiedHostBusBindings<'_
         let flags = er
             .u16_le(base + 26)
             .ok_or(LoadError::InvalidHeaderOrDigest)?;
-        let valid_flags = EXTERN_FLAG_READONLY
-            | EXTERN_FLAG_IS_OUTER_SECRET
-            | EXTERN_FLAG_CONTAINS_SECRET
-            | EXTERN_FLAG_EXPORTED_TABLE;
+        let reserved = er
+            .u32_le(base + 28)
+            .ok_or(LoadError::InvalidHeaderOrDigest)?;
+        let valid_flags = EXTERN_FLAG_READONLY | EXTERN_FLAG_EXPORTED_TABLE;
         if !byte_align.is_power_of_two()
             || (flags & !valid_flags) != 0
             || (flags & EXTERN_FLAG_EXPORTED_TABLE != 0
                 && flags != EXTERN_FLAG_EXPORTED_TABLE | EXTERN_FLAG_READONLY)
-            || ((flags & EXTERN_FLAG_IS_OUTER_SECRET) != 0
-                && (flags & EXTERN_FLAG_CONTAINS_SECRET) != 0)
+            || reserved != 0
         {
             return Err(LoadError::InvalidHeaderOrDigest);
         }
@@ -283,7 +275,7 @@ pub fn verify_host_bus_bindings(sec: &[u8]) -> Result<VerifiedHostBusBindings<'_
         let reserved = ar
             .u32_le(base + 28)
             .ok_or(LoadError::InvalidHeaderOrDigest)?;
-        if (flags & !ACTION_FLAG_HAS_SECRET_FIELD) != 0 || reserved != 0 {
+        if flags != 0 || reserved != 0 {
             return Err(LoadError::InvalidHeaderOrDigest);
         }
     }
@@ -295,10 +287,7 @@ pub fn verify_host_bus_bindings(sec: &[u8]) -> Result<VerifiedHostBusBindings<'_
         let flags = cr
             .u32_le(base + 20)
             .ok_or(LoadError::InvalidHeaderOrDigest)?;
-        if (flags & !CONTROL_WRAP_FLAG_ACCEPTS_SECRET) != 0
-            || cr.u32_le(base + 24) != Some(0)
-            || cr.u32_le(base + 28) != Some(0)
-        {
+        if flags != 0 || cr.u32_le(base + 24) != Some(0) || cr.u32_le(base + 28) != Some(0) {
             return Err(LoadError::InvalidHeaderOrDigest);
         }
     }

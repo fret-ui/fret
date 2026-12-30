@@ -454,7 +454,7 @@ type WriteHandler<'a> = dyn for<'s> FnMut(::fret_data::WriteContext<'s>, WriteIn
 impl Bindings {
     #[inline(never)]
     fn dispatch_write(&self, backend: &mut dyn ::fret_data::SettleBackend, action: &::fret_data::UiAction, steps: &[::fret_data::ValueStep<'_>], handler: &mut WriteHandler<'_>) -> ::fret_data::SettleDispatch {
-        use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext, ValueTaint};
+        use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext};
         use ::core::option::Option::{Some, None};
         let UiAction::SetPath {path, phase, seat, tx, ..} = action else {return Dispatch::NotWrite};
         if backend.expected_host_schema_hash() != Some(HOST_SCHEMA_HASH) { return Dispatch::UnmatchedMount; }
@@ -477,7 +477,7 @@ impl Bindings {
         let mut backend = ReceiptBackend {inner:backend, answered:false};
         let mut run = || -> Result<Dispatch,::fret_data::WriteRejection> {
             if root == self.paths.host_count.id() {
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                 let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(if token.context().is_cancel() { ::core::default::Default::default() } else { token.decode_proposal_at(&::fret_data::StackPath::default(), fret_decode_0)? },token); WriteIntent::HostCount(edit) };
                 let _settled = handler(ctx,intent)?;

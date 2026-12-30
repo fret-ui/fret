@@ -936,7 +936,7 @@ fn fret_storage_eq_22(left: &[::core::option::Option<::std::sync::Arc<::core::pr
 }
 
 #[allow(dead_code)]
-pub const ENGINE_SCHEMA_DIGEST: &::core::primitive::str = "7ebff214be83b1d7a7c10ad54f133d390a3a430a9c36422b688f2332b43e24b5";
+pub const ENGINE_SCHEMA_DIGEST: &::core::primitive::str = "88fa5ff4baa7b01f60d2117a9ab76780f1e4f0346756987c9608e1657b4f62e5";
 
 #[allow(dead_code)]
 pub const HOST_SCHEMA_HASH: HostSchemaHash = [107, 238, 97, 96, 177, 49, 9, 195, 240, 4, 177, 173, 170, 74, 75, 21];
@@ -994,7 +994,6 @@ pub const ENTRY_PORTS: &[EntryPort] = &[
 #[allow(dead_code)]
 #[derive(::core::fmt::Debug)]
 pub struct SchemaPath<T> {
-    secret: ::core::primitive::bool,
     id: ::fret_data::PathId,
     decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
     encode: fn(T) -> ::core::option::Option<::fret_data::UiValue>,
@@ -1015,7 +1014,6 @@ impl<T> SchemaPath<T> {
 
     #[must_use]
     pub fn set(self, store: &mut ::fret_data::DataStore, value: T) -> ::core::primitive::bool {
-        if self.secret && store.privacy(self.id) != ::core::option::Option::Some(::fret_data::PathPrivacy::Secret) { return false; }
         (self.encode)(value).is_some_and(|value| store.set(self.id, value))
     }
 }
@@ -1067,14 +1065,14 @@ impl Paths {
 
     pub fn intern(store: &mut ::fret_data::DataStore) -> Self {
         Self {
-            hud_alpha: SchemaPath { id: store.path(Self::HUD_ALPHA), secret: false, decode: fret_decode_1, encode: fret_encode_1 },
-            hud_optional_alpha: SchemaPath { id: store.path(Self::HUD_OPTIONAL_ALPHA), secret: false, decode: fret_decode_3, encode: fret_encode_3 },
-            hud_optional_scale: SchemaPath { id: store.path(Self::HUD_OPTIONAL_SCALE), secret: false, decode: fret_decode_6, encode: fret_encode_6 },
+            hud_alpha: SchemaPath { id: store.path(Self::HUD_ALPHA), decode: fret_decode_1, encode: fret_encode_1 },
+            hud_optional_alpha: SchemaPath { id: store.path(Self::HUD_OPTIONAL_ALPHA), decode: fret_decode_3, encode: fret_encode_3 },
+            hud_optional_scale: SchemaPath { id: store.path(Self::HUD_OPTIONAL_SCALE), decode: fret_decode_6, encode: fret_encode_6 },
             hud_pending: ReadSchemaPath { id: store.path(Self::HUD_PENDING), decode: fret_decode_11::<false> },
-            hud_player: SchemaPath { id: store.path(Self::HUD_PLAYER), secret: false, decode: fret_decode_12::<false>, encode: fret_encode_12::<false> },
-            hud_scale: SchemaPath { id: store.path(Self::HUD_SCALE), secret: false, decode: fret_decode_19, encode: fret_encode_19 },
-            hud_width: SchemaPath { id: store.path(Self::HUD_WIDTH), secret: false, decode: fret_decode_20, encode: fret_encode_20 },
-            report: SchemaPath { id: store.path(Self::REPORT), secret: false, decode: fret_decode_21::<false>, encode: fret_encode_21::<false> },
+            hud_player: SchemaPath { id: store.path(Self::HUD_PLAYER), decode: fret_decode_12::<false>, encode: fret_encode_12::<false> },
+            hud_scale: SchemaPath { id: store.path(Self::HUD_SCALE), decode: fret_decode_19, encode: fret_encode_19 },
+            hud_width: SchemaPath { id: store.path(Self::HUD_WIDTH), decode: fret_decode_20, encode: fret_encode_20 },
+            report: SchemaPath { id: store.path(Self::REPORT), decode: fret_decode_21::<false>, encode: fret_encode_21::<false> },
         }
     }
 
@@ -1956,7 +1954,7 @@ type WriteHandler<'a> = dyn for<'s> FnMut(::fret_data::WriteContext<'s>, WriteIn
 impl Bindings {
     #[inline(never)]
     fn dispatch_write(&self, backend: &mut dyn ::fret_data::SettleBackend, action: &::fret_data::UiAction, steps: &[::fret_data::ValueStep<'_>], handler: &mut WriteHandler<'_>) -> ::fret_data::SettleDispatch {
-        use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext, ValueTaint};
+        use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext};
         use ::core::option::Option::{Some, None};
         let UiAction::SetPath {path, phase, seat, tx, ..} = action else {return Dispatch::NotWrite};
         if backend.expected_host_schema_hash() != Some(HOST_SCHEMA_HASH) { return Dispatch::UnmatchedMount; }
@@ -1979,49 +1977,49 @@ impl Bindings {
         let mut backend = ReceiptBackend {inner:backend, answered:false};
         let mut run = || -> Result<Dispatch,::fret_data::WriteRejection> {
             if root == self.paths.hud_alpha.id() {
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                 let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(if token.context().is_cancel() { ::core::default::Default::default() } else { token.decode_proposal_at(&::fret_data::StackPath::default(), fret_decode_1)? },token); WriteIntent::HudAlpha(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
             if root == self.paths.hud_optional_alpha.id() {
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                 let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(if token.context().is_cancel() { ::core::default::Default::default() } else { token.decode_proposal_at(&::fret_data::StackPath::default(), fret_decode_3)? },token); WriteIntent::HudOptionalAlpha(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
             if root == self.paths.hud_optional_scale.id() {
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                 let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(if token.context().is_cancel() { ::core::default::Default::default() } else { token.decode_proposal_at(&::fret_data::StackPath::default(), fret_decode_6)? },token); WriteIntent::HudOptionalScale(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
             if root == self.paths.hud_player.id() {
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                 let intent = { let path=::fret_data::StackPath::default();let edit=PlayerStatsWrite::decode(token,path,steps)?; WriteIntent::HudPlayer(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
             if root == self.paths.hud_scale.id() {
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                 let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(if token.context().is_cancel() { ::core::default::Default::default() } else { token.decode_proposal_at(&::fret_data::StackPath::default(), fret_decode_19)? },token); WriteIntent::HudScale(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
             if root == self.paths.hud_width.id() {
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                 let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(token.decode_proposal_at(&::fret_data::StackPath::default(), fret_decode_20)?,token); WriteIntent::HudWidth(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
             if root == self.paths.report.id() {
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                 let intent = { let path=::fret_data::StackPath::default();let edit=ReportWrite::decode(token,path,steps)?; WriteIntent::Report(edit) };
                 let _settled = handler(ctx,intent)?;
@@ -2034,6 +2032,20 @@ impl Bindings {
             if !backend.answered {backend.inner.acknowledge_port(action,Err(error));}
             Dispatch::Handled
         })
+    }
+}
+
+#[allow(dead_code)]
+impl Bindings {
+    /// Issue a one-use receipt for a payload-free submit trigger under a trusted grant.
+    pub fn submit_receipt(&self, grant: &mut ::fret_data::patch::SubmitGrant, mount: &::fret_data::runtime::MountedBundle,
+        tree: &::fret_data::UiTree, store: &mut ::fret_data::DataStore, event: &::fret_data::UiAction,
+    ) -> Result<::fret_data::patch::SubmitReceipt, ::fret_data::patch::SubmitReceiptError> {
+        use ::fret_data::patch::SubmitReceiptError::Mismatch;
+        let ::fret_data::UiAction::Trigger {action, tx, payload: ::core::option::Option::None, ..}=event else {return Err(Mismatch)};
+        let name=self.actions.name(*action).ok_or(Mismatch)?;
+        if Self::verify_mount(mount).is_err() || store.action_interner().resolve(*action) != ::core::option::Option::Some(name) {return Err(Mismatch)}
+        grant.issue(mount,tree,store,*tx)
     }
 }
 

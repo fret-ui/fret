@@ -259,22 +259,6 @@ impl<'a> Codecs<'a> {
         self.compare_scalar(&codec);
         codec
     }
-    pub fn supports_secret(&self, id: u16, seen: &mut BTreeSet<u16>) -> bool {
-        if !seen.insert(id) {
-            return true;
-        }
-        let Some(view) = self.compiled.binding_type(id) else {
-            return false;
-        };
-        if view.kind() == Some(fret_data::blueprint::type_table::NominalTypeKind::SecretWrap) {
-            return matches!(view.child_type(0), Some(1 | 2 | 11));
-        }
-        (0..view.child_count().unwrap_or(0)).all(|i| {
-            view.child_type(i)
-                .is_none_or(|child| self.supports_secret(child, seen))
-        })
-    }
-
     pub fn codec(&mut self, id: u16, hint: &str) -> Result<Codec, Error> {
         if let Some(codec) = self.types.get(&id) {
             return Ok(codec.clone());
@@ -287,28 +271,6 @@ impl<'a> Codecs<'a> {
             let inner = self.codec(base, hint)?;
             let codec = self.nullable(&inner);
             self.types.insert(id, codec.clone());
-            return Ok(codec);
-        }
-        if view.kind() == Some(fret_data::blueprint::type_table::NominalTypeKind::SecretWrap) {
-            let inner = view
-                .child_type(0)
-                .ok_or(Error::InvalidHostMetadata("secret"))?;
-            let ty = match inner {
-                1 => "::core::primitive::i64",
-                2 => "::core::primitive::u64",
-                11 => "::std::string::String",
-                _ => return Err(Error::InvalidHostMetadata("unsupported secret leaf")),
-            };
-            let rust = format!("::fret_data::Secret<{ty}>");
-            let exposed = if inner == 11 {
-                "::core::clone::Clone::clone(value.expose_secret())"
-            } else {
-                "*value.expose_secret()"
-            };
-            let codec=self.emit(id,rust,format!("Secret<{}>",primitive_name(inner)),false,
-             &format!("<{ty} as ::fret_data::UiValueCodec>::encode({exposed})"),
-             &format!("<{ty} as ::fret_data::UiValueCodec>::decode(value).map(::fret_data::Secret::new)"));
-            self.compare(&codec, "left.expose_secret() == right.expose_secret()", []);
             return Ok(codec);
         }
         if view.kind() == Some(fret_data::blueprint::type_table::NominalTypeKind::KeyedTable) {
@@ -377,7 +339,7 @@ impl<'a> Codecs<'a> {
                 .unwrap_or(hint);
             let name = self.nominal_name(source);
             let codec = self.reserve(id, name.clone(), name.clone(), true);
-            self.render_enum(&codec, cases, self.bundle.taint(id) != Some(0))?;
+            self.render_enum(&codec, cases)?;
             return Ok(codec);
         }
         if let Some(list_id) = view.virtual_adapter_list() {
@@ -416,7 +378,7 @@ impl<'a> Codecs<'a> {
                 .unwrap_or(hint);
             let name = self.nominal_name(source);
             let codec = self.reserve(id, name.clone(), name, true);
-            self.render_record(&codec, fields, self.bundle.taint(id) != Some(0))?;
+            self.render_record(&codec, fields)?;
             return Ok(codec);
         }
         if let Some(element) = view.element() {
@@ -665,19 +627,13 @@ impl<'a> Codecs<'a> {
         &mut self,
         codec: &Codec,
         members: &[(String, Option<u16>)],
-        secret: bool,
     ) -> Result<(), Error> {
         let rust = &codec.rust;
         let fields = self.fields(members, rust)?;
-        let eq = if secret {
-            ""
-        } else {
-            ", ::core::cmp::PartialEq"
-        };
         let mut signature = String::new();
         let _ = writeln!(
             self.code,
-            "\n#[derive(::core::fmt::Debug, ::core::clone::Clone{eq})]\npub struct {rust} {{"
+            "\n#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq)]\npub struct {rust} {{"
         );
         let pattern = field_pattern(&fields);
         let mut encode = format!("let {rust} {pattern} = value;\nif WIRE {{\n");
@@ -739,17 +695,8 @@ impl<'a> Codecs<'a> {
         Ok(())
     }
 
-    fn render_enum(
-        &mut self,
-        codec: &Codec,
-        cases: &[(String, Option<u16>)],
-        secret: bool,
-    ) -> Result<(), Error> {
-        let eq = if secret {
-            ""
-        } else {
-            ", ::core::cmp::PartialEq"
-        };
+    fn render_enum(&mut self, codec: &Codec, cases: &[(String, Option<u16>)]) -> Result<(), Error> {
+        let eq = ", ::core::cmp::PartialEq";
         let rust = &codec.rust;
         let mut variants = BTreeMap::new();
         let cases = cases

@@ -69,7 +69,7 @@ fn boss1_text_input_bidi_ime_undo_multiline_and_secret_zero_leakage() {
 extern bio: String
 
 export component Main() {
-    state secret_val: Secret<String> = "TopSecret42!"
+    state secret_val: String = "TopSecret42!"
     state notes: String = "line1"
     col(w: 420px, h: 300px, pad: 12px, gap: 10px) {
         text_input(key: "rich", value <=> bio, a11y_label: "Bio", w: 320px, h: 32px)

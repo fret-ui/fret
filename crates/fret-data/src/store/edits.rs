@@ -164,20 +164,30 @@ impl DataStore {
         }
     }
 
-    pub(crate) fn pool_defaults(&mut self, token: MountToken) -> Option<Box<[(PathId, UiValue)]>> {
+    pub(crate) fn pool_defaults(&mut self, token: MountToken) -> Option<PoolDefaults> {
         if self.has_structural_reads(token) {
             return None;
         }
         let mount = self.mounts.get(&token)?;
-        let mut defaults: Vec<_> = mount
-            .owned_paths
-            .iter()
-            .filter(|&&path| self.origin(path) == Some(Local) && self.is_writable(path))
-            .filter_map(|&path| Some((path, self.public_value(path)?.clone())))
-            .collect();
+        let mut defaults = Vec::new();
+        let mut secret_resets = Vec::new();
+        for &path in &mount.owned_paths {
+            if self.origin(path) != Some(Local) || !self.is_writable(path) {
+                continue;
+            }
+            if self.privacy(path) == Some(PathPrivacy::Secret) {
+                secret_resets.push(path);
+            } else if let Some(value) = self.public_value(path) {
+                defaults.push((path, value.clone()));
+            }
+        }
         defaults.sort_unstable_by_key(|(path, _)| path.0);
+        secret_resets.sort_unstable_by_key(|path| path.0);
         self.mounts.get_mut(&token)?.pooled = true;
-        Some(defaults.into_boxed_slice())
+        Some(PoolDefaults {
+            defaults: defaults.into_boxed_slice(),
+            secret_resets: secret_resets.into_boxed_slice(),
+        })
     }
 
     pub(crate) fn retire_pooled_edits(

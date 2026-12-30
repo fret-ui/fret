@@ -55,7 +55,7 @@ export component Scene() {
 
 #[test]
 fn maximum_pin_wraps_inside_the_editor_without_secret_geometry_changes() {
-    for (component, ty) in [("SecretPinInput", "Secret<String>"), ("PinInput", "String")] {
+    for (component, ty) in [("SecretPinInput", "String"), ("PinInput", "String")] {
         let source = format!(
             r#"@fret(1)
 import {{ {component}, AppTokens, light }} from "@fret_ui/app"
@@ -150,7 +150,7 @@ fn compact_app_targets_in_both_directions() {
     const SOURCE: &str = r##"@fret(1)
 import "@fret_ui/app" as app
 export component Scene() {
-    state code: Secret<String> = ""
+    state code: String = ""
     state search: String = "abc"
     state page: Int = 1
     col(w: 100%, pad: 8dp, gap: 6dp,bg:#FFFFFF) @theme(apply: app::compact) {

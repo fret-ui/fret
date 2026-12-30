@@ -260,7 +260,7 @@ pub fn property_effects_digest() -> Result<String, DescriptorError> {
         (Layout, "box layout or intrinsic measurement"),
         (Match, "selector membership"),
         (Paint, "paint or compositing"),
-        (Privacy, "taint or privacy boundary"),
+        (Privacy, "privacy boundary"),
     ]
     .into_iter()
     .map(|(id, semantics)| Effect { id, semantics })

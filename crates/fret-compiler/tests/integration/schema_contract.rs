@@ -315,8 +315,6 @@ fn flip_accepts_only_node_attachments_with_public_constant_keys() {
         "export component Main() { @flip(duration: 160ms) frame }",
         r#"extern readonly key: String = "key"
            export component Main() { frame @flip(key: key, duration: 160ms) }"#,
-        r#"extern readonly key: Secret<String> = "key"
-           export component Main() { frame @flip(key: key, duration: 160ms) }"#,
         "skin Forbidden { @flip(duration: 160ms) } export component Main() { frame }",
     ] {
         let result = compile_package(&files(source), "ui", None, &Default::default());

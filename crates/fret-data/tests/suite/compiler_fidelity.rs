@@ -344,7 +344,9 @@ export component Main() {
 "#;
     let original = FretBundle::compile_single_module(source).unwrap();
     let replacement = FretBundle::compile_single_module(
-        &source.replace("readonly title: String", "readonly title: Secret<String>"),
+        &source
+            .replace("readonly title: String", "readonly title: Int")
+            .replace("text &grip(title,", "text &grip(f\"{title}\","),
     )
     .unwrap();
     let mut tree = UiTree::new();
@@ -372,7 +374,7 @@ export component Main() {
     let error = mount
         .reload(&replacement, "Main", &mut tree, &mut store, options)
         .unwrap_err();
-    assert_eq!(error.diagnostic_code(), "E501");
+    assert_eq!(error.diagnostic_code(), "E410");
     assert_eq!(mount.root(), root);
     assert_eq!(mount.named_node("grip"), Some(grip));
     assert_eq!(tree.children(volume), [grip]);

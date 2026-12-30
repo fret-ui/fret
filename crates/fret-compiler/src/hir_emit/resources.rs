@@ -509,25 +509,12 @@ pub(crate) fn source_assets(
                                                 for &field in
                                                     fields.get(body.args()).unwrap_or_default()
                                                 {
-                                                    if let HirArg::Named(k, v) = field {
+                                                    if let HirArg::Named(k, _) = field {
                                                         names.insert(
                                                             body.text(k)
                                                                 .unwrap_or_default()
                                                                 .to_owned(),
                                                         );
-                                                        if typed
-                                                            .and_then(|t| {
-                                                                t.expr_taints.get(v.index())
-                                                            })
-                                                            .is_some_and(|t| {
-                                                                *t != crate::model::Taint::Public
-                                                            })
-                                                        {
-                                                            error(
-                                                                "E501",
-                                                                "A `.ftl` translation can expose a secret. Pass only public values to `t(...)`",
-                                                            );
-                                                        }
                                                     }
                                                 }
                                             }

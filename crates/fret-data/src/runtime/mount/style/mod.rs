@@ -14,11 +14,10 @@ use fret_core::{
     layout::LayoutDirection, text::TextEditConfig,
 };
 use fret_loader::{
-    EXTERN_FLAG_CONTAINS_SECRET, EXTERN_FLAG_IS_OUTER_SECRET, NULLABLE_TYPE_BIT, NominalTypeKind,
-    OP_CONST_SCALAR, OP_IS_PROVIDED, OP_LOAD_CONTAINER, OP_LOAD_CONTEXT, OP_LOAD_EXTERN,
-    OP_LOAD_I18N, OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_SCROLL_CAN_SCROLL,
-    OP_LOAD_SCROLL_PROGRESS, OP_LOAD_STATE, OP_LOAD_TOKEN, TAINT_CONTAINS_SECRET,
-    TAINT_OUTER_SECRET, TAINT_PUBLIC, TY_NULL_LITERAL, TY_U64_ID, blake3_64,
+    NULLABLE_TYPE_BIT, NominalTypeKind, OP_CONST_SCALAR, OP_IS_PROVIDED, OP_LOAD_CONTAINER,
+    OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_I18N, OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE,
+    OP_LOAD_SCROLL_CAN_SCROLL, OP_LOAD_SCROLL_PROGRESS, OP_LOAD_STATE, OP_LOAD_TOKEN,
+    TY_NULL_LITERAL, TY_U64_ID, blake3_64,
 };
 
 use crate::{PathPrivacy, UiValue};
@@ -197,6 +196,7 @@ pub(super) struct Inputs<'a> {
     default_root_font_size: bool,
     viewport_override: Option<fret_core::layout::ViewportMetrics>,
     override_guards: Option<&'a std::collections::BTreeMap<u32, rom::OverrideGuard>>,
+    pub(super) allow_secret: bool,
 }
 
 const LAYERS: [Cascade; 4] = [
@@ -265,6 +265,7 @@ impl<'a> Inputs<'a> {
             default_root_font_size: false,
             viewport_override: None,
             override_guards: None,
+            allow_secret: false,
             scroll: ScrollSample::default(),
             scroll_values: None,
             reuse_scroll_values: false,
@@ -333,9 +334,10 @@ impl<'a> Inputs<'a> {
         tree: &mut vm::Scratch<'_>,
         apply: impl FnOnce(vm::ValueRef<'_>, &mut vm::Scratch<'_>) -> R,
     ) -> vm::VmResult<R> {
-        let cached = self.scroll_values.zip(bundle.dag(id)).filter(|(_, dag)| {
-            self.layer.is_none() && self.skin.is_none() && dag.taint == TAINT_PUBLIC
-        });
+        let cached = self
+            .scroll_values
+            .zip(bundle.dag(id))
+            .filter(|_| self.layer.is_none() && self.skin.is_none() && !self.allow_secret);
         let Some(((values, generation), dag)) = cached else {
             return vm::evaluate_in_with(bundle, id, self, tree, |view, tree| {
                 apply(view.value(), tree)
@@ -571,6 +573,126 @@ impl Inputs<'_> {
     }
 }
 
+impl<'a> Inputs<'a> {
+    fn resolve_secret_input(
+        &self,
+        opcode: u8,
+        a: u16,
+        ty: u16,
+    ) -> Option<Option<vm::InputValue<'_>>> {
+        enum SecretSource {
+            Host(crate::PathId),
+            Local(crate::PathId),
+            Cold(super::WriteTarget),
+        }
+
+        let source = match opcode {
+            OP_LOAD_EXTERN => {
+                let external = self.mount.bundle.bus.externs.get(&a)?;
+                (self.store.privacy(external.path) == Some(PathPrivacy::Secret))
+                    .then_some(SecretSource::Host(external.path))?
+            }
+            OP_LOAD_STATE => {
+                if let Some(path) = self.mount.diagnostic_input_path(self.instance, opcode, a) {
+                    (self.store.privacy(path) == Some(PathPrivacy::Secret))
+                        .then_some(SecretSource::Local(path))?
+                } else {
+                    let target = self.mount.state_target(self.instance, a);
+                    self.mount
+                        .bundle
+                        .secret_targets
+                        .contains(&target)
+                        .then_some(SecretSource::Cold(target))?
+                }
+            }
+            OP_LOAD_PARAM | OP_LOAD_CONTEXT if self.skin_params.is_none() => {
+                if opcode == OP_LOAD_PARAM
+                    && let Some(path) = self.mount.diagnostic_input_path(self.instance, opcode, a)
+                {
+                    if self.store.privacy(path) == Some(PathPrivacy::Secret) {
+                        SecretSource::Local(path)
+                    } else {
+                        return None;
+                    }
+                } else if let Some(target) = self
+                    .instance
+                    .and_then(|index| self.mount.channel_target(index, a))
+                {
+                    match target {
+                        super::WriteTarget::Extern(path) => (self.store.privacy(path)
+                            == Some(PathPrivacy::Secret))
+                        .then_some(SecretSource::Host(path))?,
+                        other => {
+                            if let Some(path) = self.mount.diagnostic_target_path(other) {
+                                (self.store.privacy(path) == Some(PathPrivacy::Secret))
+                                    .then_some(SecretSource::Local(path))?
+                            } else {
+                                self.mount
+                                    .bundle
+                                    .secret_targets
+                                    .contains(&other)
+                                    .then_some(SecretSource::Cold(other))?
+                            }
+                        }
+                    }
+                } else if opcode == OP_LOAD_PARAM
+                    && let Some(scope) = self
+                        .instance
+                        .and_then(|index| self.mount.bundle.instances.get(index))
+                        .map(|frame| frame.state_scope)
+                {
+                    let target = super::WriteTarget::Backing {
+                        instance: scope,
+                        slot: a,
+                    };
+                    self.mount
+                        .bundle
+                        .secret_targets
+                        .contains(&target)
+                        .then_some(SecretSource::Cold(target))?
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        };
+
+        if !self.allow_secret || self.layer.is_some() {
+            return Some(None);
+        }
+        let Some(value) = (match source {
+            SecretSource::Host(path) => self
+                .mount
+                .bundle
+                .sandbox
+                .is_none()
+                .then(|| self.store.secret_str(path).map(vm::Input::Text))
+                .flatten(),
+            SecretSource::Local(path) => (!(self.store.is_host_source(path)
+                && self.mount.bundle.sandbox.is_some()))
+            .then(|| self.store.secret_str(path).map(vm::Input::Text))
+            .flatten(),
+            SecretSource::Cold(target) => {
+                self.mount
+                    .bundle
+                    .cold_secrets
+                    .get(&target)
+                    .and_then(|cold| match cold {
+                        super::ColdSecret::Surviving(path) => (!(self.store.is_host_source(*path)
+                            && self.mount.bundle.sandbox.is_some()))
+                        .then(|| self.store.secret_str(*path).map(vm::Input::Text))
+                        .flatten(),
+                        super::ColdSecret::Initial(text) => Some(vm::Input::Text(text.as_str())),
+                        super::ColdSecret::InitialValue(value) => Some(vm::Input::Stored(value)),
+                    })
+            }
+        }) else {
+            return Some(None);
+        };
+        Some(Some(vm::InputValue { ty, value }))
+    }
+}
+
 impl vm::VmInputs for Inputs<'_> {
     fn keyed_entry(
         &self,
@@ -596,14 +718,8 @@ impl vm::VmInputs for Inputs<'_> {
         let vm::Source {
             opcode, a, b, ty, ..
         } = source;
-        if matches!(opcode, OP_LOAD_STATE | OP_LOAD_PARAM)
-            && self.image.bundle.taint(ty) == Some(TAINT_PUBLIC)
-            && self
-                .mount
-                .diagnostic_input_path(self.instance, opcode, a)
-                .is_some_and(|path| self.store.privacy(path) == Some(PathPrivacy::Secret))
-        {
-            return None;
+        if let Some(secret) = self.resolve_secret_input(opcode, a, ty) {
+            return secret;
         }
         let slot = self.mount.value_slot(self.instance, opcode, a);
         if let Some(value) = self.probe.and_then(|probe| probe.get(&slot)) {
@@ -633,42 +749,21 @@ impl vm::VmInputs for Inputs<'_> {
                     });
                 }
                 let Some(external) = self.mount.bundle.bus.externs.get(&a) else {
-                    return (ty & fret_loader::NULLABLE_TYPE_BIT != 0
-                        && self.image.bundle.taint(ty) == Some(TAINT_PUBLIC))
-                    .then_some(vm::InputValue {
+                    return (ty & fret_loader::NULLABLE_TYPE_BIT != 0).then_some(vm::InputValue {
                         ty,
                         value: vm::Input::Ui(&UiValue::Null),
                     });
                 };
                 let privacy = self.store.privacy(external.path)?;
-                let taint = self.image.bundle.taint(ty)?;
-                let flags = external.descriptor.flags;
-                let expected = if flags & EXTERN_FLAG_IS_OUTER_SECRET != 0 {
-                    TAINT_OUTER_SECRET
-                } else if flags & EXTERN_FLAG_CONTAINS_SECRET != 0 {
-                    TAINT_CONTAINS_SECRET
-                } else {
-                    TAINT_PUBLIC
-                };
-                if taint != expected
-                    || (privacy == PathPrivacy::Secret) != (expected != TAINT_PUBLIC)
-                {
+                if privacy == PathPrivacy::Secret {
                     return None;
                 }
-                if expected != TAINT_PUBLIC
-                    && let Some(text) = self.store.secret_str(external.path)
-                {
-                    vm::Input::Text(text)
-                } else {
-                    match self.store.get(external.path) {
-                        Some(value) => vm::Input::Ui(value),
-                        None if ty & fret_loader::NULLABLE_TYPE_BIT != 0
-                            && expected == TAINT_PUBLIC =>
-                        {
-                            vm::Input::Ui(&UiValue::Null)
-                        }
-                        None => return None,
+                match self.store.public_value(external.path) {
+                    Some(value) => vm::Input::Ui(value),
+                    None if ty & fret_loader::NULLABLE_TYPE_BIT != 0 => {
+                        vm::Input::Ui(&UiValue::Null)
                     }
+                    None => return None,
                 }
             }
             OP_LOAD_PARAM => {
@@ -1259,9 +1354,7 @@ fn collect_skins(
         {
             return Err(rom::INVALID.into());
         }
-        let argument = argument
-            .to_owned_value(tree, false)
-            .map_err(|_| rom::INVALID)?;
+        let argument = argument.to_owned_value(tree).map_err(|_| rom::INVALID)?;
         params.push((slot, argument));
     }
     out.push((id, params));
@@ -1279,7 +1372,6 @@ pub(super) fn loop_items(
     let dag = bundle.dag(id)?;
     if dag.ops.len() == 8
         && dag.ops[0] == OP_LOAD_EXTERN
-        && dag.taint == TAINT_PUBLIC
         && let Some(src) = dag.sources().next()
         && let Some(ty) = bundle.child_type(src.ty, 0)
         && matches!(
@@ -1343,10 +1435,10 @@ pub(super) fn owned_result(
 ) -> vm::VmResult<UiValue> {
     let split = inputs.image.rom.split_lets(bundle, dag);
     if !split.is_empty() {
-        return vm::evaluate_split(bundle, dag, inputs, tree, true, split);
+        return vm::evaluate_split(bundle, dag, inputs, tree, split);
     }
     vm::evaluate_in_with(bundle, dag, inputs, tree, |result, tree| {
-        result.value().to_owned_value(tree, true)
+        result.value().to_owned_value(tree)
     })?
 }
 

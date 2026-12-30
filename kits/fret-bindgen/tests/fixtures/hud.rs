@@ -139,7 +139,6 @@ pub mod bindings {
     #[allow(dead_code)]
     #[derive(::core::fmt::Debug)]
     pub struct SchemaPath<T> {
-        secret: ::core::primitive::bool,
         id: ::fret_data::PathId,
         decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
         encode: fn(T) -> ::core::option::Option<::fret_data::UiValue>,
@@ -160,7 +159,6 @@ pub mod bindings {
 
         #[must_use]
         pub fn set(self, store: &mut ::fret_data::DataStore, value: T) -> ::core::primitive::bool {
-            if self.secret && store.privacy(self.id) != ::core::option::Option::Some(::fret_data::PathPrivacy::Secret) { return false; }
             (self.encode)(value).is_some_and(|value| store.set(self.id, value))
         }
     }
@@ -212,7 +210,7 @@ pub mod bindings {
         pub fn intern(store: &mut ::fret_data::DataStore) -> Self {
             Self {
                 card_tint: store.key(Self::CARD_TINT),
-                card_width: SchemaPath { id: store.path(Self::CARD_WIDTH), secret: false, decode: fret_decode_1, encode: fret_encode_1 },
+                card_width: SchemaPath { id: store.path(Self::CARD_WIDTH), decode: fret_decode_1, encode: fret_encode_1 },
                 hud_zoom: store.key(Self::HUD_ZOOM),
                 player_health: ReadKey(store.key(Self::PLAYER_HEALTH)),
                 player_level: store.key(Self::PLAYER_LEVEL),
@@ -776,7 +774,7 @@ pub mod bindings {
     impl Bindings {
         #[inline(never)]
         fn dispatch_write(&self, backend: &mut dyn ::fret_data::SettleBackend, action: &::fret_data::UiAction, steps: &[::fret_data::ValueStep<'_>], handler: &mut WriteHandler<'_>) -> ::fret_data::SettleDispatch {
-            use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext, ValueTaint};
+            use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext};
             use ::core::option::Option::{Some, None};
             let UiAction::SetPath {path, phase, seat, tx, ..} = action else {return Dispatch::NotWrite};
             if backend.expected_host_schema_hash() != Some(HOST_SCHEMA_HASH) { return Dispatch::UnmatchedMount; }
@@ -799,42 +797,42 @@ pub mod bindings {
             let mut backend = ReceiptBackend {inner:backend, answered:false};
             let mut run = || -> Result<Dispatch,::fret_data::WriteRejection> {
                 if root == self.paths.card_tint.id() {
-                    let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                    let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                     let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                     let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(token.decode_proposal_at(&::fret_data::StackPath::default(), fret_decode_2::<false>)?,token); WriteIntent::CardTint(edit) };
                     let _settled = handler(ctx,intent)?;
                     return Ok(Dispatch::Handled);
                 }
                 if root == self.paths.card_width.id() {
-                    let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                    let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                     let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                     let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(token.decode_proposal_at(&::fret_data::StackPath::default(), fret_decode_1)?,token); WriteIntent::CardWidth(edit) };
                     let _settled = handler(ctx,intent)?;
                     return Ok(Dispatch::Handled);
                 }
                 if root == self.paths.hud_zoom.id() {
-                    let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                    let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                     let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                     let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(if token.context().is_cancel() { ::core::default::Default::default() } else { token.decode_proposal_at(&::fret_data::StackPath::default(), fret_decode_3)? },token); WriteIntent::HudZoom(edit) };
                     let _settled = handler(ctx,intent)?;
                     return Ok(Dispatch::Handled);
                 }
                 if root == self.paths.player_level.id() {
-                    let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                    let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                     let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                     let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(if token.context().is_cancel() { ::core::default::Default::default() } else { token.decode_proposal_at(&::fret_data::StackPath::default(), fret_decode_4)? },token); WriteIntent::PlayerLevel(edit) };
                     let _settled = handler(ctx,intent)?;
                     return Ok(Dispatch::Handled);
                 }
                 if root == self.paths.player_score.id() {
-                    let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                    let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                     let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                     let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(if token.context().is_cancel() { ::core::default::Default::default() } else { token.decode_proposal_at(&::fret_data::StackPath::default(), fret_decode_5)? },token); WriteIntent::PlayerScore(edit) };
                     let _settled = handler(ctx,intent)?;
                     return Ok(Dispatch::Handled);
                 }
                 if root == self.paths.ready.id() {
-                    let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                    let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                     let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                     let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(if token.context().is_cancel() { ::core::default::Default::default() } else { token.decode_proposal_at(&::fret_data::StackPath::default(), fret_decode_6)? },token); WriteIntent::Ready(edit) };
                     let _settled = handler(ctx,intent)?;
@@ -847,6 +845,20 @@ pub mod bindings {
                 if !backend.answered {backend.inner.acknowledge_port(action,Err(error));}
                 Dispatch::Handled
             })
+        }
+    }
+
+    #[allow(dead_code)]
+    impl Bindings {
+        /// Issue a one-use receipt for a payload-free submit trigger under a trusted grant.
+        pub fn submit_receipt(&self, grant: &mut ::fret_data::patch::SubmitGrant, mount: &::fret_data::runtime::MountedBundle,
+            tree: &::fret_data::UiTree, store: &mut ::fret_data::DataStore, event: &::fret_data::UiAction,
+        ) -> Result<::fret_data::patch::SubmitReceipt, ::fret_data::patch::SubmitReceiptError> {
+            use ::fret_data::patch::SubmitReceiptError::Mismatch;
+            let ::fret_data::UiAction::Trigger {action, tx, payload: ::core::option::Option::None, ..}=event else {return Err(Mismatch)};
+            let name=self.actions.name(*action).ok_or(Mismatch)?;
+            if Self::verify_mount(mount).is_err() || store.action_interner().resolve(*action) != ::core::option::Option::Some(name) {return Err(Mismatch)}
+            grant.issue(mount,tree,store,*tx)
         }
     }
 

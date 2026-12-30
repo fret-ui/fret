@@ -122,3 +122,144 @@ fn a_recycled_row_reinstalls_unchanged_focus_policies_for_the_new_occupant() {
         previous = Some((row, scope));
     }
 }
+
+#[test]
+fn recycled_row_wipes_secret_editor_slots_retires_edits_and_rejects_secret_row_fields() {
+    use fret_data::PathPrivacy;
+
+    // 1. Single-slot multi-key recycling with local secret editor state + park/unpark + reload.
+    let source = r#"@fret(1)
+export component Row() {
+    state label: String = ""
+    state pin: String = ""
+    col {
+        text(label)
+        text_input(key: "pin_ed", value <=> pin, secret: true, w: 120dp, h: 32dp)
+    }
+}
+"#;
+    let program = fret_data::parse_blueprint(source)
+        .unwrap()
+        .compile(&[])
+        .unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let container = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let mut pool = VirtualRowPool::new(program.clone(), "Row", 1, ["label"]);
+
+    // Occupant A enters and writes secret data into its local secret slot.
+    pool.reconcile(
+        &mut tree,
+        &mut store,
+        container,
+        [("A", &["Alpha".into()][..])],
+    )
+    .unwrap();
+    let slot_a = pool.slot_token(&"A").unwrap();
+    let pin_ed = tree.find_by_key(slot_a.occupant().node, "pin_ed").unwrap();
+    let pin_path = pool
+        .row_mount(&"A")
+        .unwrap()
+        .node_write_binding(pin_ed, "value")
+        .unwrap()
+        .path;
+    assert_eq!(store.privacy(pin_path), Some(PathPrivacy::Secret));
+    assert!(store.set_secret_str(pin_path, "secret-alpha-123"));
+    pool.reconcile(
+        &mut tree,
+        &mut store,
+        container,
+        [("A", &["Alpha".into()][..])],
+    )
+    .unwrap();
+    assert_eq!(tree.text_edit(pin_ed).unwrap().draft(), "secret-alpha-123");
+
+    // Failed Phase A (exceeds capacity 1) must roll back cleanly without wiping occupant A's secret!
+    assert!(matches!(
+        pool.reconcile(
+            &mut tree,
+            &mut store,
+            container,
+            [("A", &["Alpha".into()][..]), ("B", &["Beta".into()][..]),],
+        ),
+        Err(VirtualRowPoolError::Capacity(1))
+    ));
+    assert_eq!(store.secret_str(pin_path), Some("secret-alpha-123"));
+    assert_eq!(tree.text_edit(pin_ed).unwrap().draft(), "secret-alpha-123");
+
+    // Recycle single resident slot from occupant A to occupant B: BOTH DataStore secret slot and UiTree draft wipe to ""!
+    pool.reconcile(
+        &mut tree,
+        &mut store,
+        container,
+        [("B", &["Beta".into()][..])],
+    )
+    .unwrap();
+    let slot_b = pool.slot_token(&"B").unwrap();
+    let pin_ed_b = tree.find_by_key(slot_b.occupant().node, "pin_ed").unwrap();
+    let pin_path_b = pool
+        .row_mount(&"B")
+        .unwrap()
+        .node_write_binding(pin_ed_b, "value")
+        .unwrap()
+        .path;
+    assert_eq!(pin_path_b, pin_path);
+    assert_eq!(store.privacy(pin_path_b), Some(PathPrivacy::Secret));
+    assert_eq!(store.secret_str(pin_path_b), Some(""));
+    assert_eq!(tree.text_edit(pin_ed_b).unwrap().draft(), "");
+
+    // Occupant B writes secret data, then parks (empty window): secret slot wipes immediately!
+    assert!(store.set_secret_str(pin_path_b, "secret-beta-456"));
+    pool.reconcile(
+        &mut tree,
+        &mut store,
+        container,
+        [("B", &["Beta".into()][..])],
+    )
+    .unwrap();
+    assert_eq!(tree.text_edit(pin_ed_b).unwrap().draft(), "secret-beta-456");
+
+    pool.reconcile(
+        &mut tree,
+        &mut store,
+        container,
+        std::iter::empty::<(&str, &[fret_data::UiValue])>(),
+    )
+    .unwrap();
+    assert_eq!(store.secret_str(pin_path_b), Some(""));
+    assert_eq!(tree.text_edit(pin_ed_b).unwrap().draft(), "");
+
+    // Unpark occupant C + hot-reload compatible module with secret slot preserved cleanly.
+    pool.reconcile(
+        &mut tree,
+        &mut store,
+        container,
+        [("C", &["Gamma".into()][..])],
+    )
+    .unwrap();
+    let reloaded = fret_data::parse_blueprint(&source.replace("w: 120dp", "w: 140dp"))
+        .unwrap()
+        .compile(&[])
+        .unwrap();
+    pool.reload_module(&mut tree, &mut store, reloaded).unwrap();
+    assert_eq!(store.privacy(pin_path_b), Some(PathPrivacy::Secret));
+    assert_eq!(store.secret_str(pin_path_b), Some(""));
+
+    // 2. A row template input field targeting a secret state slot must be rejected cleanly with E410.
+    let mut bad_pool = VirtualRowPool::new(program, "Row", 1, ["pin"]);
+    let mut bad_tree = UiTree::new();
+    let mut bad_store = DataStore::new();
+    let bad_container = bad_tree.spawn(NodeKind::Box, NodeStyle::default());
+    let err = bad_pool
+        .reconcile(
+            &mut bad_tree,
+            &mut bad_store,
+            bad_container,
+            [("A", &["injected".into()][..])],
+        )
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("E410") || err.to_string().contains("secret"),
+        "expected clear secret row field rejection, got: {err:?}"
+    );
+}

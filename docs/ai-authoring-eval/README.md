@@ -1,6 +1,6 @@
 # First-attempt Fret authoring evaluation
 
-Corpus version 2 targets frozen `@fret(1)`. Its 16 tasks include 12 accepted modules, two typed-action compiler rejections, and two `Secret<T>` compiler rejections. Every task uses a self-contained App module with an explicit host contract.
+Corpus version 2 targets frozen `@fret(1)`. Its 14 tasks include 12 accepted modules and two typed-action compiler rejections. Every task uses a self-contained App module with an explicit host contract.
 
 Each task directory contains a standalone `prompt.md` and a `reference.fret`. The localization task also supplies two Fluent catalogs. The corpus index records entry names, host contracts, source requirements, and expected diagnostic codes. [Corpus index](cases.json)
 
@@ -13,8 +13,6 @@ Each task directory contains a standalone `prompt.md` and a `reference.fret`. Th
 | [game-cooldown](tasks/game-cooldown/prompt.md) | Cooldown state, guarded progress and a `u64` ability ID |
 | [game-shield-hud](tasks/game-shield-hud/prompt.md) | Accessible meter and safe division |
 | [i18n-rich-shortcut](tasks/i18n-rich-shortcut/prompt.md) | Localized inline input prompt and seat routing |
-| [secret-action-control](tasks/secret-action-control/prompt.md) | Secret control taint on the occurrence of a payload-free action |
-| [secret-public-write](tasks/secret-public-write/prompt.md) | A comparison whose result retains Secret taint at a public write |
 | [studio-dock-tabs](tasks/studio-dock-tabs/prompt.md) | Split pane, dock tabs and a typed close request |
 | [studio-property-inspector](tasks/studio-property-inspector/prompt.md) | Reflected rows, bounded channels and mixed values |
 | [theme-status-card](tasks/theme-status-card/prompt.md) | Light and dark palettes with a high-contrast overlay |
@@ -31,11 +29,11 @@ Run from the repository root.
 cargo nextest run -p fret-compiler --test registries ai_eval_references::
 ```
 
-The test matches the 16 IDs in `cases.json` to the task directories and checks that each has a prompt and a canonically formatted reference. It supplies a minimal `fret.toml` through `MemoryPackageFs` for each module and includes both catalogs and locale configuration for the localization task. It compiles each reference with `compile_package` and reports failures by task ID.
+The test matches the 14 IDs in `cases.json` to the task directories and checks that each has a prompt and a canonically formatted reference. It supplies a minimal `fret.toml` through `MemoryPackageFs` for each module and includes both catalogs and locale configuration for the localization task. It compiles each reference with `compile_package` and reports failures by task ID.
 
 - Each accepted reference must compile with zero diagnostics and emit an App `.fretb` that passes `verify_fretb_envelope`.
 - The calculator also feeds syntax tokens and partial prose through `StreamingCompiler::push_chunk`. Published prefixes advance monotonically and `finish()` must compile the original source with zero diagnostics.
-- Each rejected reference must produce exactly one source-spanned error and emit no `.fretb` or `.fretpak`. The test pins `E501` for both Secret cases and `E205` for both action cases, along with their messages and the exact byte range of each offending expression.
+- Each rejected reference must produce exactly one source-spanned error and emit no `.fretb` or `.fretpak`. The test pins `E205` for both action cases, along with their messages and the exact byte range of each offending expression.
 
 ## Collect first attempts
 
@@ -53,4 +51,4 @@ The reference test covers formatting, compiler diagnostics, and binary envelopes
 - For the calculator, mount the prefix before the first city and check the default margin. Drag the budget slider and publish the comparisons and the full document through streaming reload while the pointer stays down. Check that both updates preserve pointer capture and the edited budget, then release and verify the committed budget and recalculated margin.
 - For the wire probe, press each button and round-trip its action through the host codec. Compare the expected envelopes, including a payload-free action, an explicit nullable payload, and nested nullable ticks. The string key `$u64` remains distinct from the tagged unsigned tick representation.
 
-Each task earns one point when its applicable gates pass. Divide by all 16 tasks, counting missing or unreadable submissions as zero. Update the prompt, reference, index, and rejection expectations together. Increment the corpus version when tasks or scoring criteria change.
+Each task earns one point when its applicable gates pass. Divide by all 14 tasks, counting missing or unreadable submissions as zero. Update the prompt, reference, index, and rejection expectations together. Increment the corpus version when tasks or scoring criteria change.

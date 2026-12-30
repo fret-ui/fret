@@ -24,10 +24,10 @@ fn expect_error(output: CompileOutput, code: &str) {
 }
 
 #[test]
-fn allows_public_discrete_keys_and_preserves_a_records_secret_fields() {
+fn allows_discrete_keys_and_preserves_record_fields() {
     let output = app(r#"
 enum Choice { First, Last }
-struct Item { id: u64, label: String, pin: Secret<String> }
+struct Item { id: u64, label: String, pin: String }
 export component App(items: List<Item>, choices: List<Choice>, keys: List<RowKey>) {
     let missing: Item? = find_key([], .id, 7)
     col {
@@ -40,30 +40,6 @@ export component App(items: List<Item>, choices: List<Choice>, keys: List<RowKey
 }
 "#);
     assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
-}
-
-#[test]
-fn rejects_secret_list_target_and_projected_key() {
-    for (params, condition) in [
-        ("items: Secret<List<Int>>", "contains(items, 1)"),
-        (
-            "items: List<Item>, key: Secret<String>",
-            "find_key(items, .id, key) != null",
-        ),
-        (
-            "items: List<Item>",
-            "find_key(items, .pin, \"secret\") != null",
-        ),
-        ("items: List<Int>, key: Secret<Int>", "contains(items, key)"),
-        ("items: List<Secret<Int>>", "contains(items, 1)"),
-    ] {
-        expect_error(
-            app(&format!(
-                "struct Item {{ id: String, pin: Secret<String> }}\nexport component App({params}) {{ if {condition} {{ row }} }}"
-            )),
-            "E501",
-        );
-    }
 }
 
 #[test]
@@ -126,18 +102,7 @@ extern readonly table: KeyedTable<Id, String>?
 export component App() { text(lookup(table, .A) ?? "missing") }
 "#);
     assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
-    expect_error(
-        app(
-            "export extern readonly t: KeyedTable<RowKey, Secret<String>>\nexport component App() { row }",
-        ),
-        "E501",
-    );
-    for (key, code) in [
-        ("Secret<Int>", "E501"),
-        ("Int?", "E205"),
-        ("Bool", "E205"),
-        ("Number", "E205"),
-    ] {
+    for (key, code) in [("Int?", "E205"), ("Bool", "E205"), ("Number", "E205")] {
         expect_error(
             app(&format!(
                 "extern readonly t: KeyedTable<{key}, String>\nexport component App() {{ row }}"
@@ -145,11 +110,7 @@ export component App() { text(lookup(table, .A) ?? "missing") }
             code,
         );
     }
-    for (key, code) in [
-        ("Secret<Int>", "E501"),
-        ("Int?", "E205"),
-        ("String", "E205"),
-    ] {
+    for (key, code) in [("Int?", "E205"), ("String", "E205")] {
         expect_error(
             app(&format!(
                 r#"export component App(t: KeyedTable<Int, String>, k: {key}) {{ text(lookup(t,k) ?? "") }}"#

@@ -125,18 +125,14 @@ fn build_vp8x_extended_bytes(width: u32, height: u32) -> Vec<u8> {
 fn secret_input_and_textarea_two_way_writebacks_and_masking_do_not_leak() {
     let bundle = compile_app(
         r#"@fret(1)
-extern secret password: String = "auth.password"
-extern secret note: String = "auth.note"
+extern password: String = "auth.password"
+extern note: String = "auth.note"
 
 export component Vault() {
     col {
-        text_input &pw(value <=> password, w: 180dp, h: 32dp)
-        text_area &notes(value <=> note, w: 180dp, h: 72dp)
-        text &body_secret(w: 180dp, h: 20dp) {
-            when true {
-                text: password
-            }
-        }
+        text_input &pw(value <=> password, secret: true, w: 180dp, h: 32dp)
+        text_area &notes(value <=> note, secret: true, w: 180dp, h: 72dp)
+        text &leak_attempt(password, w: 180dp, h: 20dp)
     }
 }
 "#,
@@ -163,25 +159,28 @@ export component Vault() {
 
     let pw = mounted.named_node("pw").unwrap();
     let notes = mounted.named_node("notes").unwrap();
-    let body_secret = mounted.named_node("body_secret").unwrap();
+    let leak_attempt = mounted.named_node("leak_attempt").unwrap();
 
-    // Both editors and the body-property text sink carry SECRET flags.
+    // Both sensitive editors carry SECRET flags and hydrate from SecretSlot.
     assert!(tree.semantic_flags(pw).contains(SemanticsFlags::SECRET));
     assert!(tree.semantic_flags(notes).contains(SemanticsFlags::SECRET));
-    assert!(
-        tree.semantic_flags(body_secret)
-            .contains(SemanticsFlags::SECRET)
+    assert_eq!(tree.text_edit(pw).unwrap().draft(), "hunter2-top-secret");
+    assert_eq!(
+        tree.text_edit(notes).unwrap().draft(),
+        "recovery-seed-phrase"
     );
-    assert_eq!(node_text(&tree, body_secret), "••••");
 
-    // Two-way `<->` writebacks connect to the secret host paths.
+    // Non-secret text nodes cannot read PathPrivacy::Secret host paths.
+    assert_eq!(node_text(&tree, leak_attempt), "");
+
+    // Two-way `<=>` writebacks connect to the secret host paths.
     let pw_write = mounted
         .node_write_binding(pw, "value")
-        .expect("secret text_input must connect <-> writeback");
+        .expect("secret text_input must connect <=> writeback");
     assert_eq!(pw_write.path, pw_path);
     let note_write = mounted
         .node_write_binding(notes, "value")
-        .expect("secret text_area must connect <-> writeback");
+        .expect("secret text_area must connect <=> writeback");
     assert_eq!(note_write.path, note_path);
 
     // Zero plaintext leakage to public store, captured property inspection, or debug formatting.
@@ -190,7 +189,7 @@ export component Vault() {
     let debug_dump = format!("{mounted:?}");
     assert!(!debug_dump.contains("hunter2-top-secret"));
     assert!(!debug_dump.contains("recovery-seed-phrase"));
-    for node in [pw, notes, body_secret] {
+    for node in [pw, notes, leak_attempt] {
         let trace: Vec<_> = mounted
             .style_trace(&tree, &store, node)
             .into_iter()
@@ -203,35 +202,34 @@ export component Vault() {
 }
 
 #[test]
-fn secret_event_emit_set_and_secret_struct_public_field_mutation() {
+fn emit_cannot_leak_path_privacy_secret_into_host_actions_or_public_state() {
     let bundle = compile_app(
         r#"@fret(1)
-struct Creds {
-    username: String
-    passcode: Secret<String>
-}
-extern secret token: String = "auth.token"
-action submit_secret(Secret<String>) = "submit_secret"
-action submit_creds(Creds) = "submit_creds"
+extern token: String = "auth.token"
+action submit_token(String) = "submit_token"
+action submit_empty() = "submit_empty"
 
 export component Login() {
-    state creds: Creds = { username: "alice", passcode: token }
+    state leaked: String = ""
+    state local_pw: String = "local-secret"
     col {
-        text &user(creds.username, w: 160dp, h: 20dp)
-        text &masked(creds.passcode, w: 160dp, h: 20dp)
-        frame &rename_btn(w: 100dp, h: 32dp) {
+        text_input &tok(value <=> token, secret: true, w: 160dp, h: 32dp)
+        text_input &local_tok(value <=> local_pw, secret: true, w: 160dp, h: 32dp)
+        text &public_label(leaked, w: 160dp, h: 20dp)
+        frame &copy_btn(w: 100dp, h: 32dp) {
             on click => {
-                set creds.username = "bob"
+                set leaked = token
             }
         }
-        frame &submit_token_btn(w: 100dp, h: 32dp) {
+        frame &emit_btn(w: 100dp, h: 32dp) {
             on click => {
-                emit submit_secret(token)
+                emit submit_token(token)
             }
         }
-        frame &submit_creds_btn(w: 100dp, h: 32dp) {
+        frame &clear_btn(w: 100dp, h: 32dp) {
             on click => {
-                emit submit_creds(creds)
+                set local_pw = ""
+                emit submit_empty()
             }
         }
     }
@@ -252,137 +250,41 @@ export component Login() {
             &mut store,
             BundleMountOptions::default()
                 .with_extern_paths(&[token_path])
-                .with_actions(&["submit_secret", "submit_creds"])
+                .with_actions(&["submit_token", "submit_empty"])
                 .with(|options| options.capture_properties = true),
         )
         .unwrap();
 
-    let user = mounted.named_node("user").unwrap();
-    let masked = mounted.named_node("masked").unwrap();
-    assert_eq!(node_text(&tree, user), "alice");
-    assert_eq!(node_text(&tree, masked), "••••");
-    assert!(tree.semantic_flags(masked).contains(SemanticsFlags::SECRET));
+    let tok = mounted.named_node("tok").unwrap();
+    let local_tok = mounted.named_node("local_tok").unwrap();
+    let local_pw_path = mounted
+        .node_write_binding(local_tok, "value")
+        .expect("local secret text_input write binding")
+        .path;
+    assert_eq!(store.privacy(local_pw_path), Some(PathPrivacy::Secret));
+    let public_label = mounted.named_node("public_label").unwrap();
+    assert!(tree.semantic_flags(tok).contains(SemanticsFlags::SECRET));
+    assert_eq!(tree.text_edit(tok).unwrap().draft(), "s3cr3t-tok-99");
 
-    // Mutate the public field `creds.username` on a TAINT_CONTAINS_SECRET struct state.
-    let rename_btn = mounted.named_node("rename_btn").unwrap();
-    let actions = dispatch_click(&mut tree, &mut store, &mounted, rename_btn);
-    assert!(actions.is_empty());
+    // Copying a PathPrivacy::Secret extern into public state fails closed.
+    let copy_btn = mounted.named_node("copy_btn").unwrap();
+    let _ = dispatch_click(&mut tree, &mut store, &mounted, copy_btn);
     mounted.flush(&mut tree, &mut store).unwrap();
-    assert_eq!(node_text(&tree, user), "bob");
-    assert_eq!(node_text(&tree, masked), "••••");
+    assert_eq!(node_text(&tree, public_label), "");
 
-    // Emit an action carrying ACTION_FLAG_HAS_SECRET_FIELD (`Secret<String>`).
-    let submit_token_btn = mounted.named_node("submit_token_btn").unwrap();
-    let token_actions = dispatch_click(&mut tree, &mut store, &mounted, submit_token_btn);
-    assert_eq!(token_actions.len(), 1);
-    match &token_actions[0] {
-        UiAction::Trigger {
-            action, payload, ..
-        } => {
-            assert_eq!(
-                store.action_interner().resolve(*action),
-                Some("submit_secret")
-            );
-            assert_eq!(payload.as_ref(), Some(&UiValue::from("s3cr3t-tok-99")));
-        }
-        other => panic!("expected Trigger action, got {other:?}"),
-    }
+    // Emitting a PathPrivacy::Secret extern into a host action fails closed (no action emitted).
+    let emit_btn = mounted.named_node("emit_btn").unwrap();
+    let leaked_actions = dispatch_click(&mut tree, &mut store, &mounted, emit_btn);
+    assert!(leaked_actions.is_empty(), "{leaked_actions:?}");
 
-    // Emit the updated secret-containing struct (`bob` + intact secret passcode).
-    let submit_creds_btn = mounted.named_node("submit_creds_btn").unwrap();
-    let creds_actions = dispatch_click(&mut tree, &mut store, &mounted, submit_creds_btn);
-    assert_eq!(creds_actions.len(), 1);
-    match &creds_actions[0] {
-        UiAction::Trigger {
-            action, payload, ..
-        } => {
-            assert_eq!(
-                store.action_interner().resolve(*action),
-                Some("submit_creds")
-            );
-            assert_eq!(
-                payload.as_ref(),
-                Some(&UiValue::List(
-                    vec![UiValue::from("bob"), UiValue::from("s3cr3t-tok-99")].into()
-                ))
-            );
-        }
-        other => panic!("expected Trigger action, got {other:?}"),
-    }
-
-    // Secret must never appear in debug output or captured property samples.
-    assert!(!format!("{mounted:?}").contains("s3cr3t-tok-99"));
-    for node in [user, masked, rename_btn, submit_token_btn, submit_creds_btn] {
-        let trace: Vec<_> = mounted
-            .style_trace(&tree, &store, node)
-            .into_iter()
-            .flatten()
-            .collect();
-        assert!(!format!("{trace:?}").contains("s3cr3t-tok-99"));
-    }
-}
-
-#[test]
-fn secret_wraps_component_event_forwards_secret_without_leaking() {
-    let bundle = compile_app(
-        r#"@fret(1)
-extern secret pin: String = "auth.pin"
-action submit_pin(Secret<String>) = "submit_pin"
-
-component SecretButton(code: Secret<String>) {
-    event confirmed(Secret<String>)
-    frame &trigger(w: 80dp, h: 32dp) {
-        on click => {
-            emit confirmed(code)
-        }
-    }
-}
-
-export component PinPad() {
-    col {
-        SecretButton(code: pin) {
-            on confirmed(secret_code) => {
-                emit submit_pin(secret_code)
-            }
-        }
-    }
-}
-"#,
-    );
-
-    let mut tree = UiTree::new();
-    let mut store = DataStore::new();
-    let pin_path = store.path("auth.pin");
-    assert!(store.set(pin_path, UiValue::from("8421")));
-    assert!(store.set_privacy(pin_path, PathPrivacy::Secret));
-
-    let mounted = bundle
-        .mount(
-            "PinPad",
-            &mut tree,
-            &mut store,
-            BundleMountOptions::default()
-                .with_extern_paths(&[pin_path])
-                .with_actions(&["submit_pin"]),
-        )
-        .unwrap();
-
-    let trigger = tree
-        .node_ids()
-        .find(|&id| tree.authored_handler(id, &EventKind::Click).is_some())
-        .expect("SecretButton click route");
-    let actions = dispatch_click(&mut tree, &mut store, &mounted, trigger);
+    // Clearing local secret state and emitting a unit submit action succeeds.
+    let clear_btn = mounted.named_node("clear_btn").unwrap();
+    let actions = dispatch_click(&mut tree, &mut store, &mounted, clear_btn);
     assert_eq!(actions.len(), 1);
-    match &actions[0] {
-        UiAction::Trigger {
-            action, payload, ..
-        } => {
-            assert_eq!(store.action_interner().resolve(*action), Some("submit_pin"));
-            assert_eq!(payload.as_ref(), Some(&UiValue::from("8421")));
-        }
-        other => panic!("expected Trigger action, got {other:?}"),
-    }
-    assert!(store.public_value(pin_path).is_none());
+    assert_eq!(store.secret_str(local_pw_path), Some(""));
+
+    assert!(!format!("{mounted:?}").contains("s3cr3t-tok-99"));
+    assert!(!format!("{mounted:?}").contains("local-secret"));
 }
 
 #[test]
@@ -604,4 +506,403 @@ export component App() {
         "default slot `let` + `provide` + `consume` must evaluate in runtime projection"
     );
     let _ = mounted;
+}
+
+#[test]
+fn event_rhs_cannot_read_secret_even_when_writing_to_secret_target() {
+    let bundle = compile_app(
+        r#"@fret(1)
+extern host_secret_src: String = "auth.src"
+extern host_secret_dst: String = "auth.dst"
+export component Panel() {
+    state local_dst: String = "initial-local"
+    state local_src: String = "local-other-secret"
+    state public_dst: String = ""
+    col {
+        text_input &src_ed(value <=> host_secret_src, secret: true, w: 120dp, h: 32dp)
+        text_input &dst_ed(value <=> host_secret_dst, secret: true, w: 120dp, h: 32dp)
+        text_input &local_dst_ed(value <=> local_dst, secret: true, w: 120dp, h: 32dp)
+        text_input &local_src_ed(value <=> local_src, secret: true, w: 120dp, h: 32dp)
+        text &pub_out(public_dst, w: 120dp, h: 20dp)
+
+        frame &copy_secret_to_local(w: 80dp, h: 24dp) {
+            on click => { set local_dst = host_secret_src }
+        }
+        frame &concat_secret_to_local(w: 80dp, h: 24dp) {
+            on click => { set local_dst = f"{local_src}!" }
+        }
+        frame &copy_secret_to_host_intent(w: 80dp, h: 24dp) {
+            on click => { emit write_intent(host_secret_dst, host_secret_src) }
+        }
+        frame &copy_secret_to_public(w: 80dp, h: 24dp) {
+            on click => { set public_dst = local_src }
+        }
+        frame &clear_local(w: 80dp, h: 24dp) {
+            on click => { set local_dst = "" }
+        }
+        frame &clear_host_intent(w: 80dp, h: 24dp) {
+            on click => { emit write_intent(host_secret_dst, "") }
+        }
+    }
+}
+"#,
+    );
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let src = store.path("auth.src");
+    let dst = store.path("auth.dst");
+    assert!(store.set(src, "top-secret-src".into()));
+    assert!(store.set_privacy(src, PathPrivacy::Secret));
+    assert!(store.set(dst, "top-secret-dst".into()));
+    assert!(store.set_privacy(dst, PathPrivacy::Secret));
+
+    let mut mounted = bundle
+        .mount(
+            "Panel",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[src, dst]),
+        )
+        .unwrap();
+
+    let local_dst_ed = mounted.named_node("local_dst_ed").unwrap();
+    let local_dst_path = mounted
+        .node_write_binding(local_dst_ed, "value")
+        .unwrap()
+        .path;
+    assert_eq!(store.secret_str(local_dst_path), Some("initial-local"));
+
+    // 1. Copying a secret extern or local secret into a secret target fails closed.
+    let actions = dispatch_click(
+        &mut tree,
+        &mut store,
+        &mounted,
+        mounted.named_node("copy_secret_to_local").unwrap(),
+    );
+    assert!(actions.is_empty());
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(store.secret_str(local_dst_path), Some("initial-local"));
+
+    let actions = dispatch_click(
+        &mut tree,
+        &mut store,
+        &mounted,
+        mounted.named_node("concat_secret_to_local").unwrap(),
+    );
+    assert!(actions.is_empty());
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(store.secret_str(local_dst_path), Some("initial-local"));
+
+    // 2. Writing a secret RHS into a secret host write-intent must not emit any HostAction.
+    let actions = dispatch_click(
+        &mut tree,
+        &mut store,
+        &mounted,
+        mounted.named_node("copy_secret_to_host_intent").unwrap(),
+    );
+    assert!(
+        actions.is_empty(),
+        "secret RHS must not emit host edit: {actions:?}"
+    );
+    assert_eq!(store.secret_str(dst), Some("top-secret-dst"));
+
+    // 3. Copying secret into public target fails closed.
+    let _ = dispatch_click(
+        &mut tree,
+        &mut store,
+        &mounted,
+        mounted.named_node("copy_secret_to_public").unwrap(),
+    );
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(node_text(&tree, mounted.named_node("pub_out").unwrap()), "");
+
+    // 4. Clearing a local secret slot with a public literal succeeds cleanly.
+    let _ = dispatch_click(
+        &mut tree,
+        &mut store,
+        &mounted,
+        mounted.named_node("clear_local").unwrap(),
+    );
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(store.secret_str(local_dst_path), Some(""));
+    assert_eq!(tree.text_edit(local_dst_ed).unwrap().draft(), "");
+
+    // 5. Clearing a host secret slot via write-intent with public literal "" succeeds without leaking secrets.
+    let actions = dispatch_click(
+        &mut tree,
+        &mut store,
+        &mounted,
+        mounted.named_node("clear_host_intent").unwrap(),
+    );
+    assert_eq!(actions.len(), 1);
+    let serialized = format!("{actions:?}");
+    assert!(!serialized.contains("top-secret-src"));
+    assert!(!serialized.contains("top-secret-dst"));
+}
+
+#[test]
+fn scoped_partial_rebuild_preserves_secret_slots_without_plain_instance_copies() {
+    let bundle = compile_app(
+        r#"@fret(1)
+extern show_extra: Bool = "ui.show_extra"
+state global_pw: String = "g-init"
+
+component BackingBox(inout backing_pw: String = state("b-init")) {
+    text_input &backing_ed(value <=>? backing_pw, secret: true, w: 120dp, h: 32dp)
+}
+
+export component App() {
+    state local_pw: String = "l-init"
+    col {
+        text_input &global_ed(value <=> global_pw, secret: true, w: 120dp, h: 32dp)
+        text_input &local_ed(value <=> local_pw, secret: true, w: 120dp, h: 32dp)
+        BackingBox &backing_ed()
+        text &leak_g(global_pw)
+        text &leak_l(local_pw)
+        if (show_extra) {
+            col &extra_scope {
+                text_input(value <=> local_pw, secret: true, w: 120dp, h: 32dp)
+                BackingBox()
+                text("extra-branch")
+            }
+        }
+    }
+}
+"#,
+    );
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let show = store.path("ui.show_extra");
+    assert!(store.set(show, false.into()));
+
+    let mut mounted = bundle
+        .mount(
+            "App",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[show]),
+        )
+        .unwrap();
+
+    let global_ed = mounted.named_node("global_ed").unwrap();
+    let local_ed = mounted.named_node("local_ed").unwrap();
+    let backing_ed = mounted.named_node("backing_ed").unwrap();
+    let global_path = mounted.node_write_binding(global_ed, "value").unwrap().path;
+    let local_path = mounted.node_write_binding(local_ed, "value").unwrap().path;
+    let backing_path = mounted
+        .node_write_binding(backing_ed, "value")
+        .unwrap()
+        .path;
+
+    assert!(store.set_secret_str(global_path, "GLOBAL-LIVE-99"));
+    assert!(store.set_secret_str(local_path, "LOCAL-LIVE-88"));
+    assert!(store.set_secret_str(backing_path, "BACKING-LIVE-77"));
+    mounted.flush(&mut tree, &mut store).unwrap();
+
+    // Trigger scoped partial rebuild via `if (show_extra)` branch toggle (true -> false).
+    for flag in [true, false, true] {
+        assert!(store.set(show, flag.into()));
+        mounted.flush(&mut tree, &mut store).unwrap();
+
+        let g_ed = mounted.named_node("global_ed").unwrap();
+        let l_ed = mounted.named_node("local_ed").unwrap();
+        let b_ed = mounted.named_node("backing_ed").unwrap();
+        assert_eq!(tree.text_edit(g_ed).unwrap().draft(), "GLOBAL-LIVE-99");
+        assert_eq!(tree.text_edit(l_ed).unwrap().draft(), "LOCAL-LIVE-88");
+        assert_eq!(tree.text_edit(b_ed).unwrap().draft(), "BACKING-LIVE-77");
+        assert_eq!(node_text(&tree, mounted.named_node("leak_g").unwrap()), "");
+        assert_eq!(node_text(&tree, mounted.named_node("leak_l").unwrap()), "");
+        assert!(store.public_value(global_path).is_none());
+        assert!(store.public_value(local_path).is_none());
+        assert!(store.public_value(backing_path).is_none());
+
+        // Plain instance maps / mounted debug state must NEVER contain secret text.
+        let dump = format!("{mounted:?}");
+        for secret in [
+            "g-init",
+            "l-init",
+            "b-init",
+            "GLOBAL-LIVE-99",
+            "LOCAL-LIVE-88",
+            "BACKING-LIVE-77",
+        ] {
+            assert!(
+                !dump.contains(secret),
+                "leaked {secret:?} into mounted instance state on toggle={flag}"
+            );
+        }
+    }
+}
+
+#[test]
+fn secret_editors_hydrate_across_inout_context_global_and_reject_composite_projections() {
+    // 1. Direct inout, 2-level forwarded inout, provide/consume inout context, and global state.
+    let bundle = compile_app(
+        r#"@fret(1)
+extern host_pw: String = "auth.pw"
+state global_pin: String = "init-global"
+context vault_secret: String = ""
+
+component LeafInout(inout v: String) {
+    col {
+        text_input &ed_inout(value <=> v, secret: true, w: 120dp, h: 32dp)
+        text &leak_inout(v)
+    }
+}
+
+component MidInout(inout v: String) {
+    LeafInout(v <=> v)
+}
+
+component ContextLeaf() {
+    consume inout vault_secret as v
+    col {
+        text_input &ed_ctx(value <=>? v, secret: true, w: 120dp, h: 32dp)
+        text &leak_ctx(v)
+    }
+}
+
+export component App() {
+    state local_ctx_secret: String = "init-ctx"
+    col {
+        MidInout &mid_box(v <=> host_pw)
+        text_input &ed_global(value <=> global_pin, secret: true, w: 120dp, h: 32dp)
+        frame &ctx_box {
+            provide vault_secret <=> local_ctx_secret
+            ContextLeaf()
+        }
+    }
+}
+"#,
+    );
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let host_pw = store.path("auth.pw");
+    assert!(store.set(host_pw, "host-2level-pw".into()));
+    assert!(store.set_privacy(host_pw, PathPrivacy::Secret));
+
+    let mut mounted = bundle
+        .mount(
+            "App",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[host_pw]),
+        )
+        .unwrap();
+
+    let mid_box = mounted.named_node("mid_box").unwrap();
+    let [ed_inout, leak_inout]: [_; 2] = tree.children(mid_box).try_into().unwrap();
+    let ctx_box = mounted.named_node("ctx_box").unwrap();
+    let [ctx_col]: [_; 1] = tree.children(ctx_box).try_into().unwrap();
+    let [ed_ctx, leak_ctx]: [_; 2] = tree.children(ctx_col).try_into().unwrap();
+    let ed_global = mounted.named_node("ed_global").unwrap();
+    assert_eq!(tree.text_edit(ed_inout).unwrap().draft(), "host-2level-pw");
+    assert_eq!(tree.text_edit(ed_ctx).unwrap().draft(), "init-ctx");
+    assert_eq!(tree.text_edit(ed_global).unwrap().draft(), "init-global");
+    assert_eq!(node_text(&tree, leak_inout), "");
+    assert_eq!(node_text(&tree, leak_ctx), "");
+
+    // Live mutations propagate through both 2-level forwarded inout AND provide/consume inout context!
+    let ctx_path = mounted.node_write_binding(ed_ctx, "value").unwrap().path;
+    assert_eq!(store.privacy(ctx_path), Some(PathPrivacy::Secret));
+    assert!(store.set_secret_str(host_pw, "host-updated-pw"));
+    assert!(store.set_secret_str(ctx_path, "ctx-updated-pw"));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.text_edit(ed_inout).unwrap().draft(), "host-updated-pw");
+    assert_eq!(tree.text_edit(ed_ctx).unwrap().draft(), "ctx-updated-pw");
+    assert_eq!(node_text(&tree, leak_inout), "");
+    assert_eq!(node_text(&tree, leak_ctx), "");
+
+    // 2. Indirect composite field projection forwarded through an inout param must be rejected at mount!
+    let indirect_composite = compile_app(
+        r#"@fret(1)
+struct FormState { token: String, label: String }
+
+component SecretField(inout value: String) {
+    text_input &ed(value <=> value, secret: true, w: 120dp, h: 32dp)
+}
+
+export component App() {
+    state form: FormState = { token: "t", label: "public-label" }
+    SecretField(value <=> form.token)
+}
+"#,
+    );
+    let mut err_tree = UiTree::new();
+    let mut err_store = DataStore::new();
+    let err = indirect_composite
+        .mount(
+            "App",
+            &mut err_tree,
+            &mut err_store,
+            BundleMountOptions::default(),
+        )
+        .unwrap_err();
+    assert_eq!(err.diagnostic_code(), "E410", "{err:?}");
+}
+
+#[test]
+fn cold_mount_protects_local_secret_from_frame_zero_on_trusted_and_sandboxed_mounts() {
+    let source = r#"@fret(1)
+export component App() {
+    state s: String = "frame0-secret"
+    col {
+        text_input &ed(value <=> s, secret: true, w: 120dp, h: 32dp)
+        text &leak(s, w: 120dp, h: 20dp)
+    }
+}
+"#;
+    let bundle = compile_app(source);
+    let ns = fret_data::MountId("mod.local-secret".into());
+    let policy = fret_data::SandboxPolicy::for_mount(ns.clone());
+
+    for sandboxed in [false, true] {
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let mut options = BundleMountOptions::default();
+        if sandboxed {
+            options.namespace = Some(&ns);
+            options.sandbox = Some(&policy);
+        }
+
+        let mut mounted = bundle.mount("App", &mut tree, &mut store, options).unwrap();
+        let ed = mounted.named_node("ed").unwrap();
+        let leak = mounted.named_node("leak").unwrap();
+
+        // Frame 0: non-secret sibling NEVER sees "frame0-secret", masked editor hydrates cleanly!
+        assert_eq!(
+            node_text(&tree, leak),
+            "",
+            "sandboxed={sandboxed}: frame 0 leak"
+        );
+        assert_eq!(
+            tree.text_edit(ed).unwrap().draft(),
+            "frame0-secret",
+            "sandboxed={sandboxed}: frame 0 hydration"
+        );
+        assert!(!format!("{mounted:?}").contains("frame0-secret"));
+
+        // Post-flush, live secret update, and hot reload remain 100% consistent.
+        let s_path = mounted.node_write_binding(ed, "value").unwrap().path;
+        assert_eq!(store.privacy(s_path), Some(PathPrivacy::Secret));
+        assert!(store.public_value(s_path).is_none());
+
+        mounted.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(node_text(&tree, leak), "");
+        assert_eq!(tree.text_edit(ed).unwrap().draft(), "frame0-secret");
+
+        assert!(store.set_secret_str(s_path, "updated-secret"));
+        mounted.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(node_text(&tree, leak), "");
+        assert_eq!(tree.text_edit(ed).unwrap().draft(), "updated-secret");
+
+        mounted
+            .reload(&bundle, "App", &mut tree, &mut store, options)
+            .unwrap();
+        let ed = mounted.named_node("ed").unwrap();
+        let leak = mounted.named_node("leak").unwrap();
+        assert_eq!(node_text(&tree, leak), "");
+        assert_eq!(tree.text_edit(ed).unwrap().draft(), "updated-secret");
+        assert!(!format!("{mounted:?}").contains("updated-secret"));
+    }
 }

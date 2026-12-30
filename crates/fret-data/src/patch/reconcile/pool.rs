@@ -53,7 +53,11 @@ impl PreparedPoolSlot {
 }
 
 pub(in crate::patch) struct PreparedNewPoolSlot(Box<PreparedRowMount>);
-type PublishedRowFields = (Box<[crate::PathId]>, Box<[RowDefault]>);
+type PublishedRowFields = (
+    Box<[crate::PathId]>,
+    Box<[RowDefault]>,
+    Box<[crate::PathId]>,
+);
 
 impl std::fmt::Debug for PreparedNewPoolSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -564,7 +568,11 @@ impl super::SourceMount {
         store.retain_published_mount(self.registration.token);
         Ok((
             self.attach(published.mount, store),
-            (published.fields, published.defaults),
+            (
+                published.fields,
+                published.defaults,
+                published.secret_resets,
+            ),
         ))
     }
 }

@@ -7,7 +7,7 @@ import { AppTokens, PinInput, SecretPinInput } from "@fret_ui/app/core"
 export import "./support/themes/index.fret"
 
 export component Story() {
-    state secret: Secret<String> = ""
+    state secret: String = ""
     state sample: String = "28"
     state retry: String = "138"
     state inactive: String = "4729"

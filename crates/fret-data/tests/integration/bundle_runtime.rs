@@ -979,56 +979,51 @@ fn reload_reserves_theme_scopes_before_changing_the_live_tree() {
 }
 
 #[test]
-fn secret_envelopes_mask_text_and_allow_public_record_projection() {
+fn secret_editor_isolates_host_privacy_and_rejects_invalid_precision() {
     let bundle = app(r#"@fret(1)
-struct Pilot { callsign: String; passcode: Secret<String> }
-extern readonly pilot: Pilot = "hud.pilot"
-extern readonly secret charge: Number = "hud.charge"
+extern readonly callsign: String = "hud.callsign"
+extern passcode: String = "hud.passcode"
 export component Hud() {
     col {
-        text &name(pilot.callsign, w: 160dp, h: 20dp)
-        text &shield(f"Shield {charge:.2}", w: 160dp, truncate: true)
+        text &name(callsign, w: 160dp, h: 20dp)
+        text_input &vault(value <=> passcode, secret: true, w: 160dp, h: 32dp)
+        text &leak(passcode, w: 160dp, h: 20dp)
     }
 }
 "#);
     let bus = bundle.host_bus().unwrap();
-    assert!(bus.extern_slot(0).unwrap().flags & fret_loader::EXTERN_FLAG_IS_OUTER_SECRET != 0);
-    assert!(bus.extern_slot(1).unwrap().flags & fret_loader::EXTERN_FLAG_CONTAINS_SECRET != 0);
+    assert_eq!(
+        bus.extern_slot(0).unwrap().flags,
+        fret_loader::EXTERN_FLAG_READONLY
+    );
+    assert_eq!(bus.extern_slot(1).unwrap().flags, 0);
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let pilot = store.path("hud.pilot");
-    let charge = store.path("hud.charge");
-    assert!(
-        store.set(
-            pilot,
-            UiValue::List(
-                vec![
-                    UiValue::from("Vega"),
-                    UiValue::from("not-a-public-callsign")
-                ]
-                .into()
-            )
-        )
-    );
-    assert!(store.set(charge, UiValue::F64(39.24)));
-    assert!(store.set_privacy(pilot, PathPrivacy::Secret));
-    assert!(store.set_privacy(charge, PathPrivacy::Secret));
+    let callsign = store.path("hud.callsign");
+    let passcode = store.path("hud.passcode");
+    assert!(store.set(callsign, UiValue::from("Vega")));
+    assert!(store.set(passcode, UiValue::from("not-a-public-callsign")));
+    assert!(store.set_privacy(passcode, PathPrivacy::Secret));
     let mounted = bundle
         .mount(
             "Hud",
             &mut tree,
             &mut store,
-            BundleMountOptions::default().with_extern_paths(&[pilot, charge]),
+            BundleMountOptions::default().with_extern_paths(&[callsign, passcode]),
         )
         .unwrap();
     assert_eq!(text(&tree, mounted.named_node("name").unwrap()), "Vega");
-    let shield = mounted.named_node("shield").unwrap();
-    assert_eq!(text(&tree, shield), "••••");
-    assert!(tree.semantic_flags(shield).contains(SemanticsFlags::SECRET));
+    let vault = mounted.named_node("vault").unwrap();
+    assert!(tree.semantic_flags(vault).contains(SemanticsFlags::SECRET));
+    assert_eq!(
+        tree.text_edit(vault).unwrap().draft(),
+        "not-a-public-callsign"
+    );
+    let leak = mounted.named_node("leak").unwrap();
+    assert_eq!(text(&tree, leak), "");
     assert_eq!(mounted.writeback_channel(0), None);
-    assert!(store.public_value(pilot).is_none());
-    assert!(store.public_value(charge).is_none());
-    assert!(!format!("{mounted:?}").contains("39.24"));
+    assert!(store.public_value(passcode).is_none());
+    assert!(!format!("{mounted:?}").contains("not-a-public-callsign"));
 
     let bad_precision = r#"@fret(1)
 export component App() { text(f"{true:.2}") }

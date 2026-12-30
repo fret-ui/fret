@@ -624,7 +624,7 @@ fn check_pin_slot(ui: &FretTester, slot: NodeId, expected: &str) {
 #[test]
 fn app_pin_editor_owns_one_visible_ring_during_keyboard_selection() {
     for theme in ["light", "dark", "high_contrast"] {
-        for (kind, ty) in [("SecretPinInput", "Secret<String>"), ("PinInput", "String")] {
+        for (kind, ty) in [("SecretPinInput", "String"), ("PinInput", "String")] {
             let source = format!(
                 r#"@fret(1)
 import {{ {kind}, {theme}, AppTokens }} from "@fret_ui/app"
@@ -822,7 +822,7 @@ fn pin_caret_is_centered_only_at_empty_insertions_and_private_slots_are_constant
             } else {
                 "PinInput"
             };
-            let ty = if private { "Secret<String>" } else { "String" };
+            let ty = "String";
             let mask = if mode == "masked" { ", mask: true" } else { "" };
             let source = format!(
                 r#"@fret(1)

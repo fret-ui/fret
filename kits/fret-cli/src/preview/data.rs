@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fret_core::layout::Length;
 use fret_data::{
-    ActionWireEnvelope, DataStore, PathPrivacy, UiValue,
+    ActionWireEnvelope, DataStore, UiValue,
     blueprint::type_table::{
         NULLABLE_TYPE_BIT, NominalTypeKind, TY_ANGLE_ID, TY_BOOL_ID, TY_COLOR_ID, TY_DURATION_ID,
         TY_INT_ID, TY_LENGTH_ID, TY_NUMBER_ID, TY_RATIO_ID, TY_RATIO_SCALE_ID, TY_SIZE_SPEC_ID,
@@ -55,9 +55,6 @@ pub(super) fn install(
     }
     for (name, external) in &externs {
         let path = store.path(name);
-        if external.is_secret() {
-            let _ = store.set_privacy(path, PathPrivacy::Secret);
-        }
         if !supplied.contains_key(*name)
             && decoder.required_bool(external.type_id)
             && store.get(path).is_none_or(|value| value == &UiValue::Null)
@@ -66,15 +63,8 @@ pub(super) fn install(
         }
     }
     let mut names = BTreeSet::new();
-    for (name, (value, secret)) in supplied {
+    for (name, value) in supplied {
         let path = store.path(&name);
-        if secret {
-            let _ = store.set_privacy(path, PathPrivacy::Secret);
-            for (index, _) in name.match_indices('.') {
-                let parent = store.path(&name[..index]);
-                let _ = store.set_privacy(parent, PathPrivacy::Secret);
-            }
-        }
         let _ = store.set(path, value);
         if externs.contains_key(name.as_str()) {
             names.insert(name);
@@ -111,7 +101,7 @@ impl Decoder<'_> {
         values: &Map<String, Value>,
         prefix: &str,
         depth: usize,
-        supplied: &mut BTreeMap<String, (UiValue, bool)>,
+        supplied: &mut BTreeMap<String, UiValue>,
     ) -> CliResult<()> {
         check_depth(prefix, depth)?;
         for (key, value) in values {
@@ -121,8 +111,8 @@ impl Decoder<'_> {
                 format!("{prefix}.{key}")
             };
             let next_depth = depth + 1;
-            let (ty, secret) = if let Some(external) = externs.get(name.as_str()) {
-                (external.type_id, external.is_secret())
+            let ty = if let Some(external) = externs.get(name.as_str()) {
+                external.type_id
             } else if externs.keys().any(|external| is_parent(&name, external)) {
                 let object = value
                     .as_object()
@@ -136,9 +126,7 @@ impl Decoder<'_> {
             {
                 let mut fields = name[parent.name.len() + 1..].split('.');
                 let ty = fields.try_fold(parent.type_id, |ty, field| self.field_type(ty, field));
-                let ty =
-                    ty.ok_or_else(|| invalid(&name, "no reflected field with this host path"))?;
-                (ty, parent.is_secret())
+                ty.ok_or_else(|| invalid(&name, "no reflected field with this host path"))?
             } else {
                 return Err(invalid(&name, "no reflected extern with this host path"));
             };
@@ -156,19 +144,13 @@ impl Decoder<'_> {
                     "conflicting assignments to the same host path",
                 ));
             }
-            supplied.insert(
-                name.clone(),
-                (self.decode(ty, value, &name, next_depth)?, secret),
-            );
+            supplied.insert(name.clone(), self.decode(ty, value, &name, next_depth)?);
         }
         Ok(())
     }
 
     fn field_type(&self, ty: u16, field: &str) -> Option<u16> {
-        let mut ty = ty & !NULLABLE_TYPE_BIT;
-        while self.bundle.nominal_kind(ty) == Some(NominalTypeKind::SecretWrap) {
-            ty = self.bundle.child_type(ty, 0)? & !NULLABLE_TYPE_BIT;
-        }
+        let ty = ty & !NULLABLE_TYPE_BIT;
         if self.bundle.nominal_kind(ty) != Some(NominalTypeKind::Struct) {
             return None;
         }
@@ -183,9 +165,6 @@ impl Decoder<'_> {
 
     fn required_bool(&self, ty: u16) -> bool {
         ty == TY_BOOL_ID
-            || (ty & NULLABLE_TYPE_BIT == 0
-                && self.bundle.nominal_kind(ty) == Some(NominalTypeKind::SecretWrap)
-                && self.bundle.child_type(ty, 0) == Some(TY_BOOL_ID))
     }
 
     fn decode(&self, ty: u16, value: &Value, path: &str, depth: usize) -> CliResult<UiValue> {
@@ -195,13 +174,6 @@ impl Decoder<'_> {
             return Ok(UiValue::Null);
         }
         let kind = self.bundle.nominal_kind(base);
-        if kind == Some(NominalTypeKind::SecretWrap) {
-            let child = self
-                .bundle
-                .child_type(base, 0)
-                .ok_or_else(|| invalid(path, "missing reflected Secret type"))?;
-            return self.decode(child, value, path, depth);
-        }
         if value.is_null() {
             return Err(invalid(path, "null is only valid for a nullable type"));
         }

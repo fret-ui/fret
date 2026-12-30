@@ -348,7 +348,7 @@ fn read_corpus() -> Corpus {
     let corpus: Corpus =
         serde_json::from_str(include_str!("../../../docs/ai-authoring-eval/cases.json")).unwrap();
     assert_eq!(corpus.version, 2);
-    assert_eq!(corpus.tasks.len(), 16);
+    assert_eq!(corpus.tasks.len(), 14);
     let mut ids = BTreeSet::new();
     for task in &corpus.tasks {
         assert!(

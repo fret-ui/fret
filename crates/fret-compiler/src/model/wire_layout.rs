@@ -11,9 +11,6 @@ pub(crate) fn wire_layout(types: &Types, ty: Ty, depth: usize) -> Option<(u32, u
         let (size, align) = wire_layout(types, base(ty), depth + 1)?;
         return Some((size.checked_add(u32::from(align))?, align));
     }
-    if let Some(inner) = types.secret_inner(ty) {
-        return wire_layout(types, inner, depth + 1);
-    }
     if let Some(nominal) = types.get(ty) {
         if nominal.kind == NominalTypeKind::KeyedTable {
             return Some((8, 8));

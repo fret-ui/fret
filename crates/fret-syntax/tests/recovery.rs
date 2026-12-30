@@ -802,7 +802,7 @@ fn malformed_syntax_mutations_are_bounded_and_lossless() {
 
 #[test]
 fn truncated_sources_round_trip_at_every_character_boundary() {
-    let source = "@fret(1)\ncomponent C(x: Secret<List<String>>=null) {\n text(f\"{data?.name ?? r#\"你\"#} {value:.4}\")\n}\n";
+    let source = "@fret(1)\ncomponent C(x: List<String>?=null) {\n text(f\"{data?.name ?? r#\"你\"#} {value:.4}\")\n}\n";
     assert_valid(&parse(source), source);
     for (end, _) in source.char_indices() {
         let prefix = &source[..end];

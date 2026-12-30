@@ -91,10 +91,10 @@ fn bundle_submit_grants_follow_the_retained_editor_and_route() {
         &mut tree,
         &mut store,
         r#"@fret(1)
-extern secret draft: String
+extern draft: String
 action save()
 export component Main() { col &form {
-    text_input &editor(value <=> draft, w: 120px, h: 26px)
+    text_input &editor(value <=> draft, secret: true, w: 120px, h: 26px)
     button &submit { on click => emit save() }
 } }
 "#,

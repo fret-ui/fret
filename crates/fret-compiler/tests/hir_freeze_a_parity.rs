@@ -914,21 +914,10 @@ export component App() { row() }"),
 #[test]
 fn redaction_diagnostics() {
     for (code, ty, text) in [
-        ("E506", "Secret<Secret<String>>", "row"),
-        ("E501", "Secret<String>", "text(value, truncate: true)"),
-        (
-            "E205",
-            "Secret<String>?",
-            "text(value, w: 100dp, truncate: true)",
-        ),
-        (
-            "E205",
-            "Secret<String?>",
-            "text(value, w: 100dp, truncate: true)",
-        ),
+        ("E205", "String?", "text(value, w: 100dp, truncate: true)"),
         (
             "E210",
-            "Secret<Int>",
+            "Int",
             r#"text(f"{value:.2}", w: 100dp, truncate: true)"#,
         ),
     ] {
@@ -946,16 +935,8 @@ fn redaction_diagnostics() {
 fn security_lints() {
     for (rule, src) in [
         (
-            "overbroad_secret_struct",
-            "struct User { id: Int, name: String }\nexport component App(value: Secret<User>) { row }",
-        ),
-        (
             "redundant_coalesce_or_opt_chain",
             r#"export component App(value: String) { text(value ?? "fallback") }"#,
-        ),
-        (
-            "redundant_secret_wrap",
-            "export component App(value: Secret<String>) { text(secret(value), w: 100dp, truncate: true) }",
         ),
         (
             "unreachable_match_arm",
@@ -2467,7 +2448,6 @@ fn scalar_math_rejects_invalid_operands_at_the_source() {
 fn p1_5_all_twelve_missing_builtins() {
     let fs = app(
         r#"export component App(t: Number = 0.5, x: Number = 0.25, y: Number = 0.75) {
-    state token: Secret<String> = secret("s3cr3t")
     let a = sin(atan2(y, x)) + cos(1rad)
     let b = lerp(0.0, 10.0, t)
     let c = inverse_lerp(0.0, 10.0, b)

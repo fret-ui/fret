@@ -9,9 +9,9 @@ pub enum LoadError {
     BindingOrVersionMismatch,
     /// `E609`: The verified image needs recompilation for this loader.
     IncompatibleAbiFingerprint,
-    /// `E610`: `ROLE_MOD` carries forbidden section, secret type, or disallowed opcode/owner.
+    /// `E610`: `ROLE_MOD` carries forbidden section or disallowed opcode/owner.
     ModForbiddenBinarySection,
-    /// `E611`: `0x0D FlatExprDag` topology, type, taint, branch, or operand invariant failure.
+    /// `E611`: `0x0D FlatExprDag` topology, type, branch, or operand invariant failure.
     InvalidExprDagTopology,
     /// `E612`: Demand-imported token slot, `SlotTypeTag`, or `DiscreteEnum` ABI mismatch.
     TokenAbiMismatch,
@@ -53,9 +53,7 @@ impl fmt::Display for LoadError {
             Self::ModForbiddenBinarySection => {
                 "mod bundle uses forbidden binary section, type, or opcode"
             }
-            Self::InvalidExprDagTopology => {
-                "invalid flat expression DAG topology, typing, or taint flow"
-            }
+            Self::InvalidExprDagTopology => "invalid flat expression DAG topology or typing",
             Self::TokenAbiMismatch => "token schema or enum ABI mismatch",
             Self::ModPolicyOrBoundsViolation => "static ROM or mod capability bounds violation",
             Self::SignatureRequiredOrInvalid => "bundle Ed25519 signature missing or invalid",

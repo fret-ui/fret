@@ -320,7 +320,7 @@ component SecretPinControl(
 }
 
 export component SecretPinInput(
-    inout value: Secret<String>,
+    inout value: String,
     label: String = t("fret-ui-app-pin"),
     description: String = "",
     error: String = "",

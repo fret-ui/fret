@@ -312,7 +312,7 @@ export component Main() {
         col {
             fieldset(key: "group") {
                 field(key: "field", skin: FieldSkin, required: true) {
-                    text_input(key: "editor", value: secret(""), w: 120px, h: 30px) @wire(headless::Field::Input) as export part input
+                    text_input(key: "editor", value: "", secret: true, w: 120px, h: 30px) @wire(headless::Field::Input) as export part input
                     text("", key: "error") @wire(headless::Field::Error) as export part error
                 }
             }
@@ -432,7 +432,7 @@ fn secret_field_grants_are_scoped_to_one_attribute_and_current_occupants() {
     let path = store.path("host.password");
     assert!(store.set(path, "abc".into()));
     assert!(store.set_privacy(path, PathPrivacy::Secret));
-    let source = FORM.replace("secret(\"\")", "secret(\"abc\")");
+    let source = FORM.replace("value: \"\"", "value: \"abc\"");
     let mut ui = Harness::new(&source, store);
     let [field, editor, form] = ["field", "editor", "form"].map(|key| ui.node(key));
     assert!(
@@ -517,7 +517,10 @@ fn secret_field_grants_are_scoped_to_one_attribute_and_current_occupants() {
 
 #[test]
 fn public_field_still_projects_filled_dirty_and_required_feedback() {
-    let mut ui = Harness::new(&FORM.replace("value: secret(\"\"), ", ""), DataStore::new());
+    let mut ui = Harness::new(
+        &FORM.replace("value: \"\", secret: true, ", ""),
+        DataStore::new(),
+    );
     let field = ui.node("field");
     let editor = ui.node("editor");
     assert_eq!(ui.tree.state_attr(field, "data-invalid"), None);
@@ -545,7 +548,7 @@ fn field_validation_tracks_the_logical_draft_while_waiting_for_a_receipt() {
             "required: true",
             "required: true, value <=> title using .enter",
         )
-        .replace("value: secret(\"\"), ", "");
+        .replace("value: \"\", secret: true, ", "");
     let mut store = DataStore::new();
     let title = store.path("title");
     assert!(store.set(title, "Previous".into()));

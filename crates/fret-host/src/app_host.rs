@@ -731,7 +731,7 @@ export component Panel(inout settings: Settings) { row &editor(value <=>? settin
         use fret_base::{ControlEvent, ControlInput, DraftPhase};
         use fret_core::{ChangeSource, EditPhase, SeatId};
         use fret_data::{
-            SettleToken, StackPath, ValueTaint, WriteContext,
+            SettleToken, StackPath, WriteContext,
             runtime::{BundleMountOptions, FretBundle},
         };
 
@@ -791,7 +791,6 @@ export component App(inout checked: Bool = state(false)) {
             EditPhase::Commit,
             edit.seat,
             fret_core::TransactionId(edit.tx),
-            ValueTaint::Public,
         )
         .with_edit_key(&action);
         let _settled = SettleToken::new(ui.as_mut(), slot, StackPath::default(), context)

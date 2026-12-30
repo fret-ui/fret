@@ -1294,10 +1294,15 @@ impl Link<'_> {
             }
             for source in dag.sources() {
                 match source.opcode {
-                    OP_LOAD_EXTERN | OP_LOAD_PARAM | OP_LOAD_STATE => {
+                    OP_LOAD_EXTERN | OP_LOAD_PARAM | OP_LOAD_STATE | OP_LOAD_CONTEXT => {
                         self.path(
                             self.mount
-                                .diagnostic_input_path(frame, source.opcode, source.a),
+                                .diagnostic_input_path(frame, source.opcode, source.a)
+                                .or_else(|| {
+                                    matches!(source.opcode, OP_LOAD_PARAM | OP_LOAD_CONTEXT)
+                                        .then(|| self.mount.channel_path(frame?, source.a))
+                                        .flatten()
+                                }),
                             target,
                         );
                     }

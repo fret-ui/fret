@@ -119,32 +119,6 @@
       }
     },
     {
-      "id": "secret-action-control",
-      "entry": "RecoveryAudit",
-      "expected": {
-        "result": "rejected",
-        "diagnostic": {
-          "code": "E501",
-          "severity": "error",
-          "uri": "src/reference.fret",
-          "message": "a secret value cannot flow into a control-flow condition"
-        }
-      }
-    },
-    {
-      "id": "secret-public-write",
-      "entry": "RecoveryStatus",
-      "expected": {
-        "result": "rejected",
-        "diagnostic": {
-          "code": "E501",
-          "severity": "error",
-          "uri": "src/reference.fret",
-          "message": "expression type does not match its destination"
-        }
-      }
-    },
-    {
       "id": "studio-dock-tabs",
       "entry": "EditorDock",
       "expected": {

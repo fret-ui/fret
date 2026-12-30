@@ -277,7 +277,7 @@ fn trace_withholds_private_text_work() {
         dir.path().join("secret.fret"),
         r#"@fret(1)
 export component Main() {
-    state draft: Secret<String> = "a private draft with descenders"
+    state draft: String = "a private draft with descenders"
     text_input(w: 140px, h: 32px, a11y_label: "Password", secret: true, value <=> draft)
 }
 "#,

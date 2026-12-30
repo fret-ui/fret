@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use fret_core::{UiTree, layout::Length};
 use fret_data::{
-    DataStore, PathPrivacy, UiValue,
+    DataStore, UiValue,
     asset::{AssetBytes, LoadOutcome, MemoryAssetProvider, PackageRoots, load_blueprint},
     parse_blueprint,
     patch::{CompiledModule, MountOptions},
@@ -18,7 +18,6 @@ const ENTRY: &[u8] = br#"@fret(1)
 import "./library.fret" as lib
 extern readonly records: lib::Entries<lib::Record>? = "host.records"
 extern readonly visible: Bool = "host.visible"
-extern readonly secret passphrase: String = "host.passphrase"
 export component Main() {
     col {
         lib::RecordList(records: records ?? [])
@@ -140,12 +139,7 @@ fn typed_imported_records_mount_in_all_six_variants() {
         );
         let mut store = DataStore::new();
         let mut tree = UiTree::new();
-        assert_eq!(fixture.install_host_data(&mut store).len(), 3);
-        let secret = store.find_path("host.passphrase").unwrap();
-        assert_eq!(store.privacy(secret), Some(PathPrivacy::Secret));
-        assert_eq!(store.public_value(secret), None);
-        let synthetic = store.get(secret).unwrap().as_str().unwrap();
-        assert!(synthetic.is_empty() || synthetic.starts_with("stress-only-not-a-secret-"));
+        assert_eq!(fixture.install_host_data(&mut store).len(), 2);
         let mounted = compiled
             .mount(&mut tree, &mut store, "Main", tracked())
             .unwrap();
@@ -160,7 +154,6 @@ fn typed_imported_records_mount_in_all_six_variants() {
             text.contains(&"Visible".into()),
             variant != StressVariant::Empty
         );
-        assert_eq!(store.public_value(secret), None);
     }
 }
 

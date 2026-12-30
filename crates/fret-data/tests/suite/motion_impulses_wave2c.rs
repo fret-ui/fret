@@ -866,15 +866,3 @@ fn retiring_a_seat_discards_queued_and_future_focus_requests_for_its_old_route()
     assert_eq!(tree.focused_for_seat(seat), None);
     assert_eq!(tree.focus_surface(seat), None);
 }
-
-#[test]
-fn secret_expressions_cannot_drive_either_impulse() {
-    for source in [PULSE, FOCUS] {
-        let source = source.replace(
-            "extern readonly sequence",
-            "extern readonly secret sequence",
-        );
-        let error = FretBundle::compile_single_module(&source).unwrap_err();
-        assert_eq!(error.diagnostic_code(), "E501", "{error}");
-    }
-}

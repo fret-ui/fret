@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::Taint;
 use crate::{
     PublicType, PublicTypeGraph,
     hir::{BodyHir, Handle, HirStmt, HirType, OwnerId},
@@ -242,8 +241,6 @@ pub enum TypeKind {
     Option(TypeId),
     /// `List<T>`.
     List(TypeId),
-    /// `Secret<T>` opaque taint envelope.
-    Secret(TypeId),
     /// `VirtualAdapter<T>`.
     VirtualAdapter(TypeId),
     /// A host-owned table indexed by an exact public discrete key.
@@ -265,10 +262,6 @@ pub enum TypeKind {
 pub enum TypeError {
     /// Type name not found or argument arity mismatch (`E201`).
     Unknown,
-    /// Nested `Secret<Secret<T>>` (`E506`).
-    NestedSecret,
-    /// Non-public key.
-    SecretKey,
     /// Nullable or non-discrete key.
     InvalidKey,
     /// Cyclic type alias or infinite generic recursion (`E216`).
@@ -279,10 +272,8 @@ impl TypeError {
     /// Canonical diagnostic code for this type error.
     pub const fn code(self) -> &'static str {
         match self {
-            Self::SecretKey => "E501",
             Self::InvalidKey => "E205",
             Self::Unknown => "E201",
-            Self::NestedSecret => "E506",
             Self::Cycle => "E216",
         }
     }
@@ -290,12 +281,10 @@ impl TypeError {
     /// Canonical diagnostic message for this type error.
     pub const fn message(self) -> &'static str {
         match self {
-            Self::SecretKey => "table key must be public",
             Self::InvalidKey => {
                 "table key must be a non-null Int, U64, RowKey, String or unit enum"
             }
             Self::Unknown => "unknown type or invalid number of type arguments",
-            Self::NestedSecret => "a Secret cannot directly wrap another Secret",
             Self::Cycle => "type alias or generic specialization is recursive",
         }
     }
@@ -304,7 +293,7 @@ impl TypeError {
 /// Generic substitution map from type parameter names to resolved [`TypeId`]s.
 pub type TypeSubst = BTreeMap<String, TypeId>;
 
-/// Interned type table used by semantic resolution, taint checking, and public API projection.
+/// Interned type table used by semantic resolution and public API projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeArena {
     types: Vec<TypeKind>,
@@ -365,7 +354,7 @@ impl TypeArena {
         use TypeKind::*;
         let poisoned = match &kind {
             Error => true,
-            Option(t) | Secret(t) | List(t) | VirtualAdapter(t) => *t == TypeId::ERROR,
+            Option(t) | List(t) | VirtualAdapter(t) => *t == TypeId::ERROR,
             KeyedTable(k, v) => [*k, *v].contains(&TypeId::ERROR),
             Tuple(ts) => ts.contains(&TypeId::ERROR),
             Record(fields) => fields.iter().any(|(_, t)| *t == TypeId::ERROR),
@@ -468,9 +457,6 @@ impl TypeArena {
         if [key, value].contains(&TypeId::ERROR) {
             return Ok(TypeId::ERROR);
         }
-        if self.taint(key) != Taint::Public {
-            return Err(TypeError::SecretKey);
-        }
         if !self.is_discrete_key(key) {
             return Err(TypeError::InvalidKey);
         }
@@ -500,45 +486,7 @@ impl TypeArena {
         self.intern(TypeKind::Record(fields))
     }
 
-    /// Constructs `Secret<inner>`, rejecting nested `Secret<Secret<T>>` (`E506`).
-    pub fn secret(&mut self, inner: TypeId) -> Result<TypeId, TypeError> {
-        if self.secret_inner(inner).is_some() {
-            return Err(TypeError::NestedSecret);
-        }
-        Ok(self.intern(TypeKind::Secret(inner)))
-    }
-
-    /// Lifts `ty` into an outer `Secret<...>` envelope (converting `Secret<T>?` into `Secret<T?>`).
-    pub fn lift_secret(&mut self, ty: TypeId) -> Result<TypeId, TypeError> {
-        if let Some(inner) = self.secret_inner(ty) {
-            if self.is_option(ty) {
-                let opt = self.option(inner);
-                self.secret(opt)
-            } else {
-                Ok(ty)
-            }
-        } else {
-            self.secret(ty)
-        }
-    }
-
-    /// Returns the inner `T` when `ty` is `Secret<T>` or `Secret<T>?`.
-    pub fn secret_inner(&self, ty: TypeId) -> Option<TypeId> {
-        match *self.get(self.strip_option(ty)) {
-            TypeKind::Secret(inner) => Some(inner),
-            _ => None,
-        }
-    }
-
-    /// True when `ty` is nullable at the outer layer (`T?`, `Secret<T>?`) or inner secret layer (`Secret<T?>`).
-    pub fn is_any_nullable(&self, ty: TypeId) -> bool {
-        self.is_option(ty)
-            || self
-                .secret_inner(ty)
-                .is_some_and(|inner| self.is_option(inner))
-    }
-
-    /// Returns the primitive kind if `ty` (stripped of option/secret as requested) is primitive.
+    /// Returns the primitive kind if `ty` is primitive.
     pub fn as_primitive(&self, ty: TypeId) -> Option<PrimitiveType> {
         match *self.get(ty) {
             TypeKind::Primitive(p) => Some(p),
@@ -690,10 +638,9 @@ impl TypeArena {
             }
             match self.get(id) {
                 TypeKind::Unknown | TypeKind::TypeParam { .. } => return true,
-                TypeKind::Option(t)
-                | TypeKind::List(t)
-                | TypeKind::Secret(t)
-                | TypeKind::VirtualAdapter(t) => work.push(*t),
+                TypeKind::Option(t) | TypeKind::List(t) | TypeKind::VirtualAdapter(t) => {
+                    work.push(*t)
+                }
                 TypeKind::KeyedTable(k, v) => work.extend([*k, *v]),
                 TypeKind::Tuple(items) => work.extend(items),
                 TypeKind::Record(fields) => work.extend(fields.iter().map(|(_, t)| *t)),
@@ -709,7 +656,6 @@ impl TypeArena {
 
     pub(crate) fn opaque_style(&self, ty: TypeId) -> bool {
         let ty = self.strip_option(ty);
-        let ty = self.strip_option(self.secret_inner(ty).unwrap_or(ty));
         matches!(self.get(ty), TypeKind::Nominal(def) if def.origin.is_none() && def.name == "TextStyle")
     }
 
@@ -772,42 +718,7 @@ impl TypeArena {
         )
     }
 
-    /// Computes the exact ADR-0006 taint level of `ty`:
-    /// - `OuterSecret` when `ty` is `Secret<T>` (not wrapped in outer `?`).
-    /// - `ContainsSecret` when `ty` is `Secret<T>?` or transitively contains a `Secret<U>` field/element.
-    /// - `Public` otherwise.
-    pub fn taint(&self, ty: TypeId) -> Taint {
-        if matches!(self.get(ty), TypeKind::Secret(_)) {
-            return Taint::OuterSecret;
-        }
-        let mut visited = BTreeSet::new();
-        let mut work = vec![ty];
-        while let Some(current) = work.pop() {
-            if !visited.insert(current) {
-                continue;
-            }
-            match self.get(current) {
-                TypeKind::Secret(_) => return Taint::ContainsSecret,
-                TypeKind::Option(inner)
-                | TypeKind::List(inner)
-                | TypeKind::VirtualAdapter(inner) => work.push(*inner),
-                TypeKind::KeyedTable(_, value) => work.push(*value),
-                TypeKind::Tuple(items) => work.extend(items.iter().copied()),
-                TypeKind::Record(fields) => work.extend(fields.iter().map(|(_, t)| *t)),
-                TypeKind::Nominal(def) => {
-                    work.extend(def.members.iter().filter_map(|(_, t)| *t));
-                    work.extend(def.type_args.iter().copied());
-                }
-                TypeKind::Primitive(_)
-                | TypeKind::TypeParam { .. }
-                | TypeKind::Unknown
-                | TypeKind::Error => {}
-            }
-        }
-        Taint::Public
-    }
-
-    /// True if `value` is directly assignable to `slot` without coercion or secret lifting.
+    /// True if `value` is directly assignable to `slot` without coercion.
     pub fn assignable_direct(&self, value: TypeId, slot: TypeId) -> bool {
         if value == slot || self.is_indeterminate(value) || self.is_indeterminate(slot) {
             return true;
@@ -847,11 +758,7 @@ impl TypeArena {
         if self.strip_option(a) == self.strip_option(b) {
             return Some(self.option(self.strip_option(a)));
         }
-        let (x, y) = (self.strip_option(a), self.strip_option(b));
-        let (u, v) = (
-            self.secret_inner(x).unwrap_or(x),
-            self.secret_inner(y).unwrap_or(y),
-        );
+        let (u, v) = (self.strip_option(a), self.strip_option(b));
         use PrimitiveType::*;
         let base = if u == v {
             u
@@ -870,15 +777,10 @@ impl TypeArena {
                 _ => return None,
             }
         };
-        let lifted = if x != u || y != v {
-            self.lift_secret(base).ok()?
+        Some(if a != u || b != v {
+            self.option(base)
         } else {
             base
-        };
-        Some(if a != x || b != y {
-            self.option(lifted)
-        } else {
-            lifted
         })
     }
 
@@ -904,11 +806,6 @@ impl TypeArena {
             TypeKind::List(elem) => {
                 out.push_str("List<");
                 self.write_label(*elem, out, depth + 1);
-                out.push('>');
-            }
-            TypeKind::Secret(inner) => {
-                out.push_str("Secret<");
-                self.write_label(*inner, out, depth + 1);
                 out.push('>');
             }
             TypeKind::KeyedTable(key, value) => {
@@ -982,7 +879,6 @@ impl TypeArena {
                 match self.get(current) {
                     TypeKind::Option(inner)
                     | TypeKind::List(inner)
-                    | TypeKind::Secret(inner)
                     | TypeKind::VirtualAdapter(inner) => stack.push((*inner, false)),
                     TypeKind::KeyedTable(key, value) => {
                         stack.extend([(*key, false), (*value, false)])
@@ -1014,7 +910,6 @@ impl TypeArena {
                 }
                 TypeKind::Option(inner) => PublicType::Option(link(*inner)),
                 TypeKind::List(elem) => PublicType::List(link(*elem)),
-                TypeKind::Secret(inner) => PublicType::Secret(link(*inner)),
                 TypeKind::KeyedTable(key, value) => {
                     PublicType::KeyedTable(link(*key), link(*value))
                 }
@@ -1125,9 +1020,6 @@ impl TypeArena {
                             if let TypeKind::VirtualAdapter(t) = *self.get(value) {
                                 work.push((arg, t));
                             }
-                        }
-                        ("Secret", &[arg]) => {
-                            work.push((arg, self.secret_inner(value).unwrap_or(value)))
                         }
                         _ => {
                             if let Some(origin) = resolve_nominal(&name)
@@ -1546,10 +1438,6 @@ impl TypeArena {
                 let e = dst.child(elem).await;
                 dst.virtual_adapter(e)
             }
-            TypeKind::Secret(inner) => {
-                let i = dst.child(inner).await;
-                dst.secret(i).unwrap_or(TypeId::ERROR)
-            }
             TypeKind::Tuple(items) => {
                 let mut mapped = Vec::with_capacity(items.len());
                 for t in items {
@@ -1631,7 +1519,6 @@ fn poison_is_distinct_from_inference_and_absorbs_composites() {
     }
     assert_eq!(a.list(error), error);
     assert_eq!(a.option(error), error);
-    assert_eq!(a.secret(error), Ok(error));
     assert_eq!(a.keyed_table(error, int), Ok(error));
     assert_eq!(a.tuple(vec![int, error]), error);
     assert_eq!(TypeArena::new().import(&a, error, &TypeSubst::new()), error);

@@ -25,10 +25,7 @@ use crate::{
         ItemKind, OwnerId, SpreadCaps, Visibility,
     },
     library_api::{DependencyBinding, DependencyIdentity, DependencyPackage},
-    model::{
-        Taint,
-        types::{Ty, Types, base},
-    },
+    model::types::{Ty, Types, base},
     query::{FileId, Inputs, PackageId, QueryDb},
     sema::{self, HirResolver, ResolvedBinding, ResolvedSymbol, TypeId},
 };
@@ -1528,9 +1525,6 @@ impl<'a> Builder<'a> {
         params: &BTreeMap<String, (u16, Ty)>,
         api: &mut ApiTypes,
     ) -> Option<String> {
-        if self.defaults.types().taint(ty) != Taint::Public {
-            return None;
-        }
         let syntax_hex = body.exact().iter().find_map(|d| match d {
             ExactDigest::PublicDefault(id, bytes) if *id == expr => {
                 use std::fmt::Write;
@@ -1735,15 +1729,10 @@ impl<'a> Builder<'a> {
                 } => {
                     hash.update(b"field");
                     hash.update(&[u8::from(*optional)]);
-                    let receiver_ty = self
-                        .defaults
-                        .types()
-                        .secret_inner(receiver.ty)
-                        .unwrap_or(receiver.ty);
                     if let Some((name, _)) = self
                         .defaults
                         .types()
-                        .get(receiver_ty)
+                        .get(receiver.ty)
                         .and_then(|ty| ty.members.get(usize::from(*index)))
                     {
                         hash_text(&mut hash, name);
@@ -1779,7 +1768,6 @@ impl<'a> Builder<'a> {
                         }
                     }
                 }
-                ExprKind::Wrap(_) => hash.update(b"wrap"),
                 ExprKind::Enum { variant, payload } => {
                     hash.update(b"enum");
                     let (name, _) = self

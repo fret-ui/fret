@@ -272,16 +272,15 @@ pub(super) fn report_limits(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fret_data::PathPrivacy;
 
     #[test]
-    fn mocked_extern_privacy_uses_verified_alias_and_nested_field_taint() {
+    fn mocked_extern_data_decodes_nested_aliases_and_rejects_conflicting_paths() {
         let blueprint = fret_data::blueprint::parse_blueprint(
             r#"@fret(1)
-type Password = Secret<String>
-struct Credentials { code: Password }
+type Code = String
+struct Credentials { code: Code }
 struct Account { credentials: Credentials }
-extern readonly direct: Password = "host.direct"
+extern readonly direct: Code = "host.direct"
 extern readonly account: Account = "host.account"
 extern readonly label: String = "host.label"
 export component Main() { row() }
@@ -292,36 +291,27 @@ export component Main() { row() }
         let mut store = DataStore::new();
         let nested = serde_json::json!({
             "host": {
-                "direct": "secret",
-                "account": {"credentials": {"code": "secret"}},
+                "direct": "token",
+                "account": {"credentials": {"code": "nested"}},
                 "label": "visible"
             }
         });
         super::super::data::install(&mut store, &compiled, Some(&nested)).unwrap();
-        for name in ["host.direct", "host.account"] {
+        for name in ["host.direct", "host.account", "host.label"] {
             let path = store.find_path(name).unwrap();
-            assert_eq!(store.privacy(path), Some(PathPrivacy::Secret));
-            assert!(store.public_value(path).is_none());
+            assert!(store.public_value(path).is_some(), "{name}");
         }
-        let public = store.find_path("host.label").unwrap();
-        assert_eq!(store.privacy(public), Some(PathPrivacy::Public));
-        assert!(store.public_value(public).is_some());
 
         let mut flat_store = DataStore::new();
         let flat = serde_json::json!({
-            "host.direct": "secret",
-            "host.account": {"credentials": {"code": "secret"}},
+            "host.direct": "token",
+            "host.account": {"credentials": {"code": "nested"}},
             "host.label": "visible"
         });
         super::super::data::install(&mut flat_store, &compiled, Some(&flat)).unwrap();
-        for name in ["host.direct", "host.account"] {
-            let path = flat_store.find_path(name).unwrap();
-            assert_eq!(flat_store.privacy(path), Some(PathPrivacy::Secret));
-            assert!(flat_store.public_value(path).is_none());
-        }
         let conflicting = serde_json::json!({
-            "host.account": {"credentials": {"code": "secret"}},
-            "host.account.credentials.code": "secret"
+            "host.account": {"credentials": {"code": "nested"}},
+            "host.account.credentials.code": "nested"
         });
         let err = super::super::data::install(&mut flat_store, &compiled, Some(&conflicting))
             .unwrap_err()

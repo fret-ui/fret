@@ -27,7 +27,7 @@ impl MathSignature {
         self.parameters().len()
     }
 
-    /// Allowed non-null types of each operand after secret unwrapping.
+    /// Allowed non-null types of each operand.
     pub const fn input_types(self) -> &'static [u16] {
         match self {
             Self::NumericOrAngleToNumber => &[TY_INT_ID, TY_NUMBER_ID, TY_RATIO_ID, TY_ANGLE_ID],

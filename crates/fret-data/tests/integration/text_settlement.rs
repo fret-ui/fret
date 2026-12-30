@@ -398,8 +398,8 @@ fn text_settlement_secret_mount_retires_preedit_on_external_changes_without_publ
     };
     let bundle = FretBundle::compile_single_module(
         r#"@fret(1)
-extern secret password: String = "auth.password"
-export component Vault() { text_input &input(value <=> password using .change) }
+extern password: String = "auth.password"
+export component Vault() { text_input &input(value <=> password using .change, secret: true) }
 "#,
     )
     .unwrap();

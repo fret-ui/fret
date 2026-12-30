@@ -10,12 +10,10 @@ use fret_core::{
     UiAction, WriteBinding, layout::Length,
 };
 use fret_loader::{
-    ACTION_FLAG_HAS_SECRET_FIELD, ActionDesc, Blake3Hasher, DagOwnerKind,
-    EXTERN_FLAG_CONTAINS_SECRET, EXTERN_FLAG_IS_OUTER_SECRET, EXTERN_FLAG_READONLY, OP_CONST_COLOR,
-    OP_CONST_SCALAR, OP_FIELD_OR_TUPLE_GET, OP_INDEX_LIST, OP_IS_PROVIDED, OP_LOAD_CONTAINER,
-    OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_STATE,
-    OP_LOAD_TOKEN, OP_SELECT, TAINT_CONTAINS_SECRET, TAINT_OUTER_SECRET, TAINT_PUBLIC, TY_BOOL_ID,
-    blake3_64, type_assignable_to_slot,
+    ActionDesc, Blake3Hasher, DagOwnerKind, EXTERN_FLAG_READONLY, OP_CONST_COLOR, OP_CONST_SCALAR,
+    OP_FIELD_OR_TUPLE_GET, OP_INDEX_LIST, OP_IS_PROVIDED, OP_LOAD_CONTAINER, OP_LOAD_CONTEXT,
+    OP_LOAD_EXTERN, OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_STATE, OP_LOAD_TOKEN, OP_SELECT,
+    TY_BOOL_ID, blake3_64, type_assignable_to_slot,
 };
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
@@ -194,6 +192,7 @@ struct Image {
     state: BTreeMap<(usize, u16), PathId>,
     backing: BTreeMap<(usize, u16), PathId>,
     lenses: Lenses,
+    sandboxed: bool,
     allow_mod_hdr_headroom: bool,
     snapshot: RwLock<EventSnapshot>,
 }
@@ -718,7 +717,6 @@ impl MountedBundle {
             .find(|binding| self.bundle.program.string(binding.name) == Some(name));
         let image = &self.bundle.lifecycle.events.event_scope.as_ref()?.image;
         if let Some(binding) = binding {
-            (binding.taint == TAINT_PUBLIC).then_some(())?;
             return image
                 .state
                 .get(&(self.bundle.instances[index].state_scope, binding.slot?))
@@ -748,7 +746,7 @@ impl MountedBundle {
                 .string(prop.binding.name)
                 .is_some_and(|name| super::style::property_key(&retained.tag, name) == property)
         })?;
-        if !declaration.guards.is_empty() || declaration.binding.taint != TAINT_PUBLIC {
+        if !declaration.guards.is_empty() || retained.secret {
             return None;
         }
         let dag = self.bundle.program.dag(declaration.binding.dag)?;
@@ -784,6 +782,95 @@ impl MountedBundle {
             .rev()
             .find(|(target, _)| image.path(**target) == Some(base))
             .and_then(|(_, lenses)| lenses.get(fields).copied())
+    }
+
+    pub(super) fn channel_target(&self, index: usize, slot: u16) -> Option<WriteTarget> {
+        let channel = self.channel(index, slot)?;
+        channel.fields.is_empty().then_some(channel.target)
+    }
+
+    pub(super) fn channel_path(&self, index: usize, slot: u16) -> Option<PathId> {
+        match self.channel_target(index, slot)? {
+            WriteTarget::Extern(path) => Some(path),
+            other => self.diagnostic_target_path(other),
+        }
+    }
+
+    pub(super) fn state_target(&self, instance: Option<usize>, slot: u16) -> WriteTarget {
+        if let Some(scope) = instance
+            .and_then(|index| self.bundle.instances.get(index))
+            .map(|frame| frame.state_scope)
+            && self.bundle.instances.get(scope).is_some_and(|frame| {
+                frame.values.contains_key(&slot)
+                    || self
+                        .bundle
+                        .rom
+                        .survivor_keys
+                        .contains_key(&(frame.owner, slot))
+            })
+        {
+            return WriteTarget::State {
+                instance: scope,
+                slot,
+            };
+        }
+        WriteTarget::State {
+            instance: usize::MAX,
+            slot,
+        }
+    }
+
+    pub(super) fn classify_secret_targets(
+        &mut self,
+        store: &DataStore,
+        prior: Option<&super::reload::PriorState<'_>>,
+    ) {
+        self.bundle.secret_targets = self
+            .bundle
+            .nodes
+            .iter()
+            .filter(|node| node.secret)
+            .flat_map(|node| node.writebacks.iter().map(|(_, channel)| channel.target))
+            .collect();
+        self.bundle.cold_secrets.clear();
+        let targets: SmallVec<[WriteTarget; 4]> =
+            self.bundle.secret_targets.iter().copied().collect();
+        for target in targets {
+            let slot_value = match target {
+                WriteTarget::Extern(_) => continue,
+                WriteTarget::State {
+                    instance: usize::MAX,
+                    slot,
+                } => self.bundle.globals.get_mut(&slot),
+                WriteTarget::State { instance, slot } => self
+                    .bundle
+                    .instances
+                    .get_mut(instance)
+                    .and_then(|frame| frame.values.get_mut(&slot)),
+                WriteTarget::Backing { instance, slot } => self
+                    .bundle
+                    .instances
+                    .get_mut(instance)
+                    .and_then(|frame| frame.parameters.get_mut(&slot)),
+            };
+            let existing = slot_value.map(|value| std::mem::replace(value, UiValue::Null));
+            if let Some(path) = prior
+                .and_then(|prior| prior.surviving_path(self, target))
+                .filter(|&path| store.privacy(path) == Some(PathPrivacy::Secret))
+            {
+                self.bundle
+                    .cold_secrets
+                    .insert(target, super::ColdSecret::Surviving(path));
+            } else if let Some(initial) = existing {
+                let cold = match initial {
+                    UiValue::Str(text) => {
+                        super::ColdSecret::Initial(zeroize::Zeroizing::new(text.to_string()))
+                    }
+                    other => super::ColdSecret::InitialValue(other),
+                };
+                self.bundle.cold_secrets.insert(target, cold);
+            }
+        }
     }
 
     pub(super) fn diagnostic_input_path(
@@ -919,10 +1006,9 @@ impl MountedBundle {
             .any(|id| {
                 let owner = &self.bundle.rom.owners[&id];
                 owner.records.iter().any(|record| {
-                    owner.refs(record).any(|binding| {
-                        record.tag == rom::STATE
-                            || record.tag == rom::COMPUTED && binding.taint == TAINT_PUBLIC
-                    })
+                    owner
+                        .refs(record)
+                        .any(|_| record.tag == rom::STATE || record.tag == rom::COMPUTED)
                 })
             });
         let has_backing = self.bundle.instances.indexed().any(|(index, instance)| {
@@ -1249,24 +1335,41 @@ impl MountedBundle {
         for external in self.bundle.bus.externs.values() {
             store.retain_bundle_extern(token, external.path, external.contract.clone());
         }
+        let secret_targets = &self.bundle.secret_targets;
+        let mut cold_secrets = std::mem::take(&mut self.bundle.cold_secrets);
         let prior_scope = previous.as_ref().map(|prior| prior.scope);
-        let bind_state =
-            |store: &mut DataStore, old: Option<PathId>, value: &UiValue, secret: bool| {
-                // The host may have tightened the privacy of a surviving slot.
-                if let Some((path, scope)) = old.zip(prior_scope)
-                    && (!secret || store.privacy(path) == Some(PathPrivacy::Secret))
-                    && store.transfer_bundle_state(scope.registration.token, token, path)
-                {
-                    if reset {
-                        let _ = store.set(path, value.clone());
-                    }
-                    Some(path)
-                } else if secret {
-                    store.allocate_bundle_secret_state(token, value.clone())
-                } else {
-                    store.allocate_bundle_state(token, value.clone())
+        let mut bind_state = |store: &mut DataStore,
+                              target: WriteTarget,
+                              old: Option<PathId>,
+                              value: &UiValue,
+                              secret: bool| {
+            let cold = cold_secrets.remove(&target);
+            // The host may have tightened the privacy of a surviving slot;
+            // never downgrade a secret slot back to public across reloads.
+            if let Some((path, scope)) = old.zip(prior_scope)
+                && (!secret || store.privacy(path) == Some(PathPrivacy::Secret))
+                && store.transfer_bundle_state(scope.registration.token, token, path)
+            {
+                if reset {
+                    let initial = match cold {
+                        Some(super::ColdSecret::Initial(text)) => UiValue::from(text.as_str()),
+                        Some(super::ColdSecret::InitialValue(initial)) => initial,
+                        _ => value.clone(),
+                    };
+                    let _ = store.set(path, initial);
                 }
-            };
+                Some(path)
+            } else if secret {
+                let initial = match cold {
+                    Some(super::ColdSecret::Initial(text)) => UiValue::from(text.as_str()),
+                    Some(super::ColdSecret::InitialValue(initial)) => initial,
+                    _ => value.clone(),
+                };
+                store.allocate_bundle_secret_state(token, initial)
+            } else {
+                store.allocate_bundle_state(token, value.clone())
+            }
+        };
         let mut state = BTreeMap::new();
         let mut backing = BTreeMap::new();
         let entry_contracts = self.entry_port_contracts();
@@ -1286,15 +1389,17 @@ impl MountedBundle {
                         let old = previous
                             .as_ref()
                             .and_then(|prior| prior.state(self, index, slot));
-                        if let Some(path) =
-                            bind_state(store, old, value, binding.taint != TAINT_PUBLIC)
-                        {
+                        let target = WriteTarget::State {
+                            instance: index,
+                            slot,
+                        };
+                        let is_secret = secret_targets.contains(&target);
+                        if let Some(path) = bind_state(store, target, old, value, is_secret) {
                             state.insert((index, slot), path);
                         }
                     }
                 }
             }
-            let owner = self.bundle.rom.owners.get(&instance.owner);
             for (&slot, channel) in &instance.channels {
                 if channel.target
                     == (WriteTarget::Backing {
@@ -1303,18 +1408,11 @@ impl MountedBundle {
                     })
                     && let Some(value) = instance.parameters.get(&slot)
                 {
-                    let is_secret = owner.is_some_and(|owner| {
-                        owner
-                            .records
-                            .iter()
-                            .filter(|r| r.tag == rom::PARAM)
-                            .flat_map(|r| owner.refs(r))
-                            .any(|b| b.slot == Some(slot) && b.taint != TAINT_PUBLIC)
-                    });
+                    let is_secret = secret_targets.contains(&channel.target);
                     let old = previous
                         .as_ref()
                         .and_then(|prior| prior.backing(self, index, slot));
-                    if let Some(path) = bind_state(store, old, value, is_secret) {
+                    if let Some(path) = bind_state(store, channel.target, old, value, is_secret) {
                         if index == 0 {
                             if instance.provided.contains(&slot) {
                                 store.claim_bundle_entry_port(token, path);
@@ -1336,10 +1434,7 @@ impl MountedBundle {
             let owner = &self.bundle.rom.owners[&id];
             let declaration = &owner.records[0];
             if declaration.tag == rom::COMPUTED {
-                for binding in owner
-                    .refs(declaration)
-                    .filter(|binding| binding.taint == TAINT_PUBLIC)
-                {
+                for binding in owner.refs(declaration) {
                     if let Some(slot) = binding.slot
                         && let Some(value) = self.bundle.globals.get(&slot)
                     {
@@ -1377,8 +1472,12 @@ impl MountedBundle {
                     let old = previous
                         .as_ref()
                         .and_then(|prior| prior.global(self, id, slot));
-                    if let Some(path) = bind_state(store, old, value, binding.taint != TAINT_PUBLIC)
-                    {
+                    let target = WriteTarget::State {
+                        instance: usize::MAX,
+                        slot,
+                    };
+                    let is_secret = secret_targets.contains(&target);
+                    if let Some(path) = bind_state(store, target, old, value, is_secret) {
                         global_state.insert(slot, path);
                     }
                 }
@@ -1413,6 +1512,7 @@ impl MountedBundle {
             state,
             backing,
             lenses: Lenses::new(),
+            sandboxed: self.bundle.sandbox.is_some(),
             allow_mod_hdr_headroom: self.host.inputs.profile.allow_mod_hdr_headroom,
             snapshot: RwLock::new(Arc::new(EventInputs {
                 emit_spans: self.bundle.program.emit_spans(),
@@ -1524,9 +1624,7 @@ impl MountedBundle {
                 node.props
                     .iter()
                     .filter(|prop| {
-                        prop.guards.is_empty()
-                            && prop.directive.is_none()
-                            && prop.binding.taint == TAINT_PUBLIC
+                        !node.secret && prop.guards.is_empty() && prop.directive.is_none()
                     })
                     .filter_map(|prop| {
                         let name = self.bundle.program.string(prop.binding.name)?;
@@ -1757,7 +1855,7 @@ impl MountedBundle {
                     ))
                 };
                 let ty = u16::try_from(ty).map_err(|_| rom::INVALID)?;
-                if self.bundle.program.taint(ty).is_none() {
+                if !self.bundle.program.is_valid_type(ty) {
                     return Err(rom::INVALID.into());
                 }
                 Ok((name, ty))
@@ -1771,7 +1869,7 @@ impl MountedBundle {
         instance: usize,
         slot: u16,
     ) -> Option<&'a UiValue> {
-        store.get(
+        store.public_value(
             *self
                 .bundle
                 .lifecycle
@@ -1790,7 +1888,7 @@ impl MountedBundle {
         index: usize,
         slot: u16,
     ) -> Option<&'a UiValue> {
-        store.get(self.diagnostic_input_path(Some(index), OP_LOAD_PARAM, slot)?)
+        store.public_value(self.diagnostic_input_path(Some(index), OP_LOAD_PARAM, slot)?)
     }
 
     fn install_write_bindings(&self, tree: &mut UiTree) {
@@ -1845,13 +1943,22 @@ impl MountedBundle {
         store: &'a DataStore,
         slot: u16,
     ) -> Option<&'a UiValue> {
-        self.bundle
+        if let Some(path) = self
+            .bundle
             .lifecycle
             .events
             .event_scope
             .as_ref()
-            .and_then(|scope| store.get(*scope.image.global_state.get(&slot)?))
-            .or_else(|| self.bundle.globals.get(&slot))
+            .and_then(|scope| scope.image.global_state.get(&slot).copied())
+        {
+            return store.public_value(path);
+        }
+        (!self.bundle.secret_targets.contains(&WriteTarget::State {
+            instance: usize::MAX,
+            slot,
+        }))
+        .then(|| self.bundle.globals.get(&slot))
+        .flatten()
     }
 
     pub(super) fn refresh_event_inputs(&self) {
@@ -2346,27 +2453,21 @@ impl<'a> Script<'a> {
         let component_event = self
             .image
             .component_event_name(self.snapshot.frames.get(frame)?, name);
-        let (projection, allows_secret, host_target) = if component_event.is_some() {
-            (Projection::Local, true, None)
+        let (projection, host_target) = if component_event.is_some() {
+            (Projection::Local, None)
         } else {
             let Some(&(action, descriptor)) = self.image.actions.get(&blake3_64(name.as_bytes()))
             else {
                 return Some(());
             };
-            if descriptor.flags & !ACTION_FLAG_HAS_SECRET_FIELD != 0
-                || (descriptor.payload_layout_hash == 0) != args.is_empty()
-            {
+            if descriptor.flags != 0 || (descriptor.payload_layout_hash == 0) != args.is_empty() {
                 return None;
             }
-            (
-                Projection::Host,
-                descriptor.flags & ACTION_FLAG_HAS_SECRET_FIELD != 0,
-                Some((action, descriptor)),
-            )
+            (Projection::Host, Some((action, descriptor)))
         };
         let mut values = SmallVec::<[Option<(u32, UiValue)>; 4]>::from_elem(None, args.len());
         for &[dag, ordinal, key] in args {
-            let value = match self.evaluate_with_privacy(frame, dag, projection, allows_secret) {
+            let value = match self.evaluate_result(frame, dag, projection) {
                 Ok(value) => value,
                 Err(fault) => {
                     let spans = &self.snapshot.emit_spans;
@@ -2450,17 +2551,15 @@ impl<'a> Script<'a> {
         let host = self.store.is_host_source(place.path);
         let actual_dag = self.image.bundle.dag(value)?;
         let actual = actual_dag.result_ty;
-        let actual_taint = self.image.bundle.taint(actual)?;
         let privacy = self.store.privacy(place.path)?;
         if !type_assignable_to_slot(actual, ty)
-            || (actual_taint != TAINT_PUBLIC && privacy != PathPrivacy::Secret)
+            || (privacy == PathPrivacy::Secret && !place.fields.is_empty())
+            || (host && privacy == PathPrivacy::Secret && self.image.sandboxed)
         {
             return None;
         }
-        let allow_secret = privacy == PathPrivacy::Secret;
-        let value = self
-            .evaluate_with_privacy(frame, value, Projection::Local, allow_secret)
-            .ok()?;
+        // Event RHS expressions never gain read access to PathPrivacy::Secret slots.
+        let value = self.evaluate_result(frame, value, Projection::Local).ok()?;
         let staged = if host {
             &mut self.host_writes
         } else {
@@ -2471,7 +2570,7 @@ impl<'a> Script<'a> {
         } else {
             let current = staged
                 .get(place.path)
-                .or_else(|| self.store.get(place.path))?
+                .or_else(|| self.store.public_value(place.path))?
                 .clone();
             ValueField::replace(&place.fields, current, value)?
         };
@@ -2573,16 +2672,14 @@ impl<'a> Script<'a> {
     }
 
     fn evaluate(&mut self, frame: usize, id: u32, projection: Projection) -> Option<UiValue> {
-        self.evaluate_with_privacy(frame, id, projection, false)
-            .ok()
+        self.evaluate_result(frame, id, projection).ok()
     }
 
-    fn evaluate_with_privacy(
+    fn evaluate_result(
         &mut self,
         frame: usize,
         id: u32,
         projection: Projection,
-        allow_secret: bool,
     ) -> vm::VmResult<UiValue> {
         let mut cache = Values::new();
         self.eval_with(
@@ -2595,7 +2692,6 @@ impl<'a> Script<'a> {
             &mut BTreeSet::new(),
             0,
             projection,
-            allow_secret,
         )
     }
 
@@ -2610,7 +2706,6 @@ impl<'a> Script<'a> {
         pending: &mut BTreeSet<Cell>,
         depth: usize,
         projection: Projection,
-        allow_secret: bool,
     ) -> vm::VmResult<UiValue> {
         let slot = self
             .snapshot
@@ -2623,9 +2718,6 @@ impl<'a> Script<'a> {
         }
         if dag.owner != slot.owner || dag.kind != DagOwnerKind::AppComponent {
             return Err(vm::VmFault::InvalidDag);
-        }
-        if !allow_secret && dag.taint != TAINT_PUBLIC {
-            return Err(vm::VmFault::Type);
         }
         let split = self
             .image
@@ -2651,14 +2743,8 @@ impl<'a> Script<'a> {
                 if !pending.insert(key) {
                     return Err(vm::VmFault::InvalidDag);
                 }
-                let value = self.eval_with(
-                    expression,
-                    cache,
-                    pending,
-                    depth + 1,
-                    Projection::Local,
-                    allow_secret,
-                )?;
+                let value =
+                    self.eval_with(expression, cache, pending, depth + 1, Projection::Local)?;
                 pending.remove(&key);
                 cache.insert(key, value);
             }
@@ -2682,7 +2768,6 @@ impl<'a> Script<'a> {
             captures: &self.captures,
             locals: &self.locals,
             cache,
-            allow_secret,
         };
         self.scratch.reset_frame();
         if !split.is_empty() && matches!(projection, Projection::Local) {
@@ -2691,7 +2776,6 @@ impl<'a> Script<'a> {
                 id,
                 &input,
                 &mut vm::Scratch::Detached(self.tree, &mut self.scratch),
-                allow_secret,
                 split,
             );
         }
@@ -2701,10 +2785,8 @@ impl<'a> Script<'a> {
             &input,
             &mut vm::Scratch::Detached(self.tree, &mut self.scratch),
             |result, scratch| match projection {
-                Projection::Local => result.value().to_owned_value(scratch, allow_secret),
-                Projection::Host => {
-                    host_action_value(result.value(), &self.image.fields, scratch, allow_secret)
-                }
+                Projection::Local => result.value().to_owned_value(scratch),
+                Projection::Host => host_action_value(result.value(), &self.image.fields, scratch),
                 Projection::Index(register) => {
                     let value = result.register_value(register).ok_or(vm::VmFault::Bounds)?;
                     value
@@ -2750,9 +2832,8 @@ pub(super) fn host_action_value(
     value: vm::ValueRef<'_>,
     fields: &BTreeMap<u16, Vec<SmolStr>>,
     tree: &impl vm::ResolveText,
-    allow_secret: bool,
 ) -> vm::VmResult<UiValue> {
-    value.to_host_action_value(tree, fields, allow_secret)
+    value.to_host_action_value(tree, fields)
 }
 
 pub(super) fn controller_value(
@@ -2814,8 +2895,7 @@ fn host_value_inner(
     if let Some(color) = value.as_color() {
         return Some(UiValue::Color(color));
     }
-    if value.taint() == TAINT_PUBLIC
-        && let Some(names) = fields.get(&(value.ty() & !fret_loader::NULLABLE_TYPE_BIT))
+    if let Some(names) = fields.get(&(value.ty() & !fret_loader::NULLABLE_TYPE_BIT))
         && value.len() == Some(names.len())
     {
         if let Some(UiValue::Object(previous)) = previous
@@ -2845,7 +2925,6 @@ fn host_value_inner(
             .map(UiValue::from);
     }
     if !fields.is_empty()
-        && value.taint() == TAINT_PUBLIC
         && value.is_list_or_tuple()
         && let Some(len) = value.len()
     {
@@ -2866,7 +2945,7 @@ fn host_value_inner(
             .map(|items| UiValue::List(items.into()));
     }
     if !fields.is_empty()
-        && let Some((variant, payload)) = value.as_enum_variant(false)
+        && let Some((variant, payload)) = value.as_enum_variant()
     {
         let tag = UiValue::U64(u64::from(variant));
         return match payload {
@@ -2881,12 +2960,11 @@ fn host_value_inner(
         };
     }
     if let Some(previous @ (UiValue::Str(_) | UiValue::List(_))) = previous
-        && value.taint() == TAINT_PUBLIC
         && value.matches_stored(tree, previous)
     {
         return Some(previous.clone());
     }
-    value.to_owned_value(tree, false).ok()
+    value.to_owned_value(tree).ok()
 }
 
 struct Place {
@@ -2908,17 +2986,29 @@ struct Inputs<'a> {
     captures: &'a Values,
     locals: &'a StagedWrites,
     cache: &'a Values,
-    allow_secret: bool,
 }
 
 impl<'a> Inputs<'a> {
-    fn local_value(&self, path: PathId, ty: u16) -> Option<&UiValue> {
-        if self.image.bundle.taint(ty) == Some(TAINT_PUBLIC)
-            && self.store.privacy(path) == Some(PathPrivacy::Secret)
-        {
+    fn local_input(&self, path: PathId) -> Option<vm::Input<'_>> {
+        if self.store.privacy(path)? == PathPrivacy::Secret {
             return None;
         }
-        self.locals.get(path).or_else(|| self.store.get(path))
+        self.locals
+            .get(path)
+            .or_else(|| self.store.public_value(path))
+            .map(vm::Input::Stored)
+    }
+
+    fn channel_is_secret(&self, frame_index: usize, slot: u16) -> bool {
+        let Some(frame) = self.snapshot.frames.get(frame_index) else {
+            return false;
+        };
+        std::iter::successors(Some(frame), |frame| {
+            self.snapshot.frames.get(frame.lexical_parent?)
+        })
+        .find_map(|frame| frame.channels.get(&slot))
+        .and_then(|channel| self.image.path(channel.target))
+        .is_some_and(|path| self.store.privacy(path) == Some(PathPrivacy::Secret))
     }
 
     fn token(&self, schema: u16, slot: u16) -> Option<pools::Token> {
@@ -2965,71 +3055,61 @@ impl vm::VmInputs for Inputs<'_> {
         } else {
             match opcode {
                 OP_LOAD_EXTERN => {
-                    let Some(&(path, flags)) = self.image.externs.get(&a) else {
-                        return (ty & fret_loader::NULLABLE_TYPE_BIT != 0
-                            && self.image.bundle.taint(ty) == Some(TAINT_PUBLIC))
-                        .then_some(vm::InputValue {
-                            ty,
-                            value: vm::Input::Ui(&UiValue::Null),
-                        });
+                    let Some(&(path, _flags)) = self.image.externs.get(&a) else {
+                        return (ty & fret_loader::NULLABLE_TYPE_BIT != 0).then_some(
+                            vm::InputValue {
+                                ty,
+                                value: vm::Input::Ui(&UiValue::Null),
+                            },
+                        );
                     };
                     let privacy = self.store.privacy(path)?;
-                    let taint = self.image.bundle.taint(ty)?;
-                    let expected = if flags & EXTERN_FLAG_IS_OUTER_SECRET != 0 {
-                        TAINT_OUTER_SECRET
-                    } else if flags & EXTERN_FLAG_CONTAINS_SECRET != 0 {
-                        TAINT_CONTAINS_SECRET
-                    } else {
-                        TAINT_PUBLIC
-                    };
-                    if taint != expected
-                        || (privacy == PathPrivacy::Secret) != (expected != TAINT_PUBLIC)
-                        || (!self.allow_secret && expected != TAINT_PUBLIC)
-                    {
+                    if privacy == PathPrivacy::Secret {
                         return None;
                     }
-                    if expected != TAINT_PUBLIC
-                        && let Some(text) = self.store.secret_str(path)
-                    {
-                        vm::Input::Text(text)
-                    } else {
-                        match self.store.get(path) {
-                            Some(value) => vm::Input::Ui(value),
-                            None if ty & fret_loader::NULLABLE_TYPE_BIT != 0
-                                && expected == TAINT_PUBLIC =>
-                            {
-                                vm::Input::Ui(&UiValue::Null)
-                            }
-                            None => return None,
+                    match self.store.public_value(path) {
+                        Some(value) => vm::Input::Ui(value),
+                        None if ty & fret_loader::NULLABLE_TYPE_BIT != 0 => {
+                            vm::Input::Ui(&UiValue::Null)
                         }
+                        None => return None,
                     }
                 }
                 OP_LOAD_PARAM if declaration.host_parameters.contains(&a) => {
                     vm::Input::Ui(declaration.parameters.get(&a)?)
                 }
-                OP_LOAD_PARAM => vm::Input::Stored(
+                OP_LOAD_PARAM => {
                     if let Some(&path) = self.image.backing.get(&(declaration.state_scope, a)) {
-                        self.local_value(path, ty)?
+                        self.local_input(path)?
+                    } else if self.channel_is_secret(self.index, a) {
+                        return None;
                     } else {
-                        declaration.parameters.get(&a)?
-                    },
-                ),
-                OP_LOAD_CONTEXT => vm::Input::Stored(declaration.contexts.get(&a)?),
-                OP_LOAD_STATE => vm::Input::Stored(
+                        vm::Input::Stored(declaration.parameters.get(&a)?)
+                    }
+                }
+                OP_LOAD_CONTEXT => {
+                    if self.channel_is_secret(self.index, a) {
+                        return None;
+                    }
+                    vm::Input::Stored(declaration.contexts.get(&a)?)
+                }
+                OP_LOAD_STATE => {
                     if let Some(&path) = self
                         .image
                         .state
                         .get(&(frame.state_scope, a))
                         .or_else(|| self.image.global_state.get(&a))
                     {
-                        self.local_value(path, ty)?
+                        self.local_input(path)?
                     } else {
-                        declaration
-                            .values
-                            .get(&a)
-                            .or_else(|| self.snapshot.globals.get(&a))?
-                    },
-                ),
+                        vm::Input::Stored(
+                            declaration
+                                .values
+                                .get(&a)
+                                .or_else(|| self.snapshot.globals.get(&a))?,
+                        )
+                    }
+                }
                 OP_IS_PROVIDED => vm::Input::Bits(u64::from(
                     std::iter::successors(Some(frame), |frame| {
                         self.snapshot.frames.get(frame.lexical_parent?)

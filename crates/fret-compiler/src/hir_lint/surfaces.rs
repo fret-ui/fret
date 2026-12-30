@@ -487,7 +487,7 @@ fn skin_argument<'a>(
 }
 
 // These are paint facts only. Fills still resolve data and token names in
-// their lexical owner, including the payload's Secret qualifier.
+// their lexical owner.
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Ink {
     fg: Option<V>,

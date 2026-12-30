@@ -10,10 +10,9 @@ use fret_compiler::{
     format_source,
 };
 use fret_loader::{
-    BundleRole, CONTROL_WRAP_FLAG_ACCEPTS_SECRET, EXTERN_FLAG_IS_OUTER_SECRET,
-    EXTERN_FLAG_READONLY, FIRST_NOMINAL_TYPE_ID, NominalTypeKind, OP_LOAD_EXTERN, OP_LOAD_PARAM,
-    ROM_NODE_COMPONENT, RomRecordTag, SafeBytes, SectionKind, TAINT_OUTER_SECRET, TY_STRING_ID,
-    verify_flat_expr_dag_directory,
+    BundleRole, EXTERN_FLAG_READONLY, OP_LOAD_EXTERN, OP_LOAD_PARAM, ROM_NODE_CLIP_X,
+    ROM_NODE_CLIP_Y, ROM_NODE_COMPONENT, ROM_NODE_SECRET, RomRecordTag, SafeBytes, SectionKind,
+    TY_STRING_ID, verify_flat_expr_dag_directory,
 };
 use fret_syntax::{
     SyntaxKind,
@@ -132,7 +131,7 @@ import "@fret_ui/app"
 import { Gallery } from "@fret_ui/app/gallery"
 import { Icons } from "@fret_ui/icons"
 
-extern password: Secret<String> = "registry.password"
+extern password: String = "registry.password"
 extern readonly choice_window: VirtualAdapter<ChoiceItem> = "registry.choices"
 extern readonly table_window: VirtualAdapter<DataTableRow> = "registry.rows"
 extern readonly command_window: VirtualAdapter<CommandOptionData> = "registry.commands"
@@ -878,15 +877,12 @@ fn linked_app_compiles_all_exports_and_preserves_secret_binding() {
         .filter_map(|index| bus.extern_slot(index))
         .find(|slot| slot.key_hash == blake3_64(b"registry.password"))
         .expect("PasswordInput host binding");
-    assert_eq!(
-        password.flags & (EXTERN_FLAG_IS_OUTER_SECRET | EXTERN_FLAG_READONLY),
-        EXTERN_FLAG_IS_OUTER_SECRET
-    );
+    assert_eq!(password.flags & EXTERN_FLAG_READONLY, 0);
     let text_input = (0..bus.header.control_wrap_count as usize)
         .filter_map(|index| bus.control_wrap(index))
         .find(|wrap| wrap.controller_tag_hash == blake3_64(b"headless::TextInput"))
         .expect("secret text input controller");
-    assert_ne!(text_input.flags & CONTROL_WRAP_FLAG_ACCEPTS_SECRET, 0);
+    assert_eq!(text_input.flags, 0);
     for tag in [
         "headless::DataTable",
         "headless::DataGrid",
@@ -911,7 +907,7 @@ fn linked_app_compiles_all_exports_and_preserves_secret_binding() {
     assert_password_editor_binding(&bundle, &rom, root, password.slot_id);
 }
 
-const SECRET_TEXT_LOCK: u16 = (1 << 2) | (1 << 3) | (1 << 4) | (1 << 12) | (1 << 13);
+const SECRET_TEXT_LOCK: u16 = ROM_NODE_SECRET | ROM_NODE_CLIP_X | ROM_NODE_CLIP_Y;
 
 struct TemplateRom<'a> {
     strings: SafeBytes<'a>,
@@ -1155,17 +1151,6 @@ fn assert_password_editor_binding(
     let host = root.value_binding(rom, password, "password");
     let component = input.value_binding(rom, editor, "value");
     let text_value = wrapper.value_binding(rom, text, "value");
-    let secret = host.u16_le(10).unwrap();
-    let types = SafeBytes(bundle.require_section(SectionKind::TypeAndSchemaTable));
-    let type_offset = 16 + usize::from(secret.checked_sub(FIRST_NOMINAL_TYPE_ID).unwrap()) * 12;
-    assert_eq!(
-        types.u8_at(type_offset),
-        Some(NominalTypeKind::SecretWrap as u8)
-    );
-    assert_eq!(types.u16_le(type_offset + 8), Some(1));
-    let children = 16 + types.u32_le(0).unwrap() as usize * 12;
-    let inner = children + types.u32_le(type_offset + 4).unwrap() as usize * 2;
-    assert_eq!(types.u16_le(inner), Some(TY_STRING_ID));
 
     let dag = SafeBytes(bundle.require_section(SectionKind::FlatExprDag));
     let (count, ops) = verify_flat_expr_dag_directory(dag.0, bundle.header.role).unwrap();
@@ -1179,7 +1164,8 @@ fn assert_password_editor_binding(
             "value DAG must load directly from its source"
         );
         assert_eq!(desc.u16_le(6), binding.u16_le(10));
-        assert_eq!(desc.u8_at(8), binding.u8_at(12));
+        assert_eq!(desc.u8_at(8), Some(0));
+        assert_eq!(binding.u8_at(12), Some(0));
         assert_eq!(desc.u16_le(10), Some(owner.id));
         let op = SafeBytes(
             dag.slice(ops + desc.u32_le(0).unwrap() as usize * 8, 8)
@@ -1189,8 +1175,8 @@ fn assert_password_editor_binding(
         op.u16_le(2).unwrap()
     };
     for binding in [host, component, text_value] {
-        assert_eq!(binding.u16_le(10), Some(secret));
-        assert_eq!(binding.u8_at(12), Some(TAINT_OUTER_SECRET));
+        assert_eq!(binding.u16_le(10), Some(TY_STRING_ID));
+        assert_eq!(binding.u8_at(12), Some(0));
     }
     assert_eq!(
         u32::from(load_slot(root, host, OP_LOAD_EXTERN)),

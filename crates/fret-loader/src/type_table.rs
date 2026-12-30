@@ -3,8 +3,7 @@ use crate::container::BundleRole;
 use crate::error::{LoadError, SafeBytes};
 
 crate::fingerprint::abi_constants! { TYPE_CONSTANTS;
-    /// Frozen built-in primitive `TypeId(0..=21)` table, nominal `TypeTable` verification, and total `taint_of_type_id`.
-    /// Every `Secret<U>` encodes as an explicit `SecretWrap` entry in `0x04 TypeTable` (`inherent = TAINT_OUTER_SECRET`).
+    /// Frozen built-in primitive `TypeId(0..=21)` table and nominal `TypeTable` verification.
     pub const NULLABLE_TYPE_BIT: u16 = 0x8000;
     pub const TY_BOOL_ID: u16 = 0;
     pub const TY_INT_ID: u16 = 1;
@@ -31,10 +30,6 @@ crate::fingerprint::abi_constants! { TYPE_CONSTANTS;
     pub const BUILTIN_TYPE_LIMIT: u16 = 22;
     pub const TY_NULL_LITERAL: u16 = NULLABLE_TYPE_BIT | TY_NULL_BASE_ID;
     pub const FIRST_NOMINAL_TYPE_ID: u16 = 32;
-
-    pub const TAINT_PUBLIC: u8 = 0b00;
-    pub const TAINT_CONTAINS_SECRET: u8 = 0b01;
-    pub const TAINT_OUTER_SECRET: u8 = 0b10;
 
     pub(crate) const TYPE_TABLE_HEADER_LEN: usize = 16;
     pub(crate) const NOMINAL_TYPE_HEADER_LEN: usize = 12;
@@ -106,46 +101,6 @@ pub const fn builtin_coarse_ty(base_ty: u16) -> Option<u8> {
     }
 }
 
-#[inline]
-pub const fn join_taint(a: u8, b: u8) -> u8 {
-    if ((a | b) & TAINT_OUTER_SECRET) != 0 {
-        TAINT_OUTER_SECRET
-    } else if ((a | b) & TAINT_CONTAINS_SECRET) != 0 {
-        TAINT_CONTAINS_SECRET
-    } else {
-        TAINT_PUBLIC
-    }
-}
-
-/// Total taint function for any `TypeId(u16)` (`§3.6`).
-#[inline]
-pub fn taint_of_type_id(
-    ty_id: u16,
-    nominal_inherent_taint_of: &impl Fn(u16) -> Option<u8>,
-) -> Option<u8> {
-    if ty_id == TY_NULL_LITERAL {
-        return Some(TAINT_PUBLIC);
-    }
-    let base_ty = ty_id & !NULLABLE_TYPE_BIT;
-    let base_taint = if base_ty < FIRST_NOMINAL_TYPE_ID {
-        if !is_valid_builtin_base(base_ty) {
-            return None;
-        }
-        TAINT_PUBLIC
-    } else {
-        nominal_inherent_taint_of(base_ty).filter(|&t| t <= TAINT_OUTER_SECRET)?
-    };
-    if (ty_id & NULLABLE_TYPE_BIT) != 0 {
-        Some(if base_taint == TAINT_PUBLIC {
-            TAINT_PUBLIC
-        } else {
-            TAINT_CONTAINS_SECRET
-        })
-    } else {
-        Some(base_taint)
-    }
-}
-
 /// `0x04 TypeTable` nominal type kind.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -154,7 +109,6 @@ pub enum NominalTypeKind {
     Tuple = 1,
     Enum = 2,
     List = 3,
-    SecretWrap = 4,
     KeyedTable = 5,
 }
 
@@ -166,7 +120,6 @@ impl NominalTypeKind {
             1 => Some(Self::Tuple),
             2 => Some(Self::Enum),
             3 => Some(Self::List),
-            4 => Some(Self::SecretWrap),
             5 => Some(Self::KeyedTable),
             _ => None,
         }
@@ -176,15 +129,13 @@ impl NominalTypeKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NominalTypeHeader {
     pub kind: NominalTypeKind,
-    pub declared_taint: u8,
     pub child_offset: u32,
     pub child_count: u16,
 }
 
 /// `0x04 TypeTable` non-recursive single-pass verification:
-/// 1. `Struct`/`Tuple`/`Enum`/`SecretWrap` enforce strict backward refs `child_base < self_id` (eliminates value-type cycles and nested `SecretWrap`).
+/// 1. `Struct`/`Tuple`/`Enum`/`KeyedTable` enforce strict backward refs `child_base < self_id` (eliminates value-type cycles).
 /// 2. Only boxed `List` permits forward refs `elem_base < total_types` (with `elem_base != self_id`), supporting recursive trees like `SceneNode`.
-/// 3. Single-pass check that each `declared_taint` equals the fixed-point disjunction of children, zero recursion and sound against taint under-reporting.
 pub fn verify_type_table(
     headers: &[NominalTypeHeader],
     children: &[u16],
@@ -197,7 +148,7 @@ pub fn verify_type_table(
 pub fn verify_type_table_with_units(
     headers: &[NominalTypeHeader],
     children: &[u16],
-    role: BundleRole,
+    _role: BundleRole,
     is_unit: impl Fn(usize, u16) -> bool,
 ) -> Result<(), LoadError> {
     let total_nominal = headers.len();
@@ -222,41 +173,7 @@ pub fn verify_type_table_with_units(
             .ok_or(LoadError::InvalidHeaderOrDigest)?;
         cursor = end;
 
-        if role == BundleRole::Mod
-            && (h.kind == NominalTypeKind::SecretWrap || h.declared_taint != TAINT_PUBLIC)
-        {
-            return Err(LoadError::ModForbiddenBinarySection);
-        }
-
         match h.kind {
-            NominalTypeKind::SecretWrap => {
-                let Some(&inner) = kids.first() else {
-                    return Err(LoadError::InvalidHeaderOrDigest);
-                };
-                if kids.len() != 1 || h.declared_taint != TAINT_OUTER_SECRET {
-                    return Err(LoadError::InvalidHeaderOrDigest);
-                }
-                if inner == TY_NULL_LITERAL {
-                    return Err(LoadError::InvalidHeaderOrDigest);
-                }
-                let inner_base = inner & !NULLABLE_TYPE_BIT;
-                if inner_base < FIRST_NOMINAL_TYPE_ID {
-                    if !is_valid_builtin_base(inner_base) {
-                        return Err(LoadError::InvalidHeaderOrDigest);
-                    }
-                } else {
-                    if inner_base >= self_id {
-                        return Err(LoadError::InvalidHeaderOrDigest);
-                    }
-                    let target = headers
-                        .get((inner_base - FIRST_NOMINAL_TYPE_ID) as usize)
-                        .ok_or(LoadError::InvalidHeaderOrDigest)?;
-                    // Statically forbids nested Secret<Secret<U>> and Secret<Secret<U>?> (E506)
-                    if target.kind == NominalTypeKind::SecretWrap {
-                        return Err(LoadError::InvalidHeaderOrDigest);
-                    }
-                }
-            }
             NominalTypeKind::Struct
             | NominalTypeKind::Tuple
             | NominalTypeKind::Enum
@@ -275,7 +192,6 @@ pub fn verify_type_table_with_units(
                             .and_then(|prior| prior.get(idx))
                             .ok_or(LoadError::InvalidHeaderOrDigest)?;
                         if en.kind != NominalTypeKind::Enum
-                            || en.declared_taint != TAINT_PUBLIC
                             || en.child_count == 0
                             || !(0..en.child_count).all(|i| {
                                 is_unit(idx, i)
@@ -287,10 +203,6 @@ pub fn verify_type_table_with_units(
                         }
                     }
                 }
-                if h.declared_taint > TAINT_CONTAINS_SECRET {
-                    return Err(LoadError::InvalidHeaderOrDigest);
-                }
-                let mut any_secret = false;
                 for &c in kids {
                     if c == TY_NULL_LITERAL {
                         return Err(LoadError::InvalidHeaderOrDigest);
@@ -300,64 +212,28 @@ pub fn verify_type_table_with_units(
                         if !is_valid_builtin_base(c_base) {
                             return Err(LoadError::InvalidHeaderOrDigest);
                         }
-                    } else {
-                        if c_base >= self_id {
-                            return Err(LoadError::InvalidHeaderOrDigest);
-                        }
-                        let target = headers
-                            .get((c_base - FIRST_NOMINAL_TYPE_ID) as usize)
-                            .ok_or(LoadError::InvalidHeaderOrDigest)?;
-                        if target.declared_taint != TAINT_PUBLIC {
-                            any_secret = true;
-                        }
+                    } else if c_base >= self_id {
+                        return Err(LoadError::InvalidHeaderOrDigest);
                     }
-                }
-                let expected = if any_secret {
-                    TAINT_CONTAINS_SECRET
-                } else {
-                    TAINT_PUBLIC
-                };
-                if h.declared_taint != expected {
-                    return Err(LoadError::InvalidHeaderOrDigest);
                 }
             }
             NominalTypeKind::List => {
                 let Some(&elem) = kids.first() else {
                     return Err(LoadError::InvalidHeaderOrDigest);
                 };
-                if kids.len() != 1 || h.declared_taint > TAINT_CONTAINS_SECRET {
-                    return Err(LoadError::InvalidHeaderOrDigest);
-                }
-                if elem == TY_NULL_LITERAL {
+                if kids.len() != 1 || elem == TY_NULL_LITERAL {
                     return Err(LoadError::InvalidHeaderOrDigest);
                 }
                 let elem_base = elem & !NULLABLE_TYPE_BIT;
-                let elem_taint = if elem_base < FIRST_NOMINAL_TYPE_ID {
+                if elem_base < FIRST_NOMINAL_TYPE_ID {
                     if !is_valid_builtin_base(elem_base) {
                         return Err(LoadError::InvalidHeaderOrDigest);
                     }
-                    TAINT_PUBLIC
                 } else {
                     let idx = (elem_base - FIRST_NOMINAL_TYPE_ID) as usize;
                     if idx >= total_nominal || elem_base == self_id {
                         return Err(LoadError::InvalidHeaderOrDigest);
                     }
-                    let t = headers
-                        .get(idx)
-                        .ok_or(LoadError::InvalidHeaderOrDigest)?
-                        .declared_taint;
-                    if t > TAINT_OUTER_SECRET {
-                        return Err(LoadError::InvalidHeaderOrDigest);
-                    }
-                    t
-                };
-                let expected = if elem_taint != TAINT_PUBLIC {
-                    TAINT_CONTAINS_SECRET
-                } else {
-                    TAINT_PUBLIC
-                };
-                if h.declared_taint != expected {
-                    return Err(LoadError::InvalidHeaderOrDigest);
                 }
             }
         }
@@ -484,7 +360,7 @@ pub const fn merge_branch_types(ta: u16, tb: u16) -> Option<u16> {
     None
 }
 
-/// Exact slot assignment match: requires exact equality, or for nullable slots `TY_NULL_LITERAL` / non-null base (blocks `SecretWrap` laundering).
+/// Exact slot assignment match: requires exact equality, or for nullable slots `TY_NULL_LITERAL` / non-null base.
 #[inline]
 pub const fn type_assignable_to_slot(val_ty: u16, slot_ty: u16) -> bool {
     if val_ty == slot_ty {

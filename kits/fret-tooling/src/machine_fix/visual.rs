@@ -35,9 +35,6 @@ pub(super) fn proposals(analysis: &Analysis<'_>, root: &SyntaxNode, out: &mut Ve
         let Some(external) = bindings::declaration(index, symbol, K::Extern) else {
             continue;
         };
-        if tokens(&external).any(|token| token.text() == "secret") {
-            continue;
-        }
         let Some(ty) = child(&external, K::TypeExpr) else {
             continue;
         };

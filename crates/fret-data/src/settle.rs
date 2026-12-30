@@ -5,78 +5,11 @@ use std::{fmt, sync::Arc};
 use fret_core::{EditMode, EditPhase, SeatId, TransactionId, UiAction, UiTree, layout::Length};
 use fret_render::{Color, TextureId};
 use smol_str::SmolStr;
-use zeroize::{Zeroize, Zeroizing};
 
 use crate::expr::VectorChannel;
 use crate::frame::PublishedAction;
 use crate::patch::{HostBindableMount, WriterAuthority};
 use crate::{DataStore, MountId, PathId, PathOrigin, UiValue, ValueStep};
-
-/// The privacy of a value at the proposed write location.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ValueTaint {
-    /// All of the value is public.
-    Public,
-    /// The value exposes its shape and contains one or more secret leaves.
-    ContainsSecret,
-    /// The whole value, including its discriminant, is private.
-    OuterSecret,
-}
-
-/// An owning secret scalar whose storage is zeroized on drop.
-#[derive(Clone)]
-pub struct Secret<T: Zeroize>(Zeroizing<T>);
-
-impl<T: Zeroize> Secret<T> {
-    /// Takes ownership of a secret value.
-    pub fn new(value: T) -> Self {
-        Self(Zeroizing::new(value))
-    }
-
-    /// Explicitly borrows the underlying secret.
-    pub fn expose_secret(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T: Zeroize> zeroize::ZeroizeOnDrop for Secret<T> {}
-
-impl<T: Zeroize> Zeroize for Secret<T> {
-    fn zeroize(&mut self) {
-        self.0.zeroize();
-    }
-}
-
-/// A zero-copy view of borrowed secret text.
-#[derive(Clone, Copy)]
-pub struct SecretStr<'s>(&'s str);
-
-impl<'s> SecretStr<'s> {
-    /// Wraps text without copying it.
-    pub const fn new(value: &'s str) -> Self {
-        Self(value)
-    }
-
-    /// Explicitly borrows the underlying text.
-    pub const fn expose_secret(self) -> &'s str {
-        self.0
-    }
-}
-
-macro_rules! redact {
-    ($($bounds:tt)*) => {
-        impl $($bounds)* {
-            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("Secret(••••••)")
-            }
-        }
-    };
-}
-
-redact!(<T: Zeroize> fmt::Debug for Secret<T>);
-redact!(<T: Zeroize> fmt::Display for Secret<T>);
-redact!(fmt::Debug for SecretStr<'_>);
-redact!(fmt::Display for SecretStr<'_>);
 
 /// A host-owned address selected by the generated binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,24 +145,17 @@ pub struct WriteContext<'s> {
     phase: EditPhase,
     seat: SeatId,
     tx_id: TransactionId,
-    taint: ValueTaint,
 }
 
 impl<'s> WriteContext<'s> {
     /// Creates context for a write, optionally retaining the originating controller action.
-    pub const fn new(
-        phase: EditPhase,
-        seat: SeatId,
-        tx_id: TransactionId,
-        taint: ValueTaint,
-    ) -> Self {
+    pub const fn new(phase: EditPhase, seat: SeatId, tx_id: TransactionId) -> Self {
         Self {
             edit_key: None,
             channel: None,
             phase,
             seat,
             tx_id,
-            taint,
         }
     }
 
@@ -322,10 +248,6 @@ impl<'s> WriteContext<'s> {
     pub const fn tx_id(self) -> TransactionId {
         self.tx_id
     }
-    /// Returns the privacy of the proposed leaf.
-    pub const fn taint(self) -> ValueTaint {
-        self.taint
-    }
     /// Reports whether the host should retire the draft without applying a proposal.
     pub const fn is_cancel(self) -> bool {
         matches!(self.phase, EditPhase::Cancel)
@@ -342,7 +264,6 @@ impl fmt::Debug for WriteContext<'_> {
             .field("phase", &self.phase)
             .field("seat", &self.seat)
             .field("tx_id", &self.tx_id)
-            .field("taint", &self.taint)
             .finish_non_exhaustive()
     }
 }
@@ -1063,24 +984,6 @@ canonical_text!(&str => SmolStr);
 impl IntoCanonical<Arc<str>> for Arc<str> {
     fn into_canonical(&self) -> UiValue {
         UiValue::Str(self.clone())
-    }
-}
-
-impl<T: Zeroize + IntoCanonical<T>> IntoCanonical<Secret<T>> for Secret<T> {
-    fn into_canonical(&self) -> UiValue {
-        self.expose_secret().into_canonical()
-    }
-}
-
-impl IntoCanonical<Secret<String>> for SecretStr<'_> {
-    fn into_canonical(&self) -> UiValue {
-        UiValue::from(self.expose_secret())
-    }
-}
-
-impl IntoCanonical<SecretStr<'_>> for SecretStr<'_> {
-    fn into_canonical(&self) -> UiValue {
-        UiValue::from(self.expose_secret())
     }
 }
 

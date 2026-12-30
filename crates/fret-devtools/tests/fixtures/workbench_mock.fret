@@ -2,7 +2,6 @@
 
 enum Mode { Compact, Expanded }
 enum Consensus<T> { Same(T), SameNull, Mixed, Unavailable(String) }
-struct PreviewOptions { password: Secret<String> }
 
 type Selection = List<Mode>
 extern ratio: Number = "preview.ratio"
@@ -11,8 +10,6 @@ extern mode: Mode = "preview.mode"
 extern selection: Selection = "preview.selection"
 extern reading: Consensus<Number> = "preview.reading"
 extern readonly caption: String = "preview.caption"
-extern secret password: String = "preview.password"
-extern options: PreviewOptions = "preview.options"
 state local_only: Bool = false
 action report(selection: Selection, mode: Mode) = "preview.report"
 

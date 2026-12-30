@@ -69,13 +69,6 @@ impl ViewModel {{
     pub fn bind(bundle: &::fret_data::runtime::FretBundle, store: &mut ::fret_data::DataStore) -> ::core::result::Result<Self, SchemaMismatch> {{
         Bindings::verify_schema(bundle)?;"#
     );
-    for (path, _) in fields.iter().filter(|(path, _)| path.secret) {
-        let _ = writeln!(
-            out,
-            "        let secret = store.path({:?}); let _ = store.set_privacy(secret, ::fret_data::PathPrivacy::Secret);",
-            path.name.source
-        );
-    }
     let _ = writeln!(
         out,
         r#"        ::core::result::Result::Ok(Self {{
@@ -124,10 +117,9 @@ impl ViewModel {{
         let _ = writeln!(
             out,
             r#"        if self.dirty_words[{word}] & {bit:#x} == 0 && self.revisions[{index}] != store.revision({key}) {{
-            self.state.{name} = store.{}({key}).and_then({decode});
+            self.state.{name} = store.public_value({key}).and_then({decode});
             self.revisions[{index}] = store.revision({key});
-        }}"#,
-            if path.secret { "get" } else { "public_value" }
+        }}"#
         );
     }
     for bus in groups {
@@ -185,7 +177,6 @@ impl ViewModel {{
         for (index, (path, ty)) in fields.iter().enumerate() {
             let name = local(path);
             let base = &path.name.source;
-            let privacy = if path.secret { "Secret" } else { "Public" };
             let (key, encode) = match ty {
                 PathType::Stored(ty) => (
                     format!("self.key_{index}.id()"),
@@ -199,7 +190,7 @@ impl ViewModel {{
                         let key = {key};
                         let value = self.state.{name}.as_ref().cloned().expect("dirty view model field");
                         let encoded = {encode}(value).ok_or(ViewModelSyncError::Rejected(key))?;
-                        let changed = publish(store, key, {base:?}, ::fret_data::PathPrivacy::{privacy}, encoded)?;
+                        let changed = publish(store, key, {base:?}, ::fret_data::PathPrivacy::Public, encoded)?;
                         self.revisions[{index}] = store.revision(key);
                         changed
                     }}"#,

@@ -1,7 +1,6 @@
 //! Plan 91 Wave 2 (`ADR-0028`) hard mechanical gates:
 //! - G05 Cold == Warm == Evicted == Incremental parity on real multi-package registries
 //! - 100% differential parity vs production `typecheck`/`public_interface` across all 260+ official registry files
-//! - `Secret<T>` taint firewall differential parity
 //! - True early-cutoff recompute-count gate (0 downstream recomputes on private/trivia/helper edits)
 //! - Zero-CST-leak source scan gate & targeted semantic/projection unit gates
 
@@ -13,7 +12,7 @@ use std::{
 };
 
 use fret_compiler::{
-    CompileOptions, MemoryPackageFs, PackageFs, PackageRole, Severity, Taint, compile_package,
+    CompileOptions, MemoryPackageFs, PackageFs, PackageRole, Severity, compile_package,
     compile_package_with_contracts,
     hir::{BranchCondition, OwnerId, SlotHostProjection},
     query::{CompiledLibrary, FileId, Manifest, PackageId, PackageSpec, QueryDb, QueryKind as Q},
@@ -489,401 +488,6 @@ fn differential_parity_vs_production_across_all_official_registries() {
 }
 
 // ===========================================================================
-// Gate 3: Secret<T> Taint Firewall Differential Parity
-// ===========================================================================
-
-#[test]
-fn secret_taint_firewall_differential_parity() {
-    // 1. Negative cases that MUST fail with the exact same error code in BOTH prod and Wave 2.
-    let mut negative_cases: Vec<(&str, &str, String)> = Vec::new();
-
-    for text in [
-        "text(value, truncate: true)",
-        "text(value, w: 120dp, overflow: .clip)",
-    ] {
-        negative_cases.push((
-            "secret_text_layout_bounds",
-            "E501",
-            format!("export component App(value: Secret<String>) {{ {text} }}"),
-        ));
-    }
-
-    for (label, params, body) in [
-        ("if_secret_bool", "s: Secret<Bool>", "if s { row }"),
-        (
-            "ternary_secret",
-            "s: Secret<Bool>",
-            "let output = s ? 1 : 0",
-        ),
-        (
-            "when_secret",
-            "s: Secret<Bool>",
-            "row { when s { opacity: 0.5 } }",
-        ),
-        (
-            "if_let_secret_opt",
-            "s: Secret<String?>",
-            "if let v = s { row }",
-        ),
-        (
-            "null_cmp_secret",
-            "s: Secret<String?>",
-            "if s != null { row }",
-        ),
-        (
-            "coalesce_secret",
-            "s: Secret<String?>",
-            "let output = s ?? \"public\"",
-        ),
-        (
-            "match_secret",
-            "s: Secret<Bool>",
-            "let output = match s { true => 1, _ => 0 }",
-        ),
-        (
-            "for_secret_list",
-            "s: Secret<List<Int>>",
-            "for item in s key item { row }",
-        ),
-        (
-            "spread_secret_list",
-            "s: Secret<List<Int>>",
-            "let output = [...s]",
-        ),
-        (
-            "index_secret_list",
-            "s: Secret<List<Int>>",
-            "let output = s[0]",
-        ),
-        (
-            "for_secret_key",
-            "s: Secret<Int>",
-            "for item in [1, 2] key s { row }",
-        ),
-        ("width_secret", "s: Secret<Length>", "row(w: s)"),
-        ("bg_secret", "s: Secret<Color>", "row(bg: s)"),
-        (
-            "transform_secret",
-            "s: Secret<Number>",
-            "row(transform: { scale: s })",
-        ),
-        (
-            "font_family_secret",
-            "s: Secret<String>",
-            "row(font_family: s)",
-        ),
-        (
-            "skin_arg_secret",
-            "s: Secret<Bool>",
-            "row(skin: Chip(enabled: s))",
-        ),
-        ("unbounded_secret_text", "s: Secret<String>", "text(s)"),
-        (
-            "multiline_unbounded_height",
-            "s: Secret<String>",
-            "text(s, w: 100dp, truncate: true, max_lines: 2)",
-        ),
-    ] {
-        negative_cases.push((
-            label,
-            "E501",
-            format!(
-                "skin Chip(enabled: Bool = false) {{ when enabled {{ opacity: 0.5 }} }}\nexport component App({params}) {{\n    {body}\n}}"
-            ),
-        ));
-    }
-
-    // Secret equality & generic specialization laundering
-    for (label, src) in [
-        (
-            "secret_eq",
-            r#"export component App(code: Secret<String>) { if code == "guess" { row } }"#,
-        ),
-        (
-            "contains_secret_struct_eq",
-            "struct Pair { id: Int, code: Secret<String> }\nexport component App(left: Pair, right: Pair) { if left == right { row } }",
-        ),
-        (
-            "generic_comp_launder",
-            "component Read<T>(value: T) { if value { row } }\nexport component App(code: Secret<Bool>) { Read(value: code) }",
-        ),
-        (
-            "generic_fn_launder",
-            "fn test<T>(value: T) -> Bool = value ? true : false\nexport component App(code: Secret<Bool>) { row(wrap: test(code)) }",
-        ),
-        (
-            "generic_alias_launder",
-            "struct Packet<T> { flag: T }\ntype Inbox<T> = List<Packet<T>>\nfn test<T>(values: Inbox<T>) -> Bool = values[0].flag ? true : false\nexport component App(codes: Inbox<Secret<Bool>>) { row(wrap: test(codes)) }",
-        ),
-        (
-            "generic_list_comp_launder",
-            "component Read<T>(values: List<T>) { for value, index in values key index { if value { row } } }\nexport component App(codes: List<Secret<Bool>>) { Read(values: codes) }",
-        ),
-    ] {
-        negative_cases.push((label, "E501", src.to_owned()));
-    }
-
-    // Nullability E205 on text / rich_text
-    for (label, ty, content) in [
-        (
-            "opt_secret_text",
-            "Secret<String>?",
-            "text(value, w: 100dp, truncate: true)",
-        ),
-        (
-            "secret_opt_text",
-            "Secret<String?>",
-            "text(value, w: 100dp, truncate: true)",
-        ),
-        (
-            "opt_secret_span",
-            "Secret<String>?",
-            "rich_text(rich([span(value)]), w: 100dp, h: 30dp)",
-        ),
-        (
-            "opt_secret_richspan",
-            "Secret<RichSpan>?",
-            "rich_text(rich([value]), w: 100dp, h: 30dp)",
-        ),
-    ] {
-        negative_cases.push((
-            label,
-            "E205",
-            format!("export component App(value: {ty}) {{ {content} }}"),
-        ));
-    }
-
-    // Relative secret text sizes requiring extrinsic parent axes
-    for width in ["1fr", "50%", ".fill", "clamp(20dp, 50%, 120dp)", "pct(0.5)"] {
-        negative_cases.push((
-            "relative_secret_text_fit_parent",
-            "E501",
-            format!(
-                "export component App(value: Secret<String>) {{\n    row(w: .fit, h: 48dp) {{\n        text(value, w: {width}, truncate: true)\n    }}\n}}"
-            ),
-        ));
-    }
-
-    // Slot parent axis containment across branches
-    let slot_axis_base = r#"
-component Panel(flag: Bool) {
-    if flag {
-        row(w: 50%) { slot title }
-    } else {
-        row(w: 120dp) { slot title }
-    }
-}
-export component App(value: Secret<String>, flag: Bool) {
-    row(w: 240dp) {
-        Panel(flag: flag) { fill title { text(value, w: 1fr, truncate: true) } }
-    }
-}
-"#;
-    negative_cases.push((
-        "slot_parent_fit_caller",
-        "E501",
-        slot_axis_base.replace("w: 240dp", "w: .fit"),
-    ));
-    negative_cases.push((
-        "slot_parent_fit_branch",
-        "E501",
-        slot_axis_base.replace("w: 120dp", "w: .fit"),
-    ));
-
-    // Wrapped TextInput with relative width under fit parent
-    let wrapped_input = r#"
-export component Input(value: Secret<String>, ...root: Props<Layout>) wraps headless::TextInput {
-    let caption = "public"
-    row &host(...root, w: 50%) {
-        text(caption)
-    }
-}
-export component App(value: Secret<String>) {
-    row(w: .fit) { Input(value: value) }
-}
-"#;
-    negative_cases.push(("wrapped_input_fit_parent", "E501", wrapped_input.to_owned()));
-
-    // Writable contexts & channels taint firewall
-    let chan_prefix = r#"
-context public_text: String
-context private_text: Secret<String>
-component Reader(inout value: Secret<String> = state("idle")) {
-    text(value, w: 100dp, truncate: true)
-}
-struct Private { value: Secret<String> }
-export component App(inout? upstream: Private, inout? hidden: Secret<String>) {
-    state public_value: String = "public"
-    state private_value: Secret<String> = "private"
-"#;
-    for (label, stmt) in [
-        (
-            "provide_public_from_secret",
-            "provide public_text <=> private_value",
-        ),
-        (
-            "provide_public_fallback",
-            "provide public_text <=>? hidden ?? public_value",
-        ),
-        (
-            "provide_secret_public_fallback",
-            "provide private_text <=>? hidden ?? public_value",
-        ),
-        (
-            "consume_secret_as_public",
-            "consume private_text as value: String = \"fallback\"",
-        ),
-        (
-            "write_intent_mixed_taint",
-            "row { on press => emit write_intent(hidden ?? public_value, \"payload\") }",
-        ),
-    ] {
-        negative_cases.push((label, "E501", format!("{chan_prefix}{stmt}\nrow\n}}")));
-    }
-
-    // Nested Secret<Secret<T>> E506 & public exported event/prop leakage E501
-    negative_cases.push((
-        "nested_secret",
-        "E506",
-        "export component App(value: Secret<Secret<String>>) { row }".to_owned(),
-    ));
-    negative_cases.push((
-        "secret_into_public_prop",
-        "E501",
-        "component PublicBadge(label: String) { text(label) }\nexport component App(secret: Secret<String>) { PublicBadge(label: secret) }".to_owned(),
-    ));
-    negative_cases.push((
-        "secret_into_public_event",
-        "E501",
-        "export component App(secret: Secret<String>) { event leaked(val: String)\n row { on press => emit leaked(val: secret) } }".to_owned(),
-    ));
-    negative_cases.push((
-        "secret_format_precision",
-        "E210",
-        "export component App(value: Secret<String>) { text(f\"{value:.2}\", w: 100dp, truncate: true) }".to_owned(),
-    ));
-
-    for (label, expected_code, src) in &negative_cases {
-        let (prod, lib) = compile_mem_both(src);
-        let prod_codes = error_codes(&prod.diagnostics);
-        let wave2_codes = error_codes(&lib.diagnostics);
-        assert!(
-            prod_codes.contains(*expected_code),
-            "prod did not emit {expected_code} for `{label}`: {:#?}",
-            prod.diagnostics
-        );
-        assert!(
-            wave2_codes.contains(*expected_code),
-            "Wave 2 did not emit {expected_code} for `{label}`!\nprod={prod_codes:?}\nwave2={wave2_codes:?}\ndiags={:#?}",
-            lib.diagnostics
-        );
-    }
-
-    // 2. Positive cases that MUST compile with 0 errors in BOTH prod and Wave 2.
-    let positive_cases: Vec<(&str, String)> = vec![
-        (
-            "secret_text_bounded",
-            "export component App(value: Secret<String>) { text(value, w: 120dp, truncate: true) }"
-                .to_owned(),
-        ),
-        (
-            "leaf_secrets_and_public_profile_fields",
-            r#"
-struct AccountProfile { id: u64, username: String, api_key: Secret<String> }
-export component App(
-    profile: AccountProfile,
-    backup: Secret<String>? = null,
-    code: Secret<Int> = 7,
-    serial: Secret<u64> = 99u64,
-) {
-    let empty: Secret<String> = ""
-    col {
-        text(f"{profile.id} {profile.username}")
-        text(profile.api_key, w: 120dp, truncate: true)
-        text(f"{code} {serial}", w: 120dp, truncate: true)
-        if let key = backup {
-            text(key, w: 120dp, truncate: true)
-        } else {
-            text(empty, w: 120dp, truncate: true)
-        }
-    }
-}
-"#
-            .to_owned(),
-        ),
-        (
-            "contains_secret_struct_public_fields_and_optional_presence",
-            r#"
-struct Account { enabled: Bool, id: Int, code: Secret<String> }
-action submit(account: Account) = "ui.submit"
-component Code(value: Secret<String>) {
-    text(value, w: 120dp, truncate: true)
-}
-export component App(accounts: List<Account>, active: Account?, guest: Secret<String>?) {
-    col {
-        if let account = active {
-            if account.enabled {
-                Code(value: account.code)
-                row { on press => emit submit(account: account) }
-            }
-        }
-        for account in accounts key account.id {
-            text(f"{account.id}")
-        }
-        if guest != null {
-            Code(value: guest ?? "guest")
-        }
-    }
-}
-"#
-            .to_owned(),
-        ),
-        ("slot_parent_extrinsic_valid", slot_axis_base.to_owned()),
-        (
-            "wrapped_input_extrinsic_valid",
-            wrapped_input.replace("w: .fit", "w: 240dp"),
-        ),
-        (
-            "writable_channel_secret_valid",
-            format!(
-                "{chan_prefix}    provide private_text <=>? upstream.value ?? private_value\n    Reader(value <=>? upstream.value ?? \"idle\")\n    row {{ on press => emit write_intent(hidden ?? private_value, \"payload\") }}\n}}"
-            ),
-        ),
-    ];
-
-    for (label, src) in &positive_cases {
-        let (prod, lib) = compile_mem_both(src);
-        let prod_errs = error_codes(&prod.diagnostics);
-        let wave2_errs = error_codes(&lib.diagnostics);
-        assert!(
-            prod_errs.is_empty(),
-            "prod failed positive taint case `{label}`: {:#?}",
-            prod.diagnostics
-        );
-        assert!(
-            wave2_errs.is_empty(),
-            "Wave 2 failed positive taint case `{label}`: {:#?}",
-            lib.diagnostics
-        );
-    }
-
-    // Verify taint map captures secret param & secret layout requirements on CompiledLibrary.
-    let (_, bounded_lib) = compile_mem_both(
-        "export component Masked(value: Secret<String>) { text(value, w: 50%, truncate: true) }",
-    );
-    let masked = bounded_lib.entry(".", "Masked").expect("Masked summary");
-    assert_eq!(
-        masked.contract.taint_surface.params.get("value"),
-        Some(&Taint::OuterSecret)
-    );
-    assert!(masked.contract.taint_surface.accepts_secret);
-    assert_eq!(
-        masked.contract.taint_surface.secret_layout_requirements,
-        (true, false)
-    );
-}
-
-// ===========================================================================
 // Gate 4: True Early-Cutoff Recompute-Count Gate (7 Cases)
 // ===========================================================================
 
@@ -1106,31 +710,21 @@ export component Screen() {
     assert!(!f1.entry(".", "Host").unwrap().single_flow_root());
     assert!(db.stats(Q::ComponentSummary).recomputes >= 1);
 
-    // --- Case 6: `Secret<T>` taint flip -> immediate invalidation ---
+    // --- Case 6: Parameter type flip -> immediate invalidation ---
     db.set_source(lib_file, Arc::from(lib_src_base));
     let _ = db
         .compiled_library(app_pkg)
-        .expect("reset before taint flip");
+        .expect("reset before type flip");
     db.reset_stats();
-    let lib_src_secret = lib_src_base
-        .replace("label: String", "label: Secret<String>")
-        .replace("text(label)", "text(label, w: 120dp, truncate: true)");
-    db.set_source(lib_file, Arc::from(lib_src_secret));
-    let lib_after_secret = db.compiled_library(lib_pkg).expect("lib after taint flip");
-    assert_eq!(
-        lib_after_secret
-            .entry(".", "Button")
-            .unwrap()
-            .contract
-            .taint_surface
-            .params
-            .get("label"),
-        Some(&Taint::OuterSecret)
-    );
-    let _ = db.compiled_library(app_pkg).expect("app after taint flip");
+    let lib_src_int = lib_src_base
+        .replace("label: String", "label: Int")
+        .replace("text(label)", "text(f\"{label}\")");
+    db.set_source(lib_file, Arc::from(lib_src_int));
+    let _ = db.compiled_library(lib_pkg).expect("lib after type flip");
+    let _ = db.compiled_library(app_pkg).expect("app after type flip");
     assert!(
         db.stats(Q::ComponentSummary).recomputes >= 1,
-        "Case 6 (Secret<T> taint flip): downstream ComponentSummary MUST recompute"
+        "Case 6 (param type flip): downstream ComponentSummary MUST recompute"
     );
 
     // --- Case 7: Cross-package visibility (`export` -> `export(package)`) & nominal origin (`PackageId`) change ---
@@ -1513,8 +1107,8 @@ export component App() { TreeNode(label: "root") }
 fn diagnostic_spans_stay_accurate_across_declaration_insertions() {
     let file = FileId::new(30);
     let pkg = PackageId::new(30);
-    let bad_src = "@fret(1)\nexport component Bad(s: Secret<Bool>) {\n    if s { row }\n}\n";
-    let shifted_src = "@fret(1)\nconst inserted: Int = 123\nexport component Bad(s: Secret<Bool>) {\n    if s { row }\n}\n";
+    let bad_src = "@fret(1)\nexport component Bad(s: Int) {\n    if s { row }\n}\n";
+    let shifted_src = "@fret(1)\nconst inserted: Int = 123\nexport component Bad(s: Int) {\n    if s { row }\n}\n";
 
     let mut db = QueryDb::new(256);
     db.set_manifest(file, Manifest::new(pkg, BTreeMap::new()));
@@ -1532,13 +1126,13 @@ fn diagnostic_spans_stay_accurate_across_declaration_insertions() {
         let diag = lib
             .diagnostics
             .iter()
-            .find(|d| d.code == "E501")
-            .unwrap_or_else(|| panic!("expected E501 in {:#?}", lib.diagnostics));
-        let (start, end) = diag.span.expect("E501 diagnostic must have checked span");
+            .find(|d| d.code == "E205")
+            .unwrap_or_else(|| panic!("expected E205 in {:#?}", lib.diagnostics));
+        let (start, end) = diag.span.expect("E205 diagnostic must have checked span");
         let slice = &src[start as usize..end as usize];
         assert_eq!(
             slice, "s",
-            "span should point precisely to secret condition `s`, got `{slice}`"
+            "span should point precisely to non-bool condition `s`, got `{slice}`"
         );
     }
     let _ = OwnerId::new;
@@ -1718,7 +1312,7 @@ fn check_instantiation_edit(before: &str, after: &str) {
     let updated = db.compiled_library(PKG).unwrap();
     let app = updated.entry(".", "App").unwrap();
     assert!(
-        error_codes(&app.diagnostics).contains("E501"),
+        error_codes(&app.diagnostics).contains("E205"),
         "{:?}",
         app.diagnostics
     );
@@ -1730,8 +1324,8 @@ fn check_instantiation_edit(before: &str, after: &str) {
 
 #[test]
 fn private_function_reads_survive_transitive_early_cutoff() {
-    let before = "fn leaf<T>(x: T) -> Bool = true\nfn mid<T>(x: T) -> Bool = leaf(x)\nexport component App(x: Secret<Bool>) { row(wrap: mid(x)) }";
-    check_instantiation_edit(before, &before.replace("= true", "= x ? true : false"));
+    let before = "fn leaf<T>(x: T) -> Bool = true\nfn mid<T>(x: T) -> Bool = leaf(x)\nexport component App(x: Int) { row(wrap: mid(x)) }";
+    check_instantiation_edit(before, &before.replace("= true", "= x"));
     let before = "fn step(n: Int) -> Int = n + 1\nfn twice(n: Int) -> Int = step(step(n))\nexport component App(n: Int = twice(1)) { row }";
     let mut db = fixture(before);
     let cold = db.compiled_library(PKG).unwrap();
@@ -1741,7 +1335,7 @@ fn private_function_reads_survive_transitive_early_cutoff() {
 
 #[test]
 fn generic_instantiation_tracks_grandchild_body() {
-    let before = "component Leaf<T>(x: T) { row }\ncomponent Mid<T>(x: T) { Leaf(x: x) }\nexport component App(x: Secret<Bool>) { Mid(x: x) }";
+    let before = "component Leaf<T>(x: T) { row }\ncomponent Mid<T>(x: T) { Leaf(x: x) }\nexport component App(x: Int) { Mid(x: x) }";
     check_instantiation_edit(before, &before.replace("{ row }", "{ if x { row } }"));
 }
 
@@ -1760,7 +1354,6 @@ component C() @max_depth(3, remaining as rem) { event edited(Bool)
     let contract = &lib.entry(".", "A").unwrap().contract;
     assert_eq!(contract.events["changed"][0].ty_label, "Bool");
     assert_eq!(contract.slots["outer"].fields[0].1, "Bool");
-    assert!(contract.slot_parent_axes.contains_key("outer"));
 }
 
 #[test]
@@ -1770,10 +1363,6 @@ fn lists_check_late_values_and_spreads() {
         "export component App(xs: List<Int>) { let ys: List<Number> = [...xs]; row }",
         "E205",
     );
-    rejects(
-        "export component App(xs: List<Secret<Bool>>) { let ys: List<Bool> = [...xs]; row }",
-        "E501",
-    );
     for value in ["[true, 1]", "[true, ...[1]]", "[...false]"] {
         for ann in ["", ": List<Bool>"] {
             rejects(
@@ -1782,29 +1371,11 @@ fn lists_check_late_values_and_spreads() {
             );
         }
     }
-    rejects(
-        "export component App(s: Secret<Bool>) { let xs: List<Bool> = [true, s]; row }",
-        "E501",
-    );
     accepts("export component App() { let xs: List<Bool> = [false, ...[true]]; row }");
 }
 
 #[test]
 fn branch_join_is_symmetric_and_incompatible_arms_fail() {
-    for value in [
-        "flag ? true : s",
-        "flag ? s : false",
-        "match flag { true => false, false => s }",
-        "match flag { true => s, false => false }",
-        "maybe ?? s",
-    ] {
-        rejects(
-            &format!(
-                "export component App(flag: Bool, s: Secret<Bool>, maybe: Bool?) {{ let v = {value}; if v {{ row }} }}"
-            ),
-            "E501",
-        );
-    }
     for value in [
         "flag ? true : 1",
         "match flag { true => true, false => 1 }",
@@ -1820,63 +1391,44 @@ fn branch_join_is_symmetric_and_incompatible_arms_fail() {
 #[test]
 fn format_slot_fields_merge_by_name_across_branches() {
     let lib = library(
-        r#"export component App(flag: Bool, s: Secret<String>) {
+        r#"export component App(flag: Bool, s: String) {
         if flag { slot title(value: f"{s}", ok: true) } else { slot title(ok: false, value: "public") }
     }"#,
     );
     let fields = &lib.entry(".", "App").unwrap().contract.slots["title"].fields;
     assert!(
-        fields
-            .iter()
-            .any(|(n, t, a)| n == "value" && t == "Secret<String>" && *a == Taint::OuterSecret),
+        fields.iter().any(|(n, t)| n == "value" && t == "String"),
         "{fields:?}"
     );
 }
 
 #[test]
-fn delegated_generic_slot_preserves_axes_and_concrete_payload() {
+fn delegated_generic_slot_preserves_concrete_payload() {
     let lib = library(
-        "component Leaf<T>(v: T) { row(w: 140dp, h: 80dp) { slot inner(value: v) } }\nexport component App(s: Secret<String>) { Leaf(v: s) { fill inner => slot outer } }",
+        "component Leaf<T>(v: T) { row(w: 140dp, h: 80dp) { slot inner(value: v) } }\nexport component App(s: String) { Leaf(v: s) { fill inner => slot outer } }",
     );
     let app = &lib.entry(".", "App").unwrap().contract;
-    let leaf = &lib
-        .components
-        .values()
-        .find(|c| c.name() == "Leaf")
-        .unwrap()
-        .contract;
-    assert_eq!(
-        app.slot_parent_axes["outer"],
-        leaf.slot_parent_axes["inner"]
-    );
-    assert_eq!(app.slots["outer"].fields[0].1, "Secret<String>");
+    assert_eq!(app.slots["outer"].fields[0].1, "String");
     let explicit = library(
-        "component Leaf<T>(v: T) { slot inner(value: v) }\nexport component App(s: Secret<String>) { Leaf(v: s) { fill inner(value: item) => slot outer(renamed: item) } }",
+        "component Leaf<T>(v: T) { slot inner(value: v) }\nexport component App(s: String) { Leaf(v: s) { fill inner(value: item) => slot outer(renamed: item) } }",
     );
     let fields = &explicit.entry(".", "App").unwrap().contract.slots["outer"].fields;
-    assert_eq!(
-        fields[0],
-        (
-            "renamed".into(),
-            "Secret<String>".into(),
-            Taint::OuterSecret
-        )
-    );
+    assert_eq!(fields[0], ("renamed".into(), "String".into()));
 }
 
 #[test]
 fn forwarded_event_renames_preserve_instantiated_handlers() {
     rejects(
-        "component Leaf() { event edit(Secret<Bool>)\n row }\ncomponent Mid() { Leaf() { export on { changed = edit } } }\nexport component App() { event report(Bool)\n Mid() { on changed(v) => emit report(v) } }",
-        "E501",
+        "component Leaf() { event edit(Int)\n row }\ncomponent Mid() { Leaf() { export on { changed = edit } } }\nexport component App() { event report(Bool)\n Mid() { on changed(v) => emit report(v) } }",
+        "E205",
     );
     rejects(
         r#"component Leaf<T>(x: T) { event edit(T)
         row }
     component Mid<T>(x: T) { Leaf(x: x) { export on changed = edit } }
-    export component App(x: Secret<Bool>) { event report(Bool)
+    export component App(x: Int) { event report(Bool)
         Mid(x: x) { on changed(v) => emit report(v) } }"#,
-        "E501",
+        "E205",
     );
 }
 
@@ -1887,14 +1439,14 @@ fn assignment_rejects_unrelated_plain_and_nominal_types() {
         "struct A { x: Int }\nstruct B { x: Int }\nexport component App(a: A) { let b: B = a; row }",
         "E205",
     );
-    accepts("export component App() { let n: Number = 1; let s: Secret<Bool> = true; row }");
+    accepts("export component App() { let n: Number = 1; row }");
 }
 
 #[test]
 fn inherited_theme_errors_point_to_overrides() {
-    for value in ["50%", "true", "secret(2dp)", "private_pad"] {
+    for value in ["50%", "true"] {
         let body = format!(
-            "const private_pad: Secret<Length> = 2dp\ntokens Scale {{ pad: Length = 2dp }}\ntheme bad for Scale {{ pad = {value} }}\ntheme child for Scale extends bad {{}}"
+            "tokens Scale {{ pad: Length = 2dp }}\ntheme bad for Scale {{ pad = {value} }}\ntheme child for Scale extends bad {{}}"
         );
         let lib = library(&body);
         let (a, b) = lib
@@ -1923,7 +1475,7 @@ fn reexported_ports_resolve_through_canonical_type_graph() {
         Manifest::new(PKG, BTreeMap::from([("@ext/ui".into(), dep)])),
     );
     db.set_manifest(dep, Manifest::new(PackageId::new(42), BTreeMap::new()));
-    db.set_source(dep,"@fret(1)\nexport struct Boxed<T> { value: T }\nexport component Panel(items: List<Boxed<Secret<String>>>) { event edit(Secret<String>)\n row }".into());
+    db.set_source(dep,"@fret(1)\nexport struct Boxed<T> { value: T }\nexport component Panel(items: List<Boxed<String>>) { event edit(String)\n row }".into());
     let lib = db.compiled_library(PKG).unwrap();
     let app = &lib.entry(".", "App").unwrap().contract;
     let graph = &lib.type_graph;
@@ -1943,10 +1495,7 @@ fn reexported_ports_resolve_through_canonical_type_graph() {
         Some(PublicNominalDef::Struct(_))
     ));
     assert_eq!(app.events["edit"][0].public_type, arguments[0]);
-    let Some(PublicType::Secret(leaf)) = graph.get(&arguments[0]) else {
-        panic!("{graph:?}")
-    };
-    assert!(matches!(graph.get(leaf),Some(PublicType::Atom(n)) if n=="String"));
+    assert!(matches!(graph.get(&arguments[0]), Some(PublicType::Atom(n)) if n == "String"));
 }
 
 #[test]
@@ -1968,7 +1517,7 @@ fn empty_and_import_only_modules_stage_hir_before_semantics() {
 
 #[test]
 fn trivia_and_renames_reproject_diagnostics_without_rechecking() {
-    let before = "export component App(s: Secret<Bool>) { if s { row } }";
+    let before = "export component App(s: Int) { if s { row } }";
     let after = before.replace("if s", "// guard\n if     s");
     let mut db = fixture(before);
     let lib = db.compiled_library(PKG).unwrap();
@@ -2022,11 +1571,10 @@ fn independent_projects_keep_stable_session_identities() {
 }
 
 #[test]
-fn digests_include_axes_constraints_and_resets() {
+fn digests_include_constraints_and_resets() {
     let source = "export component App(x: Length) { row(w: 120dp) { slot title } }";
     let first = library(source);
     for changed in [
-        source.replace("120dp", ".fit"),
         source.replace("Length", "NonPercentLength"),
         source.replace("120dp", "120dp, typography_boundary: .reset"),
     ] {
@@ -2066,10 +1614,10 @@ fn optional_chaining_and_integral_indexes_are_required() {
     accepts(
         "struct Inner { x: Int }\nstruct Outer { item: Inner }\nexport component App(v: Outer?) { let x = v?.item.x; row }",
     );
-    for expr in ["item.x", "hidden.x", "items[0]", "xs[true]"] {
+    for expr in ["item.x", "items[0]", "xs[true]"] {
         rejects(
             &format!(
-                "struct Item {{ x: Int }}\nexport component App(item: Item?, hidden: Secret<Item?>, items: List<Int>?, xs: List<Int>) {{ let v = {expr}; row }}"
+                "struct Item {{ x: Int }}\nexport component App(item: Item?, items: List<Int>?, xs: List<Int>) {{ let v = {expr}; row }}"
             ),
             "E205",
         );
@@ -2080,7 +1628,7 @@ fn optional_chaining_and_integral_indexes_are_required() {
 }
 
 #[test]
-fn writable_channel_types_must_match_beyond_taint() {
+fn writable_channel_types_must_match() {
     for stmt in [
         "provide count <=> flag",
         "provide count <=>? flag",
@@ -2094,10 +1642,6 @@ fn writable_channel_types_must_match_beyond_taint() {
             "E407",
         );
     }
-    rejects(
-        "context count: Int\nexport component App(inout n: Secret<Int>) { provide count <=> n }",
-        "E501",
-    );
 }
 
 #[test]

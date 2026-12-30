@@ -52,28 +52,12 @@ impl fmt::Debug for Input<'_> {
 #[derive(Clone, Copy)]
 pub(super) struct Type {
     pub(super) id: u16,
-    pub(super) inner: u16,
-    pub(super) taint: u8,
 }
 
 impl Type {
     pub(super) const UNWRITTEN: Self = Self {
         id: TY_NULL_BASE_ID,
-        inner: TY_NULL_BASE_ID,
-        taint: u8::MAX,
     };
-
-    pub(super) fn any_nullable(self) -> bool {
-        is_nullable(self.id) || is_nullable(self.inner)
-    }
-
-    pub(super) fn flatten(self) -> u16 {
-        self.inner | (self.id & NULLABLE_TYPE_BIT)
-    }
-
-    pub(super) fn has_secret_envelope(self) -> bool {
-        self.id != self.inner
-    }
 }
 
 pub(super) const fn base(ty: u16) -> u16 {
@@ -87,7 +71,6 @@ pub(super) const fn is_nullable(ty: u16) -> bool {
 #[derive(Clone, Copy)]
 pub(super) enum Payload<'a> {
     Null,
-    SecretNull,
     Bool(bool),
     Int(i64),
     Uint(u64),
@@ -137,16 +120,6 @@ impl ColorValue {
     }
 }
 
-impl Payload<'_> {
-    pub(super) fn lift_null(self) -> Self {
-        if matches!(self, Self::Null) {
-            Self::SecretNull
-        } else {
-            self
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Collection<'a> {
     Ui(&'a UiValue),
@@ -177,13 +150,11 @@ pub(super) struct Scope<'a> {
 
 impl<'a> Scope<'a> {
     pub(super) fn ty(self, id: u16) -> VmResult<Type> {
-        let taint = self.bundle.taint(id).ok_or(VmFault::Type)?;
-        let inner = if self.is_kind(id, NominalTypeKind::SecretWrap) {
-            self.bundle.child_type(base(id), 0).ok_or(VmFault::Type)?
-        } else {
-            id
-        };
-        Ok(Type { id, inner, taint })
+        let base_id = base(id);
+        if builtin_coarse_ty(base_id).is_none() && self.bundle.nominal_kind(base_id).is_none() {
+            return Err(VmFault::Type);
+        }
+        Ok(Type { id })
     }
 
     pub(super) fn is_kind(self, ty: u16, kind: NominalTypeKind) -> bool {
@@ -283,7 +254,7 @@ impl<'a> Scope<'a> {
     }
 
     pub(super) fn input_value(self, ty: Type, value: Input<'a>) -> VmResult<Payload<'a>> {
-        let inner = base(ty.inner);
+        let inner = base(ty.id);
         match value {
             Input::Bits(bits) => self.bits(ty, bits),
             Input::TextStyle(style, image, address) if self.is_text_style(inner) => Ok(
@@ -301,7 +272,7 @@ impl<'a> Scope<'a> {
     }
 
     fn bits(self, ty: Type, bits: u64) -> VmResult<Payload<'a>> {
-        let inner = base(ty.inner);
+        let inner = base(ty.id);
         match inner {
             TY_NULL_BASE_ID if ty.id == TY_NULL_LITERAL && bits == 0 => Ok(Payload::Null),
             TY_BOOL_ID if bits <= 1 => Ok(Payload::Bool(bits == 1)),
@@ -356,12 +327,9 @@ impl<'a> Scope<'a> {
     }
 
     pub(super) fn ui(self, ty: Type, value: &'a UiValue) -> VmResult<Payload<'a>> {
-        let inner = base(ty.inner);
+        let inner = base(ty.id);
         match value {
             UiValue::Null if is_nullable(ty.id) => Ok(Payload::Null),
-            UiValue::Null if ty.has_secret_envelope() && is_nullable(ty.inner) => {
-                Ok(Payload::SecretNull)
-            }
             UiValue::Bool(value) if inner == TY_BOOL_ID => Ok(Payload::Bool(*value)),
             UiValue::I64(value) if inner == TY_INT_ID => Ok(Payload::Int(*value)),
             UiValue::U64(value)
@@ -393,9 +361,7 @@ impl<'a> Scope<'a> {
             {
                 self.bits(ty, value.to_bits())
             }
-            UiValue::Str(text) if inner == TY_STRING_ID && ty.taint == TAINT_PUBLIC => {
-                Ok(Payload::Text(Text::Shared(text)))
-            }
+            UiValue::Str(text) if inner == TY_STRING_ID => Ok(Payload::Text(Text::Shared(text))),
             UiValue::Str(text) => self.input_value(ty, Input::Text(text)),
             UiValue::Color(color) => self.input_value(ty, Input::Color(*color)),
             UiValue::Length(length) if inner == TY_LENGTH_ID => Ok(Payload::Length(
@@ -465,8 +431,8 @@ impl<'a> Read<'_, 'a> {
         let Payload::Collection(collection) = slot.get()? else {
             return Err(VmFault::Type);
         };
-        if self.scope.is_record(slot.ty.inner) {
-            return self.scope.count(slot.ty.inner);
+        if self.scope.is_record(slot.ty.id) {
+            return self.scope.count(slot.ty.id);
         }
         let len = match collection {
             Collection::Written { len, .. } => Ok(len),
@@ -489,7 +455,7 @@ impl<'a> Read<'_, 'a> {
         if ordinal >= self.collection_len(value)? {
             return Err(VmFault::Bounds);
         }
-        let ty = base(value.ty.inner);
+        let ty = base(value.ty.id);
         let list = self.scope.is_kind(ty, NominalTypeKind::List);
         let expected = self.scope.child(
             ty,
@@ -606,7 +572,7 @@ impl<'a> Read<'_, 'a> {
         let Payload::Enum { variant, payload } = slot.get()? else {
             return Err(VmFault::Type);
         };
-        let expected = self.scope.variant(slot.ty.inner, variant)?;
+        let expected = self.scope.variant(slot.ty.id, variant)?;
         let value = match (expected, payload) {
             (None, EnumPayload::Unit) => None,
             (Some(ty), EnumPayload::Register(reg)) => Some(assign_slot(self.reg(reg)?, ty)?),
@@ -691,7 +657,6 @@ impl fmt::Debug for ValueRef<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ValueRef")
             .field("ty", &self.ty())
-            .field("taint", &self.taint())
             .finish_non_exhaustive()
     }
 }
@@ -705,37 +670,33 @@ impl<'a> ValueRef<'a> {
         self.slot.ty.id
     }
 
-    pub(in crate::runtime) fn taint(self) -> u8 {
-        self.slot.ty.taint
-    }
-
     pub(in crate::runtime) fn is_null(self) -> VmResult<bool> {
-        if !is_nullable(self.ty()) || self.taint() == TAINT_OUTER_SECRET {
+        if !is_nullable(self.ty()) {
             return Err(VmFault::Type);
         }
         Ok(matches!(self.slot.get()?, Payload::Null))
     }
 
-    fn public(self) -> Option<Payload<'a>> {
-        (self.taint() == TAINT_PUBLIC).then(|| self.slot.get().ok())?
+    fn payload(self) -> Option<Payload<'a>> {
+        self.slot.get().ok()
     }
 
     pub(in crate::runtime) fn as_bool(self) -> Option<bool> {
-        match self.public()? {
+        match self.payload()? {
             Payload::Bool(v) => Some(v),
             _ => None,
         }
     }
 
     pub(in crate::runtime) fn as_i64(self) -> Option<i64> {
-        match self.public()? {
+        match self.payload()? {
             Payload::Int(v) => Some(v),
             _ => None,
         }
     }
 
     pub(in crate::runtime) fn style_address(self) -> Option<u64> {
-        match self.public()? {
+        match self.payload()? {
             Payload::Collection(Collection::TextStyle(_, _, address)) | Payload::Uint(address) => {
                 Some(address)
             }
@@ -744,45 +705,32 @@ impl<'a> ValueRef<'a> {
     }
 
     pub(in crate::runtime) fn as_u64(self) -> Option<u64> {
-        match self.public()? {
+        match self.payload()? {
             Payload::Uint(v) => Some(v),
             _ => None,
         }
     }
 
     pub(in crate::runtime) fn as_f64(self) -> Option<f64> {
-        match self.public()? {
+        match self.payload()? {
             Payload::Float(v) => Some(v),
             _ => None,
         }
     }
 
     pub(in crate::runtime) fn inherits_ink(self) -> bool {
-        matches!(self.public(), Some(Payload::InheritInk))
+        matches!(self.payload(), Some(Payload::InheritInk))
     }
     pub(in crate::runtime) fn as_color(self) -> Option<Color> {
-        match self.public()? {
+        match self.payload()? {
             Payload::Color(v) => Some(v.straight()),
             _ => None,
         }
     }
 
     pub(in crate::runtime) fn as_text(self) -> Option<Text<'a>> {
-        match self.public()? {
+        match self.payload()? {
             Payload::Text(v) => Some(v),
-            _ => None,
-        }
-    }
-
-    /// Borrows a `Secret<String>` for an already masked editor.
-    pub(in crate::runtime) fn as_secret_text(self) -> Option<Text<'a>> {
-        match self.slot.value {
-            Ok(Payload::Text(text))
-                if self.slot.ty.has_secret_envelope()
-                    && base(self.slot.ty.inner) == TY_STRING_ID =>
-            {
-                Some(text)
-            }
             _ => None,
         }
     }
@@ -812,14 +760,14 @@ impl<'a> ValueRef<'a> {
     }
 
     pub(in crate::runtime) fn as_length(self) -> Option<LengthValue<'a>> {
-        match self.public()? {
+        match self.payload()? {
             Payload::Length(v) => Some(v),
             _ => None,
         }
     }
 
     pub(in crate::runtime) fn as_asset(self) -> Option<u32> {
-        match self.public()? {
+        match self.payload()? {
             Payload::Asset(v) => Some(v),
             _ => None,
         }
@@ -830,7 +778,7 @@ impl<'a> ValueRef<'a> {
     }
 
     fn decode_size(self) -> VmResult<SizeValue<LengthValue<'a>>> {
-        match self.public().ok_or(VmFault::Type)? {
+        match self.payload().ok_or(VmFault::Type)? {
             Payload::Length(v) => Ok(SizeValue::Simple(SizeAtom::Length(v))),
             Payload::Size(v) => v.try_into(),
             Payload::SizeClamp(_) | Payload::StoredSizeClamp(_) => {
@@ -842,9 +790,9 @@ impl<'a> ValueRef<'a> {
         }
     }
 
-    /// Projects a public track or a public fixed length or simple size that widens to a track.
+    /// Projects a track or a fixed length or simple size that widens to a track.
     pub(in crate::runtime) fn as_track(self) -> Option<TrackValue<'a>> {
-        match self.public()? {
+        match self.payload()? {
             Payload::Track(v) => v.project(self.read).ok(),
             Payload::Size(atom) => Track::from_atom(atom).ok(),
             Payload::Length(length) => Track::from_atom(SizeAtom::Length(length)).ok(),
@@ -853,30 +801,21 @@ impl<'a> ValueRef<'a> {
     }
 
     pub(in crate::runtime) fn as_gradient(self) -> Option<GradientValue> {
-        self.public()?;
+        self.payload()?;
         self.read.gradient(self.slot).ok()
     }
 
     pub(in crate::runtime) fn len(self) -> Option<usize> {
-        (!self.slot.ty.has_secret_envelope()).then(|| self.read.collection_len(self.slot).ok())?
+        self.read.collection_len(self.slot).ok()
     }
 
     pub(in crate::runtime) fn is_list_or_tuple(self) -> bool {
-        let inner = base(self.slot.ty.inner);
+        let inner = base(self.slot.ty.id);
         self.read.scope.is_kind(inner, NominalTypeKind::List)
             || self.read.scope.is_kind(inner, NominalTypeKind::Tuple)
     }
 
-    pub(in crate::runtime) fn as_enum_variant(
-        self,
-        allow_secret: bool,
-    ) -> Option<(u16, Option<Self>)> {
-        if !allow_secret && self.slot.ty.taint != TAINT_PUBLIC {
-            return None;
-        }
-        if self.slot.ty.has_secret_envelope() {
-            return None;
-        }
+    pub(in crate::runtime) fn as_enum_variant(self) -> Option<(u16, Option<Self>)> {
         let Payload::Enum { .. } = self.slot.get().ok()? else {
             return None;
         };
@@ -885,51 +824,48 @@ impl<'a> ValueRef<'a> {
     }
 
     pub(in crate::runtime) fn field(self, ordinal: usize) -> Option<Self> {
-        if self.slot.ty.has_secret_envelope() {
-            return None;
-        }
         let slot = self.read.field(self.slot, ordinal).ok()?;
         slot.get().ok()?;
         Some(Self::new(self.read, slot))
     }
 
     pub(in crate::runtime) fn as_span(self) -> Option<RichSpan<'a>> {
-        let Payload::Span(span) = self.public()? else {
+        let Payload::Span(span) = self.payload()? else {
             return None;
         };
         self.project_span(span)
     }
 
     pub(in crate::runtime) fn span_count(self) -> Option<usize> {
-        self.public()?;
+        self.payload()?;
         self.read.rich_len(self.slot).ok()
     }
 
     #[cfg(all(test, feature = "source"))]
     pub(in crate::runtime) fn span(self, ordinal: usize) -> Option<RichSpan<'a>> {
-        self.public()?;
+        self.payload()?;
         self.project_span(self.read.span(self.slot, ordinal).ok()?)
     }
 
     pub(in crate::runtime) fn spans(self) -> impl Iterator<Item = Option<RichSpan<'a>>> {
         self.read.spans(self.slot).map(move |span| {
-            self.public()?;
+            self.payload()?;
             self.project_span(span.ok()?)
         })
     }
 
     fn project_span(self, span: Span<'a>) -> Option<RichSpan<'a>> {
-        let public = |style| {
+        let resolve = |style| {
             let Some(slot) = self.read.span_style(style).ok()? else {
                 return Some(None);
             };
             slot.get().ok()?;
-            (slot.ty.taint == TAINT_PUBLIC).then(|| Some(Self::new(self.read, slot)))
+            Some(Some(Self::new(self.read, slot)))
         };
         let [a, b] = span.style;
         Some(RichSpan {
             text: span.text,
-            style: [public(a)?, public(b)?],
+            style: [resolve(a)?, resolve(b)?],
             inline_size: span.inline_size,
         })
     }
@@ -952,13 +888,8 @@ impl<'a> ValueRef<'a> {
     }
 
     /// Copies a value into the mount's typed state or parameter storage.
-    /// `allow_secret` grants access to private payloads and requires private storage.
-    pub(in crate::runtime) fn to_owned_value(
-        self,
-        tree: &impl ResolveText,
-        allow_secret: bool,
-    ) -> VmResult<UiValue> {
-        super::stored::encode(self.read, self.slot, tree, allow_secret, None)
+    pub(in crate::runtime) fn to_owned_value(self, tree: &impl ResolveText) -> VmResult<UiValue> {
+        super::stored::encode(self.read, self.slot, tree, None)
     }
 
     pub(in crate::runtime) fn store_in(
@@ -973,9 +904,8 @@ impl<'a> ValueRef<'a> {
         self,
         tree: &impl ResolveText,
         fields: &BTreeMap<u16, Vec<SmolStr>>,
-        allow_secret: bool,
     ) -> VmResult<UiValue> {
-        super::stored::encode(self.read, self.slot, tree, allow_secret, Some(fields))
+        super::stored::encode(self.read, self.slot, tree, Some(fields))
     }
 }
 
@@ -1034,7 +964,7 @@ pub(super) fn equal<'a>(
     b: ValSlot<'a>,
 ) -> VmResult<bool> {
     // Scalar conditions need neither the bounded DAG traversal nor rich span stacks.
-    if base(a.ty.inner) != base(b.ty.inner) {
+    if base(a.ty.id) != base(b.ty.id) {
         return Err(VmFault::Type);
     }
     match (a.get()?, b.get()?) {
@@ -1077,13 +1007,11 @@ fn equal_nested<'a>(
     let mut right_spans = super::text::SpanStack::default();
     loop {
         steps = steps.checked_sub(1).ok_or(VmFault::Bounds)?;
-        if base(a.ty.inner) != base(b.ty.inner) {
+        if base(a.ty.id) != base(b.ty.id) {
             return Err(VmFault::Type);
         }
         let children = match (a.get()?, b.get()?) {
-            (Payload::Null, Payload::Null) | (Payload::SecretNull, Payload::SecretNull) => None,
-            (Payload::Null, Payload::SecretNull) if a.ty.id == a.ty.inner => None,
-            (Payload::SecretNull, Payload::Null) if b.ty.id == b.ty.inner => None,
+            (Payload::Null, Payload::Null) => None,
             (Payload::Bool(a), Payload::Bool(b)) if a == b => None,
             (Payload::Int(a), Payload::Int(b)) if a == b => None,
             (Payload::Uint(a), Payload::Uint(b)) if a == b => None,
@@ -1196,9 +1124,7 @@ fn equal_nested<'a>(
                 if let Fields::Rich { left, right } = frame.fields {
                     let next =
                         |stack: &mut super::text::SpanStack<'a>, base, ty: Type| -> VmResult<_> {
-                            let span = stack
-                                .next_span(read, base, ty.taint == TAINT_PUBLIC)?
-                                .ok_or(VmFault::Bounds)?;
+                            let span = stack.next_span(read, base)?.ok_or(VmFault::Bounds)?;
                             Ok(ValSlot::new(ty, Payload::Span(span)))
                         };
                     a = next(&mut left_spans, left, frame.a.ty)?;

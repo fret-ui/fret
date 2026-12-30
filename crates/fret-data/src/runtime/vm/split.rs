@@ -26,12 +26,11 @@ pub(in crate::runtime) fn evaluate_split(
     root: u32,
     inputs: &impl VmInputs,
     tree: &mut Scratch<'_>,
-    allow_secret: bool,
     chunks: &[SplitLet],
 ) -> VmResult<UiValue> {
     // Take the buffers so reentrant evaluation never borrows the active stack.
     let mut scratch = SPLIT_SCRATCH.take();
-    let result = scratch.evaluate(bundle, root, inputs, tree, allow_secret, chunks);
+    let result = scratch.evaluate(bundle, root, inputs, tree, chunks);
     scratch.values.clear();
     scratch.pending.clear();
     SPLIT_SCRATCH.set(scratch);
@@ -45,7 +44,6 @@ impl SplitScratch {
         root: u32,
         inputs: &impl VmInputs,
         tree: &mut Scratch<'_>,
-        allow_secret: bool,
         chunks: &[SplitLet],
     ) -> VmResult<UiValue> {
         let Self { values, pending } = self;
@@ -61,9 +59,7 @@ impl SplitScratch {
                 requested: Cell::new(None),
             };
             let result = evaluate_in_with(bundle, dag, &scope, tree, |result, tree| {
-                result
-                    .value()
-                    .to_owned_value(tree, allow_secret || index.is_some())
+                result.value().to_owned_value(tree)
             })
             .and_then(std::convert::identity);
             if let Some(dependency) = scope.requested.get() {

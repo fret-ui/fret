@@ -205,7 +205,7 @@ fn slot_firewall_and_portal_reset() {
     let src = r#"@fret(1)
 tokens Ink { foreground: Color = #000000 }
 theme baseline for Ink { foreground = #ff0000 }
-extern readonly pin: Secret<String> = "pin"
+extern readonly pin: String = "pin"
 component Badge(){col(key:"surface",color:#ffffff) {slot public;slot private}}
 export component Main(){
     col &base(color:$Ink.foreground) @theme(apply:baseline) @portal_host(space:.local,clip:.panel,modal:.local) {
@@ -218,7 +218,7 @@ export component Main(){
                     text &reset("Reset",color:.inherit)
                 }
             }
-            fill private {text &secret(pin,w:100px,h:20px)}
+            fill private {text_input &secret(value:pin,secret:true,w:100px,h:20px)}
         }
     }
 }"#;
@@ -270,12 +270,6 @@ export component Main(){
             .flags
             .contains(SemanticsFlags::SECRET)
     );
-    let leak = src.replace(
-        "text &secret(pin,w:100px,h:20px)",
-        "if pin == \"1234\" {row}",
-    );
-    let err = FretBundle::compile_single_module(&leak).unwrap_err();
-    assert!(format!("{err:?}").contains("E501"));
 }
 #[test]
 fn relay_and_local_state_survive_reload() {

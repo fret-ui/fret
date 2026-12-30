@@ -222,6 +222,7 @@ fn template_rom_checks_reserved_fields_and_node_and_fill_flags() {
     for offset in [
         COMPONENT_OWNER + 3,
         GLOBAL_OWNER + 3,
+        BINDING_ROW + 12,
         BINDING_ROW + 14,
         EXPORT_ROW + 17,
         SURVIVOR_ROW + 20,
@@ -235,6 +236,8 @@ fn template_rom_checks_reserved_fields_and_node_and_fill_flags() {
         );
     }
     for (offset, flags) in [
+        (COMPONENT_NODE + 16, ROM_NODE_DECORATIVE | (1 << 12)),
+        (COMPONENT_NODE + 16, ROM_NODE_DECORATIVE | (1 << 13)),
         (COMPONENT_NODE + 16, ROM_NODE_DECORATIVE | (1 << 15)),
         (COMPONENT_NODE + 16, ROM_NODE_COMPONENT | ROM_NODE_TEXT),
         (COMPONENT_NODE + 16, ROM_NODE_TEXT | ROM_NODE_ITEM_GROUP),
@@ -349,51 +352,17 @@ fn motion_tables_reject_reserved_bits_illegal_flags_and_truncated_tracks() {
 }
 
 // Test nominal TypeTable fixture:
-// 32: Struct Point { x: Number (3), y: Number (3) } -> PUBLIC
-// 33: SecretWrap(String = 11) -> OUTER_SECRET
-// 34: Struct AccountProfile { username: String (11), api_key: 33, nick: String? (11|0x8000), opt_key: 33|0x8000 } -> CONTAINS_SECRET
-// 35: SecretWrap(Point = 32) -> OUTER_SECRET
-// 36: SecretWrap(Point? = 32|0x8000) -> OUTER_SECRET
-// 37: SecretWrap(Number = 3) -> OUTER_SECRET
-// 38: SecretWrap(Number? = 3|0x8000) -> OUTER_SECRET
-// 39: SecretWrap(Int = 1) -> OUTER_SECRET
-// 40: SecretWrap(Int? = 1|0x8000) -> OUTER_SECRET
-// 41: SecretWrap(Bool = 0) -> OUTER_SECRET
-// 42: SecretWrap(AccountProfile = 34) -> OUTER_SECRET
-// 43: SecretWrap(AccountProfile? = 34|0x8000) -> OUTER_SECRET
-// 44: SecretWrap(String? = 11|0x8000) -> OUTER_SECRET
-// 45: SecretWrap(RichSpan = 12) -> OUTER_SECRET
-// 46: SecretWrap(RichText = 13) -> OUTER_SECRET
-// 47: List<RichSpan (12)> -> PUBLIC
-// 48: List<SecretWrap(RichSpan) = 45> -> CONTAINS_SECRET
-// 49: List<Int (1)> -> PUBLIC
-// 50: Enum AuthEvent { PublicNote(0: String), SecretLogin(1: Secret<String>), UnitIdle(300), BigPayload(301: String) } -> CONTAINS_SECRET
-// 51: SecretWrap(List<Int> = 49) -> OUTER_SECRET
-// 52: SecretWrap(List<Int>? = 49|0x8000) -> OUTER_SECRET
-// 53: SecretWrap(List<RichSpan>? = 47|0x8000) -> OUTER_SECRET
+// 32: Struct Point { x: Number (3), y: Number (3) }
+// 34: Struct AccountProfile { username: String (11), label: String (11), nick: String? (11|0x8000), opt_label: String? (11|0x8000) }
+// 47: List<RichSpan (12)>
+// 49: List<Int (1)>
+// 50: Enum AuthEvent { PublicNote(0: String), Login(1: String), UnitIdle(300), BigPayload(301: String) }
 
 const TY_POINT: u16 = 32;
-const TY_SEC_STRING: u16 = 33;
 const TY_ACCOUNT: u16 = 34;
-const TY_SEC_POINT: u16 = 35;
-const TY_SEC_OPT_POINT: u16 = 36;
-const TY_SEC_NUMBER: u16 = 37;
-const TY_SEC_OPT_NUMBER: u16 = 38;
-const TY_SEC_INT: u16 = 39;
-const TY_SEC_OPT_INT: u16 = 40;
-const TY_SEC_BOOL: u16 = 41;
-const TY_SEC_ACCOUNT: u16 = 42;
-const TY_SEC_OPT_ACCOUNT: u16 = 43;
-const TY_SEC_OPT_STRING: u16 = 44;
-const TY_SEC_RICH_SPAN: u16 = 45;
-const TY_SEC_RICH_TEXT: u16 = 46;
 const TY_LIST_RICH_SPAN: u16 = 47;
-const TY_LIST_SEC_RICH_SPAN: u16 = 48;
 const TY_LIST_INT: u16 = 49;
 const TY_AUTH_EVENT: u16 = 50;
-const TY_SEC_LIST_INT: u16 = 51;
-const TY_SEC_OPT_LIST_INT: u16 = 52;
-const TY_SEC_OPT_LIST_RICH_SPAN: u16 = 53;
 const TY_GRADIENT_STOP: u16 = 54;
 const TY_GRADIENT_STOPS: u16 = 55;
 const TY_CENTER: u16 = 56;
@@ -403,31 +372,6 @@ const TY_KEY_LOCALE: u16 = 59;
 const TY_LIST_ACCOUNT: u16 = 60;
 const TY_TABLE: u16 = 61;
 
-fn fixture_unwrap_secret(ty: u16) -> Option<u16> {
-    if (ty & NULLABLE_TYPE_BIT) != 0 {
-        return None;
-    }
-    match ty {
-        TY_SEC_STRING => Some(TY_STRING_ID),
-        TY_SEC_POINT => Some(TY_POINT),
-        TY_SEC_OPT_POINT => Some(TY_POINT | NULLABLE_TYPE_BIT),
-        TY_SEC_NUMBER => Some(TY_NUMBER_ID),
-        TY_SEC_OPT_NUMBER => Some(TY_NUMBER_ID | NULLABLE_TYPE_BIT),
-        TY_SEC_INT => Some(TY_INT_ID),
-        TY_SEC_OPT_INT => Some(TY_INT_ID | NULLABLE_TYPE_BIT),
-        TY_SEC_BOOL => Some(TY_BOOL_ID),
-        TY_SEC_ACCOUNT => Some(TY_ACCOUNT),
-        TY_SEC_OPT_ACCOUNT => Some(TY_ACCOUNT | NULLABLE_TYPE_BIT),
-        TY_SEC_OPT_STRING => Some(TY_STRING_ID | NULLABLE_TYPE_BIT),
-        TY_SEC_RICH_SPAN => Some(TY_RICH_SPAN_ID),
-        TY_SEC_RICH_TEXT => Some(TY_RICH_TEXT_ID),
-        TY_SEC_LIST_INT => Some(TY_LIST_INT),
-        TY_SEC_OPT_LIST_INT => Some(TY_LIST_INT | NULLABLE_TYPE_BIT),
-        TY_SEC_OPT_LIST_RICH_SPAN => Some(TY_LIST_RICH_SPAN | NULLABLE_TYPE_BIT),
-        _ => None,
-    }
-}
-
 fn fixture_nominal_kind(ty: u16) -> Option<NominalTypeKind> {
     if (ty & NULLABLE_TYPE_BIT) != 0 || ty < FIRST_NOMINAL_TYPE_ID {
         return None;
@@ -435,59 +379,11 @@ fn fixture_nominal_kind(ty: u16) -> Option<NominalTypeKind> {
     match ty {
         TY_TABLE => Some(NominalTypeKind::KeyedTable),
         TY_POINT | TY_ACCOUNT => Some(NominalTypeKind::Struct),
-        TY_LIST_RICH_SPAN
-        | TY_LIST_SEC_RICH_SPAN
-        | TY_LIST_INT
-        | TY_LIST_ACCOUNT
-        | TY_GRADIENT_STOPS
-        | TY_KEY_LABELS => Some(NominalTypeKind::List),
+        TY_LIST_RICH_SPAN | TY_LIST_INT | TY_LIST_ACCOUNT | TY_GRADIENT_STOPS | TY_KEY_LABELS => {
+            Some(NominalTypeKind::List)
+        }
         TY_GRADIENT_STOP | TY_CENTER | TY_KEY_PAIR | TY_KEY_LOCALE => Some(NominalTypeKind::Tuple),
         TY_AUTH_EVENT => Some(NominalTypeKind::Enum),
-        TY_SEC_STRING
-        | TY_SEC_POINT
-        | TY_SEC_OPT_POINT
-        | TY_SEC_NUMBER
-        | TY_SEC_OPT_NUMBER
-        | TY_SEC_INT
-        | TY_SEC_OPT_INT
-        | TY_SEC_BOOL
-        | TY_SEC_ACCOUNT
-        | TY_SEC_OPT_ACCOUNT
-        | TY_SEC_OPT_STRING
-        | TY_SEC_RICH_SPAN
-        | TY_SEC_RICH_TEXT
-        | TY_SEC_LIST_INT
-        | TY_SEC_OPT_LIST_INT
-        | TY_SEC_OPT_LIST_RICH_SPAN => Some(NominalTypeKind::SecretWrap),
-        _ => None,
-    }
-}
-
-fn fixture_nominal_taint(base_ty: u16) -> Option<u8> {
-    match base_ty {
-        TY_TABLE | TY_POINT | TY_LIST_RICH_SPAN | TY_LIST_INT | TY_GRADIENT_STOP
-        | TY_GRADIENT_STOPS | TY_CENTER | TY_KEY_PAIR | TY_KEY_LABELS | TY_KEY_LOCALE => {
-            Some(TAINT_PUBLIC)
-        }
-        TY_ACCOUNT | TY_LIST_ACCOUNT | TY_LIST_SEC_RICH_SPAN | TY_AUTH_EVENT => {
-            Some(TAINT_CONTAINS_SECRET)
-        }
-        TY_SEC_STRING
-        | TY_SEC_POINT
-        | TY_SEC_OPT_POINT
-        | TY_SEC_NUMBER
-        | TY_SEC_OPT_NUMBER
-        | TY_SEC_INT
-        | TY_SEC_OPT_INT
-        | TY_SEC_BOOL
-        | TY_SEC_ACCOUNT
-        | TY_SEC_OPT_ACCOUNT
-        | TY_SEC_OPT_STRING
-        | TY_SEC_RICH_SPAN
-        | TY_SEC_RICH_TEXT
-        | TY_SEC_LIST_INT
-        | TY_SEC_OPT_LIST_INT
-        | TY_SEC_OPT_LIST_RICH_SPAN => Some(TAINT_OUTER_SECRET),
         _ => None,
     }
 }
@@ -496,8 +392,7 @@ fn fixture_coarse_ty(ty: u16) -> Option<u8> {
     if ty == TY_NULL_LITERAL {
         return Some(15);
     }
-    let s1 = ty & !NULLABLE_TYPE_BIT;
-    let base = fixture_unwrap_secret(s1).unwrap_or(s1) & !NULLABLE_TYPE_BIT;
+    let base = ty & !NULLABLE_TYPE_BIT;
     if base < FIRST_NOMINAL_TYPE_ID {
         builtin_coarse_ty(base)
     } else {
@@ -507,7 +402,6 @@ fn fixture_coarse_ty(ty: u16) -> Option<u8> {
             | NominalTypeKind::Tuple
             | NominalTypeKind::List
             | NominalTypeKind::KeyedTable => Some(14),
-            NominalTypeKind::SecretWrap => None,
         }
     }
 }
@@ -530,10 +424,6 @@ impl DagTypeTable for FixtureTypes {
         fixture_nominal_kind(ty)
     }
 
-    fn inherent(&self, ty: u16) -> Option<u8> {
-        fixture_nominal_taint(ty)
-    }
-
     fn coarse(&self, ty: u16) -> Option<u8> {
         fixture_coarse_ty(ty)
     }
@@ -550,11 +440,6 @@ impl DagTypeTable for FixtureTypes {
     }
 
     fn child(&self, ty: u16, slot: u16) -> Option<u16> {
-        if slot == 0
-            && let Some(inner) = fixture_unwrap_secret(ty)
-        {
-            return Some(inner);
-        }
         match (ty, slot) {
             (TY_TABLE, 0) => Some(TY_U64_ID),
             (TY_TABLE, 1) => Some(TY_STRING_ID),
@@ -562,25 +447,17 @@ impl DagTypeTable for FixtureTypes {
             (TY_KEY_PAIR, 0 | 1) | (TY_KEY_LOCALE, 0) => Some(TY_STRING_ID),
             (TY_KEY_LOCALE, 1) => Some(TY_KEY_LABELS),
             (TY_KEY_LABELS, 0) => Some(TY_KEY_PAIR),
-            (TY_ACCOUNT, 0) => Some(TY_STRING_ID),
-            (TY_ACCOUNT, 1) => Some(TY_SEC_STRING),
-            (TY_ACCOUNT, 2) => Some(TY_STRING_ID | NULLABLE_TYPE_BIT),
-            (TY_ACCOUNT, 3) => Some(TY_SEC_STRING | NULLABLE_TYPE_BIT),
+            (TY_ACCOUNT, 0 | 1) => Some(TY_STRING_ID),
+            (TY_ACCOUNT, 2 | 3) => Some(TY_STRING_ID | NULLABLE_TYPE_BIT),
             (TY_LIST_RICH_SPAN, _) => Some(TY_RICH_SPAN_ID),
-            (TY_LIST_SEC_RICH_SPAN, _) => Some(TY_SEC_RICH_SPAN),
             (TY_LIST_INT, _) => Some(TY_INT_ID),
             (TY_LIST_ACCOUNT, _) => Some(TY_ACCOUNT),
-            (TY_AUTH_EVENT, 0 | 301) => Some(TY_STRING_ID),
-            (TY_AUTH_EVENT, 1) => Some(TY_SEC_STRING),
+            (TY_AUTH_EVENT, 0 | 1 | 301) => Some(TY_STRING_ID),
             (TY_GRADIENT_STOPS, 0) => Some(TY_GRADIENT_STOP),
             (TY_GRADIENT_STOP, 0) => Some(TY_COLOR_ID),
             (TY_GRADIENT_STOP, 1) | (TY_CENTER, 0 | 1) => Some(TY_RATIO_ID),
             _ => None,
         }
-    }
-
-    fn secret_of(&self, inner: u16) -> Option<u16> {
-        (TY_POINT..=TY_SEC_OPT_LIST_RICH_SPAN).find(|&ty| fixture_unwrap_secret(ty) == Some(inner))
     }
 }
 
@@ -619,7 +496,7 @@ fn enc_op(
     b
 }
 
-fn run_app_dag(ops: &[[u8; 8]], exp_ty: u16, exp_taint: u8) -> Result<(), LoadError> {
+fn run_app_dag(ops: &[[u8; 8]], exp_ty: u16) -> Result<(), LoadError> {
     let mut raw = Vec::with_capacity(ops.len() * 8);
     for op in ops {
         raw.extend_from_slice(op);
@@ -631,7 +508,6 @@ fn run_app_dag(ops: &[[u8; 8]], exp_ty: u16, exp_taint: u8) -> Result<(), LoadEr
             owner_kind: DagOwnerKind::AppComponent,
             allow_mod_hdr_headroom: false,
             expected_result_ty_id: exp_ty,
-            expected_result_taint: exp_taint,
         },
         &FixtureTypes,
         fixture_source_ty,
@@ -648,7 +524,6 @@ fn verify_mod_override(ops: &[[u8; 8]], result: u16) -> Result<(), LoadError> {
             owner_kind: DagOwnerKind::ModOverride,
             allow_mod_hdr_headroom: true,
             expected_result_ty_id: result,
-            expected_result_taint: TAINT_PUBLIC,
         },
         &FixtureTypes,
         fixture_source_ty,
@@ -677,7 +552,6 @@ fn mod_environment_loads_are_limited_to_accessibility_preferences_without_hdr_gr
                 owner_kind: DagOwnerKind::ModOverride,
                 allow_mod_hdr_headroom: false,
                 expected_result_ty_id: TY_BOOL_ID,
-                expected_result_taint: TAINT_PUBLIC,
             },
             &FixtureTypes,
             fixture_source_ty,
@@ -707,7 +581,7 @@ fn mod_environment_loads_are_limited_to_accessibility_preferences_without_hdr_gr
 }
 
 #[test]
-fn key_chord_requires_public_typed_registers_and_an_app_component() {
+fn key_chord_requires_typed_registers_and_an_app_component() {
     assert_eq!(OP_KEY_CHORD, 0x23);
     let result = TY_STRING_ID | NULLABLE_TYPE_BIT;
     let constant = |ty| enc_op(OP_CONST_SCALAR, false, false, false, ty, ty, 0, 0);
@@ -716,7 +590,7 @@ fn key_chord_requires_public_typed_registers_and_an_app_component() {
     let chord = |mode| enc_op(OP_KEY_CHORD, true, true, false, result, 0, 1, mode);
     for mode in [0, 1] {
         let ops = [hint, command, chord(mode)];
-        assert_eq!(run_app_dag(&ops, result, TAINT_PUBLIC), Ok(()));
+        assert_eq!(run_app_dag(&ops, result), Ok(()));
         assert_eq!(
             verify_mod_override(&ops, result),
             Err(LoadError::ModForbiddenBinarySection)
@@ -726,10 +600,7 @@ fn key_chord_requires_public_typed_registers_and_an_app_component() {
     for mask in [0, 1, 2, 4, 5, 6, 7] {
         let mut op = chord(0);
         op[1] = (op[1] & !7) | mask;
-        assert_eq!(
-            run_app_dag(&[hint, command, op], result, TAINT_PUBLIC),
-            invalid
-        );
+        assert_eq!(run_app_dag(&[hint, command, op], result), invalid);
     }
     let load = |ty| enc_op(OP_LOAD_EXTERN, false, false, false, ty, ty, 0, 0);
     for ops in [
@@ -737,14 +608,12 @@ fn key_chord_requires_public_typed_registers_and_an_app_component() {
         [hint, command, chord(u16::MAX)],
         [command, hint, chord(0)],
         [hint, hint, chord(0)],
-        [load(TY_SEC_STRING), command, chord(0)],
-        [hint, load(TY_SEC_BOOL), chord(1)],
         [load(result), command, chord(1)],
     ] {
-        assert_eq!(run_app_dag(&ops, result, TAINT_PUBLIC), invalid);
+        assert_eq!(run_app_dag(&ops, result), invalid);
     }
     let spoken = enc_op(OP_KEY_CHORD, true, true, true, result, 0, 1, 2);
-    let speech = |ty| run_app_dag(&[hint, command, load(ty), spoken], result, TAINT_PUBLIC);
+    let speech = |ty| run_app_dag(&[hint, command, load(ty), spoken], result);
     assert_eq!(speech(TY_KEY_LOCALE), Ok(()));
     for ty in [
         TY_KEY_PAIR,
@@ -773,7 +642,7 @@ fn bounded_lookup_is_verified_for_its_register_mask_exact_types_and_owner() {
     let lookup = |result, field| enc_op(OP_BOUNDED_LOOKUP, true, false, true, result, 0, field, 1);
     let contains = lookup(TY_BOOL_ID, LOOKUP_CONTAINS);
     let ops = [list, constant(TY_INT_ID), contains];
-    assert_eq!(run_app_dag(&ops, TY_BOOL_ID, TAINT_PUBLIC), Ok(()));
+    assert_eq!(run_app_dag(&ops, TY_BOOL_ID), Ok(()));
     for (role, owner_kind, error) in [
         (
             BundleRole::App,
@@ -799,7 +668,6 @@ fn bounded_lookup_is_verified_for_its_register_mask_exact_types_and_owner() {
                     owner_kind,
                     allow_mod_hdr_headroom: false,
                     expected_result_ty_id: TY_BOOL_ID,
-                    expected_result_taint: TAINT_PUBLIC,
                 },
                 &FixtureTypes,
                 fixture_source_ty,
@@ -817,8 +685,6 @@ fn bounded_lookup_is_verified_for_its_register_mask_exact_types_and_owner() {
             constant(TY_INT_ID),
             contains,
         ],
-        [load(TY_SEC_LIST_INT), constant(TY_INT_ID), contains],
-        [list, load(TY_SEC_INT), contains],
         [list, load(TY_INT_ID | NULLABLE_TYPE_BIT), contains],
         [
             list,
@@ -849,31 +715,19 @@ fn bounded_lookup_is_verified_for_its_register_mask_exact_types_and_owner() {
             ),
         ],
     ] {
-        assert_eq!(run_app_dag(&ops, TY_BOOL_ID, TAINT_PUBLIC), invalid);
+        assert_eq!(run_app_dag(&ops, TY_BOOL_ID), invalid);
     }
 
     let result = TY_ACCOUNT | NULLABLE_TYPE_BIT;
     let records = load(TY_LIST_ACCOUNT);
     let string = constant(TY_STRING_ID);
     assert_eq!(
-        run_app_dag(
-            &[records, string, lookup(result, 0)],
-            result,
-            TAINT_CONTAINS_SECRET
-        ),
+        run_app_dag(&[records, string, lookup(result, 0)], result),
         Ok(())
     );
-    assert_eq!(
-        run_app_dag(&[records, string, lookup(result, 0)], result, TAINT_PUBLIC),
-        invalid
-    );
-    for (key, field) in [(load(TY_SEC_STRING), 1), (string, 2), (string, 4)] {
+    for (key, field) in [(string, 2), (string, 4)] {
         assert_eq!(
-            run_app_dag(
-                &[records, key, lookup(result, field)],
-                result,
-                TAINT_CONTAINS_SECRET
-            ),
+            run_app_dag(&[records, key, lookup(result, field)], result),
             invalid
         );
     }
@@ -884,14 +738,14 @@ fn env_shortcut_slot_is_bool_and_ends_the_host_table() {
     let field = AuthoringSchema::query_field(QueryRoot::Env, "shortcut_uses_command").unwrap();
     assert_eq!((field.slot, field.type_id), (8, TY_BOOL_ID));
     let load = |slot| enc_op(OP_LOAD_TOKEN, false, false, false, TY_BOOL_ID, 1, slot, 0);
-    assert_eq!(run_app_dag(&[load(8)], TY_BOOL_ID, TAINT_PUBLIC), Ok(()));
+    assert_eq!(run_app_dag(&[load(8)], TY_BOOL_ID), Ok(()));
     assert_eq!(
         verify_mod_override(&[load(8)], TY_BOOL_ID),
         Err(LoadError::ModPolicyOrBoundsViolation)
     );
     for slot in [7, 9, u16::MAX] {
         assert_eq!(
-            run_app_dag(&[load(slot)], TY_BOOL_ID, TAINT_PUBLIC),
+            run_app_dag(&[load(slot)], TY_BOOL_ID),
             Err(LoadError::InvalidExprDagTopology)
         );
     }
@@ -905,7 +759,7 @@ fn scroll_queries_accept_only_two_immediate_axes_in_an_app_component() {
     ] {
         let load = |axis| enc_op(opcode, false, false, false, ty, axis, 0, 0);
         for axis in [0, 1] {
-            assert_eq!(run_app_dag(&[load(axis)], ty, TAINT_PUBLIC), Ok(()));
+            assert_eq!(run_app_dag(&[load(axis)], ty), Ok(()));
         }
         for op in [
             load(2),
@@ -927,12 +781,12 @@ fn scroll_queries_accept_only_two_immediate_axes_in_an_app_component() {
             },
         ] {
             assert_eq!(
-                run_app_dag(&[op], ty, TAINT_PUBLIC),
+                run_app_dag(&[op], ty),
                 Err(LoadError::InvalidExprDagTopology)
             );
         }
         assert_eq!(
-            run_app_dag(&[load(0)], TY_LENGTH_ID, TAINT_PUBLIC),
+            run_app_dag(&[load(0)], TY_LENGTH_ID),
             Err(LoadError::InvalidExprDagTopology)
         );
         assert!(
@@ -943,7 +797,6 @@ fn scroll_queries_accept_only_two_immediate_axes_in_an_app_component() {
                     owner_kind: DagOwnerKind::ModOverride,
                     allow_mod_hdr_headroom: false,
                     expected_result_ty_id: ty,
-                    expected_result_taint: TAINT_PUBLIC,
                 },
                 &FixtureTypes,
                 fixture_source_ty,
@@ -1028,7 +881,7 @@ fn rich_span_requires_base_register_and_zeroed_unused_operands() {
         ),
     ] {
         ops[3] = enc_op(OP_RICH_SPAN, a, b, c, TY_RICH_SPAN_ID, 0, arg_b, arg_c);
-        assert_eq!(run_app_dag(&ops, TY_RICH_SPAN_ID, TAINT_PUBLIC), expected);
+        assert_eq!(run_app_dag(&ops, TY_RICH_SPAN_ID), expected);
     }
 }
 
@@ -1061,7 +914,7 @@ fn scalar_modes_are_checked_by_the_standalone_verifier() {
             b,
             c,
         ));
-        run_app_dag(&ops, result, TAINT_PUBLIC)
+        run_app_dag(&ops, result)
     };
     let invalid = Err(LoadError::InvalidExprDagTopology);
     for (opcode, inputs, args, result, expected) in [
@@ -1292,382 +1145,84 @@ fn scalar_modes_are_checked_by_the_standalone_verifier() {
 }
 
 #[test]
-fn p0_1_secret_field_projection_and_optional_chain() {
-    assert_eq!(
-        run_app_dag(
-            &[
-                enc_op(
-                    OP_LOAD_EXTERN,
-                    false,
-                    false,
-                    false,
-                    TY_SEC_POINT,
-                    TY_SEC_POINT,
-                    0,
-                    0
-                ),
-                enc_op(
-                    OP_FIELD_OR_TUPLE_GET,
-                    true,
-                    false,
-                    false,
-                    TY_SEC_NUMBER,
-                    0,
-                    0,
-                    TY_SEC_NUMBER
-                ),
-            ],
-            TY_SEC_NUMBER,
-            TAINT_OUTER_SECRET,
+fn retired_opcode_0x1f_and_secret_wrap_kind_are_rejected() {
+    assert_eq!(NominalTypeKind::from_u8(4), None);
+
+    // Retired opcode 0x1F is rejected across all four DagOwnerKinds.
+    let ops = [
+        enc_op(
+            OP_CONST_SCALAR,
+            false,
+            false,
+            false,
+            TY_STRING_ID,
+            TY_STRING_ID,
+            0,
+            0,
         ),
-        Ok(())
-    );
-    assert_eq!(
-        run_app_dag(
-            &[
-                enc_op(
-                    OP_LOAD_EXTERN,
-                    false,
-                    false,
-                    false,
-                    TY_SEC_OPT_POINT,
-                    TY_SEC_OPT_POINT,
-                    0,
-                    0
-                ),
-                enc_op(
-                    OP_FIELD_OR_TUPLE_GET,
-                    true,
-                    false,
-                    false,
-                    TY_SEC_OPT_NUMBER,
-                    0,
-                    0,
-                    TY_SEC_OPT_NUMBER
-                ),
-            ],
-            TY_SEC_OPT_NUMBER,
-            TAINT_OUTER_SECRET,
+        enc_op(0x1F, true, false, false, TY_STRING_ID, 0, TY_STRING_ID, 0),
+    ];
+    for (role, owner_kind, expected) in [
+        (
+            BundleRole::Mod,
+            DagOwnerKind::ModOverride,
+            LoadError::ModForbiddenBinarySection,
         ),
-        Ok(())
-    );
-    assert_eq!(
-        run_app_dag(
-            &[
-                enc_op(
-                    OP_LOAD_EXTERN,
-                    false,
-                    false,
-                    false,
-                    TY_SEC_ACCOUNT,
-                    TY_SEC_ACCOUNT,
-                    0,
-                    0
-                ),
-                enc_op(
-                    OP_FIELD_OR_TUPLE_GET,
-                    true,
-                    false,
-                    false,
-                    TY_SEC_STRING,
-                    0,
-                    1,
-                    TY_SEC_STRING
-                ),
-            ],
-            TY_SEC_STRING,
-            TAINT_OUTER_SECRET,
+        (
+            BundleRole::Mod,
+            DagOwnerKind::ModSkin,
+            LoadError::ModForbiddenBinarySection,
         ),
-        Ok(())
-    );
-    assert_eq!(
-        run_app_dag(
-            &[
-                enc_op(
-                    OP_LOAD_EXTERN,
-                    false,
-                    false,
-                    false,
-                    TY_SEC_ACCOUNT,
-                    TY_SEC_ACCOUNT,
-                    0,
-                    0
-                ),
-                enc_op(
-                    OP_FIELD_OR_TUPLE_GET,
-                    true,
-                    false,
-                    false,
-                    TY_SEC_OPT_STRING,
-                    0,
-                    3,
-                    TY_SEC_OPT_STRING
-                ),
-            ],
-            TY_SEC_OPT_STRING,
-            TAINT_OUTER_SECRET,
+        (
+            BundleRole::App,
+            DagOwnerKind::AppSkin,
+            LoadError::InvalidExprDagTopology,
         ),
-        Ok(())
-    );
-    assert_eq!(
-        run_app_dag(
-            &[
-                enc_op(
-                    OP_LOAD_EXTERN,
-                    false,
-                    false,
-                    false,
-                    TY_SEC_OPT_ACCOUNT,
-                    TY_SEC_OPT_ACCOUNT,
-                    0,
-                    0
-                ),
-                enc_op(
-                    OP_FIELD_OR_TUPLE_GET,
-                    true,
-                    false,
-                    false,
-                    TY_SEC_OPT_STRING,
-                    0,
-                    3,
-                    TY_SEC_OPT_STRING
-                ),
-            ],
-            TY_SEC_OPT_STRING,
-            TAINT_OUTER_SECRET,
+        (
+            BundleRole::App,
+            DagOwnerKind::AppComponent,
+            LoadError::InvalidExprDagTopology,
         ),
-        Ok(())
-    );
-    assert_eq!(
-        run_app_dag(
-            &[
-                enc_op(
-                    OP_LOAD_EXTERN,
-                    false,
-                    false,
-                    false,
-                    TY_SEC_POINT,
-                    TY_SEC_POINT,
-                    0,
-                    0
-                ),
-                enc_op(
-                    OP_FIELD_OR_TUPLE_GET,
-                    true,
-                    false,
-                    false,
-                    TY_NUMBER_ID,
-                    0,
-                    0,
-                    0
-                ),
-            ],
-            TY_NUMBER_ID,
-            TAINT_PUBLIC,
-        ),
-        Err(LoadError::InvalidExprDagTopology)
-    );
-    assert_eq!(
-        run_app_dag(
-            &[
-                enc_op(
-                    OP_LOAD_EXTERN,
-                    false,
-                    false,
-                    false,
-                    TY_SEC_OPT_POINT,
-                    TY_SEC_OPT_POINT,
-                    0,
-                    0
-                ),
-                enc_op(
-                    OP_FIELD_OR_TUPLE_GET,
-                    true,
-                    false,
-                    false,
-                    TY_SEC_NUMBER,
-                    0,
-                    0,
-                    TY_SEC_NUMBER
-                ),
-            ],
-            TY_SEC_NUMBER,
-            TAINT_OUTER_SECRET,
-        ),
-        Err(LoadError::InvalidExprDagTopology)
-    );
+    ] {
+        assert_eq!(
+            verify_single_flat_expr_dag(
+                ops.as_flattened(),
+                DagVerification {
+                    role,
+                    owner_kind,
+                    allow_mod_hdr_headroom: false,
+                    expected_result_ty_id: TY_STRING_ID,
+                },
+                &FixtureTypes,
+                fixture_source_ty,
+                |_, _, _, _| None,
+            ),
+            Err(expected),
+            "{role:?} {owner_kind:?}"
+        );
+    }
+
+    // Both retired extern flags (0x0002 and 0x0004) are rejected by HostBus verification.
+    for retired_flag in [0x0002u16, 0x0004u16, 0x0002 | 0x0004] {
+        let mut bus = vec![0u8; HOST_BUS_HEADER_LEN + HOST_BUS_RECORD_LEN];
+        bus[0..4].copy_from_slice(&1u32.to_le_bytes()); // extern_count = 1
+        let rec = HOST_BUS_HEADER_LEN;
+        bus[rec..rec + 8].copy_from_slice(&blake3_64(b"host.token").to_le_bytes());
+        bus[rec + 8..rec + 16].copy_from_slice(&blake3_64(b"String").to_le_bytes());
+        bus[rec + 16..rec + 20].copy_from_slice(&0u32.to_le_bytes()); // slot_id
+        bus[rec + 20..rec + 24].copy_from_slice(&16u32.to_le_bytes()); // byte_size
+        bus[rec + 24..rec + 26].copy_from_slice(&8u16.to_le_bytes()); // byte_align
+        bus[rec + 26..rec + 28].copy_from_slice(&retired_flag.to_le_bytes());
+        assert_eq!(
+            verify_host_bus_bindings(&bus),
+            Err(LoadError::InvalidHeaderOrDigest),
+            "retired extern flag {retired_flag:#06x}"
+        );
+    }
 }
 
 #[test]
-fn p0_1_op_wrap_secret_coalesce_and_monadic_lift() {
-    let opt_sec_str = TY_SEC_STRING | NULLABLE_TYPE_BIT;
-    assert_eq!(
-        run_app_dag(
-            &[
-                enc_op(
-                    OP_LOAD_EXTERN,
-                    false,
-                    false,
-                    false,
-                    opt_sec_str,
-                    opt_sec_str,
-                    0,
-                    0
-                ),
-                enc_op(OP_IS_NULL, true, false, false, TY_BOOL_ID, 0, 0, 0),
-                enc_op(OP_BRANCH_FALSE, true, false, false, 0, 1, 2, 1),
-                enc_op(
-                    OP_CONST_SCALAR,
-                    false,
-                    false,
-                    false,
-                    TY_STRING_ID,
-                    TY_STRING_ID,
-                    0,
-                    0
-                ),
-                enc_op(
-                    OP_WRAP_SECRET,
-                    true,
-                    false,
-                    false,
-                    TY_SEC_STRING,
-                    3,
-                    TY_SEC_STRING,
-                    0
-                ),
-                enc_op(OP_UNWRAP_OPT, true, false, false, TY_SEC_STRING, 0, 0, 0),
-                enc_op(OP_PHI_MERGE, true, true, false, TY_SEC_STRING, 4, 5, 2),
-            ],
-            TY_SEC_STRING,
-            TAINT_OUTER_SECRET,
-        ),
-        Ok(())
-    );
-    let opt_sec_num = TY_SEC_NUMBER | NULLABLE_TYPE_BIT;
-    assert_eq!(
-        run_app_dag(
-            &[
-                enc_op(
-                    OP_LOAD_EXTERN,
-                    false,
-                    false,
-                    false,
-                    opt_sec_num,
-                    opt_sec_num,
-                    0,
-                    0
-                ),
-                enc_op(
-                    OP_WRAP_SECRET,
-                    true,
-                    false,
-                    false,
-                    TY_SEC_OPT_NUMBER,
-                    0,
-                    TY_SEC_OPT_NUMBER,
-                    0
-                ),
-            ],
-            TY_SEC_OPT_NUMBER,
-            TAINT_OUTER_SECRET,
-        ),
-        Ok(())
-    );
-    assert_eq!(
-        run_app_dag(
-            &[
-                enc_op(
-                    OP_LOAD_EXTERN,
-                    false,
-                    false,
-                    false,
-                    TY_SEC_STRING,
-                    TY_SEC_STRING,
-                    0,
-                    0
-                ),
-                enc_op(
-                    OP_WRAP_SECRET,
-                    true,
-                    false,
-                    false,
-                    TY_SEC_STRING,
-                    0,
-                    TY_SEC_STRING,
-                    0
-                ),
-            ],
-            TY_SEC_STRING,
-            TAINT_OUTER_SECRET,
-        ),
-        Err(LoadError::InvalidExprDagTopology)
-    );
-}
-
-#[test]
-fn p0_1_eq_ne_cmp_double_strip_nullable() {
-    let opt_sec_int = TY_SEC_INT | NULLABLE_TYPE_BIT;
-    assert_eq!(
-        run_app_dag(
-            &[
-                enc_op(
-                    OP_LOAD_EXTERN,
-                    false,
-                    false,
-                    false,
-                    opt_sec_int,
-                    opt_sec_int,
-                    0,
-                    0
-                ),
-                enc_op(
-                    OP_CONST_SCALAR,
-                    false,
-                    false,
-                    false,
-                    TY_INT_ID,
-                    TY_INT_ID,
-                    0,
-                    0
-                ),
-                enc_op(OP_EQ_NE_CMP, true, true, false, TY_SEC_BOOL, 0, 1, 0),
-            ],
-            TY_SEC_BOOL,
-            TAINT_OUTER_SECRET,
-        ),
-        Ok(())
-    );
-    assert_eq!(
-        run_app_dag(
-            &[
-                enc_op(
-                    OP_LOAD_EXTERN,
-                    false,
-                    false,
-                    false,
-                    opt_sec_int,
-                    opt_sec_int,
-                    0,
-                    0
-                ),
-                enc_op(
-                    OP_LOAD_EXTERN,
-                    false,
-                    false,
-                    false,
-                    TY_SEC_INT,
-                    TY_SEC_INT,
-                    0,
-                    0
-                ),
-                enc_op(OP_EQ_NE_CMP, true, true, false, TY_SEC_BOOL, 0, 1, 1),
-            ],
-            TY_SEC_BOOL,
-            TAINT_OUTER_SECRET,
-        ),
-        Ok(())
-    );
+fn eq_ne_cmp_strips_nullable_for_matching_base_types() {
     let opt_u64 = TY_U64_ID | NULLABLE_TYPE_BIT;
     assert_eq!(
         run_app_dag(
@@ -1686,14 +1241,13 @@ fn p0_1_eq_ne_cmp_double_strip_nullable() {
                 enc_op(OP_EQ_NE_CMP, true, true, false, TY_BOOL_ID, 0, 1, 0),
             ],
             TY_BOOL_ID,
-            TAINT_PUBLIC,
         ),
         Ok(())
     );
 }
 
 #[test]
-fn p0_2_make_composite_laundering_blocked_and_scalar_fallback() {
+fn make_composite_checks_slots_and_rejects_scalar_fallback() {
     assert_eq!(
         run_app_dag(
             &[
@@ -1712,8 +1266,8 @@ fn p0_2_make_composite_laundering_blocked_and_scalar_fallback() {
                     false,
                     false,
                     false,
-                    TY_SEC_STRING,
-                    TY_SEC_STRING,
+                    TY_STRING_ID,
+                    TY_STRING_ID,
                     0,
                     0
                 ),
@@ -1740,7 +1294,6 @@ fn p0_2_make_composite_laundering_blocked_and_scalar_fallback() {
                 enc_op(OP_MAKE_COMPOSITE, true, true, false, TY_ACCOUNT, 2, 3, 2),
             ],
             TY_ACCOUNT,
-            TAINT_CONTAINS_SECRET,
         ),
         Ok(())
     );
@@ -1752,8 +1305,8 @@ fn p0_2_make_composite_laundering_blocked_and_scalar_fallback() {
                     false,
                     false,
                     false,
-                    TY_SEC_STRING,
-                    TY_SEC_STRING,
+                    TY_INT_ID,
+                    TY_INT_ID,
                     0,
                     0
                 ),
@@ -1769,7 +1322,6 @@ fn p0_2_make_composite_laundering_blocked_and_scalar_fallback() {
                 ),
             ],
             TY_ACCOUNT,
-            TAINT_CONTAINS_SECRET,
         ),
         Err(LoadError::InvalidExprDagTopology)
     );
@@ -1798,24 +1350,21 @@ fn p0_2_make_composite_laundering_blocked_and_scalar_fallback() {
                 ),
             ],
             TY_ACCOUNT,
-            TAINT_CONTAINS_SECRET,
         ),
         Err(LoadError::InvalidExprDagTopology)
     );
 }
 
 #[test]
-fn p0_2_type_table_acyclicity_and_fixed_point_taint() {
+fn type_table_enforces_acyclicity() {
     let scene_headers = [
         NominalTypeHeader {
             kind: NominalTypeKind::List,
-            declared_taint: TAINT_PUBLIC,
             child_offset: 0,
             child_count: 1,
         },
         NominalTypeHeader {
             kind: NominalTypeKind::Struct,
-            declared_taint: TAINT_PUBLIC,
             child_offset: 1,
             child_count: 2,
         },
@@ -1830,47 +1379,15 @@ fn p0_2_type_table_acyclicity_and_fixed_point_taint() {
         Ok(())
     );
 
-    let sec_headers = [
-        NominalTypeHeader {
-            kind: NominalTypeKind::SecretWrap,
-            declared_taint: TAINT_OUTER_SECRET,
-            child_offset: 0,
-            child_count: 1,
-        },
-        NominalTypeHeader {
-            kind: NominalTypeKind::List,
-            declared_taint: TAINT_CONTAINS_SECRET,
-            child_offset: 1,
-            child_count: 1,
-        },
-        NominalTypeHeader {
-            kind: NominalTypeKind::Struct,
-            declared_taint: TAINT_CONTAINS_SECRET,
-            child_offset: 2,
-            child_count: 2,
-        },
-    ];
-    let sec_children = [TY_STRING_ID, 34, 32, 33];
-    assert_eq!(
-        verify_type_table(&sec_headers, &sec_children, BundleRole::App),
-        Ok(())
-    );
-    assert_eq!(
-        verify_type_table(&sec_headers, &sec_children, BundleRole::Mod),
-        Err(LoadError::ModForbiddenBinarySection)
-    );
-
     // Value-type cycle rejected
     let cycle_headers = [
         NominalTypeHeader {
             kind: NominalTypeKind::Struct,
-            declared_taint: TAINT_PUBLIC,
             child_offset: 0,
             child_count: 1,
         },
         NominalTypeHeader {
             kind: NominalTypeKind::Struct,
-            declared_taint: TAINT_PUBLIC,
             child_offset: 1,
             child_count: 1,
         },
@@ -1879,47 +1396,20 @@ fn p0_2_type_table_acyclicity_and_fixed_point_taint() {
         verify_type_table(&cycle_headers, &[33, 32], BundleRole::App),
         Err(LoadError::InvalidHeaderOrDigest)
     );
-
-    // Nested Secret<Secret<String>> rejected (E506)
-    let nested_sec_headers = [
-        NominalTypeHeader {
-            kind: NominalTypeKind::SecretWrap,
-            declared_taint: TAINT_OUTER_SECRET,
-            child_offset: 0,
-            child_count: 1,
-        },
-        NominalTypeHeader {
-            kind: NominalTypeKind::SecretWrap,
-            declared_taint: TAINT_OUTER_SECRET,
-            child_offset: 1,
-            child_count: 1,
-        },
-    ];
-    assert_eq!(
-        verify_type_table(&nested_sec_headers, &[TY_STRING_ID, 32], BundleRole::App),
-        Err(LoadError::InvalidHeaderOrDigest)
-    );
 }
 
 #[test]
-fn p0_3_builtin_type_ids_rich_text_chained_and_op_format() {
+fn builtin_type_ids_rich_text_chained_and_op_format() {
     for id in 0..BUILTIN_TYPE_LIMIT {
         if id == TY_NULL_BASE_ID {
-            assert_eq!(taint_of_type_id(id, &fixture_nominal_taint), None);
-            assert_eq!(
-                taint_of_type_id(id | NULLABLE_TYPE_BIT, &fixture_nominal_taint),
-                Some(TAINT_PUBLIC)
-            );
+            assert!(!is_valid_builtin_base(id));
         } else {
-            assert_eq!(
-                taint_of_type_id(id, &fixture_nominal_taint),
-                Some(TAINT_PUBLIC)
-            );
+            assert!(is_valid_builtin_base(id));
             assert!(builtin_coarse_ty(id).is_some());
         }
     }
     for id in BUILTIN_TYPE_LIMIT..FIRST_NOMINAL_TYPE_ID {
-        assert_eq!(taint_of_type_id(id, &fixture_nominal_taint), None);
+        assert!(!is_valid_builtin_base(id));
     }
 
     assert_eq!(
@@ -1941,18 +1431,18 @@ fn p0_3_builtin_type_ids_rich_text_chained_and_op_format() {
                     false,
                     false,
                     false,
-                    TY_SEC_STRING,
-                    TY_SEC_STRING,
+                    TY_STRING_ID,
+                    TY_STRING_ID,
                     0,
                     0
                 ),
-                enc_op(OP_RICH_SPAN, true, false, false, TY_SEC_RICH_SPAN, 2, 0, 0),
+                enc_op(OP_RICH_SPAN, true, false, false, TY_RICH_SPAN_ID, 2, 0, 0),
                 enc_op(
                     OP_BUILD_RICH_TEXT,
                     false,
                     true,
                     true,
-                    TY_SEC_RICH_TEXT,
+                    TY_RICH_TEXT_ID,
                     0,
                     1,
                     3
@@ -1962,14 +1452,13 @@ fn p0_3_builtin_type_ids_rich_text_chained_and_op_format() {
                     true,
                     true,
                     false,
-                    TY_SEC_RICH_TEXT,
+                    TY_RICH_TEXT_ID,
                     4,
                     1,
                     0
                 ),
             ],
-            TY_SEC_RICH_TEXT,
-            TAINT_OUTER_SECRET,
+            TY_RICH_TEXT_ID,
         ),
         Ok(())
     );
@@ -1991,8 +1480,8 @@ fn p0_3_builtin_type_ids_rich_text_chained_and_op_format() {
                     false,
                     false,
                     false,
-                    TY_SEC_NUMBER,
-                    TY_SEC_NUMBER,
+                    TY_NUMBER_ID,
+                    TY_NUMBER_ID,
                     0,
                     0
                 ),
@@ -2001,14 +1490,13 @@ fn p0_3_builtin_type_ids_rich_text_chained_and_op_format() {
                     true,
                     true,
                     false,
-                    TY_SEC_STRING,
+                    TY_STRING_ID,
                     0,
                     1,
                     FMT_PRECISION_FLAG | 2
                 ),
             ],
-            TY_SEC_STRING,
-            TAINT_OUTER_SECRET,
+            TY_STRING_ID,
         ),
         Ok(())
     );
@@ -2037,14 +1525,13 @@ fn p0_3_builtin_type_ids_rich_text_chained_and_op_format() {
                 ),
             ],
             TY_STRING_ID,
-            TAINT_PUBLIC,
         ),
         Err(LoadError::InvalidExprDagTopology)
     );
 }
 
 #[test]
-fn abi_f1_enum_cross_variant_laundering_blocked_and_u16_variant() {
+fn enum_cross_variant_write_blocked_and_u16_variant() {
     assert_eq!(
         run_app_dag(
             &[enc_op(
@@ -2058,7 +1545,6 @@ fn abi_f1_enum_cross_variant_laundering_blocked_and_u16_variant() {
                 0
             )],
             TY_AUTH_EVENT,
-            TAINT_CONTAINS_SECRET,
         ),
         Ok(())
     );
@@ -2070,8 +1556,8 @@ fn abi_f1_enum_cross_variant_laundering_blocked_and_u16_variant() {
                     false,
                     false,
                     false,
-                    TY_SEC_STRING,
-                    TY_SEC_STRING,
+                    TY_STRING_ID,
+                    TY_STRING_ID,
                     0,
                     0
                 ),
@@ -2087,7 +1573,6 @@ fn abi_f1_enum_cross_variant_laundering_blocked_and_u16_variant() {
                 ),
             ],
             TY_AUTH_EVENT,
-            TAINT_CONTAINS_SECRET,
         ),
         Ok(())
     );
@@ -2116,12 +1601,11 @@ fn abi_f1_enum_cross_variant_laundering_blocked_and_u16_variant() {
                 ),
             ],
             TY_AUTH_EVENT,
-            TAINT_CONTAINS_SECRET,
         ),
         Ok(())
     );
 
-    // Cross-variant Form 4 chained write attack on Enum -> blocked!
+    // Cross-variant Form 4 chained write on Enum -> blocked!
     assert_eq!(
         run_app_dag(
             &[
@@ -2130,8 +1614,8 @@ fn abi_f1_enum_cross_variant_laundering_blocked_and_u16_variant() {
                     false,
                     false,
                     false,
-                    TY_SEC_STRING,
-                    TY_SEC_STRING,
+                    TY_STRING_ID,
+                    TY_STRING_ID,
                     0,
                     0
                 ),
@@ -2168,7 +1652,6 @@ fn abi_f1_enum_cross_variant_laundering_blocked_and_u16_variant() {
                 ),
             ],
             TY_STRING_ID,
-            TAINT_PUBLIC,
         ),
         Err(LoadError::InvalidExprDagTopology)
     );
@@ -2192,8 +1675,8 @@ fn abi_f1_enum_cross_variant_laundering_blocked_and_u16_variant() {
                     false,
                     false,
                     false,
-                    TY_SEC_STRING,
-                    TY_SEC_STRING,
+                    TY_STRING_ID,
+                    TY_STRING_ID,
                     0,
                     0
                 ),
@@ -2209,7 +1692,6 @@ fn abi_f1_enum_cross_variant_laundering_blocked_and_u16_variant() {
                 ),
             ],
             TY_AUTH_EVENT,
-            TAINT_CONTAINS_SECRET,
         ),
         Err(LoadError::InvalidExprDagTopology)
     );
@@ -2228,14 +1710,13 @@ fn abi_f1_enum_cross_variant_laundering_blocked_and_u16_variant() {
                 0
             )],
             TY_POINT,
-            TAINT_PUBLIC,
         ),
         Err(LoadError::InvalidExprDagTopology)
     );
 }
 
 #[test]
-fn abi_f2_secret_inner_nullable_blocked_in_arith_and_list_len() {
+fn nullable_operands_blocked_in_arith_and_list_len() {
     assert_eq!(
         run_app_dag(
             &[
@@ -2244,8 +1725,8 @@ fn abi_f2_secret_inner_nullable_blocked_in_arith_and_list_len() {
                     false,
                     false,
                     false,
-                    TY_SEC_NUMBER,
-                    TY_SEC_NUMBER,
+                    TY_NUMBER_ID,
+                    TY_NUMBER_ID,
                     0,
                     0
                 ),
@@ -2254,14 +1735,13 @@ fn abi_f2_secret_inner_nullable_blocked_in_arith_and_list_len() {
                     true,
                     false,
                     false,
-                    TY_SEC_NUMBER,
+                    TY_NUMBER_ID,
                     0,
                     0,
                     ARITH_NEG
                 ),
             ],
-            TY_SEC_NUMBER,
-            TAINT_OUTER_SECRET,
+            TY_NUMBER_ID,
         ),
         Ok(())
     );
@@ -2273,20 +1753,17 @@ fn abi_f2_secret_inner_nullable_blocked_in_arith_and_list_len() {
                     false,
                     false,
                     false,
-                    TY_SEC_LIST_INT,
-                    TY_SEC_LIST_INT,
+                    TY_LIST_INT,
+                    TY_LIST_INT,
                     0,
                     0
                 ),
-                enc_op(OP_LIST_LEN, true, false, false, TY_SEC_INT, 0, 0, 0),
+                enc_op(OP_LIST_LEN, true, false, false, TY_INT_ID, 0, 0, 0),
             ],
-            TY_SEC_INT,
-            TAINT_OUTER_SECRET,
+            TY_INT_ID,
         ),
         Ok(())
     );
-
-    // Secret<Number?> in OP_PURE_ARITH -> blocked!
     assert_eq!(
         run_app_dag(
             &[
@@ -2295,8 +1772,8 @@ fn abi_f2_secret_inner_nullable_blocked_in_arith_and_list_len() {
                     false,
                     false,
                     false,
-                    TY_SEC_OPT_NUMBER,
-                    TY_SEC_OPT_NUMBER,
+                    TY_NUMBER_ID | NULLABLE_TYPE_BIT,
+                    TY_NUMBER_ID | NULLABLE_TYPE_BIT,
                     0,
                     0
                 ),
@@ -2305,19 +1782,16 @@ fn abi_f2_secret_inner_nullable_blocked_in_arith_and_list_len() {
                     true,
                     false,
                     false,
-                    TY_SEC_NUMBER,
+                    TY_NUMBER_ID,
                     0,
                     0,
                     ARITH_NEG
                 ),
             ],
-            TY_SEC_NUMBER,
-            TAINT_OUTER_SECRET,
+            TY_NUMBER_ID,
         ),
         Err(LoadError::InvalidExprDagTopology)
     );
-
-    // Secret<List<Int>?> in OP_LIST_LEN -> blocked!
     assert_eq!(
         run_app_dag(
             &[
@@ -2326,20 +1800,17 @@ fn abi_f2_secret_inner_nullable_blocked_in_arith_and_list_len() {
                     false,
                     false,
                     false,
-                    TY_SEC_OPT_LIST_INT,
-                    TY_SEC_OPT_LIST_INT,
+                    TY_LIST_INT | NULLABLE_TYPE_BIT,
+                    TY_LIST_INT | NULLABLE_TYPE_BIT,
                     0,
                     0
                 ),
-                enc_op(OP_LIST_LEN, true, false, false, TY_SEC_INT, 0, 0, 0),
+                enc_op(OP_LIST_LEN, true, false, false, TY_INT_ID, 0, 0, 0),
             ],
-            TY_SEC_INT,
-            TAINT_OUTER_SECRET,
+            TY_INT_ID,
         ),
         Err(LoadError::InvalidExprDagTopology)
     );
-
-    // Secret<List<RichSpan>?> in OP_BUILD_RICH_TEXT -> blocked!
     assert_eq!(
         run_app_dag(
             &[
@@ -2348,8 +1819,8 @@ fn abi_f2_secret_inner_nullable_blocked_in_arith_and_list_len() {
                     false,
                     false,
                     false,
-                    TY_SEC_OPT_LIST_RICH_SPAN,
-                    TY_SEC_OPT_LIST_RICH_SPAN,
+                    TY_LIST_RICH_SPAN | NULLABLE_TYPE_BIT,
+                    TY_LIST_RICH_SPAN | NULLABLE_TYPE_BIT,
                     0,
                     0
                 ),
@@ -2358,14 +1829,13 @@ fn abi_f2_secret_inner_nullable_blocked_in_arith_and_list_len() {
                     true,
                     false,
                     false,
-                    TY_SEC_RICH_TEXT,
+                    TY_RICH_TEXT_ID,
                     0,
                     0,
                     0
                 ),
             ],
-            TY_SEC_RICH_TEXT,
-            TAINT_OUTER_SECRET,
+            TY_RICH_TEXT_ID,
         ),
         Err(LoadError::InvalidExprDagTopology)
     );
@@ -2572,15 +2042,14 @@ fn security_and_budget_helpers_are_monotonic() {
 }
 
 #[test]
-fn keyed_table_verifies_layout_taint_and_unit_variants() {
+fn keyed_table_verifies_layout_and_unit_variants() {
     use NominalTypeKind::*;
-    let header = |kind, declared_taint, child_offset, child_count| NominalTypeHeader {
+    let header = |kind, child_offset, child_count| NominalTypeHeader {
         kind,
-        declared_taint,
         child_offset,
         child_count,
     };
-    let table = header(KeyedTable, TAINT_PUBLIC, 0, 2);
+    let table = header(KeyedTable, 0, 2);
     for key in [TY_U64_ID, TY_INT_ID, TY_STRING_ID] {
         verify_type_table(&[table], &[key, TY_STRING_ID], BundleRole::Mod).unwrap();
     }
@@ -2595,28 +2064,16 @@ fn keyed_table_verifies_layout_taint_and_unit_variants() {
     }
     assert!(
         verify_type_table(
-            &[table, header(Tuple, 0, 2, 1)],
+            &[table, header(Tuple, 2, 1)],
             &[TY_INT_ID, 33, TY_INT_ID],
             BundleRole::App
         )
         .is_err()
     );
-    let en = [header(Enum, 0, 0, 1), header(KeyedTable, 0, 1, 2)];
+    let en = [header(Enum, 0, 1), header(KeyedTable, 1, 2)];
     let children = [TY_BOOL_ID, 32, TY_INT_ID];
     verify_type_table_with_units(&en, &children, BundleRole::App, |i, j| (i, j) == (0, 0)).unwrap();
     assert!(verify_type_table_with_units(&en, &children, BundleRole::App, |_, _| false).is_err());
-    let secret = [
-        header(SecretWrap, TAINT_OUTER_SECRET, 0, 1),
-        header(KeyedTable, TAINT_CONTAINS_SECRET, 1, 2),
-    ];
-    let children = [TY_STRING_ID, TY_U64_ID, 32];
-    verify_type_table(&secret, &children, BundleRole::App).unwrap();
-    assert_eq!(
-        verify_type_table(&secret, &children, BundleRole::Mod),
-        Err(LoadError::ModForbiddenBinarySection)
-    );
-    assert!(verify_type_table(&secret, &[TY_STRING_ID, 32, TY_U64_ID], BundleRole::App).is_err());
-    assert!(verify_type_table(&[secret[0], en[1]], &children, BundleRole::App).is_err());
 }
 
 #[test]
@@ -2649,7 +2106,6 @@ fn keyed_lookup_is_pure_and_requires_exact_operands() {
                         owner_kind,
                         allow_mod_hdr_headroom: false,
                         expected_result_ty_id: out,
-                        expected_result_taint: TAINT_PUBLIC,
                     },
                     &FixtureTypes,
                     fixture_source_ty,

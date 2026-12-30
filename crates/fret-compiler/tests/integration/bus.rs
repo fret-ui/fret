@@ -1,9 +1,7 @@
 use fret_compiler::{
     CompileOptions, CompileOutput, MemoryPackageFs, compile_package, format_source,
 };
-use fret_loader::{
-    BundleRole, EXTERN_FLAG_IS_OUTER_SECRET, EXTERN_FLAG_READONLY, SectionKind, blake3_64,
-};
+use fret_loader::{BundleRole, EXTERN_FLAG_READONLY, SectionKind, blake3_64};
 
 use crate::support::{Bundle, compile};
 
@@ -68,7 +66,7 @@ export(package) bus Table {
     action focus_filter() = "legacy.focus"
 }
 export(package) bus StudioInspector {
-    extern readonly secret credential: String = "legacy.credential"
+    extern readonly credential: String = "legacy.credential"
     extern layers: List<Layer>
     extern readonly roughness: Number
 }
@@ -118,10 +116,7 @@ export(package) bus StudioInspector {
     assert_eq!(bus.header.action_count, 2);
     let credential = bus.extern_slot(0).unwrap();
     assert_eq!(credential.key_hash, blake3_64(b"legacy.credential"));
-    assert_eq!(
-        credential.flags,
-        EXTERN_FLAG_READONLY | EXTERN_FLAG_IS_OUTER_SECRET
-    );
+    assert_eq!(credential.flags, EXTERN_FLAG_READONLY);
     assert_eq!(bus.action(1).unwrap().key_hash, blake3_64(b"table.sort"));
 }
 

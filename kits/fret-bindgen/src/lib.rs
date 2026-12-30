@@ -433,41 +433,8 @@ fn prepare(compiled: &CompiledModule, options: &Options) -> Result<Prepared, Err
     )?;
     let bus = host_bus::HostBus::read(&bundle)?;
     let mut codecs = types::Codecs::new(compiled, &bundle, options.edition);
-    let mut paths = paths::collect(compiled, &bus, &mut codecs, options)?;
-    if options.target == TargetLanguage::Rust {
-        for slot in bundle
-            .externs()?
-            .into_iter()
-            .filter(|slot| slot.is_secret())
-        {
-            let id = slot.type_id;
-            if !codecs.supports_secret(id, &mut BTreeSet::new()) {
-                continue;
-            }
-            let mut used = paths
-                .iter()
-                .map(|p| (p.name.ident.clone(), p.name.source.clone()))
-                .collect();
-            let name = name(
-                slot.name,
-                slot.name,
-                None,
-                "path",
-                options.edition,
-                &mut used,
-            )?;
-            let ty = paths::PathType::Schema(codecs.codec(id, &name.ident)?);
-            paths.push(paths::PathHandle {
-                id,
-                secret: true,
-                name,
-                ty,
-                writable: !slot.is_read_only(),
-                push_constants: None,
-            });
-        }
-    }
-    let actions = actions(compiled, bus.public_action_count, &mut codecs, options)?;
+    let paths = paths::collect(compiled, &bus, &mut codecs, options)?;
+    let actions = actions(compiled, bus.action_count, &mut codecs, options)?;
     let declarations: BTreeMap<_, _> = blueprint
         .declarations("component")
         .filter_map(|node| Some((node.arg(0)?.as_str()?, node)))
@@ -508,9 +475,12 @@ fn prepare(compiled: &CompiledModule, options: &Options) -> Result<Prepared, Err
             compiled,
             &bundle,
             &mut codecs,
-            &paths,
-            &entries,
-            &groups,
+            extensions::RenderInputs {
+                paths: &paths,
+                actions: &actions,
+                entries: &entries,
+                groups: &groups,
+            },
             options,
         )?
     } else {
@@ -639,26 +609,26 @@ struct ActionHandle {
 
 fn actions(
     compiled: &CompiledModule,
-    public_count: usize,
+    expected_count: usize,
     codecs: &mut types::Codecs<'_>,
     options: &Options,
 ) -> Result<Vec<ActionHandle>, Error> {
     let blueprint = compiled.documents();
     let declarations = declarations_by_name(blueprint, "action");
-    let public: BTreeMap<_, _> = compiled
+    let declared: BTreeMap<_, _> = compiled
         .bundle_actions()
         .into_iter()
         .filter_map(|action| {
             let name = action.name?;
             let &node = declarations.get(name)?;
-            host_bus::action_is_public(action.descriptor.flags).then_some((name, (node, action)))
+            Some((name, (node, action)))
         })
         .collect();
-    if public.len() != public_count {
+    if declared.len() != expected_count {
         return Err(Error::InvalidHostMetadata("action"));
     }
     let names = names(
-        public.keys().copied().collect(),
+        declared.keys().copied().collect(),
         Some(&options.action_names),
         "action",
         options.edition,
@@ -667,7 +637,7 @@ fn actions(
     names
         .into_iter()
         .map(|mut name| {
-            let (node, action) = public[name.source.as_str()];
+            let (node, action) = declared[name.source.as_str()];
             name.annotate(blueprint, node);
             let mut variant = pascal_case(&name.ident);
             if variant == "Self" {

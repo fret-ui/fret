@@ -115,8 +115,7 @@ impl Drop for ExprNode {
                 | VariantPayload { value, .. }
                 | Reorder {
                     receiver: value, ..
-                }
-                | Wrap(value) => pending.push(value),
+                } => pending.push(value),
                 Binary { left, right, .. }
                 | Coalesce { left, right }
                 | Index {
@@ -279,8 +278,7 @@ impl Expr {
             | VariantPayload { value, .. }
             | Reorder {
                 receiver: value, ..
-            }
-            | Wrap(value) => visit(value, false),
+            } => visit(value, false),
             Binary { left, right, .. } | Coalesce { left, right } => {
                 visit(right, matches!(self.kind, Coalesce { .. }));
                 visit(left, false);
@@ -419,7 +417,6 @@ impl std::fmt::Debug for Expr {
                 VariantPayload { .. } => "VariantPayload",
                 Format(_) => "Format",
                 Rich(_) => "Rich",
-                Wrap(_) => "Wrap",
             };
             list.entry(&format_args!("#{next}:{} {label}", node.ty));
             next += 1;
@@ -540,7 +537,6 @@ pub(crate) enum ExprKind<T = Expr> {
     },
     Format(Vec<(T, Option<u8>)>),
     Rich(Vec<T>),
-    Wrap(T),
 }
 
 impl ExprKind {
@@ -641,7 +637,6 @@ impl ExprKind {
             },
             Format(ref parts) => Format(parts.iter().map(|(v, p)| (f(v), *p)).collect()),
             Rich(ref spans) => Rich(spans.iter().map(f).collect()),
-            Wrap(ref v) => Wrap(f(v)),
         }
     }
 }
@@ -723,7 +718,7 @@ impl std::fmt::Display for DagFailure {
                 f,
                 "expression DAG exceeds the branch depth limit of {MAX_BRANCH_DEPTH}"
             ),
-            Self::Invalid => f.write_str("invalid expression DAG topology, typing, or taint flow"),
+            Self::Invalid => f.write_str("invalid expression DAG topology or typing"),
         }
     }
 }
@@ -788,7 +783,7 @@ pub(crate) fn encode(
         bytes.extend_from_slice(&op_offset.to_le_bytes());
         bytes.extend_from_slice(&op_len.to_le_bytes());
         bytes.extend_from_slice(&ty.to_le_bytes());
-        bytes.push(types.taint(*ty).ok_or(INVALID)?);
+        bytes.push(0);
         bytes.push(dag.owner as u8);
         bytes.extend_from_slice(&dag.owner_id.to_le_bytes());
         bytes.extend_from_slice(&const_base.to_le_bytes());
@@ -891,7 +886,6 @@ enum Lower<'a> {
     Unwrap(Register),
     Reorder(&'a [u16], u16),
     Payload(u16, u16, u16),
-    Wrap(u16),
     Slot(u16),
     Composite(u16, u16, bool, bool, bool),
     Variant(u16, u16, u16),
@@ -1050,9 +1044,6 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     if !is_nullable(left.ty) {
-                        if self.types.secret_inner(left.ty).is_some_and(is_nullable) {
-                            return Err(INVALID);
-                        }
                         self.convert(left, ty)?
                     } else {
                         let cond = self.emit(OP_IS_NULL, TY_BOOL_ID, [Reg(left), ZERO, ZERO])?;
@@ -1126,11 +1117,6 @@ impl<'a> Builder<'a> {
                         [Reg(v), Imm(variant), Imm(index)],
                     )?
                 }
-                Wrap(ty) => self.emit(
-                    OP_WRAP_SECRET,
-                    ty,
-                    [Reg(values.pop().ok_or(INVALID)?), Imm(ty), ZERO],
-                )?,
                 Slot(ty) => self.for_slot(values.pop().ok_or(INVALID)?, ty)?,
                 Composite(comp, slot, first, pair, cse) => {
                     let value = Reg(values.pop().ok_or(INVALID)?);
@@ -1163,15 +1149,9 @@ impl<'a> Builder<'a> {
                         None
                     };
                     let spec = precision.map_or(0, |digits| FMT_PRECISION_FLAG | u16::from(digits));
-                    let out = lifted_result(
-                        self.types,
-                        [prefix.map(|r| r.ty), Some(v.ty), None],
-                        TY_STRING_ID,
-                    )
-                    .ok_or(INVALID)?;
                     self.emit(
                         OP_FORMAT,
-                        out,
+                        TY_STRING_ID,
                         [prefix.map_or(ZERO, Reg), Reg(v), Imm(spec)],
                     )?
                 }
@@ -1187,15 +1167,9 @@ impl<'a> Builder<'a> {
                     } else {
                         None
                     };
-                    let out = lifted_result(
-                        self.types,
-                        [prefix.map(|r| r.ty), Some(first.ty), second.map(|r| r.ty)],
-                        TY_RICH_TEXT_ID,
-                    )
-                    .ok_or(INVALID)?;
                     self.emit(
                         OP_BUILD_RICH_TEXT,
-                        out,
+                        TY_RICH_TEXT_ID,
                         [
                             prefix.map_or(ZERO, Reg),
                             Reg(first),
@@ -1252,9 +1226,6 @@ impl<'a> Builder<'a> {
                         left
                     };
                     let value_ty = self.ty(value)?;
-                    if self.types.taint(value_ty) == Some(TAINT_OUTER_SECRET) {
-                        return Err(INVALID);
-                    }
                     if value_ty == TY_NULL_LITERAL || !is_nullable(value_ty) {
                         return self
                             .constant(
@@ -1329,7 +1300,6 @@ impl<'a> Builder<'a> {
                 variant,
                 index,
             } => tasks.extend([Payload(*variant, *index, ty), Visit(value, depth)]),
-            ExprKind::Wrap(value) => tasks.extend([Wrap(ty), Visit(value, depth)]),
             ExprKind::Composite { slots } => {
                 let comp = base(ty);
                 if !matches!(
@@ -1508,7 +1478,6 @@ impl<'a> Builder<'a> {
             (OP_IS_NULL | OP_UNWRAP_OPT | OP_LIST_LEN, [a]) if mode == 0 => [Reg(*a), ZERO, ZERO],
             (OP_FIELD_OR_TUPLE_GET, [a]) => return self.field(*a, mode, false, ty),
             (OP_IS_VARIANT | OP_VARIANT_PAYLOAD_GET, [a]) => [Reg(*a), Imm(mode), ZERO],
-            (OP_WRAP_SECRET, [a]) if mode == 0 => [Reg(*a), Imm(ty), ZERO],
             (OP_EQ_NE_CMP, [a, b]) => [Reg(*a), Reg(*b), Imm(mode)],
             (OP_KEYED_LOOKUP, [table, key]) if mode == 0 => [Reg(*table), ZERO, Reg(*key)],
             (OP_BOUNDED_LOOKUP, [list, key])
@@ -1551,9 +1520,8 @@ impl<'a> Builder<'a> {
                 [Reg(*a), Reg(*b), Reg(*c)]
             }
             (OP_PURE_COLOR_OP, [a, b, c]) if matches!(mode, COLOR_MIX | COLOR_OKLCH | 0) => {
-                let first = self.types.secret_inner(a.ty).unwrap_or(a.ty);
-                if (mode == COLOR_MIX && first != TY_COLOR_ID)
-                    || (mode == COLOR_OKLCH && first == TY_COLOR_ID)
+                if (mode == COLOR_MIX && a.ty != TY_COLOR_ID)
+                    || (mode == COLOR_OKLCH && a.ty == TY_COLOR_ID)
                 {
                     return Err(INVALID);
                 }
@@ -1581,7 +1549,7 @@ impl<'a> Builder<'a> {
                 [Some(yes), Some(no), Some(TY_BOOL_ID)] => merge_branch_types(yes, no),
                 _ => None,
             },
-            OP_WRAP_SECRET | OP_LOAD_I18N => Some(ty),
+            OP_LOAD_I18N => Some(ty),
             _ => infer_operator_type(self.types, opcode, operand_types, [a, b, c]),
         };
         if inferred != Some(ty) {
@@ -1680,24 +1648,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn convert(&mut self, mut value: Register, ty: u16) -> Result<Register, LoadError> {
-        if value.ty == ty {
-            return Ok(value);
-        }
-        if let Some(inner) = self.types.secret_inner(ty) {
-            // The target of OP_WRAP_SECRET is always non-nullable. Its inner
-            // type may itself be nullable, including a lifted outer optional.
-            if value.ty != base(ty) {
-                let value_inner = flattened_inner(self.types, value.ty);
-                if value_inner != inner || self.types.taint(value.ty) == Some(TAINT_OUTER_SECRET) {
-                    if nullable(value_inner) != inner || is_nullable(value.ty) {
-                        return Err(INVALID);
-                    }
-                    value = self.widen(value, nullable(value.ty))?;
-                }
-                value = self.emit(OP_WRAP_SECRET, base(ty), [Reg(value), Imm(base(ty)), ZERO])?;
-            }
-        }
+    fn convert(&mut self, value: Register, ty: u16) -> Result<Register, LoadError> {
         self.widen(value, ty)
     }
 
@@ -1729,33 +1680,20 @@ impl<'a> Builder<'a> {
         optional: bool,
         ty: u16,
     ) -> Result<Register, LoadError> {
-        let raw_receiver = base(receiver.ty);
-        let wrapped = self.types.secret_inner(raw_receiver);
-        let container = wrapped.unwrap_or(raw_receiver);
+        let container = base(receiver.ty);
         if !matches!(
-            self.types.kind(base(container)),
+            self.types.kind(container),
             Some(NominalTypeKind::Struct | NominalTypeKind::Tuple)
-        ) || ((is_nullable(receiver.ty) || is_nullable(container)) && !optional)
+        ) || (is_nullable(receiver.ty) && !optional)
         {
             return Err(INVALID);
         }
-        let child = self.types.child(base(container), index).ok_or(INVALID)?;
-        let projected = if wrapped.is_some() {
-            let inner = flattened_inner(self.types, child) | (container & NULLABLE_TYPE_BIT);
-            self.types.secret_of(inner).ok_or(INVALID)?
-        } else {
-            child
-        };
-        let secret_arg = if wrapped.is_some() {
-            Imm(projected)
-        } else {
-            ZERO
-        };
+        let projected = self.types.child(container, index).ok_or(INVALID)?;
         let project = |builder: &mut Self, value| {
             builder.emit(
                 OP_FIELD_OR_TUPLE_GET,
                 projected,
-                [Reg(value), Imm(index), secret_arg],
+                [Reg(value), Imm(index), ZERO],
             )
         };
         if is_nullable(receiver.ty) {
@@ -1796,10 +1734,6 @@ fn nullable(ty: u16) -> u16 {
     ty | NULLABLE_TYPE_BIT
 }
 
-fn flattened_inner(types: &EncodedTypes, ty: u16) -> u16 {
-    types.secret_inner(base(ty)).unwrap_or(ty) | (ty & NULLABLE_TYPE_BIT)
-}
-
 fn continues_optional_chain(mut expr: &Expr) -> bool {
     while let ExprKind::Field {
         receiver, optional, ..
@@ -1816,23 +1750,9 @@ fn continues_optional_chain(mut expr: &Expr) -> bool {
     false
 }
 
-fn lifted_result(types: &EncodedTypes, operands: [Option<u16>; 3], result: u16) -> Option<u16> {
-    let joined = operands
-        .into_iter()
-        .flatten()
-        .try_fold(TAINT_PUBLIC, |joined, ty| {
-            Some(join_taint(joined, types.taint(ty)?))
-        })?;
-    if joined == TAINT_PUBLIC {
-        Some(result)
-    } else {
-        types.secret_of(result)
-    }
-}
-
 /// Verifies the serialized section using the exact type graph and resolved
-/// constant/source tables. The loader owns register liveness, opcode admission,
-/// and taint enforcement. The callbacks resolve operands in the bundle's scope.
+/// constant/source tables. The loader owns register liveness and opcode admission.
+/// The callbacks resolve operands in the bundle's scope.
 fn verify(
     encoded: &EncodedDags,
     types: &EncodedTypes,
@@ -1854,7 +1774,9 @@ fn verify(
         let start = bytes.u32_le(desc).ok_or(INVALID)? as usize;
         let len = usize::from(bytes.u16_le(desc + 4).ok_or(INVALID)?);
         let ty = bytes.u16_le(desc + 6).ok_or(INVALID)?;
-        let taint = bytes.u8_at(desc + 8).ok_or(INVALID)?;
+        if bytes.u8_at(desc + 8) != Some(0) {
+            return Err(INVALID);
+        }
         let owner = bytes
             .u8_at(desc + 9)
             .and_then(DagOwnerKind::from_u8)
@@ -1892,7 +1814,6 @@ fn verify(
                 owner_kind: owner,
                 allow_mod_hdr_headroom,
                 expected_result_ty_id: ty,
-                expected_result_taint: taint,
             },
             types,
             |opcode, a, b| context.source(opcode, a, b),
@@ -1937,7 +1858,7 @@ impl Verification<'_> {
                     })
                     .ok()?;
                 let ty = self.sources.get(index)?.ty;
-                self.types.taint(ty)?;
+                self.types.coarse(ty)?;
                 Some(ty)
             }
             _ => None,
@@ -1960,10 +1881,6 @@ impl DagTypeTable for EncodedTypes {
         Self::kind(self, ty)
     }
 
-    fn inherent(&self, ty: u16) -> Option<u8> {
-        Self::inherent(self, ty)
-    }
-
     fn coarse(&self, ty: u16) -> Option<u8> {
         Self::coarse(self, ty)
     }
@@ -1974,10 +1891,6 @@ impl DagTypeTable for EncodedTypes {
 
     fn child(&self, ty: u16, slot: u16) -> Option<u16> {
         Self::child(self, ty, slot)
-    }
-
-    fn secret_of(&self, ty: u16) -> Option<u16> {
-        Self::secret_of(self, ty)
     }
 }
 
@@ -2407,14 +2320,12 @@ mod tests {
     }
 
     #[test]
-    fn coalesce_branches_on_outer_null_and_promotes_fallback() -> Result<(), LoadError> {
-        let mut types = Types::default();
-        let secret = register(types.secret(TY_STRING_ID))?;
-        let encoded = types.encode(BundleRole::App)?;
+    fn coalesce_branches_on_null_and_uses_fallback() -> Result<(), LoadError> {
+        let encoded = Types::default().encode(BundleRole::App)?;
         let expr = Expr::new(
-            secret,
+            TY_STRING_ID,
             ExprKind::Coalesce {
-                left: load(nullable(secret), OP_LOAD_EXTERN, 19, 0),
+                left: load(nullable(TY_STRING_ID), OP_LOAD_EXTERN, 19, 0),
                 right: string("fallback"),
             },
         );
@@ -2427,7 +2338,6 @@ mod tests {
                 OP_IS_NULL,
                 OP_BRANCH_FALSE,
                 OP_CONST_SCALAR,
-                OP_WRAP_SECRET,
                 OP_UNWRAP_OPT,
                 OP_PHI_MERGE
             ]
@@ -2436,40 +2346,15 @@ mod tests {
         assert_eq!(read.u8_at(2 * OP_LEN + 1), Some(1));
         assert_eq!(
             (read.u16_le(2 * OP_LEN + 4), read.u16_le(2 * OP_LEN + 6)),
-            (Some(2), Some(1))
+            (Some(1), Some(1))
         );
-        assert_eq!(read.u16_le(4 * OP_LEN + 4), encoded.id(secret));
-        assert_eq!(read.u16_le(6 * OP_LEN + 6), Some(2));
+        assert_eq!(read.u16_le(5 * OP_LEN + 6), Some(2));
         Ok(())
     }
 
     #[test]
-    fn ternary_lifts_nullable_secret_and_pads_reused_arms() -> Result<(), LoadError> {
-        let mut types = Types::default();
-        let secret = register(types.secret(TY_STRING_ID))?;
-        let inner_optional = register(types.secret(nullable(TY_STRING_ID)))?;
-        let types = types.encode(BundleRole::App)?;
-        let expr = Expr::new(
-            inner_optional,
-            ExprKind::Branch {
-                condition: load(TY_BOOL_ID, OP_LOAD_PARAM, 42, 0),
-                yes: load(inner_optional, OP_LOAD_EXTERN, 2, 0),
-                no: load(nullable(secret), OP_LOAD_EXTERN, 3, 0),
-            },
-        );
-        let output = app(&types, expr)?;
-        assert_eq!(
-            opcodes(ops(&output, 0, BundleRole::App)?),
-            [
-                OP_LOAD_PARAM,
-                OP_BRANCH_FALSE,
-                OP_LOAD_EXTERN,
-                OP_LOAD_EXTERN,
-                OP_WRAP_SECRET,
-                OP_PHI_MERGE
-            ]
-        );
-
+    fn ternary_pads_reused_arms() -> Result<(), LoadError> {
+        let types = Types::default().encode(BundleRole::App)?;
         let mut builder = Builder::new(&types, DagOwnerKind::AppComponent);
         let cond = builder.constant(TY_BOOL_ID, &Constant::Bits(1))?;
         let scope = builder.open_branch(cond, [TY_BOOL_ID; 2], TY_BOOL_ID)?;
@@ -2477,56 +2362,6 @@ mod tests {
         builder.finish_branch(scope, yes, builder.ops.len(), cond)?;
         assert_eq!(builder.ops.get(1).map(|op| op.args), Some([0, 1, 1]));
         assert_eq!(builder.ops.get(4).map(|op| op.args), Some([2, 3, 1]));
-        Ok(())
-    }
-
-    #[test]
-    fn monadic_projection_is_branchless_and_flattens_secret_fields() -> Result<(), LoadError> {
-        let mut types = Types::default();
-        let secret_text = register(types.secret(TY_STRING_ID))?;
-        let fields = register(types.tuple([TY_NUMBER_ID, nullable(secret_text)]))?;
-        let secret_fields = register(types.secret(fields))?;
-        let secret_optional_fields = register(types.secret(nullable(fields)))?;
-        let secret_number = register(types.secret(TY_NUMBER_ID))?;
-        let secret_optional_text = register(types.secret(nullable(TY_STRING_ID)))?;
-        let types = types.encode(BundleRole::App)?;
-
-        for (receiver, index, optional, ty) in [
-            (secret_fields, 0, false, secret_number),
-            (secret_optional_fields, 1, true, secret_optional_text),
-        ] {
-            let output = app(
-                &types,
-                project(ty, load(receiver, OP_LOAD_EXTERN, 83, 0), index, optional),
-            )?;
-            let raw = ops(&output, 0, BundleRole::App)?;
-            assert_eq!(opcodes(raw), [OP_LOAD_EXTERN, OP_FIELD_OR_TUPLE_GET]);
-            let read = SafeBytes(raw);
-            assert_eq!(read.u16_le(OP_LEN + 4), Some(index));
-            assert_eq!(read.u16_le(OP_LEN + 6), types.id(ty));
-        }
-        let output = app(
-            &types,
-            project(
-                secret_optional_text,
-                load(nullable(secret_fields), OP_LOAD_EXTERN, 83, 0),
-                1,
-                true,
-            ),
-        )?;
-        assert_eq!(
-            opcodes(ops(&output, 0, BundleRole::App)?),
-            [
-                OP_LOAD_EXTERN,
-                OP_IS_NULL,
-                OP_BRANCH_FALSE,
-                OP_CONST_SCALAR,
-                OP_UNWRAP_OPT,
-                OP_FIELD_OR_TUPLE_GET,
-                OP_PHI_MERGE,
-                OP_WRAP_SECRET
-            ]
-        );
         Ok(())
     }
 
@@ -2584,19 +2419,15 @@ mod tests {
     }
 
     #[test]
-    fn format_and_rich_text_chain_across_public_and_secret_inputs() -> Result<(), LoadError> {
+    fn format_and_rich_text_chain_inputs() -> Result<(), LoadError> {
         let mut types = Types::default();
-        let sec_number = register(types.secret(TY_NUMBER_ID))?;
-        let sec_string = register(types.secret(TY_STRING_ID))?;
-        let sec_span = register(types.secret(TY_RICH_SPAN_ID))?;
-        let sec_rich = register(types.secret(TY_RICH_TEXT_ID))?;
         let span_list = register(types.list(TY_RICH_SPAN_ID))?;
         let types = types.encode(BundleRole::App)?;
         let formatted = Expr::new(
-            sec_string,
+            TY_STRING_ID,
             ExprKind::Format(vec![
                 (string("HP "), None),
-                (load(sec_number, OP_LOAD_EXTERN, 8, 0), Some(0)),
+                (load(TY_NUMBER_ID, OP_LOAD_EXTERN, 8, 0), Some(0)),
                 (string("!"), None),
             ]),
         );
@@ -2619,10 +2450,13 @@ mod tests {
         );
 
         let plain = || apply(TY_RICH_SPAN_ID, OP_RICH_SPAN, 0, vec![string("public")]);
-        let secret = apply(sec_span, OP_RICH_SPAN, 0, vec![formatted]);
+        let dynamic = apply(TY_RICH_SPAN_ID, OP_RICH_SPAN, 0, vec![formatted]);
         let output = app(
             &types,
-            Expr::new(sec_rich, ExprKind::Rich(vec![plain(), plain(), secret])),
+            Expr::new(
+                TY_RICH_TEXT_ID,
+                ExprKind::Rich(vec![plain(), plain(), dynamic]),
+            ),
         )?;
         let raw = ops(&output, 0, BundleRole::App)?;
         let codes = opcodes(raw);
@@ -2830,32 +2664,8 @@ mod tests {
     }
 
     #[test]
-    fn loader_enforces_secret_firewall_and_mod_opcode_zones() -> Result<(), LoadError> {
-        let mut app_types = Types::default();
-        let sec = register(app_types.secret(TY_BOOL_ID))?;
-        let inner_null = register(app_types.secret(nullable(TY_BOOL_ID)))?;
-        let app_types = app_types.encode(BundleRole::App)?;
-        let expr = Expr::new(
-            TY_BOOL_ID,
-            ExprKind::Branch {
-                condition: load(sec, OP_LOAD_PARAM, 3, 0),
-                yes: bits(TY_BOOL_ID, 1),
-                no: bits(TY_BOOL_ID, 0),
-            },
-        );
-        assert_eq!(app(&app_types, expr), Err(INVALID));
-        let inner_null = load(inner_null, OP_LOAD_PARAM, 3, 0);
-        let is_null = apply(TY_BOOL_ID, OP_IS_NULL, 0, vec![inner_null.clone()]);
-        assert_eq!(app(&app_types, is_null), Err(INVALID));
-        let coalesced = Expr::new(
-            inner_null.ty,
-            ExprKind::Coalesce {
-                left: inner_null,
-                right: bits(TY_BOOL_ID, 0),
-            },
-        );
-        assert_eq!(app(&app_types, coalesced), Err(INVALID));
-
+    fn loader_enforces_mod_opcode_zones() -> Result<(), LoadError> {
+        let app_types = Types::default().encode(BundleRole::App)?;
         let types = Types::default().encode(BundleRole::Mod)?;
         let mod_dag = |root| Dag {
             owner: DagOwnerKind::ModOverride,

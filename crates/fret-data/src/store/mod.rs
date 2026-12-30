@@ -17,6 +17,12 @@ pub(crate) mod keyed;
 mod list_delta;
 pub use keyed::KeyedTableId;
 pub use list_delta::{ListDelta, ListDeltaError};
+
+#[derive(Default)]
+pub(crate) struct PoolDefaults {
+    pub(crate) defaults: Box<[(PathId, UiValue)]>,
+    pub(crate) secret_resets: Box<[PathId]>,
+}
 mod mounts;
 mod patch_value;
 mod projections;
@@ -373,13 +379,7 @@ impl DataStore {
             return false;
         };
         let slot = &self.state.paths[index];
-        if matches!(slot.origin, Token | Asset)
-            || privacy == PathPrivacy::Public
-                && slot
-                    .extern_refs
-                    .as_ref()
-                    .is_some_and(|(contract, _)| contract.secret)
-        {
+        if matches!(slot.origin, Token | Asset) {
             return false;
         }
         match (privacy, slot.secret.as_ref()) {
@@ -808,6 +808,12 @@ impl DataStore {
 
     pub(crate) fn restore_pooled_default(&mut self, path: PathId, value: UiValue) {
         self.write(path, value);
+    }
+
+    pub(crate) fn reset_pooled_secret(&mut self, path: PathId) {
+        if self.privacy(path) == Some(PathPrivacy::Secret) {
+            self.write(path, UiValue::from(""));
+        }
     }
 
     fn init_path_slot(&mut self, path: PathId, index: usize, slot: PathState, value: UiValue) {

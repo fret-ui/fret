@@ -28,10 +28,9 @@ impl Projection {
         let entries: SmallVec<[_; 8]> = owner
             .directive_bindings(index)
             .filter(|binding| {
-                binding.taint == TAINT_PUBLIC
-                    && bundle
-                        .dag(binding.dag)
-                        .is_some_and(|dag| dag.sources().next().is_none())
+                bundle
+                    .dag(binding.dag)
+                    .is_some_and(|dag| dag.sources().next().is_none())
             })
             .filter_map(|binding| {
                 let (_, key) = bundle.string(binding.name)?.split_once(':')?;
@@ -39,7 +38,7 @@ impl Projection {
                     UiValue::from(AnimProp::from_dot_hash(track.key)?.as_str())
                 } else {
                     vm::evaluate_in_with(bundle, binding.dag, input, tree, |result, tree| {
-                        result.value().to_owned_value(tree, false).ok()
+                        result.value().to_owned_value(tree).ok()
                     })
                     .ok()
                     .flatten()?

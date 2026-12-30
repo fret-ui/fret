@@ -312,7 +312,7 @@ target_version = ">=1.0, <2.0"
 "internal/private" = "src/priv.fret"
 
 [lints]
-E501 = "allow"
+E504 = "allow"
 E608_CORRUPT_HEADER = "allow"
 nonexistent_lint = "warn"
 "#;
@@ -324,7 +324,7 @@ nonexistent_lint = "warn"
     assert_eq!(
         codes.iter().filter(|&&c| c == "E608").count(),
         2,
-        "expected E608 diagnostics for E501 and E608_CORRUPT_HEADER: {diags:?}"
+        "expected E608 diagnostics for E504 and E608_CORRUPT_HEADER: {diags:?}"
     );
     assert!(
         diags
@@ -427,7 +427,7 @@ extra = true
 
     // Hard error classifier checks.
     assert!(is_hard_error_code("E101"));
-    assert!(is_hard_error_code("E501_SECRET_LEAK"));
+    assert!(is_hard_error_code("E504_MOD_SECRET"));
     assert!(is_hard_error_code("E616"));
     assert!(!is_hard_error_code("E700"));
     assert!(!is_hard_error_code("W601"));
@@ -450,7 +450,7 @@ stale_lib = "1.0"
 manifest = { level = "deny", priority = -1 }
 unused_font_family = { level = "allow", priority = 1 }
 security = "forbid"
-overbroad_secret_struct = { level = "allow", priority = 100 }
+redundant_coalesce_or_opt_chain = { level = "allow", priority = 100 }
 "#;
     let (pkg_opt, ws_opt, ws_diags) = parse_manifest(&fs, "", ws_toml, None);
     assert!(pkg_opt.is_none());
@@ -469,7 +469,7 @@ overbroad_secret_struct = { level = "allow", priority = 100 }
         Some(LintLevel::Allow)
     );
     assert_eq!(
-        ws.lints.effective_level("overbroad_secret_struct"),
+        ws.lints.effective_level("redundant_coalesce_or_opt_chain"),
         Some(LintLevel::Forbid),
         "forbid on group must never be lowered even by higher priority rule"
     );

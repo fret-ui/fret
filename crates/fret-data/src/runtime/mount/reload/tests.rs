@@ -300,7 +300,6 @@ export component Main() {
 fn keyed_editor_preserves_draft_selection_and_ime_when_reveal_changes() {
     use fret_core::{InputEvent, Utf16Range};
     for secret in [false, true] {
-        let privacy = if secret { "secret " } else { "" };
         let reveal = if secret {
             ", secret: true, reveal: allow_reveal"
         } else {
@@ -310,7 +309,7 @@ fn keyed_editor_preserves_draft_selection_and_ime_when_reveal_changes() {
             r#"@fret(1)
 extern readonly items: List<Int>
 extern readonly allow_reveal: Bool
-extern {privacy}draft: String
+extern draft: String
 export component Main() {{
     col &panel {{
         for item in items key item {{

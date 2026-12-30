@@ -678,7 +678,7 @@ import { light } from "@fret_ui/app/themes"
 import { PasswordInput } from "@fret_ui/app/core"
 
 export component Main() {
-    state secret: Secret<String> = ""
+    state secret: String = ""
     PasswordInput(value <=> secret, w: 280px)
 }
 "#,
@@ -827,7 +827,7 @@ fn secret_pin_has_constant_slots_and_only_a_payload_free_completion() {
 import { SecretPinInput } from "@fret_ui/app"
 action complete() = "pin.complete"
 export component Main() {
-    state code: Secret<String> = ""
+    state code: String = ""
     SecretPinInput(value <=> code, length: 6) { on complete => emit complete() }
 }
 "#,
@@ -1092,7 +1092,7 @@ import { Form, SecretPinInput } from "@fret_ui/app"
 extern amount: Number
 action reset_done() = "reset.done"
 export component Main() {
-    state code: Secret<String> = ""
+    state code: String = ""
     Form(show_reset: true) {
         on reset => emit reset_done()
         field() {

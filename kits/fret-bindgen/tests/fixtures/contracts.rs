@@ -136,16 +136,6 @@ impl Model {
     pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_0::<false>(self) }
 }
 
-#[allow(dead_code)]
-fn fret_encode_4(value: ::fret_data::Secret<::std::string::String>) -> ::core::option::Option<::fret_data::UiValue> {
-    <::std::string::String as ::fret_data::UiValueCodec>::encode(::core::clone::Clone::clone(value.expose_secret()))
-}
-
-#[allow(dead_code)]
-fn fret_decode_4(value: &::fret_data::UiValue) -> ::core::option::Option<::fret_data::Secret<::std::string::String>> {
-    <::std::string::String as ::fret_data::UiValueCodec>::decode(value).map(::fret_data::Secret::new)
-}
-
 #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq)]
 pub struct Model2 {
     pub mode: LocalMode,
@@ -153,7 +143,7 @@ pub struct Model2 {
 }
 
 #[allow(dead_code)]
-fn fret_encode_5<const WIRE: ::core::primitive::bool>(value: Model2) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_4<const WIRE: ::core::primitive::bool>(value: Model2) -> ::core::option::Option<::fret_data::UiValue> {
     let Model2 { mode: field_0, value: field_1 } = value;
     if WIRE {
         let fields = ::std::collections::BTreeMap::from([
@@ -167,7 +157,7 @@ fn fret_encode_5<const WIRE: ::core::primitive::bool>(value: Model2) -> ::core::
 }
 
 #[allow(dead_code)]
-fn fret_decode_5<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<Model2> {
+fn fret_decode_4<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<Model2> {
     let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
         ::fret_data::UiValue::List(fields) if fields.len() == 2 => fields.get(index),
         ::fret_data::UiValue::Object(fields) if fields.len() == 2 => fields.get(name),
@@ -178,40 +168,40 @@ fn fret_decode_5<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiVal
         value: fret_decode_2(field(1, "value")?)?,
     })
 }
-impl ::fret_data::IntoCanonical<Model2> for Model2 { fn into_canonical(&self) -> ::fret_data::UiValue { fret_encode_5::<false>(self.clone()).unwrap_or(::fret_data::UiValue::Null) } }
+impl ::fret_data::IntoCanonical<Model2> for Model2 { fn into_canonical(&self) -> ::fret_data::UiValue { fret_encode_4::<false>(self.clone()).unwrap_or(::fret_data::UiValue::Null) } }
 
 #[allow(dead_code)]
 impl Model2 {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_5::<false>(value) }
-    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_5::<false>(self) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_4::<false>(value) }
+    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_4::<false>(self) }
 }
 
 #[allow(dead_code)]
-fn fret_encode_6<const WIRE: ::core::primitive::bool>(value: ::core::option::Option<Model2>) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_5<const WIRE: ::core::primitive::bool>(value: ::core::option::Option<Model2>) -> ::core::option::Option<::fret_data::UiValue> {
     match value {
-        ::core::option::Option::Some(value) => fret_encode_5::<WIRE>(value),
+        ::core::option::Option::Some(value) => fret_encode_4::<WIRE>(value),
         ::core::option::Option::None => ::core::option::Option::Some(::fret_data::UiValue::Null),
     }
 }
 
 #[allow(dead_code)]
-fn fret_decode_6<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::core::option::Option<Model2>> {
+fn fret_decode_5<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::core::option::Option<Model2>> {
     match value {
         ::fret_data::UiValue::Null => ::core::option::Option::Some(::core::option::Option::None),
-        value => fret_decode_5::<WIRE>(value).map(::core::option::Option::Some),
+        value => fret_decode_4::<WIRE>(value).map(::core::option::Option::Some),
     }
 }
 
 #[allow(dead_code)]
-fn fret_encode_7<const WIRE: ::core::primitive::bool>(value: ::std::vec::Vec<::core::option::Option<Model2>>) -> ::core::option::Option<::fret_data::UiValue> {
-    let values = value.into_iter().map(fret_encode_6::<WIRE>).collect::<::core::option::Option<::std::vec::Vec<_>>>()?;
+fn fret_encode_6<const WIRE: ::core::primitive::bool>(value: ::std::vec::Vec<::core::option::Option<Model2>>) -> ::core::option::Option<::fret_data::UiValue> {
+    let values = value.into_iter().map(fret_encode_5::<WIRE>).collect::<::core::option::Option<::std::vec::Vec<_>>>()?;
     ::core::option::Option::Some(::fret_data::UiValue::List(values.into()))
 }
 
 #[allow(dead_code)]
-fn fret_decode_7<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::std::vec::Vec<::core::option::Option<Model2>>> {
+fn fret_decode_6<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::std::vec::Vec<::core::option::Option<Model2>>> {
     let ::fret_data::UiValue::List(values) = value else { return ::core::option::Option::None };
-    values.iter().map(fret_decode_6::<WIRE>).collect()
+    values.iter().map(fret_decode_5::<WIRE>).collect()
 }
 
 #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq)]
@@ -220,7 +210,7 @@ pub struct HudChanged {
 }
 
 #[allow(dead_code)]
-fn fret_encode_8<const WIRE: ::core::primitive::bool>(value: HudChanged) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_7<const WIRE: ::core::primitive::bool>(value: HudChanged) -> ::core::option::Option<::fret_data::UiValue> {
     let HudChanged { value: field_0 } = value;
     if WIRE {
         let fields = ::std::collections::BTreeMap::from([
@@ -233,7 +223,7 @@ fn fret_encode_8<const WIRE: ::core::primitive::bool>(value: HudChanged) -> ::co
 }
 
 #[allow(dead_code)]
-fn fret_decode_8<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<HudChanged> {
+fn fret_decode_7<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<HudChanged> {
     let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
         ::fret_data::UiValue::List(fields) if fields.len() == 1 => fields.get(index),
         ::fret_data::UiValue::Object(fields) if fields.len() == 1 => fields.get(name),
@@ -243,21 +233,21 @@ fn fret_decode_8<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiVal
         value: fret_decode_2(field(0, "value")?)?,
     })
 }
-impl ::fret_data::IntoCanonical<HudChanged> for HudChanged { fn into_canonical(&self) -> ::fret_data::UiValue { fret_encode_8::<false>(self.clone()).unwrap_or(::fret_data::UiValue::Null) } }
+impl ::fret_data::IntoCanonical<HudChanged> for HudChanged { fn into_canonical(&self) -> ::fret_data::UiValue { fret_encode_7::<false>(self.clone()).unwrap_or(::fret_data::UiValue::Null) } }
 
 #[allow(dead_code)]
 impl HudChanged {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_8::<false>(value) }
-    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_8::<false>(self) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_7::<false>(value) }
+    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_7::<false>(self) }
 }
 
 #[allow(dead_code)]
-fn fret_encode_9(value: ::std::sync::Arc<::core::primitive::str>) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_8(value: ::std::sync::Arc<::core::primitive::str>) -> ::core::option::Option<::fret_data::UiValue> {
     <::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::encode(value)
 }
 
 #[allow(dead_code)]
-fn fret_decode_9(value: &::fret_data::UiValue) -> ::core::option::Option<::std::sync::Arc<::core::primitive::str>> {
+fn fret_decode_8(value: &::fret_data::UiValue) -> ::core::option::Option<::std::sync::Arc<::core::primitive::str>> {
     <::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::decode(value)
 }
 
@@ -281,12 +271,8 @@ fn fret_storage_eq_3(left: &::core::primitive::f64, right: &::core::primitive::f
     <::core::primitive::f64 as ::fret_data::UiValueCodec>::storage_eq(left, right)
 }
 
-fn fret_storage_eq_4(left: &::fret_data::Secret<::std::string::String>, right: &::fret_data::Secret<::std::string::String>) -> ::core::primitive::bool {
-    left.expose_secret() == right.expose_secret()
-}
-
 #[allow(dead_code)]
-pub const HOST_SCHEMA_HASH: HostSchemaHash = [91, 75, 2, 65, 196, 73, 185, 167, 240, 142, 128, 113, 179, 117, 58, 89];
+pub const HOST_SCHEMA_HASH: HostSchemaHash = [25, 151, 9, 88, 34, 131, 77, 122, 137, 66, 71, 164, 116, 67, 56, 103];
 
 /// Fingerprint of all five verified ABI v1 host bus tables.
 pub type HostSchemaHash = [::core::primitive::u8; 16];
@@ -347,7 +333,6 @@ pub const ENTRY_PORTS: &[EntryPort] = &[
 #[allow(dead_code)]
 #[derive(::core::fmt::Debug)]
 pub struct SchemaPath<T> {
-    secret: ::core::primitive::bool,
     id: ::fret_data::PathId,
     decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
     encode: fn(T) -> ::core::option::Option<::fret_data::UiValue>,
@@ -368,29 +353,7 @@ impl<T> SchemaPath<T> {
 
     #[must_use]
     pub fn set(self, store: &mut ::fret_data::DataStore, value: T) -> ::core::primitive::bool {
-        if self.secret && store.privacy(self.id) != ::core::option::Option::Some(::fret_data::PathPrivacy::Secret) { return false; }
         (self.encode)(value).is_some_and(|value| store.set(self.id, value))
-    }
-}
-
-#[allow(dead_code)]
-#[derive(::core::fmt::Debug)]
-pub struct ReadSchemaPath<T> {
-    id: ::fret_data::PathId,
-    decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
-}
-
-impl<T> ::core::marker::Copy for ReadSchemaPath<T> {}
-impl<T> ::core::clone::Clone for ReadSchemaPath<T> {
-    fn clone(&self) -> Self { *self }
-}
-
-#[allow(dead_code)]
-impl<T> ReadSchemaPath<T> {
-    pub fn id(self) -> ::fret_data::PathId { self.id }
-
-    pub fn get(self, store: &::fret_data::DataStore) -> ::core::option::Option<T> {
-        (self.decode)(store.get(self.id)?)
     }
 }
 
@@ -417,29 +380,28 @@ impl<T: ::fret_data::UiValueCodec> ReadKey<T> {
 pub struct Paths {
     pub hud_energy: ReadKey<::core::primitive::f64>,
     pub hud_gain: ::fret_data::PathKey<::core::primitive::f64>,
+    pub hud_token: ReadKey<::std::sync::Arc<::core::primitive::str>>,
     pub model: SchemaPath<Model>,
-    pub hud_token: ReadSchemaPath<::fret_data::Secret<::std::string::String>>,
 }
 
 #[allow(dead_code)]
 impl Paths {
     pub const HUD_ENERGY: &::core::primitive::str = "hud.energy";
     pub const HUD_GAIN: &::core::primitive::str = "hud.gain";
-    pub const MODEL: &::core::primitive::str = "model";
     pub const HUD_TOKEN: &::core::primitive::str = "hud.token";
+    pub const MODEL: &::core::primitive::str = "model";
 
     pub fn intern(store: &mut ::fret_data::DataStore) -> Self {
-        let secret = store.path(Self::HUD_TOKEN); let _ = store.set_privacy(secret, ::fret_data::PathPrivacy::Secret);
         Self {
             hud_energy: ReadKey(store.key(Self::HUD_ENERGY)),
             hud_gain: store.key(Self::HUD_GAIN),
-            model: SchemaPath { id: store.path(Self::MODEL), secret: false, decode: fret_decode_0::<false>, encode: fret_encode_0::<false> },
-            hud_token: ReadSchemaPath { id: store.path(Self::HUD_TOKEN), decode: fret_decode_4 },
+            hud_token: ReadKey(store.key(Self::HUD_TOKEN)),
+            model: SchemaPath { id: store.path(Self::MODEL), decode: fret_decode_0::<false>, encode: fret_encode_0::<false> },
         }
     }
 
     pub fn extern_paths(&self) -> [::fret_data::PathId; 4] {
-        [self.hud_energy.id(), self.hud_gain.id(), self.model.id(), self.hud_token.id(), ]
+        [self.hud_energy.id(), self.hud_gain.id(), self.hud_token.id(), self.model.id(), ]
     }
 
     pub fn writer<'a>(&'a self, store: &'a mut ::fret_data::DataStore) -> PathWriter<'a> {
@@ -469,6 +431,10 @@ impl PathWriter<'_> {
         self.store.set_typed(self.paths.hud_gain, value)
     }
 
+    pub fn get_hud_token(&self) -> ::core::option::Option<<::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::Borrowed<'_>> {
+        self.store.get_typed_ref(self.paths.hud_token.0)
+    }
+
     pub fn get_model(&self) -> ::core::option::Option<Model> {
         self.paths.model.get(self.store)
     }
@@ -476,10 +442,6 @@ impl PathWriter<'_> {
     #[must_use]
     pub fn set_model(&mut self, value: Model) -> ::core::primitive::bool {
         self.paths.model.set(self.store, value)
-    }
-
-    pub fn get_hud_token(&self) -> ::core::option::Option<::fret_data::Secret<::std::string::String>> {
-        self.paths.hud_token.get(self.store)
     }
 }
 
@@ -508,8 +470,8 @@ fn publish(
 struct ViewModelState {
     hud_energy: ::core::option::Option<::core::primitive::f64>,
     hud_gain: ::core::option::Option<::core::primitive::f64>,
+    hud_token: ::core::option::Option<::std::sync::Arc<::core::primitive::str>>,
     model: ::core::option::Option<Model>,
-    hud_token: ::core::option::Option<::fret_data::Secret<::std::string::String>>,
 }
 
 /// Host-owned values for public typed externs. Setters queue values for the next sync.
@@ -522,7 +484,7 @@ pub struct ViewModel {
     dirty_words: [::core::primitive::u64; 1],
     key_0: ::fret_data::PathKey<::core::primitive::f64>,
     key_1: ::fret_data::PathKey<::core::primitive::f64>,
-    key_2: ::fret_data::PathId,
+    key_2: ::fret_data::PathKey<::std::sync::Arc<::core::primitive::str>>,
     key_3: ::fret_data::PathId,
 }
 
@@ -548,7 +510,6 @@ impl ViewModel {
     /// Binds this model to the store that owns the extern paths.
     pub fn bind(bundle: &::fret_data::runtime::FretBundle, store: &mut ::fret_data::DataStore) -> ::core::result::Result<Self, SchemaMismatch> {
         Bindings::verify_schema(bundle)?;
-        let secret = store.path("hud.token"); let _ = store.set_privacy(secret, ::fret_data::PathPrivacy::Secret);
         ::core::result::Result::Ok(Self {
             store: store.id(),
             state: ::core::default::Default::default(),
@@ -556,8 +517,8 @@ impl ViewModel {
             dirty_words: [0; 1],
             key_0: store.key("hud.energy"),
             key_1: store.key("hud.gain"),
-            key_2: store.path("model"),
-            key_3: store.path("hud.token"),
+            key_2: store.key("hud.token"),
+            key_3: store.path("model"),
         })
     }
 
@@ -575,12 +536,12 @@ impl ViewModel {
             self.state.hud_gain = store.public_value(self.key_1.id()).and_then(<::core::primitive::f64 as ::fret_data::UiValueCodec>::decode);
             self.revisions[1] = store.revision(self.key_1.id());
         }
-        if self.dirty_words[0] & 0x4 == 0 && self.revisions[2] != store.revision(self.key_2) {
-            self.state.model = store.public_value(self.key_2).and_then(fret_decode_0::<false>);
-            self.revisions[2] = store.revision(self.key_2);
+        if self.dirty_words[0] & 0x4 == 0 && self.revisions[2] != store.revision(self.key_2.id()) {
+            self.state.hud_token = store.public_value(self.key_2.id()).and_then(<::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::decode);
+            self.revisions[2] = store.revision(self.key_2.id());
         }
         if self.dirty_words[0] & 0x8 == 0 && self.revisions[3] != store.revision(self.key_3) {
-            self.state.hud_token = store.get(self.key_3).and_then(fret_decode_4);
+            self.state.model = store.public_value(self.key_3).and_then(fret_decode_0::<false>);
             self.revisions[3] = store.revision(self.key_3);
         }
         ::core::result::Result::Ok(())
@@ -591,8 +552,8 @@ impl ViewModel {
         self.revisions.fill(::core::option::Option::None);
         if self.dirty_words[0] & 0x1 == 0 { self.state.hud_energy = ::core::option::Option::None; }
         if self.dirty_words[0] & 0x2 == 0 { self.state.hud_gain = ::core::option::Option::None; }
-        if self.dirty_words[0] & 0x4 == 0 { self.state.model = ::core::option::Option::None; }
-        if self.dirty_words[0] & 0x8 == 0 { self.state.hud_token = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x4 == 0 { self.state.hud_token = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x8 == 0 { self.state.model = ::core::option::Option::None; }
     }
     pub fn set_hud_energy(&mut self, value: ::core::primitive::f64) {
         if (self.revisions[0].is_none() && self.dirty_words[0] & 0x1 == 0)
@@ -610,18 +571,18 @@ impl ViewModel {
         }
     }
 
-    pub fn set_model(&mut self, value: Model) {
+    pub fn set_hud_token(&mut self, value: ::std::sync::Arc<::core::primitive::str>) {
         if (self.revisions[2].is_none() && self.dirty_words[0] & 0x4 == 0)
-            || !self.state.model.as_ref().is_some_and(|saved| fret_storage_eq_0(saved, &value)) {
-            self.state.model = ::core::option::Option::Some(value);
+            || !self.state.hud_token.as_ref().is_some_and(|saved| <::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
+            self.state.hud_token = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x4;
         }
     }
 
-    pub fn set_hud_token(&mut self, value: ::fret_data::Secret<::std::string::String>) {
+    pub fn set_model(&mut self, value: Model) {
         if (self.revisions[3].is_none() && self.dirty_words[0] & 0x8 == 0)
-            || !self.state.hud_token.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
-            self.state.hud_token = ::core::option::Option::Some(value);
+            || !self.state.model.as_ref().is_some_and(|saved| fret_storage_eq_0(saved, &value)) {
+            self.state.model = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x8;
         }
     }
@@ -654,18 +615,18 @@ impl ViewModel {
                         changed
                     }
                     2 => {
-                        let key = self.key_2;
-                        let value = self.state.model.as_ref().cloned().expect("dirty view model field");
-                        let encoded = fret_encode_0::<false>(value).ok_or(ViewModelSyncError::Rejected(key))?;
-                        let changed = publish(store, key, "model", ::fret_data::PathPrivacy::Public, encoded)?;
+                        let key = self.key_2.id();
+                        let value = self.state.hud_token.as_ref().cloned().expect("dirty view model field");
+                        let encoded = <::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::encode(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                        let changed = publish(store, key, "hud.token", ::fret_data::PathPrivacy::Public, encoded)?;
                         self.revisions[2] = store.revision(key);
                         changed
                     }
                     3 => {
                         let key = self.key_3;
-                        let value = self.state.hud_token.as_ref().cloned().expect("dirty view model field");
-                        let encoded = fret_encode_4(value).ok_or(ViewModelSyncError::Rejected(key))?;
-                        let changed = publish(store, key, "hud.token", ::fret_data::PathPrivacy::Secret, encoded)?;
+                        let value = self.state.model.as_ref().cloned().expect("dirty view model field");
+                        let encoded = fret_encode_0::<false>(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                        let changed = publish(store, key, "model", ::fret_data::PathPrivacy::Public, encoded)?;
                         self.revisions[3] = store.revision(key);
                         changed
                     }
@@ -719,7 +680,7 @@ impl Action {
 
     pub(crate) fn decode(name: &::core::primitive::str, payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
         match name {
-            Actions::EDIT => payload.and_then(fret_decode_7::<true>).map(Self::Edit).ok_or(::fret_data::ActionWireError::InvalidValue),
+            Actions::EDIT => payload.and_then(fret_decode_6::<true>).map(Self::Edit).ok_or(::fret_data::ActionWireError::InvalidValue),
             Actions::HUD_ACKNOWLEDGE => payload.is_none().then_some(Self::HudAcknowledge).ok_or(::fret_data::ActionWireError::InvalidValue),
             Actions::RESIZE => payload.and_then(|value| {
                 let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
@@ -738,7 +699,7 @@ impl Action {
 
     pub fn into_envelope(self) -> ::core::result::Result<::fret_data::ActionWireEnvelope, ::fret_data::ActionWireError> {
         let (action, payload) = match self {
-            Self::Edit(value) => (Actions::EDIT, ::fret_data::ActionWirePayload::Payload(fret_encode_7::<true>(value).ok_or(::fret_data::ActionWireError::InvalidValue)?)),
+            Self::Edit(value) => (Actions::EDIT, ::fret_data::ActionWirePayload::Payload(fret_encode_6::<true>(value).ok_or(::fret_data::ActionWireError::InvalidValue)?)),
             Self::HudAcknowledge => (Actions::HUD_ACKNOWLEDGE, ::fret_data::ActionWirePayload::NoPayload),
             Self::Resize { width: field_0, count: field_1 } => {
                 let fields = ::std::collections::BTreeMap::from([
@@ -1065,7 +1026,7 @@ type WriteHandler<'a> = dyn for<'s> FnMut(::fret_data::WriteContext<'s>, WriteIn
 impl Bindings {
     #[inline(never)]
     fn dispatch_write(&self, backend: &mut dyn ::fret_data::SettleBackend, action: &::fret_data::UiAction, steps: &[::fret_data::ValueStep<'_>], handler: &mut WriteHandler<'_>) -> ::fret_data::SettleDispatch {
-        use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext, ValueTaint};
+        use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext};
         use ::core::option::Option::{Some, None};
         let UiAction::SetPath {path, phase, seat, tx, ..} = action else {return Dispatch::NotWrite};
         if backend.expected_host_schema_hash() != Some(HOST_SCHEMA_HASH) { return Dispatch::UnmatchedMount; }
@@ -1088,21 +1049,21 @@ impl Bindings {
         let mut backend = ReceiptBackend {inner:backend, answered:false};
         let mut run = || -> Result<Dispatch,::fret_data::WriteRejection> {
             if root == self.paths.hud_gain.id() {
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                 let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(if token.context().is_cancel() { ::core::default::Default::default() } else { token.decode_proposal_at(&::fret_data::StackPath::default(), fret_decode_3)? },token); WriteIntent::HudGain(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
             if root == self.paths.model.id() {
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
                 let intent = { let path=::fret_data::StackPath::default();let edit=ModelWrite::decode(token,path,steps)?; WriteIntent::Model(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
             if let Some((mount,4)) = port.filter(|_| entry == Some("Hud")) {
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
+                let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::EntryPort {mount:mount.clone(),port_id:4}, StackPath::default(), ctx);
                 let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(if token.context().is_cancel() { ::core::default::Default::default() } else { token.decode_proposal_at(&::fret_data::StackPath::default(), fret_decode_2)? },token); WriteIntent::HudSelection { mount: mount.clone(), edit } };
                 let _settled = handler(ctx,intent)?;

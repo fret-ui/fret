@@ -53,22 +53,6 @@ export component Main() {
 }
 
 #[test]
-fn secret_inputs_cannot_control_operations_or_public_presence() {
-    for body in [
-        "row { on press => { if hidden { emit publish() } } }",
-        "row { on press => { if hidden { set published = true } } }",
-        "if hidden { row }",
-        "row(disabled: hidden)",
-    ] {
-        let source = format!(
-            "@fret(1)\nextern readonly hidden: Secret<Bool>\nstate published: Bool = false\naction publish()\nexport component Main() {{ {body} }}"
-        );
-        let error = FretBundle::compile_single_module(&source).unwrap_err();
-        assert_eq!(error.diagnostic_code(), "E501", "{body}: {error}");
-    }
-}
-
-#[test]
 fn hdr_colors_keep_linear_channels_and_live_surface_headroom() {
     let bundle = FretBundle::compile_single_module(
         r#"@fret(1)
@@ -98,6 +82,13 @@ extern readonly caption: String
 export component Main() { col &panel { text &label(caption) } }
 "#;
     let initial = FretBundle::compile_single_module(source).unwrap();
+    let rejected = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly caption: Int
+export component Main() { col &panel { text &label("fallback") } }
+"#,
+    )
+    .unwrap();
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let caption = store.path("caption");
@@ -115,7 +106,7 @@ export component Main() { col &panel { text &label(caption) } }
     assert!(store.set_privacy(caption, PathPrivacy::Secret));
     assert!(
         mount
-            .reload(&initial, "Main", &mut tree, &mut store, options)
+            .reload(&rejected, "Main", &mut tree, &mut store, options)
             .is_err()
     );
     mount.flush(&mut tree, &mut store).unwrap();

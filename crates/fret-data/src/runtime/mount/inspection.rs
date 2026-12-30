@@ -5,7 +5,7 @@ use fret_core::{NodeId, PathId, PseudoState, UiTree};
 use fret_loader::{
     OP_IS_PROVIDED, OP_LOAD_CONTAINER, OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_I18N,
     OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_SCROLL_CAN_SCROLL, OP_LOAD_SCROLL_PROGRESS,
-    OP_LOAD_STATE, OP_LOAD_TOKEN, TAINT_PUBLIC,
+    OP_LOAD_STATE, OP_LOAD_TOKEN,
 };
 use fret_render::Rect;
 use smallvec::SmallVec;
@@ -741,8 +741,7 @@ impl MountedBundle {
         let dag = self.bundle.program.dag(*dag)?;
         let mut sources = dag.sources();
         let source = sources.next()?;
-        if source.opcode != OP_LOAD_CONTEXT || sources.next().is_some() || dag.taint != TAINT_PUBLIC
-        {
+        if source.opcode != OP_LOAD_CONTEXT || sources.next().is_some() {
             return None;
         }
         let slot = source.a;
@@ -964,7 +963,6 @@ impl MountedBundle {
                 origins.known = false;
                 continue;
             };
-            origins.known &= dag.taint == TAINT_PUBLIC;
             for source in dag.sources() {
                 if source.opcode == OP_LOAD_TOKEN && (2..256).contains(&source.a) {
                     let schema = usize::from(source.a);

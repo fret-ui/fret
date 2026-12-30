@@ -525,6 +525,11 @@ impl FretBundle {
         self.0.verified.dags.reads_scroll_queries
     }
 
+    /// Returns whether `ty` identifies a valid built-in or nominal type in this bundle.
+    pub(crate) fn is_valid_type(&self, ty: u16) -> bool {
+        self.0.verified.types.coarse(ty).is_some()
+    }
+
     /// Returns the nominal type kind, ignoring outer nullability.
     pub fn nominal_kind(&self, ty: u16) -> Option<NominalTypeKind> {
         self.0.verified.types.kind(ty)
@@ -543,11 +548,6 @@ impl FretBundle {
     /// Returns a field, list element, or payload type. Unit variants have no child type.
     pub fn child_type(&self, ty: u16, slot: u16) -> Option<u16> {
         self.0.verified.types.child(ty, slot)
-    }
-
-    /// Resolves the exact type's taint, including outer nullability.
-    pub fn taint(&self, ty: u16) -> Option<u8> {
-        self.0.verified.types.taint(ty)
     }
 
     /// Returns the descriptor for the numbered local asset.
@@ -840,7 +840,7 @@ fn verify_bus(bytes: &[u8], count: u32) -> Result<VerifiedHostBusBindings<'_>, L
             let key = match table {
                 0 => {
                     let record = view.extern_slot(index).ok_or(INVALID)?;
-                    if record.slot_id != id || record.secret_mask_table_offset != 0 {
+                    if record.slot_id != id {
                         return Err(INVALID);
                     }
                     (record.key_hash, 0)

@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use fret_loader::{
-    BundleRole, EXTERN_FLAG_CONTAINS_SECRET, EXTERN_FLAG_IS_OUTER_SECRET, LoadError, SafeBytes,
-    VerifiedHostBusBindings, expr_dag::*, schema::ENV_SHORTCUT_USES_COMMAND_SLOT, type_table::*,
+    BundleRole, LoadError, SafeBytes, VerifiedHostBusBindings, expr_dag::*,
+    schema::ENV_SHORTCUT_USES_COMMAND_SLOT, type_table::*,
 };
 
 use super::{
@@ -29,8 +29,6 @@ pub struct Dag<'a> {
     pub const_base: u32,
     /// Exact type ID of the result register.
     pub result_ty: u16,
-    /// Verified taint of the result.
-    pub taint: u8,
     /// Bundle-local owner ID.
     pub owner: u16,
     /// Owner class used to check the opcode allowlist.
@@ -212,12 +210,14 @@ impl DagTable {
         let count = usize::from(desc.u16_le(4)?);
         let offset = start.checked_mul(OP_WIDTH)?.checked_add(self.op_base)?;
         let len = count.checked_mul(OP_WIDTH)?;
+        if desc.u8_at(8) != Some(0) {
+            return None;
+        }
         Some(Dag {
             ops: SafeBytes(bytes).slice(offset, len)?,
             reg_types: self.reg_types.get(start..start.checked_add(count)?)?,
             const_base: desc.u32_le(12)?,
             result_ty: desc.u16_le(6)?,
-            taint: desc.u8_at(8)?,
             owner: desc.u16_le(10)?,
             kind: DagOwnerKind::from_u8(desc.u8_at(9)?)?,
             sources: symbols.source_tape(raw_symbols, id)?,
@@ -257,7 +257,6 @@ impl Verification<'_> {
                 owner_kind: dag.kind,
                 allow_mod_hdr_headroom: self.allow_mod_hdr,
                 expected_result_ty_id: dag.result_ty,
-                expected_result_taint: dag.taint,
             },
             types,
             |opcode, a, b| match opcode {
@@ -325,31 +324,20 @@ impl Verification<'_> {
 
     fn verify_source(&self, owner: DagOwnerKind, source: DagSource) -> Result<(), LoadError> {
         let DagSource { opcode, a, b, ty } = source;
-        let taint = self.types.taint(ty).ok_or(INVALID)?;
-        if owner != DagOwnerKind::AppComponent && taint != TAINT_PUBLIC {
-            return Err(INVALID);
-        }
+        self.types.coarse(ty).ok_or(INVALID)?;
         let valid = match opcode {
             OP_LOAD_TOKEN => match (a, b) {
                 (0, 0..=5) | (1, 5) => ty == TY_LENGTH_ID,
                 (0, 6..=7) | (1, 0..=1) => ty == TY_NUMBER_ID,
                 (0, 8) | (1, 2..=4 | 6 | ENV_SHORTCUT_USES_COMMAND_SLOT) => ty == TY_BOOL_ID,
                 (1, 7) => ty == TY_STRING_ID | NULLABLE_TYPE_BIT,
-                (2..=255, _) => taint == TAINT_PUBLIC,
+                (2..=255, _) => true,
                 _ => false,
             },
             OP_LOAD_EXTERN if b == 0 => self
                 .bus
                 .and_then(|bus| bus.extern_slot(usize::from(a)))
-                .is_some_and(|slot| {
-                    let expected = match taint {
-                        TAINT_OUTER_SECRET => EXTERN_FLAG_IS_OUTER_SECRET,
-                        TAINT_CONTAINS_SECRET => EXTERN_FLAG_CONTAINS_SECRET,
-                        _ => 0,
-                    };
-                    slot.flags & (EXTERN_FLAG_IS_OUTER_SECRET | EXTERN_FLAG_CONTAINS_SECRET)
-                        == expected
-                }),
+                .is_some(),
             OP_LOAD_CONTAINER => a <= 1 && b == 0 && ty == TY_LENGTH_ID,
             OP_LOAD_SCROLL_PROGRESS | OP_LOAD_SCROLL_CAN_SCROLL => {
                 let expected = if opcode == OP_LOAD_SCROLL_PROGRESS {
@@ -427,10 +415,6 @@ impl DagTypeTable for TypeTable {
         Self::kind(self, ty)
     }
 
-    fn inherent(&self, ty: u16) -> Option<u8> {
-        Self::inherent(self, ty)
-    }
-
     fn coarse(&self, ty: u16) -> Option<u8> {
         Self::coarse(self, ty)
     }
@@ -441,10 +425,6 @@ impl DagTypeTable for TypeTable {
 
     fn child(&self, ty: u16, slot: u16) -> Option<u16> {
         Self::child(self, ty, slot)
-    }
-
-    fn secret_of(&self, ty: u16) -> Option<u16> {
-        Self::secret_of(self, ty)
     }
 }
 

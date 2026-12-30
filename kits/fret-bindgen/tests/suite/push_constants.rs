@@ -69,7 +69,7 @@ fn generated_block_matches_the_verified_extern_layout_and_tracks_dirty_fields() 
 }
 
 #[test]
-fn native_blocks_only_cover_public_fixed_layout_readonly_records() {
+fn native_blocks_only_cover_fixed_layout_readonly_records() {
     let source = r#"@fret(1)
 struct Fixed { flag: Bool; value: Int }
 struct Optional { value: Int? }
@@ -78,15 +78,13 @@ extern readonly fixed: Fixed
 extern readonly optional: Optional
 extern readonly text_values: Text
 extern writable: Fixed
-extern readonly secret hidden: Fixed
 "#;
     let blueprint = parse_blueprint(source).unwrap();
     let output = generate(&blueprint, &Options::default()).unwrap();
     assert!(output.code.contains("pub mod fixed {"));
-    for name in ["optional", "text_values", "writable", "hidden"] {
+    for name in ["optional", "text_values", "writable"] {
         assert!(!output.code.contains(&format!("pub mod {name} {{")));
     }
-    assert!(!output.code.contains("pub hidden:"));
     assert!(output.code.contains("pub writable: SchemaPath<"));
 }
 

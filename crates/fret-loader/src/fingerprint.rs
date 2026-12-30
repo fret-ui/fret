@@ -87,7 +87,7 @@ impl Inputs {
                 &std::array::from_fn::<_, { crate::BUILTIN_TYPE_LIMIT as usize }, _>(|index| {
                     u32::from(crate::builtin_coarse_ty(index as u16).unwrap_or(u8::MAX))
                 }),
-                tags!(NominalTypeKind: Struct, Tuple, Enum, List, SecretWrap, KeyedTable),
+                tags!(NominalTypeKind: Struct, Tuple, Enum, List, KeyedTable),
             ]),
             wire: tables(&[
                 WIRE_CONSTANTS,

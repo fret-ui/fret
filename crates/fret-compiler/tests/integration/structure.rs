@@ -320,45 +320,31 @@ fn grouped_parts_inherit_and_narrow_the_callee_capabilities() {
 #[test]
 fn forwarded_events_require_exact_signatures_across_branches_and_declarations() {
     let source = r#"component Child() {
-    event edit(value: Secret<String>)
+    event edit(value: String)
     row
 }
 component Other() {
-    event change(value: Secret<String>)
+    event change(value: String)
     row
 }
 export component App(flag: Bool) {
-    event changed(value: Secret<String>)
+    event changed(value: String)
     if flag { Child() { export on { changed = edit } } }
     else { Other() { export on { changed = change } } }
 }
 "#;
     clean(&app(source));
     clean(&app(
-        &source.replace("    event changed(value: Secret<String>)\n", "")
+        &source.replace("    event changed(value: String)\n", "")
     ));
     for invalid in [
-        source.replace(
-            "event changed(value: Secret<String>)",
-            "event changed(value: String)",
-        ),
+        source.replace("event changed(value: String)", "event changed(value: Int)"),
         source.replace("event changed(value:", "event changed(other:"),
-        source.replace(
-            "event change(value: Secret<String>)",
-            "event change(value: String)",
-        ),
+        source.replace("event change(value: String)", "event change(value: Int)"),
         source.replace("changed = edit", "changed = unknown"),
     ] {
         contains(&app(&invalid), "E408");
     }
-    let leak = source.replace("export component App", "component Wrapper")
-        + r#"
-export component App() {
-    Wrapper(flag: true) { on changed(value) => emit report(value) }
-}
-action report(String)
-"#;
-    contains(&app(&leak), "E501");
 }
 
 #[test]

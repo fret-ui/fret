@@ -175,7 +175,7 @@ pub(crate) struct MountToken(pub(crate) u64);
 
 data_records! {
     [Clone, PartialEq, Eq] pub(crate) struct Extern {
-        pub read_only: bool, pub secret: bool, pub bundle_type: crate::runtime::ExternType,
+        pub read_only: bool, pub bundle_type: crate::runtime::ExternType,
     }
     [Clone, Default] pub(crate) struct PathState {
         pub(super) computed: Option<Arc<Computed>>, pub(super) revision: u64, pub(super) rank_index: u32, pub(super) origin: PathOrigin,

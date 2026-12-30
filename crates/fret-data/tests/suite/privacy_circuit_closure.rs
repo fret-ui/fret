@@ -9,11 +9,6 @@ use fret_data::{
     runtime::{BundleMountOptions, FretBundle},
 };
 
-fn assert_secret_error(source: &str) {
-    let error = FretBundle::compile_single_module(source).unwrap_err();
-    assert_eq!(error.diagnostic_code(), "E501", "{error:?}");
-}
-
 fn mount(source: &str, tree: &mut UiTree, store: &mut DataStore) -> MountedBundle {
     parse_blueprint(source)
         .unwrap()
@@ -27,7 +22,7 @@ fn mount(source: &str, tree: &mut UiTree, store: &mut DataStore) -> MountedBundl
 fn abi_v1_resolves_local_shadowing_without_exposing_the_secret_extern() {
     let bundle = FretBundle::compile_single_module(
         r#"@fret(1)
-extern readonly secret caption: String = "host.caption"
+extern readonly caption: String = "host.caption"
 export component Main() {
     state caption: String = "public-local"
     text &state_label(caption)
@@ -58,68 +53,6 @@ export component Main() {
     ] {
         let label = mounted.named_node(handle).unwrap();
         assert_eq!(tree.text_content(label).unwrap().as_str(), text);
-    }
-}
-
-#[test]
-fn unshadowed_secret_field_cannot_drive_intrinsic_text() {
-    assert_secret_error(
-        r#"@fret(1)
-struct SecretBox { code: Int }
-extern readonly secret box_val: SecretBox
-export component Main() { text(f"{box_val.code}") }
-"#,
-    );
-}
-
-#[test]
-fn pure_fn_cannot_launder_secret_geometry() {
-    assert_secret_error(
-        r#"@fret(1)
-extern readonly secret code: Int
-fn scale_up<T>(x: T) -> T = x * 2 + 4
-export component Main() { row(w: scale_up(code) * 1dp) }
-"#,
-    );
-}
-
-#[test]
-fn nominal_context_and_record_spread_cannot_launder_secret_geometry() {
-    assert_secret_error(
-        r#"@fret(1)
-extern readonly secret secret_width: Length
-context width_ctx: Length = 10dp
-component Leaf() {
-    consume width_ctx as extent
-    row(w: extent)
-}
-export component Main() {
-    provide width_ctx: secret_width
-    Leaf()
-}
-"#,
-    );
-    assert_secret_error(
-        r#"@fret(1)
-struct Stats { score: Int; hidden: Length }
-extern readonly secret stats: Stats
-export component Main() {
-    let copy: Stats = { ...stats, score: 1 }
-    row(w: copy.hidden)
-}
-"#,
-    );
-}
-
-#[test]
-fn secret_values_cannot_control_focus_requests_or_target_presence() {
-    for node in [
-        "row @focus(request: serial)",
-        "if serial == 0 { row @focus(request: 1) }",
-    ] {
-        assert_secret_error(&format!(
-            "@fret(1)\nextern readonly secret serial: Int\nexport component Main() {{ {node} }}"
-        ));
     }
 }
 

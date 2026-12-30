@@ -1065,12 +1065,12 @@ fn invalid_reload_preserves_the_opening_and_removing_the_portal_restores_layout(
             .height
     );
 
-    // The candidate compiles, but cannot bind the live public path as a secret extern.
+    // The candidate compiles, but cannot bind the live string path as an integer extern.
     let status = store.path("status");
     assert!(store.set(status, "public".into()));
     let invalid = source.replace(
         "export component",
-        "extern readonly secret status: String = \"status\"\nexport component",
+        "extern readonly status: Int = \"status\"\nexport component",
     );
     let error = patch_blueprint(
         &mut tree,
@@ -1079,7 +1079,7 @@ fn invalid_reload_preserves_the_opening_and_removing_the_portal_restores_layout(
         parse_blueprint(&invalid).unwrap(),
     )
     .unwrap_err();
-    assert!(error.message.starts_with("E501"), "{error}");
+    assert!(error.message.starts_with("E410"), "{error}");
     assert!(occupant.is_live_in(&tree));
     assert_eq!(tree.layer_surface(overlay), Some(root));
     assert_eq!(tree.layer_placement(overlay).unwrap().bounds, prior);

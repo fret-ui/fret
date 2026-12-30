@@ -473,7 +473,7 @@ impl ExprChecker<'_> {
                 };
                 let nullable = prop("allow_empty").is_some() && mode("allow_empty") != Some(false)
                     || val_ty.is_some_and(|ty| {
-                        self.resolver.types.is_any_nullable(ty) || self.resolver.types.is_null(ty)
+                        self.resolver.types.is_option(ty) || self.resolver.types.is_null(ty)
                     });
                 one(
                     "value",

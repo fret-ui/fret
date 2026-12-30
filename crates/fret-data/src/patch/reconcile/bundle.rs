@@ -17,7 +17,7 @@ impl CompiledModule {
         self.bundle_bindings.as_ref()?.host_schema_hash
     }
 
-    /// Resolves public host keys, read-only flags, and exact types from the verified App bus.
+    /// Resolves host keys, read-only flags, and exact types from the verified App bus.
     pub fn public_bundle_externs(&self) -> Result<Vec<(&str, bool, u16)>> {
         let Some(bundle) = self.bundle() else {
             return Ok(Vec::new());
@@ -26,7 +26,6 @@ impl CompiledModule {
             .externs()
             .map_err(|error| invalid(Span::default(), error.to_string()))?
             .into_iter()
-            .filter(|external| !external.is_secret())
             .map(|external| (external.name, external.is_read_only(), external.type_id))
             .collect())
     }
@@ -70,20 +69,16 @@ impl CompiledModule {
 
     /// Looks up the public shape of a host bus type, with authored names when available.
     pub fn bundle_host_type(&self, ty: u16) -> Option<HostTypeView<'_>> {
-        use fret_loader::*;
-
-        let bundle = self.bundle()?;
-        if bundle.taint(ty)? != TAINT_PUBLIC {
-            return None;
-        }
         self.binding_type(ty)
     }
 
-    /// Includes secret wrappers for trusted schema generation. No values are exposed.
+    /// Reflects a verified host bus type for trusted schema generation. No values are exposed.
     pub fn binding_type(&self, ty: u16) -> Option<HostTypeView<'_>> {
         use fret_loader::*;
         let bundle = self.bundle()?;
-        bundle.taint(ty)?;
+        if !bundle.is_valid_type(ty) {
+            return None;
+        }
         let base = ty & !NULLABLE_TYPE_BIT;
         let scalar = match base {
             TY_BOOL_ID => Some(crate::ValueKind::Bool),
@@ -297,12 +292,6 @@ pub(super) fn with_options<T>(
         else {
             continue;
         };
-        let is_secret = descriptor.flags
-            & (fret_loader::EXTERN_FLAG_IS_OUTER_SECRET | fret_loader::EXTERN_FLAG_CONTAINS_SECRET)
-            != 0;
-        if is_secret {
-            continue;
-        }
         let read_only = descriptor.flags & fret_loader::EXTERN_FLAG_READONLY != 0;
         if let Some(sandbox) = program.sandbox.as_ref()
             && sandbox

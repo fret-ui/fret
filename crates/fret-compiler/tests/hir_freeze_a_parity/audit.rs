@@ -55,7 +55,7 @@ fn patch(extra: &str, attrs: &str) -> MemoryPackageFs {
 }
 
 #[test]
-fn incremental_value_and_imported_field_taint() {
+fn incremental_value_and_imported_field_types() {
     let main = r#"import { User } from "./facade.fret"
 state title: String = "public"
 export component App(user: User) { col { text(user.name); text(title) } }"#;
@@ -71,16 +71,16 @@ export component App(user: User) { col { text(user.name); text(title) } }"#;
     let file = p.files_by_path["host/src/main.fret"];
     let model = p.files_by_path["host/src/model.fret"];
     check_sema(&mut db, file, None);
-    set(&mut db, model, &decl.replace("String", "Secret<String>"));
-    check_sema(&mut db, file, Some("E501"));
+    set(&mut db, model, &decl.replace("String", "Int"));
+    check_sema(&mut db, file, Some("E205"));
     set(&mut db, model, decl);
     check_sema(&mut db, file, None);
     set(
         &mut db,
         file,
-        &main.replace("title: String", "title: Secret<String>"),
+        &main.replace("title: String = \"public\"", "title: Int = 1"),
     );
-    check_sema(&mut db, file, Some("E501"));
+    check_sema(&mut db, file, Some("E205"));
     set(&mut db, file, main);
     check_sema(&mut db, file, None);
 }
@@ -108,36 +108,12 @@ export component App() { Child { override part face { @animation(frames: fade, d
 
 #[test]
 fn record_spread_checks_field_assignments() {
-    for (ty, code) in [("Secret<String>", "E501"), ("Int", "E205")] {
-        for spread in ["user", "{ name: user.name }"] {
-            let src = format!(
-                "struct User {{ name: {ty} }}\nstruct PublicUser {{ name: String }}\nexport component App(user: User) {{ let copy: PublicUser = {{ ...{spread} }}\n text(copy.name) }}"
-            );
-            rejected(&app(&src), "host", code);
-        }
-    }
-}
-
-#[test]
-fn secret_width_requires_proven_containment() {
-    for (decl, width, parent) in [
-        ("tokens T { fit_size: Size = .fit }", "$T.fit_size", "200dp"),
-        ("const bound: Length = 50%", "bound", ".fit"),
-        ("const extent_size: Size = .fit", "extent_size", "200dp"),
-        ("", "width", ".fit"),
-        ("", "extent", "200dp"),
-    ] {
+    for spread in ["user", "{ name: user.name }"] {
         let src = format!(
-            "{decl}\nexport component App(value: Secret<String>, width: Length, extent: Size) {{ row(w: {parent}) {{ text(value, w: {width}, truncate: true) }} }}"
+            "struct User {{ name: Int }}\nstruct PublicUser {{ name: String }}\nexport component App(user: User) {{ let copy: PublicUser = {{ ...{spread} }}\n text(copy.name) }}"
         );
-        rejected(&app(&src), "host", "E501");
+        rejected(&app(&src), "host", "E205");
     }
-    rom(
-        &app(
-            "const bound: Length = 12dp\nexport component App(value: Secret<String>) { row(w: .fit) { text(value, w: bound, truncate: true) } }",
-        ),
-        "host",
-    );
 }
 
 #[test]
@@ -799,31 +775,27 @@ fn repeated_gradient_checks_reordered_dynamic_arguments() {
 }
 
 #[test]
-fn inferred_alias_and_computed_taint_invalidate_readers() {
+fn inferred_alias_and_computed_types_invalidate_readers() {
     let src = "state value: String = \"ok\"\nlet label = value\ncomputed other: String = value\nexport component App() { col { text(label); text(other) } }";
     let fs = app(src);
     let mut db = QueryDb::default();
     let p = db.load_package_graph(&fs, "host", None).unwrap();
     let file = p.files_by_path["host/src/main.fret"];
     check_sema(&mut db, file, None);
-    set(&mut db, file, &src.replace(": String", ": Secret<String>"));
-    check_sema(&mut db, file, Some("E501"));
+    set(
+        &mut db,
+        file,
+        &src.replace("state value: String = \"ok\"", "state value: Int = 1")
+            .replace("computed other: String", "computed other: Int"),
+    );
+    check_sema(&mut db, file, Some("E205"));
     let table = db.module_item_table(file).unwrap();
     assert_eq!(table.values.len(), 3);
     assert!(
-        table
-            .values
-            .values()
-            .all(|(ty, t, _)| ty == "Secret<String>" && *t == fret_compiler::Taint::OuterSecret),
+        table.values.values().all(|(ty, _)| ty == "Int"),
         "{:?}",
         table.values
     );
-}
-
-#[test]
-fn themed_constant_cannot_prove_fixed_width() {
-    let src = "tokens Layout { extent: Size = 20dp }\ntheme small for Layout { extent = .fit }\nconst fixed: Size = $Layout.extent\nexport component App(value: Secret<String>) { row(w: 100dp) { text(value, w: fixed, truncate: true) } }";
-    rejected(&app(src), "host", "E501");
 }
 
 #[test]

@@ -198,13 +198,6 @@ fn render_paths(out: &mut String, paths: &[PathHandle], offsets: &mut Offsets) {
     if paths.is_empty() {
         out.push_str("        Self {}\n");
     } else {
-        for path in paths.iter().filter(|path| path.secret) {
-            let _ = writeln!(
-                out,
-                "        let secret = store.path(Self::{}); let _ = store.set_privacy(secret, ::fret_data::PathPrivacy::Secret);",
-                path.name.constant
-            );
-        }
         out.push_str("        Self {\n");
         for path in paths {
             let Name {
@@ -212,8 +205,7 @@ fn render_paths(out: &mut String, paths: &[PathHandle], offsets: &mut Offsets) {
             } = &path.name;
             let init = match (&path.ty, path.writable) {
                 (PathType::Schema(codec), true) => format!(
-                    "SchemaPath {{ id: store.path(Self::{constant}), secret: {}, decode: {}, encode: {} }}",
-                    path.secret,
+                    "SchemaPath {{ id: store.path(Self::{constant}), decode: {}, encode: {} }}",
                     codec.decode(),
                     codec.encode()
                 ),
@@ -446,7 +438,6 @@ const SCHEMA_PATH: &::core::primitive::str = r#"
 #[allow(dead_code)]
 #[derive(::core::fmt::Debug)]
 pub struct SchemaPath<T> {
-    secret: ::core::primitive::bool,
     id: ::fret_data::PathId,
     decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
     encode: fn(T) -> ::core::option::Option<::fret_data::UiValue>,
@@ -467,7 +458,6 @@ impl<T> SchemaPath<T> {
 
     #[must_use]
     pub fn set(self, store: &mut ::fret_data::DataStore, value: T) -> ::core::primitive::bool {
-        if self.secret && store.privacy(self.id) != ::core::option::Option::Some(::fret_data::PathPrivacy::Secret) { return false; }
         (self.encode)(value).is_some_and(|value| store.set(self.id, value))
     }
 }

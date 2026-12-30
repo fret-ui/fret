@@ -574,9 +574,6 @@ fn g08_u32_pseudo_state_mask_alignment_reserved_bits_and_item_group_flag() {
         fn kind(&self, _: u16) -> Option<NominalTypeKind> {
             None
         }
-        fn inherent(&self, _: u16) -> Option<u8> {
-            None
-        }
         fn coarse(&self, ty: u16) -> Option<u8> {
             builtin_coarse_ty(ty & !NULLABLE_TYPE_BIT)
         }
@@ -584,9 +581,6 @@ fn g08_u32_pseudo_state_mask_alignment_reserved_bits_and_item_group_flag() {
             None
         }
         fn child(&self, _: u16, _: u16) -> Option<u16> {
-            None
-        }
-        fn secret_of(&self, _: u16) -> Option<u16> {
             None
         }
     }
@@ -608,7 +602,6 @@ fn g08_u32_pseudo_state_mask_alignment_reserved_bits_and_item_group_flag() {
                 owner_kind,
                 allow_mod_hdr_headroom: false,
                 expected_result_ty_id: TY_BOOL_ID,
-                expected_result_taint: TAINT_PUBLIC,
             },
             &EmptyTypes,
             |_, _, _| None,

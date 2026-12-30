@@ -430,7 +430,7 @@ impl QueryDb {
         done.remove(&root).ok_or(QueryError::InconsistentValue)
     }
 
-    /// Computes non-component semantic and taint diagnostics for `file` with early cutoff.
+    /// Computes non-component semantic diagnostics for `file` with early cutoff.
     pub(super) fn module_non_component_diagnostics_inner(
         &mut self,
         file: FileId,
@@ -547,7 +547,7 @@ impl QueryDb {
         })
     }
 
-    /// Runs full semantic checking (item signatures, typed bodies, taint firewall, and
+    /// Runs full semantic checking (item signatures, typed bodies, and
     /// component summaries) for `file`.
     pub fn module_semantics(&mut self, file: FileId) -> Result<Arc<ModuleSemantics>, QueryError> {
         self.request(|db| {

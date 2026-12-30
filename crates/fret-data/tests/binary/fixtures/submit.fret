@@ -1,10 +1,10 @@
 @fret(1)
-extern secret draft: String
+extern draft: String
 action save()
 
 export component Main() {
     col {
-        text_input &editor(value <=> draft, w: 180dp, h: 32dp)
+        text_input &editor(value <=> draft, secret: true, w: 180dp, h: 32dp)
         button &submit { on click => emit save() }
         host_slot(key: "attachment")
     }

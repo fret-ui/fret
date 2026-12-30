@@ -10,12 +10,12 @@ use fret_loader::{BundleRole, MountProfile};
 
 const HOST: &str = r#"@fret(1)
 extern public_title: String = "host.title"
-extern readonly secret private_title: String = "host.secret"
+extern readonly private_title: String = "host.secret"
 action save() = "host.save"
 export component Main() {
     col {
         text &editor(value <=> public_title)
-        text &secret(private_title, w: 80dp, h: 20dp)
+        text_input &secret(value: private_title, secret: true, w: 80dp, h: 20dp)
         row &card(opacity: 0.8) as export part card: Skin<Paint, Composite, Typography, Transform, Motion>
         row &private(opacity: 0.9) as part private: Skin<Paint>
     }
@@ -112,7 +112,8 @@ fn app_and_mod_share_a_tree_with_separate_authority() {
     assert_eq!(tree.style(card).unwrap().opacity, 0.35);
     assert_eq!(tree.style(private).unwrap().opacity, 0.9);
     assert_eq!(tree.text_content(editor).unwrap().as_str(), "Trusted HUD");
-    assert_eq!(tree.text_content(secret).unwrap().as_str(), "••••");
+    assert!(tree.secret_text(secret));
+    assert_eq!(tree.text_edit(secret).unwrap().draft(), "Private profile");
     assert!(
         store
             .public_value(store.find_path("host.secret").unwrap())
@@ -141,7 +142,7 @@ fn app_and_mod_share_a_tree_with_separate_authority() {
 fn mod_role_rejects_even_unreferenced_host_declarations() {
     for declaration in [
         "extern value: String = \"host.title\"",
-        "extern readonly secret value: String = \"host.secret\"",
+        "extern readonly value: String = \"host.secret\"",
         "action send() = \"host.save\"",
         "state mood: Int = 1",
         "computed score: Int = 1",
@@ -409,4 +410,188 @@ fn mod_blur_replaces_the_deferred_host_program() {
         4.
     );
     assert_eq!(host.lower_fault_count(), 0);
+}
+
+#[test]
+fn sandboxed_mount_rejects_path_privacy_secret_even_when_explicitly_granted() {
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let secret = store.path("host.secret");
+    assert!(store.set(secret, "top-secret-token".into()));
+    assert!(store.set_privacy(secret, PathPrivacy::Secret));
+
+    let mut policy = authoring_policy();
+    policy.allow_read("host.secret");
+    policy.allow_write("host.secret");
+
+    let namespace = MountId("mod.editor".into());
+    for source in [
+        r#"@fret(1)
+extern readonly secret_val: String = "host.secret"
+export component Main() { text(secret_val) }
+"#,
+        r#"@fret(1)
+extern secret_val: String = "host.secret"
+export component Main() { text_input(value <=> secret_val, secret: true, w: 120dp, h: 32dp) }
+"#,
+    ] {
+        let bundle = FretBundle::compile_single_module(source).unwrap();
+        let error = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_extern_paths(&[secret])
+                    .with(|options| {
+                        options.namespace = Some(&namespace);
+                        options.sandbox = Some(&policy);
+                    }),
+            )
+            .unwrap_err();
+        assert_eq!(error.diagnostic_code(), "E410", "{error:?}");
+        assert!(
+            !error.to_string().contains("namespace"),
+            "rejection must come from secret path access, not namespace: {error:?}"
+        );
+    }
+
+    // Even if a path starts public on a sandboxed mount and is later promoted to
+    // PathPrivacy::Secret, a secret: true editor inside a sandboxed mount must not hydrate it.
+    let promoted = store.path("host.promoted");
+    assert!(store.set(promoted, "initially-public".into()));
+    policy.allow_read("host.promoted");
+    policy.allow_write("host.promoted");
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern val: String = "host.promoted"
+export component Main() {
+    col {
+        text &plain(val)
+        text_input &editor(value <=> val, secret: true, w: 120dp, h: 32dp)
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut mounted = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[promoted])
+                .with(|options| {
+                    options.namespace = Some(&namespace);
+                    options.sandbox = Some(&policy);
+                }),
+        )
+        .unwrap();
+    let plain = mounted.named_node("plain").unwrap();
+    let editor = mounted.named_node("editor").unwrap();
+    assert_eq!(
+        tree.text_content(plain).unwrap().as_str(),
+        "initially-public"
+    );
+
+    assert!(store.set_privacy(promoted, PathPrivacy::Secret));
+    assert!(store.set_secret_str(promoted, "now-secret"));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.text_content(plain).unwrap().as_str(), "");
+    assert_eq!(
+        tree.text_edit(editor).unwrap().draft(),
+        "",
+        "revoking access on a masked editor must clear the stale draft"
+    );
+
+    // Restoring public visibility recovers normal hydration.
+    assert!(store.set_privacy(promoted, PathPrivacy::Public));
+    assert!(store.set(promoted, "restored-public".into()));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        tree.text_content(plain).unwrap().as_str(),
+        "restored-public"
+    );
+    assert_eq!(tree.text_edit(editor).unwrap().draft(), "restored-public");
+}
+
+#[test]
+fn mod_cannot_import_or_read_a_path_privacy_secret_exported_keyed_table() {
+    let host_source = r#"@fret(1)
+export extern readonly secret_table: KeyedTable<u64, Number> = "host.secret_table"
+export component Main() {
+    row &card(opacity: 0.8) as export part card: Skin<Paint>
+}
+"#;
+    let mod_source = r#"@fret(1)
+import { secret_table } from "host"
+@mod override Main {
+    part card { opacity: lookup(secret_table, 7) ?? 0.4 }
+}
+"#;
+    let mut fs = package("", ">=1.0, <2.0");
+    fs.insert_text("host/src/main.fret", host_source);
+    fs.insert_text("theme/src/main.fret", mod_source);
+    let profile = MountProfile::default();
+    let host_bundle =
+        FretBundle::compile_package(&fs, "host", None, &CompileOptions::default()).unwrap();
+    let mod_out = compile_package(
+        &fs,
+        "theme",
+        None,
+        &CompileOptions::default().with_pack_mod(true),
+    );
+    let overlay = ModArchive::from_fretpak(
+        mod_out
+            .fretpak
+            .as_deref()
+            .unwrap_or_else(|| panic!("{:#?}", mod_out.diagnostics)),
+        &profile,
+    )
+    .unwrap();
+
+    // 1. Mount-time rejection: when the exported table path is PathPrivacy::Secret, mount_mod fails.
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let path = store.path("host.secret_table");
+    let table = store.create_keyed_table();
+    store
+        .upsert_keyed_entry(
+            table,
+            fret_data::ValueKey::U64(7),
+            fret_data::UiValue::F64(0.15),
+        )
+        .unwrap();
+    store.set_keyed_table(path, table).unwrap();
+    assert!(store.set_privacy(path, PathPrivacy::Secret));
+    let mut mounted = host_bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with(|options| options.package = Some("host"))
+                .with_extern_paths(&[path]),
+        )
+        .unwrap();
+    let err = mounted
+        .mount_mod(&overlay, &mut tree, &mut store)
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            fret_data::runtime::BundleError::Load(fret_loader::LoadError::TokenAbiMismatch)
+        ),
+        "expected TokenAbiMismatch when importing PathPrivacy::Secret table, got {err:?}"
+    );
+
+    // 2. Runtime revocation: promoting an already-imported public table to PathPrivacy::Secret revokes reads.
+    assert!(store.set_privacy(path, PathPrivacy::Public));
+    mounted.mount_mod(&overlay, &mut tree, &mut store).unwrap();
+    mounted.flush(&mut tree, &mut store).unwrap();
+    let card = mounted.named_node("card").unwrap();
+    assert_eq!(tree.style(card).unwrap().opacity, 0.15);
+
+    assert!(store.set_privacy(path, PathPrivacy::Secret));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_ne!(tree.style(card).unwrap().opacity, 0.15);
 }

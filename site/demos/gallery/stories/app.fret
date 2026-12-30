@@ -191,7 +191,7 @@ export component Demo() {
     state guides: Bool = true
     state samples: List<Number> = [25.0, 75.0]
     state saves: Int = 0
-    state pairing_code: Secret<String> = "DEMO-42"
+    state pairing_code: String = "DEMO-42"
     col &settings(
         w: $view.w,
         h: $view.h,

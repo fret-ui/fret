@@ -556,7 +556,7 @@ import "@fret_ui/app/core"
 import { Icons } from "@fret_ui/icons"
 
 import { AppTokens } from "@fret_ui/app/themes"
-extern password: Secret<String> = "host.password"
+extern password: String = "host.password"
 action test_submit() = "test.submit"
 "#,
             r#"
@@ -1656,7 +1656,7 @@ fn p32_pin_input_invalid_required_and_numeric_ime() {
         "app",
         "light",
         r#"import "@fret_ui/app/core"
-        extern secret_pin: Secret<String>
+        extern secret_pin: String
         action submitted() = "form.submitted""#,
         r#"
         Form(show_submit: true) {
@@ -2017,7 +2017,7 @@ fn p32_input_textarea_password_number_switch_rating_skeleton_props() {
     let mut ui = crate::craft_harness::SceneBuilder::new(
         r#"@fret(1)
 import "@fret_ui/app/core"
-extern pw: Secret<String>
+extern pw: String
 action input_sub() = "input.sub"
 action area_sub() = "area.sub"
 action form_sub() = "form.sub"

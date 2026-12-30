@@ -103,7 +103,7 @@ export component CoreExtras() {
     state radio_sel: RowKey? = 1u64
     state grid_sel: RowKey? = 1u64
     state grid_keys: List<RowKey> = []
-    state password: Secret<String> = "hunter2"
+    state password: String = "hunter2"
     col(w: 100%, h: 100%, pad: 12dp, gap: 8dp, bg: $AppTokens.surface.base) @theme(apply: light) {
         PageHeader(title: "Settings", description: "Workspace defaults")
         Toolbar(label: "Formatting") {
@@ -235,7 +235,7 @@ export component Scene() {
     state toggled: Bool = false
     state clicked: Int = 0
     state submits: Int = 0
-    state password: Secret<String> = "s3cr3t"
+    state password: String = "s3cr3t"
     state radio: RowKey? = 1u64
     state tab: RowKey? = 1u64
     state seg: RowKey? = 1u64
@@ -570,7 +570,7 @@ import {{
 
 export component Scene() {{
     state name: String = "Workspace"
-    state password: Secret<String> = "abc123"
+    state password: String = "abc123"
     state page: Int = 2
     col(key: "themed_root", w: 100%, h: 100%, pad: 16dp, gap: 10dp, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body)
         @theme(apply: {theme}) {{
@@ -732,7 +732,7 @@ import {
 export component Scene() {
     state query: String = "Find"
     state title: String = "Design spec"
-    state password: Secret<String> = "abc"
+    state password: String = "abc"
     state page: Int = 2
     col(w: 100%, h: 100%, pad: 12dp, gap: 10dp, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body)
         @theme(apply: light) {
@@ -903,7 +903,7 @@ import {
 
 export component Scene() {
     state page: Int = 2
-    state password: Secret<String> = "abc"
+    state password: String = "abc"
     col(key: "app_l10n_root", w: 100%, h: 100%, pad: 12dp, gap: 8dp, bg: $AppTokens.surface.base) @theme(apply: light) {
         SearchInput(match_count: 3)
         PasswordInput(value <=> password, allow_reveal: true)

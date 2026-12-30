@@ -1567,37 +1567,28 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                 .as_ref()
                 .map(|(n, _, children, site)| (*n, &mut conditional, *children, *site));
             self.block(effects, Tag::WhenBlock, child_ctx).await?;
+            if let Some((n, _, _, _)) = node
+                && Controller::is_text_editor_tag(n)
+                && conditional.contains_key("secret")
+            {
+                let u = &self.resolver.universe;
+                self.image.diagnostic = Some(CompilerDiagnostic::error(
+                    "E205",
+                    u.path(self.origin.file),
+                    None,
+                    "text editor `secret` must be a static constant `Bool` on the node, not conditional",
+                ));
+                return Err(INVALID);
+            }
             self.style.cascade = parent;
-            self.inherit_secret_style(node, conditional);
             self.end(r)?;
         }
         Ok(())
     }
 }
 
-impl Owner<'_, '_> {
-    fn inherit_secret_style(
-        &self,
-        node: &mut Option<NodeContext<'_>>,
-        conditional: BTreeMap<String, u32>,
-    ) {
-        if let Some((_, values, _, _)) = node {
-            for (key, dag) in conditional {
-                if matches!(key.as_str(), "text" | "content" | "value" | "@secret")
-                    && self.image.dags.get(dag as usize).is_some_and(|d| {
-                        self.image.types.taint(d.root.ty) == crate::model::Taint::OuterSecret
-                    })
-                {
-                    values.insert("@secret".into(), dag);
-                }
-            }
-        }
-    }
-
-    // Native event types depend on all body properties. Check handlers last,
-    // then restore their lexical record positions without reordering the DAG.
-}
-
+// Native event types depend on all body properties. Check handlers last,
+// then restore their lexical record positions without reordering the DAG.
 impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
     async fn delayed_handlers(
         &mut self,
@@ -1751,23 +1742,6 @@ impl Owner<'_, '_> {
             && sema::component::component_body_block(b)
                 .and_then(|block| b.block(block))
                 .is_some_and(|stmts| stmts.contains(&HirStmt::Node(node)));
-        if self
-            .resolver
-            .universe
-            .component_contracts
-            .get(&self.origin)
-            .is_some_and(|contract| {
-                contract.single_flow_root
-                    && contract.wraps.as_ref().is_some_and(|w| w.is_text_input)
-                    && contract
-                        .parameters
-                        .values()
-                        .any(|p| p.taint != crate::model::Taint::Public)
-                    && wrapper_root
-            })
-        {
-            self.rec_mut(idx)?.flags |= ROM_NODE_LOCKED_SECRET_TEXT;
-        }
         if let Some(w) = b
             .block(b.root().fields)
             .ok_or(INVALID)?
@@ -1963,15 +1937,23 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                     flags |= flag;
                 }
             }
-            if ["text", "value", "content", "@secret"].iter().any(|k| {
-                self.image.dags.get(get(k) as usize).is_some_and(|d| {
-                    self.image.types.taint(d.root.ty) == crate::model::Taint::OuterSecret
-                })
-            }) && matches!(
-                tag.as_str(),
-                "text_input" | "text_area" | "text" | "rich_text"
-            ) {
-                flags |= ROM_NODE_LOCKED_SECRET_TEXT;
+            if Controller::is_text_editor_tag(&tag) && values.contains_key("secret") {
+                match scalar("secret") {
+                    Some(1) => flags |= ROM_NODE_SECRET,
+                    Some(0) => {}
+                    _ => {
+                        let u = &self.resolver.universe;
+                        self.image.diagnostic = Some(CompilerDiagnostic::error(
+                            "E205",
+                            u.path(self.origin.file),
+                            u.snapshots
+                                .get(&self.origin.file)
+                                .and_then(|s| sema::checked_span(s, self.origin, node)),
+                            "`secret` on text editors requires a compile-time constant `Bool`",
+                        ));
+                        return Err(INVALID);
+                    }
+                }
             }
             if scalar("visible") == Some(0) {
                 flags |= ROM_NODE_HIDDEN;
@@ -2118,7 +2100,7 @@ impl Owner<'_, '_> {
             let types = image.encoded.as_ref().ok_or(INVALID)?;
             let ty = types.id(expr.ty).ok_or(INVALID)?;
             halves(bytes, [b.slot, ty]);
-            bytes.extend([types.taint(ty).ok_or(INVALID)?, pool, 0, 0]);
+            bytes.extend([0, pool, 0, 0]);
             words(bytes, [handle]);
         }
         Ok(())

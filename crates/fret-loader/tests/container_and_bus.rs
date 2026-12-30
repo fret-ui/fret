@@ -291,16 +291,13 @@ fn host_bus_bindings_five_tables_including_entry_ports() {
     // 1) ExternSlotDesc
     sec[off..off + 8].copy_from_slice(&0x11u64.to_le_bytes());
     sec[off + 24..off + 26].copy_from_slice(&8u16.to_le_bytes()); // byte_align = 8
-    sec[off + 26..off + 28]
-        .copy_from_slice(&(EXTERN_FLAG_READONLY | EXTERN_FLAG_IS_OUTER_SECRET).to_le_bytes());
+    sec[off + 26..off + 28].copy_from_slice(&EXTERN_FLAG_READONLY.to_le_bytes());
     off += HOST_BUS_RECORD_LEN;
     // 2) ActionDesc
     sec[off..off + 8].copy_from_slice(&0x22u64.to_le_bytes());
-    sec[off + 24..off + 28].copy_from_slice(&ACTION_FLAG_HAS_SECRET_FIELD.to_le_bytes());
     off += HOST_BUS_RECORD_LEN;
     // 3) ControlWrapDesc
     sec[off..off + 8].copy_from_slice(&0x33u64.to_le_bytes());
-    sec[off + 20..off + 24].copy_from_slice(&CONTROL_WRAP_FLAG_ACCEPTS_SECRET.to_le_bytes());
     off += HOST_BUS_RECORD_LEN;
     // 4) MaterialParamLayout (32 B, 16 B aligned)
     sec[off..off + 8].copy_from_slice(&0x44u64.to_le_bytes());
@@ -341,13 +338,36 @@ fn host_bus_bindings_five_tables_including_entry_ports() {
         Err(LoadError::InvalidHeaderOrDigest)
     );
 
-    // Conflicting OUTER_SECRET + CONTAINS_SECRET on Extern -> rejected
-    let mut bad_ext = sec;
-    bad_ext[HOST_BUS_HEADER_LEN + 26..HOST_BUS_HEADER_LEN + 28].copy_from_slice(
-        &(EXTERN_FLAG_IS_OUTER_SECRET | EXTERN_FLAG_CONTAINS_SECRET).to_le_bytes(),
-    );
+    // Non-zero reserved Extern flags or reserved offset +28 -> rejected
+    let mut bad_ext = sec.clone();
+    bad_ext[HOST_BUS_HEADER_LEN + 26..HOST_BUS_HEADER_LEN + 28]
+        .copy_from_slice(&(1u16 << 1).to_le_bytes());
     assert_eq!(
         verify_host_bus_bindings(&bad_ext),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+    let mut bad_ext_reserved = sec.clone();
+    bad_ext_reserved[HOST_BUS_HEADER_LEN + 28..HOST_BUS_HEADER_LEN + 32]
+        .copy_from_slice(&1u32.to_le_bytes());
+    assert_eq!(
+        verify_host_bus_bindings(&bad_ext_reserved),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+    // Non-zero ActionDesc.flags or ControlWrapDesc.flags -> rejected
+    let mut bad_action = sec.clone();
+    bad_action[HOST_BUS_HEADER_LEN + HOST_BUS_RECORD_LEN + 24
+        ..HOST_BUS_HEADER_LEN + HOST_BUS_RECORD_LEN + 28]
+        .copy_from_slice(&1u32.to_le_bytes());
+    assert_eq!(
+        verify_host_bus_bindings(&bad_action),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+    let mut bad_wrap = sec;
+    bad_wrap[HOST_BUS_HEADER_LEN + 2 * HOST_BUS_RECORD_LEN + 20
+        ..HOST_BUS_HEADER_LEN + 2 * HOST_BUS_RECORD_LEN + 24]
+        .copy_from_slice(&1u32.to_le_bytes());
+    assert_eq!(
+        verify_host_bus_bindings(&bad_wrap),
         Err(LoadError::InvalidHeaderOrDigest)
     );
 }
@@ -441,16 +461,23 @@ fn flat_expr_dag_directory_and_imported_slot_decode() {
     let mut sec = vec![0u8; 48];
     sec[0..4].copy_from_slice(&1u32.to_le_bytes()); // dag_count = 1
     sec[4..8].copy_from_slice(&2u32.to_le_bytes()); // total_ops = 2
-    // DagDesc[0]: op_offset = 0, op_len = 2, exp_ty = TY_BOOL_ID, exp_taint = PUBLIC, owner = ModSkin (3)
+    // DagDesc[0]: op_offset = 0, op_len = 2, exp_ty = TY_BOOL_ID, reserved = 0, owner = ModSkin (3)
     sec[16..20].copy_from_slice(&0u32.to_le_bytes());
     sec[20..22].copy_from_slice(&2u16.to_le_bytes());
     sec[22..24].copy_from_slice(&TY_BOOL_ID.to_le_bytes());
-    sec[24] = TAINT_PUBLIC;
+    sec[24] = 0;
     sec[25] = DagOwnerKind::ModSkin as u8;
 
     assert_eq!(
         verify_flat_expr_dag_directory(&sec, BundleRole::Mod),
         Ok((1, 32))
+    );
+    // Non-zero reserved byte 8 in DagDesc -> E611
+    let mut bad_reserved = sec.clone();
+    bad_reserved[24] = 1;
+    assert_eq!(
+        verify_flat_expr_dag_directory(&bad_reserved, BundleRole::Mod),
+        Err(LoadError::InvalidExprDagTopology)
     );
     // Role mismatch (App with ModSkin owner) -> E610
     assert_eq!(

@@ -41,7 +41,7 @@ fn bus_is_contextual_and_preserves_member_declarations_and_place_paths() {
         r#"@fret(1)
 const bus: Int = 0
 export(package) bus StudioInspector {
-    extern readonly secret credential: String = "legacy.credential" @deprecated(note: "rotate")
+    extern readonly credential: String = "legacy.credential" @deprecated(note: "rotate")
     extern layers: List<Layer>
     action sort(col: String, reverse: Bool) @deprecated(note: "use order")
     action focus_filter() = "legacy.focus"
@@ -68,7 +68,7 @@ keymap { @shortcut("Ctrl+F", StudioInspector::focus_filter) }
         "StudioInspector"
     );
     let externs: Vec<_> = ast::children::<ast::Extern>(bus.syntax()).collect();
-    assert!(externs[0].is_readonly() && externs[0].is_secret());
+    assert!(externs[0].is_readonly());
     assert_eq!(externs[0].host_key().as_deref(), Some("legacy.credential"));
     assert_eq!(
         externs[1].host_key().as_deref(),
@@ -505,7 +505,7 @@ fn angle_lists_split_raw_closers_and_preserve_types() {
     let cases = [
         "List<Map<String, Option<Int>>>",
         "Box<List<Int>>",
-        "Secret<(String, Number?)>?",
+        "Map<(String, Number?)>?",
         "(Int?, Number)",
         "(T?)?",
         "pkg::Module<\nBox<(Int, Number)>,\n>",
@@ -764,7 +764,7 @@ export struct Choice<T> {
     label: String = "yes"
     choice: T,
 }
-type Entry<T> = (Secret<T?>, List<T>)?
+type Entry<T> = (Box<T?>, List<T>)?
 const pick: Int = match flag { true => 1, false => 2 }
 context ui::unexpected: Int
 "##;
@@ -778,7 +778,7 @@ export fn first<T>(item: T, _: String) -> T
     let copy = item
     copy
 }
-export(package) extern readonly secret label: String = "host.label"
+export(package) extern readonly label: String = "host.label"
 action save(String) = "host.save"
 state count: Int = 1
 computed length: Int @deprecated(note: "use count") = count
@@ -807,9 +807,7 @@ let (left, (_, last)): (Int, (Int, Int)) = (1, (2, 3))
     assert_eq!(block.tail().unwrap().syntax().text(), "copy");
     assert_eq!(block.bindings().count(), 1);
     let extern_ = ast::child::<ast::Extern>(root).unwrap();
-    assert!(
-        extern_.is_readonly() && extern_.is_secret() && extern_.visibility().unwrap().is_package()
-    );
+    assert!(extern_.is_readonly() && extern_.visibility().unwrap().is_package());
     assert_eq!(extern_.host_name().unwrap().text(), "\"host.label\"");
     assert_eq!(
         ast::child::<ast::PureAlias>(root)
@@ -1706,7 +1704,7 @@ fn contextual_prefixes_can_also_be_names_and_properties() {
     let source = r#"@fret(1)
 extern readonly: String
 extern readonly secret: String
-extern secret readonly: String
+extern secret: String
 component C(inout: Int, inout inout_value: Int) {
     consume inout as first
     consume inout::item as second
@@ -1725,8 +1723,12 @@ keyframes pulse { from { emit: 1; emit ping() } }
     let externs = ast::children::<ast::Extern>(&root).collect::<Vec<_>>();
     assert!(!externs[0].is_readonly());
     assert_eq!(externs[0].name().unwrap().syntax().text(), "readonly");
-    assert!(externs[1].is_readonly() && !externs[1].is_secret());
-    assert!(externs[2].is_secret() && !externs[2].is_readonly());
+    assert!(externs[1].is_readonly());
+    assert_eq!(externs[1].name().unwrap().syntax().text(), "secret");
+    assert!(!externs[2].is_readonly());
+    assert_eq!(externs[2].name().unwrap().syntax().text(), "secret");
+    let rejected = invalid(parse_top_item, "extern secret credential: String");
+    expect_code(&rejected, D::MissingColon);
     let component = ast::child::<ast::Component>(&root).unwrap();
     assert_eq!(
         component
@@ -1749,7 +1751,7 @@ keyframes pulse { from { emit: 1; emit ping() } }
             .count(),
         5
     );
-    let parsed = ok(parse_type, "(Secret<U?>)?");
+    let parsed = ok(parse_type, "(Box<U?>)?");
     let ty = parsed
         .root()
         .children()

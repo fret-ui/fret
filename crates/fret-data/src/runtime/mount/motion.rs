@@ -10,7 +10,7 @@ use fret_core::{
     },
 };
 use fret_loader::{
-    BundleRole, LoadError, OP_LOAD_TOKEN, TAINT_PUBLIC,
+    BundleRole, LoadError, OP_LOAD_TOKEN,
     schema::{AnimProp, CAP_MOTION},
 };
 use fret_render::BoxShadow;
@@ -235,7 +235,7 @@ impl Projection {
         let restart = if track.restart_dag != NO_REF {
             let Some(value) =
                 vm::evaluate_in_with(bundle, track.restart_dag, input, tree, |result, tree| {
-                    result.value().to_owned_value(tree, true).ok()
+                    result.value().to_owned_value(tree).ok()
                 })
                 .ok()
                 .flatten()
@@ -696,12 +696,10 @@ fn animation(
 }
 
 fn verify_frame_value(bundle: &FretBundle, binding: rom::Binding) -> Result<(), LoadError> {
-    if binding.taint != TAINT_PUBLIC
-        || bundle.dag(binding.dag).is_none_or(|dag| {
-            dag.sources()
-                .any(|source| source.opcode != OP_LOAD_TOKEN || source.a < 2)
-        })
-    {
+    if bundle.dag(binding.dag).is_none_or(|dag| {
+        dag.sources()
+            .any(|source| source.opcode != OP_LOAD_TOKEN || source.a < 2)
+    }) {
         return Err(LoadError::ModPolicyOrBoundsViolation);
     }
     Ok(())

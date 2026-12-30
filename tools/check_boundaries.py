@@ -2151,7 +2151,7 @@ FIXED_RECORDS = {
             "slot_path_hash : u64, type_abi_hash : u64, local_slot : u16, expected_type_tag : u8, flags : u8, "
             "local_type_id : u16, reserved : u16"
         ),
-        "NominalTypeHeader": "kind : NominalTypeKind, declared_taint : u8, child_offset : u32, child_count : u16",
+        "NominalTypeHeader": "kind : NominalTypeKind, child_offset : u32, child_count : u16",
     },
     "crates/fret-render/src/color_matrix.rs": {
         "ColorMatrix": "rows : [ [ f32 ; 5 ] ; 4 ]",
@@ -3376,7 +3376,7 @@ EXISTING_LITERAL_SEAMS = {
     "crates/fret-loader/src/expr_dag.rs": {
         "DagVerification": (
             "role : BundleRole, owner_kind : DagOwnerKind, allow_mod_hdr_headroom : bool, "
-            "expected_result_ty_id : u16, expected_result_taint : u8"
+            "expected_result_ty_id : u16"
         ),
     },
     "crates/fret-loader/src/host_bus.rs": {
@@ -3388,7 +3388,7 @@ EXISTING_LITERAL_SEAMS = {
         ),
         "ExternSlotDesc": (
             "key_hash : u64, type_layout_hash : u64, slot_id : u32, byte_size : u32, byte_align : u16, flags "
-            ": u16, secret_mask_table_offset : u32"
+            ": u16"
         ),
     },
     "crates/fret-loader/src/ink_and_text.rs": {
@@ -6174,7 +6174,7 @@ def check_compiler_type_labels(sources: Mapping[Path, str], errors: list[str]) -
     """Keep type projection on structured semantic types, never display labels."""
     base = ROOT / "crates/fret-compiler/src"
     forbidden = {"resolve_label_ty", "resolve_label_sema_ty", "split_top_level_label"}
-    prefixes = {"List<", "KeyedTable<", "Option<", "Secret<", "VirtualAdapter<", "VirtualCell<", "(", "{"}
+    prefixes = {"List<", "KeyedTable<", "Option<", "VirtualAdapter<", "VirtualCell<", "(", "{"}
     suffixes = {"?", ">", ")", "}", ">?"}
     checks = {"strip_prefix": prefixes, "starts_with": prefixes,
               "strip_suffix": suffixes, "ends_with": suffixes}

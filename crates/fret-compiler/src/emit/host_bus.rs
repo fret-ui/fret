@@ -69,7 +69,7 @@ pub(crate) fn encode(bus: &HostBus) -> Result<(Section, [u8; 16]), LoadError> {
         bytes.extend_from_slice(&slot.byte_size.to_le_bytes());
         bytes.extend_from_slice(&slot.byte_align.to_le_bytes());
         bytes.extend_from_slice(&slot.flags.to_le_bytes());
-        bytes.extend_from_slice(&slot.secret_mask_table_offset.to_le_bytes());
+        bytes.extend_from_slice(&[0; 4]);
     }
     for (index, (name, action)) in bus.actions.iter().enumerate() {
         let id = u32::try_from(index).map_err(|_| InvalidHeaderOrDigest)?;

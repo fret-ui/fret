@@ -170,14 +170,15 @@ fn a11y_checks_the_targets_of_public_relationships() {
 fn a11y_allows_public_password_relations_and_rejects_secret_data_and_targets() {
     let source = r#"@fret(1)
 
-extern readonly draft: Secret<String> = "draft"
+extern readonly draft: String = "draft"
 
 export component Test() {
     row() {
         text &label("Passphrase", key: "label")
         text &hint("Enter your passphrase", key: "hint")
-        text &entry(
-            draft,
+        text_input &entry(
+            value: draft,
+            secret: true,
             key: "entry",
             w: 120px,
             h: 24px,

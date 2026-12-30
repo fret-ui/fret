@@ -162,8 +162,8 @@ fn scaled_password_pin_table_and_inventory_leave_room_for_glyphs() {
 import { AppTokens, DataTable, PasswordInput, PinInput, light } from "@fret_ui/app"
 import { InventoryGrid } from "@fret_ui/game"
 export component Scene() {
-    state password: Secret<String> = "abc"
-    state other_password: Secret<String> = "a-longer-password-fixture"
+    state password: String = "abc"
+    state other_password: String = "a-longer-password-fixture"
     state digits: String = "812"
     col(w: 286dp, h: 100%, pad: 12dp, gap: 8dp, text_style: $AppTokens.font.body)
         @theme(apply: light) {

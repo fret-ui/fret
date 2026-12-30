@@ -1037,15 +1037,6 @@ fn entry_input_widening_must_preserve_every_host_representation() {
         assert_entry_errors(&app("Ratio"), &app(ty), &[]);
         assert_entry_errors(&app(ty), &app("Ratio"), changed);
     }
-    let secrecy = diff(&app("String"), &app("Secret<String>"));
-    let [error, warning] = secrecy.as_slice() else {
-        panic!("{secrecy:#?}")
-    };
-    assert_eq!(error.code, "app_breaking_entry_param_type_changed");
-    assert_eq!(error.severity, Severity::Error);
-    assert!(error.message.contains("secrecy contract"));
-    assert_eq!(warning.code, "host_schema_hash_changed");
-    assert_eq!(warning.severity, Severity::Warning);
     let enumeration = |variants: &str| {
         compile_app(&format!(
             "@fret(1)\nenum Choice {{ {variants} }}\nexport component Main(value: Choice) {{ frame }}\n"

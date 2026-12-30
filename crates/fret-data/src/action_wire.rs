@@ -442,7 +442,6 @@ impl CompiledModule {
             schema.text(node.text("@codec").unwrap_or_default());
             if tag == "extern" {
                 schema.flag(node.flag("read-only"));
-                schema.flag(node.prop("@secret").is_some());
             }
             let id = types.graph.declaration_type(node.span);
             types.add_type(&mut schema, id);

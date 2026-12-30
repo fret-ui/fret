@@ -121,7 +121,7 @@ component Leaf(flag: Bool) {
     else { row(w: 120dp) { slot title } }
 }
 component Wrapper(flag: Bool) { Leaf(flag: flag) { fill title => slot slot_title } }
-export component Main(label: Secret<String>, flag: Bool) {
+export component Main(label: String, flag: Bool) {
     row(w: 240dp) {
         Wrapper(flag: flag) { fill slot_title { text(label, w: 1fr, truncate: true) } }
     }
@@ -129,10 +129,6 @@ export component Main(label: Secret<String>, flag: Bool) {
 "#;
     let supported = compile(source);
     assert!(supported.fretb.is_some(), "{:#?}", supported.diagnostics);
-    for width in ["240dp", "120dp"] {
-        let unsupported = compile(&source.replace(width, ".fit"));
-        assert!(unsupported.diagnostics.iter().any(|d| d.code == "E501"));
-    }
 }
 
 #[test]

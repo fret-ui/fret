@@ -986,8 +986,6 @@ pub struct SlotSurfaceContract {
     pub slot: OwnerQualified<Slot>,
     /// Lexical theme.
     pub lexical_theme: OwnerId,
-    /// Taint origin.
-    pub taint_origin: OwnerId,
     /// Rendered.
     pub rendered: SlotHostProjection,
 }
@@ -1052,11 +1050,10 @@ const _: () = assert!(size_of::<HirNode>() <= 24);
 
 impl SlotSurfaceContract {
     /// Start a lexical slot with no proven physical host.
-    pub fn new(slot: OwnerQualified<Slot>, lexical_theme: OwnerId, taint_origin: OwnerId) -> Self {
+    pub fn new(slot: OwnerQualified<Slot>, lexical_theme: OwnerId) -> Self {
         Self {
             slot,
             lexical_theme,
-            taint_origin,
             rendered: SlotHostProjection::Unknown,
         }
     }

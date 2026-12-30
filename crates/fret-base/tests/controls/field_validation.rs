@@ -874,7 +874,7 @@ export component Editor() {
 fn same_length_secret_edits_invalidate_validation_and_can_restore_the_baseline() {
     let mut ui = Harness::with_source(&FORM.replace(FIELD_VALUE, "").replace(
         "key: \"editor\",",
-        "key: \"editor\", value: secret(\"abc\"), w: 200px,",
+        "key: \"editor\", value: \"abc\", secret: true, w: 200px,",
     ));
     let editor = ui.mount.named_node("editor").unwrap();
     let secret_path = ui.store.path("secret.title");
@@ -945,7 +945,7 @@ fn same_length_secret_edits_invalidate_validation_and_can_restore_the_baseline()
 fn secret_edits_revoke_prior_disclosures_even_when_status_is_unchanged() {
     let mut ui = Harness::with_source(&FORM.replace(FIELD_VALUE, "").replace(
         "key: \"editor\",",
-        "key: \"editor\", value: secret(\"\"), w: 200px,",
+        "key: \"editor\", value: \"\", secret: true, w: 200px,",
     ));
     ui.layout();
     let editor = ui.node("editor");

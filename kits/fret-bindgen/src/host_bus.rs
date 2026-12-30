@@ -5,14 +5,12 @@ use fret_data::runtime::FretBundle;
 use crate::{EntryPort, EntryPortKind, Error};
 
 const EXTERN_READONLY: u16 = 1 << 0;
-const EXTERN_SECRET: u16 = (1 << 1) | (1 << 2);
-const ACTION_HAS_SECRET_FIELD: u32 = 1 << 0;
 const ENTRY_PORT_REQUIRED: u8 = 1 << 0;
 const ENTRY_PORT_INOUT: u8 = 1 << 1;
 
 pub(super) struct HostBus {
     pub externs: Vec<ExternLayout>,
-    pub public_action_count: usize,
+    pub action_count: usize,
     pub entry_ports: Vec<EntryPort>,
     pub signatures: BTreeMap<String, String>,
 }
@@ -28,7 +26,7 @@ impl HostBus {
         let bus = bundle.host_bus().ok_or(Error::MissingAppBundle)?;
         let mut result = Self {
             externs: Vec::new(),
-            public_action_count: 0,
+            action_count: 0,
             entry_ports: Vec::new(),
             signatures: BTreeMap::new(),
         };
@@ -36,13 +34,11 @@ impl HostBus {
             let desc = bus
                 .extern_slot(index)
                 .ok_or(Error::InvalidHostMetadata("extern"))?;
-            if desc.flags & EXTERN_SECRET == 0 {
-                result.externs.push(ExternLayout {
-                    size: desc.byte_size,
-                    align: desc.byte_align,
-                    readonly: desc.flags & EXTERN_READONLY != 0,
-                });
-            }
+            result.externs.push(ExternLayout {
+                size: desc.byte_size,
+                align: desc.byte_align,
+                readonly: desc.flags & EXTERN_READONLY != 0,
+            });
             result.signatures.insert(
                 format!("extern:{:016x}", desc.key_hash),
                 format!(
@@ -55,7 +51,7 @@ impl HostBus {
             let desc = bus
                 .action(index)
                 .ok_or(Error::InvalidHostMetadata("action"))?;
-            result.public_action_count += usize::from(action_is_public(desc.flags));
+            result.action_count += 1;
             result.signatures.insert(
                 format!("host-action:{:016x}", desc.key_hash),
                 format!(
@@ -117,10 +113,6 @@ impl HostBus {
         }
         Ok(result)
     }
-}
-
-pub(super) fn action_is_public(flags: u32) -> bool {
-    flags & ACTION_HAS_SECRET_FIELD == 0
 }
 
 impl EntryPort {

@@ -192,25 +192,25 @@ pub(super) fn accepts_ui<'a>(
         }
         match scope.ui(ty, value).ok()? {
             Payload::Collection(Collection::Ui(UiValue::List(fields))) => {
-                if scope.is_kind(ty.inner, NominalTypeKind::List) {
-                    let item = scope.child(ty.inner, 0).ok()?;
+                if scope.is_kind(ty.id, NominalTypeKind::List) {
+                    let item = scope.child(ty.id, 0).ok()?;
                     for field in fields.iter() {
                         check(scope, item, field, budget, depth + 1)?;
                     }
                 } else {
                     for (ordinal, field) in fields.iter().enumerate() {
-                        let ty = scope.child(ty.inner, u16::try_from(ordinal).ok()?).ok()?;
+                        let ty = scope.child(ty.id, u16::try_from(ordinal).ok()?).ok()?;
                         check(scope, ty, field, budget, depth + 1)?;
                     }
                 }
             }
             Payload::Collection(Collection::Ui(UiValue::Object(fields))) => {
-                if fields.len() != scope.count(ty.inner).ok()? {
+                if fields.len() != scope.count(ty.id).ok()? {
                     return None;
                 }
                 for ordinal in 0..fields.len() {
-                    let child = scope.child(ty.inner, u16::try_from(ordinal).ok()?).ok()?;
-                    let field = inputs_field(scope, ty.inner, value, ordinal)?;
+                    let child = scope.child(ty.id, u16::try_from(ordinal).ok()?).ok()?;
+                    let field = inputs_field(scope, ty.id, value, ordinal)?;
                     check(scope, child, field, budget, depth + 1)?;
                 }
             }
@@ -220,7 +220,7 @@ pub(super) fn accepts_ui<'a>(
             } => {
                 check(
                     scope,
-                    scope.variant(ty.inner, variant).ok()??,
+                    scope.variant(ty.id, variant).ok()??,
                     payload,
                     budget,
                     depth + 1,
@@ -313,7 +313,7 @@ impl<'a> EvalView<'_, 'a> {
     pub(super) fn register_value(&self, register: u16) -> Option<ValueRef<'_>> {
         let register = Register::try_from(register).ok()?;
         let slot = self.read.reg(register).ok()?;
-        (slot.ty.taint == TAINT_PUBLIC).then(|| ValueRef::new(self.read, slot))
+        Some(ValueRef::new(self.read, slot))
     }
 }
 
@@ -374,7 +374,7 @@ impl<'a> ValSlot<'a> {
     }
 
     fn public_bool(self) -> VmResult<bool> {
-        if self.ty.id != TY_BOOL_ID || self.ty.taint != TAINT_PUBLIC {
+        if self.ty.id != TY_BOOL_ID {
             return Err(VmFault::Type);
         }
         let Payload::Bool(value) = self.get()? else {
@@ -416,19 +416,15 @@ impl Op {
     }
 
     fn check_result(self, ty: Type, scope: Scope<'_>) -> VmResult<()> {
-        let coarse = builtin_coarse_ty(base(ty.inner)).or_else(|| {
-            match scope.bundle.nominal_kind(ty.inner)? {
+        let coarse =
+            builtin_coarse_ty(base(ty.id)).or_else(|| match scope.bundle.nominal_kind(ty.id)? {
                 NominalTypeKind::Enum => Some(11),
                 NominalTypeKind::Struct
                 | NominalTypeKind::Tuple
                 | NominalTypeKind::List
                 | NominalTypeKind::KeyedTable => Some(14),
-                NominalTypeKind::SecretWrap => None,
-            }
-        });
-        if coarse != Some((self.flags >> 3) & 15)
-            || is_nullable(ty.id) != (self.flags & 0x80 != 0)
-            || (scope.is_mod && ty.taint != TAINT_PUBLIC)
+            });
+        if coarse != Some((self.flags >> 3) & 15) || is_nullable(ty.id) != (self.flags & 0x80 != 0)
         {
             return Err(VmFault::InvalidDag);
         }
@@ -594,8 +590,6 @@ fn run_buffers<'a>(
         || count > MAX_DAG_LEN
         || dag.ops.len() != count * OP_BYTES
         || dag.reg_types.len() != count
-        || scope.bundle.taint(dag.result_ty) != Some(dag.taint)
-        || (dag.kind != DagOwnerKind::AppComponent && dag.taint != TAINT_PUBLIC)
     {
         return Err(VmFault::InvalidDag);
     }
@@ -743,15 +737,13 @@ fn run_buffers<'a>(
         if let Some(limits) = limits {
             let over_budget = match value {
                 Ok(Payload::Text(text)) => text.len() > limits.max_string_bytes,
-                Ok(Payload::Collection(_)) if scope.is_kind(ty.inner, NominalTypeKind::List) => {
-                    Read {
-                        scope,
-                        slots,
-                        pieces,
-                    }
-                    .collection_len(slot)
-                    .is_err()
+                Ok(Payload::Collection(_)) if scope.is_kind(ty.id, NominalTypeKind::List) => Read {
+                    scope,
+                    slots,
+                    pieces,
                 }
+                .collection_len(slot)
+                .is_err(),
                 _ => false,
             };
             if over_budget {
@@ -772,7 +764,7 @@ fn run_buffers<'a>(
         pieces,
     }
     .reg(last)?;
-    if root.ty.id != dag.result_ty || root.ty.taint != dag.taint {
+    if root.ty.id != dag.result_ty {
         return Err(VmFault::InvalidDag);
     }
     root.get()?;
@@ -822,38 +814,13 @@ impl<'a> Operands<'_, 'a> {
         (self.out.id == ty).then_some(()).ok_or(VmFault::Type)
     }
 
-    fn joined(self) -> u8 {
-        self.registers
-            .into_iter()
-            .flatten()
-            .fold(TAINT_PUBLIC, |taint, (_, slot)| {
-                join_taint(taint, slot.ty.taint)
-            })
-    }
-
-    fn lifted(self, inner: u16, taint: u8) -> VmResult<()> {
-        if taint == TAINT_PUBLIC {
-            return self.exact(inner);
-        }
-        if is_nullable(self.out.id)
-            || self.out.taint != TAINT_OUTER_SECRET
-            || self.out.inner != inner
-        {
-            return Err(VmFault::Type);
-        }
-        Ok(())
-    }
-
     fn scalar_flow(self) -> VmResult<()> {
-        let taint = self.joined();
-        if taint == TAINT_CONTAINS_SECRET
-            || self.out.taint != taint
-            || self.out.any_nullable()
+        if is_nullable(self.out.id)
             || self
                 .registers
                 .into_iter()
                 .flatten()
-                .any(|(_, slot)| slot.ty.any_nullable())
+                .any(|(_, slot)| is_nullable(slot.ty.id))
         {
             return Err(VmFault::Type);
         }
@@ -877,9 +844,6 @@ fn execute<'a>(
                 .ok_or(VmFault::InvalidDag)?;
             let constant = scope.bundle.constant(id).ok_or(VmFault::InvalidDag)?;
             x.exact(constant.ty)?;
-            if x.out.taint != TAINT_PUBLIC {
-                return Err(VmFault::Type);
-            }
             let value = match (x.op.code, constant.value) {
                 (OP_CONST_SCALAR, ConstantValue::Bits(bits)) => Input::Bits(bits),
                 (OP_CONST_SCALAR, ConstantValue::String(text)) => Input::TextRef(text),
@@ -889,8 +853,7 @@ fn execute<'a>(
                 }
                 _ => return Err(VmFault::Type),
             };
-            if matches!(value, Input::Bits(_)) && scope.is_kind(x.out.inner, NominalTypeKind::Enum)
-            {
+            if matches!(value, Input::Bits(_)) && scope.is_kind(x.out.id, NominalTypeKind::Enum) {
                 return Err(VmFault::Type);
             }
             scope.input(x.out, value, tree)
@@ -927,11 +890,11 @@ fn execute<'a>(
             if c > 1
                 || left.ty.id == TY_NULL_LITERAL
                 || right.ty.id == TY_NULL_LITERAL
-                || base(left.ty.inner) != base(right.ty.inner)
+                || base(left.ty.id) != base(right.ty.id)
             {
                 return Err(VmFault::Type);
             }
-            x.lifted(TY_BOOL_ID, x.joined())?;
+            x.exact(TY_BOOL_ID)?;
             Ok(Payload::Bool(
                 value::equal(x.read, tree, left, right)? != (c == 1),
             ))
@@ -944,10 +907,7 @@ fn execute<'a>(
         OP_UNWRAP_OPT => {
             x.shape(1, 6)?;
             let value = x.arg(0)?;
-            if !is_nullable(value.ty.id)
-                || value.ty.taint == TAINT_OUTER_SECRET
-                || value.ty.id == TY_NULL_LITERAL
-            {
+            if !is_nullable(value.ty.id) || value.ty.id == TY_NULL_LITERAL {
                 return Err(VmFault::Type);
             }
             x.exact(base(value.ty.id))?;
@@ -961,17 +921,10 @@ fn execute<'a>(
         OP_LIST_LEN => {
             x.shape(1, 6)?;
             let list = x.arg(0)?;
-            if list.ty.any_nullable() || !scope.is_kind(list.ty.inner, NominalTypeKind::List) {
+            if is_nullable(list.ty.id) || !scope.is_kind(list.ty.id, NominalTypeKind::List) {
                 return Err(VmFault::Type);
             }
-            x.lifted(
-                TY_INT_ID,
-                if list.ty.taint == TAINT_OUTER_SECRET {
-                    TAINT_OUTER_SECRET
-                } else {
-                    TAINT_PUBLIC
-                },
-            )?;
+            x.exact(TY_INT_ID)?;
             let len =
                 i64::try_from(x.read.collection_len(list)?).map_err(|_| VmFault::Arithmetic)?;
             Ok(Payload::Int(len))
@@ -979,7 +932,7 @@ fn execute<'a>(
         OP_IS_VARIANT | OP_VARIANT_PAYLOAD_GET => {
             x.shape(1, if x.op.code == OP_IS_VARIANT { 4 } else { 0 })?;
             let en = x.arg(0)?;
-            if is_nullable(en.ty.id) || en.ty.taint == TAINT_OUTER_SECRET {
+            if is_nullable(en.ty.id) {
                 return Err(VmFault::Type);
             }
             scope.variant(en.ty.id, b)?;
@@ -1007,7 +960,6 @@ fn execute<'a>(
             x.shape(3, 4)?;
             let (list, index) = (x.arg(0)?, x.arg(1)?);
             if is_nullable(list.ty.id)
-                || list.ty.taint == TAINT_OUTER_SECRET
                 || !scope.is_kind(list.ty.id, NominalTypeKind::List)
                 || !matches!(index.ty.id, TY_INT_ID | TY_U64_ID)
             {
@@ -1025,19 +977,6 @@ fn execute<'a>(
         }
         OP_RICH_SPAN => rich_span(x),
         OP_BUILD_RICH_TEXT => rich_text(x),
-        OP_WRAP_SECRET => {
-            x.shape(1, 4)?;
-            x.exact(b)?;
-            let value = x.arg(0)?;
-            if value.ty.id == TY_NULL_LITERAL
-                || value.ty.taint == TAINT_OUTER_SECRET
-                || x.out.taint != TAINT_OUTER_SECRET
-                || x.out.inner != value.ty.flatten()
-            {
-                return Err(VmFault::Type);
-            }
-            Ok(value.get()?.lift_null())
-        }
         OP_FORMAT => format_part(x, tree),
         OP_KEYED_LOOKUP => keyed_lookup(x, tree),
         OP_BOUNDED_LOOKUP if x.op.regs() == LOOKUP_REG_MASK => bounded_lookup(x, b, tree),
@@ -1053,7 +992,6 @@ fn keyed_lookup<'a>(x: Operands<'_, 'a>, tree: &Scratch<'_>) -> VmResult<Payload
     let scope = x.read.scope;
     if !scope.is_kind(table.ty.id, NominalTypeKind::KeyedTable)
         || scope.child(table.ty.id, 0)?.id != key.ty.id
-        || key.ty.taint != TAINT_PUBLIC
     {
         return Err(VmFault::Type);
     }
@@ -1101,10 +1039,8 @@ fn bounded_lookup<'a>(
     let (list, key) = (x.arg(0)?, x.arg(2)?);
     let scope = x.read.scope;
     if is_nullable(list.ty.id)
-        || list.ty.taint == TAINT_OUTER_SECRET
         || !scope.is_kind(list.ty.id, NominalTypeKind::List)
         || is_nullable(key.ty.id)
-        || key.ty.taint != TAINT_PUBLIC
         || !(matches!(key.ty.id, TY_INT_ID | TY_U64_ID | TY_STRING_ID)
             || scope.is_kind(key.ty.id, NominalTypeKind::Enum))
     {
@@ -1208,35 +1144,22 @@ fn field<'a>(x: Operands<'_, 'a>, ordinal: u16, target: u16) -> VmResult<Payload
     x.shape(1, 0)?;
     let obj = x.arg(0)?;
     let scope = x.read.scope;
-    if is_nullable(obj.ty.id) || !scope.is_record(obj.ty.inner) {
+    if is_nullable(obj.ty.id) || !scope.is_record(obj.ty.id) {
         return Err(VmFault::Type);
     }
-    let raw = scope.child(obj.ty.inner, ordinal)?;
-    if obj.ty.taint == TAINT_OUTER_SECRET {
-        let lifted = raw.flatten() | (obj.ty.inner & NULLABLE_TYPE_BIT);
-        x.exact(target)?;
-        x.lifted(lifted, TAINT_OUTER_SECRET)?;
-        if matches!(obj.get()?, Payload::SecretNull) {
-            return Ok(Payload::SecretNull);
-        }
-        Ok(x.read.field(obj, usize::from(ordinal))?.get()?.lift_null())
-    } else {
-        if target != 0 {
-            return Err(VmFault::InvalidDag);
-        }
-        x.exact(raw.id)?;
-        x.read.field(obj, usize::from(ordinal))?.get()
+    if target != 0 {
+        return Err(VmFault::InvalidDag);
     }
+    let raw = scope.child(obj.ty.id, ordinal)?;
+    x.exact(raw.id)?;
+    x.read.field(obj, usize::from(ordinal))?.get()
 }
 
 fn make_composite<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
     let [a, b, c] = x.op.operands;
     let ty = x.out;
     let scope = x.read.scope;
-    if is_nullable(ty.id)
-        || ty.taint == TAINT_OUTER_SECRET
-        || (ty.taint == TAINT_PUBLIC && x.joined() != TAINT_PUBLIC)
-    {
+    if is_nullable(ty.id) {
         return Err(VmFault::Type);
     }
     if x.op.regs() & 1 == 0 {

@@ -11,7 +11,7 @@ use fret_core::{
 };
 use fret_loader::{
     BG_IMAGE_TEMPLATE_LEN, GRADIENT_TEMPLATE_LEN, OP_LOAD_TOKEN, SafeBytes, SectionKind,
-    TAINT_PUBLIC, schema::BuiltinProp,
+    schema::BuiltinProp,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -99,7 +99,6 @@ impl Sites {
         for owner in mount.bundle.rom.owners.values() {
             for binding in &owner.bindings {
                 if binding.slot.is_none()
-                    && binding.taint == TAINT_PUBLIC
                     && bundle
                         .string(binding.name)
                         .is_some_and(presentation_property)
@@ -126,7 +125,6 @@ impl Sites {
             let skin = owner.records[0].tag == rom::SKIN;
             for binding in &owner.bindings {
                 if binding.slot.is_some()
-                    || binding.taint != TAINT_PUBLIC
                     || !bundle
                         .string(binding.name)
                         .is_some_and(presentation_property)
@@ -392,12 +390,8 @@ impl MountedBundle {
             || self.bundle.has_structure && dirty.structure_inputs_changed(self, tree)
             || !self.bundle.lifecycle.tables.pseudo_previews.is_empty()
             || self.bundle.bus.externs.values().any(|external| {
-                store.privacy(external.path)
-                    != Some(if external.contract.secret {
-                        crate::PathPrivacy::Secret
-                    } else {
-                        crate::PathPrivacy::Public
-                    })
+                (self.bundle.sandbox.is_some()
+                    && store.privacy(external.path) == Some(crate::PathPrivacy::Secret))
                     || !store.can_bind_bundle_extern(external.path, &external.contract, true)
             })
         {
@@ -965,9 +959,7 @@ fn changed_dags(old: &FretBundle, next: &FretBundle, relink: bool) -> Option<Sma
         for id in 0..old.dag_count() as u32 {
             let prior = old.dag(id)?;
             let new = next.dag(id)?;
-            if (prior.owner, prior.kind, prior.result_ty, prior.taint)
-                != (new.owner, new.kind, new.result_ty, new.taint)
-            {
+            if (prior.owner, prior.kind, prior.result_ty) != (new.owner, new.kind, new.result_ty) {
                 return None;
             }
             let prior_rows = old.dag_constants(id)?;

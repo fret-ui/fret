@@ -335,7 +335,7 @@ const MESSY: &str = r####"@fret(1)
 @ story ( "gallery" )
 import { Panel , Widget as Control } from "./controls.fret"
 export { Other as Public } from "./other.fret"
-export(package) extern readonly current : Secret < String ? > = "gallery.token"
+export(package) extern readonly current : Boxed < String ? > = "gallery.token"
 /// Account state for the gallery.
 enum Phase <T>{ Cold, Hot( T ), Pending(reason:String, retry : Int),Ready, }
 struct Card<T>{body:T; visible:Bool=true, accent:Color=#aBcDeF80 }
@@ -349,7 +349,7 @@ const raw:String=r#"// no comment { } é  "#
 const pair: Int= coordinates . 0 . 10
 const numeric_projection: Int=1 . 0
 const label:String=f"HP {{ ♥ }} { health /  capacity :.2} / {ready ? "now" : f"{phase_value}"} / { {hp:capacity}.hp:.1}"
-action save(label: String, data: Secret<String?>) = "gallery.save"
+action save(label: String, data: String?) = "gallery.save"
 keymap Shortcuts{ @shortcut( "Alt+S",save,allow_in_text_input : true ) }
 tokens Scheme as colors{ layers{ rest:Color=#112233; hover:Color=#445566 } }
 theme light for Scheme{layers{rest=#aabbcc}}
@@ -407,7 +407,7 @@ col &root(... root,w:1fr,h:1fr,skin:[VeryLongGallerySkin(disabled:phase==.Cold),
             for other in card.children key other.id @ bounded(max:4){
                 let selected=other?.payload ?. [ 0 ] ?? alternate
                 let rebuilt={... selected,opacity:0.4,width:12dp,label:"long sample text"}
-                let items=[... others,selected,other,pick:: < Secret < T ? > > ( current ) ]
+                let items=[... others,selected,other,pick:: < Boxed < T ? > > ( current ) ]
                 match selected{
                     .Missing=>{text("missing")}
                     .Ready(message)=>{text(message)}
@@ -489,7 +489,7 @@ fn all_directives_and_v1_syntax_are_stable_at_each_width() {
             assert!(formatted.contains(&needle), "{directive:?}");
         }
         for fragment in [
-            "Secret<String?>",
+            "Boxed<String?>",
             "export(package)",
             "headless::Gallery",
             "...root: Props<",

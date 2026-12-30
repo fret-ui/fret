@@ -84,9 +84,8 @@ pub use sandbox::{
 pub use schema::sha256::digest_bytes as sha256_digest;
 pub use settle::{
     Edit, ExtractLeaf, HostTransactionSink, IntoCanonical, MAX_INLINE_PATH_STEPS,
-    MountSettleContext, PathStep, Secret, SecretStr, SettleBackend, SettleDispatch, SettleToken,
-    Settled, StackPath, TargetSlot, ValueTaint, WriteContext, WriteLens, WriteReceipt,
-    WriteRejection,
+    MountSettleContext, PathStep, SettleBackend, SettleDispatch, SettleToken, Settled, StackPath,
+    TargetSlot, WriteContext, WriteLens, WriteReceipt, WriteRejection,
 };
 pub use store::{
     DataSnapshot, DataStore, KeyedTableId, ListDelta, ListDeltaError, PublicWrite,

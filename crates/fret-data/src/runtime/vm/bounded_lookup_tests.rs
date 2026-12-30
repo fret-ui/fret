@@ -2,7 +2,7 @@ use super::*;
 use crate::{DataStore, runtime::BundleMountOptions};
 
 const FIND: &str = r#"@fret(1)
-struct Item { id: String, label: String, pin: Secret<String> }
+struct Item { id: String, label: String, note: String }
 export component App(items: List<Item>) {
     text(find_key(items, .id, "target")?.label ?? "missing")
 }
@@ -20,7 +20,7 @@ fn item(id: &str, label: &str) -> UiValue {
 }
 
 #[test]
-fn find_key_returns_first_matching_record_without_reading_secret_siblings() {
+fn find_key_returns_first_matching_record_or_null_on_miss() {
     let bundle = FretBundle::compile_single_module(FIND).expect("verified app");
     let dag = dag_id(&bundle, OP_BOUNDED_LOOKUP, |dag| {
         dag.result_ty == TY_STRING_ID
@@ -55,13 +55,9 @@ fn find_key_returns_first_matching_record_without_reading_secret_siblings() {
         let evaluated = evaluate(&bundle, dag, &input, &mut tree).expect("lookup succeeds");
         let read = evaluated.read();
         let record = ValueRef::new(read, read.reg(lookup).unwrap());
-        assert_eq!(record.taint(), TAINT_CONTAINS_SECRET);
         assert_eq!(record.is_null(), Ok(expected == "missing"));
-        if expected != "missing" {
-            assert!(record.field(2).unwrap().as_text().is_none());
-        }
         assert_eq!(
-            evaluated.value().to_owned_value(&tree, true),
+            evaluated.value().to_owned_value(&tree),
             Ok(UiValue::from(expected))
         );
     }
@@ -135,7 +131,7 @@ fn both_lookups_check_length_before_scanning_or_reporting_a_match() {
                 assert!(matches!(result, Err(VmFault::LookupLimit)), "{result:?}");
             } else {
                 assert_eq!(
-                    result.unwrap().value().to_owned_value(&tree, true),
+                    result.unwrap().value().to_owned_value(&tree),
                     Ok(expected.clone())
                 );
             }

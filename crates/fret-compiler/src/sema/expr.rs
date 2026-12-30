@@ -1,4 +1,4 @@
-//! Typed HIR expression and statement resolution with ADR-0006 `Secret<T>` taint firewall.
+//! Typed HIR expression and statement resolution.
 
 use super::arguments::{BoundArguments, actual};
 use super::declarations::UniqueDeclTable;
@@ -16,7 +16,6 @@ mod provenance;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::Taint;
 use crate::{
     CompilerDiagnostic, RelatedSpan,
     hir::{
@@ -33,9 +32,7 @@ use crate::{
             HirResolver, ResolvedSymbol, SemaUniverse, extract_fn_params, extract_param_handles,
             extract_type_params, is_root_props_param, schema_subst,
         },
-        split_numeric,
-        taint::{Axes, Axis, BodyTaintFacts, TaintFirewall, TaintSink},
-        token_key_segment,
+        split_numeric, token_key_segment,
         types::{NominalKind, PrimitiveType, TypeArena, TypeId, TypeKind, TypeSubst},
         unwrap_group,
     },
@@ -67,8 +64,6 @@ pub struct TypedBody {
     pub expr_types: Vec<Option<TypeId>>,
     /// Concrete scalar operands before any widening at the use site.
     pub(crate) operand_types: Vec<Option<PrimitiveType>>,
-    /// Per-expression taint level indexed by `ExprId::index()`.
-    pub expr_taints: Vec<Taint>,
     /// Resolved identifier/call binding targets keyed by `ExprId::index()`.
     pub binding_targets: BTreeMap<usize, BindingTarget>,
     // Retain the first hard diagnostic only on failed bodies for the ROM gate.
@@ -76,8 +71,6 @@ pub struct TypedBody {
     pub(crate) inset_sources: BTreeMap<ExprId, ExprId>,
     pub(crate) inset_fields: BTreeMap<ExprId, [Option<crate::hir::Symbol>; 4]>,
     pub(crate) message_fields: BTreeMap<usize, Vec<String>>,
-    /// Secret text layout requirements `(width_from_parent, height_from_parent)`.
-    pub secret_layout_requirements: (bool, bool),
 }
 
 impl TypedBody {
@@ -91,18 +84,14 @@ impl TypedBody {
     }
 }
 
-/// Complete output of checking one body (typed map + taint facts + diagnostics).
+/// Complete output of checking one body (typed map + diagnostics).
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct BodyCheckOutput {
     /// Expression types and binding targets.
     pub typed: TypedBody,
-    /// Taint summary and locked secret hosts.
-    pub taint: BodyTaintFacts,
-    /// Typed slot payload fields `(slot_name => [(field_name, ty_label, taint)])`.
-    pub slot_payload_types: BTreeMap<String, Vec<(String, String, Taint)>>,
-    /// Worst-case parent axes at each slot site inside this component.
-    pub slot_parent_axes: BTreeMap<String, Axes>,
+    /// Typed slot payload fields `(slot_name => [(field_name, ty_label)])`.
+    pub slot_payload_types: BTreeMap<String, Vec<(String, String)>>,
     pub(super) controller_relays: BTreeSet<String>,
     pub(super) payloads: Option<std::sync::Arc<ContractPayloads>>,
     /// Diagnostics emitted during body checking.
@@ -123,11 +112,11 @@ pub fn check_component_body(
     let mut checker = ExprChecker::new(universe, owner, snapshot, body, 0);
     let type_params = extract_type_params(body);
     let subst = schema_subst(&mut checker.resolver.types, owner, &type_params);
-    checker.check_component_with_subst(&subst, wraps, verified_root, (Axis::Parent, Axis::Parent));
+    checker.check_component_with_subst(&subst, wraps, verified_root);
     checker.finish()
 }
 
-// A folded value alone erases both dimensional units and Secret wrappers.
+// A folded value alone erases dimensional units.
 // Type-check against the schema first, then let the resolver report E413 at
 // the actual expression (which may belong to a different theme or file).
 pub(super) fn valid_token_expr(
@@ -317,12 +306,8 @@ struct PropertyTarget {
 struct LocalEnv {
     locals: BTreeMap<String, LocalBinding>,
     subst: TypeSubst,
-    parent_axes: Axes,
-    secret_host_root: Option<(NodeId, bool)>,
-    secret_axes: Option<(Axis, Axis)>,
-    secret_sink_node: Option<&'static str>,
+    text_content_node: Option<&'static str>,
     attached: Payloads,
-    attached_axes: BTreeMap<String, Axes>,
     component_events: BTreeMap<String, Vec<(Option<String>, TypeId)>>,
     in_pseudo: bool,
     container_query: bool,
@@ -381,10 +366,7 @@ struct ExprChecker<'a> {
     token_units: BTreeMap<ExprId, &'a str>,
     message_fields: BTreeMap<usize, Vec<String>>,
     binding_targets: BTreeMap<usize, BindingTarget>,
-    secret_hosts: Vec<crate::hir::OwnerQualified<HirNode>>,
-    layout_requirements: (bool, bool),
     payloads: Payloads,
-    slot_axes: BTreeMap<String, Axes>,
     controller_relays: BTreeSet<String>,
     active_functions: BTreeSet<OwnerId>,
     inferred_values: Option<BTreeMap<OwnerId, TypeId>>,
@@ -449,10 +431,7 @@ impl<'a> ExprChecker<'a> {
             token_units: BTreeMap::new(),
             message_fields: BTreeMap::new(),
             binding_targets: BTreeMap::new(),
-            secret_hosts: Vec::new(),
-            layout_requirements: (false, false),
             payloads: Payloads::default(),
-            slot_axes: BTreeMap::new(),
             controller_relays: BTreeSet::new(),
             active_functions: BTreeSet::new(),
             inferred_values: None,
@@ -476,24 +455,9 @@ impl<'a> ExprChecker<'a> {
     fn expr_error(&mut self, id: ExprId, code: &str, message: impl Into<String>) {
         self.push_error(self.expr_span(id), code, message);
     }
-    fn check_sink(&mut self, id: ExprId, ty: TypeId, sink: TaintSink<'_>) -> bool {
-        TaintFirewall::check_sink(
-            &self.resolver.types,
-            ty,
-            sink,
-            self.universe.path(self.owner.file),
-            self.expr_span(id),
-            &mut self.resolver.diagnostics,
-        )
-    }
     fn finish(mut self) -> BodyCheckOutput {
         self.check_directives();
         self.check_static_styles();
-        let expr_taints: Vec<Taint> = self
-            .expr_types
-            .iter()
-            .map(|t| t.map_or(Taint::Public, |ty| self.resolver.types.taint(ty)))
-            .collect();
         let payloads = if self.payloads.slots.is_empty() && self.payloads.events.is_empty() {
             None
         } else {
@@ -508,13 +472,7 @@ impl<'a> ExprChecker<'a> {
             .map(|(slot_name, fields)| {
                 let mapped = fields
                     .into_iter()
-                    .map(|(fname, ty)| {
-                        (
-                            fname,
-                            self.resolver.types.label(ty),
-                            self.resolver.types.taint(ty),
-                        )
-                    })
+                    .map(|(fname, ty)| (fname, self.resolver.types.label(ty)))
                     .collect();
                 (slot_name, mapped)
             })
@@ -533,22 +491,14 @@ impl<'a> ExprChecker<'a> {
                 operand_types: self.operand_types,
                 types: std::sync::Arc::new(self.resolver.types),
                 expr_types: self.expr_types,
-                expr_taints: expr_taints.clone(),
                 binding_targets: self.binding_targets,
                 inset_sources: self.inset_sources,
                 inset_fields: self.inset_fields,
                 message_fields: self.message_fields,
-                secret_layout_requirements: self.layout_requirements,
-            },
-            taint: BodyTaintFacts {
-                expr_taints,
-                secret_hosts: self.secret_hosts,
-                layout_requirements: self.layout_requirements,
             },
             slot_payload_types,
             payloads,
             controller_relays: self.controller_relays,
-            slot_parent_axes: self.slot_axes,
             diagnostics,
         }
     }
@@ -710,17 +660,14 @@ impl<'a> ExprChecker<'a> {
         subst: &TypeSubst,
         wraps: Option<&WrappedControllerSummary>,
         verified_root: Option<NodeId>,
-        parent_axes: Axes,
     ) {
         let mut env = LocalEnv {
             subst: subst.clone(),
-            parent_axes,
             ..LocalEnv::default()
         };
         if let (Some(w), Some(root)) = (wraps, verified_root) {
             env.wrapped = Some((root, w.path.clone()));
         }
-        let mut accepts_secret = false;
         for (_, param) in extract_param_handles(self.body) {
             if is_root_props_param(&param) {
                 continue;
@@ -734,9 +681,6 @@ impl<'a> ExprChecker<'a> {
                         .ok()
                 })
                 .unwrap_or_else(|| self.resolver.types.unknown());
-            if self.resolver.types.taint(ty) != Taint::Public {
-                accepts_secret = true;
-            }
             if let Some(def) = param.state_initializer.or(param.default) {
                 self.check_expr_assigned(def, &env, ty);
                 if param.state_initializer.is_some() && !self.static_value(def, &env, false, true) {
@@ -756,14 +700,6 @@ impl<'a> ExprChecker<'a> {
                 local.maybe_provided = true;
                 local.unbacked = mode == crate::hir::InoutMode::PureRelay;
             }
-        }
-
-        if let Some(w) = wraps
-            && w.is_text_input
-            && accepts_secret
-            && let Some(root_id) = verified_root
-        {
-            env.secret_host_root = Some((root_id, w.is_single_line_input));
         }
 
         let Some(comp_body) = component_body_block(self.body) else {
@@ -915,8 +851,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                     if let HirStmt::Attr(aid) = *s
                         && let Some(HirAttr::Property(_, eid)) = self.body.attrs().get(aid)
                     {
-                        let ty = self.check_expr(*eid, env, None);
-                        self.check_sink(*eid, ty, TaintSink::CommandContext);
+                        self.check_expr(*eid, env, None);
                     }
                 }
             }
@@ -962,12 +897,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
             HirStmt::Motion(crate::hir::Motion::Choreography, cb) => {
                 for s in self.body.block(cb).unwrap_or_default() {
                     if let HirStmt::Expr(eid) = *s {
-                        let ty = self.check_expr(eid, env, None);
-                        self.check_sink(
-                            eid,
-                            ty,
-                            TaintSink::DiscriminantOrNullCheck("a choreography scrutinee"),
-                        );
+                        self.check_expr(eid, env, None);
                     }
                 }
             }
@@ -1083,11 +1013,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                     );
                     let boolean = self.prim(PrimitiveType::Bool);
                     let ty = self.check_expr(e, &guard, Some(boolean));
-                    self.check_sink(e, ty, TaintSink::ControlFlowCondition);
-                    if self.resolver.types.taint(ty) == Taint::Public
-                        && !self.resolver.types.is_indeterminate(ty)
-                        && ty != boolean
-                    {
+                    if !self.resolver.types.is_indeterminate(ty) && ty != boolean {
                         self.expr_error(e, "E205", "when guard must be Bool");
                     }
                     self.assume(e, true, &mut local);
@@ -1132,8 +1058,7 @@ impl<'a> ExprChecker<'a> {
                 .copied()
                 .filter_map(actual)
             {
-                let ty = self.check_expr(e, env, None);
-                self.check_sink(e, ty, TaintSink::SkinSelector);
+                self.check_expr(e, env, None);
             }
             return;
         };
@@ -1191,7 +1116,6 @@ impl<'a> ExprChecker<'a> {
         {
             self.skin_argument_error(owner, self.expr_span(e), "invalid skin parameter");
         }
-        self.check_sink(e, ty, TaintSink::SkinSelector);
     }
 
     fn skin_argument_error(
@@ -1288,35 +1212,14 @@ impl<'a> ExprChecker<'a> {
     fn check_attr(&mut self, aid: Handle<HirAttr>, env: &LocalEnv, in_style: bool) {
         if let Some(HirAttr::Property(key, eid)) = self.body.attrs().get(aid) {
             let prop = key.and_then(|s| self.body.text(s)).unwrap_or_default();
-            let sink_ty = env.secret_sink_node.and_then(|node_name| {
-                secret_sink_type_for(node_name, prop, &mut self.resolver.types)
+            let content_ty = env.text_content_node.and_then(|node_name| {
+                text_content_type_for(node_name, prop, &mut self.resolver.types)
             });
-            if let Some(expected) = sink_ty {
+            if let Some(expected) = content_ty {
                 let ty = self.check_expr(*eid, env, Some(expected));
-                self.check_secret_sink_type(*eid, ty, expected);
-                if self.resolver.types.taint(ty) == Taint::OuterSecret
-                    && let Some(axes) = env.secret_axes
-                    && let Some((w, h)) = TaintFirewall::require_secret_axes(
-                        axes,
-                        self.universe.path(self.owner.file),
-                        self.expr_span(*eid),
-                        &mut self.resolver.diagnostics,
-                    )
-                {
-                    self.layout_requirements.0 |= w;
-                    self.layout_requirements.1 |= h;
-                }
+                self.check_text_content_type(*eid, ty, expected);
             } else {
-                let ty =
-                    self.check_domain(env.property_target.as_ref(), aid, prop, *eid, env, in_style);
-                TaintFirewall::check_sink(
-                    &self.resolver.types,
-                    ty,
-                    TaintSink::StyleOrGeometryProp(prop),
-                    self.universe.path(self.owner.file),
-                    checked_span(self.snapshot, self.owner, *eid),
-                    &mut self.resolver.diagnostics,
-                );
+                self.check_domain(env.property_target.as_ref(), aid, prop, *eid, env, in_style);
             }
         }
     }
@@ -1376,13 +1279,7 @@ impl<'a> ExprChecker<'a> {
                     let ty = self.check_expr(e, env, None);
                     let t = &self.resolver.types;
                     let inner = t.strip_option(ty);
-                    if t.taint(ty) != Taint::Public {
-                        self.push_error(
-                            self.expr_span(e),
-                            "E501",
-                            "secret values cannot drive an impulse",
-                        );
-                    } else if field == "delay" {
+                    if field == "delay" {
                         if !t.is_indeterminate(ty)
                             && t.as_primitive(ty) != Some(PrimitiveType::Duration)
                         {
@@ -1601,13 +1498,11 @@ impl<'a> ExprChecker<'a> {
         }
         // Check node actuals.
         let mut seen_props: BTreeMap<String, (ExprId, TypeId)> = BTreeMap::new();
-        let mut saw_secret_text_prop = false;
-        let single_line_input = matches!(tag.as_str(), "TextInput" | "text_input");
-        let secret_sink_node = match tag.as_str() {
+        let text_content_node = match tag.as_str() {
             "text" => Some("text"),
             "rich_text" => Some("rich_text"),
-            "TextInput" | "text_input" => Some("text_input"),
-            "TextArea" | "text_area" => Some("text_area"),
+            "TextInput" | "text_input" | "text-input" => Some("text_input"),
+            "TextArea" | "text_area" | "text-area" => Some("text_area"),
             _ => None,
         };
 
@@ -1704,33 +1599,41 @@ impl<'a> ExprChecker<'a> {
                                 } else {
                                     self.check_expr(eid, env, None)
                                 }
-                            } else if let Some(sink_ty) = secret_sink_node
-                                .and_then(|n| secret_sink_type_for(n, &k, &mut self.resolver.types))
-                            {
+                            } else if let Some(content_ty) = text_content_node.and_then(|n| {
+                                text_content_type_for(n, &k, &mut self.resolver.types)
+                            }) {
                                 self.reject_scroll(eid, env);
-                                let ty = self.check_expr(eid, env, Some(sink_ty));
-                                self.check_secret_sink_type(eid, ty, sink_ty);
-                                if self.resolver.types.taint(ty) == Taint::OuterSecret {
-                                    saw_secret_text_prop = true;
-                                }
+                                let ty = self.check_expr(eid, env, Some(content_ty));
+                                self.check_text_content_type(eid, ty, content_ty);
                                 ty
                             } else if k == "skin" {
                                 self.check_skin_prop_expr(eid, env)
+                            } else if let Some(control) = control {
+                                if k == "secret"
+                                    && crate::model::nodes::Controller::is_text_editor_tag(
+                                        &control.key,
+                                    )
+                                    && !matches!(
+                                        self.resolver.eval_const_expr(
+                                            self.owner,
+                                            self.body,
+                                            eid,
+                                            &BTreeMap::new(),
+                                            None
+                                        ),
+                                        Some(crate::sema::ConstValue::Bool(_))
+                                    )
+                                {
+                                    self.resolver.error_at(
+                                        self.owner,
+                                        aid,
+                                        "E205",
+                                        "`secret` on text editors requires a compile-time constant `Bool`",
+                                    );
+                                }
+                                self.catalog_property(control, aid, &k, eid, env)
                             } else {
-                                let ty = if let Some(control) = control {
-                                    self.catalog_property(control, aid, &k, eid, env)
-                                } else {
-                                    self.check_domain(Some(&target), aid, &k, eid, env, false)
-                                };
-                                TaintFirewall::check_sink(
-                                    &self.resolver.types,
-                                    ty,
-                                    TaintSink::StyleOrGeometryProp(&k),
-                                    self.universe.path(self.owner.file),
-                                    checked_span(self.snapshot, self.owner, eid),
-                                    &mut self.resolver.diagnostics,
-                                );
-                                ty
+                                self.check_domain(Some(&target), aid, &k, eid, env, false)
                             };
                             if let Some(root) = contract
                                 && let Some(mask) = root.root_capability_mask
@@ -1858,6 +1761,64 @@ impl<'a> ExprChecker<'a> {
                     }
                 }
             }
+            if callee_owner.is_none()
+                && crate::model::nodes::Controller::is_text_editor_tag(&tag)
+                && seen_props.get("secret").is_some_and(|&(eid, _)| {
+                    matches!(
+                        self.resolver.eval_const_expr(
+                            self.owner,
+                            self.body,
+                            eid,
+                            &BTreeMap::new(),
+                            None,
+                        ),
+                        Some(crate::sema::ConstValue::Bool(true))
+                    )
+                })
+            {
+                for stmt in items.iter() {
+                    if let HirStmt::Attr(aid) = *stmt
+                        && let Some(HirAttr::Binding(_, op, bblock)) = self.body.attrs().get(aid)
+                        && matches!(op, BindOp::Writable | BindOp::Forward)
+                    {
+                        let has_projection = self
+                            .body
+                            .block(*bblock)
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|s| match *s {
+                                HirStmt::Expr(e) => matches!(
+                                    self.body.exprs().get(unwrap_group(self.body, e)),
+                                    Some(HirExpr::Field { .. } | HirExpr::Index { .. })
+                                ),
+                                HirStmt::Control(Control::Place, b) => {
+                                    self.body.block(b).unwrap_or_default().iter().any(
+                                        |p| match *p {
+                                            HirStmt::Control(
+                                                Control::Field | Control::Index,
+                                                _,
+                                            ) => true,
+                                            HirStmt::Expr(e) => matches!(
+                                                self.body.exprs().get(unwrap_group(self.body, e)),
+                                                Some(HirExpr::Field { .. } | HirExpr::Index { .. })
+                                            ),
+                                            _ => false,
+                                        },
+                                    )
+                                }
+                                _ => false,
+                            });
+                        if has_projection {
+                            self.resolver.error_at(
+                                self.owner,
+                                aid,
+                                "E410",
+                                "secret text editor cannot bind a composite field projection; bind a dedicated string state or host path",
+                            );
+                        }
+                    }
+                }
+            }
         }
 
         if let Some(control) = control {
@@ -1963,35 +1924,8 @@ impl<'a> ExprChecker<'a> {
                 self.resolver.error_at(self.owner, nid, "E205", message);
             }
         }
-        // Compute axes of this node for child/secret-text containment.
-        let (parent_w, parent_h) = env.parent_axes;
-        let axis_for = |prop_key: &str, parent: Axis, this: &ExprChecker<'_>| -> Axis {
-            seen_props
-                .get(prop_key)
-                .or_else(|| seen_props.get("size"))
-                .map_or(Axis::Intrinsic, |&(eid, ty)| {
-                    // A token default cannot prove containment across theme changes.
-                    let folded = body_path_string(this.body, eid)
-                        .filter(|name| !env.locals.contains_key(name))
-                        .and_then(|name| this.universe.resolve(this.owner.file, &name))
-                        .filter(|sym| matches!(sym.kind, ItemKind::Const | ItemKind::PureAlias))
-                        .and_then(|sym| this.resolver.axis_constant(sym.owner));
-                    TaintFirewall::classify_axis_expr(
-                        this.body,
-                        eid,
-                        ty,
-                        folded.as_ref(),
-                        &this.resolver.types,
-                        parent,
-                    )
-                })
-        };
-        let width = axis_for("w", parent_w, self);
-        let height = axis_for("h", parent_h, self);
-
         // Check generic or concrete callee component!
         let mut attached = Payloads::default();
-        let mut attached_axes = BTreeMap::new();
         if let Some(c_owner) = callee_owner {
             let instantiate = !callee_generics.is_empty() && !callee_subst.is_empty();
             if instantiate && self.instantiation_depth >= 8 {
@@ -2002,8 +1936,6 @@ impl<'a> ExprChecker<'a> {
                     "generic instantiation depth exceeded",
                 );
             } else if instantiate && let Some((c_snap, _, c_body)) = self.universe.body(c_owner) {
-                // Re-check generic component body with concrete substituted types so
-                // generics can NEVER launder `Secret<T>`!
                 let mut sub = ExprChecker::new(
                     self.universe,
                     c_owner,
@@ -2035,62 +1967,17 @@ impl<'a> ExprChecker<'a> {
                                 _ => None,
                             })
                         }),
-                    (Axis::Parent, Axis::Parent),
                 );
                 attached = sub
                     .payloads
                     .copy_into(&sub.resolver.types, &mut self.resolver.types);
-                attached_axes = sub.slot_axes;
                 self.resolver.diagnostics.extend(sub.resolver.diagnostics);
-                self.propagate_callee_secret_axes(nid, sub.layout_requirements, env.parent_axes);
-            } else if let Some(contract) = self.universe.component_contracts.get(&c_owner) {
-                if let Some(payloads) = &contract.payloads {
-                    attached = payloads
-                        .fields
-                        .copy_into(&payloads.types, &mut self.resolver.types);
-                }
-                attached_axes.clone_from(&contract.slot_parent_axes);
-                self.propagate_callee_secret_axes(
-                    nid,
-                    contract.taint_surface.secret_layout_requirements,
-                    env.parent_axes,
-                );
-            }
-        }
-
-        // Check secret text / wrapped TextInput containment on this node.
-        let wrapped_secret = env.secret_host_root.filter(|&(root_id, _)| root_id == nid);
-        let one_line = match seen_props.get("max_lines") {
-            Some(&(eid, ty)) if !self.resolver.types.is_null(ty) => {
-                matches!(
-                    self.body.exprs().get(unwrap_group(self.body, eid)),
-                    Some(HirExpr::Literal(Literal::Int(s))) if self.body.text(*s) == Some("1")
-                )
-            }
-            _ => {
-                single_line_input
-                    || wrapped_secret.is_some_and(|(_, sl)| sl)
-                    || seen_props.get("truncate").is_some_and(|&(eid, _)| {
-                        matches!(
-                            self.body.exprs().get(unwrap_group(self.body, eid)),
-                            Some(HirExpr::Literal(Literal::Bool(true)))
-                        )
-                    })
-            }
-        };
-        if saw_secret_text_prop || wrapped_secret.is_some() {
-            let eff_h = if one_line { Axis::Extrinsic } else { height };
-            if let Some((req_w, req_h)) = TaintFirewall::require_secret_axes(
-                (width, eff_h),
-                self.universe.path(self.owner.file),
-                checked_span(self.snapshot, self.owner, nid),
-                &mut self.resolver.diagnostics,
-            ) {
-                self.layout_requirements.0 |= req_w;
-                self.layout_requirements.1 |= req_h;
-                if let Some(q) = self.owner.qualify(self.snapshot, nid) {
-                    self.secret_hosts.push(q);
-                }
+            } else if let Some(contract) = self.universe.component_contracts.get(&c_owner)
+                && let Some(payloads) = &contract.payloads
+            {
+                attached = payloads
+                    .fields
+                    .copy_into(&payloads.types, &mut self.resolver.types);
             }
         }
 
@@ -2108,70 +1995,18 @@ impl<'a> ExprChecker<'a> {
         }
         child_env.native_node = Some(nid);
         child_env.property_target = Some(target);
-        child_env.secret_sink_node = secret_sink_node;
-        child_env.secret_axes = Some((width, if one_line { Axis::Extrinsic } else { height }));
+        child_env.text_content_node = text_content_node;
         child_env.attached = attached;
-        child_env.attached_axes = attached_axes
-            .into_iter()
-            .map(|(k, axes)| (k, combine_slot_axes(axes, env.parent_axes)))
-            .collect();
-        child_env.parent_axes = if callee_owner.is_some() {
-            child_env
-                .attached_axes
-                .get("")
-                .copied()
-                .unwrap_or(env.parent_axes)
-        } else {
-            TaintFirewall::child_axes(
-                &tag,
-                self.body,
-                seen_props.get("display").map(|&(e, _)| e),
-                seen_props.get("wrap").map(|&(e, _)| e),
-                seen_props.get("dir").map(|&(e, _)| e),
-                (width, height),
-                env.parent_axes,
-            )
-        };
         Some((body_b, child_env))
     }
 
-    fn propagate_callee_secret_axes(&mut self, nid: NodeId, req: (bool, bool), parent_axes: Axes) {
-        if !req.0 && !req.1 {
-            return;
-        }
-        let check = (
-            if req.0 {
-                parent_axes.0
-            } else {
-                Axis::Extrinsic
-            },
-            if req.1 {
-                parent_axes.1
-            } else {
-                Axis::Extrinsic
-            },
-        );
-        if let Some((rw, rh)) = TaintFirewall::require_secret_axes(
-            check,
-            self.universe.path(self.owner.file),
-            checked_span(self.snapshot, self.owner, nid),
-            &mut self.resolver.diagnostics,
-        ) {
-            self.layout_requirements.0 |= rw;
-            self.layout_requirements.1 |= rh;
-        }
-    }
-
-    fn check_secret_sink_type(&mut self, eid: ExprId, ty: TypeId, sink_ty: TypeId) {
+    fn check_text_content_type(&mut self, eid: ExprId, ty: TypeId, content_ty: TypeId) {
         if self.resolver.types.is_indeterminate(ty) {
             return;
         }
-        let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
-        let is_rich = self.resolver.types.as_primitive(sink_ty) == Some(PrimitiveType::RichText);
-        let inner_is_str = self.resolver.types.as_primitive(inner) == Some(PrimitiveType::String);
-        if self.resolver.types.is_any_nullable(ty)
-            || (inner != sink_ty && !(is_rich && inner_is_str))
-        {
+        let is_rich = self.resolver.types.as_primitive(content_ty) == Some(PrimitiveType::RichText);
+        let is_str = self.resolver.types.as_primitive(ty) == Some(PrimitiveType::String);
+        if self.resolver.types.is_option(ty) || (ty != content_ty && !(is_rich && is_str)) {
             self.push_error(
                 self.expr_span(eid),
                 "E205",
@@ -2203,7 +2038,6 @@ impl<'a> ExprChecker<'a> {
                     let bool_ty = frame.prim(PrimitiveType::Bool);
                     let cty = frame.check_expr(cond, env, Some(bool_ty));
                     frame.reject_nullable_bool(cond, cty);
-                    frame.check_sink(cond, cty, TaintSink::ControlFlowCondition);
                     frame.child(then_expr).await;
                     frame.child(else_expr).await;
                     frame.prim(PrimitiveType::U64)
@@ -2228,7 +2062,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
             .unwrap_or_default()
             .to_owned();
         let payload = self.slot_fields(slot.contract, env).await;
-        self.record_slot(slot_name, env.parent_axes, payload);
+        self.record_slot(slot_name, payload);
     }
 
     async fn slot_fields(&mut self, contract: Block, env: &LocalEnv) -> Vec<(String, TypeId)> {
@@ -2283,14 +2117,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
 }
 
 impl<'a> ExprChecker<'a> {
-    fn record_slot(&mut self, name: String, axes: Axes, payload: Vec<(String, TypeId)>) {
-        self.slot_axes
-            .entry(name.clone())
-            .and_modify(|prev| {
-                prev.0 = prev.0.worst(axes.0);
-                prev.1 = prev.1.worst(axes.1);
-            })
-            .or_insert(axes);
+    fn record_slot(&mut self, name: String, payload: Vec<(String, TypeId)>) {
         if payload.is_empty() {
             return;
         }
@@ -2346,7 +2173,12 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                 .is_some_and(|prev| prev != &fields)
             {
                 let owner = self.owner;
-                self.resolver.error_at(owner,fid,"E408",format!("forwarded event {outer} must match payload names, types and Secret qualifiers"));
+                self.resolver.error_at(
+                    owner,
+                    fid,
+                    "E408",
+                    format!("forwarded event {outer} must match payload names and types"),
+                );
             }
             self.payloads
                 .events
@@ -2366,7 +2198,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                 }
             }
         }
-        self.record_slot(outer.to_owned(), fill_env.parent_axes, payload);
+        self.record_slot(outer.to_owned(), payload);
     }
 }
 
@@ -2379,9 +2211,6 @@ impl<'a> ExprChecker<'a> {
             .get(fill_name)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        if let Some(&axes) = env.attached_axes.get(fill_name) {
-            fill_env.parent_axes = axes;
-        }
 
         // Bind fill arguments.
         self.check_fill_fields(fill_name, callee_fields, stmts);
@@ -2470,20 +2299,18 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                     HirStmt::Expr(eid) => {
                         let bool_ty = self.prim(PrimitiveType::Bool);
                         let ty = self.check_expr(eid, env, Some(bool_ty));
-                        if self.resolver.types.taint(ty) == Taint::Public
-                            && (self.resolver.types.is_option(ty)
-                                || self
-                                    .resolver
-                                    .types
-                                    .as_primitive(ty)
-                                    .is_some_and(|p| p != PrimitiveType::Bool))
+                        if self.resolver.types.is_option(ty)
+                            || self
+                                .resolver
+                                .types
+                                .as_primitive(ty)
+                                .is_some_and(|p| p != PrimitiveType::Bool)
                         {
                             self.expr_error(eid, "E205", "if condition must be Bool");
                         }
                         self.reject_scroll(eid, env);
                         self.assume(eid, true, &mut yes_env);
                         self.assume(eid, false, &mut no_env);
-                        self.check_sink(eid, ty, TaintSink::ControlFlowCondition);
                     }
                     HirStmt::Control(Control::IfLet, ilb) => {
                         let ilstmts = self.body.block(ilb).unwrap_or_default();
@@ -2498,12 +2325,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                         // Scrutinee is evaluated in outer `env` BEFORE introducing pattern binders!
                         if let Some(eid) = expr {
                             let scr_ty = self.check_expr(eid, env, None);
-                            if self.check_sink(
-                                eid,
-                                scr_ty,
-                                TaintSink::DiscriminantOrNullCheck("an if let scrutinee"),
-                            ) && let Some(p) = pat
-                            {
+                            if let Some(p) = pat {
                                 let bare = matches!(self.body.patterns().get(p),Some(HirPattern::Bind(name)) if self.body.text(*name)!=Some("_"));
                                 if !self.resolver.types.is_indeterminate(scr_ty)
                                     && !(bare && self.resolver.types.is_option(scr_ty))
@@ -2565,13 +2387,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
         let scr_ty = match scrutinee_id {
             Some(eid) => {
                 self.reject_scroll(eid, env);
-                let ty = self.check_expr(eid, env, None);
-                self.check_sink(
-                    eid,
-                    ty,
-                    TaintSink::DiscriminantOrNullCheck("a match scrutinee"),
-                );
-                ty
+                self.check_expr(eid, env, None)
             }
             None => self.resolver.types.unknown(),
         };
@@ -2729,8 +2545,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                     if let HirArg::Named(k, x) = *arg
                         && self.body.text(k) == Some("when")
                     {
-                        let ty = self.check_expr(x, env, None);
-                        self.check_sink(x, ty, TaintSink::ControlFlowCondition);
+                        self.check_expr(x, env, None);
                     }
                     if let HirArg::Named(k, x) = *arg
                         && matches!(self.body.text(k), Some("rows" | "cols"))
@@ -2775,9 +2590,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                 {
                     self.expr_error(eid, "E205", "@virtual expects a VirtualAdapter");
                 }
-                if self.check_sink(eid, iter_ty, TaintSink::CollectionStructure("iteration"))
-                    && let Some(el) = self.resolver.types.list_elem(iter_ty)
-                {
+                if let Some(el) = self.resolver.types.list_elem(iter_ty) {
                     elem_ty = if two_dim_virtual {
                         self.resolver.types.virtual_cell(el)
                     } else {
@@ -2805,7 +2618,6 @@ impl<'a> StatementFrame<'_, '_, 'a> {
             if self.resolver.types.as_primitive(kty) == Some(PrimitiveType::Bool) {
                 self.expr_error(keid, "E205", "a retained list key cannot be Bool");
             }
-            self.check_sink(keid, kty, TaintSink::KeyOrIndex("a retained list key"));
         }
         for s in stmts {
             if let HirStmt::Control(Control::Scope, body_b) = *s {
@@ -2834,13 +2646,10 @@ impl<'a> ExprChecker<'a> {
                 }) {
                     let place_ty = self.check_place_block(pblock, env);
                     if let Some(exp) = expected_ty {
-                        TaintFirewall::check_channel_taint(
-                            &self.resolver.types,
+                        self.check_channel_type(
                             place_ty,
                             exp,
-                            self.universe.path(self.owner.file),
                             owner_span(self.snapshot, self.owner),
-                            &mut self.resolver.diagnostics,
                         );
                     }
                 }
@@ -2902,13 +2711,10 @@ impl<'a> ExprChecker<'a> {
             .resolver
             .resolve_hir_type(self.owner, self.body, ann_h, &env.subst)
         {
-            TaintFirewall::check_channel_taint(
-                &self.resolver.types,
+            self.check_channel_type(
                 ann_ty,
                 ctx_ty,
-                self.universe.path(self.owner.file),
                 checked_span(self.snapshot, self.owner, ann_h),
-                &mut self.resolver.diagnostics,
             );
         }
         if let Some(def_e) = stmts
@@ -2979,13 +2785,10 @@ impl<'a> ExprChecker<'a> {
                     }
                     let place_ty = self.check_place_block(pb, env);
                     if let Some(exp) = expected {
-                        TaintFirewall::check_channel_taint(
-                            &self.resolver.types,
+                        self.check_channel_type(
                             place_ty,
                             exp,
-                            self.universe.path(self.owner.file),
                             owner_span(self.snapshot, self.owner),
-                            &mut self.resolver.diagnostics,
                         );
                     }
                 }
@@ -3042,19 +2845,26 @@ impl<'a> ExprChecker<'a> {
             }
             if let Some(exp) = expected {
                 if self.is_writable_expr(id, env) || maybe_provided {
-                    TaintFirewall::check_channel_taint(
-                        &self.resolver.types,
-                        ty,
-                        exp,
-                        self.universe.path(self.owner.file),
-                        self.expr_span(id),
-                        &mut self.resolver.diagnostics,
-                    );
+                    self.check_channel_type(ty, exp, self.expr_span(id));
                 } else {
                     self.assign_value(id, ty, exp);
                 }
             }
         }
+    }
+
+    fn check_channel_type(&mut self, actual: TypeId, expected: TypeId, span: Option<(u32, u32)>) {
+        if actual == expected
+            || self.resolver.types.is_indeterminate(actual)
+            || self.resolver.types.is_indeterminate(expected)
+        {
+            return;
+        }
+        self.push_error(
+            span,
+            "E407",
+            "a writable channel must match the exact declared type",
+        );
     }
 
     fn channel_operand(
@@ -3177,17 +2987,9 @@ impl<'a> ExprChecker<'a> {
                                 | HirStmt::Binder(sym) => self.body.text(sym),
                                 _ => None,
                             })
-                        && let Some((_, field_ty)) = self
-                            .resolver
-                            .types
-                            .field(self.resolver.types.secret_inner(ty).unwrap_or(ty), member)
+                        && let Some((_, field_ty)) = self.resolver.types.field(ty, member)
                     {
-                        ty = TaintFirewall::project_field_type(
-                            &mut self.resolver.types,
-                            ty,
-                            field_ty,
-                        )
-                        .unwrap_or(field_ty);
+                        ty = field_ty;
                     }
                 }
                 HirStmt::Control(Control::Index, ib) => {
@@ -3201,15 +3003,7 @@ impl<'a> ExprChecker<'a> {
                                 _ => None,
                             })
                     {
-                        let idx_ty = self.check_expr(idx_e, env, None);
-                        TaintFirewall::check_sink(
-                            &self.resolver.types,
-                            idx_ty,
-                            TaintSink::KeyOrIndex("a list index"),
-                            self.universe.path(self.owner.file),
-                            checked_span(self.snapshot, self.owner, idx_e),
-                            &mut self.resolver.diagnostics,
-                        );
+                        self.check_expr(idx_e, env, None);
                     }
                     if let Some(el) = self.resolver.types.list_elem(ty) {
                         ty = el;
@@ -3511,13 +3305,10 @@ impl<'a> ExprChecker<'a> {
                         unconditional = !self.place_may_be_omitted(pb, env);
                         let ty = self.check_place_block(pb, env);
                         if let Some(expected) = first_ty {
-                            TaintFirewall::check_channel_taint(
-                                &self.resolver.types,
+                            self.check_channel_type(
                                 ty,
                                 expected,
-                                self.universe.path(self.owner.file),
                                 owner_span(self.snapshot, self.owner),
-                                &mut self.resolver.diagnostics,
                             );
                         } else {
                             first_ty = Some(ty);
@@ -3575,27 +3366,12 @@ impl<'a> ExprChecker<'a> {
             return slot;
         }
         let dest_base = self.resolver.types.strip_option(slot);
-        // Secret auto-lifting (`T` -> `Secret<T>` when `T` is not OuterSecret).
-        if self.resolver.types.secret_inner(dest_base).is_some()
-            && self.resolver.types.taint(source) != Taint::OuterSecret
-            && !self.resolver.types.is_null(source)
-            && let Ok(lifted) = self.resolver.types.lift_secret(source)
-            && lifted == dest_base
-        {
-            return slot;
-        }
         // Standard numeric / length coercions (`Int|Ratio -> Number`, `Length -> Size|TrackSize`).
         if !self.resolver.types.is_option(source) {
-            let s_inner = self.resolver.types.secret_inner(source).unwrap_or(source);
-            let d_inner = self
-                .resolver
-                .types
-                .secret_inner(dest_base)
-                .unwrap_or(dest_base);
             let can_coerce = matches!(
                 (
-                    self.resolver.types.as_primitive(s_inner),
-                    self.resolver.types.as_primitive(d_inner)
+                    self.resolver.types.as_primitive(source),
+                    self.resolver.types.as_primitive(dest_base)
                 ),
                 (
                     Some(PrimitiveType::Int | PrimitiveType::Ratio),
@@ -3610,23 +3386,9 @@ impl<'a> ExprChecker<'a> {
                     )
                 )
             );
-            if can_coerce && (source == s_inner || dest_base != d_inner) {
+            if can_coerce {
                 return slot;
             }
-        }
-        // Check taint firewall rejection: secret flowing into a public destination!
-        if self.resolver.types.taint(source) != Taint::Public
-            && self.resolver.types.taint(slot) == Taint::Public
-        {
-            TaintFirewall::check_sink(
-                &self.resolver.types,
-                source,
-                TaintSink::PublicDestination,
-                self.universe.path(self.owner.file),
-                checked_span(self.snapshot, self.owner, expr_id),
-                &mut self.resolver.diagnostics,
-            );
-            return slot;
         }
         self.push_error(
             self.expr_span(expr_id),
@@ -3707,10 +3469,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         env: &ExprScope<'e>,
         expected: Option<TypeId>,
     ) -> TypeId {
-        let want = expected.map(|ty| {
-            let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
-            self.resolver.types.strip_option(inner)
-        });
+        let want = expected.map(|ty| self.resolver.types.strip_option(ty));
         let Some(&expr) = self.body.exprs().get(expr_id) else {
             return self.resolver.types.unknown();
         };
@@ -4178,9 +3937,6 @@ impl<'a> ExprChecker<'a> {
         } else {
             body.block(body.root().fields).unwrap_or_default()
         };
-        let is_secret_mod = stmts
-            .iter()
-            .any(|s| matches!(*s, HirStmt::Modifier(m) if body.text(m) == Some("secret")));
         if let Some(th) = stmts.iter().find_map(|s| match *s {
             HirStmt::Type(t) => Some(t),
             _ => None,
@@ -4188,11 +3944,7 @@ impl<'a> ExprChecker<'a> {
             .resolver
             .resolve_hir_type(sym.owner, body, th, &TypeSubst::new())
         {
-            return if is_secret_mod {
-                self.resolver.types.secret(ty).unwrap_or(ty)
-            } else {
-                ty
-            };
+            return ty;
         }
         if sym.kind == ItemKind::PureAlias {
             if let Some(values) = &self.inferred_values {
@@ -4411,23 +4163,21 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         if sub_ty == TypeId::ERROR {
             return sub_ty;
         }
-        let secret = self.resolver.types.secret_inner(sub_ty);
-        let inner = secret.unwrap_or(sub_ty);
-        let out = match op {
+        match op {
             crate::hir::UnaryOp::Not
                 if matches!(
-                    self.resolver.types.get(inner),
+                    self.resolver.types.get(sub_ty),
                     crate::sema::types::TypeKind::TypeParam { .. }
                 ) =>
             {
                 self.resolver.types.unknown()
             }
             crate::hir::UnaryOp::Not => {
-                self.reject_nullable_bool(sub, inner);
+                self.reject_nullable_bool(sub, sub_ty);
                 self.prim(PrimitiveType::Bool)
             }
             crate::hir::UnaryOp::Negate => {
-                if self.resolver.types.is_option(inner) {
+                if self.resolver.types.is_option(sub_ty) {
                     self.expr_error(
                         expr_id,
                         "E205",
@@ -4435,34 +4185,22 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     );
                     return TypeId::ERROR;
                 }
-                if self.resolver.types.as_primitive(inner) == Some(PrimitiveType::U64) {
+                if self.resolver.types.as_primitive(sub_ty) == Some(PrimitiveType::U64) {
                     self.expr_error(expr_id, "E205", "u64 cannot be negated");
                 }
-                if self.resolver.types.as_primitive(inner) == Some(PrimitiveType::Ratio) {
+                if self.resolver.types.as_primitive(sub_ty) == Some(PrimitiveType::Ratio) {
                     self.prim(PrimitiveType::Number)
                 } else {
-                    inner
+                    sub_ty
                 }
             }
-        };
-        if secret.is_some() {
-            match self.resolver.types.lift_secret(out) {
-                Ok(t) => t,
-                Err(err) => {
-                    self.expr_error(expr_id, err.code(), err.message());
-                    out
-                }
-            }
-        } else {
-            out
         }
     }
 }
 
 impl<'a> ExprChecker<'a> {
     fn upper_bound(&self, ty: TypeId) -> bool {
-        let t = &self.resolver.types;
-        t.as_primitive(t.secret_inner(ty).unwrap_or(ty)) == Some(PrimitiveType::UpperBound)
+        self.resolver.types.as_primitive(ty) == Some(PrimitiveType::UpperBound)
     }
     fn bare_zero(&self, e: ExprId) -> bool {
         matches!(self.body.exprs().get(unwrap_group(self.body,e)), Some(HirExpr::Literal(Literal::Int(n))) if self.body.text(*n)==Some("0"))
@@ -4483,7 +4221,6 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         if matches!(op, Op::And | Op::Or) {
             let bool_ty = self.prim(PrimitiveType::Bool);
             let l = self.check_expr(lhs, env, Some(bool_ty)).await;
-            self.check_sink(lhs, l, TaintSink::ControlFlowCondition);
             let mut right_env = (**env).clone();
             self.assume(lhs, op == Op::And, &mut right_env);
             let r = self
@@ -4496,7 +4233,6 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 .await;
             self.reject_nullable_bool(lhs, l);
             self.reject_nullable_bool(rhs, r);
-            self.check_sink(rhs, r, TaintSink::ControlFlowCondition);
             return if [l, r].contains(&TypeId::ERROR) {
                 TypeId::ERROR
             } else {
@@ -4512,10 +4248,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             _ => want,
         };
         let mut left_ty = self.check_expr(lhs, env, left_hint).await;
-        let mut left_inner = self
-            .resolver
-            .types
-            .strip_option(self.resolver.types.secret_inner(left_ty).unwrap_or(left_ty));
+        let mut left_inner = self.resolver.types.strip_option(left_ty);
         let right_hint = if left_ty != TypeId::ERROR
             && !self.resolver.types.is_null(left_ty)
             && !matches!(op, Op::Multiply | Op::Divide | Op::Remainder)
@@ -4537,8 +4270,8 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             return TypeId::ERROR;
         }
         let t = &self.resolver.types;
-        if self.upper_bound(left_ty) && (op == Op::Coalesce || t.is_any_nullable(right_ty))
-            || self.upper_bound(right_ty) && t.is_any_nullable(left_ty) && op != Op::Coalesce
+        if self.upper_bound(left_ty) && (op == Op::Coalesce || t.is_option(right_ty))
+            || self.upper_bound(right_ty) && t.is_option(left_ty) && op != Op::Coalesce
         {
             self.expr_error(expr_id, "E205", "UpperBound cannot be tested for null");
             return TypeId::ERROR;
@@ -4571,13 +4304,6 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             left_inner = left_ty;
         }
         if op == Op::Coalesce {
-            if !self.check_sink(
-                expr_id,
-                left_ty,
-                TaintSink::DiscriminantOrNullCheck("the null check of ??"),
-            ) {
-                return self.resolver.types.unknown();
-            }
             if !self.resolver.types.is_option(left_ty) {
                 return left_ty;
             }
@@ -4592,27 +4318,10 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         if matches!(op, Op::Equal | Op::NotEqual)
             && (self.resolver.types.is_null(left_ty) || self.resolver.types.is_null(right_ty))
         {
-            let target = if self.resolver.types.is_null(left_ty) {
-                right_ty
-            } else {
-                left_ty
-            };
-            self.check_sink(
-                expr_id,
-                target,
-                TaintSink::DiscriminantOrNullCheck("a null check"),
-            );
             return self.prim(PrimitiveType::Bool);
         }
 
-        let secret = self.resolver.types.taint(left_ty) != Taint::Public
-            || self.resolver.types.taint(right_ty) != Taint::Public;
-        let right_inner = self.resolver.types.strip_option(
-            self.resolver
-                .types
-                .secret_inner(right_ty)
-                .unwrap_or(right_ty),
-        );
+        let right_inner = self.resolver.types.strip_option(right_ty);
 
         let comparison = matches!(
             op,
@@ -4639,7 +4348,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             );
             return TypeId::ERROR;
         }
-        let out = if comparison {
+        if comparison {
             use PrimitiveType as P;
             let t = &self.resolver.types;
             if let (Some(a), Some(b)) = (t.as_primitive(left_inner), t.as_primitive(right_inner)) {
@@ -4726,15 +4435,9 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 }
                 _ => {
                     self.expr_error(expr_id, "E205", "incompatible arithmetic operands");
-                    return TypeId::ERROR;
+                    TypeId::ERROR
                 }
             }
-        };
-
-        if secret {
-            self.resolver.types.lift_secret(out).unwrap_or(out)
-        } else {
-            out
         }
     }
 
@@ -4750,7 +4453,6 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         let bool_ty = self.prim(PrimitiveType::Bool);
         let cty = self.check_expr(cond, env, Some(bool_ty)).await;
         self.reject_nullable_bool(cond, cty);
-        self.check_sink(cond, cty, TaintSink::ControlFlowCondition);
         let mut branch = (**env).clone();
         self.assume(cond, true, &mut branch);
         let yes = self
@@ -4783,7 +4485,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
 
 impl<'a> ExprChecker<'a> {
     fn check_receiver(&mut self, site: ExprId, ty: TypeId) -> bool {
-        if !self.resolver.types.is_any_nullable(ty) {
+        if !self.resolver.types.is_option(ty) {
             return true;
         }
         // Optional projection extends across consecutive postfixes, but stops
@@ -4915,7 +4617,6 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             return TypeId::ERROR;
         }
         for seg in member.split('.') {
-            let inner = self.resolver.types.secret_inner(recv_ty).unwrap_or(recv_ty);
             if self.resolver.types.opaque_style(recv_ty) {
                 self.expr_error(
                     expr_id,
@@ -4924,23 +4625,16 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 );
                 return TypeId::ERROR;
             }
-            if let Some((_, field_ty)) = self.resolver.types.field(inner, seg) {
-                recv_ty = match TaintFirewall::project_field_type(
-                    &mut self.resolver.types,
-                    recv_ty,
-                    field_ty,
-                ) {
-                    Ok(TypeId::ERROR) => return TypeId::ERROR,
-                    Ok(ty) => ty,
-                    Err(err) => {
-                        self.expr_error(expr_id, err.code(), err.message());
-                        return TypeId::ERROR;
-                    }
+            if let Some((_, field_ty)) = self.resolver.types.field(recv_ty, seg) {
+                recv_ty = if self.resolver.types.is_option(recv_ty) {
+                    self.resolver.types.option(field_ty)
+                } else {
+                    field_ty
                 };
             } else {
                 if (self.body.root().kind == ItemKind::Fn
-                    || matches!(self.resolver.types.get(inner), TypeKind::Nominal(def) if def.kind == NominalKind::Struct))
-                    && !self.resolver.types.is_indeterminate(inner)
+                    || matches!(self.resolver.types.get(recv_ty), TypeKind::Nominal(def) if def.kind == NominalKind::Struct))
+                    && !self.resolver.types.is_indeterminate(recv_ty)
                 {
                     self.expr_error(expr_id, "E205", format!("unknown field `{seg}`"));
                     return TypeId::ERROR;
@@ -4963,15 +4657,8 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         if [list_ty, idx_ty].contains(&TypeId::ERROR) {
             return TypeId::ERROR;
         }
-        let list_ok = self.check_sink(
-            expr_id,
-            list_ty,
-            TaintSink::CollectionStructure("a list index operation"),
-        );
-        let idx_ok = self.check_sink(expr_id, idx_ty, TaintSink::KeyOrIndex("a list index"));
         let receiver_ok = self.check_receiver(expr_id, list_ty);
-        if idx_ok
-            && !self.resolver.types.is_indeterminate(idx_ty)
+        if !self.resolver.types.is_indeterminate(idx_ty)
             && !matches!(
                 self.resolver.types.as_primitive(idx_ty),
                 Some(PrimitiveType::Int | PrimitiveType::U64)
@@ -4980,7 +4667,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             self.expr_error(index, "E205", "list index must be Int or u64");
             return TypeId::ERROR;
         }
-        if !receiver_ok || !list_ok || !idx_ok {
+        if !receiver_ok {
             return TypeId::ERROR;
         }
         let Some(elem) = self.resolver.types.list_elem(list_ty) else {
@@ -5011,9 +4698,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             let (site, ty) = match *arg {
                 HirArg::Spread(e) => {
                     let st = self.check_expr(e, env, want).await;
-                    if st == TypeId::ERROR
-                        || !self.check_sink(e, st, TaintSink::CollectionStructure("a list spread"))
-                    {
+                    if st == TypeId::ERROR {
                         poisoned = true;
                         continue;
                     }
@@ -5032,16 +4717,9 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     };
                     if let Some(target) = expected {
                         if target != inner && !self.resolver.types.is_indeterminate(inner) {
-                            let code = if self.resolver.types.taint(inner)
-                                != self.resolver.types.taint(target)
-                            {
-                                "E501"
-                            } else {
-                                "E205"
-                            };
                             self.expr_error(
                                 e,
-                                code,
+                                "E205",
                                 "list spread element type must match the destination",
                             );
                             poisoned = true;
@@ -5174,18 +4852,12 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 HirArg::Spread(e) => {
                     explicit = UniqueDeclTable::default();
                     let st = self.check_expr(e, env, None).await;
-                    if st == TypeId::ERROR
-                        || !self.check_sink(
-                            e,
-                            st,
-                            TaintSink::CollectionStructure("a record spread"),
-                        )
-                    {
+                    if st == TypeId::ERROR {
                         spread_poisoned = true;
                         continue;
                     }
                     let types = &self.resolver.types;
-                    let base = types.strip_option(types.secret_inner(st).unwrap_or(st));
+                    let base = types.strip_option(st);
                     if types.opaque_style(st) {
                         self.expr_error(e, "E205", "TextStyle is opaque and cannot be spread");
                         spread_poisoned = true;
@@ -5265,11 +4937,10 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
 
     async fn check_fmt_string(
         &mut self,
-        expr_id: ExprId,
+        _expr_id: ExprId,
         args: crate::hir::Slice<HirArg>,
         env: &ExprScope<'e>,
     ) -> TypeId {
-        let mut any_secret = false;
         for (index, arg) in args
             .get(self.body.args())
             .unwrap_or_default()
@@ -5279,10 +4950,9 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             if let HirArg::Interpolate(eid, precision) = *arg {
                 let ty = self.check_expr(eid, env, None).await;
                 if !self.resolver.types.is_indeterminate(ty) {
-                    let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
-                    let prim = self.resolver.types.as_primitive(inner);
+                    let prim = self.resolver.types.as_primitive(ty);
                     let valid_scalar =
-                        matches!(self.resolver.types.get(inner), TypeKind::TypeParam { .. })
+                        matches!(self.resolver.types.get(ty), TypeKind::TypeParam { .. })
                             || matches!(
                                 prim,
                                 Some(
@@ -5296,11 +4966,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                             );
                     let valid_prec = precision.is_none()
                         || matches!(prim, Some(PrimitiveType::Number | PrimitiveType::Ratio));
-                    if self.resolver.types.is_option(ty)
-                        || self.resolver.types.is_option(inner)
-                        || !valid_scalar
-                        || !valid_prec
-                    {
+                    if self.resolver.types.is_option(ty) || !valid_scalar || !valid_prec {
                         let span = self
                             .snapshot
                             .item_id(self.owner.local)
@@ -5311,26 +4977,16 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                             })
                             .map(|range| (range.start, range.end))
                             .or_else(|| self.expr_span(eid));
-                        self.push_error(span,
+                        self.push_error(
+                            span,
                             "E210",
                             "format requires a non-null scalar, with precision only on Number or Ratio",
                         );
                     }
                 }
-                if self.resolver.types.taint(ty) == Taint::OuterSecret {
-                    any_secret = true;
-                }
             }
         }
-        let str_ty = self.prim(PrimitiveType::String);
-        if any_secret {
-            self.resolver.types.secret(str_ty).unwrap_or_else(|err| {
-                self.expr_error(expr_id, err.code(), err.message());
-                str_ty
-            })
-        } else {
-            str_ty
-        }
+        self.prim(PrimitiveType::String)
     }
 
     async fn check_call(
@@ -5370,15 +5026,6 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     .insert(expr_id.index(), BindingTarget::Builtin(name));
                 return self.prim(PrimitiveType::Bool);
             }
-            "secret" => {
-                self.binding_targets
-                    .insert(expr_id.index(), BindingTarget::Builtin(name));
-                if let Some(HirArg::Value(e)) = arg_slice.first() {
-                    let ty = self.check_expr(*e, env, None).await;
-                    return self.resolver.types.lift_secret(ty).unwrap_or(ty);
-                }
-                return self.resolver.types.unknown();
-            }
             "span" => return self.check_span_call(expr_id, &arg_slice, env).await,
             "rich" => return self.check_rich_call(expr_id, &arg_slice, env).await,
             "t" => {
@@ -5403,9 +5050,6 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                                 self.message_fields.insert(e.index(), fields);
                             }
                         }
-                        self.check_sink(e, ty, TaintSink::StyleOrGeometryProp(
-                                "localization. A `.ftl` translation can choose what to display based on its inputs. Pass only public values to `t(...)`",
-                            ));
                     }
                 }
                 return self.prim(PrimitiveType::String);
@@ -5439,9 +5083,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     return TypeId::ERROR;
                 };
                 let actual = self.check_expr(*key, env, Some(k)).await;
-                if actual == TypeId::ERROR
-                    || !self.check_sink(*key, actual, TaintSink::KeyOrIndex("lookup"))
-                {
+                if actual == TypeId::ERROR {
                     return TypeId::ERROR;
                 }
                 if actual != k {
@@ -5530,7 +5172,6 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         args: &[HirArg],
         env: &ExprScope<'e>,
     ) -> TypeId {
-        let mut text_ty = None;
         let mut seen = BTreeSet::new();
         for (i, arg) in args.iter().enumerate() {
             let (key, eid) = match *arg {
@@ -5549,25 +5190,17 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             }
             if key == "text" {
                 let ty = self.check_expr(eid, env, None).await;
-                let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
                 if !self.resolver.types.is_indeterminate(ty)
-                    && (self.resolver.types.is_any_nullable(ty)
-                        || self.resolver.types.as_primitive(inner) != Some(PrimitiveType::String))
+                    && (self.resolver.types.is_option(ty)
+                        || self.resolver.types.as_primitive(ty) != Some(PrimitiveType::String))
                 {
                     self.expr_error(expr_id, "E205", "span requires non-null String text");
                 }
-                text_ty = Some(ty);
             } else {
-                let ty = self.check_property(key, eid, env).await;
-                self.check_sink(eid, ty, TaintSink::StyleOrGeometryProp(key));
+                self.check_property(key, eid, env).await;
             }
         }
-        let span_ty = self.prim(PrimitiveType::RichSpan);
-        if text_ty.is_some_and(|t| self.resolver.types.taint(t) != Taint::Public) {
-            self.resolver.types.secret(span_ty).unwrap_or(span_ty)
-        } else {
-            span_ty
-        }
+        self.prim(PrimitiveType::RichSpan)
     }
 
     async fn check_rich_call(
@@ -5582,14 +5215,12 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         };
         let unwrapped = unwrap_group(self.body, *arg_e);
         if let Some(HirExpr::List(list_args)) = self.body.exprs().get(unwrapped) {
-            let mut any_secret = false;
             for item in list_args.get(self.body.args()).unwrap_or_default() {
                 if let HirArg::Value(e) = *item {
                     let ty = self.check_expr(e, env, None).await;
-                    let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
                     if !self.resolver.types.is_indeterminate(ty)
-                        && (self.resolver.types.is_any_nullable(ty)
-                            || self.resolver.types.as_primitive(inner)
+                        && (self.resolver.types.is_option(ty)
+                            || self.resolver.types.as_primitive(ty)
                                 != Some(PrimitiveType::RichSpan))
                     {
                         self.expr_error(
@@ -5598,23 +5229,12 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                             "rich requires a list of non-null RichSpan",
                         );
                     }
-                    if self.resolver.types.taint(ty) == Taint::OuterSecret {
-                        any_secret = true;
-                    }
                 }
             }
-            return if any_secret {
-                self.resolver.types.secret(rich_ty).unwrap_or(rich_ty)
-            } else {
-                rich_ty
-            };
+            return rich_ty;
         }
-        let ty = self.check_expr(*arg_e, env, None).await;
-        if self.resolver.types.taint(ty) != Taint::Public {
-            self.resolver.types.secret(rich_ty).unwrap_or(rich_ty)
-        } else {
-            rich_ty
-        }
+        self.check_expr(*arg_e, env, None).await;
+        rich_ty
     }
 
     async fn check_bounded_lookup(
@@ -5657,13 +5277,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             self.resolver.types.list(elem)
         });
         let list_ty = self.check_expr(list, env, hint).await;
-        if list_ty == TypeId::ERROR
-            || !self.check_sink(
-                list,
-                list_ty,
-                TaintSink::CollectionStructure("bounded lookup"),
-            )
-        {
+        if list_ty == TypeId::ERROR {
             return TypeId::ERROR;
         }
         let Some(elem) = self
@@ -5676,10 +5290,6 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             return TypeId::ERROR;
         };
         let key = if let Some(s) = selector {
-            if self.resolver.types.taint(elem) == Taint::OuterSecret {
-                self.expr_error(s, "E501", "find_key cannot inspect a secret record");
-                return TypeId::ERROR;
-            }
             let field = match self.body.exprs().get(unwrap_group(self.body, s)) {
                 Some(HirExpr::DotMember {
                     name,
@@ -5706,12 +5316,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         if actual == TypeId::ERROR {
             return TypeId::ERROR;
         }
-        if self.resolver.types.taint(key) != Taint::Public
-            || self.resolver.types.taint(actual) != Taint::Public
-        {
-            self.push_error(span, "E501", "a bounded lookup key must be public");
-            return TypeId::ERROR;
-        } else if actual != key || !self.resolver.types.is_discrete_key(key) {
+        if actual != key || !self.resolver.types.is_discrete_key(key) {
             self.push_error(
                 span,
                 "E205",
@@ -5806,8 +5411,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         if poisoned || self.active_functions.contains(&sym.owner) {
             return TypeId::ERROR;
         }
-        // Re-check instantiated generic function body with concrete types so generics
-        // cannot launder `Secret<T>`!
+        // Re-check instantiated generic function body with concrete types.
         if !generics.is_empty() && !subst.is_empty() && self.instantiation_depth < 8 {
             let mut sub = ExprChecker::new(
                 self.universe,
@@ -5905,11 +5509,10 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             for (arg, &ty) in args.iter().zip(&val_tys) {
                 let HirArg::Value(e) = *arg else { continue };
                 let types = &self.resolver.types;
-                let inner = types.secret_inner(ty).unwrap_or(ty);
-                if types.is_indeterminate(inner) {
+                if types.is_indeterminate(ty) {
                     continue;
                 }
-                let wire = types.as_primitive(inner).map(PrimitiveType::abi);
+                let wire = types.as_primitive(ty).map(PrimitiveType::abi);
                 if !wire.is_some_and(|id| signature.input_types().contains(&id)) {
                     let expected = if signature.input_types().contains(&fret_loader::TY_ANGLE_ID) {
                         "Int, Number, Ratio or Angle"
@@ -5978,9 +5581,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             let fit = matches!(args.get(1), Some(HirArg::Value(e)) if dot_member_name(self.body,unwrap_group(self.body,*e))==Some("fit"));
             for (i, (&ty, arg)) in val_tys.iter().zip(args).enumerate() {
                 let HirArg::Value(e) = *arg else { continue };
-                if self.resolver.types.is_indeterminate(ty)
-                    || self.resolver.types.taint(ty) != Taint::Public
-                {
+                if self.resolver.types.is_indeterminate(ty) {
                     continue;
                 }
                 let p = primitive(ty);
@@ -6094,50 +5695,15 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         if val_tys.contains(&TypeId::ERROR) {
             return TypeId::ERROR;
         }
-        let any_tainted = val_tys
-            .iter()
-            .any(|&t| self.resolver.types.taint(t) != Taint::Public);
         let first = val_tys.first().copied();
-        let inner_first = first.map(|t| self.resolver.types.secret_inner(t).unwrap_or(t));
 
-        let is_layout_or_paint = matches!(
-            name,
-            "linear_rgba"
-                | "srgba"
-                | "oklch"
-                | "with_alpha"
-                | "mix_color"
-                | "linear_gradient"
-                | "radial_gradient"
-                | "conic_gradient"
-                | "fr"
-                | "flex_fit"
-                | "fit_content"
-                | "minmax"
-                | "repeat"
-        ) || (name == "clamp"
-            && (want == Some(self.prim(PrimitiveType::Size))
-                || val_tys
-                    .iter()
-                    .any(|&t| self.resolver.types.as_primitive(t) == Some(PrimitiveType::Size))));
-
-        if is_layout_or_paint && any_tainted {
-            let tainted_ty = val_tys
-                .iter()
-                .copied()
-                .find(|&t| self.resolver.types.taint(t) != Taint::Public)
-                .unwrap_or_else(|| self.resolver.types.unknown());
-            self.check_sink(expr_id, tainted_ty, TaintSink::LayoutOrPaintConstructor);
-            return self.resolver.types.unknown();
-        }
-
-        let base_out = if let Some(p) = result_length {
+        if let Some(p) = result_length {
             self.prim(p)
         } else {
             match name {
                 "ratio" => self.prim(PrimitiveType::Ratio),
                 "abs" | "min" | "max" => {
-                    if inner_first.is_some_and(|ty| {
+                    if first.is_some_and(|ty| {
                         matches!(
                             self.resolver.types.as_primitive(ty),
                             Some(PrimitiveType::Bool | PrimitiveType::String)
@@ -6145,20 +5711,20 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     }) {
                         self.expr_error(expr_id, "E205", "expected a numeric argument");
                     }
-                    inner_first.unwrap_or_else(|| self.prim(PrimitiveType::Number))
+                    first.unwrap_or_else(|| self.prim(PrimitiveType::Number))
                 }
                 "round" | "floor" | "ceil" | "inverse_lerp" => self.prim(P::Number),
                 _ if let Some(math) = math => self.prim(match math.signature().return_type() {
                     fret_loader::TY_ANGLE_ID => P::Angle,
                     _ => P::Number,
                 }),
-                "lerp" => inner_first.unwrap_or_else(|| self.prim(PrimitiveType::Number)),
+                "lerp" => first.unwrap_or_else(|| self.prim(PrimitiveType::Number)),
                 "remap" => val_tys[3],
                 "clamp" => {
                     if want == Some(self.prim(PrimitiveType::Size)) {
                         self.prim(PrimitiveType::Size)
                     } else {
-                        inner_first.unwrap_or_else(|| self.prim(PrimitiveType::Number))
+                        first.unwrap_or_else(|| self.prim(PrimitiveType::Number))
                     }
                 }
                 "fr" => {
@@ -6181,26 +5747,9 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     let string = self.prim(PrimitiveType::String);
                     self.resolver.types.option(string)
                 }
-                "len" => {
-                    let int_ty = self.prim(PrimitiveType::Int);
-                    return if first
-                        .is_some_and(|t| self.resolver.types.taint(t) == Taint::OuterSecret)
-                    {
-                        self.resolver.types.secret(int_ty).unwrap_or(int_ty)
-                    } else {
-                        int_ty
-                    };
-                }
-                _ => return self.resolver.types.unknown(),
+                "len" => self.prim(PrimitiveType::Int),
+                _ => self.resolver.types.unknown(),
             }
-        };
-        if any_tainted {
-            self.resolver
-                .types
-                .lift_secret(base_out)
-                .unwrap_or(base_out)
-        } else {
-            base_out
         }
     }
 
@@ -6215,11 +5764,6 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         if matches!(self.resolver.types.get(scr_ty), TypeKind::TypeParam { .. }) {
             self.expr_error(input, "E205", "cannot destructure an opaque type parameter");
         }
-        self.check_sink(
-            input,
-            scr_ty,
-            TaintSink::DiscriminantOrNullCheck("a match scrutinee"),
-        );
         let mut joined: Option<TypeId> = None;
         let mut arm_pats = Vec::new();
         for stmt in self.body.block(arms).unwrap_or_default() {
@@ -6519,8 +6063,7 @@ impl<'a> ExprChecker<'a> {
                     }
                     HirPattern::Tuple(block) => {
                         let types = &frame.checker.resolver.types;
-                        let ty = types.secret_inner(scr_ty).unwrap_or(scr_ty);
-                        let pairs = match types.get(types.strip_option(ty)) {
+                        let pairs = match types.get(types.strip_option(scr_ty)) {
                             TypeKind::Tuple(fields) => {
                                 super::tuple_patterns(frame.checker.body, block, fields.len())
                             }
@@ -6545,22 +6088,13 @@ impl<'a> ExprChecker<'a> {
                                 .checker
                                 .resolver
                                 .types
-                                .field(
-                                    frame
-                                        .checker
-                                        .resolver
-                                        .types
-                                        .secret_inner(scr_ty)
-                                        .unwrap_or(scr_ty),
-                                    &i.to_string(),
-                                )
+                                .field(scr_ty, &i.to_string())
                                 .map(|(_, ft)| {
-                                    TaintFirewall::project_field_type(
-                                        &mut frame.checker.resolver.types,
-                                        scr_ty,
-                                        ft,
-                                    )
-                                    .unwrap_or(ft)
+                                    if frame.checker.resolver.types.is_option(scr_ty) {
+                                        frame.checker.resolver.types.option(ft)
+                                    } else {
+                                        ft
+                                    }
                                 })
                                 .unwrap_or_else(|| frame.missing_child(scr_ty));
                             frame.child((p, field_ty)).await;
@@ -6783,7 +6317,7 @@ fn positional_prop_name(tag: &str) -> &'static str {
     }
 }
 
-fn secret_sink_type_for(node_name: &str, prop: &str, types: &mut TypeArena) -> Option<TypeId> {
+fn text_content_type_for(node_name: &str, prop: &str, types: &mut TypeArena) -> Option<TypeId> {
     match (node_name, prop) {
         ("text", "text" | "value" | "content") => Some(types.primitive(PrimitiveType::String)),
         ("rich_text", "rich_text" | "text" | "value" | "content") => {
@@ -6794,20 +6328,6 @@ fn secret_sink_type_for(node_name: &str, prop: &str, types: &mut TypeArena) -> O
         }
         _ => None,
     }
-}
-
-fn combine_slot_axes(slot_axes: Axes, call_parent: Axes) -> Axes {
-    let resolve_axis = |slot_ax: Axis, parent: Axis| -> Axis {
-        match slot_ax {
-            Axis::Extrinsic => Axis::Extrinsic,
-            Axis::Intrinsic => Axis::Intrinsic,
-            Axis::Parent => parent,
-        }
-    };
-    (
-        resolve_axis(slot_axes.0, call_parent.0),
-        resolve_axis(slot_axes.1, call_parent.1),
-    )
 }
 
 // Resolve unannotated aliases in dependency order, sharing one type arena.

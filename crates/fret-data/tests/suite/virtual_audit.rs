@@ -43,18 +43,6 @@ fn virtual_loop_typechecks_the_item_and_the_index() {
     assert_eq!(error.diagnostic_code(), "E205", "{error}");
 }
 
-#[test]
-fn virtual_guard_cannot_read_an_outer_secret() {
-    let source = ROWS
-        .replace(
-            "export component",
-            "extern readonly secret enabled: Bool\nexport component",
-        )
-        .replace("overscan: 1", "overscan: 1, when: enabled");
-    let error = FretBundle::compile_single_module(&source).unwrap_err();
-    assert_eq!(error.diagnostic_code(), "E501", "{error}");
-}
-
 #[derive(Debug)]
 struct Oracle {
     revision: VirtualRevision,

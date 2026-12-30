@@ -13,7 +13,7 @@ use fret_loader::{
 use fret_render::{Color, GradientStop, oklab_to_linear_srgb};
 
 use super::text::concat;
-use super::value::{Payload, Read, Scope};
+use super::value::{Payload, Read, Scope, is_nullable};
 use super::{Operands, Register, ValSlot, VmFault, VmResult};
 
 const LENGTH_PERCENT: u32 = 6;
@@ -728,7 +728,7 @@ fn weight(value: f64) -> VmResult<f32> {
 }
 
 fn number(slot: ValSlot<'_>) -> VmResult<f64> {
-    match (slot.ty.inner, slot.get()?) {
+    match (slot.ty.id, slot.get()?) {
         (TY_INT_ID, Payload::Int(value)) => Ok(value as f64),
         (TY_NUMBER_ID | TY_RATIO_ID, Payload::Float(value)) => Ok(value),
         _ => Err(VmFault::Type),
@@ -736,7 +736,7 @@ fn number(slot: ValSlot<'_>) -> VmResult<f64> {
 }
 
 fn angular_number(slot: ValSlot<'_>) -> VmResult<f64> {
-    if let (TY_ANGLE_ID, Payload::Float(angle)) = (slot.ty.inner, slot.get()?) {
+    if let (TY_ANGLE_ID, Payload::Float(angle)) = (slot.ty.id, slot.get()?) {
         Ok(angle)
     } else {
         number(slot)
@@ -744,14 +744,14 @@ fn angular_number(slot: ValSlot<'_>) -> VmResult<f64> {
 }
 
 fn floating<'a>(x: Operands<'_, 'a>, ty: u16, value: f64) -> VmResult<Payload<'a>> {
-    if x.out.inner != ty {
+    if x.out.id != ty {
         return Err(VmFault::Type);
     }
     Ok(Payload::Float(finite(value)?))
 }
 
 fn typed<'a>(x: Operands<'_, 'a>, ty: u16, value: Payload<'a>) -> VmResult<Payload<'a>> {
-    if x.out.inner != ty {
+    if x.out.id != ty {
         return Err(VmFault::Type);
     }
     Ok(value)
@@ -794,7 +794,7 @@ pub(super) fn arithmetic<'a>(
 }
 
 fn unary<'a>(x: Operands<'_, 'a>, a: ValSlot<'a>, mode: u16) -> VmResult<Payload<'a>> {
-    let ty = a.ty.inner;
+    let ty = a.ty.id;
     match mode {
         ARITH_NOT if ty == TY_BOOL_ID => {
             let Payload::Bool(value) = a.get()? else {
@@ -1030,7 +1030,7 @@ fn dimensional_numbers(
     mode: u16,
 ) -> VmResult<(f64, f64, u16)> {
     let dimension = |ty| matches!(ty, TY_ANGLE_ID | TY_DURATION_ID);
-    let (l, r) = (left.ty.inner, right.ty.inner);
+    let (l, r) = (left.ty.id, right.ty.id);
     match (a, b) {
         (Payload::Float(a), Payload::Float(b)) if l == r && dimension(l) => match mode {
             ARITH_ADD | ARITH_SUB | ARITH_LT..=ARITH_GE => Ok((a, b, l)),
@@ -1195,10 +1195,10 @@ impl ProgramScratch {
 pub(super) fn clamp<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
     x.scalar_flow()?;
     let (a, b) = (x.arg(0)?, x.arg(1)?);
-    let out = join_clamp_types(a.ty.inner, b.ty.inner).ok_or(VmFault::Type)?;
+    let out = join_clamp_types(a.ty.id, b.ty.id).ok_or(VmFault::Type)?;
     let (out, result) = if x.op.regs() == 7 {
         let max = x.arg(2)?;
-        let out = join_clamp_types(out, max.ty.inner).ok_or(VmFault::Type)?;
+        let out = join_clamp_types(out, max.ty.id).ok_or(VmFault::Type)?;
         if out == TY_SIZE_SPEC_ID {
             return size(x, 0);
         }
@@ -1225,7 +1225,6 @@ pub(super) fn clamp<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
             return Err(VmFault::Type);
         }
         if matches!(out, TY_LENGTH_ID | TY_SIZE_SPEC_ID)
-            && x.out.taint == TAINT_PUBLIC
             && let (SizeAtom::Length(left), SizeAtom::Length(right)) =
                 (size_atom(a)?, size_atom(b)?)
         {
@@ -1256,14 +1255,14 @@ pub(super) fn clamp<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
 
 fn interpolation<'a>(x: Operands<'_, 'a>, tuple: ValSlot<'a>, mode: u16) -> VmResult<Payload<'a>> {
     let tuple_len = if mode == ARITH_REMAP { 5 } else { 2 };
-    if !x.read.scope.is_kind(tuple.ty.inner, NominalTypeKind::Tuple)
+    if !x.read.scope.is_kind(tuple.ty.id, NominalTypeKind::Tuple)
         || x.read.collection_len(tuple)? != tuple_len
     {
         return Err(VmFault::Type);
     }
     let field = |ordinal| {
         let slot = x.read.field(tuple, ordinal)?;
-        if slot.ty.any_nullable() || slot.ty.taint != TAINT_PUBLIC {
+        if is_nullable(slot.ty.id) {
             return Err(VmFault::Type);
         }
         Ok(slot)
@@ -1310,9 +1309,9 @@ fn lerp<'a>(x: Operands<'_, 'a>, a: ValSlot<'a>, b: ValSlot<'a>, t: f64) -> VmRe
             typed(x, TY_LENGTH_ID, Payload::Length(length))
         }
         (Payload::Float(l), Payload::Float(r))
-            if a.ty.inner == b.ty.inner && matches!(a.ty.inner, TY_ANGLE_ID | TY_DURATION_ID) =>
+            if a.ty.id == b.ty.id && matches!(a.ty.id, TY_ANGLE_ID | TY_DURATION_ID) =>
         {
-            floating(x, a.ty.inner, blend(l, r))
+            floating(x, a.ty.id, blend(l, r))
         }
         _ => floating(x, TY_NUMBER_ID, blend(number(a)?, number(b)?)),
     }
@@ -1325,9 +1324,9 @@ fn inverse(a: ValSlot<'_>, b: ValSlot<'_>, v: ValSlot<'_>) -> VmResult<f64> {
             (a_val, b_val, a.commensurable(v)?.1)
         }
         (Payload::Float(a_val), Payload::Float(b_val), Payload::Float(v_val))
-            if a.ty.inner == b.ty.inner
-                && b.ty.inner == v.ty.inner
-                && matches!(a.ty.inner, TY_ANGLE_ID | TY_DURATION_ID) =>
+            if a.ty.id == b.ty.id
+                && b.ty.id == v.ty.id
+                && matches!(a.ty.id, TY_ANGLE_ID | TY_DURATION_ID) =>
         {
             (a_val, b_val, v_val)
         }
@@ -1345,15 +1344,12 @@ pub(super) fn size_atom(value: ValSlot<'_>) -> VmResult<SizeAtom<LengthValue<'_>
 }
 
 pub(super) fn size<'a>(x: Operands<'_, 'a>, mode: u16) -> VmResult<Payload<'a>> {
-    if x.joined() != TAINT_PUBLIC || x.out.taint != TAINT_PUBLIC {
-        return Err(VmFault::Type);
-    }
     if x.op.regs() == 7 {
         x.exact(TY_SIZE_SPEC_ID)?;
         let [(min, min_slot), (pref, pref_slot), (max, max_slot)] =
             [x.register(0)?, x.register(1)?, x.register(2)?];
         if [min_slot, pref_slot, max_slot].into_iter().any(|slot| {
-            slot.ty.any_nullable() || !matches!(slot.ty.id, TY_LENGTH_ID | TY_SIZE_SPEC_ID)
+            is_nullable(slot.ty.id) || !matches!(slot.ty.id, TY_LENGTH_ID | TY_SIZE_SPEC_ID)
         }) {
             return Err(VmFault::Type);
         }
@@ -1363,7 +1359,7 @@ pub(super) fn size<'a>(x: Operands<'_, 'a>, mode: u16) -> VmResult<Payload<'a>> 
         return Ok(Payload::SizeClamp([min, pref, max]));
     }
     let (a_index, a) = x.register(0)?;
-    if a.ty.any_nullable() {
+    if is_nullable(a.ty.id) {
         return Err(VmFault::Type);
     }
     let track = match mode {
@@ -1439,19 +1435,19 @@ pub(super) fn size<'a>(x: Operands<'_, 'a>, mode: u16) -> VmResult<Payload<'a>> 
 
 pub(super) fn color<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
     x.scalar_flow()?;
-    if x.out.inner != TY_COLOR_ID {
+    if x.out.id != TY_COLOR_ID {
         return Err(VmFault::Type);
     }
     let mode = x.op.operands[2];
     let a = x.arg(0)?;
     let premultiplied = |slot: ValSlot<'a>| match slot.get()? {
-        Payload::Color(color) if slot.ty.inner == TY_COLOR_ID => {
+        Payload::Color(color) if slot.ty.id == TY_COLOR_ID => {
             Ok(color.premultiplied().map(f64::from))
         }
         _ => Err(VmFault::Type),
     };
     let lanes = match x.op.regs() {
-        7 if a.ty.inner == TY_COLOR_ID => {
+        7 if a.ty.id == TY_COLOR_ID => {
             let t = number(x.arg(2)?)?.clamp(0.0, 1.0);
             let mut rgba = premultiplied(a)?;
             for (a, b) in rgba.iter_mut().zip(premultiplied(x.arg(1)?)?) {
@@ -1473,7 +1469,7 @@ pub(super) fn color<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
         }
         3 if mode == COLOR_WITH_ALPHA => {
             let [r, g, b, old] = match a.get()? {
-                Payload::Color(color) if a.ty.inner == TY_COLOR_ID => color.premultiplied(),
+                Payload::Color(color) if a.ty.id == TY_COLOR_ID => color.premultiplied(),
                 _ => return Err(VmFault::Type),
             };
             let alpha = number(x.arg(1)?)?.clamp(0.0, 1.0) as f32;
@@ -1495,7 +1491,7 @@ pub(super) fn color<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
                 x.shape(1, 2)?;
             }
             let channel = |i| number(x.read.field(a, i)?);
-            if !x.read.scope.is_kind(a.ty.inner, NominalTypeKind::Tuple)
+            if !x.read.scope.is_kind(a.ty.id, NominalTypeKind::Tuple)
                 || x.read.collection_len(a)? != if regs == 3 { 3 } else { 4 }
             {
                 return Err(VmFault::Type);
@@ -1635,7 +1631,7 @@ impl Gradient<'_> {
         }; MAX_STOPS];
         for (index, stop) in values.iter_mut().take(len).enumerate() {
             let tuple = read.field(stops, index)?;
-            if !read.scope.is_kind(tuple.ty.inner, NominalTypeKind::Tuple)
+            if !read.scope.is_kind(tuple.ty.id, NominalTypeKind::Tuple)
                 || read.collection_len(tuple)? != 2
             {
                 return Err(VmFault::Type);
@@ -1657,11 +1653,10 @@ impl Gradient<'_> {
 
 pub(super) fn gradient<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
     x.exact(TY_GRADIENT_ID)?;
-    if x.joined() != TAINT_PUBLIC
-        || x.registers
-            .into_iter()
-            .flatten()
-            .any(|(_, slot)| slot.ty.any_nullable())
+    if x.registers
+        .into_iter()
+        .flatten()
+        .any(|(_, slot)| is_nullable(slot.ty.id))
     {
         return Err(VmFault::Type);
     }
@@ -1672,7 +1667,7 @@ pub(super) fn gradient<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
         _ => Err(VmFault::Type),
     };
     let center = |slot: ValSlot<'a>| {
-        if !x.read.scope.is_kind(slot.ty.inner, NominalTypeKind::Tuple)
+        if !x.read.scope.is_kind(slot.ty.id, NominalTypeKind::Tuple)
             || x.read.collection_len(slot)? != 2
         {
             return Err(VmFault::Type);

@@ -281,7 +281,6 @@ pub use component_contracts::{
     ComponentContract, ComponentContracts, SlotCardinality, SlotContract, SlotField,
 };
 pub use fret_loader::schema::CONTROLLER_KEYWORDS;
-pub use model::Taint;
 pub use semver_check::{AbiSnapshot, ExportedTokenAbi, HostSlotPresence, diff_app_abi};
 pub use streaming::{
     StreamingCompileContext, StreamingCompileOutcome, StreamingCompiler, StreamingProgress,

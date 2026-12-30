@@ -396,7 +396,7 @@ let example = "resolve_label_ty"; path.strip_prefix("assets/");"""
                 self.assertIn(":3:", errors[-1])
 
     def test_type_label_delimiters_and_raw_literals(self):
-        prefixes = ["List<", "KeyedTable<", "Option<", "Secret<", "VirtualAdapter<", "VirtualCell<", "(", "{"]
+        prefixes = ["List<", "KeyedTable<", "Option<", "VirtualAdapter<", "VirtualCell<", "(", "{"]
         suffixes = ["?", ">", ")", "}"]
         cases = [(method, value) for method in ("starts_with", "strip_prefix") for value in prefixes]
         cases += [(method, value) for method in ("ends_with", "strip_suffix") for value in suffixes]
@@ -415,7 +415,7 @@ let example = "resolve_label_ty"; path.strip_prefix("assets/");"""
         check_boundaries.check_compiler_type_labels({
             self.base / "model/types.rs": '''label.push_str("List<"); label.push('>');''',
             self.base / "model/resources.rs": 'path.strip_prefix("assets/"); path.ends_with(".png");',
-            self.base / "emit/mod.rs": '''/* x.starts_with("Secret<") */ let s = r#"x.strip_suffix('?')"#;''',
+            self.base / "emit/mod.rs": '''/* x.starts_with("Option<") */ let s = r#"x.strip_suffix('?')"#;''',
         }, errors)
         self.assertEqual(errors, [])
 

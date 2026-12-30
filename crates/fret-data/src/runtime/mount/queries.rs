@@ -11,7 +11,7 @@ use fret_core::{
 };
 use fret_loader::{
     OP_BRANCH_FALSE, OP_CONST_SCALAR, OP_EQ_NE_CMP, OP_LOAD_CONTAINER, OP_LOAD_PSEUDO_STATE,
-    OP_LOAD_TOKEN, OP_PHI_MERGE, OP_PURE_ARITH, TAINT_PUBLIC, TY_BOOL_ID, TY_LENGTH_ID,
+    OP_LOAD_TOKEN, OP_PHI_MERGE, OP_PURE_ARITH, TY_BOOL_ID, TY_LENGTH_ID,
 };
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -605,7 +605,6 @@ impl Subscriber {
                         .structure
                         .caller_styles
                         .contains_key(&index)
-                    && prop.binding.taint == TAINT_PUBLIC
                     && container_axes(&mount.bundle.program, prop.binding.dag) == 0
                 {
                     let base =
@@ -1206,11 +1205,9 @@ fn outer_layout(name: &str) -> bool {
 }
 
 fn verify_pure(dag: Dag<'_>, wide: bool) -> Result<(), BundleError> {
-    let impure = dag.taint != TAINT_PUBLIC
-        || dag.ops.as_chunks::<8>().0.iter().any(|op| {
-            op[0] == OP_LOAD_PSEUDO_STATE
-                && (wide || operand(op, 0) != 1 << 6 || operand(op, 1) != 0)
-        });
+    let impure = dag.ops.as_chunks::<8>().0.iter().any(|op| {
+        op[0] == OP_LOAD_PSEUDO_STATE && (wide || operand(op, 0) != 1 << 6 || operand(op, 1) != 0)
+    });
     if impure {
         return Err(mount_error(
             "E308",

@@ -72,10 +72,11 @@ fn cooked_preview_projects_record_editors_in_abi_order_and_tracks_bindings() {
     )
     .unwrap();
     let mut preview = AutoMock::mount(&module, "Main", environment()).unwrap();
-    let [contact, enabled] = preview.externs() else {
-        panic!("expected the public declarations")
+    let [contact, credential, enabled] = preview.externs() else {
+        panic!("expected the declared host externs")
     };
     assert!(contact.bound && contact.read_only);
+    assert!(!credential.bound && credential.read_only);
     assert_eq!(
         contact.input,
         MockInput::Fields(vec![
@@ -248,11 +249,14 @@ fn linked_externs_and_action_payloads_supply_typed_editors() {
             .any(|field| field.name == "mode" && &field.input == modes)
     );
 
-    for private in ["preview.password", "preview.options", "local_only"] {
-        assert!(preview.externs().iter().all(|item| item.path != private));
-        assert!(preview.value(private).is_none());
-        assert!(!preview.set_value(private, "preview must not write this".into()));
-    }
+    assert!(
+        preview
+            .externs()
+            .iter()
+            .all(|item| item.path != "local_only")
+    );
+    assert!(preview.value("local_only").is_none());
+    assert!(!preview.set_value("local_only", "preview must not write this".into()));
     assert!(!preview.set_value("preview.mode", UiValue::U64(2)));
     assert!(!preview.set_value("preview.selection", UiValue::List([UiValue::U64(2)].into())));
     assert!(preview.set_value("preview.mode", UiValue::U64(1)));

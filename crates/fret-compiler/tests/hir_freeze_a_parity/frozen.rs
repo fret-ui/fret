@@ -419,7 +419,7 @@ export component Main() {
         "widgets/src/library.fret",
         r#"@fret(1)
 component Input(value: String = "") wraps headless::TextInput { row(w: 120dp) }
-component Main(value: Secret<String>) wraps headless::TextInput { row(w: 120dp) }
+component Main(value: String) wraps headless::TextInput { row(w: 120dp) }
 component InternalRow() { text("row") }
 component Preview(row_template: String) { row }
 export component Empty() { frame }
@@ -471,14 +471,12 @@ keyframes unused_frames { to { opacity: 0.5 } }
     assert_eq!(
         header.binding_hash,
         [
-            162, 41, 119, 6, 14, 246, 9, 144, 32, 181, 48, 206, 246, 171, 173, 47
+            104, 85, 133, 31, 92, 226, 22, 205, 107, 116, 215, 117, 236, 120, 100, 47
         ]
     );
     assert_eq!(
-        blake3_128(bus),
-        [
-            141, 180, 155, 71, 185, 194, 86, 42, 57, 32, 211, 225, 55, 151, 224, 171
-        ]
+        header.binding_hash,
+        blake3_128_domain(fret_loader::DOMAIN_HOSTABI, &[], bus)
     );
     assert_eq!(
         fret_loader::SafeBytes(bus).u32_le(8),

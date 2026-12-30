@@ -249,8 +249,8 @@ computed sample_date_field: DateFieldView = {
 
 // Each column is mounted separately so pointer capture, focus and modal layers are real.
 component ContactActions(active: Bool, disabled: Bool, invalid: Bool) {
-    state password: Secret<String> = ""
-    state pin: Secret<String> = ""
+    state password: String = ""
+    state pin: String = ""
     col(w: 100%, gap: 16dp) {
         row(gap: 8dp, align_y: .center) {
             Button(label: "Publish", disabled: disabled, aria_invalid: invalid)

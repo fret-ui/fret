@@ -1,4 +1,4 @@
-//! Typed HIR semantic resolution, `Secret<T>` taint firewall, and component summaries.
+//! Typed HIR semantic resolution and component summaries.
 //!
 //! Every analysis in this module consumes only [`crate::hir`] arenas, [`crate::hir::ItemTree`],
 //! [`crate::hir::ModuleSnapshot`], and [`crate::query::QueryDb`] queries.
@@ -10,13 +10,12 @@ pub mod expr;
 pub mod lut;
 pub mod resolve;
 pub(crate) mod tags;
-pub mod taint;
 pub mod types;
 
 pub use component::{
-    ComponentContract, ComponentSummary, ComponentTaintSummary, EventFieldSummary, FlowCardinality,
-    ForwardedRootSummary, OutputSummary, ParamSummary, ScopeContract, SlotContractSummary,
-    SlotHostSemantics, WrappedControllerSummary,
+    ComponentContract, ComponentSummary, EventFieldSummary, FlowCardinality, ForwardedRootSummary,
+    OutputSummary, ParamSummary, ScopeContract, SlotContractSummary, SlotHostSemantics,
+    WrappedControllerSummary,
 };
 pub(crate) use declarations::UniqueDeclTable;
 pub use expr::{BindingTarget, BodyCheckOutput, TypedBody};
@@ -26,7 +25,6 @@ pub use resolve::{
     ResolvedSymbol, SemaUniverse, SkinSummary, StructFieldSummary, StructSummary, ThemeSummary,
     TokenSchemaSummary, TokenSlotSummary, TypeAliasSummary,
 };
-pub use taint::{Axes, Axis, TaintFirewall, TaintSink};
 pub use types::{ConstValue, NominalDef, NominalOrigin, TypeArena, TypeError, TypeId, TypeKind};
 
 use crate::hir::{

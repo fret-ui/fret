@@ -941,7 +941,7 @@ fn slot_host_alternatives_preserve_lexical_provenance() {
     let slot = owner
         .qualify(&app_snap, b.slots().iter().next().unwrap().0)
         .unwrap();
-    let lexical = SlotSurfaceContract::new(slot, owner, owner);
+    let lexical = SlotSurfaceContract::new(slot, owner);
     assert_eq!(lexical.rendered, SlotHostProjection::Unknown);
     let host = RenderedHost::new(
         rendered
@@ -1001,7 +1001,7 @@ fn slot_host_alternatives_preserve_lexical_provenance() {
     assert_eq!(*branches[2].conditions, [WhenFalse(guard)]);
     assert_eq!(*branches[3].conditions, [Unconditional]);
     assert_eq!(multi.slot, slot);
-    assert_eq!((multi.lexical_theme, multi.taint_origin), (owner, owner));
+    assert_eq!(multi.lexical_theme, owner);
     assert_ne!(host.node.owner, slot.owner);
 }
 #[test]

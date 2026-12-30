@@ -1,7 +1,7 @@
 mod layout;
 mod lens;
 use crate::{
-    Error, Group, Name, Options, default_identifier,
+    ActionHandle, Error, Group, Name, Options, default_identifier,
     paths::{PathHandle, PathType},
     type_identifier,
     types::Codecs,
@@ -23,11 +23,11 @@ fn enumeration(out: &mut String, name: &str, variants: &str) {
     out.push_str(variants);
     out.push_str("}\n");
 }
-fn route(out: &mut String, condition: &str, slot: &str, taint: &str, intent: &str) {
+fn route(out: &mut String, condition: &str, slot: &str, intent: &str) {
     let _ = writeln!(
         out,
         r#"            if {condition} {{
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::{taint}).with_edit_key(action).with_projection(&projection)?;
+                let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, {slot}, StackPath::default(), ctx);
                 let intent = {intent};
                 let _settled = handler(ctx,intent)?;
@@ -35,23 +35,27 @@ fn route(out: &mut String, condition: &str, slot: &str, taint: &str, intent: &st
             }}"#
     );
 }
-fn taint(bundle: &FretBundle, id: u16) -> &'static str {
-    match bundle.taint(id) {
-        Some(0) => "Public",
-        Some(1) => "ContainsSecret",
-        _ => "OuterSecret",
-    }
+
+pub(super) struct RenderInputs<'a> {
+    pub(super) paths: &'a [PathHandle],
+    pub(super) actions: &'a [ActionHandle],
+    pub(super) entries: &'a [Name],
+    pub(super) groups: &'a BTreeMap<String, Group>,
 }
 
 pub(super) fn render<'a>(
     module: &'a CompiledModule,
     bundle: &FretBundle,
     codecs: &mut Codecs<'a>,
-    paths: &[PathHandle],
-    entries: &[Name],
-    groups: &BTreeMap<String, Group>,
+    inputs: RenderInputs<'_>,
     options: &Options,
 ) -> Result<String, Error> {
+    let RenderInputs {
+        paths,
+        actions,
+        entries,
+        groups,
+    } = inputs;
     let mut out = String::from(PUBLISHED);
     let source = module.documents();
     layout::materials(&mut out, source, bundle, options.edition)?;
@@ -160,7 +164,6 @@ pub(super) fn render<'a>(
             &mut routes,
             &format!("root == self.paths.{}.id()", path.name.ident),
             "TargetSlot::Extern(root)",
-            taint(bundle, id),
             &intent,
         );
     }
@@ -226,7 +229,6 @@ pub(super) fn render<'a>(
                         entry.source
                     ),
                     &format!("TargetSlot::EntryPort {{mount:mount.clone(),port_id:{port_id}}}"),
-                    taint(bundle, id),
                     &member.construct("WriteIntent", true),
                 );
             }
@@ -270,10 +272,9 @@ impl Bindings {{
     } else {
         out.push_str(&include_str!("extensions/dispatch.in").replace("$ROUTES", &routes));
     }
-    if paths.iter().any(|path| path.secret) {
+    if !actions.is_empty() {
         out.push_str(RECEIPT);
     }
-    submit(&mut out, module, lenses.codecs, options)?;
     Ok(out)
 }
 const PORT: &str = r#"
@@ -285,50 +286,6 @@ pub struct RootPort<T> {
     marker: ::core::marker::PhantomData<fn() -> T>,
 }
 "#;
-
-fn submit(
-    out: &mut String,
-    module: &CompiledModule,
-    codecs: &mut Codecs<'_>,
-    options: &Options,
-) -> Result<(), Error> {
-    for action in module
-        .bundle_actions()
-        .into_iter()
-        .filter(|a| !crate::host_bus::action_is_public(a.descriptor.flags))
-    {
-        let Some(name) = action.name else { continue };
-        let Some(id) = layout::lookup(module.documents(), action.descriptor.payload_layout_hash)
-        else {
-            continue;
-        };
-        if !codecs.supports_secret(id, &mut BTreeSet::new()) {
-            continue;
-        }
-        let ident = default_identifier(name, options.edition);
-        let codec = codecs.codec(id, &ident)?;
-        let rust = &codec.rust;
-        let decode = codec.decode();
-        let _ = writeln!(
-            out,
-            r#"
-#[allow(dead_code)]
-impl Bindings {{
-    pub fn submit_{ident}(grant: &mut ::fret_data::patch::SubmitGrant, mount: &::fret_data::runtime::MountedBundle,
-        tree: &::fret_data::UiTree, store: &mut ::fret_data::DataStore, action: &::fret_data::UiAction, recipient: &str,
-    ) -> Result<{rust}, ::fret_data::patch::SubmitReceiptError> {{
-        use ::fret_data::patch::SubmitReceiptError::Mismatch;
-        let ::fret_data::UiAction::Trigger {{action, tx, ..}}=action else {{return Err(Mismatch)}};
-        if Self::verify_mount(mount).is_err() || store.action_interner().resolve(*action) != ::core::option::Option::Some({name:?}) {{return Err(Mismatch)}}
-        let mut receipt = grant.issue(mount,tree,store,*tx)?;
-        let value=grant.consume(&mut receipt,mount,tree,store,recipient,*tx)?;
-        {decode}(value).ok_or(Mismatch)
-    }}
-}}"#
-        );
-    }
-    Ok(())
-}
 
 const PUBLISHED: &str = r#"
 #[allow(dead_code)]

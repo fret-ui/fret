@@ -553,17 +553,10 @@ impl ProjectSchema {
             let host = host_name(extern_.host_name(), &symbol);
             if include(&host, false) {
                 let ty = extern_.type_expr();
-                let secret = extern_.is_secret()
-                    || ty.as_ref().is_some_and(|ty| {
-                        ty.syntax()
-                            .descendants()
-                            .filter_map(ast::TypeExpr::cast)
-                            .any(|ty| ty.name().map(name).as_deref() == Some("Secret"))
-                    });
                 self.externs.entry(host.clone()).or_insert_with(|| {
                     json!({
                         "name": host, "symbol": symbol, "kind": type_text(ty), "readable": true,
-                        "writable": !extern_.is_readonly(), "secret": secret, "source_uri": uri,
+                        "writable": !extern_.is_readonly(), "source_uri": uri,
                     })
                 });
             }

@@ -330,11 +330,6 @@ impl Owner<'_, '_> {
         {
             return Ok(as_size(value));
         }
-        if let Some(ty) = want.map(crate::model::types::base)
-            && self.image.types.secret_inner(ty) == Some(value.ty)
-        {
-            return Ok(Expr::new(ty, E::Wrap(value)));
-        }
         Ok(value)
     }
 }
@@ -591,10 +586,7 @@ impl EmitFrame<'_, '_, '_, '_> {
                 _ => return Err(INVALID),
             });
         }
-        Ok(Expr::new(
-            self.lift_if_secret(TY_STRING_ID, parts.iter().map(|(v, _)| v))?,
-            E::Format(parts),
-        ))
+        Ok(Expr::new(TY_STRING_ID, E::Format(parts)))
     }
 
     async fn expr_match(&mut self, input: ExprId, arms: Block, want: Option<u16>) -> Result<Expr> {
@@ -778,19 +770,11 @@ impl EmitFrame<'_, '_, '_, '_> {
             }
         }
         let receiver = self.expr(base, None).await?;
-        let inner = self.image.types.secret_inner(receiver.ty);
-        let (index, mut ty) = self
+        let (index, ty) = self
             .image
             .types
-            .field(inner.unwrap_or(receiver.ty), b.text(field).ok_or(INVALID)?)
+            .field(receiver.ty, b.text(field).ok_or(INVALID)?)
             .ok_or(INVALID)?;
-        if let Some(inner) = inner {
-            ty = self
-                .image
-                .types
-                .lift(ty | (inner & NULLABLE_TYPE_BIT))
-                .map_err(|_| INVALID)?;
-        }
         Ok(Expr::new(
             ty | (receiver.ty & NULLABLE_TYPE_BIT),
             E::Field {
@@ -1452,15 +1436,11 @@ impl EmitFrame<'_, '_, '_, '_> {
         } else {
             OP_PURE_ARITH
         };
-        let ty = if matches!(op, Op::Equal | Op::NotEqual)
-            && (l.ty == TY_NULL_LITERAL || r.ty == TY_NULL_LITERAL)
-        {
-            TY_BOOL_ID
-        } else if matches!(
+        let ty = if matches!(
             op,
             Op::Equal | Op::NotEqual | Op::Greater | Op::Less | Op::GreaterEqual | Op::LessEqual
         ) {
-            self.lift_if_secret(TY_BOOL_ID, [&l, &r])?
+            TY_BOOL_ID
         } else if matches!(l.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID)
             && matches!(r.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID)
         {
@@ -1476,8 +1456,8 @@ impl EmitFrame<'_, '_, '_, '_> {
         } else {
             l.ty
         };
-        // Fold direct non-secret scalar arithmetic before ABI budgets apply.
-        // Null comparisons and secret-lifted results stay on the encoder path.
+        // Fold direct scalar arithmetic before ABI budgets apply.
+        // Null comparisons stay on the encoder path.
         if opcode == OP_PURE_ARITH
             && matches!(
                 ty,
@@ -2525,21 +2505,6 @@ impl EmitFrame<'_, '_, '_, '_> {
                 (TY_BOOL_ID, LOOKUP_CONTAINS, element)
             };
             let value = self.expr(target, Some(key)).await?;
-            if [key, value.ty]
-                .into_iter()
-                .any(|t| self.image.types.taint(t) != crate::model::Taint::Public)
-            {
-                let u = &self.resolver.universe;
-                self.image.diagnostic = Some(CompilerDiagnostic::error(
-                    "E501",
-                    u.path(self.origin.file),
-                    u.snapshots
-                        .get(&self.origin.file)
-                        .and_then(|s| sema::checked_span(s, self.origin, target)),
-                    "bounded lookup requires a public key",
-                ));
-                return Err(INVALID);
-            }
             return Ok(Some(Expr::new(
                 ty,
                 E::Apply {
@@ -2610,9 +2575,8 @@ impl EmitFrame<'_, '_, '_, '_> {
                 };
                 spans.push(self.expr(e, None).await?);
             }
-            let ty = self.lift_if_secret(TY_RICH_TEXT_ID, &spans)?;
             return Ok(Some(Expr::new(
-                ty,
+                TY_RICH_TEXT_ID,
                 if spans.is_empty() {
                     E::Apply {
                         opcode: OP_BUILD_RICH_TEXT,
@@ -2638,17 +2602,6 @@ impl EmitFrame<'_, '_, '_, '_> {
                 _ => TY_ASSET_IMAGE_ID,
             };
             return self.expr(*e, Some(want.unwrap_or(ty))).await.map(Some);
-        }
-        if name == "secret" {
-            let [HirArg::Value(e)] = args else {
-                return Err(INVALID);
-            };
-            let value = self.expr(*e, None).await?;
-            if self.image.types.taint(value.ty) == crate::model::Taint::OuterSecret {
-                return Ok(Some(value));
-            }
-            let ty = self.image.types.lift(value.ty).map_err(|_| INVALID)?;
-            return Ok(Some(Expr::new(ty, E::Wrap(value))));
         }
         if name == "repeat"
             && let [HirArg::Value(count_e), HirArg::Value(track_e)] = args
@@ -2884,16 +2837,8 @@ impl EmitFrame<'_, '_, '_, '_> {
                 };
             }
         }
-        let first_raw = values.first().ok_or(INVALID)?.ty;
-        let first = self
-            .image
-            .types
-            .secret_inner(first_raw)
-            .unwrap_or(first_raw);
-        let tainted = values
-            .iter()
-            .any(|v| self.image.types.taint(v.ty) != crate::model::Taint::Public);
-        let base_ty = match name {
+        let first = values.first().ok_or(INVALID)?.ty;
+        let ty = match name {
             "clamp"
                 if want == Some(TY_SIZE_SPEC_ID)
                     || values.iter().any(|v| v.ty == TY_SIZE_SPEC_ID) =>
@@ -2917,27 +2862,11 @@ impl EmitFrame<'_, '_, '_, '_> {
             "lerp" => interpolation_type(first),
             "remap" => {
                 let out_ty = values.get(3).ok_or(INVALID)?.ty;
-                let out_inner = self.image.types.secret_inner(out_ty).unwrap_or(out_ty);
-                interpolation_type(out_inner)
+                interpolation_type(out_ty)
             }
             "ceil" | "floor" | "round" if first != TY_INT_ID => TY_NUMBER_ID,
-            _ if values
-                .iter()
-                .any(|e| self.image.types.secret_inner(e.ty).unwrap_or(e.ty) == TY_NUMBER_ID) =>
-            {
-                TY_NUMBER_ID
-            }
+            _ if values.iter().any(|e| e.ty == TY_NUMBER_ID) => TY_NUMBER_ID,
             _ => first,
-        };
-        let secret = if opcode == OP_LIST_LEN {
-            self.image.types.taint(first_raw) == crate::model::Taint::OuterSecret
-        } else {
-            tainted
-        };
-        let ty = if secret {
-            self.image.types.lift(base_ty).map_err(|_| INVALID)?
-        } else {
-            base_ty
         };
         match mode {
             dag::COLOR_LINEAR_RGBA | dag::COLOR_SRGBA if opcode == OP_PURE_COLOR_OP => {
@@ -2961,20 +2890,6 @@ impl EmitFrame<'_, '_, '_, '_> {
         ))
     }
 
-    fn lift_if_secret<'a>(
-        &mut self,
-        ty: u16,
-        values: impl IntoIterator<Item = &'a Expr>,
-    ) -> Result<u16> {
-        if values
-            .into_iter()
-            .any(|v| self.image.types.taint(v.ty) != crate::model::Taint::Public)
-        {
-            self.image.types.secret(ty).map_err(|_| INVALID)
-        } else {
-            Ok(ty)
-        }
-    }
     async fn rich_span(&mut self, args: &[HirArg]) -> Result<Expr> {
         use fret_loader::schema::rich_span_fields::STYLE_KEYS;
         let mut text = None;
@@ -3012,9 +2927,8 @@ impl EmitFrame<'_, '_, '_, '_> {
             self.image.types.tuple(types).map_err(|_| CAP)?,
             E::Composite { slots },
         );
-        let ty = self.lift_if_secret(TY_RICH_SPAN_ID, [&text])?;
         Ok(Expr::new(
-            ty,
+            TY_RICH_SPAN_ID,
             E::Apply {
                 opcode: OP_RICH_SPAN,
                 mode: 0,

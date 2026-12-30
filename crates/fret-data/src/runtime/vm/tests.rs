@@ -7,9 +7,9 @@ use super::*;
 #[path = "bounded_lookup_tests.rs"]
 mod bounded_lookup;
 
-const PRIVATE: &str = r#"@fret(1)
-struct Account { label: String, code: Secret<String> }
-export component App(account: Account, amount: Secret<Number>, detail: Secret<List<String?>?>?) {
+const RECORD_APP: &str = r#"@fret(1)
+struct Account { label: String, code: String }
+export component App(account: Account, amount: Number, detail: List<String?>?) {
     col {
         text(account.label)
         text(account.code, w: 120dp, truncate: true)
@@ -138,7 +138,7 @@ fn wire_length_and_size_values_round_trip_through_vm_inputs() {
                 let payload = scope.input(ty, input, &tree).unwrap();
                 let value = ValueRef::new(read, ValSlot::new(ty, payload));
                 assert_eq!(
-                    value.to_host_action_value(&tree, &fields, false),
+                    value.to_host_action_value(&tree, &fields),
                     Ok(expected.clone()),
                     "{text}"
                 );
@@ -161,7 +161,7 @@ fn wire_length_and_size_values_round_trip_through_vm_inputs() {
                 assert!(matches!(payload, Payload::Size(SizeAtom::Fit)));
                 let value = ValueRef::new(read, ValSlot::new(ty, payload));
                 assert_eq!(
-                    value.to_host_action_value(&tree, &fields, false),
+                    value.to_host_action_value(&tree, &fields),
                     Err(VmFault::Type)
                 );
             } else {
@@ -172,73 +172,14 @@ fn wire_length_and_size_values_round_trip_through_vm_inputs() {
 }
 
 #[test]
-fn public_record_projection_preserves_the_secret_field_boundary() {
-    let bundle = FretBundle::compile_single_module(PRIVATE).expect("verified app");
-    let label = dag_id(&bundle, OP_FIELD_OR_TUPLE_GET, |dag| {
-        dag.result_ty == TY_STRING_ID
-    });
-    let code = dag_id(&bundle, OP_FIELD_OR_TUPLE_GET, |dag| {
-        dag.taint == TAINT_OUTER_SECRET
-    });
-    let input = UiValue::List([UiValue::from("Luna"), UiValue::from("private")].into());
-    let inputs = Inputs {
-        account: Some(&input),
-        ..Inputs::default()
-    };
-    let mut tree = UiTree::new();
-
-    let public = evaluate(&bundle, label, &inputs, &mut tree).expect("public projection");
-    assert_eq!(public.value().taint(), TAINT_PUBLIC);
-    assert_eq!(
-        public
-            .value()
-            .as_text()
-            .and_then(|text| text.resolve(&tree, bundle.text_bytes())),
-        Some("Luna")
-    );
-    let secret = evaluate(&bundle, code, &inputs, &mut tree).expect("secret projection");
-    assert_eq!(secret.value().taint(), TAINT_OUTER_SECRET);
-    assert!(secret.value().as_text().is_none());
-    assert_eq!(secret.value().is_null(), Err(VmFault::Type));
-    assert_eq!(
-        secret.value().to_owned_value(&tree, false),
-        Err(VmFault::Type)
-    );
-    assert_eq!(
-        secret.value().to_owned_value(&tree, true),
-        Ok(UiValue::from("private"))
-    );
-
-    let program = bundle.dag(label).expect("label program");
-    let scope = scope(&bundle, &inputs);
-    let read = Read {
-        scope,
-        slots: &public.slots,
-        pieces: &[],
-    };
-    let ty = scope
-        .ty(*program.reg_types.first().expect("record type"))
-        .expect("known record");
-    let record = ValueRef::new(
-        read,
-        ValSlot::new(ty, scope.ui(ty, &input).expect("record")),
-    );
-    assert_eq!(record.taint(), TAINT_CONTAINS_SECRET);
-    assert_eq!(record.len(), Some(2));
-    assert!(record.field(0).and_then(ValueRef::as_text).is_some());
-    assert!(record.field(1).and_then(ValueRef::as_text).is_none());
-}
-
-#[test]
-fn list_shape_is_public_and_deep_equality_stays_secret() {
+fn record_and_list_projection_and_equality_evaluate_correctly() {
     let bundle = FretBundle::compile_single_module(
         r#"@fret(1)
-struct Account { label: String, code: Secret<String> }
-export component App(accounts: List<Account>, sealed: Secret<List<Account>>) {
+struct Account { label: String, code: String }
+export component App(accounts: List<Account>) {
     col {
         text(accounts[0].label)
         text(f"{len(accounts)}")
-        text(f"{len(sealed)}", w: 120dp, truncate: true)
         text(f"{accounts[0] == accounts[1]}", w: 120dp, truncate: true)
     }
 }
@@ -252,36 +193,30 @@ export component App(accounts: List<Account>, sealed: Secret<List<Account>>) {
         ..Inputs::default()
     };
     let mut tree = UiTree::new();
-    for (opcode, taint, expected) in [
-        (OP_INDEX_LIST, TAINT_PUBLIC, "Luna"),
-        (OP_LIST_LEN, TAINT_PUBLIC, "2"),
-        (OP_LIST_LEN, TAINT_OUTER_SECRET, "2"),
-        (OP_EQ_NE_CMP, TAINT_OUTER_SECRET, "false"),
+    for (opcode, expected) in [
+        (OP_INDEX_LIST, "Luna"),
+        (OP_LIST_LEN, "2"),
+        (OP_EQ_NE_CMP, "false"),
     ] {
-        let id = dag_id(&bundle, opcode, |dag| dag.taint == taint);
+        let id = dag_id(&bundle, opcode, |_| true);
         let result = evaluate(&bundle, id, &inputs, &mut tree).expect("evaluate list DAG");
         let value = result.value();
-        assert_eq!(value.taint(), taint);
-        assert_eq!(value.as_text().is_some(), taint == TAINT_PUBLIC);
-        assert_eq!(
-            value.to_owned_value(&tree, true),
-            Ok(UiValue::from(expected))
-        );
+        assert!(value.as_text().is_some());
+        assert_eq!(value.to_owned_value(&tree), Ok(UiValue::from(expected)));
     }
 }
 
 #[test]
-fn stored_secret_optionals_preserve_both_null_layers_and_present_lists() {
-    let bundle = FretBundle::compile_single_module(PRIVATE).expect("verified app");
+fn stored_optionals_preserve_null_and_present_lists() {
+    let bundle = FretBundle::compile_single_module(RECORD_APP).expect("verified app");
     let id = dag_id(&bundle, OP_IS_NULL, |dag| dag.result_ty == TY_BOOL_ID);
     let dag = bundle.dag(id).expect("null test DAG");
     let inputs = Inputs::default();
     let scope = scope(&bundle, &inputs);
     let ty = scope
         .ty(*dag.reg_types.first().expect("optional type"))
-        .expect("optional secret list");
-    assert_eq!(ty.taint, TAINT_CONTAINS_SECRET);
-    assert!(is_nullable(ty.id) && is_nullable(ty.inner));
+        .expect("optional list");
+    assert!(is_nullable(ty.id));
     let read = Read {
         scope,
         slots: &[],
@@ -290,24 +225,15 @@ fn stored_secret_optionals_preserve_both_null_layers_and_present_lists() {
     let tree = UiTree::new();
     let host_list = UiValue::List([UiValue::Null].into());
     let present = scope.ui(ty, &host_list).expect("present list");
-    for (payload, outer_null, inner_null) in [
-        (Payload::Null, true, false),
-        (Payload::SecretNull, false, true),
-        (present, false, false),
-    ] {
+    for (payload, is_null) in [(Payload::Null, true), (present, false)] {
         let value = ValueRef::new(read, ValSlot::new(ty, payload));
-        assert_eq!(value.is_null(), Ok(outer_null));
-        assert_eq!(value.len(), None);
-        assert!(value.field(0).is_none());
-        let stored = value
-            .to_owned_value(&tree, true)
-            .expect("private representation");
+        assert_eq!(value.is_null(), Ok(is_null));
+        let stored = value.to_owned_value(&tree).expect("stored representation");
         let decoded = scope
             .input(ty, Input::Stored(&stored), &tree)
-            .expect("reload private value");
-        assert_eq!(matches!(decoded, Payload::Null), outer_null);
-        assert_eq!(matches!(decoded, Payload::SecretNull), inner_null);
-        if !outer_null && !inner_null {
+            .expect("reload stored value");
+        assert_eq!(matches!(decoded, Payload::Null), is_null);
+        if !is_null {
             let list = ValSlot::new(ty, decoded);
             assert_eq!(read.collection_len(list), Ok(1));
             assert!(matches!(
@@ -319,50 +245,17 @@ fn stored_secret_optionals_preserve_both_null_layers_and_present_lists() {
 }
 
 #[test]
-fn coalescing_an_outer_optional_wraps_the_public_fallback() {
-    let bundle = FretBundle::compile_single_module(
-        r#"@fret(1)
-export component App(value: Secret<String>?) {
-    text(value ?? "fallback", w: 120dp, truncate: true)
-}
-"#,
-    )
-    .expect("verified app");
-    let id = dag_id(&bundle, OP_WRAP_SECRET, |dag| {
-        dag.taint == TAINT_OUTER_SECRET
-    });
-    let mut tree = UiTree::new();
-    for (input, expected) in [
-        (UiValue::Null, "fallback"),
-        (UiValue::from("chosen"), "chosen"),
-    ] {
-        let inputs = Inputs {
-            account: Some(&input),
-            ..Inputs::default()
-        };
-        let result = evaluate(&bundle, id, &inputs, &mut tree).expect("coalesced secret");
-        let value = result.value();
-        assert_eq!(value.taint(), TAINT_OUTER_SECRET);
-        assert!(value.as_text().is_none());
-        assert_eq!(
-            value.to_owned_value(&tree, true),
-            Ok(UiValue::from(expected))
-        );
-    }
-}
-
-#[test]
-fn runtime_rejects_secret_control_flow_and_a_public_format_result() {
-    let bundle = FretBundle::compile_single_module(PRIVATE).expect("verified app");
-    let format = dag_id(&bundle, OP_FORMAT, |dag| dag.taint == TAINT_OUTER_SECRET);
+fn format_rejects_invalid_precision_flags() {
+    let bundle = FretBundle::compile_single_module(RECORD_APP).expect("verified app");
+    let format = dag_id(&bundle, OP_FORMAT, |_| true);
     let dag = bundle.dag(format).expect("format DAG");
     let inputs = Inputs::default();
     let scope = scope(&bundle, &inputs);
-    let secret = scope
+    let number = scope
         .ty(*dag.reg_types.first().expect("formatted number"))
-        .expect("secret type");
-    let public = scope.ty(TY_STRING_ID).expect("string type");
-    let value = ValSlot::new(secret, Payload::Float(1.5));
+        .expect("number type");
+    let string = scope.ty(TY_STRING_ID).expect("string type");
+    let value = ValSlot::new(number, Payload::Float(1.5));
     let read = Read {
         scope,
         slots: &[value],
@@ -376,16 +269,11 @@ fn runtime_rejects_secret_control_flow_and_a_public_format_result() {
     let mut operands = Operands {
         op: op(OP_FORMAT, 2, [0, 0, FMT_PRECISION_FLAG]),
         registers: [None, Some((0, value)), None],
-        out: public,
+        out: string,
         read,
     };
     let mut tree = UiTree::new();
     let mut scratch = Scratch::Live(&mut tree);
-    assert!(matches!(
-        format_part(operands, &mut scratch),
-        Err(VmFault::Type)
-    ));
-    operands.out = scope.ty(dag.result_ty).expect("secret string type");
     assert!(matches!(
         format_part(operands, &mut scratch),
         Ok(Payload::Text(_))
@@ -397,38 +285,6 @@ fn runtime_rejects_secret_control_flow_and_a_public_format_result() {
             Err(VmFault::Type)
         ));
     }
-
-    assert_eq!(
-        ValSlot::new(secret, Payload::Bool(true)).public_bool(),
-        Err(VmFault::Type)
-    );
-    operands.op = op(OP_IS_NULL, 1, [0, 0, 0]);
-    operands.registers = [Some((0, value)), None, None];
-    operands.out = scope.ty(TY_BOOL_ID).expect("bool type");
-    let mut source = Source {
-        dag_id: format,
-        owner: dag.owner,
-        kind: dag.kind,
-        opcode: OP_IS_NULL,
-        a: 0,
-        b: 0,
-        ty: TY_BOOL_ID,
-    };
-    assert!(matches!(
-        execute(operands, source, 0, &mut scratch),
-        Err(VmFault::Type)
-    ));
-
-    operands.op = op(OP_LOAD_I18N, 2, [0, 0, 0]);
-    operands.registers = [None, Some((0, value)), None];
-    operands.out = public;
-    source.opcode = OP_LOAD_I18N;
-    source.ty = TY_STRING_ID;
-    assert!(matches!(
-        localize(operands, source, &mut scratch, &mut [], &mut 0),
-        Err(VmFault::Type)
-    ));
-    assert_eq!(inputs.localization_calls.get(), 0);
 }
 
 #[test]
@@ -476,7 +332,7 @@ export component App(flag: Bool, selected: String, unavailable: String) {
 
 #[test]
 fn select_preserves_the_exact_nullable_join() {
-    let bundle = FretBundle::compile_single_module(PRIVATE).expect("verified app");
+    let bundle = FretBundle::compile_single_module(RECORD_APP).expect("verified app");
     let inputs = Inputs::default();
     let scope = scope(&bundle, &inputs);
     let out = scope
@@ -556,7 +412,7 @@ fn grid_projects_fractional_track_sizes() {
 
 #[test]
 fn mod_sdr_limits_straight_color_channels_with_partial_alpha() {
-    let bundle = FretBundle::compile_single_module(PRIVATE).expect("verified app");
+    let bundle = FretBundle::compile_single_module(RECORD_APP).expect("verified app");
     let inputs = Inputs::default();
     let base = scope(&bundle, &inputs);
     let lanes = [0.75, 0.25, 0.0, 0.5];
@@ -575,7 +431,7 @@ fn mod_sdr_limits_straight_color_channels_with_partial_alpha() {
 
 #[test]
 fn rich_span_preserves_text_without_canonical_style_fields() {
-    let bundle = FretBundle::compile_single_module(PRIVATE).expect("verified app");
+    let bundle = FretBundle::compile_single_module(RECORD_APP).expect("verified app");
     let inputs = Inputs::default();
     let scope = scope(&bundle, &inputs);
     let base = ValSlot::new(
@@ -725,11 +581,7 @@ fn keyed_lookup_decodes_present_null_against_the_entry_type() {
         }
     }
     let inputs = Table(UiValue::U64(1));
-    for (ty, expected) in [
-        ("Secret<String?>", Ok(true)),
-        ("String?", Ok(false)),
-        ("String", Err(VmFault::Type)),
-    ] {
+    for (ty, expected) in [("String?", Ok(false)), ("String", Err(VmFault::Type))] {
         let source = format!(
             "@fret(1)\nexport component Main(t: KeyedTable<Int, {ty}>) {{ if lookup(t, 1) != null {{ row }} }}"
         );

@@ -58,13 +58,8 @@ fn generated_contracts_cover_all_five_verified_tables() {
     generated::Bindings::verify_schema(&bundle).unwrap();
 
     let contract = &bindings.manifest;
-    assert_eq!(contract.paths.len(), 3);
-    assert!(!contract.paths.iter().any(|path| path.name == "hud.token"));
-    assert!(
-        bindings
-            .code
-            .contains("::fret_data::Secret<::std::string::String>")
-    );
+    assert_eq!(contract.paths.len(), 4);
+    assert!(contract.paths.iter().any(|path| path.name == "hud.token"));
     assert!(!bindings.code.contains("taffy"));
     assert_eq!(contract.entry_ports.len(), generated::ENTRY_PORTS.len());
     for (index, (port, rust)) in contract
@@ -132,7 +127,6 @@ fn unused_actions_keep_host_keys_and_public_payload_types() {
 export struct Request { count: Int }
 action ping() = "host.ping"
 action submit(Request) = "host.submit"
-action login(Secret<String>) = "host.login"
 export component Main() { row }
 "#;
     let blueprint = parse_blueprint(source).unwrap();
@@ -151,7 +145,7 @@ export component Main() { row }
         ]
         .into()
     );
-    assert!(output.code.contains("pub fn submit_host_login"));
+    assert!(output.code.contains("pub fn submit_receipt"));
     let module = blueprint.compile(&[]).unwrap();
     let signatures = abi_signatures(&module, &Options::default()).unwrap();
     assert_eq!(
@@ -159,7 +153,7 @@ export component Main() { row }
             .keys()
             .filter(|key| key.starts_with("host-action:"))
             .count(),
-        3
+        2
     );
 }
 

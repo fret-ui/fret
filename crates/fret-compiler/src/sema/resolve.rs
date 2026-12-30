@@ -6,7 +6,6 @@ use std::{
 };
 
 use super::lut::Predicate;
-use crate::model::Taint;
 use crate::{
     CompilerDiagnostic, ParameterDirection,
     hir::{
@@ -442,8 +441,6 @@ pub struct StructFieldSummary {
     pub name: String,
     /// Human-readable resolved type label.
     pub ty_label: String,
-    /// Taint classification of the field type.
-    pub taint: Taint,
     /// Whether the field declares a default initializer.
     pub has_default: bool,
     /// Whether the field preserves `NonPercentLength`.
@@ -464,8 +461,6 @@ pub struct StructSummary {
     pub type_parameters: Vec<String>,
     /// Fields in declaration order.
     pub fields: Vec<StructFieldSummary>,
-    /// Overall taint level of the struct.
-    pub taint: Taint,
 }
 
 /// Resolved summary of an `enum` declaration.
@@ -482,8 +477,6 @@ pub struct EnumSummary {
     pub type_parameters: Vec<String>,
     /// Variants in declaration order `(name, optional payload type label)`.
     pub variants: Vec<(String, Option<String>)>,
-    /// Overall taint level.
-    pub taint: Taint,
 }
 
 /// Resolved summary of a `type` alias declaration.
@@ -502,8 +495,6 @@ pub struct TypeAliasSummary {
     pub target_label: String,
     /// Whether the alias resolves to `NonPercentLength`.
     pub non_percent: bool,
-    /// Overall taint level.
-    pub taint: Taint,
 }
 
 /// Resolved summary of a `const` declaration.
@@ -519,8 +510,6 @@ pub struct ConstSummary {
     pub visibility: Option<Visibility>,
     /// Resolved type label.
     pub ty_label: String,
-    /// Taint classification.
-    pub taint: Taint,
     /// Folded compile-time value, when statically reducible.
     pub value: Option<ConstValue>,
 }
@@ -537,8 +526,6 @@ pub struct FnParamSummary {
     pub direction: ParameterDirection,
     /// Whether a default expression is provided.
     pub has_default: bool,
-    /// Taint level.
-    pub taint: Taint,
 }
 
 /// Resolved summary of a `fn` declaration.
@@ -557,8 +544,6 @@ pub struct FnSummary {
     pub parameters: Vec<FnParamSummary>,
     /// Resolved return type label.
     pub return_type_label: String,
-    /// Taint level of the return type.
-    pub return_taint: Taint,
 }
 
 /// One resolved slot inside a `tokens` schema.
@@ -648,8 +633,6 @@ pub struct BusMemberSummary {
     pub host_key: String,
     /// Resolved type or payload label.
     pub ty_label: Option<String>,
-    /// Taint classification.
-    pub taint: Taint,
     /// True if `readonly` (`extern` only).
     pub readonly: bool,
 }
@@ -694,16 +677,16 @@ pub struct ModuleItemTable {
     pub functions: BTreeMap<OwnerId, FnSummary>,
     /// Body fingerprints of exported (`export` / `export(package)`) functions for const-folding invalidation.
     pub exported_fn_digests: BTreeMap<OwnerId, u64>,
-    /// Context declarations keyed by `OwnerId` `(name, ty_label, taint, has_default)`.
-    pub contexts: BTreeMap<OwnerId, (String, String, Taint, bool)>,
+    /// Context declarations keyed by `OwnerId` `(name, ty_label, has_default)`.
+    pub contexts: BTreeMap<OwnerId, (String, String, bool)>,
     /// Token schemas keyed by `OwnerId`.
     pub tokens: BTreeMap<OwnerId, TokenSchemaSummary>,
     /// Theme declarations keyed by `OwnerId`.
     pub themes: BTreeMap<OwnerId, ThemeSummary>,
     /// Skin summaries keyed by `OwnerId`.
     pub skins: BTreeMap<OwnerId, SkinSummary>,
-    /// Type, taint and initializer fingerprint for module values.
-    pub values: BTreeMap<OwnerId, (String, Taint, u64)>,
+    /// Type and initializer fingerprint for module values.
+    pub values: BTreeMap<OwnerId, (String, u64)>,
     /// Capability mask and body fingerprint for motion attachments.
     pub keyframe_caps: BTreeMap<OwnerId, (u8, u64)>,
     /// Keyframe declaration names keyed by `OwnerId`.
@@ -734,7 +717,7 @@ pub struct ModuleSemantics {
     pub items: Arc<ModuleItemTable>,
     /// Typed bodies keyed by `OwnerId` (components, functions, skins, etc.).
     pub bodies: BTreeMap<OwnerId, Arc<crate::sema::expr::TypedBody>>,
-    /// All semantic and taint diagnostics for this module in canonical order.
+    /// All semantic diagnostics for this module in canonical order.
     pub diagnostics: Vec<CompilerDiagnostic>,
 }
 
@@ -1095,11 +1078,6 @@ impl<'a> HirResolver<'a> {
                                 walk(ctx, elem_hir, elem_val, bound, depth + 1);
                             }
                         }
-                        ("Secret", &[elem_hir]) => {
-                            let unwrapped =
-                                resolver.types.secret_inner(inner_val).unwrap_or(inner_val);
-                            walk(ctx, elem_hir, unwrapped, bound, depth + 1);
-                        }
                         _ => {
                             let Some(sym) = resolver.universe.resolve(ctx.file, &name) else {
                                 return;
@@ -1187,7 +1165,6 @@ impl<'a> HirResolver<'a> {
     ) -> Result<NameResolution, TypeError> {
         match (name, args) {
             ("List", &[elem]) => return Ok(NameResolution::Ready(self.types.list(elem))),
-            ("Secret", &[inner]) => return self.types.secret(inner).map(NameResolution::Ready),
             ("KeyedTable", &[k, v]) => {
                 return self.types.keyed_table(k, v).map(NameResolution::Ready);
             }
@@ -1645,10 +1622,6 @@ impl<'a> HirResolver<'a> {
         let mut evaluator = Self::new(self.universe);
         evaluator.reject_token_defaults = true;
         evaluator
-    }
-
-    pub(super) fn axis_constant(&self, owner: OwnerId) -> Option<ConstValue> {
-        self.without_token_defaults().eval_const_item(owner)
     }
 
     /// Evaluates a top-level `const` or `let` pure-alias declaration with cycle detection (`E216`).
@@ -3016,15 +2989,9 @@ impl<'a> HirResolver<'a> {
                         .map(|t| self.resolve_hir_type_reported(owner, body, t, &TypeSubst::new()))
                         .unwrap_or_else(|| self.types.unknown());
                     let has_default = stmts.iter().any(|s| matches!(s, HirStmt::Expr(_)));
-                    table.contexts.insert(
-                        owner,
-                        (
-                            name,
-                            self.types.label(ty),
-                            self.types.taint(ty),
-                            has_default,
-                        ),
-                    );
+                    table
+                        .contexts
+                        .insert(owner, (name, self.types.label(ty), has_default));
                 }
                 ItemKind::Theme => {
                     let t = self.resolve_theme_summary(owner, &name, header.visibility, body);
@@ -3053,14 +3020,9 @@ impl<'a> HirResolver<'a> {
                     } else {
                         super::expr::infer_initializer(self.universe, owner, &mut self.types)
                     };
-                    table.values.insert(
-                        owner,
-                        (
-                            self.types.label(ty),
-                            self.types.taint(ty),
-                            body.fingerprint(),
-                        ),
-                    );
+                    table
+                        .values
+                        .insert(owner, (self.types.label(ty), body.fingerprint()));
                 }
                 ItemKind::Keymap => {
                     table.keymaps.insert(owner, name);
@@ -3092,13 +3054,6 @@ impl<'a> HirResolver<'a> {
                             owner,
                             "E109",
                             "only read-only keyed tables may be exported publicly",
-                        );
-                    }
-                    if header.visibility == Visibility::Public && m.taint != Taint::Public {
-                        self.error_owner(
-                            owner,
-                            "E501",
-                            "an exported table must contain public values",
                         );
                     }
                     table.externs.insert(owner, m);
@@ -3199,7 +3154,6 @@ impl<'a> HirResolver<'a> {
         let type_parameters = extract_type_params(body);
         let subst = schema_subst(&mut self.types, owner, &type_parameters);
         let mut fields = Vec::new();
-        let mut overall_taint = Taint::Public;
         for stmt in body.block(body.root().fields).unwrap_or_default() {
             if let HirStmt::Declare(Declaration::Field, fblock) = *stmt {
                 let fstmts = body.block(fblock).unwrap_or_default();
@@ -3222,14 +3176,9 @@ impl<'a> HirResolver<'a> {
                     ),
                     None => (self.types.unknown(), false),
                 };
-                let taint = self.types.taint(ty);
-                if taint != Taint::Public {
-                    overall_taint = Taint::ContainsSecret;
-                }
                 fields.push(StructFieldSummary {
                     name: fname,
                     ty_label: self.types.label(ty),
-                    taint,
                     has_default,
                     non_percent,
                 });
@@ -3241,7 +3190,6 @@ impl<'a> HirResolver<'a> {
             visibility: Some(visibility),
             type_parameters,
             fields,
-            taint: overall_taint,
         }
     }
 
@@ -3255,7 +3203,6 @@ impl<'a> HirResolver<'a> {
         let type_parameters = extract_type_params(body);
         let subst = schema_subst(&mut self.types, owner, &type_parameters);
         let mut variants = Vec::new();
-        let mut overall_taint = Taint::Public;
         for stmt in body.block(body.root().fields).unwrap_or_default() {
             if let HirStmt::Declare(Declaration::EnumCase, cblock) = *stmt {
                 let cstmts = body.block(cblock).unwrap_or_default();
@@ -3268,12 +3215,7 @@ impl<'a> HirResolver<'a> {
                     .unwrap_or_default();
                 let payload = self
                     .resolve_payload_type(owner, body, cstmts, &subst)
-                    .map(|ty| {
-                        if self.types.taint(ty) != Taint::Public {
-                            overall_taint = Taint::ContainsSecret;
-                        }
-                        self.types.label(ty)
-                    });
+                    .map(|ty| self.types.label(ty));
                 variants.push((cname, payload));
             }
         }
@@ -3283,7 +3225,6 @@ impl<'a> HirResolver<'a> {
             visibility: Some(visibility),
             type_parameters,
             variants,
-            taint: overall_taint,
         }
     }
 
@@ -3318,7 +3259,6 @@ impl<'a> HirResolver<'a> {
             type_parameters,
             target_label: self.types.label(ty),
             non_percent,
-            taint: self.types.taint(ty),
         }
     }
 
@@ -3344,7 +3284,6 @@ impl<'a> HirResolver<'a> {
             name: name.to_owned(),
             visibility: Some(visibility),
             ty_label: self.types.label(ty),
-            taint: self.types.taint(ty),
             value,
         }
     }
@@ -3370,7 +3309,6 @@ impl<'a> HirResolver<'a> {
                 ty_label: self.types.label(ty),
                 direction: ParameterDirection::In,
                 has_default: param.default.is_some(),
-                taint: self.types.taint(ty),
             });
         }
         let return_ty = body
@@ -3390,7 +3328,6 @@ impl<'a> HirResolver<'a> {
             type_parameters,
             parameters,
             return_type_label: self.types.label(return_ty),
-            return_taint: self.types.taint(return_ty),
         }
     }
 
@@ -3440,18 +3377,6 @@ impl<'a> HirResolver<'a> {
                     "E413",
                     "token slot type is not in the frozen allowlist",
                 );
-                continue;
-            }
-            if !crate::sema::taint::TaintFirewall::check_sink(
-                &self.types,
-                ty,
-                crate::sema::taint::TaintSink::TokenSlot,
-                self.universe.path(owner.file),
-                self.universe
-                    .snapshot(owner.file)
-                    .and_then(|snap| crate::sema::checked_span(snap, owner, expr_id)),
-                &mut self.diagnostics,
-            ) {
                 continue;
             }
             // Only the first declaration is addressable by path. Evaluate
@@ -3686,7 +3611,6 @@ impl<'a> HirResolver<'a> {
                             ty_label: self.types.label(ty),
                             direction: ParameterDirection::In,
                             has_default: p.default.is_some(),
-                            taint: self.types.taint(ty),
                         });
                     }
                 }
@@ -3739,9 +3663,6 @@ impl<'a> HirResolver<'a> {
         let readonly = stmts
             .iter()
             .any(|s| matches!(*s, HirStmt::Modifier(sym) if body.text(sym) == Some("readonly")));
-        let secret_mod = stmts
-            .iter()
-            .any(|s| matches!(*s, HirStmt::Modifier(sym) if body.text(sym) == Some("secret")));
         let ty = stmts
             .iter()
             .find_map(|s| match *s {
@@ -3750,17 +3671,6 @@ impl<'a> HirResolver<'a> {
             })
             .map(|t| self.resolve_hir_type_reported(owner, body, t, &TypeSubst::new()))
             .unwrap_or_else(|| self.types.unknown());
-        let ty = if secret_mod {
-            match self.types.secret(ty) {
-                Ok(t) => t,
-                Err(err) => {
-                    self.error_owner(owner, err.code(), err.message());
-                    ty
-                }
-            }
-        } else {
-            ty
-        };
         let host_key = explicit_host.unwrap_or_else(|| canonical_bus_wire_key(bus_name, &name));
         (
             BusMemberSummary {
@@ -3768,7 +3678,6 @@ impl<'a> HirResolver<'a> {
                 is_action: false,
                 host_key,
                 ty_label: Some(self.types.label(ty)),
-                taint: self.types.taint(ty),
                 readonly,
             },
             ty,
@@ -3801,7 +3710,6 @@ impl<'a> HirResolver<'a> {
             is_action: true,
             host_key,
             ty_label: payload.map(|t| self.types.label(t)),
-            taint: payload.map_or(Taint::Public, |t| self.types.taint(t)),
             readonly: false,
         }
     }

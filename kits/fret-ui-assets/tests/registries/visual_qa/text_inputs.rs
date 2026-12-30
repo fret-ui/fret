@@ -197,7 +197,7 @@ fn password_reveal_is_visual_only_and_resets_on_submit_and_disable() {
         "app",
         "light",
         &["PasswordInput"],
-        r#"state password: Secret<String> = ""
+        r#"state password: String = ""
 extern readonly disabled: Bool = "disabled"
 extern readonly allow_reveal: Bool = "allow_reveal""#,
         r#"PasswordInput(value <=> password, label: "Account password", description: "Required to unlock", allow_reveal: allow_reveal, disabled: disabled, show_submit: true)"#,
@@ -305,7 +305,7 @@ extern readonly allow_reveal: Bool = "allow_reveal""#,
 }
 
 const PASSWORD_DECLARATIONS: &str = r#"
-state password: Secret<String> = ""
+state password: String = ""
 action login_submit() = "login.submit"
 "#;
 

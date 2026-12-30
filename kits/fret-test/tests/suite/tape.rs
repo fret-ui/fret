@@ -10,7 +10,7 @@ use fret_test::{TapeDelta, TapeError, TapeRecorder};
 fn compiled_tape_replays_public_input_and_extern_deltas_and_strips_secrets() {
     let source = r#"@fret(1)
 
-extern password: Secret<String> = "user.secret"
+extern password: String = "user.secret"
 
 extern title: String = "project.title"
 

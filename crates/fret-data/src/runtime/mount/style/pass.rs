@@ -5,7 +5,7 @@ use fret_core::{
     behaviors::MotionProperty,
     layout::{DisplayMode, LayoutDirection, Length},
 };
-use fret_loader::{OP_LOAD_PSEUDO_STATE, OP_LOAD_TOKEN, TAINT_PUBLIC, schema::BuiltinProp};
+use fret_loader::{OP_LOAD_PSEUDO_STATE, OP_LOAD_TOKEN, schema::BuiltinProp};
 
 use crate::{UiValue, motion::Effects, patch::configuration::DragConfig};
 
@@ -2261,42 +2261,67 @@ impl<'a> Projection<'a> {
         tree: &mut vm::Scratch<'_>,
     ) -> Result<(), BundleError> {
         let name = bundle.string(binding.name).ok_or(rom::INVALID)?;
-        if binding.taint != TAINT_PUBLIC {
-            if node.secret {
-                self.sample_property(name, binding, input, node, None);
-                if !self.inspect_only
-                    && node.defaults.editor.is_some()
-                    && matches!(
-                        binding.key,
-                        PropKey::Builtin(BuiltinProp::Text | BuiltinProp::Value)
-                    )
-                {
-                    if let Some(staged) = &mut self.staged_text {
-                        vm::evaluate_in_with(bundle, binding.dag, input, tree, |result, tree| {
+        if node.secret
+            && matches!(
+                binding.key,
+                PropKey::Builtin(BuiltinProp::Text | BuiltinProp::Value)
+            )
+        {
+            self.sample_property(name, binding, input, node, None);
+            if !self.inspect_only && node.defaults.editor.is_some() {
+                let secret_input = Inputs {
+                    allow_secret: input.layer.is_none(),
+                    ..*input
+                };
+                if let Some(staged) = &mut self.staged_text {
+                    match vm::evaluate_in_with(
+                        bundle,
+                        binding.dag,
+                        &secret_input,
+                        tree,
+                        |result, tree| {
                             if let Some(resolved) = result
                                 .value()
-                                .as_secret_text()
+                                .as_text()
                                 .and_then(|text| text.resolve(tree, bundle.text_bytes()))
                             {
                                 *staged = Some(StagedEditorText::Secret(
                                     fret_core::runtime::SecretScratch::from_slice(resolved),
                                 ));
+                            } else {
+                                *staged = Some(StagedEditorText::Secret(
+                                    fret_core::runtime::SecretScratch::from_slice(""),
+                                ));
                             }
                             Ok::<(), BundleError>(())
-                        })
-                        .unwrap_or_else(|fault| {
+                        },
+                    ) {
+                        Ok(outcome) => outcome?,
+                        Err(fault) => {
                             self.faults
                                 .record(node.node, name, LowerFaultKind::Vm(fault.into()));
-                            Ok(())
-                        })?;
-                    } else {
-                        let mut next_hash = self.projected_text_hash;
-                        vm::evaluate_in_with(bundle, binding.dag, input, tree, |result, tree| {
+                            if fault != vm::VmFault::Budget {
+                                *staged = Some(StagedEditorText::Secret(
+                                    fret_core::runtime::SecretScratch::from_slice(""),
+                                ));
+                            }
+                        }
+                    }
+                } else {
+                    let mut next_hash = self.projected_text_hash;
+                    let mut clear_stale = false;
+                    match vm::evaluate_in_with(
+                        bundle,
+                        binding.dag,
+                        &secret_input,
+                        tree,
+                        |result, tree| {
                             let Some(resolved) = result
                                 .value()
-                                .as_secret_text()
+                                .as_text()
                                 .and_then(|text| text.resolve(tree, bundle.text_bytes()))
                             else {
+                                clear_stale = true;
                                 return Ok(());
                             };
                             if let Some(origin) =
@@ -2334,14 +2359,33 @@ impl<'a> Projection<'a> {
                                 next_hash = Some(hash);
                             }
                             Ok::<(), BundleError>(())
-                        })
-                        .unwrap_or_else(|fault| {
+                        },
+                    ) {
+                        Ok(outcome) => outcome?,
+                        Err(fault) => {
                             self.faults
                                 .record(node.node, name, LowerFaultKind::Vm(fault.into()));
-                            Ok(())
-                        })?;
-                        self.projected_text_hash = next_hash;
+                            if fault != vm::VmFault::Budget {
+                                clear_stale = true;
+                            }
+                        }
                     }
+                    if clear_stale {
+                        if tree
+                            .tree()
+                            .text_edit(node.node)
+                            .is_some_and(|edit| !edit.draft().is_empty())
+                        {
+                            let _ = paint::set_secret_editor_text(
+                                tree.live().ok_or(rom::INVALID)?,
+                                node.node,
+                                "",
+                            )?;
+                        }
+                        self.staged_text_hash = None;
+                        next_hash = None;
+                    }
+                    self.projected_text_hash = next_hash;
                 }
             }
             return Ok(());
@@ -2426,9 +2470,7 @@ impl<'a> Projection<'a> {
         value: vm::ValueRef<'_>,
         tree: &mut vm::Scratch<'_>,
     ) -> Result<(), BundleError> {
-        if let Some(prop) = binding.key.builtin()
-            && value.taint() == fret_loader::TAINT_PUBLIC
-        {
+        if let Some(prop) = binding.key.builtin() {
             let ops = bundle.dag(binding.dag).ok_or(rom::INVALID)?.ops;
             let accepted = prop.accepts_binding(
                 &node.tag,
@@ -2602,10 +2644,8 @@ impl<'a> Projection<'a> {
         let reads = self.property_reads.iter().copied().chain(extra);
         let known = input.layer.is_none_or(|layer| {
             layer.bundle.dag(binding.dag).is_some_and(|dag| {
-                dag.taint == TAINT_PUBLIC
-                    && dag
-                        .sources()
-                        .all(|source| matches!(source.opcode, OP_LOAD_TOKEN | OP_LOAD_PSEUDO_STATE))
+                dag.sources()
+                    .all(|source| matches!(source.opcode, OP_LOAD_TOKEN | OP_LOAD_PSEUDO_STATE))
             })
         });
         if let Some(properties) = &mut self.properties {
@@ -2712,7 +2752,7 @@ impl<'a> Projection<'a> {
                 defaults.skin_params = Some(&params);
                 let result =
                     vm::evaluate_in_with(bundle, default.dag, &defaults, tree, |v, tree| {
-                        v.value().to_owned_value(tree, false)
+                        v.value().to_owned_value(tree)
                     })
                     .and_then(|value| value);
                 self.faults.vm(node.node, "skin", result)
@@ -2873,7 +2913,7 @@ impl<'a> Projection<'a> {
                         let Some(slot) = binding.slot else { continue };
                         let result = input
                             .evaluate_style(bundle, binding.dag, tree, |value, tree| {
-                                value.to_owned_value(tree, true)
+                                value.to_owned_value(tree)
                             })
                             .and_then(|value| value);
                         // The same spread feeds every later response layer. Charge

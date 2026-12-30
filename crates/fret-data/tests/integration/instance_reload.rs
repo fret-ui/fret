@@ -807,35 +807,38 @@ export component Main() {
 #[test]
 fn reload_keeps_compatible_secret_instance_state_private() {
     let source = r#"@fret(1)
-extern readonly secret seed: String = "seed"
 export component Main() {
-    state credential: Secret<String> = seed
-    text &label(credential, w: 120px, truncate: true)
+    state credential: String = "initial"
+    text_input &editor(value <=> credential, secret: true, w: 120px, h: 32px)
 }
 "#;
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let seed = store.path("seed");
-    assert!(store.set(seed, "initial".into()));
-    assert!(store.set_privacy(seed, PathPrivacy::Secret));
     let mut mounted = mount(source, &mut tree, &mut store);
-    let label = mounted.named_node("label").unwrap();
-    assert_eq!(text(&tree, label), "••••");
-    assert!(store.set(seed, "revised".into()));
+    let editor = mounted.named_node("editor").unwrap();
+    let binding = mounted.node_write_binding(editor, "value").unwrap();
+    assert_eq!(store.privacy(binding.path), Some(PathPrivacy::Secret));
+    assert_eq!(store.public_value(binding.path), None);
+    assert!(store.set_secret_str(binding.path, "revised-secret"));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.text_edit(editor).unwrap().draft(), "revised-secret");
     reload(
         &source.replace("120px", "140px"),
         &mut tree,
         &mut store,
         &mut mounted,
     );
-    assert_eq!(mounted.named_node("label"), Some(label));
-    assert_eq!(text(&tree, label), "••••");
+    assert_eq!(mounted.named_node("editor"), Some(editor));
     assert!(
-        tree.semantic_flags(label)
+        tree.semantic_flags(editor)
             .contains(fret_core::semantics::SemanticsFlags::SECRET)
     );
-    assert_eq!(store.privacy(seed), Some(PathPrivacy::Secret));
-    assert_eq!(store.public_value(seed), None);
+    let reloaded = mounted.node_write_binding(editor, "value").unwrap();
+    assert_eq!(reloaded.path, binding.path);
+    assert_eq!(store.privacy(reloaded.path), Some(PathPrivacy::Secret));
+    assert_eq!(store.public_value(reloaded.path), None);
+    assert_eq!(tree.text_edit(editor).unwrap().draft(), "revised-secret");
+    assert!(!format!("{mounted:?}").contains("revised-secret"));
 }
 
 #[test]

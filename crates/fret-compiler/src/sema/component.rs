@@ -5,7 +5,6 @@ use std::{
     sync::Arc,
 };
 
-use crate::model::Taint;
 use crate::{
     CompilerDiagnostic, ParameterDirection, PublicTypeGraph, SlotCardinality, SlotContract,
     SlotField,
@@ -99,8 +98,6 @@ pub struct ParamSummary {
     pub has_default: bool,
     /// Authored channel ownership, independent of value nullability.
     pub inout_kind: Option<crate::hir::InoutKind>,
-    /// Taint classification of the parameter type.
-    pub taint: Taint,
     /// Whether the parameter preserves `NonPercentLength`.
     pub non_percent: bool,
     /// Public default expression + folded value fingerprint.
@@ -124,8 +121,6 @@ pub struct OutputSummary {
     pub ty_label: String,
     /// Canonical `PublicTypeGraph` type ID.
     pub public_type: String,
-    /// Taint classification.
-    pub taint: Taint,
     /// Whether the output preserves `NonPercentLength`.
     pub non_percent: bool,
 }
@@ -140,8 +135,6 @@ pub struct EventFieldSummary {
     pub ty_label: String,
     /// Canonical `PublicTypeGraph` type ID.
     pub public_type: String,
-    /// Taint classification.
-    pub taint: Taint,
 }
 
 /// Body-fingerprint-free rendered host semantics for early cutoff.
@@ -164,8 +157,8 @@ pub struct SlotHostSemantics {
 pub struct SlotContractSummary {
     /// Target slot name (`""` for the default unnamed slot).
     pub name: String,
-    /// Ordered payload fields `(name, ty_label, taint)`.
-    pub fields: Vec<(String, String, Taint)>,
+    /// Ordered payload fields `(name, ty_label)`.
+    pub fields: Vec<(String, String)>,
     /// Whether callers must supply a fill.
     pub required: bool,
     /// Whether at least one branch provides a fallback body.
@@ -184,8 +177,6 @@ pub struct SlotContractSummary {
     pub parts: BTreeSet<String>,
     /// Style capability mask required on the fill root.
     pub capability_mask: u8,
-    /// Aggregated taint of slot payload fields.
-    pub payload_taint: Taint,
     /// Body-fingerprint-independent host projection summary.
     pub host_semantics: SlotHostSemantics,
 }
@@ -204,7 +195,6 @@ impl Default for SlotContractSummary {
             part: None,
             parts: BTreeSet::new(),
             capability_mask: 0,
-            payload_taint: Taint::Public,
             host_semantics: SlotHostSemantics::default(),
         }
     }
@@ -218,7 +208,7 @@ impl SlotContractSummary {
             fields: self
                 .fields
                 .iter()
-                .map(|(name, ty, _)| SlotField {
+                .map(|(name, ty)| SlotField {
                     name: name.clone(),
                     ty: ty.clone(),
                 })
@@ -261,28 +251,6 @@ pub struct WrappedControllerSummary {
     pub controller_tag: Option<String>,
     /// Subrole wire endpoint when 3-segment `headless::Controller::Role` is used.
     pub wire_role: Option<WireRole>,
-    /// True if wrapping `headless::TextInput` or `headless::TextArea`.
-    pub is_text_input: bool,
-    /// True if wrapping single-line `headless::TextInput`.
-    pub is_single_line_input: bool,
-}
-
-/// Aggregated `Secret<T>` taint surface of a component.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ComponentTaintSummary {
-    /// Per-parameter taint classification.
-    pub params: BTreeMap<String, Taint>,
-    /// Per-output taint classification.
-    pub outputs: BTreeMap<String, Taint>,
-    /// Per-event maximum payload taint.
-    pub events: BTreeMap<String, Taint>,
-    /// Per-slot maximum payload taint.
-    pub slots: BTreeMap<String, Taint>,
-    /// Whether any input/output/event/slot carries secrets.
-    pub accepts_secret: bool,
-    /// Whether internal secret text requires extrinsic parent `(width, height)`.
-    pub secret_layout_requirements: (bool, bool),
 }
 
 /// Body-fingerprint-independent contract of one component declaration.
@@ -335,10 +303,6 @@ pub struct ComponentContract {
     pub max_depth: Option<u8>,
     /// Direct component callees referenced in this component's body.
     pub callees: BTreeSet<OwnerId>,
-    /// Worst-case parent sizing axes at each slot site inside this component.
-    pub slot_parent_axes: BTreeMap<String, crate::sema::taint::Axes>,
-    /// Taint summary across all component ports and secret text layout requirements.
-    pub taint_surface: ComponentTaintSummary,
 }
 
 /// Lower and upper occurrence bounds keyed by controller and role IDs.
@@ -399,7 +363,7 @@ pub struct ComponentSummary {
     pub(crate) typed: Arc<super::TypedBody>,
     /// Canonical nodes referenced by this component’s public ports.
     pub type_graph: PublicTypeGraph,
-    /// Body-fingerprint-independent contract (parameters, outputs, events, slots, parts, flow roots, wraps, taint).
+    /// Body-fingerprint-independent contract (parameters, outputs, events, slots, parts, flow roots, wraps).
     pub contract: ComponentContract,
     /// Rendered-host slot projections keyed by slot name (`""` for default slot).
     pub slot_host_projections: BTreeMap<String, SlotHostProjection>,
@@ -635,7 +599,6 @@ pub fn compute_component_summary(
     let mut parameters = BTreeMap::new();
     let mut param_types = BTreeMap::new();
     let mut root_capability_mask = None;
-    let mut taint_surface = ComponentTaintSummary::default();
 
     for (pid, param) in extract_param_handles(body) {
         if is_root_props_param(&param) {
@@ -684,11 +647,6 @@ pub fn compute_component_summary(
             }
             None => (resolver.types.unknown(), false),
         };
-        let taint = resolver.types.taint(ty);
-        if taint != Taint::Public {
-            taint_surface.accepts_secret = true;
-        }
-        taint_surface.params.insert(pname.clone(), taint);
         param_types.insert(pname.clone(), ty);
 
         let default_fingerprint = param.default.and_then(|def_expr| {
@@ -709,7 +667,6 @@ pub fn compute_component_summary(
                 direction,
                 has_default: param.default.is_some(),
                 inout_kind: param.inout_kind,
-                taint,
                 non_percent,
                 default_fingerprint,
             },
@@ -773,11 +730,6 @@ pub fn compute_component_summary(
                         ),
                         None => (resolver.types.unknown(), false),
                     };
-                    let taint = resolver.types.taint(ty);
-                    if taint != Taint::Public {
-                        taint_surface.accepts_secret = true;
-                    }
-                    taint_surface.outputs.insert(oname.clone(), taint);
                     let public_type = resolver.types.project_public_type(
                         ty,
                         non_percent,
@@ -790,7 +742,6 @@ pub fn compute_component_summary(
                             name: oname,
                             ty_label: resolver.types.label(ty),
                             public_type,
-                            taint,
                             non_percent,
                         },
                     );
@@ -813,13 +764,6 @@ pub fn compute_component_summary(
                         &mut public_graph,
                         nominal_id_fn,
                     );
-                    let max_taint = fields.iter().fold(Taint::Public, |acc, f| {
-                        crate::sema::taint::TaintFirewall::join(acc, f.taint)
-                    });
-                    if max_taint != Taint::Public {
-                        taint_surface.accepts_secret = true;
-                    }
-                    taint_surface.events.insert(ename.clone(), max_taint);
                     events.insert(ename, fields);
                 }
                 _ => {}
@@ -966,8 +910,8 @@ pub fn compute_component_summary(
         if let Some(sid) = slot_decl_handles.get(&slot_name)
             && let Some(qualified_slot) = owner.qualify(snapshot, *sid)
         {
-            let surface = SlotSurfaceContract::new(qualified_slot, owner, owner)
-                .with_host(projection.clone());
+            let surface =
+                SlotSurfaceContract::new(qualified_slot, owner).with_host(projection.clone());
             slot_surface_contracts.insert(slot_name.clone(), surface);
         }
         if !slot_surface_contracts.contains_key(&slot_name)
@@ -975,7 +919,7 @@ pub fn compute_component_summary(
         {
             slot_surface_contracts.insert(
                 slot_name.clone(),
-                SlotSurfaceContract::new(source, owner, owner).with_host(projection.clone()),
+                SlotSurfaceContract::new(source, owner).with_host(projection.clone()),
             );
         }
         slot_host_projections.insert(slot_name.clone(), projection);
@@ -985,13 +929,6 @@ pub fn compute_component_summary(
         } else {
             None
         };
-        let payload_taint = acc.fields.iter().fold(Taint::Public, |t, (_, _, ft)| {
-            crate::sema::taint::TaintFirewall::join(t, *ft)
-        });
-        if payload_taint != Taint::Public {
-            taint_surface.accepts_secret = true;
-        }
-        taint_surface.slots.insert(slot_name.clone(), payload_taint);
 
         slots.insert(
             slot_name.clone(),
@@ -1011,14 +948,12 @@ pub fn compute_component_summary(
                 part,
                 parts: acc.parts,
                 capability_mask: acc.capability_mask,
-                payload_taint,
                 host_semantics,
             },
         );
     }
 
-    // 6. Run typed expression & taint check for this component to obtain exact
-    // `secret_layout_requirements` and refined slot payload types.
+    // 6. Run typed expression check for this component to obtain refined slot payload types.
     let mut diags = resolver.diagnostics;
     let inherited = (wraps.is_none()
         && verified_root_node.is_some()
@@ -1032,7 +967,6 @@ pub fn compute_component_summary(
         wraps.as_ref().or(inherited.as_ref()),
         verified_root_node,
     );
-    taint_surface.secret_layout_requirements = body_out.taint.layout_requirements;
     if let Some(payloads) = &body_out.payloads {
         for (name, fields) in &payloads.fields.events {
             events.insert(
@@ -1042,7 +976,6 @@ pub fn compute_component_summary(
                     .map(|(name, ty)| EventFieldSummary {
                         name: name.clone(),
                         ty_label: payloads.types.label(*ty),
-                        taint: payloads.types.taint(*ty),
                         public_type: payloads.types.project_public_type(
                             *ty,
                             false,
@@ -1054,31 +987,10 @@ pub fn compute_component_summary(
             );
         }
     }
-    // Update event taint map with any forwarded events too.
-    for (ename, efields) in &events {
-        let max_taint = efields.iter().fold(Taint::Public, |acc, f| {
-            crate::sema::taint::TaintFirewall::join(acc, f.taint)
-        });
-        if max_taint != Taint::Public {
-            taint_surface.accepts_secret = true;
-        }
-        taint_surface
-            .events
-            .entry(ename.clone())
-            .or_insert(max_taint);
-    }
 
     for (sname, typed_fields) in &body_out.slot_payload_types {
         if let Some(slot) = slots.get_mut(sname) {
             slot.fields.clone_from(typed_fields);
-            let payload_taint = slot.fields.iter().fold(Taint::Public, |acc, (_, _, t)| {
-                crate::sema::taint::TaintFirewall::join(acc, *t)
-            });
-            slot.payload_taint = payload_taint;
-            taint_surface.slots.insert(sname.clone(), payload_taint);
-            if payload_taint != Taint::Public {
-                taint_surface.accepts_secret = true;
-            }
         }
     }
     diags.extend(body_out.diagnostics);
@@ -1123,8 +1035,6 @@ pub fn compute_component_summary(
         wraps,
         max_depth,
         callees,
-        slot_parent_axes: body_out.slot_parent_axes,
-        taint_surface,
     };
 
     let digest = digest_component_summary(&contract, &slot_host_projections);
@@ -1200,10 +1110,6 @@ fn digest_component_summary(
     } else {
         bytes.push(0);
     }
-    for (name, (w, h)) in &contract.slot_parent_axes {
-        bytes.extend_from_slice(name.as_bytes());
-        bytes.extend_from_slice(&[0, *w as u8, *h as u8]);
-    }
     for (k, p) in &contract.parameters {
         bytes.extend_from_slice(k.as_bytes());
         bytes.push(0);
@@ -1213,7 +1119,6 @@ fn digest_component_summary(
         bytes.push(p.direction as u8);
         bytes.push(p.inout_kind.map_or(0, |k| k as u8 + 1));
         bytes.push(u8::from(p.has_default));
-        bytes.push(p.taint as u8);
         if let Some(fp) = &p.default_fingerprint {
             bytes.extend_from_slice(fp.as_bytes());
         }
@@ -1223,7 +1128,6 @@ fn digest_component_summary(
         bytes.extend_from_slice(o.ty_label.as_bytes());
         bytes.extend_from_slice(o.public_type.as_bytes());
         bytes.push(u8::from(o.non_percent));
-        bytes.push(o.taint as u8);
     }
     for (k, ev) in &contract.events {
         bytes.extend_from_slice(k.as_bytes());
@@ -1233,7 +1137,6 @@ fn digest_component_summary(
             }
             bytes.extend_from_slice(f.ty_label.as_bytes());
             bytes.extend_from_slice(f.public_type.as_bytes());
-            bytes.push(f.taint as u8);
         }
     }
     for (k, &caps) in &contract.parts {
@@ -1257,23 +1160,14 @@ fn digest_component_summary(
         bytes.push(u8::from(s.anchored));
         bytes.push(u8::from(s.repeatable));
         bytes.push(s.capability_mask);
-        bytes.push(s.payload_taint as u8);
-        for (fnm, fty, ft) in &s.fields {
+        for (fnm, fty) in &s.fields {
             bytes.extend_from_slice(fnm.as_bytes());
             bytes.extend_from_slice(fty.as_bytes());
-            bytes.push(*ft as u8);
         }
         for p in &s.parts {
             bytes.extend_from_slice(p.as_bytes());
         }
     }
-    bytes.push(u8::from(contract.taint_surface.accepts_secret));
-    bytes.push(u8::from(
-        contract.taint_surface.secret_layout_requirements.0,
-    ));
-    bytes.push(u8::from(
-        contract.taint_surface.secret_layout_requirements.1,
-    ));
     for (k, proj) in projections {
         bytes.extend_from_slice(k.as_bytes());
         match proj {
@@ -1351,16 +1245,11 @@ pub(super) fn extract_wraps(body: &BodyHir) -> Option<WrappedControllerSummary> 
                 Some((id, tag)) => (id.map(ControllerTypeId), Some(tag.to_owned())),
                 None => (None, None),
             };
-            let is_single_line_input = matches!(controller_tag.as_deref(), Some("text_input"));
-            let is_text_input =
-                matches!(controller_tag.as_deref(), Some("text_input" | "text_area"));
             return Some(WrappedControllerSummary {
                 path,
                 controller_id,
                 controller_tag,
                 wire_role,
-                is_text_input,
-                is_single_line_input,
             });
         }
     }
@@ -1398,7 +1287,6 @@ fn resolve_event_fields(
             name: None,
             ty_label: resolver.types.label(ty),
             public_type,
-            taint: resolver.types.taint(ty),
         }];
     }
     let mut fields = Vec::new();
@@ -1429,7 +1317,6 @@ fn resolve_event_fields(
                 name: fname,
                 ty_label: resolver.types.label(ty),
                 public_type,
-                taint: resolver.types.taint(ty),
             });
         }
     }
@@ -1438,7 +1325,7 @@ fn resolve_event_fields(
 
 #[derive(Default, Clone)]
 struct SlotAcc {
-    fields: Vec<(String, String, Taint)>,
+    fields: Vec<(String, String)>,
     exact: bool,
     anchored: bool,
     repeatable: bool,
@@ -2128,10 +2015,10 @@ impl<'a> SlotWalkCtx<'a, '_> {
                             HirStmt::Expr(e) => Some(e),
                             _ => None,
                         });
-                        let (ty_label, taint) = expr
+                        let ty_label = expr
                             .map(|e| self.quick_slot_expr_type(e))
-                            .unwrap_or_else(|| ("<unresolved>".to_owned(), Taint::Public));
-                        acc.fields.push((param_name.to_owned(), ty_label, taint));
+                            .unwrap_or_else(|| "<unresolved>".to_owned());
+                        acc.fields.push((param_name.to_owned(), ty_label));
                     }
                     None => {}
                 }
@@ -2141,10 +2028,10 @@ impl<'a> SlotWalkCtx<'a, '_> {
         acc
     }
 
-    fn quick_slot_expr_type(&self, expr_id: ExprId) -> (String, Taint) {
+    fn quick_slot_expr_type(&self, expr_id: ExprId) -> String {
         let expr_id = unwrap_group(self.body, expr_id);
         let Some(expr) = self.body.exprs().get(expr_id) else {
-            return ("<unresolved>".to_owned(), Taint::Public);
+            return "<unresolved>".to_owned();
         };
         match *expr {
             HirExpr::Ident(sym) => {
@@ -2154,19 +2041,19 @@ impl<'a> SlotWalkCtx<'a, '_> {
                         .get(name)
                         .or_else(|| self.param_types.get(name))
                 {
-                    return (self.resolver.types.label(ty), self.resolver.types.taint(ty));
+                    return self.resolver.types.label(ty);
                 }
-                ("<unresolved>".to_owned(), Taint::Public)
+                "<unresolved>".to_owned()
             }
             HirExpr::Literal(crate::hir::Literal::Str(_) | crate::hir::Literal::RawStr(_)) => {
-                ("String".to_owned(), Taint::Public)
+                "String".to_owned()
             }
-            HirExpr::Literal(crate::hir::Literal::Bool(_)) => ("Bool".to_owned(), Taint::Public),
-            HirExpr::Literal(crate::hir::Literal::Int(_)) => ("Int".to_owned(), Taint::Public),
-            HirExpr::Literal(crate::hir::Literal::U64(_)) => ("u64".to_owned(), Taint::Public),
-            HirExpr::Literal(crate::hir::Literal::Float(_)) => ("Number".to_owned(), Taint::Public),
-            HirExpr::Literal(crate::hir::Literal::Color(_)) => ("Color".to_owned(), Taint::Public),
-            _ => ("<unresolved>".to_owned(), Taint::Public),
+            HirExpr::Literal(crate::hir::Literal::Bool(_)) => "Bool".to_owned(),
+            HirExpr::Literal(crate::hir::Literal::Int(_)) => "Int".to_owned(),
+            HirExpr::Literal(crate::hir::Literal::U64(_)) => "u64".to_owned(),
+            HirExpr::Literal(crate::hir::Literal::Float(_)) => "Number".to_owned(),
+            HirExpr::Literal(crate::hir::Literal::Color(_)) => "Color".to_owned(),
+            _ => "<unresolved>".to_owned(),
         }
     }
 

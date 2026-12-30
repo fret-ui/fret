@@ -751,7 +751,7 @@ impl<'a> LowerScratch<'a> {
         {
             b.map.anchor(Anchor::Operator, t.range())
         }
-        if matches!(text, "export" | "package" | "inout" | "readonly" | "secret")
+        if matches!(text, "export" | "package" | "inout" | "readonly")
             && ck == K::Ident
             && !matches!(k, K::Name | K::SurfaceKey)
             || ck == K::Question && k == K::Param
@@ -1489,9 +1489,7 @@ impl<'a> Builder<'a> {
                 (K::Extern | K::Action, K::Raw | K::String, Value::Token(t)) => {
                     S::HostBinding(self.intern(t)?)
                 }
-                (K::Extern, K::Ident, Value::Token(t @ ("readonly" | "secret"))) => {
-                    S::Modifier(self.intern(t)?)
-                }
+                (K::Extern, K::Ident, Value::Token(t @ "readonly")) => S::Modifier(self.intern(t)?),
                 _ => continue,
             };
             self.map.statement(stmt, x.span);

@@ -96,7 +96,7 @@ export component WorkspacePage(
     state preview_scale: Number = 50.0
     state quality_open: Bool? = false
     state quality: RowKey? = 2u64
-    state password: Secret<String> = ""
+    state password: String = ""
     state export_open: Bool = false
     state confirm_open: Bool = false
     state workspace_notes: String = "Keep a copy of the approved preview."

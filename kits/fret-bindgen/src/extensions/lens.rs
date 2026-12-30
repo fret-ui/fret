@@ -2,7 +2,7 @@ use crate::{
     Error, RustEdition, default_identifier, type_identifier,
     types::{Codec, Codecs},
 };
-use fret_data::{blueprint::type_table::NominalTypeKind as Kind, patch::CompiledModule};
+use fret_data::patch::CompiledModule;
 use std::{collections::BTreeSet, fmt::Write};
 
 pub(super) struct Lenses<'a, 'b> {
@@ -118,7 +118,7 @@ impl Lenses<'_, '_> {
                 format!("{unbox}{target} edit.apply_at(field, depth+{width})?"),
                 format!("{unbox} edit.token_at(depth+{width})"),
             )
-        } else if !root && id & 0x7fff >= 32 && view.kind() != Some(Kind::SecretWrap) {
+        } else if !root && id & 0x7fff >= 32 {
             let _ = write!(
                 decode,
                 "if !steps.is_empty() {{return Err(invalid_write())}} let edit=PendingEdit::new(token.absolute_proposal()?,token,path,{});",
@@ -130,15 +130,7 @@ impl Lenses<'_, '_> {
                 "edit.field.at(depth+1).into_parts().1".into(),
             )
         } else {
-            let secret = view.kind() == Some(Kind::SecretWrap) && view.child_type(0) == Some(11);
-            let (proposal, canonical, mut read, convert) = if secret {
-                (
-                    "::fret_data::SecretStr<'s>".into(),
-                    codec.rust.clone(),
-                    "::fret_data::SecretStr::new(text)".into(),
-                    "::fret_data::Secret::new(proposed.expose_secret().to_owned())",
-                )
-            } else if id == 11 {
+            let (proposal, canonical, mut read, convert) = if id == 11 {
                 (
                     "&'s str".into(),
                     "::std::string::String".into(),
@@ -159,10 +151,10 @@ impl Lenses<'_, '_> {
                 decode.push_str("if !steps.is_empty() {return Err(invalid_write())}; ");
             }
             // Top-level owned edits expose the configured domain type directly.
-            if root && (external || (id & 0x7fff >= 32 && view.kind() != Some(Kind::SecretWrap))) {
+            if root && (external || id & 0x7fff >= 32) {
                 decode.push_str("if !ctx.is_commit() {let _settled=token.defer_raw(); return Ok(Dispatch::Handled)}; ");
             }
-            if secret || id == 11 {
+            if id == 11 {
                 decode.push_str(r#"let text=if token.context().is_cancel() { "" } else { token.absolute_proposal()?.as_str().ok_or_else(invalid_write)? }; "#);
             } else if external || id & 0x7fff >= 32 {
                 decode.push_str("let value=token.absolute_proposal()?; ");

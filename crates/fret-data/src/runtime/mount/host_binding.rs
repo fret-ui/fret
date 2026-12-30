@@ -272,11 +272,6 @@ impl MountedBundle {
                     slot,
                     crate::store::Extern {
                         read_only: false,
-                        secret: self
-                            .bundle
-                            .program
-                            .taint(ty)
-                            .is_some_and(|taint| taint != fret_loader::TAINT_PUBLIC),
                         bundle_type: ExternType {
                             bundle: self.bundle.program.clone(),
                             record_fields: self.bundle.record_fields.clone(),

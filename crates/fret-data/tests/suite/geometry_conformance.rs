@@ -145,10 +145,10 @@ export component Main() {{
 #[test]
 fn bounded_secret_text_remains_clipped_after_source_reload() {
     let source = r#"@fret(1)
-extern readonly draft: Secret<String> = "draft"
+extern readonly draft: String = "draft"
 export component Main() {
     row {
-        text &private(draft, w: 140px, h: 36px)
+        text_input &private(value: draft, secret: true, w: 140px, h: 36px)
         frame &cancel(w: 90px, h: 36px, hit: .opaque)
     }
 }

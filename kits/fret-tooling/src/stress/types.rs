@@ -16,7 +16,6 @@ pub(super) enum TypeShape {
     Tuple(Vec<Self>),
     Record(Vec<Field>),
     Enum(Vec<Case>),
-    Secret(Rc<Self>),
     RichText,
     Unsupported(&'static str),
 }
@@ -139,20 +138,6 @@ impl TypeShape {
         self.clone()
     }
 
-    pub(super) fn contains_secret(&self) -> bool {
-        match self {
-            Self::Secret(_) => true,
-            Self::Nullable(inner) | Self::List(inner) => inner.contains_secret(),
-            Self::Tuple(items) => items.iter().any(Self::contains_secret),
-            Self::Record(fields) => fields.iter().any(|field| field.ty.contains_secret()),
-            Self::Enum(cases) => cases
-                .iter()
-                .filter_map(|case| case.payload.as_ref())
-                .any(Self::contains_secret),
-            _ => false,
-        }
-    }
-
     pub(super) fn is_state_input(&self) -> bool {
         match self.base() {
             Self::Scalar(ValueKind::Str) | Self::RichText => true,
@@ -243,16 +228,12 @@ impl SourceTypes<'_> {
             "RichText" => return RichText,
             "VirtualAdapter" => return Unsupported("virtual data requires a host adapter"),
             "Asset" => return Unsupported("asset values require a supplied resource"),
-            "List" | "Secret" => {
+            "List" => {
                 let Some(element) = ty.arguments().and_then(|args| args.types().next()) else {
                     return Unsupported("type argument needs an authored fixture");
                 };
                 let element = Rc::new(self.resolve(file, &element, args, depth));
-                return if symbol == "List" {
-                    List(element)
-                } else {
-                    Secret(element)
-                };
+                return List(element);
             }
             _ => return self.nominal(file, ty, args, depth, &symbol),
         };

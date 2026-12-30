@@ -6,8 +6,7 @@ use fret_core::{
     Direction, NodeId, NodeKind, UiTree, semantics::SemanticsFlags, text::TextContent,
 };
 use fret_loader::{
-    NULLABLE_TYPE_BIT, TAINT_PUBLIC, TY_RICH_SPAN_ID, TY_RICH_TEXT_ID, blake3_64,
-    schema::BuiltinProp,
+    NULLABLE_TYPE_BIT, TY_RICH_SPAN_ID, TY_RICH_TEXT_ID, blake3_64, schema::BuiltinProp,
 };
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
@@ -24,6 +23,7 @@ pub(crate) struct RetainedRowLayout<'a> {
     pub(crate) names: &'a [SmolStr],
     pub(crate) fields: &'a [PathId],
     pub(crate) defaults: &'a [(PathId, UiValue)],
+    pub(crate) secret_resets: &'a [PathId],
 }
 
 struct RowState {
@@ -166,6 +166,7 @@ pub(crate) struct PublishedRowMount {
     pub(crate) mount: MountedBundle,
     pub(crate) fields: Box<[PathId]>,
     pub(crate) defaults: Box<[(PathId, UiValue)]>,
+    pub(crate) secret_resets: Box<[PathId]>,
 }
 
 impl FretBundle {
@@ -188,6 +189,16 @@ impl FretBundle {
         )?;
         if mount.bundle.has_structure {
             return Err(seed.reject(VirtualRowPoolError::DynamicTemplate));
+        }
+        if seed
+            .defaults
+            .iter()
+            .any(|(target, _)| mount.bundle.secret_targets.contains(target))
+        {
+            return Err(mount_error(
+                "E410",
+                "pooled row input field cannot bind a secret state slot",
+            ));
         }
         mount.bundle.sandbox_surface = Some(surface);
         mount.prepare_sandbox_gpu(
@@ -292,9 +303,23 @@ impl PreparedRowMount {
                 &mut mount, tree, store, events, active,
             )?;
             let mut fields = Vec::with_capacity(defaults.len());
-            let mut reset = mount.bind_row_scope(tree, store, token).into_vec();
+            let crate::store::PoolDefaults {
+                defaults: reset,
+                secret_resets,
+            } = mount.bind_row_scope(tree, store, token);
+            let mut reset = reset.into_vec();
             for (target, default) in defaults {
                 let path = mount.diagnostic_target_path(target).ok_or(rom::INVALID)?;
+                if secret_resets
+                    .binary_search_by_key(&path.0, |secret| secret.0)
+                    .is_ok()
+                    || store.privacy(path) == Some(crate::PathPrivacy::Secret)
+                {
+                    return Err(mount_error(
+                        "E410",
+                        "pooled row input field cannot bind a secret state slot",
+                    ));
+                }
                 let index = reset
                     .binary_search_by_key(&path.0, |(path, _)| path.0)
                     .map_err(|_| rom::INVALID)?;
@@ -302,13 +327,18 @@ impl PreparedRowMount {
                 reset[index].1 = default;
             }
             mount.record_row_admission(tree, store);
-            Ok((fields.into_boxed_slice(), reset.into_boxed_slice()))
+            Ok((
+                fields.into_boxed_slice(),
+                reset.into_boxed_slice(),
+                secret_resets,
+            ))
         })();
         match result {
-            Ok((fields, defaults)) => Ok(PublishedRowMount {
+            Ok((fields, defaults, secret_resets)) => Ok(PublishedRowMount {
                 mount: *mount,
                 fields,
                 defaults,
+                secret_resets,
             }),
             Err(error) => {
                 let _ = mount.unmount(tree, store);
@@ -565,9 +595,6 @@ impl MountedBundle {
             })
             .filter_map(|(owner, record, binding)| {
                 let ty = owner.state_type(&self.bundle.program, record, binding)?;
-                if self.bundle.program.taint(ty) != Some(TAINT_PUBLIC) {
-                    return None;
-                }
                 Some((self.bundle.program.string(binding.name)?, binding.slot?, ty))
             })
     }
@@ -628,7 +655,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
         token: MountToken,
-    ) -> Box<[(PathId, UiValue)]> {
+    ) -> crate::store::PoolDefaults {
         self.bind_event_input(tree, store, token);
         self.bundle
             .lifecycle
@@ -802,9 +829,11 @@ impl MountedBundle {
             if !store.owns_bundle_state(self.publication_owner()?, path) || !used.insert(path) {
                 return None;
             }
-            if next.bundle.program.taint(state.ty)? != TAINT_PUBLIC
-                && store.privacy(path) != Some(crate::PathPrivacy::Secret)
-            {
+            if !next.bundle.program.is_valid_type(state.ty) {
+                return None;
+            }
+            let next_secret = next.bundle.secret_targets.contains(&target);
+            if next_secret && store.privacy(path) != Some(crate::PathPrivacy::Secret) {
                 return None;
             }
             if let Some(value) = store.public_value(path) {
@@ -852,13 +881,28 @@ impl MountedBundle {
             }
             used.insert(lens);
         }
-        used.retain(|&path| {
-            store.is_local_state(path)
-                && store.is_writable(path)
-                && store.public_value(path).is_some()
-        });
-        (used.len() == layout.defaults.len()
-            && layout.defaults.iter().all(|(path, _)| used.contains(path)))
+        let mut used_public = FxHashSet::default();
+        let mut used_secret = FxHashSet::default();
+        for path in used {
+            if !store.is_local_state(path) || !store.is_writable(path) {
+                continue;
+            }
+            if store.privacy(path) == Some(crate::PathPrivacy::Secret) {
+                used_secret.insert(path);
+            } else if store.public_value(path).is_some() {
+                used_public.insert(path);
+            }
+        }
+        (used_public.len() == layout.defaults.len()
+            && layout
+                .defaults
+                .iter()
+                .all(|(path, _)| used_public.contains(path))
+            && used_secret.len() == layout.secret_resets.len()
+            && layout
+                .secret_resets
+                .iter()
+                .all(|path| used_secret.contains(path)))
         .then_some(())
     }
 

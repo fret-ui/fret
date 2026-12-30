@@ -2,8 +2,8 @@ use fret_compiler::{CompileOptions, MemoryPackageFs};
 use fret_loader::{
     DOMAIN_ED25519, DOMAIN_FRETPAK, DagVerification, FIRST_NOMINAL_TYPE_ID, FRETPAK_ENTRY_LEN,
     FRETPAK_HEADER_LEN, OP_BRANCH_FALSE, OP_CONST_COLOR, OP_CONST_SCALAR, OP_LOAD_PARAM,
-    OP_PHI_MERGE, OP_RICH_SPAN, SafeBytes, TAINT_CONTAINS_SECRET, TAINT_PUBLIC, TY_BOOL_ID,
-    TY_STRING_ID, blake3_128, verify_flat_expr_dag_directory, verify_single_flat_expr_dag,
+    OP_PHI_MERGE, OP_RICH_SPAN, SafeBytes, TY_BOOL_ID, TY_STRING_ID, blake3_128,
+    verify_flat_expr_dag_directory, verify_single_flat_expr_dag,
 };
 
 use super::*;
@@ -183,7 +183,6 @@ fn standalone_and_runtime_reject_the_same_unused_rich_span_operands() -> Result<
                 owner_kind: dag.kind,
                 allow_mod_hdr_headroom: false,
                 expected_result_ty_id: dag.result_ty,
-                expected_result_taint: dag.taint,
             },
             &bundle.0.verified.types,
             |opcode, a, b| match opcode {
@@ -215,13 +214,13 @@ fn standalone_and_runtime_reject_the_same_unused_rich_span_operands() -> Result<
 }
 
 #[test]
-fn recursive_types_cannot_make_their_own_secret_taint() -> Result<(), LoadError> {
+fn type_table_rejects_nonzero_reserved_header_byte() -> Result<(), LoadError> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&2u32.to_le_bytes());
     bytes.extend_from_slice(&2u32.to_le_bytes());
     bytes.extend_from_slice(&[0; 8]);
     for (kind, child_offset) in [(NominalTypeKind::List, 0u32), (NominalTypeKind::Struct, 1)] {
-        bytes.extend_from_slice(&[kind as u8, TAINT_PUBLIC, 0, 0]);
+        bytes.extend_from_slice(&[kind as u8, 0, 0, 0]);
         bytes.extend_from_slice(&child_offset.to_le_bytes());
         bytes.extend_from_slice(&[1, 0, 0, 0]);
     }
@@ -229,15 +228,15 @@ fn recursive_types_cannot_make_their_own_secret_taint() -> Result<(), LoadError>
     bytes.extend_from_slice(&FIRST_NOMINAL_TYPE_ID.to_le_bytes());
     bytes.push(0);
 
-    let table = types::TypeTable::decode(Some((&bytes, 2)), BundleRole::App, |_| None)?;
-    assert_eq!(table.taint(FIRST_NOMINAL_TYPE_ID), Some(TAINT_PUBLIC));
-    for taint_offset in [17, 29] {
-        *bytes.get_mut(taint_offset).ok_or(INVALID)? = TAINT_CONTAINS_SECRET;
+    let _ = types::TypeTable::decode(Some((&bytes, 2)), BundleRole::App, |_| None)?;
+    for reserved_offset in [17, 29] {
+        let mut corrupt = bytes.clone();
+        *corrupt.get_mut(reserved_offset).ok_or(INVALID)? = 1;
+        assert!(matches!(
+            types::TypeTable::decode(Some((&corrupt, 2)), BundleRole::App, |_| None),
+            Err(LoadError::InvalidHeaderOrDigest)
+        ));
     }
-    assert!(matches!(
-        types::TypeTable::decode(Some((&bytes, 2)), BundleRole::App, |_| None),
-        Err(LoadError::InvalidHeaderOrDigest)
-    ));
     Ok(())
 }
 

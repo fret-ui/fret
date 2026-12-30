@@ -7,7 +7,7 @@ use fret_loader::{
     ROM_MOTION_ENTER, ROM_MOTION_EXIT, ROM_MOTION_FLIP, ROM_MOTION_FLIP_SCALE, ROM_MOTION_INFINITE,
     ROM_MOTION_KEEP, ROM_MOTION_TRACK_LEN, ROM_MOTION_TRANSITION, ROM_NODE_COMPONENT,
     ROM_NODE_TEXT, RomMotionTiming, RomOwnerHeader, RomRecordTag, RomTree, SafeBytes, SectionKind,
-    TAINT_PUBLIC, blake3_64,
+    blake3_64,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -105,7 +105,6 @@ pub(super) struct Binding {
     pub(super) key: super::style::PropKey,
     pub(super) dag: u32,
     pub(super) slot: Option<u16>,
-    pub(super) taint: u8,
     pub(super) pool: u8,
     pub(super) handle: u32,
 }
@@ -202,7 +201,7 @@ impl Owner {
                 let slot = u16::try_from(slot).map_err(|_| INVALID)?;
                 let ty = u16::try_from(ty).map_err(|_| INVALID)?;
                 if bundle.string(name).is_none()
-                    || bundle.taint(ty) != Some(TAINT_PUBLIC)
+                    || !bundle.is_valid_type(ty)
                     || outputs.insert(slot, OutputSite { ty }).is_some()
                 {
                     return Err(INVALID);
@@ -302,15 +301,11 @@ impl Owner {
                 let key = super::style::PropKey::read(bundle.string(name).ok_or(INVALID)?);
                 let dag = r.word(4)?;
                 let ty = r.short(10)?;
-                let taint = r.byte(12)?;
+                let reserved = r.byte(12)?;
                 let pool = r.byte(13)?;
                 let handle = r.word(16)?;
                 let desc = bundle.dag(dag).ok_or(LoadError::InvalidExprDagTopology)?;
-                if desc.owner != id
-                    || desc.kind != kind
-                    || desc.result_ty != ty
-                    || desc.taint != taint
-                {
+                if desc.owner != id || desc.kind != kind || desc.result_ty != ty || reserved != 0 {
                     return Err(INVALID);
                 }
                 let slot = r.short(8)?;
@@ -321,7 +316,6 @@ impl Owner {
                     key,
                     dag,
                     slot: (slot != u16::MAX).then_some(slot),
-                    taint,
                     pool,
                     handle,
                 })
@@ -614,7 +608,7 @@ impl Owner {
             &[ty] => u16::try_from(ty).ok()?,
             _ => return None,
         };
-        (bundle.taint(ty).is_some() && fret_loader::type_assignable_to_slot(initializer, ty))
+        (bundle.is_valid_type(ty) && fret_loader::type_assignable_to_slot(initializer, ty))
             .then_some(ty)
     }
 
@@ -686,7 +680,6 @@ impl Owner {
             if dag != NO_REF
                 && !self.directive_bindings(track.record).any(|binding| {
                     binding.dag == dag
-                        && binding.taint == TAINT_PUBLIC
                         && bundle
                             .string(binding.name)
                             .and_then(|name| name.strip_prefix('@'))
@@ -700,10 +693,7 @@ impl Owner {
         if !track.transition() {
             let name = self
                 .directive_bindings(track.record)
-                .find(|binding| {
-                    binding.taint == TAINT_PUBLIC
-                        && bundle.string(binding.name) == Some("@animation:track")
-                })
+                .find(|binding| bundle.string(binding.name) == Some("@animation:track"))
                 .and_then(|binding| literal_text(bundle, binding.dag))
                 .filter(|name| !name.is_empty() && blake3_64(name.as_bytes()) == track.key)
                 .ok_or(INVALID)?;
@@ -734,7 +724,7 @@ impl Owner {
         let mut seen = 0u8;
         for binding in self.directive_bindings(track.record) {
             let dag = bundle.dag(binding.dag).ok_or(INVALID)?;
-            if binding.taint != TAINT_PUBLIC || dag.taint != TAINT_PUBLIC || dag.owner != self.id {
+            if dag.owner != self.id {
                 return Err(INVALID);
             }
             let bit = match bundle.string(binding.name) {
@@ -1066,7 +1056,6 @@ pub(super) enum GlobalTarget {
 pub(super) struct Survivor {
     pub key: (u64, u64),
     pub slot_type: u16,
-    pub taint: u8,
 }
 
 type GlobalIndex = FxHashMap<SmolStr, FxHashMap<(u64, u64), GlobalTarget>>;
@@ -1251,14 +1240,8 @@ impl Templates {
                             continue;
                         };
                         let slot_type = owner.state_type(bundle, record, binding).ok_or(INVALID)?;
-                        rom.survivor_keys.insert(
-                            (id, slot),
-                            Survivor {
-                                key,
-                                slot_type,
-                                taint: binding.taint,
-                            },
-                        );
+                        rom.survivor_keys
+                            .insert((id, slot), Survivor { key, slot_type });
                         if !globals.contains(&id) {
                             continue;
                         }
@@ -1436,7 +1419,7 @@ impl Templates {
                     } else if (base < fret_loader::FIRST_NOMINAL_TYPE_ID
                         || bundle.nominal_kind(base)
                             == Some(fret_loader::NominalTypeKind::KeyedTable))
-                        && bundle.taint(ty) == Some(TAINT_PUBLIC)
+                        && bundle.is_valid_type(ty)
                     {
                         None
                     } else {

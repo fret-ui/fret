@@ -218,7 +218,7 @@ fn exported_password_pixels_do_not_disclose_presence_or_length() {
     fs::write(
         &source,
         r##"@fret(1)
-extern draft: Secret<String> = "draft"
+extern draft: String = "draft"
 
 export component Main() {
     text_input(
@@ -381,7 +381,7 @@ fn public_preview_redacts_password_paint_and_text_scale_evidence() {
     fs::write(
         &source,
         r#"@fret(1)
-extern draft: Secret<String> = "draft"
+extern draft: String = "draft"
 extern readonly caption: String = "caption"
 
 export component Main() {
@@ -403,7 +403,6 @@ export component Main() {
         ) {
             when .focus_visible { border_color: #fff }
         }
-        text(draft, w: 120px, h: 12px)
         text(caption, key: "caption", w: 150px, h: 50px, font_size: 0.75rem, color: #fff)
     }
 }

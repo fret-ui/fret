@@ -40,25 +40,7 @@ struct Rejection {
     expression: &'static str,
 }
 
-const REJECTIONS: [(&str, Rejection); 4] = [
-    (
-        "secret-action-control",
-        Rejection {
-            code: "E501",
-            message: "a secret value cannot flow into a control-flow condition",
-            line: "if has_backup {",
-            expression: "has_backup",
-        },
-    ),
-    (
-        "secret-public-write",
-        Rejection {
-            code: "E501",
-            message: "expression type does not match its destination",
-            line: "set has_code = present",
-            expression: "present",
-        },
-    ),
+const REJECTIONS: [(&str, Rejection); 2] = [
     (
         "wire-missing-payload",
         Rejection {
@@ -84,7 +66,7 @@ fn references_conform_to_frozen_v1() {
     let mut rejections = BTreeMap::from(REJECTIONS);
     let mut ids = case_ids();
     ids.sort_unstable();
-    assert_eq!(ids.len(), 16, "expected all 16 indexed eval tasks");
+    assert_eq!(ids.len(), 14, "expected all 14 indexed eval tasks");
 
     let mut directories = fs::read_dir(TASKS)
         .expect("read eval tasks")

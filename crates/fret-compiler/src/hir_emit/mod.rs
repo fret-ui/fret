@@ -944,13 +944,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
         let (size, align) =
             crate::model::wire_layout::wire_layout(&image.types, ty, 0).unwrap_or((0, 1));
         let hash = image.types.abi_hash(ty);
-        let flags = match image.types.taint(ty) {
-            crate::model::Taint::OuterSecret => EXTERN_FLAG_IS_OUTER_SECRET,
-            crate::model::Taint::ContainsSecret => EXTERN_FLAG_CONTAINS_SECRET,
-            crate::model::Taint::Public => 0,
-        };
         let exported_table = readonly
-            && flags == 0
             && member.is_none()
             && image
                 .types
@@ -985,12 +979,11 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             }
             continue;
         }
-        let flags = flags
-            | if exported_table {
-                EXTERN_FLAG_EXPORTED_TABLE
-            } else {
-                0
-            };
+        let flags = if exported_table {
+            EXTERN_FLAG_EXPORTED_TABLE
+        } else {
+            0
+        } | if readonly { EXTERN_FLAG_READONLY } else { 0 };
         let id = short(globals.len())?;
         let desc = ExternSlotDesc {
             key_hash: 0,
@@ -998,8 +991,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             slot_id: id.into(),
             byte_size: size,
             byte_align: align,
-            flags: flags | if readonly { EXTERN_FLAG_READONLY } else { 0 },
-            secret_mask_table_offset: 0,
+            flags,
         };
         image.bus.externs.insert(key.clone(), desc);
         let root = Expr::new(
@@ -1480,10 +1472,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                 let encoded = image.encoded.as_ref().ok_or(INVALID)?;
                 let ty = encoded.id(ty).ok_or(INVALID)?;
                 halves(&mut template, [id, ty]);
-                words(
-                    &mut template,
-                    [u32::from(encoded.taint(ty).ok_or(INVALID)?), 0],
-                );
+                words(&mut template, [0, 0]);
             }
             for ctx in built_contexts {
                 let (_, _, body) = u.body(ctx.origin).ok_or(INVALID)?;

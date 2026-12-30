@@ -549,10 +549,11 @@ impl Pools {
         r.done()
     }
 
-    /// Resolve table imports only against explicitly granted host externs.
+    /// Resolve table imports only against explicitly granted public host externs.
     pub(super) fn table_imports(
         &self,
         host: &super::HostBus,
+        store: &crate::DataStore,
         bundle: &FretBundle,
         mod_to_host_types: &mut BTreeMap<u16, u16>,
     ) -> Result<BTreeMap<u16, u16>, LoadError> {
@@ -570,7 +571,7 @@ impl Pools {
                     })
                     .ok_or(TOKEN_ABI)?;
                 let ty = &external.contract.bundle_type;
-                if external.contract.secret
+                if store.privacy(external.path) == Some(crate::PathPrivacy::Secret)
                     || !external.contract.read_only
                     || ty.bundle.nominal_kind(ty.ty) != Some(NominalTypeKind::KeyedTable)
                     || bundle.nominal_kind(desc.local_type_id) != Some(NominalTypeKind::KeyedTable)

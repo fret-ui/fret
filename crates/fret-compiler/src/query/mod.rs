@@ -171,7 +171,7 @@ pub enum QueryKind {
     ModuleScope,
     /// Non-component declaration signatures, tokens, themes, skins, and constants.
     ModuleItemTable,
-    /// Semantic and taint diagnostics for non-component bodies in one module.
+    /// Semantic diagnostics for non-component bodies in one module.
     ModuleDiagnostics,
     /// Body-fingerprint-independent component contract for downstream early cutoff.
     ComponentContract,

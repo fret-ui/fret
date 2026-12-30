@@ -89,7 +89,6 @@ pub struct StressLimit {
 pub struct StressFixture {
     pub host_data: BTreeMap<String, UiValue>,
     pub limits: Vec<StressLimit>,
-    secrets: BTreeSet<String>,
     states: Vec<StateFixture>,
 }
 
@@ -110,12 +109,6 @@ impl StressFixture {
                 let path = store.path(name);
                 if store.origin(path) != Some(PathOrigin::Host) {
                     return None;
-                }
-                if self.secrets.contains(name) {
-                    let _ = store.set_privacy(path, PathPrivacy::Secret);
-                    if store.privacy(path) != Some(PathPrivacy::Secret) {
-                        return None;
-                    }
                 }
                 let _ = store.set(path, value.clone());
                 (store.get(path) == Some(value)).then(|| name.clone())
@@ -356,19 +349,13 @@ fn synthesize_modules(
                 };
                 let host = host_name(external.host_name(), &symbol);
                 let mut shape = TypeShape::from_source(modules, file, ty);
-                let secret = if let Some(&id) = public_types.get(host.as_str()) {
+                if let Some(&id) = public_types.get(host.as_str()) {
                     shape.link_public(compiled, id);
-                    false
-                } else if external.is_secret() || shape.contains_secret() {
-                    true
                 } else {
                     synth.limit(&host, "extern has no public ABI shape");
                     continue;
                 };
-                if let Some(value) = synth.declaration(&shape, &host, &symbol, secret, false) {
-                    if secret {
-                        fixture.secrets.insert(host.clone());
-                    }
+                if let Some(value) = synth.declaration(&shape, &host, &symbol, false) {
                     fixture.host_data.insert(host, value);
                 }
             } else if let Some(state) = ast::State::cast(node.clone())
@@ -459,8 +446,8 @@ fn sample_state(
     symbol: &str,
 ) -> Option<UiValue> {
     let shape = TypeShape::from_source(modules, file, state.type_expr()?);
-    if shape.contains_secret() || !shape.is_state_input() {
+    if !shape.is_state_input() {
         return None;
     }
-    synth.declaration(&shape, label, symbol, false, true)
+    synth.declaration(&shape, label, symbol, true)
 }

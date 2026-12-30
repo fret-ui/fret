@@ -251,7 +251,7 @@ fn password_enter_and_button_send_the_same_intent_with_public_label_and_error() 
     const SECRET: &str = "F6a-private-draft";
     let mut ui = mount(
         DataStore::new(),
-        r#"state password: Secret<String> = ""
+        r#"state password: String = ""
 PasswordInput(value <=> password, label: "Preview password", error: "Password is required", show_submit: true) {
     on submit => emit password_submit()
 }"#,

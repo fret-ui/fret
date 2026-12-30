@@ -22,7 +22,7 @@ pub(super) fn modal_fixture(width: &str) -> (HostedSurface, TextLayoutCache, [No
 @fret(1)
 export component Main() {
     state public_text: String = "PUBLIC"
-    state password: Secret<String> = ""
+    state password: String = ""
 
     col &panel(key: "panel", w: .fill, h: .fill, bg: #172438) {
         text_input(key: "public", value <=> public_text, w: 140dp, h: 32dp, color: #ffffff)
@@ -32,6 +32,7 @@ export component Main() {
                     text_input(
                         key: "password",
                         value <=> password,
+                        secret: true,
                         placeholder: "Password",
                         clear_on_escape: true,
                         w: WIDTH,

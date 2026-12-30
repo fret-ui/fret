@@ -217,7 +217,7 @@ impl Parser<'_> {
                 p.list(K::RParen, false, Self::type_expr);
             }
         });
-        // §1.3 also spells nullable types as `(T?)?` and `(Secret<U?>)?`.
+        // §1.3 also spells nullable types as `(T?)?`.
         let kind = if tuple {
             K::TupleType
         } else {
@@ -397,12 +397,10 @@ impl Parser<'_> {
     }
 
     fn extern_name_or_modifier(&mut self) -> bool {
-        for word in ["readonly", "secret"] {
-            let mark = self.mark();
-            if self.eat_word(word) && self.kind() == K::Colon {
-                self.finish(mark, K::Name);
-                return true;
-            }
+        let mark = self.mark();
+        if self.eat_word("readonly") && self.kind() == K::Colon {
+            self.finish(mark, K::Name);
+            return true;
         }
         false
     }

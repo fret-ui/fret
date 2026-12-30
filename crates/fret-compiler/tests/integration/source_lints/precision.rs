@@ -73,7 +73,6 @@ fn precision_traces_static_origins_and_respects_deny() {
         "let x = (match flag { true => 9007199254740993, false => 0 }) * 1.0",
         "let x: Number = flag ? -9007199254740993 : -1",
         "let x: Number = match flag { true => -9007199254740993, false => -1 }",
-        "let big: Secret<Int> = 9007199254740993; let x: Secret<Number> = big",
         "let x = oklch(0.5, 0.1, 9007199254740993)",
         "let x: Number = 18446744073709551617",
     ] {

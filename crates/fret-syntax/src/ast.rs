@@ -503,9 +503,6 @@ impl Extern {
     pub fn is_readonly(&self) -> bool {
         word(self.syntax(), "readonly")
     }
-    pub fn is_secret(&self) -> bool {
-        word(self.syntax(), "secret")
-    }
     pub fn host_name(&self) -> Option<SyntaxToken> {
         string_token(self.syntax())
     }

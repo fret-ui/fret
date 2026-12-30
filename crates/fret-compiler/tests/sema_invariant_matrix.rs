@@ -749,20 +749,6 @@ export component App() { row }"#,
 fn skin_spread_arguments() {
     let spread = "@fret(1)\nskin Base(x: Bool) { opacity: 1.0 }\nskin Derived(v: Bool) { ...Base(x: v) }\nexport component App() { row(skin: Derived(v: true)) }\n";
     verified(spread);
-    let secret = spread
-        .replace(
-            "skin Derived(v: Bool)",
-            "type Flag = Secret<Bool>\nskin Derived(v: Flag)",
-        )
-        .replace("row(skin: Derived(v: true))", "row");
-    let out = rejected(&secret, "E501");
-    assert!(
-        out.diagnostics
-            .iter()
-            .any(|d| d.code == "E501" && d.message.contains("skin selector")),
-        "{:?}",
-        out.diagnostics
-    );
     for (args, code, message) in [
         ("x: true, x: false", "E207", "duplicate"),
         ("", "E416", "missing"),

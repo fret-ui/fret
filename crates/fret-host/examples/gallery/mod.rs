@@ -8134,7 +8134,7 @@ export component Story() {
             import { PasswordInput } from "@fret_ui/app"
             action submit() = "audit.submit"
             export component PasswordAudit() {
-                state password: Secret<String> = ""
+                state password: String = ""
                 PasswordInput(value <=> password, label: "Preview password", error: "Password is required", show_submit: true) {
                     on submit => emit submit()
                 }

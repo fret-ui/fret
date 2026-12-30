@@ -105,12 +105,7 @@ fn commit_only_does_not_clone_or_allocate_before_commit() {
     let mut target = "domain value with heap storage".repeat(128);
     let path = DataStore::new().path("text");
     for phase in [EditPhase::Begin, EditPhase::Live, EditPhase::Cancel] {
-        let ctx = WriteContext::new(
-            phase,
-            SeatId::default(),
-            TransactionId(1),
-            ValueTaint::Public,
-        );
+        let ctx = WriteContext::new(phase, SeatId::default(), TransactionId(1));
         let mut backend = UnusedBackend;
         let bytes = allocation_counter::measure(|| {
             let token = SettleToken::new(
@@ -161,24 +156,6 @@ fn writes_existing_nested_leaf_and_rejects_stale_indices() {
         })
     );
     assert_eq!(store.revision(path), Some(revision));
-}
-
-#[test]
-fn secret_wrappers_mask_formatting() {
-    let secret = Secret::new("secret contents".to_owned());
-    let borrowed = SecretStr::new(secret.expose_secret());
-    assert_eq!(
-        format!("{secret:?} {secret}"),
-        "Secret(••••••) Secret(••••••)"
-    );
-    assert_eq!(
-        format!("{borrowed:?} {borrowed}"),
-        "Secret(••••••) Secret(••••••)"
-    );
-    assert!(std::ptr::eq(
-        borrowed.expose_secret(),
-        secret.expose_secret().as_str()
-    ));
 }
 
 #[derive(Default)]
@@ -239,14 +216,7 @@ fn gesture_batches_commit_once_cancel_or_reject_both_fields() {
         (2, Cancel, [9, 10]),
         (3, Commit, [11, -1]),
     ] {
-        let context = |phase| {
-            WriteContext::new(
-                phase,
-                SeatId::default(),
-                TransactionId(id),
-                ValueTaint::Public,
-            )
-        };
+        let context = |phase| WriteContext::new(phase, SeatId::default(), TransactionId(id));
         let before = host.committed;
         assert_eq!(
             context(Begin).dispatch_transaction(&mut host, |_| unreachable!()),
@@ -303,8 +273,7 @@ fn with_edit<R>(
         source_kind: Default::default(),
         reason: Default::default(),
     };
-    let ctx =
-        WriteContext::new(phase, SeatId::PRIMARY, tx, ValueTaint::Public).with_edit_key(&action);
+    let ctx = WriteContext::new(phase, SeatId::PRIMARY, tx).with_edit_key(&action);
     assert_eq!(ctx.surface(), Some(surface));
     test(ctx)
 }

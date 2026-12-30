@@ -281,6 +281,10 @@ pub(crate) fn controller_cases(name: &str) -> Option<&'static [&'static str]> {
 }
 
 impl Controller {
+    pub(crate) fn is_text_editor_tag(tag: &str) -> bool {
+        Self::for_tag(tag) == Some(Self::TextEdit)
+    }
+
     pub(crate) fn for_node_tag(tag: &str) -> Option<Self> {
         if tag.contains("::") || tag.bytes().any(|byte| byte.is_ascii_uppercase()) {
             return None;

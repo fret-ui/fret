@@ -5,7 +5,7 @@ import { Model as PublicModel } from "./contracts-external.fret"
 
 extern readonly energy: Number = "hud.energy"
 extern gain: Number = "hud.gain"
-extern readonly secret token: String = "hud.token"
+extern readonly token: String = "hud.token"
 extern model: PublicModel<Span>
 action acknowledge() = "hud.acknowledge"
 action resize(width: Span, count: Int)

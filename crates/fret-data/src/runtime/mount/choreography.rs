@@ -13,8 +13,8 @@ use fret_core::{
     input::{ActionInterner, CueSpec, HapticKind},
 };
 use fret_loader::{
-    NominalTypeKind, TAINT_PUBLIC, TY_ASSET_CUE_ID, TY_BOOL_ID, TY_DURATION_ID, TY_INT_ID,
-    TY_NUMBER_ID, TY_U64_ID, resolve_choreography,
+    NominalTypeKind, TY_ASSET_CUE_ID, TY_BOOL_ID, TY_DURATION_ID, TY_INT_ID, TY_NUMBER_ID,
+    TY_U64_ID, resolve_choreography,
 };
 use rustc_hash::FxHashMap;
 use slotmap::Key;
@@ -315,7 +315,7 @@ impl MountedBundle {
                     .bundle
                     .program
                     .dag(observer)
-                    .filter(|dag| dag.owner == owner.id && dag.taint == TAINT_PUBLIC)
+                    .filter(|dag| dag.owner == owner.id)
                     .ok_or(rom::INVALID)?;
                 let ty = dag.result_ty;
                 let count = if ty == TY_BOOL_ID {
@@ -540,9 +540,10 @@ impl MountedBundle {
         tree: &mut UiTree,
     ) -> Result<CueSpec, BundleError> {
         let verify = |id, accepted: &[u16]| {
-            self.bundle.program.dag(id).is_some_and(|dag| {
-                dag.owner == owner && dag.taint == TAINT_PUBLIC && accepted.contains(&dag.result_ty)
-            })
+            self.bundle
+                .program
+                .dag(id)
+                .is_some_and(|dag| dag.owner == owner && accepted.contains(&dag.result_ty))
         };
         if !verify(cue, &[TY_ASSET_CUE_ID])
             || (haptic != NO_REF && !verify(haptic, &[TY_U64_ID]))
@@ -606,9 +607,7 @@ impl MountedBundle {
         self.bundle
             .program
             .dag(dag)
-            .filter(|dag| {
-                dag.owner == owner && dag.result_ty == TY_DURATION_ID && dag.taint == TAINT_PUBLIC
-            })
+            .filter(|dag| dag.owner == owner && dag.result_ty == TY_DURATION_ID)
             .ok_or(rom::INVALID)?;
         let ms = vm::evaluate_with(&self.bundle.program, dag, input, tree, |value, _| {
             value.value().as_f64()
@@ -715,7 +714,7 @@ impl Declaration {
                 value
                     .as_bool()
                     .map(u64::from)
-                    .or_else(|| value.to_owned_value(tree, false).ok()?.as_u64())
+                    .or_else(|| value.to_owned_value(tree).ok()?.as_u64())
             },
         )
         .ok()??;

@@ -554,18 +554,6 @@ fn wire_structure() {
     check(&build(33), Some("E205"));
 }
 #[test]
-fn slot_secrets_are_lexical() {
-    let src = r#"component Tip(value: Secret<String>){row(color: #000,bg: #fff) {slot label(data: value)}} export component App(value: Secret<String>){Tip(value: value){fill label(data: s){text(s,w: 80dp, truncate: true,color: .inherit)}}}"#;
-    check(src, None);
-    check(
-        &src.replace(
-            "text(s,w: 80dp, truncate: true,color: .inherit)",
-            "if s == s {row}",
-        ),
-        Some("E501"),
-    );
-}
-#[test]
 fn host_branches_and_resets() {
     let src = "component Host(flag: Bool){stack &base @portal_host(space: .local, clip: .panel, modal: .local){if flag {row @portal(to: &base){row {slot label}}} else {row {slot label}}}} export component App(){Host(flag:true){fill label{row}}}";
     check(src, None);
@@ -573,7 +561,6 @@ fn host_branches_and_resets() {
     let owner = db.module_scope(f).unwrap().resolve("Host").unwrap().owner;
     let summary = db.component_summary(owner).unwrap();
     let surface = &summary.slot_surface_contracts["label"];
-    assert_eq!(surface.taint_origin, owner);
     assert_eq!(surface.lexical_theme, owner);
     let branches = surface.rendered.branches().unwrap();
     assert_eq!(branches.len(), 2);
@@ -591,12 +578,10 @@ export component App(flag: Bool){
     else { B(){export slot {caption = title}; export on changed = change} }
 }"#;
     check(src, None);
-    for ty in ["Secret<Bool>", "String"] {
-        check(
-            &src.replace("change(value: Bool)", &format!("change(value: {ty})")),
-            Some("E408"),
-        );
-    }
+    check(
+        &src.replace("change(value: Bool)", "change(value: String)"),
+        Some("E408"),
+    );
     check(
         &src.replace("caption = title", "caption = title, caption = title"),
         Some("E410"),

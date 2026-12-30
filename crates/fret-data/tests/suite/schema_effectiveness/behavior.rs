@@ -71,12 +71,12 @@ export component Main() {
 fn secret_text_redacts_semantics_but_keeps_public_relations() {
     let bundle = FretBundle::compile_single_module(
         r#"@fret(1)
-extern readonly pin: Secret<String> = "pin"
+extern readonly pin: String = "pin"
 export component Main() {
     col {
         text &caption("PIN")
         text &hint("Enter the assigned PIN")
-        text &private(pin, w: 96px, h: 22px)
+        text_input &private(value: pin, secret: true, w: 96px, h: 22px)
     }
 }
 "#,
@@ -143,12 +143,26 @@ export component Main() {
     );
     scene.layout();
     let bounds = scene.tree.bounds(private).unwrap();
-    assert_eq!(scene.tree.text_content(private).unwrap().as_str(), "••••");
+    assert!(scene.tree.secret_text(private));
+    assert_eq!(scene.tree.text_content(private).unwrap().as_str(), "");
+    assert_eq!(scene.tree.text_edit(private).unwrap().draft(), "1234");
+    assert!(
+        scene
+            .tree
+            .text_edit(private)
+            .unwrap()
+            .config()
+            .is_none_or(|config| !config.reveal_masked)
+    );
 
     scene.set("pin", "Longer secret with different glyphs");
     scene.layout();
     assert_eq!(scene.tree.bounds(private), Some(bounds));
-    assert_eq!(scene.tree.text_content(private).unwrap().as_str(), "••••");
+    assert_eq!(scene.tree.text_content(private).unwrap().as_str(), "");
+    assert_eq!(
+        scene.tree.text_edit(private).unwrap().draft(),
+        "Longer secret with different glyphs"
+    );
     assert!(scene.store.public_value(pin).is_none());
     assert!(scene.mount.node_write_binding(private, "value").is_none());
 }

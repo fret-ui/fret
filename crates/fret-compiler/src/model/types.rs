@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use fret_loader::*;
 
-use super::Taint;
 use crate::Blake3Hasher;
 
 pub(crate) type Ty = u16;
@@ -36,7 +35,6 @@ pub(crate) struct Nominal {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum TypeError {
     Unknown,
-    NestedSecret,
     Capacity,
 }
 
@@ -166,7 +164,6 @@ impl Types {
                                 .map_or_else(String::new, |(_, ty)| link(*ty)),
                         ),
                         NominalTypeKind::List => Type::List(element()),
-                        NominalTypeKind::SecretWrap => Type::Secret(element()),
                         NominalTypeKind::Tuple => {
                             Type::Tuple(entry.members.iter().map(|(_, ty)| link(*ty)).collect())
                         }
@@ -229,7 +226,6 @@ impl Types {
             let (prefix, suffix) = match nominal.kind {
                 NominalTypeKind::KeyedTable => ("KeyedTable<", ">"),
                 NominalTypeKind::List => ("List<", ">"),
-                NominalTypeKind::SecretWrap => ("Secret<", ">"),
                 NominalTypeKind::Tuple => ("(", ")"),
                 NominalTypeKind::Enum if enum_layout => {
                     label.push_str("enum ");
@@ -406,32 +402,6 @@ impl Types {
         )
     }
 
-    pub(crate) fn secret(&mut self, inner: Ty) -> Result<Ty, TypeError> {
-        if self.secret_inner(inner).is_some() {
-            return Err(TypeError::NestedSecret);
-        }
-        self.anonymous(NominalTypeKind::SecretWrap, vec![(String::new(), inner)])
-    }
-
-    pub(crate) fn lift(&mut self, ty: Ty) -> Result<Ty, TypeError> {
-        if let Some(inner) = self.secret_inner(ty) {
-            if optional(ty) {
-                self.secret(nullable(inner))
-            } else {
-                Ok(ty)
-            }
-        } else {
-            self.secret(ty)
-        }
-    }
-
-    pub(crate) fn secret_inner(&self, ty: Ty) -> Option<Ty> {
-        let nominal = self.get(ty)?;
-        (nominal.kind == NominalTypeKind::SecretWrap)
-            .then(|| nominal.members.first().map(|pair| pair.1))
-            .flatten()
-    }
-
     pub(crate) fn list_elem(&self, ty: Ty) -> Option<Ty> {
         let nominal = self.get(ty)?;
         let first = nominal.members.first()?.1;
@@ -472,25 +442,6 @@ impl Types {
             .find(|(_, (n, _))| n == variant)?;
         let index = u16::try_from(index).ok()?;
         Some((index, (!nominal.units.contains(&index)).then_some(*ty)))
-    }
-
-    pub(crate) fn taint(&self, ty: Ty) -> Taint {
-        if self.secret_inner(ty).is_some() && !optional(ty) {
-            return Taint::OuterSecret;
-        }
-        let mut visited = BTreeSet::new();
-        let mut work = vec![ty];
-        while let Some(ty) = work.pop() {
-            if visited.insert(base(ty))
-                && let Some(nominal) = self.get(ty)
-            {
-                if nominal.kind == NominalTypeKind::SecretWrap {
-                    return Taint::ContainsSecret;
-                }
-                work.extend(nominal.members.iter().map(|pair| pair.1));
-            }
-        }
-        Taint::Public
     }
 
     pub(crate) fn prelude_enum(&mut self, name: &str) -> Result<Ty, TypeError> {
@@ -681,50 +632,25 @@ impl Types {
         role: BundleRole,
         selected: &[bool],
     ) -> Result<EncodedTypes, LoadError> {
-        let mut parents = vec![Vec::new(); self.entries.len()];
         let mut unboxed_parents = vec![Vec::new(); self.entries.len()];
         let mut pending = vec![0usize; self.entries.len()];
-        let mut inherent = vec![TAINT_PUBLIC; self.entries.len()];
-        let mut tainted = VecDeque::new();
         for (i, entry) in self
             .entries
             .iter()
             .enumerate()
             .filter(|(i, _)| selected.get(*i) == Some(&true))
         {
-            if entry.kind == NominalTypeKind::SecretWrap {
-                *inherent
-                    .get_mut(i)
-                    .ok_or(LoadError::InvalidHeaderOrDigest)? = TAINT_OUTER_SECRET;
-                tainted.push_back(i);
-            }
             for (_, ty) in &entry.members {
                 if let Some(child) = base(*ty)
                     .checked_sub(FIRST_NOMINAL_TYPE_ID)
                     .map(usize::from)
+                    && entry.kind != NominalTypeKind::List
                 {
-                    parents
+                    unboxed_parents
                         .get_mut(child)
                         .ok_or(LoadError::InvalidHeaderOrDigest)?
                         .push(i);
-                    if entry.kind != NominalTypeKind::List {
-                        unboxed_parents
-                            .get_mut(child)
-                            .ok_or(LoadError::InvalidHeaderOrDigest)?
-                            .push(i);
-                        *pending.get_mut(i).ok_or(LoadError::InvalidHeaderOrDigest)? += 1;
-                    }
-                }
-            }
-        }
-        while let Some(child) = tainted.pop_front() {
-            for &parent in parents.get(child).ok_or(LoadError::InvalidHeaderOrDigest)? {
-                let t = inherent
-                    .get_mut(parent)
-                    .ok_or(LoadError::InvalidHeaderOrDigest)?;
-                if *t == TAINT_PUBLIC {
-                    *t = TAINT_CONTAINS_SECRET;
-                    tainted.push_back(parent);
+                    *pending.get_mut(i).ok_or(LoadError::InvalidHeaderOrDigest)? += 1;
                 }
             }
         }
@@ -761,7 +687,6 @@ impl Types {
             headers: Vec::new(),
             children: Vec::new(),
             units: Vec::new(),
-            secrets: BTreeMap::new(),
         };
         for i in order {
             let entry = self
@@ -773,14 +698,8 @@ impl Types {
                 .iter()
                 .map(|pair| encoded.id(pair.1).ok_or(LoadError::InvalidHeaderOrDigest))
                 .collect::<Result<Vec<_>, _>>()?;
-            if entry.kind == NominalTypeKind::SecretWrap {
-                let inner = *children.first().ok_or(LoadError::InvalidHeaderOrDigest)?;
-                let outer = *encoded.ids.get(i).ok_or(LoadError::InvalidHeaderOrDigest)?;
-                encoded.secrets.insert(inner, outer);
-            }
             encoded.headers.push(NominalTypeHeader {
                 kind: entry.kind,
-                declared_taint: *inherent.get(i).ok_or(LoadError::InvalidHeaderOrDigest)?,
                 child_offset: u32::try_from(encoded.children.len())
                     .map_err(|_| LoadError::QuotaExceededFailClosed)?,
                 child_count: u16::try_from(children.len())
@@ -814,7 +733,6 @@ pub(crate) struct EncodedTypes {
     pub(crate) headers: Vec<NominalTypeHeader>,
     pub(crate) children: Vec<Ty>,
     pub(crate) units: Vec<BTreeSet<u16>>,
-    secrets: BTreeMap<Ty, Ty>,
 }
 
 impl EncodedTypes {
@@ -833,12 +751,6 @@ impl EncodedTypes {
 
     pub(crate) fn kind(&self, id: Ty) -> Option<NominalTypeKind> {
         Some(self.header(id)?.kind)
-    }
-    pub(crate) fn inherent(&self, id: Ty) -> Option<u8> {
-        Some(self.header(id)?.declared_taint)
-    }
-    pub(crate) fn taint(&self, id: Ty) -> Option<u8> {
-        taint_of_type_id(id, &|id| self.inherent(id))
     }
     pub(crate) fn slot_count(&self, id: Ty) -> Option<u16> {
         Some(self.header(id)?.child_count)
@@ -864,18 +776,8 @@ impl EncodedTypes {
             .copied()
     }
 
-    pub(crate) fn secret_inner(&self, id: Ty) -> Option<Ty> {
-        (self.kind(id)? == NominalTypeKind::SecretWrap)
-            .then(|| self.child(id, 0))
-            .flatten()
-    }
-
-    pub(crate) fn secret_of(&self, inner: Ty) -> Option<Ty> {
-        self.secrets.get(&inner).copied()
-    }
-
     pub(crate) fn coarse(&self, id: Ty) -> Option<u8> {
-        let ty = base(self.secret_inner(id).unwrap_or(id));
+        let ty = base(id);
         builtin_coarse_ty(ty).or_else(|| {
             self.kind(ty).map(|kind| {
                 if kind == NominalTypeKind::Enum {

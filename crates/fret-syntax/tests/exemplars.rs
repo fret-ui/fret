@@ -230,18 +230,7 @@ fn inventory_transfer_mod_and_secret_type() {
         .unwrap()
         .type_expr()
         .unwrap();
-    assert_eq!(lobby_type.name().unwrap().syntax().text(), "Secret");
-    assert_eq!(
-        lobby_type
-            .arguments()
-            .unwrap()
-            .types()
-            .next()
-            .unwrap()
-            .syntax()
-            .text(),
-        "String"
-    );
+    assert_eq!(lobby_type.name().unwrap().syntax().text(), "String");
 }
 
 #[test]

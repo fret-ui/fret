@@ -11,7 +11,7 @@ use fret_core::{
     text::{EnterKeyHint, ImePurpose, InputMode, TextEditConfig},
 };
 use fret_loader::{
-    MountProfile, TAINT_PUBLIC, blake3_64,
+    MountProfile, blake3_64,
     schema::{
         AnchorKeyword, BorderStyleKeyword, BuiltinProp, PixelSnapKeyword, SamplingKeyword,
         ScrollAxisKeyword, border_edge_record, insets_record, scroll_bounce_record,
@@ -104,8 +104,8 @@ fn transparent_ink(binding: Option<Binding>, value: vm::ValueRef<'_>) -> bool {
 
 pub(in crate::runtime::mount) fn text_editor_config(symbol: &str) -> Option<TextEditConfig> {
     let multiline = match symbol {
-        "text_input" | "TextInput" => false,
-        "text_area" | "TextArea" => true,
+        "text_input" | "TextInput" | "text-input" => false,
+        "text_area" | "TextArea" | "text-area" => true,
         _ => return None,
     };
     Some(TextEditConfig::default().with(|config| config.multiline = multiline))
@@ -1693,8 +1693,7 @@ pub(in crate::runtime::mount) fn validate_override(
             else {
                 return Err(fret_loader::LoadError::ModPolicyOrBoundsViolation.into());
             };
-            if binding.taint != TAINT_PUBLIC
-                || prop.mod_caps() & !entry.caps != 0
+            if prop.mod_caps() & !entry.caps != 0
                 || (matches!(prop, BuiltinProp::BackdropBlur | BuiltinProp::FilterBlur)
                     && profile.max_mod_blur_radius_dp == 0.0)
             {

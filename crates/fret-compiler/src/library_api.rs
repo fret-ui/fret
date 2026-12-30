@@ -572,7 +572,6 @@ impl Diff<'_> {
                 (Parameter(a), Parameter(b)) if a == b => {}
                 (Option(a), Option(b))
                 | (List(a), List(b))
-                | (Secret(a), Secret(b))
                 | (VirtualAdapter(a), VirtualAdapter(b)) => pending.push((a, b)),
                 (KeyedTable(k, v), KeyedTable(nk, nv)) => {
                     pending.push((k, nk));

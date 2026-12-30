@@ -178,7 +178,7 @@ export component Main() { rich_text(input_prompt(accept)) }
 }
 
 #[test]
-fn localization_catalog_accepts_public_arguments_and_rejects_secret_arguments() {
+fn localization_catalog_accepts_public_arguments_and_revokes_secret_paths() {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let label = store.path("host.label");
@@ -186,26 +186,10 @@ fn localization_catalog_accepts_public_arguments_and_rejects_secret_arguments() 
 extern readonly label: String = "host.label"
 export component Main() { text(f"[{t("title", args: {label: label})}]") }
 "#;
-    let mut fs = fret_compiler::MemoryPackageFs::new();
-    fs.insert_text("fret.toml", "[package]\nname = 'localized'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n[i18n]\ncanonical = 'locales/en.ftl'\n");
-    fs.insert_text("locales/en.ftl", "title = { $label }\n");
-    fs.insert_text(
-        "main.fret",
-        source.replace("label: String", "secret label: String"),
-    );
-    let rejected = fret_compiler::compile_package(&fs, "", None, &Default::default());
-    assert!(rejected.fretb.is_none());
-    assert!(
-        rejected
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == "E501")
-    );
-
     let at_limit = "é".repeat(24);
     assert!(store.set(label, UiValue::Str(at_limit.clone().into())));
     let bundle = localized_bundle(source, "title = { $label }\n", "title = { $label }\n");
-    let mounted = bundle
+    let mut mounted = bundle
         .mount(
             "Main",
             &mut tree,
@@ -218,6 +202,9 @@ export component Main() { text(f"[{t("title", args: {label: label})}]") }
         tree.text_content(id).unwrap().as_str(),
         format!("[{at_limit}]")
     );
+    assert!(store.set_privacy(label, fret_data::PathPrivacy::Secret));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.text_content(id).unwrap().as_str(), "");
 }
 
 #[test]

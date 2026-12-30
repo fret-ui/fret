@@ -199,7 +199,7 @@ export struct OptionItem {
 
 export struct AccountDraft {
     username: String
-    api_token: Secret<String>
+    api_token: String
 }
 
 tokens OptionStackTokens as opt {

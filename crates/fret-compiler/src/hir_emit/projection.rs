@@ -383,10 +383,6 @@ impl Image {
                     let t = frame.child((*t, depth + 1)).await?;
                     frame.types.list(t).map_err(|_| CAP)?
                 }
-                TypeKind::Secret(t) => {
-                    let t = frame.child((*t, depth + 1)).await?;
-                    frame.types.secret(t).map_err(|_| INVALID)?
-                }
                 TypeKind::Tuple(ts) => {
                     let mut members = Vec::with_capacity(ts.len());
                     for &t in ts.iter() {
@@ -579,15 +575,9 @@ impl Image {
                                     crate::model::wire_layout::wire_layout(&self.types, t, 0)
                                 })
                                 .map_or(0, |v| v.0),
-                            flags: if ty
-                                .is_some_and(|t| self.types.taint(t) != crate::model::Taint::Public)
-                            {
-                                ACTION_FLAG_HAS_SECRET_FIELD
-                            } else {
-                                0
-                            },
+                            flags: 0,
                         };
-                        if let Some(ty) = ty.filter(|_| desc.flags == 0) {
+                        if let Some(ty) = ty {
                             self.bus.action_types.insert(m.host_key.clone(), ty);
                         }
                         if self.bus.actions.insert(m.host_key.clone(), desc).is_some() {
@@ -789,15 +779,11 @@ impl Image {
         if let Some(wrap) = wrap {
             self.controllers.insert(origin, wrap.path.clone());
             let mut hash = crate::Blake3Hasher::new();
-            let mut flags = 0;
             for (n, (ty, writable)) in params {
                 hash.update(&count(n.len())?.to_le_bytes());
                 hash.update(n.as_bytes());
                 hash.update(&self.types.abi_hash(ty).to_le_bytes());
                 hash.update(&[u8::from(writable)]);
-                if self.types.taint(ty) != crate::model::Taint::Public {
-                    flags |= CONTROL_WRAP_FLAG_ACCEPTS_SECRET;
-                }
             }
             let protocol_hash = u64::from_le_bytes(
                 hash.finalize()
@@ -825,7 +811,7 @@ impl Image {
                         controller_tag_hash: 0,
                         protocol_hash,
                         tag_id: 0,
-                        flags,
+                        flags: 0,
                     },
                 );
         }
@@ -1251,11 +1237,6 @@ impl Image {
                         value = r
                             .resolve_hir_type(sym.owner, decl, t, &BTreeMap::new())
                             .ok();
-                        if fields.iter().any(
-                            |s| matches!(*s,HirStmt::Modifier(k) if decl.text(k)==Some("secret")),
-                        ) {
-                            value = value.and_then(|ty| r.types.secret(ty).ok());
-                        }
                     }
                 }
                 // Infer T from the writable leaf, e.g. rows[i].number_value,
@@ -1526,13 +1507,7 @@ impl Image {
             }
         }
         for (key, (origin, member, m, b, stmts)) in slots {
-            let mut ty = self.field_type(i, r, origin, b, stmts)?;
-            if stmts
-                .iter()
-                .any(|s| matches!(s, HirStmt::Modifier(k) if b.text(*k) == Some("secret")))
-            {
-                ty = self.types.secret(ty).map_err(|_| INVALID)?;
-            }
+            let ty = self.field_type(i, r, origin, b, stmts)?;
             self.externs
                 .insert(key, (origin, member, m.name.clone(), m.readonly, ty));
         }
@@ -1659,8 +1634,8 @@ fn writable_type(
                     _ => None,
                 })?;
                 for member in name.split('.') {
-                    let (_, child) = types.field(types.secret_inner(ty).unwrap_or(ty), member)?;
-                    ty = sema::TaintFirewall::project_field_type(types, ty, child).ok()?;
+                    let (_, child) = types.field(ty, member)?;
+                    ty = child;
                 }
             }
             _ => {}

@@ -80,7 +80,7 @@ pub struct HostBusNamespaces {
 }
 
 impl HostBusNamespaces {
-    /// Namespaced externs, including readonly and secret slots.
+    /// Namespaced externs, including readonly slots.
     pub fn externs(&self) -> &BTreeMap<String, HostBusMember> {
         &self.externs
     }
@@ -495,8 +495,6 @@ pub enum PublicType {
     List(String),
     /// A nullable union.
     Option(String),
-    /// An opaque secret envelope.
-    Secret(String),
     /// A virtual adapter over rows of one type.
     VirtualAdapter(String),
     /// Public key and value type links.
@@ -533,7 +531,6 @@ impl PublicType {
             Self::Tuple(fields) => (b"tuple", fields.iter().map(String::as_str).collect()),
             Self::List(item) => (b"list", vec![item]),
             Self::Option(item) => (b"option", vec![item]),
-            Self::Secret(item) => (b"secret", vec![item]),
             Self::KeyedTable(k, v) => (b"keyed_table", vec![k, v]),
             Self::VirtualAdapter(item) => (b"virtual_adapter", vec![item]),
         };
