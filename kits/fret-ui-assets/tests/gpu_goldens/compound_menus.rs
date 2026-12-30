@@ -390,9 +390,7 @@ fn keyed(ui: &FretTester, key: &str) -> NodeId {
 
 fn wrapped_button(ui: &FretTester, key: &str) -> NodeId {
     let outer = keyed(ui, key);
-    ui.tree
-        .find_by_key(outer, "button")
-        .unwrap_or_else(|| panic!("wrapped Button `{key}` must contain inner PressButton trigger"))
+    ui.tree.find_by_key(outer, "button").unwrap_or(outer)
 }
 
 fn center_of(ui: &FretTester, key: &str) -> [f32; 2] {

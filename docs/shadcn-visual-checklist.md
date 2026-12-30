@@ -44,12 +44,12 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 
 ## Wave 1 — Core Leaf Primitives & Containers
 
-- [ ] **`Separator` (`separator.fret`)**
-- [ ] **`Kbd` / `KbdSequence` (`kbd.fret`)**
-- [ ] **`Badge` / `StatusIcon` (`badge.fret`)**
-- [ ] **`Skeleton` (`skeleton.fret`)**
-- [ ] **`ButtonGroup` (`button_group.fret`)** — Migrate to pure `@item_group`.
-- [ ] **`ScrollArea` (`scroll_area.fret`)**
+- [x] **`Separator` (`separator.fret`)** — Single-node flattened unlabeled hairline (`border.default` `#E5E5E5`/`#2E2E2E`, HC `border.strong`), flex cross-axis `.fill` stretch matching Nova `self-stretch` + `shrink-0`, `...root` `Props<Surface, A11y>` ordering fix preserving caller `a11y_label` & semantic colors, verified real-GPU Light/Dark/HC/RTL/2× PNGs.
+- [x] **`Kbd` / `KbdSequence` (`kbd.fret`)** — Nova `20×20dp` (`1.25rem`) square-minimum keycap (`font_weight: 500`), `KbdGroup` + custom icon/text `slot` via `has_slot()`, inverted Tooltip keycap styling with softened active chord prefix & HC 21:1 swap, physical LTR island in RTL, verified real-GPU Light/Dark/HC/RTL/2× PNGs.
+- [x] **`Badge` / `StatusIcon` (`badge.fret`)** — Nova `BadgeVariant` (`Default`, `Secondary`, soft `Destructive`, `Outline`, `Ghost`) & `BadgeSize` (`Sm`, `Default` `20dp`/`1.25rem`, `Lg`), `pill: true` true semicircular ends (`corner_smoothing: 0.0`) degrading cleanly to `0dp` under `radius_sharp`, `slot prefix`/`slot`/`slot suffix` with `has_slot()` ornament edge tightening, `font_numeric: .tabular`, `StatusIcon` optical stroke scaling & `a11y_label` forwarding fix, verified real-GPU Light/Dark/HC/RTL/2×/Pine/Brand/Sharp PNGs.
+- [x] **`Skeleton` (`skeleton.fret`)** — Nova `SkeletonShape` (`Default`, `Text`, `Circle`, `Card`) + `round` pill override (`corner_smoothing: 0.0`), `#EDEDED`/`#2A2A2A` adaptive contrast legible over Card & CardFooter, HC `1px #FFFFFF` border, opt-in `label` (`role: .status`, `aria_busy: true`) & `animated: false` `WakeDemand::Parked`, Tier-1 opacity pulse paused under `.reduced_motion`/`.high_contrast`, verified real-GPU PNGs.
+- [x] **`ButtonGroup` (`button_group.fret`)** — Migrated to pure `@item_group` (zero `-1px` margins, zero outer clip/border/shadow), added Nova `ButtonGroupText` & auto-perpendicular `ButtonGroupSeparator`, removed `Button`'s wrapper `frame` via branched single-root `...root` forwarding (`DSL-04`), unified HC focus ring offset to `button_offset` (`1px`), verified real-GPU Light/Dark/HC/RTL/2×/Focus PNGs + `p87_button_group` GPU goldens.
+- [x] **`ScrollArea` (`scroll_area.fret`)** — Nova `10dp` track + `6dp` `rounded-full` neutral thumb (`track_size` / `thumb_size` configurable), `T20` `Layout - pad` viewport partition, `slot viewport` / `slot empty`, dual-axis `corner`, `export skin` (`ScrollViewportSkin`/`ScrollTrackSkin`/`ScrollThumbSkin`) + `Skin<Paint, Motion>` on tracks/thumbs, viewport focus ring painted above opaque scrolled content via CSS-compliant post-child inset outline (`CORE-02`), verified real-GPU Light/Dark/HC/RTL/2×/Focus PNGs + `scroll_feedback` GPU goldens.
 - [ ] **`Avatar` suite (`avatar.fret`)**
 - [ ] **`Progress` / `ProgressBar` / `Spinner` / `Meter` / `SparkBar` / `CapacityMeter` (`progress.fret`)**
 - [ ] **`Alert` / `AlertRoot`..`AlertAction` (`alert.fret`)**

@@ -5,31 +5,75 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
+export enum SkeletonShape { Default, Text, Circle, Card }
+
 keyframes skeleton_pulse { from { opacity: 1.0 } to { opacity: 0.5 } }
+
+export skin SkeletonSkin(
+    shape: SkeletonShape = .Default,
+    round: Bool = false,
+    animated: Bool = true,
+) {
+    let pill = round || shape == .Circle
+    let pill_radius = radii::radius_md() == 0dp ? 0dp : radii::radius_pill()
+    w: 100%
+    h: $AppDensityTokens.control.height
+    bg: mix_color(
+        $AppTokens.surface.elevated,
+        $AppTokens.surface.dark ? $AppTokens.surface.hover : $AppTokens.surface.track,
+        0.5,
+    )
+    bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
+    radius: pill ? pill_radius : match shape {
+        .Text => radii::radius_sm(),
+        .Card => radii::radius_xl(),
+        _ => radii::radius_md(),
+    }
+    corner_smoothing: pill ? 0.0 : radii::radius_smoothing()
+    match shape {
+        .Default => {},
+        .Text => {
+            h: 1rem
+        },
+        .Circle => {
+            w: $AppTokens.avatar.size
+            h: $AppTokens.avatar.size
+        },
+        .Card => {
+            h: 120dp
+        },
+    }
+    when .high_contrast {
+        bg: $AppTokens.surface.elevated
+        border: { width: 1px, color: $AppTokens.border.strong }
+    }
+    when animated && !.reduced_motion && !.high_contrast {
+        @animation(
+            frames: skeleton_pulse,
+            duration: $AppTokens.motion.skeleton_pulse,
+            iterations: .infinite,
+            direction: .alternate,
+            track: "skeleton.pulse",
+            curve: .cubic_bezier(0.4, 0.0, 0.6, 1.0),
+        )
+    }
+}
 
 export component Skeleton(
     round: Bool = false,
-    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+    shape: SkeletonShape = .Default,
+    animated: Bool = true,
+    label: String = "",
+    ...root: Props<Surface, A11y>,
 ) {
+    let semantic = label != ""
     frame(
-        w: 100%,
-        h: $AppDensityTokens.control.height,
-        radius: round ? (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()) : radii::radius_md(),
-        bg: $AppTokens.surface.elevated,
-        ...root,
+        skin: SkeletonSkin(shape: shape, round: round, animated: animated),
         hit: .none,
-        a11y: .decorative,
-    ) as export part root: Skin<Paint> {
-        when .high_contrast { border: { width: 1px, color: $AppTokens.border.strong } }
-        when !.reduced_motion && !.high_contrast {
-            @animation(
-                frames: skeleton_pulse,
-                duration: $AppTokens.motion.skeleton_pulse,
-                iterations: .infinite,
-                direction: .alternate,
-                track: "skeleton.pulse",
-                curve: .cubic_bezier(0.4, 0.0, 0.6, 1.0),
-            )
-        }
-    }
+        a11y: semantic ? .auto : .decorative,
+        role: semantic ? .status : .auto,
+        a11y_label: semantic ? label : null,
+        aria_busy: semantic,
+        ...root,
+    ) as export part root: Skin<Paint>
 }

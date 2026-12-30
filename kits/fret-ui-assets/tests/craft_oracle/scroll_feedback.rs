@@ -151,9 +151,9 @@ export component Scene() {
             let mut tip = center;
             let ends = axis_edges(rect, axis);
             tip[axis] = if axis == 0 && direction == Direction::Rtl {
-                ends[0] + 3.0
+                ends[0] + 5.0
             } else {
-                ends[1] - 4.0
+                ends[1] - 5.0
             };
             let sample = |[x, y]: [f32; 2]| before_focus.pixel(x as u32, y as u32).unwrap();
             assert_eq!(sample(tip), sample(center));
@@ -183,7 +183,7 @@ export component Scene() {
                     .pseudo_state(viewport)
                     .contains(PseudoState::FOCUS_VISIBLE)
             );
-            let ring = keyed(&ui, "scroll_area_focus");
+            let ring = keyed(&ui, "scroll_area_viewport");
             assert_eq!(ui.tree.parent(ring), Some(chrome));
             assert_eq!(
                 ui.tree.style(ring).unwrap().decoration.unwrap().ring_width,
@@ -758,7 +758,7 @@ export component Scene() {
     for (target, ring, content) in [
         (
             "scroll_area_viewport",
-            "scroll_area_focus",
+            "scroll_area_viewport",
             r#"ScrollArea(size: 240dp, visibility: .always) { frame(h: 600dp) }"#,
         ),
         (

@@ -121,62 +121,73 @@ export fn shortcut_keys(binding: ShortcutBinding) -> String {
 }
 
 skin KbdSkin(inverted: Bool = false, active: Bool = false) {
-    w: .fit
+    w: clamp(1.25rem, .fit, .unbounded)
+    h: clamp(1.25rem, .fit, 64dp)
     align_x: .center
     align_y: .center
-    pad_x: $AppTokens.space.xs
-    pad_y: 2dp
-    radius: radii::radius_xs()
-    bg: $AppTokens.surface.elevated
-    border: {
-        width: 1px,
-        color: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.35),
-    }
-    box_shadow: { offset_y: 1px, color: $AppTokens.shadow.overlay }
-    color: $AppTokens.text.secondary
-    text_style: $AppTokens.font.code
+    gap: $AppTokens.space.xs
+    pad_x: 0.25rem
+    pad_y: 0.125rem
+    radius: radii::radius_sm()
+    corner_smoothing: radii::radius_smoothing()
+    border: { width: 1px, color: $AppTokens.border.input }
+    text_style: $AppTokens.font.body
     font_size: $AppTokens.font.size_xs
-    when .high_contrast {
-        border_color: $AppTokens.text.primary
-        color: $AppTokens.text.primary
-        box_shadow: null
-    }
-    when active {
-        bg: brand::solid_primary()
-        border_color: brand::solid_primary()
-        color: brand::solid_ink()
-        box_shadow: null
-        when .high_contrast {
+    font_weight: 500
+    match (inverted, active) {
+        (false, false) => {
+            bg: $AppTokens.surface.elevated
+            border_color: $AppTokens.border.input
+            color: $AppTokens.text.secondary
+            when .high_contrast {
+                border_color: $AppTokens.border.strong
+                color: $AppTokens.text.primary
+            }
+        },
+        (false, true) => {
             bg: brand::solid_primary()
             border_color: brand::solid_primary()
             color: brand::solid_ink()
-            box_shadow: null
-        }
-    }
-    when inverted {
-        h: 20dp
-        pad_x: 6dp
-        pad_y: 0dp
-        radius: radii::radius_sm()
-        bg: mix_color($AppTokens.text.primary, $AppTokens.surface.overlay, 0.16)
-        border: { width: 0px, color: #00000000 }
-        box_shadow: null
-        color: $AppTokens.surface.overlay
-        when active {
-            bg: $AppTokens.surface.overlay
-            color: $AppTokens.text.primary
-        }
-        when .high_contrast {
-            bg: $AppTokens.text.primary
-            color: $AppTokens.surface.overlay
-            border: { width: 1px, color: $AppTokens.surface.overlay }
-            box_shadow: null
-            when active {
-                bg: $AppTokens.surface.overlay
-                color: $AppTokens.text.primary
-                border_color: $AppTokens.text.primary
+            when .high_contrast {
+                bg: brand::solid_primary()
+                border_color: brand::solid_primary()
+                color: brand::solid_ink()
             }
-        }
+        },
+        (true, false) => {
+            bg: mix_color(
+                $AppTokens.text.primary,
+                $AppTokens.surface.overlay,
+                $AppTokens.surface.dark ? 0.18 : 0.06,
+            )
+            bg_clip: .border_box
+            border_color: .transparent
+            color: $AppTokens.surface.overlay
+            when .high_contrast {
+                bg: $AppTokens.text.primary
+                border_color: $AppTokens.surface.overlay
+                color: $AppTokens.surface.overlay
+            }
+        },
+        (true, true) => {
+            bg: mix_color(
+                $AppTokens.text.primary,
+                $AppTokens.surface.overlay,
+                $AppTokens.surface.dark ? 0.38 : 0.12,
+            )
+            bg_clip: .border_box
+            border_color: mix_color(
+                $AppTokens.text.primary,
+                $AppTokens.surface.overlay,
+                $AppTokens.surface.dark ? 0.65 : 0.35,
+            )
+            color: $AppTokens.surface.overlay
+            when .high_contrast {
+                bg: $AppTokens.surface.overlay
+                border_color: $AppTokens.text.primary
+                color: $AppTokens.text.primary
+            }
+        },
     }
 }
 
@@ -238,7 +249,7 @@ component KbdChordLabel(
         as export part label: Skin<Paint, Typography>
 }
 
-/// A keycap for a verbatim label or a chord formatted in the presenting tree's convention.
+/// A keycap for a verbatim label, a formatted shortcut chord, or custom inline glyphs/icons.
 export component Kbd(
     label: String = t("fret-ui-app-enter"),
     accessible_label: String? = null,
@@ -255,15 +266,37 @@ export component Kbd(
     let inherited = inherited_platform ?? host_platform
     let mac = structured?.mac ?? (inherited == .MacOs)
     let resolved_platform: ShortcutPlatform = platform ?? (mac ? .MacOs : .Control)
-    frame(skin: KbdSkin(inverted: on_inverted, active: active), ...root, direction: .ltr)
-        as export part root: Skin<Paint, Typography> {
+    row(
+        skin: KbdSkin(inverted: on_inverted, active: active),
+        direction: .ltr,
+        hit: .none,
+        a11y_label: has_slot() ? accessible_label : null,
+        ...root,
+    ) as export part root: Skin<Paint, Typography> {
         provide shortcut_platform: resolved_platform
-        KbdChordLabel(
-            chord: chord,
-            structured_chord: structured?.chord,
-            label: label,
-            accessible_label: accessible_label,
-        ) as export part label = label: Skin<Paint, Typography>
+        slot {
+            KbdChordLabel(
+                chord: chord,
+                structured_chord: structured?.chord,
+                label: label,
+                accessible_label: accessible_label,
+            ) as export part label = label: Skin<Paint, Typography>
+        }
+    }
+}
+
+/// Groups related [`Kbd`] keycaps and inline separators as a physical LTR shortcut cluster.
+export component KbdGroup(
+    platform: ShortcutPlatform? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    consume shortcut_platform as inherited_platform
+    let host_platform: ShortcutPlatform = $env.shortcut_uses_command ? .MacOs : .Control
+    let resolved_platform: ShortcutPlatform = platform ?? (inherited_platform ?? host_platform)
+    row(w: .fit, align_y: .center, gap: $AppTokens.space.xs, direction: .ltr, ...root)
+        as export part root: Skin<Layout, Paint> {
+        provide shortcut_platform: resolved_platform
+        slot
     }
 }
 
@@ -279,6 +312,10 @@ fn chord_stroke_matches_prefix(
         pending == stroke_caption || pending_caption == stroke_caption
     )
     same_raw || same_caption
+}
+
+fn stroke_is_active(stroke: String, mac: Bool, pending: String?, pending_caption: String?) -> Bool {
+    chord_stroke_matches_prefix(stroke, key_chord_caption(stroke, mac), pending, pending_caption)
 }
 
 /// Adjacent keycaps for multi-stroke chords with active first-stroke highlighting.
@@ -299,54 +336,31 @@ export component KbdSequence(
     let mac = resolved_platform == .MacOs
     let pending = active_prefix ?? inherited_prefix
     let pending_caption = pending != null ? key_chord_caption(pending ?? "", mac) : null
-    row(w: .fit, align_y: .center, gap: $AppTokens.space.xs, direction: .ltr, ...root)
-        as export part root: Skin<Layout, Paint> {
-        provide shortcut_platform: resolved_platform
+    KbdGroup(platform: resolved_platform, ...root) {
+        export part root = root
         if len(strokes) == 2 {
             let first = strokes[0]
-            let second = strokes[1]
-            let first_caption = key_chord_caption(first, mac)
-            let first_active = chord_stroke_matches_prefix(
-                first,
-                first_caption,
-                pending,
-                pending_caption,
-            )
+            let first_active = stroke_is_active(first, mac, pending, pending_caption)
             Kbd(key: "first", chord: first, active: first_active, platform: resolved_platform)
-            Kbd(key: "second", chord: second, active: false, platform: resolved_platform)
+            Kbd(key: "second", chord: strokes[1], active: false, platform: resolved_platform)
         } else if len(strokes) == 3 {
             let first = strokes[0]
-            let second = strokes[1]
-            let third = strokes[2]
-            let first_caption = key_chord_caption(first, mac)
-            let first_active = chord_stroke_matches_prefix(
-                first,
-                first_caption,
-                pending,
-                pending_caption,
-            )
+            let first_active = stroke_is_active(first, mac, pending, pending_caption)
             Kbd(key: "first", chord: first, active: first_active, platform: resolved_platform)
-            Kbd(key: "second", chord: second, active: false, platform: resolved_platform)
-            Kbd(key: "third", chord: third, active: false, platform: resolved_platform)
+            Kbd(key: "second", chord: strokes[1], active: false, platform: resolved_platform)
+            Kbd(key: "third", chord: strokes[2], active: false, platform: resolved_platform)
         } else if len(strokes) > 0 {
             for stroke, index in strokes key stroke {
-                let stroke_caption = key_chord_caption(stroke, mac)
-                let is_active = index == 0 && chord_stroke_matches_prefix(
+                let is_active = index == 0 && stroke_is_active(
                     stroke,
-                    stroke_caption,
+                    mac,
                     pending,
                     pending_caption,
                 )
                 Kbd(chord: stroke, active: is_active, platform: resolved_platform)
             }
         } else if let hint = chord {
-            let hint_caption = key_chord_caption(hint, mac)
-            let is_active = chord_stroke_matches_prefix(
-                hint,
-                hint_caption,
-                pending,
-                pending_caption,
-            )
+            let is_active = stroke_is_active(hint, mac, pending, pending_caption)
             Kbd(chord: hint, active: is_active, platform: resolved_platform)
         }
     }

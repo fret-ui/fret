@@ -785,11 +785,7 @@ fn compound_overlays_visual_and_runtime_parity() {
             .tree
             .find_by_key(keyed(&ui, "cmp_dialog_root"), "dialog_trigger")
             .unwrap();
-        let open_dialog_wrap = keyed(&ui, "open_dialog_btn");
-        let open_dialog_btn = ui
-            .tree
-            .find_by_key(open_dialog_wrap, "button")
-            .expect("wrapped Button must contain inner PressButton trigger");
+        let open_dialog_btn = keyed(&ui, "open_dialog_btn");
 
         assert_eq!(ui.tree.focus_mode(dialog_trigger_wrap), FocusMode::None);
         let trigger_sem = ui.tree.semantic_node(open_dialog_btn).unwrap();

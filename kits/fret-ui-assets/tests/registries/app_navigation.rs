@@ -366,9 +366,7 @@ export component Fixture() {
     let [next] = button("Next").find(&ui.snapshot()).try_into().unwrap();
     let [page_one] = button("Page 1").find(&ui.snapshot()).try_into().unwrap();
     let status = keyed(&ui, "pagination_page");
-    let previous = ui.tree.parent(previous).unwrap();
     let page_buttons = ui.tree.parent(page_one).unwrap();
-    let next = ui.tree.parent(next).unwrap();
     assert_eq!(
         ui.tree.children(nav),
         &[previous, page_buttons, next, status]
@@ -1220,15 +1218,14 @@ export component Fixture() {
                 let row = keyed(&ui, &key);
                 let surface = ui.tree.style(row).unwrap().background;
                 assert_eq!(surface, Color::from_srgb8(base, base, base, 255), "{key}");
-                let [surface_node, hover, active] = ui.tree.children(row) else {
+                let [button, hover, active] = ui.tree.children(row) else {
                     panic!("{key}")
                 };
-                let button = &ui.tree.find_by_key(*surface_node, "button").unwrap();
                 assert_eq!(ui.tree.bounds(*button).unwrap().height, height, "{key}");
                 let button_radius = match density {
                     "compact" => 0.,
-                    "nova" => 8.,
-                    "comfortable" => 12.,
+                    "nova" => 10.,
+                    "comfortable" => 16.,
                     _ => unreachable!(),
                 };
                 assert_eq!(
@@ -1916,7 +1913,7 @@ export component Scene() {
     );
     let button = keyed(&ui, "button");
     let style = ui.tree.style(button).unwrap();
-    assert_eq!(style.corners.top_left, 12.);
+    assert_eq!(style.corners.top_left, 16.);
     assert!(
         color_contrast(
             ui.tree.node_foreground(ui.tree.children(button)[0]),

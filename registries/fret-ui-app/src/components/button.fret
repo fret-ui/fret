@@ -5,7 +5,12 @@ import "../themes/accent.fret" as brand
 
 import { InstantPressMotionSkin } from "./overlay_motion.fret"
 
-import { attached_buttons, attached_button_orientation } from "./button_group.fret"
+import {
+    JoinedHorizontalSkin,
+    JoinedVerticalSkin,
+    attached_button_orientation,
+    attached_buttons,
+} from "./button_group.fret"
 
 import { LayoutOrientation } from "./separator.fret"
 
@@ -217,11 +222,19 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         when .high_contrast {
             match variant {
                 .Solid | .DestructiveSolid => {
-                    outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus }
+                    outline: {
+                        width: $AppTokens.focus.halo_width,
+                        offset: $AppTokens.focus.button_offset,
+                        color: $AppTokens.border.focus,
+                    }
                 },
                 .Destructive => {
                     border_color: $AppTokens.status.danger
-                    outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus }
+                    outline: {
+                        width: $AppTokens.focus.halo_width,
+                        offset: $AppTokens.focus.button_offset,
+                        color: $AppTokens.border.focus,
+                    }
                 },
                 _ => {
                     border_color: $AppTokens.border.focus
@@ -294,7 +307,11 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         }
         when .high_contrast {
             border_color: $AppTokens.border.focus
-            outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus }
+            outline: {
+                width: $AppTokens.focus.halo_width,
+                offset: $AppTokens.focus.button_offset,
+                color: $AppTokens.border.focus,
+            }
         }
     }
 }
@@ -302,7 +319,7 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
 export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
     when .invalid {
         border_color: $AppTokens.status.danger
-        when .selected && .high_contrast {
+        when .selected {
             match variant {
                 .Solid => {
                     box_shadow: { inset: true, spread: 2px, color: brand::solid_ink() }
@@ -344,7 +361,11 @@ export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
                 }
                 match variant {
                     .Solid | .Outline => {
-                        outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus }
+                        outline: {
+                            width: $AppTokens.focus.halo_width,
+                            offset: $AppTokens.focus.button_offset,
+                            color: $AppTokens.border.focus,
+                        }
                     },
                     _ => {},
                 }
@@ -472,7 +493,11 @@ export skin ButtonSkin(variant: ButtonVariant = .Solid) {
                 },
             }
             when .focus_visible {
-                outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus }
+                outline: {
+                    width: $AppTokens.focus.halo_width,
+                    offset: $AppTokens.focus.button_offset,
+                    color: $AppTokens.border.focus,
+                }
             }
         }
     }
@@ -574,8 +599,6 @@ export(package) fn button_height_limit(size: ButtonSize) -> Length = match size 
     _ => 80dp,
 }
 
-context inside_button_wrapper: Bool = false
-
 fn joined_selected_stroke(variant: ButtonVariant) -> Color {
     match variant {
         .Solid | .DestructiveSolid => brand::solid_selected_edge(),
@@ -583,16 +606,9 @@ fn joined_selected_stroke(variant: ButtonVariant) -> Color {
     }
 }
 
-fn joined_focus_inner_keyline(variant: ButtonVariant) -> Color {
-    match variant {
-        .Solid => brand::solid_ink(),
-        .DestructiveSolid => $AppTokens.status.danger_on_solid,
-        _ => $AppTokens.surface.raised,
-    }
-}
-
 skin JoinedButtonChromeSkin(selected_stroke: Color, selected_spread: Length = 2px) {
     radius: 0dp
+    corner_smoothing: radii::radius_smoothing()
     box_shadow: null
     when .hover { z_index: 1 }
     when .selected {
@@ -613,32 +629,8 @@ skin JoinedButtonChromeSkin(selected_stroke: Color, selected_spread: Length = 2p
     when .disabled && .high_contrast {
         box_shadow: { inset: true, spread: 1px, color: $AppTokens.text.muted }
     }
-    when .focus_visible { z_index: 3 }
-}
-
-skin JoinedFilledFocusSkin(keyline: Color) {
-    when .focus_visible {
-        outline: null
-        when .invalid {
-            box_shadow: [
-                { inset: true, spread: 4px, color: keyline },
-                { inset: true, spread: 2px, color: $AppTokens.status.danger },
-            ]
-        }
-        else {
-            box_shadow: [
-                { inset: true, spread: 4px, color: keyline },
-                { inset: true, spread: 2px, color: $AppTokens.focus.edge_color },
-            ]
-        }
-        when .high_contrast {
-            box_shadow: [
-                { inset: true, spread: 4px, color: brand::solid_ink() },
-                { inset: true, spread: 3px, color: $AppTokens.border.focus },
-                { inset: true, spread: 1px, color: brand::solid_ink() },
-            ]
-        }
-    }
+    when .focus_visible { z_index: 10 }
+    when .disabled && .focus_visible { z_index: 10 }
 }
 
 export(package) component PressButton(
@@ -655,16 +647,16 @@ export(package) component PressButton(
     selected: Bool = false,
     role: ButtonRole = .Auto,
     test_id: String? = null,
+    min_w: Length = 0dp,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Button {
     event activate()
     consume attached_buttons as joined
     consume attached_button_orientation as joined_orientation
-    consume inside_button_wrapper as wrapped
     let full_width = block && size != .Icon
     let coarse = $env.pointer_coarse
     let icon_side = button_extent(icon_tier, coarse)
-    let filled_variant = variant == .Solid || variant == .DestructiveSolid
+    let target_width = app_target(coarse, min_w)
     stack &trigger(
         key: "button",
         skin: [
@@ -674,17 +666,24 @@ export(package) component PressButton(
                 selected_stroke: joined_selected_stroke(variant),
                 selected_spread: variant == .Solid ? 1px : 2px,
             ) : null,
-            joined && filled_variant ? JoinedFilledFocusSkin(
-                keyline: joined_focus_inner_keyline(variant),
+            joined && joined_orientation == .Horizontal ? JoinedHorizontalSkin(
+                seam_width: variant == .Solid ? 1px : 0px,
+                seam_color: with_alpha(brand::solid_ink(), 0.24),
+                hc_seam_color: brand::solid_ink(),
+            ) : null,
+            joined && joined_orientation == .Vertical ? JoinedVerticalSkin(
+                seam_width: variant == .Solid ? 1px : 0px,
+                seam_color: with_alpha(brand::solid_ink(), 0.24),
+                hc_seam_color: brand::solid_ink(),
             ) : null,
         ],
         w: full_width ? 100% : (
             size == .Icon ? icon_side : (
-                !wrapped && joined_orientation == .Vertical ? clamp(
-                    app_target(coarse, 0dp),
-                    1fr,
+                joined_orientation == .Vertical ? clamp(target_width, 1fr, .unbounded) : clamp(
+                    target_width,
+                    .fit,
                     .unbounded,
-                ) : .fit
+                )
             )
         ),
         a11y_label: label,
@@ -709,30 +708,17 @@ export(package) component PressButton(
         state_scope button_trigger
         as export part trigger: Skin<Paint, Typography> {
         when role == .Link && !.disabled { cursor: .pointer }
-        when size == .Icon { h: icon_side }
+        when size == .Icon {
+            h: joined && joined_orientation == .Horizontal ? .auto : icon_side
+            when joined && joined_orientation == .Horizontal {
+                pad_y: match icon_tier { .Xs => 5dp, .Sm => 6dp, .Lg => 9dp, .Xl => 10dp, _ => 7dp }
+            }
+        }
         when !joined && size == .Icon && (icon_tier == .Xs || icon_tier == .Sm) {
             radius: radii::radius_md()
         }
         when coarse && size != .Icon {
             h: clamp(button_extent(size, true), .fit, button_height_limit(size))
-        }
-        when joined {
-            border_bottom_width: variant == .Solid ? 1px : 0px
-            border_end_width: variant == .Solid ? 1px : 0px
-            border_top_width: variant == .Solid || joined_orientation == .Vertical ? 1px : 0px
-            border_start_width: variant == .Solid || joined_orientation == .Horizontal ? 1px : 0px
-            when !wrapped && joined_orientation == .Horizontal { margin_start: -1px }
-            when !wrapped && joined_orientation == .Vertical { margin_top: -1px }
-            when variant == .Solid && !.selected {
-                when joined_orientation == .Horizontal {
-                    border_start_color: with_alpha(brand::solid_ink(), 0.24)
-                    when .high_contrast { border_start_color: brand::solid_ink() }
-                }
-                when joined_orientation == .Vertical {
-                    border_top_color: with_alpha(brand::solid_ink(), 0.24)
-                    when .high_contrast { border_top_color: brand::solid_ink() }
-                }
-            }
         }
         when detent && variant != .Link && role != .Link && !joined && !.high_contrast && !.reduced_motion {
             @transition(prop: .y, duration: $AppTokens.motion.normal, curve: .ease_out)
@@ -766,16 +752,16 @@ export component HoldButton(
     cancel_threshold: Number? = null,
     decay_rate: Number? = null,
     hold_key: String? = null,
+    min_w: Length = 0dp,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::HoldButton {
     event activate()
     consume attached_buttons as joined
     consume attached_button_orientation as joined_orientation
-    consume inside_button_wrapper as wrapped
     let full_width = block && size != .Icon
     let coarse = $env.pointer_coarse
     let icon_side = button_extent(.Md, coarse)
-    let filled_variant = variant == .Solid || variant == .DestructiveSolid
+    let target_width = app_target(coarse, min_w)
     stack &trigger(
         key: "hold_button",
         skin: [
@@ -785,17 +771,24 @@ export component HoldButton(
                 selected_stroke: joined_selected_stroke(variant),
                 selected_spread: variant == .Solid ? 1px : 2px,
             ) : null,
-            joined && filled_variant ? JoinedFilledFocusSkin(
-                keyline: joined_focus_inner_keyline(variant),
+            joined && joined_orientation == .Horizontal ? JoinedHorizontalSkin(
+                seam_width: variant == .Solid ? 1px : 0px,
+                seam_color: with_alpha(brand::solid_ink(), 0.24),
+                hc_seam_color: brand::solid_ink(),
+            ) : null,
+            joined && joined_orientation == .Vertical ? JoinedVerticalSkin(
+                seam_width: variant == .Solid ? 1px : 0px,
+                seam_color: with_alpha(brand::solid_ink(), 0.24),
+                hc_seam_color: brand::solid_ink(),
             ) : null,
         ],
         w: full_width ? 100% : (
             size == .Icon ? icon_side : (
-                !wrapped && joined_orientation == .Vertical ? clamp(
-                    app_target(coarse, 0dp),
-                    1fr,
+                joined_orientation == .Vertical ? clamp(target_width, 1fr, .unbounded) : clamp(
+                    target_width,
+                    .fit,
                     .unbounded,
-                ) : clamp(app_target(coarse, 0dp), .fit, .unbounded)
+                )
             )
         ),
         a11y_label: label,
@@ -824,27 +817,12 @@ export component HoldButton(
         state_scope button_trigger
         as export part trigger: Skin<Paint, Typography> {
         when role == .Link && !.disabled { cursor: .pointer }
-        when size == .Icon { h: icon_side }
+        when size == .Icon {
+            h: joined && joined_orientation == .Horizontal ? .auto : icon_side
+            when joined && joined_orientation == .Horizontal { pad_y: 7dp }
+        }
         when coarse && size != .Icon {
             h: clamp(button_extent(size, true), .fit, button_height_limit(size))
-        }
-        when joined {
-            border_bottom_width: variant == .Solid ? 1px : 0px
-            border_end_width: variant == .Solid ? 1px : 0px
-            border_top_width: variant == .Solid || joined_orientation == .Vertical ? 1px : 0px
-            border_start_width: variant == .Solid || joined_orientation == .Horizontal ? 1px : 0px
-            when !wrapped && joined_orientation == .Horizontal { margin_start: -1px }
-            when !wrapped && joined_orientation == .Vertical { margin_top: -1px }
-            when variant == .Solid && !.selected {
-                when joined_orientation == .Horizontal {
-                    border_start_color: with_alpha(brand::solid_ink(), 0.24)
-                    when .high_contrast { border_start_color: brand::solid_ink() }
-                }
-                when joined_orientation == .Vertical {
-                    border_top_color: with_alpha(brand::solid_ink(), 0.24)
-                    when .high_contrast { border_top_color: brand::solid_ink() }
-                }
-            }
         }
         on press => emit self::activate()
         frame &hold_fill(
@@ -925,100 +903,84 @@ export component Button(
     let resolved_label = a11y_label ?? aria_label ?? label
     let resolved_description = a11y_description ?? aria_description
     let resolved_shortcuts = a11y_keyshortcuts ?? aria_keyshortcuts
-    let full_width = block && size != .Icon
-    let target_width = app_target($env.pointer_coarse, min_w)
-    consume attached_button_orientation as joined_orientation
-    frame(
-        w: full_width ? 100% : (
-            joined_orientation == .Vertical && size != .Icon ? clamp(target_width, 1fr, .unbounded) : clamp(
-                target_width,
-                .fit,
-                .unbounded,
-            )
-        ),
-        ...root,
-    ) as export part surface: Skin<Layout, Paint, Typography> {
-        provide inside_button_wrapper: true
-        when joined_orientation != null {
-            when .hover { z_index: 1 }
-            when selected { z_index: 2 }
-            when .focus_visible_within { z_index: 3 }
+    if hold_ms == null {
+        PressButton(
+            detent: variant != .Link && aria_expanded == null && aria_pressed == null && (
+                role == .Auto || role == .Button
+            ),
+            label: label,
+            variant: variant,
+            size: size,
+            block: block,
+            min_w: min_w,
+            disabled: disabled,
+            loading: loading,
+            pending: pending,
+            aria_invalid: aria_invalid,
+            selected: selected,
+            role: role,
+            test_id: test_id,
+            a11y_label: resolved_label,
+            a11y_description: resolved_description,
+            a11y_keyshortcuts: resolved_shortcuts,
+            aria_expanded: aria_expanded,
+            aria_pressed: aria_pressed,
+            aria_current: match aria_current {
+                .Page => .page,
+                .Step => .step,
+                .Location => .location,
+                .Date => .date,
+                .Time => .time,
+                null => null,
+            },
+            aria_roledescription: aria_roledescription,
+            ...root,
+        ) as export part trigger = trigger: Skin<Paint, Typography> {
+            on activate => emit self::activate()
+            export part surface = trigger
+            export part caption = caption
+            fill prefix => slot
+            fill suffix => slot
         }
-        when joined_orientation == .Horizontal { margin_start: -1px }
-        when joined_orientation == .Vertical { margin_top: -1px }
-        if hold_ms == null {
-            PressButton(
-                detent: variant != .Link && aria_expanded == null && aria_pressed == null && (
-                    role == .Auto || role == .Button
-                ),
-                label: label,
-                variant: variant,
-                size: size,
-                block: true,
-                disabled: disabled,
-                loading: loading,
-                pending: pending,
-                aria_invalid: aria_invalid,
-                selected: selected,
-                role: role,
-                test_id: test_id,
-                a11y_label: resolved_label,
-                a11y_description: resolved_description,
-                a11y_keyshortcuts: resolved_shortcuts,
-                aria_expanded: aria_expanded,
-                aria_pressed: aria_pressed,
-                aria_current: match aria_current {
-                    .Page => .page,
-                    .Step => .step,
-                    .Location => .location,
-                    .Date => .date,
-                    .Time => .time,
-                    null => null,
-                },
-                aria_roledescription: aria_roledescription,
-            ) as export part trigger = trigger: Skin<Paint, Typography> {
-                on activate => emit self::activate()
-                export part caption = caption
-                fill prefix => slot
-                fill suffix => slot
-            }
-        } else {
-            HoldButton(
-                label: label,
-                hold_ms: hold_ms ?? 600,
-                variant: variant,
-                size: size,
-                block: true,
-                disabled: disabled,
-                loading: loading,
-                pending: pending,
-                aria_invalid: aria_invalid,
-                selected: selected,
-                role: role,
-                test_id: test_id,
-                cancel_threshold: cancel_threshold,
-                decay_rate: decay_rate,
-                hold_key: hold_key,
-                a11y_label: resolved_label,
-                a11y_description: resolved_description,
-                a11y_keyshortcuts: resolved_shortcuts,
-                aria_expanded: aria_expanded,
-                aria_pressed: aria_pressed,
-                aria_current: match aria_current {
-                    .Page => .page,
-                    .Step => .step,
-                    .Location => .location,
-                    .Date => .date,
-                    .Time => .time,
-                    null => null,
-                },
-                aria_roledescription: aria_roledescription,
-            ) as export part trigger = trigger: Skin<Paint, Typography> {
-                on activate => emit self::activate()
-                export part { caption, hold_fill, hold_ready }
-                fill prefix => slot
-                fill suffix => slot
-            }
+    } else {
+        HoldButton(
+            label: label,
+            hold_ms: hold_ms ?? 600,
+            variant: variant,
+            size: size,
+            block: block,
+            min_w: min_w,
+            disabled: disabled,
+            loading: loading,
+            pending: pending,
+            aria_invalid: aria_invalid,
+            selected: selected,
+            role: role,
+            test_id: test_id,
+            cancel_threshold: cancel_threshold,
+            decay_rate: decay_rate,
+            hold_key: hold_key,
+            a11y_label: resolved_label,
+            a11y_description: resolved_description,
+            a11y_keyshortcuts: resolved_shortcuts,
+            aria_expanded: aria_expanded,
+            aria_pressed: aria_pressed,
+            aria_current: match aria_current {
+                .Page => .page,
+                .Step => .step,
+                .Location => .location,
+                .Date => .date,
+                .Time => .time,
+                null => null,
+            },
+            aria_roledescription: aria_roledescription,
+            ...root,
+        ) as export part trigger = trigger: Skin<Paint, Typography> {
+            on activate => emit self::activate()
+            export part surface = trigger
+            export part { caption, hold_fill, hold_ready }
+            fill prefix => slot
+            fill suffix => slot
         }
     }
 }

@@ -3,40 +3,61 @@ import { AppTokens } from "../themes/light.fret"
 
 export enum LayoutOrientation { Horizontal, Vertical }
 
+skin SeparatorLineSkin {
+    bg: $AppTokens.border.default
+    when .high_contrast { bg: $AppTokens.border.strong }
+}
+
+skin SeparatorLabelSkin(has_label: Bool = false) {
+    when has_label {
+        color: $AppTokens.text.muted
+        font_size: $AppTokens.font.size_xs
+        line_height: $AppTokens.font.line_height
+        text_align: .center
+    }
+}
+
 export component Separator(
     orientation: LayoutOrientation = .Horizontal,
     decorative: Bool = false,
     label: String = "",
-    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+    ...root: Props<Surface, A11y>,
 ) {
     let vertical = orientation == .Vertical
+    let has_label = label != ""
+    let line_bg = $AppTokens.contrast.high || $env.prefers_high_contrast ? $AppTokens.border.strong : $AppTokens.border.default
     flow(
         dir: vertical ? .col : .row,
         wrap: false,
-        w: vertical ? .fit : 100%,
-        h: vertical ? 100% : .fit,
+        w: vertical ? (has_label ? .fit : $AppTokens.space.hairline) : .fill,
+        h: vertical ? .fill : (has_label ? .fit : $AppTokens.space.hairline),
         align_x: .center,
         align_y: .center,
-        gap: $AppTokens.space.sm,
-        ...root,
+        gap: has_label ? $AppTokens.space.sm : 0dp,
+        bg: has_label ? #00000000 : line_bg,
+        skin: SeparatorLabelSkin(has_label: has_label),
         role: .separator,
         aria_orientation: vertical ? .vertical : .horizontal,
-        a11y_label: label,
+        a11y: decorative ? .decorative : .auto,
+        a11y_label: has_label ? label : null,
+        ...root,
     ) as export part root: Skin<Paint> {
-        when decorative { a11y: .decorative }
-        frame(
-            w: vertical ? 1px : 1fr,
-            h: vertical ? 1fr : 1px,
-            bg: $AppTokens.border.subtle,
-            a11y: .decorative,
-        ) as export part line: Skin<Paint>
-        if label != "" {
-            text(label, font_size: $AppTokens.font.size_xs, color: $AppTokens.text.secondary)
-                as export part label: Skin<Paint, Typography>
+        if has_label {
             frame(
-                w: vertical ? 1px : 1fr,
-                h: vertical ? 1fr : 1px,
-                bg: $AppTokens.border.subtle,
+                w: vertical ? $AppTokens.space.hairline : 1fr,
+                h: vertical ? 1fr : $AppTokens.space.hairline,
+                skin: SeparatorLineSkin,
+                a11y: .decorative,
+            ) as export part line: Skin<Paint>
+            text(
+                label,
+                w: vertical ? .fit : clamp(0dp, .fit, 100% - $AppTokens.space.lg),
+                overflow_wrap: .anywhere,
+            ) as export part label: Skin<Paint, Typography>
+            frame(
+                w: vertical ? $AppTokens.space.hairline : 1fr,
+                h: vertical ? 1fr : $AppTokens.space.hairline,
+                skin: SeparatorLineSkin,
                 a11y: .decorative,
             ) as export part line: Skin<Paint>
         }

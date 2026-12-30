@@ -600,14 +600,14 @@ export component Scene() {{
                 best_focus_contrast >= 3.0,
                 "HC focused Solid joined button must preserve >= 3:1 contrast against solid fill, got {best_focus_contrast:.2}"
             );
-            let saw_hc_focus_yellow = (0..6).any(|dx| {
+            let saw_hc_focus_yellow = (-4..=0).any(|dx| {
                 let x = (solid_rect.x.floor() as i32 + dx).max(0) as u32;
                 let [r, g, b, _] = capture.image.pixel(x, mid_y).unwrap();
                 r >= 200 && g >= 170 && b <= 130
             });
             assert!(
                 saw_hc_focus_yellow,
-                "HC focused Solid joined button must visibly paint the #FFDF5D focus band inside its black keyline"
+                "HC focused Solid joined button must visibly paint the #FFDF5D focus ring outside its black keyline"
             );
         }
 

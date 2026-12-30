@@ -7,7 +7,7 @@ use fret_core::{
     layout::Direction, semantics::SemanticsRole,
 };
 use fret_data::DataStore;
-use fret_render::{Color, Corners, Rect};
+use fret_render::{Color, Rect};
 use fret_test::{Finder, FretTester};
 
 use super::{capture_projection, key};
@@ -574,27 +574,73 @@ fn optional_parts_paint_when_filled_and_leave_no_empty_gap() {
 fn attached_buttons_join_the_press_and_hold_borders() {
     for direction in [Direction::Ltr, Direction::Rtl] {
         for orientation in ["Horizontal", "Vertical"] {
-            let ui = scene(&format!(r#"ButtonGroup(attached: true, orientation: .{orientation}) {{
-                Button(label: "Save", variant: .Outline, skin: JoinedButtonSkin(orientation: .{orientation}))
-                Button(label: "Reset", variant: .Outline, hold_ms: 400, skin: JoinedButtonSkin(orientation: .{orientation}))
-            }}"#), [320, 120]).direction(direction).mount();
+            let ui = scene(
+                &format!(
+                    r#"ButtonGroup(attached: true, orientation: .{orientation}) {{
+                Button(label: "Save", variant: .Outline)
+                Button(label: "Reset", variant: .Outline, hold_ms: 400)
+            }}"#
+                ),
+                [320, 120],
+            )
+            .direction(direction)
+            .mount();
             let triggers = ["button", "hold_button"].map(|key| keyed(&ui, key));
-            for node in triggers {
-                let style = ui.tree.style(node).unwrap();
-                assert_eq!(style.corners, Corners::all(0.0));
-                assert_eq!(style.border_width, 1.0);
+            let [first_corners, second_corners] =
+                triggers.map(|node| ui.tree.style(node).unwrap().resolve_corners(direction));
+            let [first_borders, second_borders] =
+                triggers.map(|node| ui.tree.inspect_paint_border_widths(node).unwrap());
+            if orientation == "Vertical" {
+                assert!(first_corners.top_left > 0.0 && first_corners.top_right > 0.0);
+                assert_eq!(
+                    (first_corners.bottom_left, first_corners.bottom_right),
+                    (0.0, 0.0)
+                );
+                assert_eq!(
+                    (second_corners.top_left, second_corners.top_right),
+                    (0.0, 0.0)
+                );
+                assert!(second_corners.bottom_left > 0.0 && second_corners.bottom_right > 0.0);
+                assert_eq!(first_borders.0[2], 1.0);
+                assert_eq!(second_borders.0[2], 0.0);
+            } else if direction == Direction::Rtl {
+                assert!(first_corners.top_right > 0.0 && first_corners.bottom_right > 0.0);
+                assert_eq!(
+                    (first_corners.top_left, first_corners.bottom_left),
+                    (0.0, 0.0)
+                );
+                assert_eq!(
+                    (second_corners.top_right, second_corners.bottom_right),
+                    (0.0, 0.0)
+                );
+                assert!(second_corners.top_left > 0.0 && second_corners.bottom_left > 0.0);
+                assert_eq!(first_borders.0[1], 1.0);
+                assert_eq!(second_borders.0[1], 0.0);
+            } else {
+                assert!(first_corners.top_left > 0.0 && first_corners.bottom_left > 0.0);
+                assert_eq!(
+                    (first_corners.top_right, first_corners.bottom_right),
+                    (0.0, 0.0)
+                );
+                assert_eq!(
+                    (second_corners.top_left, second_corners.bottom_left),
+                    (0.0, 0.0)
+                );
+                assert!(second_corners.top_right > 0.0 && second_corners.bottom_right > 0.0);
+                assert_eq!(first_borders.0[0], 1.0);
+                assert_eq!(second_borders.0[0], 0.0);
             }
             let [first, second] = triggers.map(|node| ui.tree.visual_bounds(node).unwrap());
-            let overlap = if orientation == "Vertical" {
-                first.y + first.height - second.y
+            let gap = if orientation == "Vertical" {
+                second.y - (first.y + first.height)
             } else if direction == Direction::Rtl {
-                second.x + second.width - first.x
+                first.x - (second.x + second.width)
             } else {
-                first.x + first.width - second.x
+                second.x - (first.x + first.width)
             };
-            assert_eq!(
-                overlap, 1.0,
-                "{orientation} {direction:?}: {first:?}, {second:?}"
+            assert!(
+                gap.abs() <= 0.5,
+                "{orientation} {direction:?}: expected flush seam, got gap={gap} ({first:?}, {second:?})"
             );
         }
     }

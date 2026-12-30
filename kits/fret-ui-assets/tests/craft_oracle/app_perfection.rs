@@ -671,7 +671,7 @@ export component Scene() {
             ("button", 28., 8.),
             ("input_frame", 32., 10.),
             ("switch_thumb", 16., 8.),
-            ("bold", 32., 8.),
+            ("bold", 32., 10.),
         ] {
             let id = keyed(&ui, key);
             let rect = required_bounds(&ui, id);
@@ -1217,11 +1217,18 @@ export component Scene() {
         let style = ui.tree.style(id).unwrap();
         assert_eq!(style.border_width, 1.);
         assert!(craft_harness::contrast_over(style.border_color, style.background) >= 1.2);
-        required_bounds(&ui, id)
+        (id, required_bounds(&ui, id))
     });
     assert!(
-        (left.x + left.width - right.x - 1.).abs() <= 0.5,
-        "{left:?} {right:?}"
+        (left.1.x + left.1.width - right.1.x).abs() <= 0.5,
+        "{:?} {:?}",
+        left.1,
+        right.1
+    );
+    assert_eq!(
+        ui.tree.inspect_paint_border_widths(right.0).unwrap().0[0],
+        0.,
+        "second joined button collapses its shared leading seam via @item_group"
     );
 }
 

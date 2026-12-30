@@ -18,9 +18,11 @@ Quick symptom-to-capability index of what Fret's engine (`fret-core`, `fret-rend
 | Collapse wrapper chrome around empty optional slots | Built-in `has_slot(name)` / `has_slot()` (`AppComponent`-only public `Bool`, tracks `fill ... => slot ...` relays recursively; empty `fill {}` returns `false`) | Redundant boolean `show_footer` toggles or zero-gap empty wrappers |
 | Loading buttons that stay keyboard-focusable | `Button(loading: true)` / `HoldButton(loading: true)` automatically projects `aria_disabled = true`, `busy = Some(true)`, and `focus_when_disabled = true` (when not authored `disabled`) | Custom focus workarounds or dropping focus on submit |
 | Join `ButtonGroup` / `ToggleGroup` / `PinInput` / flush `CardFooter` strips | Pure `@item_group` driving structural `.first_item` / `.last_item` (exempt from `auto_disabled_gate`) | Negative `-1px` margins + `overflow: .clip` corner slicing (`T7`) |
-| Continuous-curvature Apple/Nova squircle corners | `corner_smoothing: 0.6` (`radii::radius_smoothing()`) — shared across SDF quad paint, clipping, and hit testing | Fake SVG corner masks |
+| Continuous-curvature Apple/Nova squircle corners & true pills/circles | `corner_smoothing: 0.6` (`radii::radius_smoothing()`) shared across SDF quad paint, clipping, and hit testing; **true circular pills/avatars/thumbs** using `radii::radius_pill()` MUST explicitly set `corner_smoothing: 0.0` so superellipse smoothing (`p = 2 + 4s`) does not square them into squircles | Fake SVG corner masks, or omitting `corner_smoothing: 0.0` on circular pills/avatars/scroll thumbs |
+| Container inset focus ring over opaque scrolled/clipped children | Native `outline` with negative `offset < 0` (e.g., `offset: -2px` on `ScrollArea` viewport) — paints automatically *after* clipped/scrolled children (CSS UI Level 4) while outward `offset >= 0` stays fused in one SDF quad | Sibling `hit: .none` focus-ring overlay frames |
+| Zero-wrapper branched root (`if/else` / `match` returning one control) | Mutually-exclusive single-root `...root` forwarding (`if hold_ms > 0 { HoldButton(..., ...root) } else { PressButton(..., ...root) }`) — forwards caller `key:` and props directly onto the concrete leaf | Wrapper `frame(...root)` or `display: .contents` zero-rect hacks |
 | Crisp borders on translucent/dark surfaces | `bg_clip: .padding_box` (light) / `.border_box` (dark/dashed) + multi-stop `box_shadow: [...]` (including crisp `blur: 0dp, inset: true`) | Extra wrapper border nodes |
-| Perceptual color mixing & semantic tint derivation | Built-in `oklch(...)`, `mix_color(a, b, t)` (premultiplied OKLab), `with_alpha(c, alpha)`, `srgba(...)`, `linear_rgba(...)` | Hardcoded raw hex literals (`no_raw_color`) |
+| Perceptual color mixing, conditional `.transparent` & semantic tint derivation | Built-in `oklch(...)`, `mix_color(a, b, t)` (premultiplied linear RGBA), `with_alpha(c, alpha)`, `srgba(...)`, `linear_rgba(...)`, and conditional `.transparent` (`bg: cond ? .transparent : color`) | Hardcoded raw hex literals (`no_raw_color`) or `with_alpha(c, 0.0)` hacks for transparent |
 | Gradient text / gradient borders / subtree filters | `text_gradient`, `border_gradient`, `linear_gradient(...)`, `clip_path`, `mask: .clip \| .invert`, `filter_blur`, `drop_shadow`, `backdrop_blur` | Per-row dynamic gradients inside `for` loops (`hot_list_dynamic_gradient`) |
 | Scroll edge fade indicators without layout work | `@scroll_scope` + `scroll.can_scroll_x/y` & `scroll.progress_x/y` (`scroll_bounce` for elastic rebound) | Host-polled scroll state in `DataStore` |
 | Child styling reacting to parent/ancestor state | Intra-component `&handle.<state>` or same-tree `state_scope <name>` (`when scope::<name>.hover`); fallback `@visual_from` | Mirroring transient `hovered`/`focused` into `DataStore` |
@@ -39,7 +41,7 @@ Quick symptom-to-capability index of what Fret's engine (`fret-core`, `fret-rend
 
 ## 2. 50 Built-In Headless Controllers (`@wire` Catalog)
 
-Use `fret docs headless::<Controller>` for live props, events, and roles, or inspect `crates/fret-compiler/src/hir/wire_table.rs` as the authoritative schema. Structural wiring ALWAYS uses `wraps headless::<Controller>[::<Role>]` / `@wire(headless::<Controller>::<Role>)` — never visual `as export part` names.
+Use `fret docs headless` (full index), `fret docs headless::<Controller>` (props, events, roles), and `fret docs headless::<Controller>::<Role>` (role bindings & outputs) for live schema inspection, or read `crates/fret-compiler/src/hir/wire_table.rs`. Structural wiring ALWAYS uses `wraps headless::<Controller>[::<Role>]` / `@wire(headless::<Controller>::<Role>)` — never visual `as export part` names.
 
 | Family | Controllers (`headless::<Name>`) | Key Structural Roles |
 |---|---|---|
@@ -71,12 +73,12 @@ These are **permanently rejected** by Fret's `O(1)` single-node style & zero-ref
 ## 4. Zero-Recompile Verification & Inspection Tooling
 
 - **Static & schema**:
-  - `fret docs headless::<Controller>` — live controller props, roles, and events
+  - `fret docs headless` / `fret docs headless::<Controller>` / `fret docs headless::<Controller>::<Role>` — live controller index, props, roles, and events (`fret docs <symbol> --entry <file.fret> --component <name>` for `.fret` symbols)
   - `fret fmt --check <file>` — canonical formatting
   - `fret check <pkg> --deny-warnings` — full Arena HIR + post-LUT `hir_lint`
   - `fret semver-check <pkg> --baseline <json>` — Mod part & token ABI safety
 - **Real-GPU live preview (no Rust rebuild when editing `.fret`)**:
-  - `fret preview <preview.fret> --entry <Entry> --package "@fret_ui/app=<path>" --package "@fret_ui/icons=<path>" --backend gpu --theme light|dark|high-contrast [--rtl] [--text-scale 2.0] [--focus <key>] --check --oracle --out <png>`
+  - `fret preview <preview.fret> --entry <Entry> --package "@fret_ui/app=<path>" --package "@fret_ui/icons=<path>" --backend gpu --theme light|dark|high-contrast [--rtl] [--text-scale 2.0] [--focus <key>] --check --oracle --out <png>` (note: `fret preview` uses `--entry <ComponentName>`, not `--component`)
 - **Full Rust test oracles**:
   - `parity` (`kits/fret-ui-assets`) — byte-for-byte mirror & embedded asset check
   - `craft_oracle` — `TemporalCraftOracle`, `SingleFocusOracle`, `HostInputOracle`, `InteractiveStorySweep`

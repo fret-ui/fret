@@ -271,7 +271,7 @@ export component Scene() {{
         let ring = style.decoration.unwrap();
         if theme == "high-contrast" {
             assert_eq!(ring.ring_width, 2.0);
-            assert_eq!(ring.ring_offset, 2.0);
+            assert_eq!(ring.ring_offset, 1.0);
             assert_eq!(ring.ring_color, palette("$border.focus"));
             assert!(color_contrast(ring.ring_color, palette("$surface.base")) >= 3.0);
         } else {

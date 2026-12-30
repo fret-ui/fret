@@ -1,7 +1,7 @@
 @fret(1)
 import "../themes/radius.fret" as radii
 
-import { AppTokens } from "../themes/light.fret"
+import { AppTokens, motion_instant } from "../themes/light.fret"
 
 import { FocusOutlineSkin } from "./chrome.fret"
 
@@ -61,17 +61,55 @@ export(package) component ScrollEdgeFade(vertical: Bool = true, ...root: Props<L
     }
 }
 
-export(package) skin ScrollTrackSkin {
-    radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill())
-    when .hover { bg: $AppTokens.control.scroll_track_hover }
+export skin ScrollViewportSkin {
+    radius: .concentric
+    when .focus_visible {
+        outline: { width: 2dp, offset: -2dp, color: $AppTokens.border.focus }
+        when !.high_contrast {
+            box_shadow: {
+                spread: 4dp,
+                inset: true,
+                color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
+            }
+        }
+    }
 }
 
-export(package) skin ScrollThumbSkin {
-    ...FocusOutlineSkin
-    bg: $AppTokens.text.muted
-    radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill())
-    when .hover { bg: $AppTokens.text.secondary }
-    when .pressed || .active { bg: $AppTokens.text.primary }
+export skin ScrollTrackSkin {
+    pad: $AppTokens.space.hairline
+    radius: radii::radius_pill()
+    cursor: .default
+    @transition(prop: .bg, duration: $AppTokens.motion.fast, curve: .ease_out)
+    when .hover { bg: with_alpha($AppTokens.control.scroll_track_hover, 0.65) }
+    when .high_contrast && .hover { bg: $AppTokens.control.scroll_track_hover }
+    when .reduced_motion { @transition(prop: .bg, duration: motion_instant, curve: .linear) }
+}
+
+export skin ScrollThumbSkin {
+    ...FocusOutlineSkin(validates: false)
+    bg: mix_color($AppTokens.border.default, $AppTokens.text.muted, 0.35)
+    radius: radii::radius_pill()
+    cursor: .default
+    @transition(prop: .bg, duration: $AppTokens.motion.fast, curve: .ease_out)
+    when .hover { bg: $AppTokens.text.muted }
+    when .pressed || .active {
+        bg: $AppTokens.text.primary
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+    }
+    when .high_contrast {
+        bg: $AppTokens.text.muted
+        when .hover { bg: $AppTokens.text.secondary }
+        when .pressed || .active { bg: $AppTokens.text.primary }
+    }
+    when .reduced_motion { @transition(prop: .bg, duration: motion_instant, curve: .linear) }
+}
+
+skin ScrollCornerSkin {
+    radius: .concentric
+    radius_top: 0dp
+    radius_start: 0dp
+    @transition(prop: .bg, duration: $AppTokens.motion.fast, curve: .ease_out)
+    when .reduced_motion { @transition(prop: .bg, duration: motion_instant, curve: .linear) }
 }
 
 export component ScrollArea(
@@ -79,98 +117,123 @@ export component ScrollArea(
     orientation: ScrollOrientation = .Vertical,
     visibility: Visibility = .scrolling,
     reverse: Bool = false,
+    pad: Length = 0dp,
     content_padding: String = "none",
     overscroll: String = "contain",
+    step: Number = 40.0,
+    min_thumb_length: Length = 18dp,
+    track_size: Length = 10dp,
+    thumb_size: Length = 6dp,
     scroll_bounce: ScrollBounce? = null,
-    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+    ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) wraps headless::ScrollArea {
-    let padding = content_padding == "xs" ? $AppTokens.space.xs : content_padding == "sm" ? $AppTokens.space.sm : content_padding == "md" ? $AppTokens.space.md : content_padding == "lg" ? $AppTokens.space.lg : 0px
+    let legacy_padding = content_padding == "xs" ? $AppTokens.space.xs : content_padding == "sm" ? $AppTokens.space.sm : content_padding == "md" ? $AppTokens.space.md : content_padding == "lg" ? $AppTokens.space.lg : 0dp
+    let resolved_pad = pad != 0dp ? pad : legacy_padding
+    let thumb_hit_slop = $env.pointer_coarse ? 19dp : 8dp
+    let track_end_pad = radii::radius_md() == 0dp ? $AppTokens.space.hairline : $AppTokens.space.xs
     stack(
         key: "scroll_area",
         w: 100%,
         h: 240dp,
+        radius: .concentric,
+        overflow: .clip,
         ...root,
         visibility: visibility,
-        min_thumb_length: 18,
+        step: step,
+        min_thumb_length: min_thumb_length,
         isolation: .isolate,
     ) @scroll_scope {
-        // ScrollArea requires direct parts. Apply DstIn before painting focus and tracks.
-        scroll_view &viewport(
-            key: "scroll_area_viewport",
-            w: 100%,
-            h: 100%,
-            axis: orientation == .Both ? .both : orientation == .Horizontal ? .x : .y,
-            overscroll: overscroll == "contain" ? .contain : .propagate,
-            scroll_bounce: scroll_bounce,
-            align_x: .stretch,
-            pad: padding,
-            a11y_label: label,
-        ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Paint> {
-            flow(
-                w: orientation == .Vertical ? 100% : .fit,
-                h: orientation == .Horizontal ? 100% : .fit,
-                dir: orientation == .Horizontal ? .row : .col,
-                wrap: false,
-                reverse: reverse,
-                cross_stretch: true,
-            ) {
-                slot
+        // ScrollArea requires direct parts. Edge fades disable on focus_visible so the viewport outline stays crisp.
+        slot viewport(bounce: scroll_bounce, handle: &viewport, part: viewport) {
+            scroll_view(
+                key: "scroll_area_viewport",
+                skin: ScrollViewportSkin,
+                w: 100%,
+                h: 100%,
+                axis: orientation == .Both ? .both : orientation == .Horizontal ? .x : .y,
+                overscroll: overscroll == "contain" ? .contain : .propagate,
+                scroll_bounce: scroll_bounce,
+                align_x: .stretch,
+                a11y_label: label,
+            ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Paint> {
+                flow(
+                    w: orientation == .Vertical ? 100% : .fit,
+                    h: orientation == .Horizontal ? 100% : .fit,
+                    pad: resolved_pad,
+                    dir: orientation == .Horizontal ? .row : .col,
+                    wrap: false,
+                    reverse: reverse,
+                    cross_stretch: true,
+                ) {
+                    slot
+                }
             }
         }
         ScrollEdgeFade(key: "scroll_area_fade_y") @visual_from(&viewport, .focus_visible)
         ScrollEdgeFade(key: "scroll_area_fade_x", vertical: false)
             @visual_from(&viewport, .focus_visible)
-        frame(key: "scroll_area_focus", size: 100%, hit: .none, a11y: .decorative)
-            @visual_from(&viewport, .focus_visible) {
-            when .focus_visible {
-                outline: { width: 2dp, offset: -2dp, color: $AppTokens.border.focus }
-            }
+        slot empty(part: empty) {
+            col(display: .none)
         }
         if orientation != .Horizontal {
             frame(
                 key: "scroll_area_track",
-                w: clamp(0dp, 8dp, 100vw),
-                h: orientation == .Both ? 100% - 8dp : 100%,
+                w: clamp(0dp, track_size, 100vw),
+                h: orientation == .Both ? 100% - track_size : 100%,
+                pad_y: track_end_pad,
                 anchor: .top_end,
                 hit: .opaque,
                 skin: ScrollTrackSkin,
             )
                 @wire(headless::ScrollArea::VerticalTrack)
-                as export part vertical_track: Skin<Paint> {
+                as export part vertical_track: Skin<Paint, Motion> {
                 frame(
                     key: "scroll_area_thumb",
-                    w: 6dp,
-                    h: 18dp,
-                    hit_slop: 8dp,
+                    w: thumb_size,
+                    h: min_thumb_length,
+                    hit_slop: thumb_hit_slop,
                     skin: ScrollThumbSkin,
                     a11y_label: label,
                 )
                     @wire(headless::ScrollArea::VerticalThumb)
-                    as export part vertical_thumb: Skin<Paint>
+                    as export part vertical_thumb: Skin<Paint, Motion>
             }
         }
         if orientation != .Vertical {
             frame(
                 key: "scroll_area_horizontal_track",
-                w: orientation == .Both ? 100% - 8dp : 100%,
-                h: 8dp,
+                w: orientation == .Both ? 100% - track_size : 100%,
+                h: track_size,
+                pad_x: track_end_pad,
                 anchor: .bottom_start,
                 hit: .opaque,
                 skin: ScrollTrackSkin,
             )
                 @wire(headless::ScrollArea::HorizontalTrack)
-                as export part horizontal_track: Skin<Paint> {
+                as export part horizontal_track: Skin<Paint, Motion> {
                 frame(
                     key: "scroll_area_horizontal_thumb",
-                    w: 18dp,
-                    h: 6dp,
-                    hit_slop: 8dp,
+                    w: min_thumb_length,
+                    h: thumb_size,
+                    hit_slop: thumb_hit_slop,
                     skin: ScrollThumbSkin,
                     a11y_label: label,
                 )
                     @wire(headless::ScrollArea::HorizontalThumb)
-                    as export part horizontal_thumb: Skin<Paint>
+                    as export part horizontal_thumb: Skin<Paint, Motion>
             }
+        }
+        if orientation == .Both {
+            frame(
+                key: "scroll_area_corner",
+                w: track_size,
+                h: track_size,
+                anchor: .bottom_end,
+                hit: .none,
+                a11y: .decorative,
+                opacity: scroll.can_scroll_x && scroll.can_scroll_y ? 1.0 : 0.0,
+                skin: ScrollCornerSkin,
+            ) as export part corner: Skin<Paint>
         }
     }
 }
