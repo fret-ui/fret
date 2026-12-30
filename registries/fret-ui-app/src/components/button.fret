@@ -560,6 +560,7 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant:
         slot suffix
     }
     if loading {
+        let spinner_dp: Number? = spinner_size / 1dp
         frame(
             key: "button_spinner",
             size: spinner_size,
@@ -567,7 +568,12 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant:
             a11y: .decorative,
             hit: .none,
         ) {
-            icon($Icons.refresh, size: spinner_size, a11y: .decorative) {
+            icon(
+                $Icons.loader,
+                size: spinner_size,
+                stroke_width: (1.5 * 1px) * (24.0 / max(1.0, spinner_dp ?? 16.0)),
+                a11y: .decorative,
+            ) {
                 when !.reduced_motion && !.high_contrast {
                     @animation(
                         frames: rotate_loading,
@@ -686,6 +692,9 @@ export(package) component PressButton(
                 )
             )
         ),
+        h: size == .Icon ? (joined && joined_orientation == .Horizontal ? .auto : icon_side) : (
+            clamp(button_extent(size, coarse), .fit, button_height_limit(size))
+        ),
         a11y_label: label,
         ...root,
         disabled: disabled,
@@ -708,17 +717,11 @@ export(package) component PressButton(
         state_scope button_trigger
         as export part trigger: Skin<Paint, Typography> {
         when role == .Link && !.disabled { cursor: .pointer }
-        when size == .Icon {
-            h: joined && joined_orientation == .Horizontal ? .auto : icon_side
-            when joined && joined_orientation == .Horizontal {
-                pad_y: match icon_tier { .Xs => 5dp, .Sm => 6dp, .Lg => 9dp, .Xl => 10dp, _ => 7dp }
-            }
+        when size == .Icon && joined && joined_orientation == .Horizontal {
+            pad_y: match icon_tier { .Xs => 5dp, .Sm => 6dp, .Lg => 9dp, .Xl => 10dp, _ => 7dp }
         }
         when !joined && size == .Icon && (icon_tier == .Xs || icon_tier == .Sm) {
             radius: radii::radius_md()
-        }
-        when coarse && size != .Icon {
-            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
         }
         when detent && variant != .Link && role != .Link && !joined && !.high_contrast && !.reduced_motion {
             @transition(prop: .y, duration: $AppTokens.motion.normal, curve: .ease_out)
@@ -791,6 +794,9 @@ export component HoldButton(
                 )
             )
         ),
+        h: size == .Icon ? (joined && joined_orientation == .Horizontal ? .auto : icon_side) : (
+            clamp(button_extent(size, coarse), .fit, button_height_limit(size))
+        ),
         a11y_label: label,
         ...root,
         hold_ms: hold_ms,
@@ -817,13 +823,7 @@ export component HoldButton(
         state_scope button_trigger
         as export part trigger: Skin<Paint, Typography> {
         when role == .Link && !.disabled { cursor: .pointer }
-        when size == .Icon {
-            h: joined && joined_orientation == .Horizontal ? .auto : icon_side
-            when joined && joined_orientation == .Horizontal { pad_y: 7dp }
-        }
-        when coarse && size != .Icon {
-            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
-        }
+        when size == .Icon && joined && joined_orientation == .Horizontal { pad_y: 7dp }
         on press => emit self::activate()
         frame &hold_fill(
             key: "hold_fill",
@@ -831,6 +831,7 @@ export component HoldButton(
             h: 2dp,
             anchor: .bottom,
             radius: radii::radius_pill(),
+            corner_smoothing: 0.0,
             bg: match variant {
                 .Solid => brand::solid_ink(),
                 .Destructive => $AppTokens.status.danger_ink,

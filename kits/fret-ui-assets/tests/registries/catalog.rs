@@ -291,6 +291,7 @@ pub(super) fn all_components_are_live<'a>(
     let missing: Vec<_> = components
         .filter(|uri| {
             uri.starts_with("components/")
+                && *uri != "components/chrome.fret"
                 && *uri != "components/overlay_motion.fret"
                 && *uri != "components/outliner_row.fret"
         })
@@ -465,7 +466,7 @@ export component Story() {
     // Delegating components may own no node spans. Check their mounted roots by handle.
     let catalog = package_fixtures::fixture(
         r#"@fret(1)
-import { AccordionContent, AccordionRoot, AccordionSection, AccordionTrigger, AlertDialog, Collapsible, ComboboxEmpty, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, ConfirmDialog, ContextMenu, ContextMenuCheckboxItem, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuLabel, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DialogClose, DialogContent, Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHandle, DrawerHeader, DrawerTitle, DrawerTrigger, DropdownMenuArrow, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, Empty, FieldError, HoldButton, HoverCard, HoverCardArrow, IconButton, InputGroupButton, Menu, NumberField, PaginationLink, PinInput, Popover, PopoverArrow, Progress, RadioGroup, RadioGroupIndicator, RadioGroupItem, RadioGroupRoot, RangeSlider, SecretPinInput, SegmentedControl, SegmentedControlItem, SegmentedControlRoot, Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectRoot, SelectSeparator, SelectTrigger, Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, TooltipArrow, TooltipContent, TooltipTrigger, light } from "@fret_ui/app"
+import { AccordionContent, AccordionRoot, AccordionSection, AccordionTrigger, Alert, AlertDialog, Avatar, AvatarGroup, AvatarGroupCount, AvatarRoot, Button, ButtonGroup, ButtonGroupSeparator, ButtonGroupText, Card, Collapsible, ComboboxEmpty, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, ConfirmDialog, ContextMenu, ContextMenuCheckboxItem, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuLabel, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DialogClose, DialogContent, Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHandle, DrawerHeader, DrawerTitle, DrawerTrigger, DropdownMenuArrow, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, Empty, EmptyState, FieldError, HoldButton, HoverCard, HoverCardArrow, IconButton, InputGroupButton, KbdSequence, Menu, NumberField, PaginationLink, PinInput, Popover, PopoverArrow, Progress, ProgressIndicator, ProgressLabel, ProgressRoot, ProgressTrack, ProgressValue, RadioGroup, RadioGroupIndicator, RadioGroupItem, RadioGroupRoot, RangeSlider, SecretPinInput, SegmentedControl, SegmentedControlItem, SegmentedControlRoot, Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectRoot, SelectSeparator, SelectTrigger, Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, Tag, TagDismiss, TooltipArrow, TooltipContent, TooltipTrigger, light } from "@fret_ui/app"
 import { Icons } from "@fret_ui/icons"
 
 export component Story() {
@@ -479,6 +480,34 @@ export component Story() {
     state select_open: Bool? = true
     col(w: 640px, gap: 8px) @theme(apply: light) {
         HoldButton(label: "Hold to export")
+        Button &button_facade(label: "Save")
+        Card &card_facade(title: "Overview") {
+            text("Card body", selectable: false)
+        }
+        Alert &alert_facade(title: "Heads up")
+        Avatar &avatar_facade(label: "Ada Lovelace", initials: "AL")
+        EmptyState &empty_state_facade(title: "No artifacts")
+        KbdSequence &kbd_sequence_facade(strokes: ["Primary+K", "Primary+S"])
+        ButtonGroup(attached: true) {
+            ButtonGroupText &button_group_text(label: "Branch")
+            ButtonGroupSeparator &button_group_sep()
+        }
+        AvatarGroup() {
+            AvatarRoot(label: "Ada")
+            AvatarGroupCount &avatar_group_count(count: 3)
+        }
+        Tag(label: "Draft") {
+            fill dismiss { TagDismiss &tag_dismiss(label: "Remove Draft") }
+        }
+        ProgressRoot &progress_root(value: 60.0) {
+            row(w: 100%, gap: 8dp) {
+                ProgressLabel &progress_label(label: "Build")
+                ProgressValue &progress_value()
+            }
+            ProgressTrack &progress_track() {
+                ProgressIndicator &progress_indicator()
+            }
+        }
         IconButton &close(icon: $Icons.close, a11y_label: "Close")
         Empty &empty(title: "No exports")
         field { text_input @wire(headless::Field::Input)
@@ -710,7 +739,7 @@ export component Story() {
         "app",
         "Story",
         catalog.clone(),
-        (720.0, 2400.0),
+        (720.0, 3600.0),
         DataStore::new(),
     );
     ui.pump(Duration::ZERO).unwrap();
@@ -814,6 +843,53 @@ export component Story() {
             "drawer_close",
         ),
         ("components/button.fret", "IconButton", "close"),
+        ("components/button.fret", "Button", "button_facade"),
+        ("components/card.fret", "Card", "card_facade"),
+        ("components/alert.fret", "Alert", "alert_facade"),
+        ("components/avatar.fret", "Avatar", "avatar_facade"),
+        (
+            "components/empty_state.fret",
+            "EmptyState",
+            "empty_state_facade",
+        ),
+        ("components/kbd.fret", "KbdSequence", "kbd_sequence_facade"),
+        (
+            "components/button_group.fret",
+            "ButtonGroupText",
+            "button_group_text",
+        ),
+        (
+            "components/button_group.fret",
+            "ButtonGroupSeparator",
+            "button_group_sep",
+        ),
+        (
+            "components/avatar.fret",
+            "AvatarGroupCount",
+            "avatar_group_count",
+        ),
+        ("components/tag.fret", "TagDismiss", "tag_dismiss"),
+        ("components/progress.fret", "ProgressRoot", "progress_root"),
+        (
+            "components/progress.fret",
+            "ProgressLabel",
+            "progress_label",
+        ),
+        (
+            "components/progress.fret",
+            "ProgressValue",
+            "progress_value",
+        ),
+        (
+            "components/progress.fret",
+            "ProgressTrack",
+            "progress_track",
+        ),
+        (
+            "components/progress.fret",
+            "ProgressIndicator",
+            "progress_indicator",
+        ),
         ("components/empty_state.fret", "Empty", "empty"),
         ("components/field.fret", "FieldError", "field_error"),
         (

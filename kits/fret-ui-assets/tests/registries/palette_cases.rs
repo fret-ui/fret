@@ -669,23 +669,31 @@ export component Scene() {{
             let mut ui = SceneBuilder::new(&source, [260, 80])
                 .reduced_motion(reduced)
                 .mount();
-            let fill = required_bounds(&ui, package_fixtures::part(&ui, "fill"));
+            let fill_id = package_fixtures::part(&ui, "fill");
             let track = required_bounds(&ui, package_fixtures::part(&ui, "track"));
             let mut renderer = CpuGoldenRenderer::default();
-            let samples = [0, 300, 300, 300, 300].map(|ms| {
+            let positions = [0, 300, 300, 300, 300].map(|ms| {
                 ui.pump(Duration::from_millis(ms)).unwrap();
+                let fill = ui.tree.visual_bounds(fill_id).unwrap();
                 let image = renderer.capture(&ui).unwrap().image;
-                let sample = |x, y| pixel_luminance(image.pixel(x as u32, y as u32).unwrap());
-                let filled = sample(fill.x + fill.width / 2.0, fill.y + fill.height / 2.0);
-                let unfilled = sample(track.x + track.width * 0.75, track.y + track.height / 2.0);
+                let sample = |x: f32, y: f32| pixel_luminance(image.pixel(x as u32, y as u32).unwrap());
+                let fill_center = (fill.x + fill.width * 0.5).clamp(track.x + 2.0, track.x + track.width - 2.0);
+                let track_mid = track.y + track.height * 0.5;
+                let unfilled_x = if fill_center > track.x + track.width * 0.5 {
+                    track.x + track.width * 0.12
+                } else {
+                    track.x + track.width * 0.88
+                };
+                let filled = sample(fill_center, track_mid);
+                let unfilled = sample(unfilled_x, track_mid);
                 let ratio = contrast_ratio(filled, unfilled);
                 assert!(ratio >= 3.0, "{palette}/reduced={reduced}: {ratio:.2}:1");
-                filled
+                fill.x
             });
             assert_eq!(
-                samples.iter().all(|&value| value == samples[0]),
+                positions.iter().all(|&x| (x - positions[0]).abs() < 0.5),
                 reduced || palette == "high-contrast",
-                "{palette}: {samples:?}"
+                "{palette}: {positions:?}"
             );
         }
     }

@@ -5,8 +5,76 @@ import { AppTokens } from "../themes/light.fret"
 
 import { InlineExitMotion } from "./alert.fret"
 
+import { StatusTone, status_border, status_ink, status_tint } from "./badge.fret"
+
+import { InstantPressMotionSkin } from "./overlay_motion.fret"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+export enum TagVariant { Default, Outline, Subtle }
+
+export enum TagSize { Sm, Default, Lg }
+
+context tag_size: TagSize = .Default
+
+context tag_disabled: Bool = false
+
+fn tag_pad_x(size: TagSize) -> Length = match size {
+    .Sm => 0.5rem,
+    .Default => 0.5625rem,
+    .Lg => 0.6875rem,
+}
+
+fn tag_prefix_pad(size: TagSize) -> Length = match size {
+    .Sm => 0.375rem,
+    .Default => 0.4375rem,
+    .Lg => 0.5rem,
+}
+
+fn tag_dismiss_pad(size: TagSize) -> Length = match size {
+    .Sm => 0.125rem,
+    .Default => 0.125rem,
+    .Lg => 0.1875rem,
+}
+
+fn tag_icon_size(size: TagSize) -> Length = match size {
+    .Sm => 0.8125rem,
+    .Default => 0.875rem,
+    .Lg => 1rem,
+}
+
+fn tag_dismiss_extent(size: TagSize) -> Length = match size {
+    .Sm => 1rem,
+    .Default => 1.125rem,
+    .Lg => 1.25rem,
+}
+
+fn tag_dismiss_glyph_size(size: TagSize) -> Length = match size {
+    .Sm => 0.75rem,
+    .Default => 0.875rem,
+    .Lg => 1rem,
+}
+
+fn tag_tone_ink(tone: StatusTone) -> Color = match tone {
+    .Neutral => $AppTokens.text.primary,
+    _ => status_ink(tone),
+}
+
+fn tag_tone_edge(tone: StatusTone) -> Color = match tone {
+    .Neutral => $AppTokens.border.outline,
+    StatusTone::Custom(color) => with_alpha(color, 0.35),
+    _ => status_border(tone),
+}
+
+fn tag_tone_hc_edge(tone: StatusTone) -> Color = match tone {
+    .Neutral => $AppTokens.border.strong,
+    StatusTone::Custom(color) => color,
+    _ => status_border(tone),
+}
+
 export(package) skin TagBorder {
-    border: { width: 1px, color: $AppTokens.border.subtle }
+    border: { width: 1px, color: $AppTokens.border.outline }
+    bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     when .high_contrast { border_color: $AppTokens.border.strong }
     when .disabled {
         color: $AppTokens.text.disabled
@@ -14,29 +82,263 @@ export(package) skin TagBorder {
     }
 }
 
+export skin TagSkin(variant: TagVariant = .Default, size: TagSize = .Default) {
+    w: clamp(0dp, .fit, 100%)
+    align_x: .center
+    align_y: .center
+    radius: radii::radius_pill()
+    corner_smoothing: 0.0
+    bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
+    border: { width: 1px, color: $AppTokens.border.outline }
+    color: $AppTokens.text.primary
+    font_weight: 500
+    line_height: 1.25x
+    font_numeric: .tabular
+    match size {
+        .Sm => {
+            h: clamp(1.375rem, .fit, .unbounded)
+            pad_x: 0.5rem
+            pad_y: 0.125rem
+            gap: 0.25rem
+            font_size: $AppTokens.font.size_xs
+        },
+        .Default => {
+            h: clamp(1.5rem, .fit, .unbounded)
+            pad_x: 0.5625rem
+            pad_y: 0.125rem
+            gap: 0.3125rem
+            font_size: $AppTokens.font.size_xs
+        },
+        .Lg => {
+            h: clamp(1.75rem, .fit, .unbounded)
+            pad_x: 0.6875rem
+            pad_y: 0.1875rem
+            gap: 0.375rem
+            font_size: $AppTokens.font.size_sm
+        },
+    }
+    match variant {
+        .Default => {
+            bg: $AppTokens.surface.elevated
+            border_color: $AppTokens.border.outline
+        },
+        .Outline => {
+            bg: .transparent
+            border_color: $AppTokens.border.outline
+        },
+        .Subtle => {
+            bg: $AppTokens.surface.elevated
+            border_color: .transparent
+        },
+    }
+    when .high_contrast { border_color: $AppTokens.border.strong }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        match variant {
+            .Default => {
+                bg: $AppTokens.surface.muted_subtle
+                border_color: $AppTokens.border.subtle
+            },
+            .Outline => {
+                bg: .transparent
+                border_color: $AppTokens.border.default
+            },
+            .Subtle => {
+                bg: $AppTokens.surface.muted_subtle
+                border_color: .transparent
+            },
+        }
+        when .high_contrast {
+            border_color: $AppTokens.border.strong
+            border_style: .dashed
+        }
+    }
+}
+
+skin TagToneSkin(
+    variant: TagVariant = .Default,
+    tint: Color,
+    ink: Color,
+    edge: Color,
+    hc_edge: Color,
+) {
+    border: { width: 1px, color: .transparent }
+    color: ink
+    match variant {
+        .Default => {
+            bg: tint
+            border_color: edge
+        },
+        .Outline => {
+            bg: .transparent
+            border_color: edge
+        },
+        .Subtle => {
+            bg: tint
+            border_color: .transparent
+        },
+    }
+    when .high_contrast { border_color: hc_edge }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        match variant {
+            .Default => {
+                bg: $AppTokens.surface.muted_subtle
+                border_color: $AppTokens.border.subtle
+            },
+            .Outline => {
+                bg: .transparent
+                border_color: $AppTokens.border.default
+            },
+            .Subtle => {
+                bg: $AppTokens.surface.muted_subtle
+                border_color: .transparent
+            },
+        }
+        when .high_contrast {
+            border_color: $AppTokens.border.strong
+            border_style: .dashed
+        }
+    }
+}
+
+export skin TagDismissSkin {
+    ...InstantPressMotionSkin
+    align_x: .center
+    align_y: .center
+    radius: radii::radius_pill()
+    corner_smoothing: 0.0
+    bg: .transparent
+    color: .inherit
+    opacity: 0.72
+    when .hover {
+        opacity: 1.0
+        bg: with_alpha($AppTokens.text.primary, 0.10)
+    }
+    when .pressed {
+        opacity: 1.0
+        bg: with_alpha($AppTokens.text.primary, 0.16)
+    }
+    when .focus_visible {
+        opacity: 1.0
+        outline: {
+            width: $AppTokens.focus.halo_width,
+            offset: $AppTokens.focus.button_offset,
+            color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
+        }
+    }
+    when .high_contrast {
+        opacity: 1.0
+        when .hover { bg: $AppTokens.surface.hover }
+        when .pressed { bg: $AppTokens.surface.pressed }
+        when .focus_visible {
+            outline: {
+                width: $AppTokens.focus.halo_width,
+                offset: $AppTokens.focus.button_offset,
+                color: $AppTokens.border.focus,
+            }
+        }
+    }
+    when .disabled {
+        opacity: 0.55
+        when .high_contrast { opacity: 1.0 }
+    }
+}
+
+export component TagDismiss(
+    label: String = t("fret-ui-app-remove"),
+    disabled: Bool? = null,
+    size: TagSize? = null,
+    ...root: Props<Layout, Paint, Motion, A11y>,
+) wraps headless::Button {
+    event activate()
+    consume tag_size as inherited_size
+    consume tag_disabled as inherited_disabled
+    let resolved_size = size ?? inherited_size
+    let resolved_disabled = disabled ?? inherited_disabled
+    let extent = tag_dismiss_extent(resolved_size)
+    stack(
+        skin: TagDismissSkin,
+        w: extent,
+        h: extent,
+        a11y_label: label,
+        ...root,
+        disabled: resolved_disabled,
+    ) @wire(headless::Button::Trigger) as export part root: Skin<Paint, Motion> {
+        on press => emit self::activate()
+        Icon(
+            glyph: $Icons.close,
+            size: tag_dismiss_glyph_size(resolved_size),
+            anchor: .center,
+            a11y: .decorative,
+        ) as export part icon: Skin<Paint>
+    }
+}
+
 export component Tag(
     disabled: Bool = false,
     label: String = t("fret-ui-app-tag"),
+    variant: TagVariant = .Default,
+    tone: StatusTone? = null,
+    size: TagSize = .Default,
+    pill: Bool = true,
+    icon: AssetRef<Icon>? = null,
+    dismissible: Bool = false,
+    dismiss_label: String = "",
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    event dismiss()
+    let has_tone = tone != null
+    let resolved_tone = tone ?? .Neutral
+    let has_body = has_slot() || label != ""
+    let has_prefix = has_slot(prefix) || icon != null
+    let has_dismiss = has_slot(dismiss) || dismissible
+    let edge_pad = tag_pad_x(size)
+    let prefix_pad = tag_prefix_pad(size)
+    let dismiss_pad = tag_dismiss_pad(size)
+    let resolved_dismiss_label = dismiss_label != "" ? dismiss_label : (
+        label != "" ? t("fret-ui-app-remove-tag", args: { label: label }) : t("fret-ui-app-remove")
+    )
     row(
-        w: clamp(0dp, .fit, 100%),
-        skin: [TagBorder, InlineExitMotion],
+        skin: [
+            TagSkin(variant: variant, size: size),
+            has_tone ? TagToneSkin(
+                variant: variant,
+                tint: status_tint(resolved_tone),
+                ink: tag_tone_ink(resolved_tone),
+                edge: tag_tone_edge(resolved_tone),
+                hc_edge: tag_tone_hc_edge(resolved_tone),
+            ) : null,
+            InlineExitMotion,
+        ],
         disabled: disabled,
-        align_y: .center,
-        gap: $AppTokens.space.xs,
-        pad_x: $AppTokens.space.sm,
-        pad_y: 2px,
-        radius: radii::radius_pill(),
-        bg: $AppTokens.surface.elevated,
-        color: $AppTokens.text.secondary,
-        font_weight: 500,
-        font_size: $AppTokens.font.size_xs,
-        line_height: $AppTokens.font.line_height,
+        pad_start: has_prefix ? prefix_pad : edge_pad,
+        pad_end: has_dismiss ? dismiss_pad : (!has_body && has_prefix ? prefix_pad : edge_pad),
+        radius: pill ? radii::radius_pill() : (radii::radius_md() == 0dp ? 0dp : radii::radius_sm()),
+        corner_smoothing: pill ? 0.0 : radii::radius_smoothing(),
         ...root,
     ) as export part root: Skin<Paint, Typography> {
-        slot prefix
-        text(label, truncate: true) as export part label: Skin<Paint, Typography>
-        slot dismiss
+        provide tag_size: size
+        provide tag_disabled: disabled
+        slot prefix {
+            if let glyph = icon {
+                Icon(glyph: glyph, size: tag_icon_size(size), a11y: .decorative)
+                    as export part icon: Skin<Paint>
+            }
+        }
+        slot {
+            if label != "" {
+                text(label, max_lines: 1, truncate: true)
+                    as export part label: Skin<Paint, Typography>
+            }
+        }
+        slot dismiss {
+            if dismissible {
+                TagDismiss(label: resolved_dismiss_label, disabled: disabled, size: size)
+                    as export part dismiss_button = root {
+                    on activate => emit self::dismiss()
+                }
+            }
+        }
     }
 }

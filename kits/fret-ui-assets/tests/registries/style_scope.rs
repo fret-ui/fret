@@ -484,6 +484,7 @@ import {{ light }} from "@fret_ui/app/themes"
         "keyframe",
         "layers",
         "light",
+        "loader",
         "lock",
         "material",
         "menu",

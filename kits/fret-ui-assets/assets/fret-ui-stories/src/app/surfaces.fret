@@ -1,4 +1,4 @@
-// fret-story {"schema": 1, "title": "App surfaces and feedback", "symbols": ["Breadcrumb", "Avatar", "Tag", "StatusIcon", "Kbd", "KbdSequence", "Carousel", "FileDropzone", "Progress", "SparkBar", "CapacityMeter", "MetricTile", "ComparisonRow", "Skeleton", "ScrollArea", "Empty"], "viewport": [720, 760]}
+// fret-story {"schema": 1, "title": "App surfaces and feedback", "symbols": ["Breadcrumb", "Avatar", "Tag", "TagDismiss", "StatusIcon", "Kbd", "KbdGroup", "KbdSequence", "ButtonGroup", "ButtonGroupText", "ButtonGroupSeparator", "Carousel", "FileDropzone", "Progress", "ProgressRoot", "ProgressLabel", "ProgressValue", "ProgressTrack", "ProgressIndicator", "SparkBar", "CapacityMeter", "MetricTile", "ComparisonRow", "Skeleton", "ScrollArea", "Empty"], "viewport": [720, 760]}
 @fret(1)
 @story("app.surfaces")
 
@@ -20,10 +20,22 @@ export component Story() {
         app::Breadcrumb(items: [{ id: 1u64, label: "Projects" }, { id: 2u64, label: "Atlas" }])
         row(align_y: .center, gap: 8dp) {
             app::Avatar(label: "Ada Lovelace", initials: "AL")
-            app::Tag(label: "Draft")
+            app::Tag(label: "Draft") {
+                fill dismiss {
+                    app::TagDismiss(label: "Remove Draft")
+                }
+            }
             app::StatusIcon(tone: .Success)
-            app::Kbd(label: "Shift")
+            app::KbdGroup() {
+                app::Kbd(label: "Shift")
+                app::Kbd(label: "P")
+            }
             app::KbdSequence(strokes: ["Primary+K", "Primary+S"], active_prefix: "Primary+K")
+        }
+        app::ButtonGroup(attached: true) {
+            app::ButtonGroupText(label: "Branch")
+            app::ButtonGroupSeparator()
+            app::Button(label: "main", variant: .Outline, size: .Sm)
         }
         app::Carousel(
             page <=> page,
@@ -42,6 +54,15 @@ export component Story() {
             show_browse: true,
         )
         app::Progress(value: 68.0, label: "Compiling assets")
+        app::ProgressRoot(value: 45.0, label: "Uploading archive") {
+            row(w: 100%, align_y: .center, gap: 8dp) {
+                app::ProgressLabel(label: "Uploading archive")
+                app::ProgressValue()
+            }
+            app::ProgressTrack(size: .Sm) {
+                app::ProgressIndicator()
+            }
+        }
         app::CapacityMeter(
             value: 7.2,
             max: 16.0,

@@ -39,6 +39,7 @@ export tokens Icons {
     keyframe: AssetRef<Icon> = "assets/icons/keyframe.svg"
     layers: AssetRef<Icon> = "assets/icons/layers.svg"
     light: AssetRef<Icon> = "assets/icons/light.svg"
+    loader: AssetRef<Icon> = "assets/icons/loader.svg"
     lock: AssetRef<Icon> = "assets/icons/lock.svg"
     material: AssetRef<Icon> = "assets/icons/material.svg"
     menu: AssetRef<Icon> = "assets/icons/menu.svg"
@@ -78,7 +79,7 @@ export tokens Icons {
     warning: AssetRef<Icon> = "assets/icons/warning.svg"
 }
 
-/// Keep a 24-unit outline glyph's stroke at 1.5dp for dp sizes and 1.5 pixels for px sizes.
+/// Keep a 24-unit outline glyph's stroke at 1.5dp for dp/rem sizes and 1.5 pixels for px sizes.
 /// Inherits the surrounding text color by default; pass an explicit `color` to override.
 export component Icon(
     glyph: AssetRef<Icon>,
@@ -87,14 +88,17 @@ export component Icon(
     mirror_rtl: Bool = false,
     ...root: Props<Layout, Paint, Typography, Hit, A11y>,
 ) {
-    // A px size leaves the dp quotient null. The view box transform supplies the density scaling.
+    // A px or rem size leaves the dp quotient null; normalize to 16dp per rem for stroke math.
     let size_dp: Number? = size / 1dp
+    let size_px: Number? = size / 1px
+    let size_rem: Number? = size / 1rem
+    let base_units = size_dp ?? size_px ?? (size_rem != null ? (size_rem ?? 1.0) * 16.0 : 16.0)
     icon(
         glyph,
         w: size,
         h: size,
         mirror_rtl: mirror_rtl,
-        stroke_width: (1.5 * 1px) * (24.0 / max(1.0, size_dp ?? (size / 1px))),
+        stroke_width: (1.5 * 1px) * (24.0 / max(1.0, base_units)),
         ...root,
     ) as export part root: Skin<Paint> {
         when color != null { color: color ?? $Icons.default_color }

@@ -19,51 +19,54 @@ export(package) skin InlineExitMotion {
     }
 }
 
-export component Alert(
-    title: String = t("fret-ui-app-notice"),
-    description: String = "",
-    tone: StatusTone = .Neutral,
-    show_actions: Bool = true,
-    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
-    row(
-        w: 100%,
-        pad_x: 16dp,
-        pad_y: 12dp,
-        align_y: .start,
-        radius: radii::radius_lg(),
-        bg: tone == .Neutral ? $AppTokens.surface.raised : status_tint(tone),
-        border: { width: 1px, color: status_border(tone) },
-        text_style: $AppTokens.font.body,
-        color: tone == .Neutral ? $AppTokens.text.primary : status_ink(tone),
-        skin: InlineExitMotion,
-        a11y_live: tone == .Danger ? .assertive : .polite,
-        ...root,
-        role: match tone { .Danger => .alert, _ => .status },
-        labelled_by: &title,
-        described_by: &description,
-    ) as export part root: Skin<Paint, Typography> {
-        StatusIcon(tone: tone, margin_top: 2px, margin_end: 12dp) as export part icon = icon
-        col(w: 1fr, gap: 2dp) as export part body: Skin<Paint, Typography> {
-            text &title(title, font_weight: 500, overflow_wrap: .anywhere)
-                as export part title: Skin<Paint, Typography>
-            if description != "" {
-                text &description(
-                    description,
-                    color: tone == .Neutral ? $AppTokens.text.muted : status_ink(tone),
-                    overflow_wrap: .anywhere,
-                    selectable: true,
-                ) as export part description: Skin<Paint, Typography>
-            }
-            slot
-        }
-        if show_actions {
-            row(gap: $AppTokens.space.sm, align_y: .center)
-                as export part actions: Skin<Layout, Paint> {
-                slot actions
-            }
-        }
+fn alert_bg(tone: StatusTone) -> Color {
+    match tone {
+        .Neutral | StatusTone::Custom(_) => $AppTokens.surface.raised,
+        _ => status_tint(tone),
     }
+}
+
+fn alert_ink(tone: StatusTone) -> Color {
+    match tone { .Neutral => $AppTokens.text.primary, _ => status_ink(tone) }
+}
+
+fn alert_border(tone: StatusTone) -> Color {
+    match tone {
+        .Neutral => $AppTokens.border.default,
+        StatusTone::Custom(color) => with_alpha(color, 0.30),
+        _ => status_border(tone),
+    }
+}
+
+fn alert_hc_border(tone: StatusTone) -> Color {
+    match tone {
+        .Neutral | StatusTone::Custom(_) => $AppTokens.border.strong,
+        _ => status_border(tone),
+    }
+}
+
+fn alert_description_ink(tone: StatusTone) -> Color {
+    match tone { .Neutral => $AppTokens.text.muted, _ => status_ink(tone) }
+}
+
+export skin AlertSurfaceSkin(
+    surface: Color = $AppTokens.surface.raised,
+    ink: Color = $AppTokens.text.primary,
+    edge: Color = $AppTokens.border.default,
+    hc_edge: Color = $AppTokens.border.strong,
+) {
+    pad_x: $AppTokens.space.md
+    pad_y: 10dp
+    gap: 10dp
+    radius: radii::radius_lg()
+    corner_smoothing: radii::radius_smoothing()
+    bg: surface
+    bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
+    border: { width: 1px, color: edge }
+    text_style: $AppTokens.font.body
+    text_align: .start
+    color: ink
+    when .high_contrast { border_color: hc_edge }
 }
 
 context alert_tone: StatusTone = .Neutral
@@ -73,49 +76,64 @@ export component AlertRoot(
     show_icon: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    let has_leading = has_slot(icon) || show_icon
+    let has_trailing = has_slot(action)
     row(
-        key: "alert_root",
         w: 100%,
-        pad_x: $AppTokens.space.lg,
-        pad_y: $AppTokens.space.md,
-        gap: $AppTokens.space.md,
         align_y: .start,
-        radius: radii::radius_lg(),
-        corner_smoothing: radii::radius_smoothing(),
-        bg: tone == .Neutral ? $AppTokens.surface.raised : status_tint(tone),
-        border: { width: 1px, color: status_border(tone) },
-        text_style: $AppTokens.font.body,
-        color: tone == .Neutral ? $AppTokens.text.primary : status_ink(tone),
-        skin: InlineExitMotion,
+        skin: [
+            AlertSurfaceSkin(
+                surface: alert_bg(tone),
+                ink: alert_ink(tone),
+                edge: alert_border(tone),
+                hc_edge: alert_hc_border(tone),
+            ),
+            InlineExitMotion,
+        ],
         a11y_live: tone == .Danger ? .assertive : .polite,
         ...root,
         role: match tone { .Danger => .alert, _ => .status },
     ) as export part root: Skin<Paint, Typography> {
         provide alert_tone: tone
-        slot icon {
-            if show_icon {
-                StatusIcon(tone: tone, margin_top: 2px) as export part alert_icon = icon
+        if has_leading {
+            frame(margin_top: 0.125rem) {
+                slot icon {
+                    StatusIcon(tone: tone, size: 1rem, color: .inherit)
+                        as export part alert_icon = icon
+                }
             }
         }
-        col(w: 1fr, gap: 2dp) as export part body: Skin<Paint, Typography> {
-            slot
+        flow(
+            dir: .row,
+            wrap: true,
+            w: 1fr,
+            gap_x: $AppTokens.space.md,
+            gap_y: $AppTokens.space.sm,
+            align_y: .start,
+        ) {
+            col(w: has_trailing ? clamp(min(10rem, 100%), 1fr, 100%) : 1fr, gap: 0.125rem)
+                as export part body: Skin<Paint, Typography> {
+                slot
+            }
+            if has_trailing {
+                slot action
+            }
         }
-        slot action
     }
 }
 
 export component AlertTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
     row(
-        key: "alert_title",
         w: 100%,
         align_y: .center,
         gap: $AppTokens.space.xs,
         font_weight: 500,
+        text_align: .start,
         ...root,
     ) as export part title: Skin<Paint, Typography> {
         slot {
             if title != "" {
-                text(title, w: 1fr, font_weight: 500, overflow_wrap: .anywhere)
+                text(title, w: clamp(0dp, .fit, 100%), overflow_wrap: .anywhere)
             }
         }
     }
@@ -127,15 +145,20 @@ export component AlertDescription(
 ) {
     consume alert_tone as tone
     col(
-        key: "alert_description",
         w: 100%,
         gap: $AppTokens.space.xs,
-        color: tone == .Neutral ? $AppTokens.text.muted : status_ink(tone),
+        color: alert_description_ink(tone),
+        text_align: .start,
         ...root,
     ) as export part description: Skin<Paint, Typography> {
         slot {
             if description != "" {
-                text(description, w: 100%, overflow_wrap: .anywhere, selectable: true)
+                text(
+                    description,
+                    w: clamp(0dp, .fit, 100%),
+                    overflow_wrap: .anywhere,
+                    selectable: true,
+                )
             }
         }
     }
@@ -143,13 +166,52 @@ export component AlertDescription(
 
 export component AlertAction(...root: Props<Layout, Paint, Typography, A11y>) {
     flow(
-        key: "alert_action",
         dir: .row,
         wrap: true,
+        w: clamp(0dp, .fit, 100%),
         gap: $AppTokens.space.sm,
         align_y: .center,
         ...root,
     ) as export part actions: Skin<Layout, Paint> {
+        slot
+    }
+}
+
+export component Alert(
+    title: String = t("fret-ui-app-notice"),
+    description: String = "",
+    tone: StatusTone = .Neutral,
+    show_icon: Bool = true,
+    show_actions: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    let has_title = title != ""
+    let has_description = description != ""
+    let render_actions = show_actions && has_slot(actions)
+    AlertRoot(
+        tone: tone,
+        show_icon: show_icon,
+        labelled_by: has_title ? &title : null,
+        described_by: has_description ? &description : null,
+        ...root,
+    ) {
+        export part { root, body }
+        export part icon = alert_icon
+        fill icon => slot icon
+        fill action {
+            if render_actions {
+                AlertAction() as export part actions = actions {
+                    slot actions
+                }
+            }
+        }
+        if has_title {
+            AlertTitle &title(title: title) as export part title = title
+        }
+        if has_description {
+            AlertDescription &description(description: description)
+                as export part description = description
+        }
         slot
     }
 }
