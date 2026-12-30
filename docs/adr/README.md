@@ -21,11 +21,12 @@ interfaces, and the [implementation plan index](../plans/README.md) tracks rollo
 | [ADR-0003](./0003-fret-source-model.md) | Compile Revision-Selected Source into Verified Bundles | Accepted (amended by ADR-0028, ADR-0032) |
 | [ADR-0004](./0004-single-node-cascade.md) | Resolve Pure-Static Skins and Visual State Locally | Accepted (amended by ADR-0029) |
 | [ADR-0005](./0005-keyed-reconciliation.md) | Reconcile Compatible Instances with the Two-Level Survivor Map | Accepted |
-| [ADR-0006](./0006-reactive-state.md) | Settle Typed Bindings with Explicit Ownership and Secret Taint | Accepted (amended by ADR-0029) |
+| [ADR-0006](./0006-reactive-state.md) | Settle Typed Bindings with Explicit Ownership | Accepted (amended by ADR-0029, privacy superseded by ADR-0033) |
 | [ADR-0007](./0007-lexical-themes.md) | Resolve Theme Contexts Through Lexical Scope | Accepted |
 | [ADR-0008](./0008-injected-localization.md) | Inject Catalog Formatting at the Host Boundary | Accepted |
 | [ADR-0009](./0009-asset-resolution.md) | Resolve Canonical Package Imports and Host Assets Separately | Accepted |
 | [ADR-0010](./0010-restricted-mounts.md) | Admit Restricted Packages Against a Host Mount Profile | Accepted |
+| [ADR-0033](./0033-sensitive-control-redaction-and-physical-mod-isolation.md) | Sensitive Control Redaction and Physical Mod Isolation | Accepted (supersedes the privacy decision in ADR-0006) |
 
 ## Edits, Controls, Lifecycle, and Input
 

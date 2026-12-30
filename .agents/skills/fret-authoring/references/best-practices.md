@@ -33,7 +33,7 @@ Avoid React/HTML-style wrapper stacks (`div` inside `div`). Extra wrapper nodes 
 - **Use `@container` for local responsive layouts**: attach `@container(...)` to size-providing parents (avoid mutating the container's own sizing inside its own breakpoint rule).
 
 ### Responsive 2× Text Scaling (WCAG 1.4.4), Rendered-Host Typography, Safe Leaf Defaults & Concentric Geometry
-- **Rely on rendered-host typography inheritance**: `NodeTypographySlots` (`8 B/node`: `color`, `font_size`, `line_height`, `font_family`, `font_weight`, `letter_spacing`, `text_align`, `font_style`, `font_numeric`, `lang`, `overflow_wrap`) propagates along the **rendered slot host parent** (resetting to `theme_baseline` at `@portal` roots), while `@theme`, `context`, and `Secret<U>` stay strictly lexical. Use `.inherit` and `.transparent` ink sentinels inside inverted slot hosts (`Tooltip`, High Contrast pills) so post-LUT `SlotSurfaceContract` verifies contrast against the real host backdrop.
+- **Rely on rendered-host typography inheritance**: `NodeTypographySlots` (`8 B/node`: `color`, `font_size`, `line_height`, `font_family`, `font_weight`, `letter_spacing`, `text_align`, `font_style`, `font_numeric`, `lang`, `overflow_wrap`) propagates along the **rendered slot host parent** (resetting to `theme_baseline` at `@portal` roots), while `@theme` and `context` stay strictly lexical. Use `.inherit` and `.transparent` ink sentinels inside inverted slot hosts (`Tooltip`, High Contrast pills) so post-LUT `SlotSurfaceContract` verifies contrast against the real host backdrop.
 - **Safe leaf defaults**: `text` and `rich_text` default to `selectable: false` (set `selectable: true` only on copyable diagnostics, IDs, coordinates, logs, and code); `icon` defaults to `a11y: .decorative` when `a11y_label` is omitted; `icon` and `image` without pointer `on` handlers resolve `HitMode::Auto -> .none`.
 - **Scalable typography**: declare UI font sizes in `rem` tokens and pair them with typed `RatioScale` line heights (`line_height: 1.4x`, never string `"1.4x"` or fixed `px` line heights).
 - **Elastic row height**: never lock single-line controls, scrub handles, or badges holding `rem` text to a rigid `h: 24dp`. Use `h: clamp(24dp, .fit, 64dp)` (or direct `Length` math `h: 0.875rem * 1.4 + 8dp` — there is no `calc(...)` function) so 1× layout stays pixel-exact while 2× text scale expands cleanly without clipping glyphs or collapsing sibling tracks.
@@ -166,7 +166,7 @@ Fret has **zero CSS selectors, zero cascade layers, and zero `@style-facts`**. E
 
 ---
 
-## 3. 50-Controller `@wire`, Three-State `inout`, Symmetric Forwarding, `Secret<T>` & Mod/ABI Hygiene
+## 3. 50-Controller `@wire`, Three-State `inout`, Symmetric Forwarding, Sensitive Inputs & Mod/ABI Hygiene
 
 ### Headless Controllers, `@wire` Separation & Typed Prelude Enums
 - **Single source of truth & nominal `@wire` separation**: bind headless controller roots with `wraps headless::<Controller>`, exported compound sub-primitives with `wraps headless::<Controller>::<Role>`, and internal nodes with `@wire(headless::<Controller>::<Role>)` (`2 B` ROM `WireAttachment` across all 50 built-in controllers, `0 B/node` RAM). Reserve `as [export] part` strictly for visual skinning and `@mod override` — runtime controllers never inspect visual `part` names. When a caller overrides a slot fallback that carried `@wire` (for example `fill viewport` in `ScrollArea`), re-attach explicit `@wire(headless::ScrollArea::Viewport)` on the replacement node; cross-component `slot_controllers` checks reject mismatched wires inside slot fills with `E205`.
@@ -177,14 +177,15 @@ Fret has **zero CSS selectors, zero cascade layers, and zero `@style-facts`**. E
   - `inout x: T = state(expr)` — explicit local uncontrolled backing slot (bare `inout x: T = expr` emits `E414`; static initializer only -> `E413`; preserves `using .change | .blur | .enter` commit policies).
 - **Symmetric forwarding & disjoint `...root<...>` partitions**: forward public visual parts, slots, and events explicitly with `export part { a, b = c }`, `export slot` / `export slot { a, b = c }`, `export on { e, a = b }` (wildcard `*` forbidden), and `fill [inner] => slot [outer]`. Use standard capability aliases `Props<Surface>` (`Layout | Paint | Composite | Typography | Transform | Motion`) and `Props<Control>` (`Surface | A11y | Hit`), and partition caller capabilities cleanly across multiple sites via disjoint, path-complete `...root<Layout - pad, Paint, Motion>` + `...root<Typography, A11y>` spreads (`E411` on missing/overlapping caps).
 - **Stable retained identity**: key eager dynamic loops with stable `RowKey` (`for item in items key item.id`); never bake selection state or list index into `key ...`, or toggling selection destroys focus, IME sessions, and active transitions. Virtualized `@virtual(...)` loops obtain stable keys directly from their `VirtualAdapter<T>` and do not take a `key` clause.
-- **Pure helpers**: move formatting, clamping, and derived labels into pure module `fn` / `const` / `let` bindings (`f"{value:.2}"` — `:.N` precision `0..=18` is valid only on `Number | Ratio` and their `Secret` wraps, `E210`).
+- **Pure helpers**: move formatting, clamping, and derived labels into pure module `fn` / `const` / `let` bindings (`f"{value:.2}"` — `:.N` precision `0..=18` is valid only on `Number | Ratio`, `E210`).
 
-### Two-Level `Secret<T>` Firewall
-- **Wrap sensitive fields, not whole structs**: prefer `struct Credentials { username: String, password: Secret<String> }` over `Secret<Credentials>` (`overbroad_secret_struct`). Nested `Secret<Secret<T>>` is forbidden (`E506`).
-- **Never branch on or leak `Secret<U>`**: outer-secret values (including `Secret<T?>`) cannot drive `if`, `match`, `when`, `??`, public `emit`, or writes to public `extern` state (`E501`). Use branchless `?.` projection on `Secret<T?>` (`sec_opt?.field`), and reserve `??` (with automatic secret promotion of public fallbacks) for **public outer optionals** such as `Secret<String>?`.
-- **Lock secret text geometry & dual-axis clipping**: any `text`, `rich_text`, or `wraps` secret input bound to `Secret<...>` must statically prove extrinsic `w`, satisfy a constant-height bound (`truncate: true`, `max_lines: 1`, constant single-line input height, or explicit extrinsic `h` — mandatory for multi-line `max_lines >= 2`), and enforce dual-axis clipping so secret length or line count can never leak through sibling layout or overflow bounds.
+### Sensitive editors and host paths
 
-### Runnable Controlled-Port & `Secret<T>` Exemplar
+- Bind `PasswordInput` or `SecretPinInput` through `inout value: String`. Set `secret: true` on the underlying `text_input` or `text_area` for a custom field. This sets `ROM_NODE_SECRET` and blocks copy and cut. Check that accessibility and Inspector output stay redacted even during reveal.
+- Use a separate `DataStore` path marked `PathPrivacy::Secret` for each protected host value. Only secret editors on trusted mounts may read it. A sandbox cannot mount, read, write or import it as a `KeyedTable`, even with an explicit grant.
+- A `String` copied into another field, label or action has no automatic protection. Send a submit intent and let the host authorize access via `commit_secret_editor`, `SubmitGrant` and `SubmitReceipt`.
+
+### Runnable controlled ports and masked token entry
 
 ```fret
 @fret(1)
@@ -199,7 +200,6 @@ export struct OptionItem {
 
 export struct AccountDraft {
     username: String
-    api_token: String
 }
 
 tokens OptionStackTokens as opt {
@@ -284,7 +284,8 @@ component OptionButton(item: OptionItem, tone: PillTone, chosen: Bool) wraps hea
 
 export component OptionStackDemo() {
     state active_key: RowKey = 1u64
-    state draft: AccountDraft = { username: "ada", api_token: "tok-demo" }
+    state draft: AccountDraft = { username: "ada" }
+    state api_token: String = ""
     OptionStack(
         items: [
             { id: 1u64, label: "Primary", disabled: false },
@@ -292,6 +293,7 @@ export component OptionStackDemo() {
             { id: 3u64, label: "Secondary", disabled: false },
         ],
         draft: draft,
+        api_token <=> api_token,
         active_key <=> active_key,
         tone: .Accent,
     )
@@ -300,6 +302,7 @@ export component OptionStackDemo() {
 export component OptionStack(
     items: List<OptionItem>,
     draft: AccountDraft,
+    inout api_token: String,
     inout active_key: RowKey,
     tone: PillTone = .Neutral,
 ) {
@@ -314,10 +317,7 @@ export component OptionStack(
     ) {
         row(w: 1fr, gap: 8dp, align_y: .center) {
             text(draft.username, w: 100dp, truncate: true, selectable: true)
-            // Extrinsic fixed box + clipping prevents secret length from affecting sibling layout.
-            row(w: 180dp, h: 1.75rem, align_y: .center) {
-                text(draft.api_token, w: 100%, truncate: true)
-            }
+            text_input(value <=> api_token, secret: true, a11y_label: "API token", w: 180dp)
         }
         for item in items key item.id {
             OptionButton(item: item, tone: tone, chosen: active_key == item.id) {
@@ -329,7 +329,7 @@ export component OptionStack(
 ```
 
 ### Package Manifests (`fret.toml`), `[lints]` & Mod Compatibility
-- Root every package with exact lowercase `fret.toml` (`role = "library" | "app" | "mod"`). Libraries cannot export public `extern`/`action` bindings (`E109`); Mods cannot declare `Secret` types, `@wire`, `state_scope`, `@item_group`, `@theme(patch:)`, `0x0F..=0x11` sections, or escape `MountProfile` budgets (`E507` / `E610`).
+- Root every package with exact lowercase `fret.toml` (`role = "library" | "app" | "mod"`). Libraries cannot export public `extern`/`action` bindings (`E109`); Mods cannot declare `@wire`, `state_scope`, `@item_group`, `@theme(patch:)`, `0x0F..=0x11` sections, or escape `MountProfile` budgets (`E507` / `E610`).
 - Configure team-wide rules via `[workspace.lints]` and per-package overrides in `[lints]` (`allow | warn | deny | forbid`, optional `priority`). Hard errors `E1xx`–`E6xx` can never be weakened.
 - Treat `as export part <name>: Skin<...>` and exported `tokens` (including `DiscreteEnum` token schemas) as public Mod ABI, checked before release by `fret_compiler::diff_app_abi` (`fret semver-check`):
   - `mod_breaking_part_removed`: removing or renaming an `export part` (at mount, any Mod that actually overrides that removed part degrades via `W601` graceful skip).
@@ -349,10 +349,10 @@ export component OptionStack(
 | Using `visible: false` / `display: .none` when only hiding from screen readers (or vice versa) | `visible: false` hides painting; screen-reader hiding is orthogonal | Use `a11y: .decorative` (default on `icon` without `a11y_label`) for visible chrome; use `visible: false` / `display: .none` to hide visuals | Spec §3.2 |
 | Combining `min-width` / `width` / `max-width` or `flex-direction` | `@fret(1)` has single-slot `w`/`h` and explicit topology primitives | Pick `row`/`col`/`flow`/`grid`/`grid_lanes`/`stack`/`frame` and single-slot `w: clamp(min, val, max)` or `w: 1fr` | `E101`, `layout` lints |
 | Putting `1fr`/`.fill` or `scroll_view` directly inside `.fit` | Unconstrained parent collapses or yields zero scroll range | Give the parent a definite or clamped axis (`h: clamp(0dp, .fit, 320dp)` or `h: 1fr`) | `empty_stretch_in_fit`, `unbounded_scroll_viewport` |
-| Leaving `Secret<String>` text/rich_text with intrinsic `.fit` sizing | Secret length or line count leaks through layout geometry | Prove extrinsic `w`, use single-line `truncate: true` or explicit extrinsic `h` (for multi-line), with dual-axis clipping | `E501` |
+| Echoing a password in a label | Plain text bypasses editor redaction | Bind a `String` to a `secret: true` editor and protect the backing host path | Check clipboard, semantics and Inspector output |
 | Publishing duplicate interactive roles on wrapper + wrapped control | Causes double announcements and duplicate Tab stops | Use `wraps headless::<Control>` + `@wire(...)`, avoid redundant `role`, and keep one focus owner | `redundant_accessible_role` |
 | Dynamic gradients inside `for` loops or long `phase: .exit` animations | Exhausts `dynamic_gradient_slots` or holds detached exiting snapshots too long | Hoist static token/skin gradients and keep exit tracks brisk (`<= 260ms` UX target; lint warns `> 500ms` total) | `hot_list_dynamic_gradient`, `exit_snapshot_long_duration` |
-| Formatting integers/strings with `:.2` in `f"..."` | Precision specifiers `:.N` (`0..=18`) apply strictly to `Number \| Ratio` (and their `Secret` wraps) | Pass `Number` or `Ratio` to `:.N`, or omit precision for `Int`/`u64`/`String` | `E210` |
+| Formatting integers/strings with `:.2` in `f"..."` | Precision specifiers `:.N` (`0..=18`) apply strictly to `Number \| Ratio` | Pass `Number` or `Ratio` to `:.N`, or omit precision for `Int`/`u64`/`String` | `E210` |
 | Narrowing `export part` caps or retyping exported `tokens` in an App minor release | Breaks loaded Mods that target the narrowed part or import the changed token (`W602` / `E612`) | Diff App ABI before release via `diff_app_abi` (`fret semver-check`) | `mod_compat` lints |
 
 ---

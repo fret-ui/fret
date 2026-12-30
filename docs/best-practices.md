@@ -317,7 +317,13 @@ resynchronize the producer and overlay before `acknowledge_recovery`.
 Treat every `.fretb` as untrusted. Use `FretBundle::from_fretb` with an appropriate
 `MountProfile` and enforce decoded resource budgets. Check the host schema before
 activation. Keep a last-good version for rollback. Apply the [package and ABI rules](fret-pkg-abi-spec.md)
-to downloadable content and keep secrets out of public effects, traces and captures.
+to downloadable content.
+
+Bind `PasswordInput` or `SecretPinInput` through `inout value: String`. Custom
+editors use `secret: true` on `text_input` or `text_area`. Mark the backing
+`DataStore` path `PathPrivacy::Secret` and send a submit intent without plaintext.
+Keep credentials out of labels, traces and captures. Test copy, cut, reveal and
+[host authorization](adr/0033-sensitive-control-redaction-and-physical-mod-isolation.md).
 
 ## 10. Test the release candidate
 

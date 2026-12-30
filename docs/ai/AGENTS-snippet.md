@@ -18,9 +18,9 @@ pinned schema with `fret check <file.fret> --schema-json`.
   `@wire(headless::<Controller>::<Role>)`.
 - Bind required `inout` ports with `<=>`. Use `<=>?` to forward channels to
   `inout?` relays or `inout` ports with a `state(...)` default.
-  Mark sensitive fields `Secret<T>`. Keep public effects driven by public
-  inputs and give secret text extrinsic width, constant height, and clipping
-  on both axes.
+- Bind sensitive fields as `String`. Set `secret: true` on `text_input` or `text_area`
+  and mark the backing host path `PathPrivacy::Secret`. Keep plaintext out of
+  labels, action payloads and logs. Sandboxed Mods cannot access that path.
 
 With the v1 CLI, run these from the project workspace. Add `--builtin` to
 checks and previews that need official registry imports.

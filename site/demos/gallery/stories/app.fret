@@ -191,7 +191,7 @@ export component Demo() {
     state guides: Bool = true
     state samples: List<Number> = [25.0, 75.0]
     state saves: Int = 0
-    state pairing_code: String = "DEMO-42"
+    state pairing_code: String = ""
     col &settings(
         w: $view.w,
         h: $view.h,
@@ -211,9 +211,16 @@ export component Demo() {
                 text("Project name", color: $ui.muted)
                 ProjectInput &title_field(value <=> title)
                 text("Pairing code", color: $ui.muted)
-                row(w: 112dp, h: 1.625rem, align_y: .center, overflow: .clip) {
-                    text(pairing_code, w: 100%, truncate: true, selectable: false)
-                }
+                text_input(
+                    value <=> pairing_code,
+                    secret: true,
+                    read_only: true,
+                    placeholder: "Not paired",
+                    a11y_label: "Pairing code",
+                    w: 112dp,
+                    h: 1.625rem,
+                    align_y: .center,
+                )
             }
             frame(w: .fill, h: 1px, bg: $ui.line)
             Switch &guides_switch(label: "Show guides", value <=> guides)

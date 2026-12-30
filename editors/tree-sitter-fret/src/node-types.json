@@ -11713,10 +11713,6 @@
     "named": false
   },
   {
-    "type": "secret",
-    "named": false
-  },
-  {
     "type": "set",
     "named": false
   },

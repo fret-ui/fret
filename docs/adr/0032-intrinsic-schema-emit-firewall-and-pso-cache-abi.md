@@ -65,7 +65,7 @@ binary distribution:
      suppress cascading LSP noise), and `QueryDb` entry-scoped compilation strictly **left of
      `hir_emit`**.
    - Short-circuit `hir_emit` whenever any Sema error exists: every emitted `.fretb` artifact is a
-     complete, type-sound, taint-checked program. Neither `fret-loader` nor `fret-data` admits
+     complete, type-sound program. Neither `fret-loader` nor `fret-data` admits
      poisoned or partial bytecode.
    - Live editors and Playgrounds preserve the last valid `.fretb` mount (preserving scroll, focus,
      and animation phase without unmount flicker) while showing diagnostics during incomplete edits.
@@ -83,7 +83,9 @@ binary distribution:
 5. **Zero-Alloc `O(1)` Keyed Table Projections with 64-Bit Key-Bucket Masks**:
    - Provide first-class `O(1)` keyed table projections in `DataStore` so both first-party views
      and third-party Mods can join auxiliary data inside `@virtual` rows without `O(N)` `find_key`
-     scans or closures.
+     scans or closures. A Mod may import only exported read-only tables on public host paths.
+     [ADR-0033](./0033-sensitive-control-redaction-and-physical-mod-isolation.md) defines the
+     physical path checks, including revocation after a privacy change.
    - Track invalidation with table-level epochs, viewport pruning, and projection-output early
      cutoff as the baseline; for high-frequency 120 Hz single-key telemetry tables, layer a
      zero-allocation 64-bit bucket mask (`KeyedTableMeta::dirty_buckets: u64` +
@@ -112,8 +114,8 @@ binary distribution:
 
 ## Considered Options
 
-- **Explicitly split `Length` into `MetricLength` and `PercentLength` (or implicit cross-component `%` taint)**: Rejected because explicit splitting causes pervasive signature contagion across reusable components, while implicit cross-component taint leaks implementation details across `CompiledLibrary` cache boundaries.
-- **Allow poisoned `ErrorNode` / `PoisonValue` bytecode inside `.fretb` for live preview**: Rejected because it reintroduces silent runtime fallbacks, breaks `Secret`/control invariants, splits `fret-loader` into dev/prod dialects, and causes worse mid-typing UX by unmounting and resetting active subtrees.
+- **Explicitly split `Length` into `MetricLength` and `PercentLength` (or implicit tracking of `%` across components)**: Rejected because explicit splitting causes pervasive signature contagion across reusable components, while implicit tracking leaks implementation details across `CompiledLibrary` cache boundaries.
+- **Allow poisoned `ErrorNode` / `PoisonValue` bytecode inside `.fretb` for live preview**: Rejected because it reintroduces silent runtime fallbacks, breaks editor redaction and control invariants, splits `fret-loader` into dev/prod dialects, and causes worse mid-typing UX by unmounting and resetting active subtrees.
 - **Embed `rayon` inside `fret-compiler`**: Rejected because internal thread pools pollute single-threaded WASM targets and cause `N x M` oversubscription under `cargo nextest` and parallel hosts.
 - **Maintain dynamic per-key observer lists inside `DataStore` for virtual rows**: Rejected because per-frame virtual slot recycling would incur heap churn or intrusive-list lifetime complexity; a 64-bit bucket mask achieves near-per-key filtering in 16 bytes with zero allocation.
 - **Freeze permanent cross-version `.fretb` binary compatibility before `v1.0`**: Rejected because `@fret(1)` is a fast-compiling non-Turing-complete DSL; treating `.fretb` like a fingerprinted PSO cache preserves offline-cooked zero-compiler shipping for first-party/WASM while freeing pre-`v1.0` internals and enabling source-level `fret check` diagnostics for Mod ecosystems.

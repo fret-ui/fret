@@ -180,8 +180,8 @@ function guardCandidate(text, kind) {
     const close = Array.from({length: 16}, (_, depth) => `${indent(15 - depth)}}\n`).join('');
     return text.replace(anchor, `${nested}${close}${anchor}`);
   }
-  return text.replace(/(@fret\(1\)[^\S\n]*\n)/, '$1\nextern readonly private_gauge: Secret<Int> = "demo.private_gauge"\n')
-    .replace(anchor, `        frame &private_probe(w: private_gauge * 1dp, h: 8dp, bg: #fa0)\n${anchor}`);
+  return text.replace(/(@fret\(1\)[^\S\n]*\n)/, '$1\nextern private_gauge: Int = "demo.private_gauge"\n')
+    .replace(anchor, `        frame &private_probe(w: private_gauge * 1dp, h: 8dp, bg: $hud.amber)\n${anchor}`);
 }
 
 async function main() {
@@ -403,13 +403,13 @@ async function main() {
             guardStatus.textContent = 'Unexpected acceptance. Apply the source to restore the HUD.';
             return;
           }
-          const rejected = result.diagnostics.some(({code, message}) => kind === 'gpu'
+          const rejected = result.diagnostics.some(({message}) => kind === 'gpu'
             ? /BackdropBlurs|NestingDepth|OffscreenSamples|GPU effects require finite/.test(message)
-            : code === 'E501' || /E501:|secret.*(layout|observable|geometry)/i.test(message));
+            : message.includes('path `demo.private_gauge` is not accessible'));
           guardStatus.textContent = rejected
             ? kind === 'gpu'
               ? 'GPU admission rejected the blur stack. The running HUD stays mounted.'
-              : 'The compiler rejected the private gauge as a width binding.'
+              : 'The sandbox rejected a writable binding to a read-only HUD path.'
             : 'The candidate was rejected for a different reason. See Diagnostics.';
         }
       } catch (error) { showError(guardStatus, error); }

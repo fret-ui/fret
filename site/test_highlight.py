@@ -18,7 +18,7 @@ export tokens Palette as ui { paper: Color = #111822 }
 export theme dark for Palette { paper = #09090b }
 const limit: Int = 3
 fn double(value: Int) -> Int = value + value
-component CastButton(label: String, value: Secret<Int>) wraps headless::Button {
+component CastButton(label: String, value: Int?) wraps headless::Button {
     event press()
     col(@scroll_scope, gap: 2dp) @flip(duration: 160ms) {
         row(bg: $ui.paper, isolation: true, overflow: .clip) as export part trigger: Skin<Paint> {
@@ -26,6 +26,7 @@ component CastButton(label: String, value: Secret<Int>) wraps headless::Button {
             text(f"a {{ {double(limit)} \n 中文 👋 <>&\" }}")
             text(r#"raw <>& 👋"#)
         }
+        text_input(secret: true)
         CastButton &rift(label: "Cast", value: null)
     }
 }
@@ -109,8 +110,8 @@ class HighlightTest(unittest.TestCase):
         markup = highlight(SAMPLES["fret"], "fret")
         self.assertEqual(scopes(markup), SCOPES)
         for kind, value in [('attribute', '@scroll_scope'), ('attribute', '@flip'), ('tag', 'CastButton'),
-                            ('tag-builtin', 'row'), ('type-builtin', 'Secret'), ('variable-param', 'label'),
-                            ('property', 'isolation'), ('handle', '&amp;rift'), ('constant', 'clip'),
+                            ('tag-builtin', 'row'), ('type-builtin', 'String'), ('variable-param', 'label'),
+                            ('property', 'secret'), ('property', 'isolation'), ('handle', '&amp;rift'), ('constant', 'clip'),
                             ('function', 'double'), ('namespace', 'ui'), ('escape', '{{')]:
             with self.subTest(kind=kind, value=value):
                 self.assertIn(f'<span class="tok-{kind}">{value}</span>', markup)
@@ -144,7 +145,7 @@ class HighlightTest(unittest.TestCase):
         self.assertIsNotNone(match, 'fret-editor-core keyword table missing')
         _, _, expected_keywords = fret_vocabulary()
         editor_keywords = set(re.findall(r'"(\w+)"', match[1]))
-        self.assertEqual(editor_keywords, expected_keywords | {'false', 'null', 'true'}, 'KEYWORDS')
+        self.assertSetEqual(editor_keywords, expected_keywords | {'false', 'null', 'true'}, 'KEYWORDS')
         for name in ('highlights', 'indents', 'brackets', 'outline'):
             canonical = EDITOR_QUERY.with_name(name + '.scm')
             zed = editors / 'zed/languages/fret' / canonical.name

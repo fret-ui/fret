@@ -239,7 +239,7 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
    alignment, and the payload digest of entry 0 (`mod.fretb`). Full archive
    admission checks the asset payload digests in `entries[1..]`. Mount admission
    uses `AssetProvider::probe_decoded_gpu_bytes` to enforce decoded VRAM budgets.
-   Section verification independently checks `TypeTable` structure and taint,
+   Section verification independently checks `TypeTable` structure and reserved bytes,
    `FlatExprDag` exact types and live registers (including 3-operand
    `OP_LOAD_PSEUDO_STATE` watch slots with Mod `arg_c != 0` rejected),
    `u32` `PseudoStateMask` reserved high bits, `2 B` `WireAttachment` validity
@@ -316,12 +316,11 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
   (opt in via `selectable: true` for copyable diagnostics/documents); `icon`
   defaults to `a11y: .decorative` when `a11y_label` is omitted; `icon` and
   `image` without pointer `on` handlers resolve `HitMode::Auto` to `.none`.
-- Rendered-host typography vs lexical theme/privacy scopes:
-  `NodeTypographySlots` (`== 8 B/node`, `TextMetricsId` + `InkSlotId`)
+- `NodeTypographySlots` (`== 8 B/node`, `TextMetricsId` + `InkSlotId`)
   propagates from the rendered slot host parent (resetting to `theme_baseline`
   at `@portal` roots), paired with `.inherit` / `.transparent` ink sentinels and
   compile-time `SlotSurfaceContract` summaries for contrast proof against real
-  rendered backdrops. Lexical `ThemeScopePool(u16)`, `context`, and `Secret<U>`
+  rendered backdrops. `ThemeScopePool(u16)` and `context`
   remain strictly lexical (`0 B/node` general RAM growth).
 - The read-only host tables expose 18 slots, nine each in `$view` and `$env`
   (indices `0..=8`). `$view.is_rtl` reports root direction at slot 8.
@@ -347,8 +346,8 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
   last applicable table for a schema wins. `ThemeScopePool` keeps scope state at
   `0 B/node` overhead. A paint switch replaces the scope context and refreshes
   its dynamic paint readers. Metrics and layout changes walk only marked lexical
-  branches. Projected slots retain the caller's lexical theme, `context`, and
-  `Secret<U>` provenance while inheriting rendered-host `NodeTypographySlots`.
+  branches. Projected slots retain the caller's lexical theme and `context`
+  while inheriting rendered-host `NodeTypographySlots`.
   Portals retain lexical theme, direction, and context while resetting
   typography to the scope baseline.
 - Paint-domain corner derivation: logical edge-pair radii (`radius_start`,
@@ -450,23 +449,18 @@ The performance tests count work independently of frame timing.
   the edited channel into the latest accepted parent value. Bindgen preserves
   the declared action shape, including absent payloads, explicit nullable values,
   named fields, and lossless `u64`.
-- An outer `Secret<T>` keeps data and discriminants private. Public control flow,
-  keys, geometry, action occurrence, Fluent localization arguments, and public
-  writes accept public inputs, with actionable `E501` quick-fix guidance (for
-  example bounded `text(value, w: 120dp, truncate: true)`). A
-  `ContainsSecret(τ)` struct, enum, or list retains public outer structure and
-  tainted secret projections. Source validation and `0x04`/`0x0D` binary
-  verification retain full two-level taint enforcement (including
-  `OP_WRAP_SECRET`), while host `fret-bindgen` surfaces opaque leaf scalar
-  wrappers (`Secret<T>` / `SecretStr<'s>`) and `SubmitReceipt`. AccessKit,
-  `FRET_DRIVER`, logs, and traces redact secret leaves; this data, semantics,
-  and telemetry firewall does not censor GPU framebuffer pixels, so hosts choose
-  masked editors whenever on-screen text must remain hidden.
-- Secret text and wrapped inputs require proven extrinsic width and constant
-  height, with explicit extrinsic height for multiline content. Clipping on both
-  axes, fixed baseline and overflow metrics, and masked accessibility and
-  telemetry keep secret content from controlling public observations. Public
-  snapshots include public initialized source values. Hydration applies
+- `PasswordInput` and `SecretPinInput` bind `inout value: String`. On `text_input`
+  and `text_area`, `secret: true` emits `ROM_NODE_SECRET` (`1 << 2`). The runtime
+  sets `SemanticsFlags::SECRET`, blocks clipboard copy and cut, redacts AccessKit,
+  Inspector and DevTools output, isolates glyphs with `PrivateGlyph` and scrubs
+  `StagedEditorText::Secret` with `zeroize`. A reveal affects visible pixels only.
+  A string copied into a label, action or log has no automatic redaction.
+- The host classifies each physical `DataStore` path. A `Sandboxed` Mod cannot
+  mount a binding to a `PathPrivacy::Secret` path, read or write it, or import it
+  as a `KeyedTable`, even when allowlisted. On `Trusted` mounts, only editors
+  with `node.secret` may read it. Promoting an existing path immediately revokes
+  other reads and animation `restart` triggers. [Privacy decision](adr/0033-sensitive-control-redaction-and-physical-mod-isolation.md)
+- Public snapshots include public initialized source values. Hydration applies
   compatible values through normal dirty notifications. Mount the same named
   scope before hydrating its local values.
 - A typed `PatchOp` pins a physical source declaration and expected baseline.
@@ -643,8 +637,8 @@ canonical values, or returns a `WriteRejection` that preserves the draft.
   IME positioning. `ime_query` supplies current geometry. The Wayland surrounding
   text bridge uses a bounded UTF-8 excerpt and checks editor identity, session,
   document revision, and edit boundaries before applying deletion. The editor
-  owns preedit. Password masking protects display and the `Secret<T>` binding
-  protects data. A granted one-shot submit receipt revalidates the current draft
+  owns preedit. For sensitive input, use `commit_secret_editor` with a host
+  `SubmitGrant`. A one-shot `SubmitReceipt` revalidates the current draft
   and privacy generation before consumption. The receipt allows the authorized
   host to retrieve the value after the submit intent arrives.
 - Navigation, activation, cancellation, and edits carry their `SeatId`. Edits

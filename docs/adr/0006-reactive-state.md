@@ -1,19 +1,19 @@
-# ADR-0006: Settle Typed Bindings with Explicit Ownership and Secret Taint
+# ADR-0006: Settle Typed Bindings with Explicit Ownership
 
-- **Status**: Accepted (amended by [ADR-0029](./0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md))
+- **Status**: Accepted (amended by [ADR-0029](./0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md), privacy superseded by [ADR-0033](./0033-sensitive-control-redaction-and-physical-mod-isolation.md))
 - **Date**: 2026-12-04
 
 ## Context & Decision Drivers
 
 - Shared host values, mount-local state and component-owned drafts have different writers and lifetimes.
 - Binding updates should follow declared dependencies so idle views remain idle.
-- Optional controlled inputs and private values need precise, statically checked semantics.
+- Optional controlled inputs need precise, statically checked presence and write rules.
 
 ## Decision Outcome
 
-The frozen v1 component contract distinguishes `inout! value: T` (a required
-writable connection), `inout value: T = default` (a controlled connection with
-component-owned fallback storage), and `inout value: T` (an unbacked optional
+The frozen v1 component contract distinguishes `inout value: T` (a required
+writable connection), `inout value: T = state(default)` (a controlled connection with
+component-owned fallback storage), and `inout? value: T` (an unbacked optional
 relay). `<=>` binds a writable place. `<=>?` forwards optional channel
 availability, and `is_provided(value)` establishes presence before an unbacked
 read. A write intent follows its declared channel to the owning host or
@@ -31,27 +31,21 @@ local state changes before host actions are dispatched. See the frozen
 lifecycle rules and [Core Contracts](../contracts.md) for current runtime
 ownership.
 
-An outer `Secret<T>` hides both its value and discriminant. `ContainsSecret(τ)`
-retains public structure with tainted fields or elements. Branchless
-projections and comparisons retain taint. Public branches, iteration, geometry,
-localization, action occurrence, and writes use public data. The compiler
-checks generic instantiations after type substitution, and the loader checks
-binary types and taint independently. Secret text has proven extrinsic width,
-a constant height bound, and clipping on both axes.
-
-The typed compiler checks and the existing store and mount APIs are available.
-Compiled-bundle settlement remains part of the runtime cutover. [Cutover plan](../plans/23-fret-v1-cutover.md)
+[ADR-0033](./0033-sensitive-control-redaction-and-physical-mod-isolation.md)
+supersedes the original `Secret<T>` information-flow rules. Sensitive editors
+use `String` with `secret: true`. The host marks protected `DataStore` paths
+`PathPrivacy::Secret` and enforces access when bindings resolve and change.
 
 ## Consequences & Trade-offs
 
 | Gains | Costs |
 | --- | --- |
-| Writers and lifetimes are explicit, dependency work is targeted, and secret-bearing values retain their information-flow boundary. | Optional relays require explicit presence checks, and hosts must settle writes addressed to host-owned state. |
+| Writers and lifetimes are explicit and dependency work is targeted. | Optional relays require explicit presence checks, and hosts must settle writes addressed to host-owned state. |
 
 ## Considered Options
 
 | Option | Outcome | Reason |
 | --- | --- | --- |
-| Typed channels and dependency-directed settlement | Chosen | Ownership, writability and privacy are represented in the type and binding contracts. |
+| Typed channels and dependency-directed settlement | Chosen | Ownership and writability are represented in the type and binding contracts. |
 | Unrestricted write-through bindings | Rejected | Multiple views could silently compete to mutate shared application state. |
 | Poll all expressions each frame | Rejected | Unchanged and idle bindings would incur work without a dependency change. |

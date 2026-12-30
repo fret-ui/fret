@@ -306,13 +306,13 @@ test("contextual declarations, modifiers and clauses use their syntactic positio
         ["import", 'import { Item, count as amount } from "types.fret"'],
         ["enum", "enum Status { Idle, Failed(String) }"],
         ["struct", "struct Update { value: u64 }"],
-        ["type", "type Value = Secret<Number?>"],
+        ["type", "type Value = List<Number?>"],
         ["const", "const x: Int = 0"],
         ["context", "context theme: Theme"],
         ["fn", "fn size() -> Number"],
         ["tokens", "tokens StudioTokens as st {"],
         ["theme", "theme dusk for StudioTokens extends light {"],
-        ["extern", "extern readonly secret active: String"],
+        ["extern", "extern readonly active: String"],
         ["action", "action press()"],
         ["state", "state count: Int = 0"],
         ["computed", "computed ready: Bool = true"],
@@ -332,8 +332,8 @@ test("contextual declarations, modifiers and clauses use their syntactic positio
     expectScope("code", "wraps ui::Panel {", "keyword.control.fret", "wraps");
     expectScope("code", "emit write_intent(channel, 1)", "keyword.control.fret", "write_intent");
     expectScope("code", "inout! value: Number", "storage.modifier.fret", "inout");
-    expectScope("code", "extern readonly secret active: String", "storage.modifier.fret", "secret");
-    expectScope("code", "Secret<List<Int>>", "support.type.fret", "Secret");
+    expectScope("code", "extern readonly active: String", "storage.modifier.fret", "readonly");
+    expectScope("code", "secret: true", "entity.other.attribute-name.fret", "secret");
     for (const name of ["wraps", "write_intent", "using", "key", "readonly", "secret", "inout", "extends"]) {
         expectScope("code", `${name}: 0`, "entity.other.attribute-name.fret", name);
         excludeScope("code", `${name}()`, "keyword.control.fret");

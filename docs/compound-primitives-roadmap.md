@@ -139,7 +139,7 @@ Fret preserves a strict boundary between **built-in UI text inputs** (`crates/fr
 and the **hostless code/script/log editor kit** (`kits/fret-editor`):
 
 1. **Keep `crates/fret-core/src/text/` lean and zeroize-safe**: Preserve `EditBuffer` (`Inline` +
-   `Arc<ScrubbedHeap>`), `Secret<String>` scrubbing, and small WASM footprint. Never move Rope,
+   `Arc<ScrubbedHeap>`), `zeroize` scrubbing for `secret: true` editors, and small WASM footprint. Never move Rope,
    multi-cursor, folding, or syntax highlighting into `fret-core`; limit core investment to native
    IME/CJK precision, smooth optional caret motion, and `before_input` filters.
 2. **Build composable high-ROI editor foundations in `kits/fret-editor` (Plans 89–90)**: Compose

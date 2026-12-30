@@ -198,8 +198,8 @@ module.exports = grammar({
     pure_block: ($) => braces($, $._block_open, seq(
       lines($), repeat(seq($.let_declaration, lines($))), field('result', $._expression), lines($),
     )),
-    extern_declaration: ($) => seq(optional($.package_visibility), 'extern', optional('readonly'), optional('secret'),
-      typedName($, identifierOr($, $._bindable, 'readonly', 'secret')),
+    extern_declaration: ($) => seq(optional($.package_visibility), 'extern', optional('readonly'),
+      typedName($, identifierOr($, $._bindable, 'readonly')),
       optional(seq('=', field('host', continuation($, $._string)))), deprecations($), end($)),
     action_declaration: ($) => seq(optional($.package_visibility), 'action', field('name', $._bindable),
       $.signature, optional(seq('=', field('host', continuation($, $._string)))), deprecations($), end($)),

@@ -51,9 +51,9 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 - [x] **`Input` / `InputGroup`** — Crisp `#E4E4E7` (Light) / `#3F3F46` (Dark) border, `shadow-xs`, concentric prefix/suffix slots, clean focus ring.
 - [x] **`NumberField`** — Clean centered or well-proportioned value between `-` / `+` steppers (no awkward left-glued digit with huge empty gap), tabular numerals.
 - [x] **`SearchInput`** — Leading search glyph, clean clear (`×`) button (`5dp` concentric reveal radius), optional trailing `Kbd` hint.
-- [x] **`PasswordInput`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Clean inline reveal toggle icon with concentric padding and focus ring.
+- [x] **`PasswordInput`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Clean inline reveal toggle icon with concentric padding and focus ring. Check that revealing the value preserves `secret: true` editor redaction.
 - [x] **`TextArea`** — Matching `Input` border/radius/padding, clean multiline scroll and resize ergonomics.
-- [x] **`PinInput` / `SecretPinInput`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Crisp segmented OTP cells with active-cell focus ring and group dash separator.
+- [x] **`PinInput` / `SecretPinInput`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Crisp segmented OTP cells with active-cell focus ring and group dash separator. `SecretPinInput` shows one bullet per filled slot and no visible caret.
 - [x] **`FileDropzone`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Calm dashed border, subtle hover/drag-over elevation, clear icon + hint hierarchy.
 
 ---

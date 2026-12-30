@@ -84,12 +84,11 @@ invariants in `docs/fret-language-spec.md` §0):
      `@wire`, `state_scope`, or `@theme(patch:)` records.
 5. **Rendered-Host Slot Typography Inheritance, `SlotSurfaceContract`, and Safe Leaf Defaults**:
    - Separate `NodeTypographySlots` (`8 B/node`, propagated from the rendered slot host parent,
-     resetting to `theme_baseline` at `@portal` roots) from lexical `ThemeScopePool(u16)`,
-     `context`, and `Secret<U>` scopes (which remain strictly lexical).
+     resetting to `theme_baseline` at `@portal` roots) from the caller's lexical
+     `ThemeScopePool(u16)` and `context`.
    - Add `.inherit` and `.transparent` color sentinels and compile-time `SlotSurfaceContract`
      summaries on component DAG edges so caller slot fills inherit inverted host ink and are
-     contrast-checked against the real host backdrop while maintaining independent `Secret<U>`
-     information-flow checks.
+     contrast-checked against the real host backdrop.
    - Standardize safe leaf defaults: `text` / `rich_text` default to `selectable: false` (opt in via
      `selectable: true` for copyable diagnostics/documents), `icon` defaults to `a11y: .decorative`
      when `a11y_label` is omitted, and `icon` / `image` without pointer `on` handlers resolve

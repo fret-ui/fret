@@ -6,6 +6,7 @@ dependencies, and delivery status.
 
 Every roadmap item MUST preserve Fret's non-negotiable core invariants ([`AGENTS.md`](../AGENTS.md), [`docs/architecture.md`](./architecture.md), [`docs/contracts.md`](./contracts.md)) and aligns with the living capability & layer-boundary matrix in [`docs/ui-semantics-matrix.md`](./ui-semantics-matrix.md):
 - **Engine-First, Asset-Driven, Hostless Forever**: Unidirectional hostless crate layering (the UI kernel, `fret-base`, and the workbench crates are independent of graphics, windowing, and game engine SDKs). There is no artificial crate-count cap or per-crate LOC ceiling — split out focused new crates freely whenever a subsystem justifies clean isolation and register its boundaries in `tools/check_boundaries.py`.
+- **Sensitive inputs and Mod isolation**. Preserve `secret: true` editor redaction and host-authorized submit. `PathPrivacy::Secret` excludes sandboxed Mods even when a host path is allowlisted. [ADR-0033](adr/0033-sensitive-control-redaction-and-physical-mod-isolation.md)
 - **Safe & Compact**: `unsafe_code = "forbid"`, zero core proc-macros, explicit allowlisted built-in `.wgsl` manifest (zero permutation explosion), zero legacy compatibility shims, and compact SoA arenas (`authored_tree_heap <= 8.35 MB`).
 - **Anti-HTML/CSS Firewall**: Single-node selectors only, zero CSS cascade or combinator creep, and styled themes/kits live in external `.fret` assets or modular companion crates.
 

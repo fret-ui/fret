@@ -697,6 +697,7 @@ pub fn compute_component_summary(
     let mut verified_root_node = None;
     let mut root_lacks_portal_host = false;
     let mut forwarded_root = None;
+    let mut spread_on_verified_root = false;
 
     let spreads = body
         .attrs()
@@ -843,27 +844,66 @@ pub fn compute_component_summary(
                         .get(&c)
                         .is_none_or(|contract| contract.root_lacks_portal_host)
                 });
-            if let Some(root_caps) = root_capability_mask {
-                let spread_on_root = node_has_root_spread(body, root_node);
-                if spread_on_root && spreads == 1 {
-                    if let Some(callee_owner) = root_callee {
+        }
+        if let Some(root_caps) = root_capability_mask
+            && spreads == 1
+        {
+            let single_spread = body.nodes().iter().find_map(|(nid, node)| {
+                let actuals = node_actuals_block(body, node)?;
+                body.block(actuals)?.iter().find_map(|stmt| match *stmt {
+                    HirStmt::Attr(aid) => match body.attrs().get(aid) {
+                        Some(HirAttr::Spread(caps)) => Some((nid, node, *caps)),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+            });
+            if let Some((spread_nid, spread_node, spread_caps)) = single_spread {
+                let on_root = verified_root_node == Some(spread_nid);
+                let mask = match spread_caps {
+                    crate::hir::SpreadCaps::Whole if on_root => Some(root_caps),
+                    crate::hir::SpreadCaps::Whole => None,
+                    crate::hir::SpreadCaps::Explicit(caps) => {
+                        let mut bits = 0u8;
+                        let mut valid = true;
+                        for cap in caps.get(body.caps().values()).unwrap_or_default() {
+                            if let Some(bit) = body.text(cap.name).and_then(super::cap_bit) {
+                                bits |= bit;
+                            } else {
+                                valid = false;
+                                break;
+                            }
+                        }
+                        valid.then_some(bits & root_caps)
+                    }
+                };
+                if let Some(mask) = mask.filter(|&m| m != 0) {
+                    let target_tag = nominal_name(body, spread_node.tag).unwrap_or_default();
+                    let target_callee = scope
+                        .resolve(&target_tag)
+                        .filter(|s| s.kind == ItemKind::Component)
+                        .map(|s| s.owner);
+                    if let Some(callee_owner) = target_callee {
                         if let Some(callee_contract) =
                             universe.component_contracts.get(&callee_owner)
                             && let Some(inner) = &callee_contract.forwarded_root
+                            && (inner.capability_mask & mask) != 0
                         {
+                            spread_on_verified_root = on_root;
                             forwarded_root = Some(ForwardedRootSummary {
                                 controller: inner.controller.clone(),
                                 file: inner.file,
                                 tag: inner.tag.clone(),
-                                capability_mask: inner.capability_mask & root_caps,
+                                capability_mask: inner.capability_mask & mask,
                             });
                         }
-                    } else if !root_tag.is_empty() {
+                    } else if !target_tag.is_empty() {
+                        spread_on_verified_root = on_root;
                         forwarded_root = Some(ForwardedRootSummary {
                             controller: None,
                             file: owner.file,
-                            tag: root_tag,
-                            capability_mask: root_caps,
+                            tag: target_tag,
+                            capability_mask: mask,
                         });
                     }
                 }
@@ -995,7 +1035,7 @@ pub fn compute_component_summary(
     }
     diags.extend(body_out.diagnostics);
 
-    if let (Some(w), Some(root)) = (&wraps, &mut forwarded_root) {
+    if spread_on_verified_root && let (Some(w), Some(root)) = (&wraps, &mut forwarded_root) {
         root.controller = Some((
             w.path.clone(),
             body_out

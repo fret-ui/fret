@@ -155,6 +155,14 @@ The native `winit` adapter maps the extra input hints to its normal purpose. `fr
 unless requested (or supplied dynamically via `TextLayoutCache::set_dictionary_provider`).
 [Host adapter](../crates/fret-host/src/shell/mod.rs)
 
+For sensitive editors, bind a `String` and set `secret: true` on `text_input` or
+`text_area`. Pass submission through `commit_secret_editor` and a host `SubmitGrant`.
+Consume the one-shot `SubmitReceipt` only after revalidating the current draft.
+Mark the physical `DataStore` path `PathPrivacy::Secret`. A `Sandboxed` Mod cannot
+mount, read, write or import it as a `KeyedTable`, even if allowlisted. A `Trusted`
+mount permits only `node.secret` editors to read it. Promotion immediately revokes
+other reads and animation `restart` triggers. [Privacy contract](contracts.md#bindings-actions-and-privacy)
+
 Send `InputEvent::PointerLeave { id }` when a cursor leaves a window or a 3D ray leaves a
 `WorldSpace3D` panel so `:hover` clears. For multiple controllers, pass a `SeatId` on `Navigate`,
 `Confirm`, and `Cancel`. Seed each player's panel with `UiTree::set_focus_for_seat` and route

@@ -87,7 +87,7 @@ export component SettingsScreen() {
 }
 ```
 
-## 2. Studio Workbench (`split_scope` + `Secret<String>` Safe Field)
+## 2. Studio Workbench (`split_scope` and a masked token editor)
 
 ```fret
 @fret(1)
@@ -109,17 +109,17 @@ fn format_axis(value: Number) -> String {
 }
 
 export component WorkbenchDemo() {
-    TransformWorkbench(secret_token: "demo")
+    state token: String = ""
+    TransformWorkbench(token <=> token)
 }
 
-component TransformWorkbench(secret_token: String) {
+component TransformWorkbench(inout token: String) {
     state lead_ratio: Ratio = 0.35
 
     col(w: 480dp, h: 240dp, pad: 12dp, gap: 6dp, split_scope: { ratio: lead_ratio, min: 120dp, max: 240dp }) {
         row(w: 1fr, gap: 12dp, align_y: .center) {
             text("API Token", w: .split_lead, font_weight: 600)
-            // Secret text must carry a proven extrinsic width and single-line truncation.
-            text(secret_token, w: 180dp, truncate: true)
+            text_input(value <=> token, secret: true, a11y_label: "API token", w: 180dp)
         }
 
         for entry in axes key entry.id {

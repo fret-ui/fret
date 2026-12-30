@@ -1776,7 +1776,6 @@ fn keyword(s: &str) -> bool {
             | "mask"
             | "package"
             | "play"
-            | "secret"
             | "to"
             | "transition"
     )

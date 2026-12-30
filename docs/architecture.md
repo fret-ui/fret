@@ -12,7 +12,7 @@ pass, rasterize 2D UI with optional `fret-cpu`, or run native windows through
 | [Architecture](#fret-architecture) | System topology, dependency direction, and frame dataflow. |
 | [Core contracts](contracts.md) | Observable runtime, source, ABI, memory, and lifecycle guarantees. |
 | [Engine integration](engine-integration.md) | Host setup, input routing, frame scheduling, and presentation. |
-| [Language specification](fret-language-spec.md) | Frozen `@fret(1)` grammar, layout, typography, skins, themes, and information flow. |
+| [Language specification](fret-language-spec.md) | Frozen `@fret(1)` grammar, layout, typography, skins, themes, sensitive editor redaction, and physical path isolation for Mods. |
 | [Package and ABI specification](fret-pkg-abi-spec.md) | `fret.toml`, `.fretb`, `.fretpak`, mount verification, and Mod evolution. |
 | [Design system](design-system.md) | Token, skin, theme, interaction, and composition guidance. |
 | [Component craft standards](component-craft-standards.md) | Component defaults, accessibility, motion, and authoring ratchets. |
@@ -60,7 +60,7 @@ cutoff and immutable `CompiledLibrary` artifacts. Semantic passes never walk
 verifies `.fretb` bundles (`0x01..=0x11`) and flat `.fretpak` archives using
 supplied bytes, policy, and asset probes, strictly isolating Mods from App-only
 sections (`0x0A..=0x0C`, `0x0F..=0x11`). The release path begins at the binary
-verifier. It checks bounds, digests, section order, exact types, taint, wire and
+verifier. It checks bounds, digests, section order, exact types, reserved bytes, wire and
 scope tables, static theme patches, and admission budgets before runtime
 attachment. `fret-data` settles bindings, binds nominal `@wire` and same-tree
 `state_scope` tables in `O(1)` mount-cursor order, and reconciles the verified
@@ -155,17 +155,19 @@ committed placement drives pane input and window accessibility. [Docking contrac
   `theme_baseline` at `@portal` roots) with `.inherit`/`.transparent` sentinels
   and compile-time `SlotSurfaceContract` contrast checks, while lexical
   `@theme(apply: ...)` and deduplicated pure-static `@theme(patch: { ... })`
-  (`0x11 ThemePatchTable`), `context`, and `Secret<U>` stay strictly lexical
+  (`0x11 ThemePatchTable`) and `context` stay strictly lexical
   with `0 B/node` `ThemeScopePool(u16)` overhead. Paint-domain `radius:
   .concentric` / `.parent_radius` resolves in a `16 B` preorder paint stack
   without perturbing Taffy layout.
   [Skin ADR](adr/0004-single-node-cascade.md) | [Theme ADR](adr/0007-lexical-themes.md) | [DSL & wire ADR](adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md)
 - **Data and privacy.** `DataStore` settles declared dependency edges and the
-  host settles domain actions. The two-level firewall treats `Secret<T>` as an
-  opaque outer envelope and `ContainsSecret(τ)` as public outer structure with
-  tainted fields. The compiler and loader check information flow before attachment.
-  Secret text uses proven extrinsic width, constant height, and dual-axis clipping.
-  [Reactive-state ADR](adr/0006-reactive-state.md) | [Privacy rules](fret-language-spec.md#33-zero-trust-dual-red-team-defenses-two-level-secret-information-flow-lattice--generic-monomorphization-audit--e412-anti-escalation--e507-mod-envelope)
+  host settles domain actions. The compiler maps `secret: true` on an editor to
+  `ROM_NODE_SECRET`. Core and the platform adapters enforce clipboard and
+  accessibility redaction. The host classifies physical paths in `DataStore`.
+  `PathPrivacy::Secret` denies every sandbox access, including allowlisted
+  `KeyedTable` imports. Trusted reads require a secret editor. Live promotion
+  immediately revokes other reads and animation `restart` triggers.
+  [Reactive-state ADR](adr/0006-reactive-state.md) | [Privacy ADR](adr/0033-sensitive-control-redaction-and-physical-mod-isolation.md)
 - **Controls, 50-controller wire separation, and lifecycle.** Headless
   controllers own interaction, focus, write eligibility, receipts, and semantics.
   Structural role binding uses nominal `wraps headless::<Controller>::<Role>`

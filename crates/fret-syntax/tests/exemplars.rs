@@ -221,7 +221,7 @@ fn inventory_transfer_mod_and_secret_type() {
     );
     assert_eq!(script.body().unwrap().parts().count(), 2);
     assert!(module.mod_overrides().next().is_none());
-    let lobby = component(&module, "StreamerLobbyBadge");
+    let lobby = component(&module, "LobbyCodeInput");
     let lobby_type = lobby
         .parameters()
         .unwrap()

@@ -41,7 +41,6 @@
         { "include": "#comments" },
         { "include": "#strings" },
         { "include": "#turbofish" },
-        { "include": "#secret-type" },
         { "include": "#token-query" },
         { "include": "#handle" },
         { "include": "#members" },
@@ -136,11 +135,10 @@
           "name": "keyword.declaration.fret"
         },
         {
-          "match": "(?<![.@$])\\b(extern)(?:[ \\t]+(readonly))?(?:[ \\t]+(secret))?(?=[ \\t]+(?!(?:let|if|else|match|for|in|when|as|part|export|override|slot|fill|on|set|emit|provide|consume|command_context|true|false|null)(?![A-Za-z0-9_]))(?:_[a-z0-9]+|[a-z][a-z0-9]*)(?:_[a-z0-9]+)*[ \\t]*:(?!:))",
+          "match": "(?<![.@$])\\b(extern)(?:[ \\t]+(readonly))?(?=[ \\t]+(?!(?:let|if|else|match|for|in|when|as|part|export|override|slot|fill|on|set|emit|provide|consume|command_context|true|false|null)(?![A-Za-z0-9_]))(?:_[a-z0-9]+|[a-z][a-z0-9]*)(?:_[a-z0-9]+)*[ \\t]*:(?!:))",
           "captures": {
             "1": { "name": "keyword.declaration.fret" },
-            "2": { "name": "storage.modifier.fret" },
-            "3": { "name": "storage.modifier.fret" }
+            "2": { "name": "storage.modifier.fret" }
           }
         },
         {
@@ -541,21 +539,6 @@
       "end": ">",
       "beginCaptures": {
         "1": { "name": "keyword.operator.fret" },
-        "2": { "name": "punctuation.section.type-arguments.begin.fret" }
-      },
-      "endCaptures": {
-        "0": { "name": "punctuation.section.type-arguments.end.fret" }
-      },
-      "patterns": [
-        { "include": "#type-arguments" },
-        { "include": "#expression" }
-      ]
-    },
-    "secret-type": {
-      "begin": "(?<![.@$])\\b(Secret)[ \\t]*(<)",
-      "end": ">",
-      "beginCaptures": {
-        "1": { "name": "support.type.fret" },
         "2": { "name": "punctuation.section.type-arguments.begin.fret" }
       },
       "endCaptures": {

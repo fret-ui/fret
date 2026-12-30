@@ -30,8 +30,8 @@ namespace and density choices. [Language specification](fret-language-spec.md) |
 ## 2. Tokens, themes, and styling
 
 Declare typed `tokens` and `theme ... for` schemas. Use namespace aliases such as
-`$app.surface.base` or `$studio.text.primary`; token paths are statically linked
-and cannot contain secret values. A selected palette and an optional high-contrast
+`$app.surface.base` or `$studio.text.primary`. Token paths are statically linked.
+Keep credentials out of palettes. A selected palette and an optional high-contrast
 overlay are applied with lexical `@theme`. A list applies same-schema themes from
 left to right, so the last applicable theme wins. `ThemeScopePool` keeps theme
 state outside the node SoA (`0 B/node`) and paint-only switching updates indexed
@@ -118,8 +118,9 @@ from its current sample without producing a flash. [Motion ADR](adr/0020-data-dr
 - A `Combobox` keeps focus in its editor while its active option is projected.
   Keyed collections preserve typed `RowKey` values. Range selection uses the
   primary platform modifier and `Shift` extension.
-- A secret field uses an opaque revision, fixed geometry, clipping, and redacted
-  semantics. It never compares byte length as a public signal.
+- `PasswordInput` and `SecretPinInput` bind a `String` and set `secret: true` on
+  the editor. Track edits through an opaque revision. Keep the field size stable
+  and verify that reveal preserves redacted semantics and blocks copy and cut.
 
 ### Studio ergonomics
 

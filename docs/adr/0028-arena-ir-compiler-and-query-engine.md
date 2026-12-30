@@ -28,7 +28,7 @@ boundary:
      headers + signatures + separate body handles) and a flat typed `HirModule` backed by
      contiguous `Arena<T>` slabs and typed `Handle<T>` / `Slice<T>` indices, plus a separate
      `SourceMap`.
-   - Semantic resolution, taint analysis, component summaries, post-LUT linting, and canonical ROM
+   - Semantic resolution, type checking, component summaries, post-LUT linting, and canonical ROM
      emission consume typed HIR exclusively and never walk `SyntaxNode` directly.
 2. **Session-Owned `QueryDb` with Early Cutoff & Immutable `CompiledLibrary` (`rust-analyzer`/`typst`/`rustc`-style)**:
    - Replace process-global `CompiledPackageCache` fingerprint guessing and `skip_heavy_lints` with

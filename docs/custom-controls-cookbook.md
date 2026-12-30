@@ -115,9 +115,10 @@ export component SavePanel() {
 
 Use `inout` for a required controlled port and `<=>` at its call site. Use
 `inout?` with `<=>?` for a zero-slot optional relay, and `inout x: T = state(expr)`
-for an explicit local backing slot. Use stable non-secret keys for eager loops and
-the adapter's keys for `@virtual`. Keep high-frequency visual state in `when`
-predicates and read-only projections.
+for an explicit local backing slot. Use stable keys for eager loops and adapter
+keys for `@virtual`. Keep high-frequency visuals in `when` and read-only projections.
+For sensitive `inout value: String` ports, set `secret: true` on `text_input` or
+`text_area` and mark the host path `PathPrivacy::Secret`.
 
 ## Tier 3: Register a Rust controller
 

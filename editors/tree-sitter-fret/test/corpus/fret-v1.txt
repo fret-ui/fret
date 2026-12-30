@@ -4,19 +4,19 @@ Closed declarations, imports, generic types and module visibility
 @fret(1)
 import "./types.fret" as types
 export import "./controls.fret" as controls
-export(package) type Cache<T> = Secret<List<T>>?
+export(package) type Cache<T> = List<T>?
 export enum Status { Ready, Failed(message: String) }
 export struct Request { source: types::RowKey, cached: Bool = false }
 export const retry_count: Int = 3
-context active: Secret<String> = "host.active"
+context active: String = "host.active"
 fn double(value: Number) -> Number = value * 2
-export(package) extern readonly scene: Secret<types::RowKey> = "host.scene"
+export(package) extern readonly scene: types::RowKey = "host.scene"
 export(package) action save(id: types::RowKey) = "scene.save"
 state visible: Bool = true
 computed count: Int = 0
 let unused = f"cache {retry_count}"
 keymap Global { @shortcut("Ctrl+S", save) }
-component Panel<T>(value: Secret<T>) wraps controls::Panel {
+component Panel<T>(value: T) wraps controls::Panel {
     event submit(value: T)
     out label: String = f"value {value}"
     state enabled: Bool = true
@@ -48,12 +48,7 @@ component Panel<T>(value: Secret<T>) wraps controls::Panel {
           (type
             (named_type
               (name
-                (type_identifier))
-              (type_arguments
-                (type
-                  (named_type
-                    (name
-                      (type_identifier)))))))))))
+                (type_identifier))))))))
   (enum_declaration
     (visibility)
     name: (type_identifier)
@@ -99,12 +94,7 @@ component Panel<T>(value: Secret<T>) wraps controls::Panel {
     type: (type
       (named_type
         (name
-          (type_identifier))
-        (type_arguments
-          (type
-            (named_type
-              (name
-                (type_identifier)))))))
+          (type_identifier))))
     value: (string))
   (function_declaration
     name: (identifier)
@@ -130,13 +120,8 @@ component Panel<T>(value: Secret<T>) wraps controls::Panel {
     type: (type
       (named_type
         (name
-          (type_identifier))
-        (type_arguments
-          (type
-            (named_type
-              (name
-                (identifier)
-                (type_identifier)))))))
+          (identifier)
+          (type_identifier))))
     host: (string))
   (action_declaration
     (package_visibility)
@@ -192,12 +177,7 @@ component Panel<T>(value: Secret<T>) wraps controls::Panel {
         type: (type
           (named_type
             (name
-              (type_identifier))
-            (type_arguments
-              (type
-                (named_type
-                  (name
-                    (type_identifier)))))))))
+              (type_identifier))))))
     (wraps_clause
       controller: (path
         (identifier)
@@ -292,7 +272,7 @@ skin RowSkin(selected: Bool = false) {
     part badge { bg: #ffd166 }
 }
 /// Retained component API
-export component Inventory<T>(value: Secret<T>)
+export component Inventory<T>(value: T)
     @deprecated(note: "Use InventoryPanel") {
     stack(skin: RowSkin(selected: true)) { text(f"{value}") }
 }
@@ -424,12 +404,7 @@ export component Inventory<T>(value: Secret<T>)
         type: (type
           (named_type
             (name
-              (type_identifier))
-            (type_arguments
-              (type
-                (named_type
-                  (name
-                    (type_identifier)))))))))
+              (type_identifier))))))
     (deprecation
       (deprecated_field
         value: (string)))
@@ -2212,10 +2187,10 @@ export component InventoryTransfer(
     }
 }
 
-export component StreamerLobbyBadge(lobby_code: Secret<String>) {
+export component LobbyCodeInput(inout lobby_code: String) {
     row(align_y: .center, gap: 8dp) {
         text("Lobby:", color: $hud.ink_muted)
-        text(lobby_code, w: 140dp, truncate: true) // locks clip + constant 1*line_height + static primary-font baseline + zero scrollable overflow
+        text_input(value <=> lobby_code, secret: true, w: 140dp, a11y_label: "Lobby code")
     }
 }
 
@@ -2690,12 +2665,7 @@ export component StreamerLobbyBadge(lobby_code: Secret<String>) {
         type: (type
           (named_type
             (name
-              (type_identifier))
-            (type_arguments
-              (type
-                (named_type
-                  (name
-                    (type_identifier)))))))))
+              (type_identifier))))))
     (component_body
       (node
         tag: (path
@@ -2724,16 +2694,19 @@ export component StreamerLobbyBadge(lobby_code: Secret<String>) {
             tag: (path
               (identifier))
             (actuals
-              (path_expression
-                (path
-                  (identifier)))
+              (named_actual
+                name: (identifier)
+                value: (writable
+                  name: (identifier)))
+              (named_actual
+                name: (identifier)
+                value: (boolean))
               (named_actual
                 name: (identifier)
                 value: (dimension))
               (named_actual
                 name: (identifier)
-                value: (boolean)))
-            (line_comment)))))))
+                value: (string)))))))))
 
 ==================
 Production exemplar C: 120Hz combat HUD

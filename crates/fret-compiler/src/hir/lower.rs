@@ -57,11 +57,11 @@ pub(crate) fn lower_incremental(
     let count = root.children_with_tokens().len().min(8192);
     let mut b = Builder::default();
     let mut scratch = LowerScratch::default();
-    let mut parents = Vec::new();
+    let mut parents = Vec::with_capacity(32);
     let mut roots = Vec::with_capacity(count);
     b.cols.reserve(n, count);
     b.map.reserve(n, count);
-    b.tree.imports.reserve(count);
+    b.tree.imports.reserve(count.min(16));
     scratch.default_text.reserve(256);
     scratch.stack.reserve(64);
     scratch.references.reserve(32);

@@ -12,7 +12,7 @@
 
 [
   "import" "export" "package" "from" "as" "enum" "struct" "type" "const" "context" "fn"
-  "extern" "readonly" "secret" "action" "bus" "state" "computed" "let" "tokens" "theme" "extends" "skin"
+  "extern" "readonly" "action" "bus" "state" "computed" "let" "tokens" "theme" "extends" "skin"
   "component" "wraps" "inout" "event" "out" "slot" "fill" "part" "override" "provide" "consume"
   "if" "else" "match" "for" "in" "key" "set" "emit" "write_intent" "on" "when" "using"
   "keyframes" "to" "choreography" "handoff" "cue" "at" "play" "transition" "keymap"
@@ -52,7 +52,7 @@
 (name [(identifier) (type_identifier)] @namespace . "::")
 
 ((name [(identifier) (type_identifier)] @type.builtin .)
- (#any-of? @type.builtin "Secret" "Props" "Skin" "Bool" "Int" "u64" "Number" "Ratio" "RatioScale"
+ (#any-of? @type.builtin "Props" "Skin" "Bool" "Int" "u64" "Number" "Ratio" "RatioScale"
                          "Length" "NonPercentLength" "Angle" "Duration" "Color" "Gradient" "String"
                          "RichSpan" "RichText" "Size" "TrackSize" "List" "RowKey"))
 (root_parameter name: _ @variable.parameter "Props" @type.builtin)

@@ -1,6 +1,6 @@
 # Fret Pre-1.0 Package Manifest, Binary Container ABI, and Zero-Trust Mod Evolution Specification (`fret-pkg-abi-spec` / `RFC v1.0-final`)
 
-> **Status**: `v1.0-final` (**Frozen — Plan 91 Freeze B Sealed**; byte-for-byte aligned with the frozen [Core Language and Layout Specification](fret-language-spec.md) `v1.0-final`; 100% self-contained). Incorporates Freeze B `.fretb` ROM upgrades ([ADR-0028](adr/0028-arena-ir-compiler-and-query-engine.md), [ADR-0029](adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md))—App-only sections `0x0F ControllerWireTable` (`2 B` `WireAttachment` across all 50 canonical controllers + `12 B` sparse verified edges), `0x10 StateScopeTable` (same-tree non-portal `state_scope` declarations & consumer watch bindings), and `0x11 ThemePatchTable` (deduplicated pure-static `@theme(patch:)` contexts), widened `u32` `PseudoStateMask` (`bits 0..=23`, reserved `24..=31 == 0`), 3-operand `OP_LOAD_PSEUDO_STATE(mask_lo, mask_hi, watch_slot)` (Mod `arg_c != 0` rejected), `RomCornerRadiusMode` (`Explicit` / `Concentric` / `ParentRadius`), `.inherit` / `.transparent` static ink sentinels, monotonic `AdmissionLimits::tighten`, and strict Mod isolation—alongside all red-team hardening rounds `ABI-R7-1`–`ABI-R7-4` and `ABI-F1`–`ABI-F4`.
+> **Status**: `v1.0-final` (**Frozen**; byte-for-byte aligned with the frozen [Core Language and Layout Specification](fret-language-spec.md) `v1.0-final`; 100% self-contained). Incorporates Freeze B `.fretb` ROM upgrades ([ADR-0028](adr/0028-arena-ir-compiler-and-query-engine.md), [ADR-0029](adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md))—App-only sections `0x0F ControllerWireTable` (`2 B` `WireAttachment` across all 50 canonical controllers + `12 B` sparse verified edges), `0x10 StateScopeTable` (same-tree non-portal `state_scope` declarations & consumer watch bindings), and `0x11 ThemePatchTable` (deduplicated pure-static `@theme(patch:)` contexts), widened `u32` `PseudoStateMask` (`bits 0..=23`, reserved `24..=31 == 0`), 3-operand `OP_LOAD_PSEUDO_STATE(mask_lo, mask_hi, watch_slot)` (Mod `arg_c != 0` rejected), `RomCornerRadiusMode` (`Explicit` / `Concentric` / `ParentRadius`), `.inherit` / `.transparent` static ink sentinels, monotonic `AdmissionLimits::tighten`, and strict Mod isolation—alongside all red-team hardening rounds `ABI-R7-1`–`ABI-R7-4` and `ABI-F1`–`ABI-F4`.
 
 ---
 
@@ -8,7 +8,7 @@
 
 1. **Single Semantic Source of Truth (`fret.toml`, Anti-LSP/Build Split-Brain)**: The sole legal manifest filename stack-wide is exact lowercase **`fret.toml`** (paired with **`fret.lock`**). Opening any single `.fret` file resolves upward to `PACKAGE_ROOT`. **Host build scripts (Rust `build.rs`, C++ CMake, Unreal `.Build.cs`) must never override `role`, `exports`, `dependencies`, `fonts`, `i18n`, or `lints`**, ensuring `fret-lsp`, headless previews, and release `.fretb` share 100% identical semantics.
 2. **Zero-Parser / Zero-`unsafe` / Zero-Panic / Zero-Ambient-I/O Single-Pass Streaming Loader**: `.fretb` and `.fretpak` are little-endian, 16 B zero-gap aligned flat containers, with `.fretb`'s 17 section kinds ordered in strict single-pass topological ascending order `0x01..=0x11` (up to 16 active sections per `App` bundle excluding `0x0E`, up to 11 per `Mod` bundle excluding `0x0A..=0x0C` and `0x0F..=0x11`). `fret-loader` enforces `#![forbid(unsafe_code)]`, forbids raw pointer casts, unchecked arithmetic, and slice-index panics, bakes `.ftl` messages and primary font baseline metrics offline, and **performs zero ambient filesystem I/O** (all raw texture/font/audio bytes come through host-injected `AssetProvider`).
-3. **Defense-in-Depth Zero-Trust Verification (Never Trust Unverified Self-Reported Metadata)**: Enforces header-plus-body domain-separated `BLAKE3-128` integrity, zero-gap all-zero padding, independent static lower-bound `derived_min` calculation across sections and `AssetProvider::probe_decoded_gpu_bytes`, non-recursive `0x04 TypeTable` acyclicity + fixed-point taint verification, zero-orphan structured `FlatExprDag` live-register bitmask + exact `TypeId(u16)` + total `taint_of_type_id` verification, offline ROM dynamic-slot bans + `NaN`/micro-font/negative-delay/strobe/spin-`iterations` bounds, **12-pool watermark relocation** (including `type_base`) + `LocaleInterner` interning, and runtime frame-boundary `ModRuntimeLedger` guards.
+3. **Defense-in-Depth Zero-Trust Verification (Never Trust Unverified Self-Reported Metadata)**: Enforces header-plus-body domain-separated `BLAKE3-128` integrity, zero-gap all-zero padding, independent static lower-bound `derived_min` calculation across sections and `AssetProvider::probe_decoded_gpu_bytes`, non-recursive `0x04 TypeTable` acyclicity and reserved-byte validation, zero-orphan structured `FlatExprDag` live-register bitmask + exact `TypeId(u16)` verification, offline ROM dynamic-slot bans + `NaN`/micro-font/negative-delay/strobe/spin-`iterations` bounds, **12-pool watermark relocation** (including `type_base`) + `LocaleInterner` interning, and runtime frame-boundary `ModRuntimeLedger` guards.
 4. **Dual-Hash Zero-Second-Rebuild Isolation (`HostSchemaHash` vs `PresentationHash`)**: `HostSchemaHash` uses domain prefix `*b"fretb-v1-hostabi"` over lexicographically sorted FFI descriptors and `EntryPortDesc` root ports in `0x0A`. Pure presentation edits (layout, `skin`, `tokens`, `theme`, `keyframes`, private `state`) leave `HostSchemaHash` unchanged for **0-second host Rust/C++/C# rebuilds**, hot-reloading in place via `TemplateRom`'s stable `BLAKE3_64` + `value_type_hash` `Survivor Map`.
 5. **Cross-Generation `@fret(N)` Frontend Isolation on One Shared `.fretb` ABI v1**: Major language generations (`@fret(1)`, future `@fret(2)`) isolate purely in frontend desugaring and compile to the same `.fretb` `ABI v1`. All `library` crates link statically into `app.fretb`; runtime `fret-loader` mounts only `ROLE_APP` and `ROLE_MOD`, so an `@fret(2)` host natively runs legacy `@fret(1)` Mods with zero translation.
 6. **Binary Determinism for Mod Evolution and Multi-Mod Layering (Soft Degradation vs. Whole-Package Atomic Rollback)**: Only removing or renaming a non-critical `export part` triggers local soft degradation (`W601_MOD_STALE_PART`). Host token additions/reordering remain **100% backward-compatible** via demand-based sparse slot imports. Capability revocation (`W602`), missing/retyped tokens or enum discriminant drift (`E612`), wrong host/SemVer (`E609`), or static/runtime quota breaches (`W603`) perform **whole-package atomic Fail-Closed rollback via the 12-pool watermark**.
@@ -162,21 +162,21 @@ A compatible prebuilt image takes precedence over a stored entry. Every candidat
 
 Each `SectionEntry` is fixed `16 B`: `(kind: u16, version: u16, elem_count: u32, byte_offset: u32, byte_len: u32)`. Mount enforces: (1) `kind_raw > prev_kind_raw`; (2) `version == 1`; (3) `byte_len > 0`; (4) zero-gap `byte_offset == align16(prev_end)` with all padding zero; (5) `StaticAdmission.byte_len == 48`; (6) `App` requires `{0x01, 0x02, 0x0A, 0x0B}` and forbids `0x0E` (maximum 16 sections); `Mod` requires `{0x01, 0x02, 0x0E}` and strictly forbids `0x0A..=0x0C` and `0x0F..=0x11` (`E610`).
 
-| `kind` | Section Name | Role | Single-Pass Verification, Unified `SecretWrap`, and 12-Pool Relocation |
+| `kind` | Section Name | Role | Single-Pass Verification and 12-Pool Relocation |
 | --- | --- | --- | --- |
 | `0x01` | `StaticAdmission` | Shared (req, `48 B`) | Microsecond-0 fast reject on binary SemVer (`E609`) and `declared <= MountProfile` (`W603`); post-scan verifies `declared >= derived_min` (`E613`). See §3.7. |
 | `0x02` | `StringAndSymPool` | Shared (req) | UTF-8 byte pool, string index table, and BCP-47 `locale` table interned into global **`LocaleInterner`**. |
 | `0x03` | `AssetAndFontTable` | Shared | `AssetDescriptor` (`32 B`) + `BakedFontMetrics` (`16 B`); accumulates `derived_min` via `AssetProvider::probe_decoded_gpu_bytes`; relocates `font_base`/`asset_base`. |
-| `0x04` | `TypeAndSchemaTable` | Shared | (1) **Shared Exact Nominal `TypeTable`**: defines local `TypeId(32..=32767)` relocated by **`type_base: u16`** (`base + type_base < 0x8000`) covering `Struct`/`Tuple`/`Enum` (multi-field enum variant payloads packed into an anonymous `Tuple`/`Struct` `PayloadTypeId` so every `Enum` variant has `0` or `1` payload)/`List<T>` and **`SecretWrap { inner: TypeId }`** (all `Secret<U>` uniformly encoded as `SecretWrap`); **unboxed value types (`Struct`/`Tuple`/`Enum`/`SecretWrap`) enforce strict backward references `child_base < self_id`** (eliminating infinite value cycles and nested `SecretWrap` -> `E506`), while **only boxed `List { elem }` may forward-reference `elem_base < total_types && elem_base != self_id`** (natively supporting recursive trees like `SceneNode`); non-recursive `O(N+E)` **`verify_type_table`** checks fixed-point taint (`ROLE_MOD` forbids `SecretWrap` and any non-public taint -> `E610`);<br>(2) **`DefinedSchemas`** (`TokenSchemaId(2..=255)`; `App` hot reload reuses same `(pkg_id_hash, schema_name_hash)` in place) + **`ImportedSchemas`** (demand-based `24 B` records `(slot_path_hash: u64, type_abi_hash: u64, local_slot: u16, expected_type_tag: u8, flags: u8, local_type_id: u16, reserved: u16)`, matching host `(global_schema, global_slot)` and verifying `DiscreteEnum` `type_abi_hash` against local `TypeTable[local_type_id]` -> `E612`; `0 = $view`, `1 = $env`). |
+| `0x04` | `TypeAndSchemaTable` | Shared | (1) **Nominal `TypeTable`** defines local `TypeId(32..=32767)` relocated by `type_base: u16` (`base + type_base < 0x8000`). `Struct`, `Tuple`, `Enum` and `KeyedTable` children must reference earlier types. Each enum variant has at most one payload, packing multiple fields in a tuple or struct. Only a boxed `List` may refer forward to an in-range element type other than itself. Verification takes `O(N+E)` without recursion.<br>(2) **`DefinedSchemas`** (`TokenSchemaId(2..=255)`; `App` hot reload reuses same `(pkg_id_hash, schema_name_hash)` in place) + **`ImportedSchemas`** (demand-based `24 B` records `(slot_path_hash: u64, type_abi_hash: u64, local_slot: u16, expected_type_tag: u8, flags: u8, local_type_id: u16, reserved: u16)`, matching host `(global_schema, global_slot)` and verifying `DiscreteEnum` `type_abi_hash` against local `TypeTable[local_type_id]` -> `E612`; `0 = $view`, `1 = $env`). |
 | `0x05` | `SizingAndCalcPool` | Shared | Static `SizingClampPool` & linear `CalcPool` (`<= 8` terms, finite `f32`, cached `has_percent`/`has_viewport_unit`); offline forbids `bit 27 == 1` and `bit 0 == 1`; relocates `sizing_clamp_base`/`calc_base` (`<= 0x07FF_FFFF`). |
 | `0x06` | `RawTokenTables` | Shared | `16 B` `RawTokenSlot([u32; 4])` + `SlotTypeTag(u8)`; forbids `$view`/`$env`; validates & relocates `64 B` `TextStyle` (§3.3) and `Color` (`verify_static_rgba_slot`); Mod `export theme` clones host base and independently recomputes `diff_mask`. |
 | `0x07` | `InkAndGradientPool` | Shared | Static RGBA table (`verify_static_rgba_slot`) + reserved top-256 ink sentinels (`INK_SENTINEL_INHERIT = 0x3FFF_FF01`, `INK_SENTINEL_TRANSPARENT = 0x3FFF_FF02`) + `80 B` `GradientTemplateDesc` + `32 B` `BgImageTemplateDesc` + `20 B` `RomCornerRadiusSpec` (`Explicit = 0`, `Concentric = 1`, `ParentRadius = 2`; §3.4); offline forbids `0b10`, gradient `bit 29 == 1`, and nested gradients; relocates `static_ink_base`/`static_grad_base`/`bg_image_base` and token colors. |
 | `0x08` | `TextMetricsPool` | Shared | 10-property inheritable typography dedup table (`MetricField<T>`); applies §3.3 bounds & `LocaleInterner`; relocates `text_metrics_base`; excludes leaf `max_lines`. |
 | `0x09` | `SkinAndKeyframeLut` | Shared | Discrete variants (`<= 64`) × widened `u32` `PseudoStateMask` (`bits 0..=23`, `0x00FF_FFFF`, high bits `24..=31 == 0`) LUT (`<= 512` entries, `SKIN_AND_KEYFRAME_WIDE_LUT_BIT`, 3-tier Layer 3 + `WHEN_AUTO_DISABLED`, `skin_lut_base`) & pure-static `KeyframeTrack` table (forbids `$view`/`$env`, `keyframe_base`); `ROLE_MOD` `Emit` -> `E504`; enforces **`verify_mod_motion_timing`** and updates `derived_min`. |
 | `0x0A` | `HostBusBindings` | **[App only, req]** | `32 B` header + **5 lexicographically sorted `32 B` descriptor tables** (§3.5, including `EntryPortDesc`). |
-| `0x0B` | `TemplateRom` | **[App only, req]** | Component templates, `TextLeafPayload`, `ExportPartTable`, `Survivor Map` stable `BLAKE3_64` + `value_type_hash: u64` index, and dynamic binding expected `(TypeId, taint)` records for `0x0D`. |
+| `0x0B` | `TemplateRom` | **[App only, req]** | Component templates, `TextLeafPayload`, `ExportPartTable`, `Survivor Map` stable `BLAKE3_64` + `value_type_hash: u64` index, and dynamic binding expected `TypeId` records for `0x0D`. |
 | `0x0C` | `I18nCatalog` | **[App only]** | Offline precompiled Fluent messages and inline rich-text slot signatures. |
-| `0x0D` | `FlatExprDag` | Shared | Zero-orphan directory (`dag_base`, 4-state `DagOwnerKind`) + exact `TypeId(u16)` + total `taint_of_type_id` + structured live-mask + zeroed-unused-bits `FlatExprOp` including 3-operand `OP_LOAD_PSEUDO_STATE` (§3.6). |
+| `0x0D` | `FlatExprDag` | Shared | Zero-orphan directory (`dag_base`, 4-state `DagOwnerKind`) + exact `TypeId(u16)` + structured live-mask + zeroed-unused-bits `FlatExprOp` including 3-operand `OP_LOAD_PSEUDO_STATE` (§3.6). |
 | `0x0E` | `ModOverrides` | **[Mod only, req]** | Target `(comp_name_hash, part_name_hash, required_caps: u8)` + `u32` `PseudoStateMask` buckets referencing relocated 12-pool handles; verifies §3.8 bounds, `verify_mod_motion_timing`, and final `derived_min` against `0x01`. |
 | `0x0F` | `ControllerWireTable` | **[App only]** | `16 B` header + `8 B` `WireAttachmentRow` (`2 B` `WireAttachment(controller_id: u8, sub_role_id: u8)` across all 50 canonical controllers) + `12 B` `WireSparseEdge` verified multi-role kit metadata (§3.9). Forbidden in Mod (`E610`). |
 | `0x10` | `StateScopeTable` | **[App only]** | `16 B` header + `16 B` `StateScopeDesc` + `16 B` `StateScopeBindingDesc` (`u32` `PseudoStateMask`; `@portal`-crossing bit unconditionally rejected) for `O(1)` mount-cursor same-tree scope binding (§3.9). Forbidden in Mod (`E610`). |
@@ -254,20 +254,32 @@ Single-pass verification on `0x06`/`0x08` enforces: (1) unset payloads all zero,
 `bus Name { extern ...; action ... }` declarations flatten byte-identically into the existing `0x0A` extern and action tables using derived `"<snake_case(Name)>.<member>"` keys (unless explicitly aliased with `= "key"`), adding zero new binary sections; source-side `PublicInterfaceModel::host_bus_namespaces()` preserves bus grouping for `fret-bindgen`.
 
 `32 B` header: `(extern_count: u32, action_count: u32, control_wrap_count: u32, material_count: u32, entry_port_count: u32, reserved: [u32; 3])` (`reserved == 0`), followed by 5 UTF-8 key-sorted `32 B` tables:
-1. **`ExternSlotDesc` (`32 B`)**: `key_hash: u64`, `type_layout_hash: u64`, `slot_id: u32`, `byte_size: u32`, `byte_align: u16`, `flags: u16` (`bit 0 = READONLY`, `bit 1 = IS_OUTER_SECRET`, `bit 2 = CONTAINS_SECRET`), `secret_mask_table_offset: u32`;
-2. **`ActionDesc` (`32 B`)**: `key_hash: u64`, `payload_layout_hash: u64`, `action_id: u32`, `payload_byte_size: u32`, `flags: u32` (`bit 0 = HAS_SECRET_FIELD`), `reserved: u32`;
-3. **`ControlWrapDesc` (`32 B`)**: `controller_tag_hash: u64`, `protocol_hash: u64`, `tag_id: u32`, `flags: u32` (`bit 0 = ACCEPTS_SECRET`), `reserved: [u32; 2]`;
+1. **`ExternSlotDesc` (`32 B`)**: `key_hash: u64`, `type_layout_hash: u64`, `slot_id: u32`, `byte_size: u32`, `byte_align: u16`, `flags: u16` (`bit 0 = READONLY`, `bit 3 = EXPORTED_TABLE`), `reserved: u32` (zero);
+2. **`ActionDesc` (`32 B`)**: `key_hash: u64`, `payload_layout_hash: u64`, `action_id: u32`, `payload_byte_size: u32`, `flags: u32` (zero), `reserved: u32`;
+3. **`ControlWrapDesc` (`32 B`)**: `controller_tag_hash: u64`, `protocol_hash: u64`, `tag_id: u32`, `flags: u32` (zero), `reserved: [u32; 2]`;
 4. **`MaterialParamLayout` (`32 B`)**: `material_name_hash: u64`, `param_schema_hash: u64`, `byte_size: u32` (`<= 64 B`, 16 B aligned), `flags: u32`, `reserved: [u32; 2]`;
 5. **`EntryPortDesc` (`32 B`)**: `comp_name_hash: u64`, `port_name_hash: u64`, `type_layout_hash: u64`, `port_kind: u8` (`0 = CompParam, 1 = Event, 2 = Out`), `flags: u8` (`bit 0 = REQUIRED, bit 1 = INOUT`), `port_id: u16`, `reserved: u32` (`== 0`).
 
-### 3.6 Frozen Built-In `TypeId(0..=21)`, Total `taint_of_type_id`, and Structured `FlatExprDag` (`0x0D`)
+**Reserved fields and sensitive controls.** All offsets below are zero-based within one record. Writers emit zero in every reserved field. Readers reject nonzero values before mounting.
+
+| Section | Record | Wire contract |
+| --- | --- | --- |
+| `0x04` | `NominalTypeHeader` | Byte 0 selects `Struct = 0`, `Tuple = 1`, `Enum = 2`, `List = 3` or `KeyedTable = 5`. Kind `4` is invalid. Byte 1 is reserved zero. |
+| `0x0A` | `ExternSlotDesc` | Only `READONLY` (bit 0) and `EXPORTED_TABLE` (bit 3, requires bit 0) are assigned. Bytes 28–31 are reserved zero. |
+| `0x0B` | `ROM_BINDING` (20 B) | Byte 12 is reserved zero. Byte 13 remains the pool selector. |
+| `0x0B` | Node flags (`u16` at +16) | `ROM_NODE_SECRET = 1 << 2` marks a `secret: true` text editor. Bits 12, 13, and 15 are unassigned. Bit 14 denotes an item group. The allowed mask is `ROM_NODE_FLAGS = 0x4FFF`. |
+| `0x0D` | `DagDesc` (16 B) | Byte 8 is reserved zero. Byte 9 remains `owner_kind`. |
+
+The node flag requests [editor redaction](fret-language-spec.md#33-sensitive-editors-and-mod-isolation). The host separately classifies physical `DataStore` paths. A `Sandboxed` Mod cannot mount, read, write or import a `PathPrivacy::Secret` path through any grant, including exported read-only `KeyedTable` bindings. A `Trusted` mount may read such paths only through `node.secret` editors. Promotion immediately revokes other reads and animation `restart` triggers.
+
+### 3.6 Frozen Built-In `TypeId(0..=21)` and Structured `FlatExprDag` (`0x0D`)
 
 #### 1. Frozen Built-In Primitive `TypeId(0..=21)` and 16-Bucket `out_coarse_ty` Mapping
 
 In `TypeId(u16)`, `bit 15 = NULLABLE_TYPE_BIT (0x8000)` (`(T?)? ≡ T?`). Low 15 bits partition as:
 - **`0..=21`**: 22 frozen primitive base IDs (`15 = TY_NULL_BASE_ID` is legal solely when ORed with `0x8000` as `TY_NULL_LITERAL = 0x800F`);
-- **`22..=31`**: ABI v1 reserved dead zone (`taint_of_type_id` always returns `None`);
-- **`32..=32767`**: `0x04 TypeTable` nominal types (`Struct`/`Tuple`/`Enum`/`List<T>`/`SecretWrap`/`KeyedTable<K, V>`), relocated by `reloc.type_base`.
+- **`22..=31`** are reserved and invalid in v1.
+- **`32..=32767`**: `0x04 TypeTable` nominal types (`Struct`/`Tuple`/`Enum`/`List<T>`/`KeyedTable<K, V>`), relocated by `reloc.type_base`.
 
 | Base `TypeId` | Built-In Language Type | `out_coarse_ty` (4-bit) | Notes |
 | --- | --- | --- | --- |
@@ -285,41 +297,39 @@ In `TypeId(u16)`, `bit 15 = NULLABLE_TYPE_BIT (0x8000)` (`(T?)? ≡ T?`). Low 15
 | `13` | `RichText` | `13` (`COARSE_RICH_TEXT`) | Multi-span rich text |
 | `14`, `16..=19` | `AssetRef<Icon\|Image\|Cue\|Font\|Cursor>` | `10` (`COARSE_ASSET_REF`) | Five typed asset handles |
 | `15` | `NullBase` (only `0x800F` legal) | `15` (`COARSE_NULL`) | Untyped `null` literal |
-| `32..=32767` | Nominal `Enum` / Nominal `Struct\|Tuple\|List\|KeyedTable` | `11` (`COARSE_ENUM`) / `14` (`COARSE_COMPOSITE`) | `SecretWrap(inner)` forwards `coarse_ty_of(inner)` |
+| `32..=32767` | Nominal `Enum` / Nominal `Struct\|Tuple\|List\|KeyedTable` | `11` (`COARSE_ENUM`) / `14` (`COARSE_COMPOSITE`) | Exact type checked separately |
 
 #### 2. Section Layout, Zero-Orphan Directory, and Four-State `DagOwnerKind`
 
-`0x0D` layout: `16 B` header `(dag_count: u32, total_ops: u32, reserved: [u32; 2])` + `dag_count × 16 B` `DagDesc` `(op_offset: u32, op_len: u16, expected_result_ty_id: u16, expected_result_taint: u8, owner_kind: u8, owner_id: u16, const_base: u32)` + `total_ops × 8 B` `FlatExprOp` `(opcode: u8, flags: u8, arg_a: u16, arg_b: u16, arg_c: u16)`.
+`0x0D` layout: `16 B` header `(dag_count: u32, total_ops: u32, reserved: [u32; 2])` + `dag_count × 16 B` `DagDesc` `(op_offset: u32, op_len: u16, expected_result_ty_id: u16, reserved: u8, owner_kind: u8, owner_id: u16, const_base: u32)` + `total_ops × 8 B` `FlatExprOp` `(opcode: u8, flags: u8, arg_a: u16, arg_b: u16, arg_c: u16)`.
 
 - **Zero-orphan compact directory**: enforces `16 + dag_count * 16 + total_ops * 8 == sec_len`, `op_offset == prev_end`, `1 <= op_len <= 256`, and final `prev_end == total_ops`.
 - **`FlatExprOp.flags` layout**: `bit 0..2 = a/b/c_is_reg`, `bit 3..6 = out_coarse_ty (0..=15)`, `bit 7 = out_is_nullable`. All unused register flags, unused `arg_*` fields, and `OP_BRANCH_FALSE`'s upper 5 flag bits must be strictly zero; every opcode obeys the **`<= 3` explicit register arity invariant** (no implicit `(start_reg, count)` ranges).
 - **Four-state `DagOwnerKind` & opcode zones**:
-  - Shared pure static/algebraic **`0x01..=0x13`**: permitted for `AppComponent`/`AppSkin`/`ModOverride`/`ModSkin` (`ROLE_MOD` bans `$view(0)`, allows `$env(1)` slots `0..=1` only when `allow_mod_hdr_headroom == true`; `ModOverride`/`ModSkin`/`AppSkin` require `expected_result_taint == TAINT_PUBLIC`).
+  - Shared pure static/algebraic **`0x01..=0x13`**: permitted for `AppComponent`/`AppSkin`/`ModOverride`/`ModSkin` (`ROLE_MOD` bans `$view(0)`, allows `$env(1)` slots `0..=1` only when `allow_mod_hdr_headroom == true`).
   - **`OP_LOAD_PSEUDO_STATE (0x04)` 3-operand immediate form**: `a_is_reg = b_is_reg = c_is_reg = false`; `(arg_a, arg_b)` splits the widened `u32` `PseudoStateMask` (`lo_u16`, `hi_u16`, rejecting reserved high bits `24..=31` via `PseudoStateMask::from_split_u16`), and **`arg_c` selects the pseudo-state target (`0` = self node, `1..=N` = consumer watch slot `N` bound from `&handle` or `0x10 StateScopeTable`)**. `ROLE_MOD` unconditionally rejects **`arg_c != 0`** (`E613` / `ModPolicyOrBoundsViolation`), guaranteeing Mods inspect only their own target node.
   - `OP_LOAD_PARAM (0x14)`: permitted for `AppComponent`/`AppSkin`/`ModSkin`;
-  - Host/secret/rich-text extensions **`0x15..=0x20`**: `AppComponent` only (including `OP_WRAP_SECRET (0x1F)` and `OP_FORMAT (0x20)`).
+  - Host and rich-text operations `0x15..=0x1E` and `OP_FORMAT` (`0x20`) are restricted to `AppComponent`. Each owner rejects opcodes outside its allowlist, including the unassigned `0x1F`. `ModOverride` and `ModSkin` report `E610`. `AppSkin` and `AppComponent` report `E611`.
   - Scroll query extensions **`OP_LOAD_SCROLL_PROGRESS (0x21)`** and
     **`OP_LOAD_SCROLL_CAN_SCROLL (0x22)`**: `AppComponent` only. The former
     returns `Ratio` and the latter returns `Bool`. Both are paint-phase sources
     and the verifier rejects them in layout, text-measurement, and control-flow
     sinks. They do not add a section or change the v1 DAG header.
-  - **`OP_KEY_CHORD = 0x23`** is legal only in `AppComponent` DAGs. All operands must be public and non-nullable. A is a `String` hint register and B is a `Bool` register selecting Command (true) or Control (false). With register mask `0b011`, immediate C is `0` for `key_chord_caption` or `1` for `key_chord_aria`. With mask `0b111`, C is a register of type `(String, List<(String, String)>)` for `key_chord_spoken`. Its elements are a sequence separator and logical-name/translation pairs. The result is public `String?` in all three forms.
-  - **`OP_KEYED_LOOKUP = 0x24`** is pure in all four DAG owners. Register mask `0b101` selects table A (optionally nullable) and exact key C. B must be zero. The result is `V | 0x8000`, including on null and miss paths. Nominal kind `5` (`KeyedTable`, coarse `14`) has exactly two backward references `[K, V]`. K is non-null public Int, U64, String or a nonempty enum with every unit bit set. The declared taint is public for public V and contains-secret otherwise. Mods reject non-public tables. The runtime lane carries a nonzero 64-bit handle. An exported public read-only table sets extern flag `0x08`. A Mod references it through sparse schema 2, tag `13`, matching host key and type layout hashes. This grants no general extern load.
-  - **`OP_BOUNDED_LOOKUP = 0x23`** shares wire byte `0x23` with `OP_KEY_CHORD` under the disjoint register mask `LOOKUP_REG_MASK = 0b101` (`a_is_reg && !b_is_reg && c_is_reg`, `AppComponent` only; `E610` in Skin/Mod). A is a non-null `List<T>` register, C is a non-null public discrete key register (`E501` on `Secret`), and immediate B is either a public struct field ordinal (`find_key`, returning `T?`, permitting `ContainsSecret` list elements when the projected field is public) or `LOOKUP_CONTAINS = u16::MAX` (`contains`, returning public `Bool`). All other register masks or immediate modes on `0x23` are invalid. Runtime scans are strictly capped at `256` elements (lists with `len > 256` emit a single-slot VM `Fault`).
+  - **`OP_KEY_CHORD = 0x23`** is legal only in `AppComponent` DAGs. All operands must be non-nullable. A is a `String` hint register and B is a `Bool` register selecting Command (true) or Control (false). With register mask `0b011`, immediate C is `0` for `key_chord_caption` or `1` for `key_chord_aria`. With mask `0b111`, C is a register of type `(String, List<(String, String)>)` for `key_chord_spoken`. Its elements are a sequence separator and logical-name/translation pairs. The result is `String?` in all three forms.
+  - **`OP_KEYED_LOOKUP = 0x24`** is pure in all four DAG owners. Register mask `0b101` selects table A (optionally nullable) and exact key C. B must be zero. The result is `V | 0x8000`, including on null and miss paths. Nominal kind `5` (`KeyedTable`, coarse `14`) has exactly two backward references `[K, V]`. K is non-null Int, U64, String or a nonempty enum with every unit bit set. The runtime lane carries a nonzero 64-bit handle. A table exported from a public host path sets `READONLY | EXPORTED_TABLE` (`0x09`). A Mod references it through sparse schema 2, tag `13`, matching host key and type layout hashes. This grants no general extern load.
+  - **`OP_BOUNDED_LOOKUP = 0x23`** shares wire byte `0x23` with `OP_KEY_CHORD` under the disjoint register mask `LOOKUP_REG_MASK = 0b101` (`a_is_reg && !b_is_reg && c_is_reg`, `AppComponent` only; `E610` in Skin/Mod). A is a non-null `List<T>` register, C is a non-null discrete key register, and immediate B is either a struct field ordinal (`find_key`, returning `T?`) or `LOOKUP_CONTAINS = u16::MAX` (`contains`, returning `Bool`). All other register masks or immediate modes on `0x23` are invalid. Runtime scans are strictly capped at `256` elements (lists with `len > 256` emit a single-slot VM `Fault`).
   - **`AppComponent` `let` DAG auto-split**: long pure `let` chains in `AppComponent` bodies are partitioned by the compiler into sequenced `<= 256`-op `0x0D` DAGs so the binary verifier keeps its fixed `1 <= op_len <= 256` and `[u64; 4]` `live_mask` invariants unchanged (`AppSkin`, `ModOverride`, and `ModSkin` remain unsplit and hard-capped).
   - **`@max_depth(N)` Mod broadcast**: `@mod override` rules targeting a `@max_depth`-specialized component broadcast cleanly across all top-down `#0..N` specialized clones at mount time with zero extra binary sections.
-  - **`OP_LOAD_TOKEN`** reads `$env.shortcut_uses_command` as a public `Bool` with immediate operands `(1, 8, 0)`. The presenting tree supplies its primary shortcut convention. The nine `$env` slots are indexed `0..=8`. Higher indices are invalid, and even an HDR grant leaves slot 8 unavailable to Mods.
+  - **`OP_LOAD_TOKEN`** reads `$env.shortcut_uses_command` as a `Bool` with immediate operands `(1, 8, 0)`. The presenting tree supplies its primary shortcut convention. The nine `$env` slots are indexed `0..=8`. Higher indices are invalid, and even an HDR grant leaves slot 8 unavailable to Mods.
 
-#### 3. Unified `SecretWrap` Monadic Projection, Atomic `Enum` Construction, Dual-Layer Null Check, Chained Rich Text, and `OP_FORMAT`
+#### 3. Projection, atomic enum construction, nullability and formatting
 
 - **Structured single-entry/single-exit branches & 256-bit live mask**: `OP_BRANCH_FALSE(cond, then_len, else_len)` (`<= 16` nested levels, upper 5 flag bits zero) paired with `OP_PHI_MERGE(then_reg, else_reg, branch_idx)` and `[u64; 4]` `live_mask` eliminates uninitialized reads and crossing jumps; `merge_branch_types` joins `(T, Null) -> T?` and `(T, T?) -> T?`.
-- **One-way promotion `OP_WRAP_SECRET (0x1F)`**: strictly taint-increasing; supports `U -> SecretWrap(U)`, `U? -> SecretWrap(U?)`, and monadic flatten-lift `Secret<U>? (0b01) -> Secret<U?> (0b10)` (rejects `TY_NULL_LITERAL`, already-`TAINT_OUTER_SECRET` inputs, and mismatched targets), enabling `opt_sec ?? "fallback"`, `flag ? sec_str : "fallback"`, and `flag ? sec_point?.x : opt_sec_num`.
-- **Branchless monadic projection `OP_FIELD_OR_TUPLE_GET (0x0E)`**: public/contains-secret containers require `arg_c == 0`; `SecretWrap(Struct)` and `SecretWrap(Struct?)` pass the target `SecretWrap` `TypeId` in `arg_c`, verified in `O(1)` with `E506` flattening (`Secret<Secret<U>> -> Secret<U>`, `Secret<Secret<U>?> -> Secret<U?>`) to support `sec_point.x` and `sec_opt?.x -> Secret<Number?>`.
-- **Double-strip equality `OP_EQ_NE_CMP (0x0B)`**: strips outer `0x8000`, `SecretWrap`, and inner `0x8000` before comparing base types, supporting `RowKey == RowKey?`, `Secret<Int> == Int`, `Secret<Int>? == Int`, and `Secret<Int?> == Int?`; forces `SecretWrap(Bool)` whenever `joined_taint != TAINT_PUBLIC`.
-- **Per-slot exact matching & atomic `Enum` construction `OP_MAKE_COMPOSITE (0x10)`**: supports 4 legal forms (empty/unit enum, 1-slot/payload enum, 2-slot direct, chained write), enforcing **`type_assignable_to_slot(val_ty, slot_ty)`** on every written slot (blocking `SecretWrap(String)` laundering into `AccountProfile.username: String`). **`NominalTypeKind::Enum` is strictly restricted to single-instruction immutable Forms 1 (`arg_b` = full `u16` variant) and 2 (`arg_c` = full `u16` variant; multi-field payloads packed as a single `Tuple`/`Struct`)—Forms 3 and 4 forbid `Enum`**, paired with runtime discriminant verification in `OP_VARIANT_PAYLOAD_GET` (mismatch yields single-slot `Fault`) and `Fault`-sentinel initialization for unwritten `Struct`/`Tuple` slots. Both `OP_LIST_LEN` and `_ =>` scalar fallback use dual-layer **`is_any_nullable`** to block both `T?` and `Secret<T?>`, and `_ =>` forbids `ContainsSecret` and locks `rt == joined_taint`.
-- **`0 B` chained `OP_BUILD_RICH_TEXT (0x1E)` and `OP_FORMAT (0x20)`**:
-  - `OP_BUILD_RICH_TEXT` accepts either a single `List<(Secret?)RichSpan>` register (`a_is_reg && !b_is_reg && !c_is_reg`, blocked on `Secret<List<?>?>` via `is_any_nullable`) or `0 B` chained `(opt_prev_rich, span_a, opt_span_b)` (`b_is_reg == true`, mixing public and secret spans with zero heap `Vec`), promoting any secret input to `SecretWrap(RichText)`;
-  - `OP_FORMAT(opt_prev_str, val_reg, fmt_spec)` matches `E210` byte-for-byte: accepts only non-null `String | Int | u64 | Number | Ratio | Bool` and their `SecretWrap` (writing UTF-8 into `UiTree.frame_scratch_bytes` for `0 B` steady-state heap allocation), precision `arg_c = 0x0100 | (0..=18)` valid exclusively on `Number | Ratio` (and their `SecretWrap`), promoting any secret input to `SecretWrap(String)`.
+- `OP_FIELD_OR_TUPLE_GET` (`0x0E`) projects a field from a non-null struct or tuple. `arg_c` must be zero.
+- `OP_EQ_NE_CMP` (`0x0B`) compares matching base types after removing the nullable bit and returns `Bool`. Use `OP_IS_NULL` for null tests.
+- `OP_MAKE_COMPOSITE` (`0x10`) checks `type_assignable_to_slot` for every write. Enums allow only atomic forms 1 (unit, variant in `arg_b`) and 2 (one payload, variant in `arg_c`). Both use the full `u16` variant index. Direct two-slot and chained writes exclude enums. `OP_VARIANT_PAYLOAD_GET` checks the discriminant at runtime. A mismatch yields a single-slot `Fault`. Unwritten struct and tuple slots start as `Fault`.
+- `OP_LIST_LEN` and scalar arithmetic require non-null operands. `OP_BUILD_RICH_TEXT` (`0x1E`) accepts a `List<RichSpan>` or a chain of `(opt_prev_rich, span_a, opt_span_b)`.
+- `OP_FORMAT(opt_prev_str, val_reg, fmt_spec)` (`0x20`) accepts non-null `String | Int | u64 | Number | Ratio | Bool` and returns `String`. Only `Number` and `Ratio` allow precision `arg_c = 0x0100 | (0..=18)` (`E210`). UTF-8 output uses `UiTree.frame_scratch_bytes`.
 
 #### 4. Paint-only scroll sources, sparse bounce records, and declarative FLIP
 
@@ -357,7 +367,7 @@ FLIP verification.
 | `8` | 4 | `iterations: f32` | Must be `1.0` |
 | `12` | 2 | `flags: u16` | `bit10 = ROM_MOTION_FLIP`, `bit11 = ROM_MOTION_FLIP_SCALE`. Bit 11 requires bit 10. All other motion bits are zero. |
 | `14` | 2 | owner | Owning ROM component ID |
-| `16` | 8 | key | `max(1, blake3_64(UTF-8 key))` for the optional public constant key; zero means omitted |
+| `16` | 8 | key | `max(1, blake3_64(UTF-8 key))` for the optional constant key; zero means omitted |
 | `24` | 2 | frames | Exactly `0xFFFF` |
 | `26` | 2 | reserved | Exactly zero |
 | `28` | 4 | record | Directive-attachment record index |
@@ -370,18 +380,18 @@ FLIP verification.
 Both a direct node attachment and an attachment in that node's `Actuals`
 record identify the same node for uniqueness and lifecycle checks. The track
 retains the attachment record index in either form. A curve DAG returns a
-public constant `U64` keyword hash or a tuple with a constant keyword hash in
+constant `U64` keyword hash or a tuple with a constant keyword hash in
 slot zero. The verifier checks the constructor, slot types, keyword domain and
 constant parameter bounds. Dynamic numeric arguments are checked at evaluation.
 
-The directive attachment is verified against the owning component's public
+The directive attachment is verified against the owning component's
 constant bindings. The optional key is later namespaced with the stable
 component-instance identity at mount time. The keyed node's item-loop identity
 is excluded from that namespace, but loop-created component instances retain
 their distinct instance identities. The optional mode binding hashes `redraw` or `scale` and
 sets bit 11 only for `scale`. The track is admitted only for an App bundle.
 `@flip` is node-attachment-only and its compiler admission rejects duplicate
-attachments, secret taint, skin or Mod injection, enter/exit/keep/infinite
+attachments, skin or Mod injection, enter/exit/keep/infinite
 lifecycle flags, and choreography conflicts. The existing motion track quota
 therefore accounts for FLIP without changing static admission or binary section
 counts.
@@ -520,7 +530,7 @@ pub enum SectionKind {
     StaticAdmission     = 0x01,
     StringAndSymPool    = 0x02,
     AssetAndFontTable   = 0x03,
-    TypeAndSchemaTable  = 0x04, // Shared TypeTable (unboxed backward refs + unified SecretWrap) + Defined/ImportedSchemas
+    TypeAndSchemaTable  = 0x04, // Shared TypeTable (unboxed backward refs) + Defined/ImportedSchemas
     SizingAndCalcPool   = 0x05,
     RawTokenTables      = 0x06,
     InkAndGradient      = 0x07,
@@ -1075,8 +1085,34 @@ impl TextStyleTokenSlots {
     }
 }
 
-/// Frozen built-in primitive TypeId(0..=21) table, nominal TypeTable verification, and total taint_of_type_id:
-/// Every Secret<U> encodes as an explicit SecretWrap entry in 0x04 TypeTable (inherent = OUTER_SECRET).
+// Reserved-field checks on individual records after section bounds and stride validation.
+pub const ROM_NODE_SECRET: u16 = 1 << 2;
+
+pub fn verify_extern_flags(row: &[u8; 32]) -> Result<(), LoadError> {
+    let r = SafeBytes(row);
+    // A writable slot, a read-only slot or an exported read-only table.
+    if !matches!(r.u16_le(26), Some(0x00 | 0x01 | 0x09)) || r.u32_le(28) != Some(0) {
+        return Err(LoadError::InvalidHeaderOrDigest);
+    }
+    Ok(())
+}
+
+pub fn verify_action_and_control_flags(action: &[u8; 32], control: &[u8; 32]) -> Result<(), LoadError> {
+    // Flags and trailing reserved words must all be zero in both record kinds.
+    if !SafeBytes(action).is_all_zero(24, 32) || !SafeBytes(control).is_all_zero(20, 32) {
+        return Err(LoadError::InvalidHeaderOrDigest);
+    }
+    Ok(())
+}
+
+pub fn verify_binding_reserved(row: &[u8; 20]) -> Result<(), LoadError> {
+    if row[12] != 0 {
+        return Err(LoadError::InvalidHeaderOrDigest);
+    }
+    Ok(())
+}
+
+/// Frozen built-in primitive TypeId(0..=21) table.
 pub const NULLABLE_TYPE_BIT: u16     = 0x8000;
 pub const TY_BOOL_ID: u16            = 0;
 pub const TY_INT_ID: u16             = 1;
@@ -1103,10 +1139,6 @@ pub const TY_TRACK_SIZE_ID: u16      = 21;
 pub const BUILTIN_TYPE_LIMIT: u16    = 22;
 pub const TY_NULL_LITERAL: u16       = NULLABLE_TYPE_BIT | TY_NULL_BASE_ID;
 pub const FIRST_NOMINAL_TYPE_ID: u16 = 32;
-
-pub const TAINT_PUBLIC: u8          = 0b00;
-pub const TAINT_CONTAINS_SECRET: u8 = 0b01;
-pub const TAINT_OUTER_SECRET: u8    = 0b10;
 
 pub const SLOT_TYPE_TAG_DISCRETE_ENUM: u8 = 11;
 pub const SLOT_TYPE_TAG_KEYED_TABLE: u8 = 13;
@@ -1137,42 +1169,7 @@ pub const fn builtin_coarse_ty(base_ty: u16) -> Option<u8> {
     }
 }
 
-#[inline]
-pub const fn join_taint(a: u8, b: u8) -> u8 {
-    if ((a | b) & TAINT_OUTER_SECRET) != 0 {
-        TAINT_OUTER_SECRET
-    } else if ((a | b) & TAINT_CONTAINS_SECRET) != 0 {
-        TAINT_CONTAINS_SECRET
-    } else {
-        TAINT_PUBLIC
-    }
-}
-
-#[inline]
-pub fn taint_of_type_id(
-    ty_id: u16,
-    nominal_inherent_taint_of: &impl Fn(u16) -> Option<u8>,
-) -> Option<u8> {
-    if ty_id == TY_NULL_LITERAL {
-        return Some(TAINT_PUBLIC);
-    }
-    let base_ty = ty_id & !NULLABLE_TYPE_BIT;
-    let base_taint = if base_ty < FIRST_NOMINAL_TYPE_ID {
-        if !is_valid_builtin_base(base_ty) {
-            return None;
-        }
-        TAINT_PUBLIC
-    } else {
-        nominal_inherent_taint_of(base_ty).filter(|&t| t <= TAINT_OUTER_SECRET)?
-    };
-    if (ty_id & NULLABLE_TYPE_BIT) != 0 {
-        Some(if base_taint == TAINT_PUBLIC { TAINT_PUBLIC } else { TAINT_CONTAINS_SECRET })
-    } else {
-        Some(base_taint)
-    }
-}
-
-/// 0x04 TypeTable nominal type header (for O(N+E) non-recursive value-type acyclicity and fixed-point taint verification).
+/// Nominal type tags in the 0x04 TypeTable. Reject every other byte before decoding.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NominalTypeKind {
@@ -1180,26 +1177,34 @@ pub enum NominalTypeKind {
     Tuple      = 1,
     Enum       = 2,
     List       = 3,
-    SecretWrap = 4,
     KeyedTable = 5,
+}
+
+impl NominalTypeKind {
+    pub fn decode(raw: u8) -> Result<Self, LoadError> {
+        match raw {
+            0 => Ok(Self::Struct),
+            1 => Ok(Self::Tuple),
+            2 => Ok(Self::Enum),
+            3 => Ok(Self::List),
+            5 => Ok(Self::KeyedTable),
+            _ => Err(LoadError::InvalidHeaderOrDigest),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct NominalTypeHeader {
     pub kind: NominalTypeKind,
-    pub declared_taint: u8,
+    pub reserved: u8, // Byte 1 must be zero.
     pub child_offset: u32,
     pub child_count: u16,
 }
 
-/// 0x04 TypeTable non-recursive single-pass verification:
-/// 1) Struct/Tuple/Enum/SecretWrap/KeyedTable enforce strict backward refs child_base < self_id (eliminates value-type cycles and nested SecretWrap);
-/// 2) Only boxed List permits forward refs elem_base < total_types (with elem_base != self_id), supporting recursive trees like SceneNode;
-/// 3) Single-pass check that each declared taint equals the fixed-point disjunction of children, zero recursion and sound against taint under-reporting.
+/// Only boxed List elements may refer forward. Validate the compact child directory in one pass.
 pub fn verify_type_table_with_units(
     headers: &[NominalTypeHeader],
     children: &[u16],
-    role: BundleRole,
     is_unit: impl Fn(usize, u16) -> bool,
 ) -> Result<(), LoadError> {
     let total_nominal = headers.len();
@@ -1220,37 +1225,10 @@ pub fn verify_type_table_with_units(
         let kids = children.get(off..end).ok_or(LoadError::InvalidHeaderOrDigest)?;
         cursor = end;
 
-        if role == BundleRole::Mod
-            && (h.kind == NominalTypeKind::SecretWrap || h.declared_taint != TAINT_PUBLIC)
-        {
-            return Err(LoadError::ModForbiddenBinarySection);
+        if h.reserved != 0 {
+            return Err(LoadError::InvalidHeaderOrDigest);
         }
-
         match h.kind {
-            NominalTypeKind::SecretWrap => {
-                if kids.len() != 1 || h.declared_taint != TAINT_OUTER_SECRET {
-                    return Err(LoadError::InvalidHeaderOrDigest);
-                }
-                let inner = kids[0];
-                if inner == TY_NULL_LITERAL {
-                    return Err(LoadError::InvalidHeaderOrDigest);
-                }
-                let inner_base = inner & !NULLABLE_TYPE_BIT;
-                if inner_base < FIRST_NOMINAL_TYPE_ID {
-                    if !is_valid_builtin_base(inner_base) {
-                        return Err(LoadError::InvalidHeaderOrDigest);
-                    }
-                } else {
-                    if inner_base >= self_id {
-                        return Err(LoadError::InvalidHeaderOrDigest);
-                    }
-                    let target = &headers[(inner_base - FIRST_NOMINAL_TYPE_ID) as usize];
-                    // Statically forbids nested Secret<Secret<U>> and Secret<Secret<U>?> (E506)
-                    if target.kind == NominalTypeKind::SecretWrap {
-                        return Err(LoadError::InvalidHeaderOrDigest);
-                    }
-                }
-            }
             NominalTypeKind::Struct | NominalTypeKind::Tuple | NominalTypeKind::Enum
             | NominalTypeKind::KeyedTable => {
                 if h.kind == NominalTypeKind::KeyedTable {
@@ -1258,7 +1236,7 @@ pub fn verify_type_table_with_units(
                     if !matches!(key, TY_INT_ID | TY_U64_ID | TY_STRING_ID) {
                         let i = key.wrapping_sub(FIRST_NOMINAL_TYPE_ID) as usize;
                         let en = headers[..k].get(i).ok_or(LoadError::InvalidHeaderOrDigest)?;
-                        if en.kind != NominalTypeKind::Enum || en.declared_taint != TAINT_PUBLIC
+                        if en.kind != NominalTypeKind::Enum
                             || en.child_count == 0 || !(0..en.child_count).all(|s| is_unit(i, s)
                                 && children[en.child_offset as usize + s as usize] == TY_BOOL_ID)
                         {
@@ -1266,10 +1244,6 @@ pub fn verify_type_table_with_units(
                         }
                     }
                 }
-                if h.declared_taint > TAINT_CONTAINS_SECRET {
-                    return Err(LoadError::InvalidHeaderOrDigest);
-                }
-                let mut any_secret = false;
                 for &c in kids {
                     if c == TY_NULL_LITERAL {
                         return Err(LoadError::InvalidHeaderOrDigest);
@@ -1279,48 +1253,19 @@ pub fn verify_type_table_with_units(
                         if !is_valid_builtin_base(c_base) {
                             return Err(LoadError::InvalidHeaderOrDigest);
                         }
-                    } else {
-                        if c_base >= self_id {
-                            return Err(LoadError::InvalidHeaderOrDigest);
-                        }
-                        let target = &headers[(c_base - FIRST_NOMINAL_TYPE_ID) as usize];
-                        if target.declared_taint != TAINT_PUBLIC {
-                            any_secret = true;
-                        }
+                    } else if c_base >= self_id {
+                        return Err(LoadError::InvalidHeaderOrDigest);
                     }
-                }
-                let expected = if any_secret { TAINT_CONTAINS_SECRET } else { TAINT_PUBLIC };
-                if h.declared_taint != expected {
-                    return Err(LoadError::InvalidHeaderOrDigest);
                 }
             }
             NominalTypeKind::List => {
-                if kids.len() != 1 || h.declared_taint > TAINT_CONTAINS_SECRET {
-                    return Err(LoadError::InvalidHeaderOrDigest);
-                }
-                let elem = kids[0];
-                if elem == TY_NULL_LITERAL {
-                    return Err(LoadError::InvalidHeaderOrDigest);
-                }
-                let elem_base = elem & !NULLABLE_TYPE_BIT;
-                let elem_taint = if elem_base < FIRST_NOMINAL_TYPE_ID {
-                    if !is_valid_builtin_base(elem_base) {
+                let &[elem] = kids else { return Err(LoadError::InvalidHeaderOrDigest) };
+                let base = elem & !NULLABLE_TYPE_BIT;
+                if base < FIRST_NOMINAL_TYPE_ID {
+                    if !is_valid_builtin_base(base) {
                         return Err(LoadError::InvalidHeaderOrDigest);
                     }
-                    TAINT_PUBLIC
-                } else {
-                    let idx = (elem_base - FIRST_NOMINAL_TYPE_ID) as usize;
-                    if idx >= total_nominal || elem_base == self_id {
-                        return Err(LoadError::InvalidHeaderOrDigest);
-                    }
-                    let t = headers[idx].declared_taint;
-                    if t > TAINT_OUTER_SECRET {
-                        return Err(LoadError::InvalidHeaderOrDigest);
-                    }
-                    t
-                };
-                let expected = if elem_taint != TAINT_PUBLIC { TAINT_CONTAINS_SECRET } else { TAINT_PUBLIC };
-                if h.declared_taint != expected {
+                } else if base == self_id || usize::from(base - FIRST_NOMINAL_TYPE_ID) >= total_nominal {
                     return Err(LoadError::InvalidHeaderOrDigest);
                 }
             }
@@ -1433,7 +1378,7 @@ pub const fn merge_branch_types(ta: u16, tb: u16) -> Option<u16> {
     None
 }
 
-/// Exact slot assignment match: requires exact equality, or for nullable slots TY_NULL_LITERAL / non-null base (blocks SecretWrap laundering).
+/// Exact slot match, also accepting null or the non-null base for nullable slots.
 #[inline]
 pub const fn type_assignable_to_slot(val_ty: u16, slot_ty: u16) -> bool {
     if val_ty == slot_ty {
@@ -1476,14 +1421,14 @@ pub const OP_BRANCH_FALSE: u8        = 0x0A;
 pub const OP_EQ_NE_CMP: u8           = 0x0B; // arg_c: 0 ==, 1 !=
 pub const OP_IS_NULL: u8             = 0x0C;
 pub const OP_PHI_MERGE: u8           = 0x0D;
-pub const OP_FIELD_OR_TUPLE_GET: u8  = 0x0E; // For SecretWrap projection, arg_c carries target SecretWrap TypeId
+pub const OP_FIELD_OR_TUPLE_GET: u8  = 0x0E; // arg_c must be zero
 pub const OP_UNWRAP_OPT: u8          = 0x0F;
 pub const OP_MAKE_COMPOSITE: u8      = 0x10; // Exact per-slot TypeId matching + atomic Enum Forms 1/2
 pub const OP_LIST_LEN: u8            = 0x11;
 pub const OP_IS_VARIANT: u8          = 0x12;
 pub const OP_VARIANT_PAYLOAD_GET: u8 = 0x13;
 
-// Parameter and live-state extension opcodes: 0x14..=0x23
+// Parameter and live-state extension opcodes: 0x14..=0x1E and 0x20..=0x23
 pub const OP_LOAD_PARAM: u8          = 0x14; // Allowed in AppComponent / AppSkin / ModSkin
 pub const OP_LOAD_EXTERN: u8         = 0x15;
 pub const OP_LOAD_STATE: u8          = 0x16;
@@ -1493,11 +1438,11 @@ pub const OP_INDEX_LIST: u8          = 0x19;
 pub const OP_LOAD_I18N: u8           = 0x1A;
 pub const OP_CONSTRUCT_SIZE: u8      = 0x1B;
 pub const OP_IS_PROVIDED: u8         = 0x1C;
-pub const OP_RICH_SPAN: u8           = 0x1D; // Chained: ty_a is String/RichSpan or its SecretWrap; style args strictly PUBLIC
+pub const OP_RICH_SPAN: u8           = 0x1D; // String or RichSpan input
 pub const OP_BUILD_RICH_TEXT: u8     = 0x1E; // Supports single-arg List var and 0 B chained (opt_prev_rich, span_a, opt_span_b)
-pub const OP_WRAP_SECRET: u8         = 0x1F; // One-way lift U -> SecretWrap(U) and Secret<U>? -> Secret<U?>
+// 0x1F is unassigned.
 pub const OP_FORMAT: u8              = 0x20; // Format string f"..." (E210 6-scalar allowlist & :.0..=18 precision)
-pub const OP_LOAD_SCROLL_PROGRESS: u8 = 0x21; // AppComponent, immediate axis 0 = X or 1 = Y, zero B and C, public Ratio
+pub const OP_LOAD_SCROLL_PROGRESS: u8 = 0x21; // AppComponent, immediate axis 0 = X or 1 = Y, zero B and C, Ratio
 pub const OP_LOAD_SCROLL_CAN_SCROLL: u8 = 0x22;
 pub const OP_KEY_CHORD: u8 = 0x23;
 pub const OP_KEYED_LOOKUP: u8 = 0x24;
@@ -1549,17 +1494,14 @@ pub fn verify_flat_expr_dag_directory(sec: &[u8], role: BundleRole) -> Result<(u
         let off = 16 + k * 16;
         let op_off = r.u32_le(off).ok_or(LoadError::InvalidExprDagTopology)? as usize;
         let op_len = r.u16_le(off + 4).ok_or(LoadError::InvalidExprDagTopology)? as usize;
-        let exp_taint = r.u8_at(off + 8).ok_or(LoadError::InvalidExprDagTopology)?;
+        let reserved = r.u8_at(off + 8).ok_or(LoadError::InvalidExprDagTopology)?;
         let owner_raw = r.u8_at(off + 9).ok_or(LoadError::InvalidExprDagTopology)?;
         let is_mod_owner = owner_raw == (DagOwnerKind::ModOverride as u8) || owner_raw == (DagOwnerKind::ModSkin as u8);
         if owner_raw > (DagOwnerKind::ModSkin as u8) || (role == BundleRole::Mod) != is_mod_owner {
             return Err(LoadError::ModForbiddenBinarySection);
         }
-        if op_off != cursor || op_len == 0 || op_len > MAX_DAG_LEN || exp_taint > TAINT_OUTER_SECRET {
+        if op_off != cursor || op_len == 0 || op_len > MAX_DAG_LEN || reserved != 0 {
             return Err(LoadError::InvalidExprDagTopology);
-        }
-        if (role == BundleRole::Mod || owner_raw == DagOwnerKind::AppSkin as u8) && exp_taint != TAINT_PUBLIC {
-            return Err(LoadError::ModPolicyOrBoundsViolation);
         }
         cursor = cursor.checked_add(op_len).ok_or(LoadError::InvalidExprDagTopology)?;
     }
@@ -1575,11 +1517,8 @@ pub fn verify_single_flat_expr_dag(
     owner_kind: DagOwnerKind,
     allow_mod_hdr_headroom: bool,
     expected_result_ty_id: u16,
-    expected_result_taint: u8,
     coarse_ty_of: impl Fn(u16) -> Option<u8>,
     nominal_kind_of: impl Fn(u16) -> Option<NominalTypeKind>, // Returns Some(kind) solely for non-null nominal TypeId (32..=32767)
-    nominal_inherent_taint_of: impl Fn(u16) -> Option<u8>,
-    unwrap_secret_of: impl Fn(u16) -> Option<u16>, // Returns Some(inner) solely for non-null SecretWrap(inner)
     source_ty_of: impl Fn(u8, u16, u16) -> Option<u16>,
     child_ty_of: impl Fn(u8, u16, u16, u16) -> Option<u16>,
     infer_opcode_ty: impl Fn(u8, u8, bool, Option<u16>, Option<u16>, Option<u16>, u16, u16, u16) -> Option<u16>,
@@ -1591,16 +1530,12 @@ pub fn verify_single_flat_expr_dag(
     if (role == BundleRole::Mod) != is_mod_owner {
         return Err(LoadError::ModForbiddenBinarySection);
     }
-    if matches!(owner_kind, DagOwnerKind::ModOverride | DagOwnerKind::ModSkin | DagOwnerKind::AppSkin)
-        && expected_result_taint != TAINT_PUBLIC
-    {
-        return Err(LoadError::ModPolicyOrBoundsViolation);
-    }
 
-    // Dual-layer nullability predicate: catches both outer T? and inner-nullable Secret<T?> (SecretWrap(T | 0x8000))
-    let is_any_nullable = |t: u16| {
-        (t & NULLABLE_TYPE_BIT) != 0
-            || matches!(unwrap_secret_of(t), Some(inner) if (inner & NULLABLE_TYPE_BIT) != 0)
+    let is_any_nullable = |t: u16| t & NULLABLE_TYPE_BIT != 0;
+    let valid_type = |ty: u16| {
+        let base = ty & !NULLABLE_TYPE_BIT;
+        ty == TY_NULL_LITERAL || is_valid_builtin_base(base)
+            || (base >= FIRST_NOMINAL_TYPE_ID && nominal_kind_of(base).is_some())
     };
 
     let count = raw_ops.len() / 8;
@@ -1623,9 +1558,9 @@ pub fn verify_single_flat_expr_dag(
         let arg_b  = reader.u16_le(base + 4).ok_or(LoadError::InvalidExprDagTopology)?;
         let arg_c  = reader.u16_le(base + 6).ok_or(LoadError::InvalidExprDagTopology)?;
 
-        let is_pure_op = opcode == OP_KEYED_LOOKUP
-            || (OP_CONST_SCALAR..=OP_VARIANT_PAYLOAD_GET).contains(&opcode);
-        let is_app_op  = (OP_LOAD_PARAM..=OP_KEY_CHORD).contains(&opcode);
+        let is_pure_op = (OP_CONST_SCALAR..=OP_VARIANT_PAYLOAD_GET).contains(&opcode)
+            || opcode == OP_KEYED_LOOKUP;
+        let is_app_op = matches!(opcode, OP_LOAD_PARAM..=OP_BUILD_RICH_TEXT | OP_FORMAT..=OP_KEY_CHORD);
         match owner_kind {
             DagOwnerKind::ModOverride => {
                 if !is_pure_op {
@@ -1674,9 +1609,7 @@ pub fn verify_single_flat_expr_dag(
             }
             let merged_ty = merge_branch_types(reg_type_id[ta], reg_type_id[tb])
                 .ok_or(LoadError::InvalidExprDagTopology)?;
-            taint_of_type_id(merged_ty, &nominal_inherent_taint_of)
-                .ok_or(LoadError::InvalidExprDagTopology)?;
-            if coarse_ty_of(merged_ty) != Some(out_coarse_ty)
+            if !valid_type(merged_ty) || coarse_ty_of(merged_ty) != Some(out_coarse_ty)
                 || ((merged_ty & NULLABLE_TYPE_BIT) != 0) != out_nullable
             {
                 return Err(LoadError::InvalidExprDagTopology);
@@ -1688,22 +1621,19 @@ pub fn verify_single_flat_expr_dag(
             continue;
         }
 
-        let fetch_live = |is_reg: bool, r_idx: u16| -> Result<(Option<u16>, u8), LoadError> {
+        let fetch_live = |is_reg: bool, r_idx: u16| -> Result<Option<u16>, LoadError> {
             if !is_reg {
-                return Ok((None, TAINT_PUBLIC));
+                return Ok(None);
             }
             let u = r_idx as usize;
             if u >= idx || !bit_is_set(&live_mask, u) {
                 return Err(LoadError::InvalidExprDagTopology);
             }
-            let ty = reg_type_id[u];
-            let taint = taint_of_type_id(ty, &nominal_inherent_taint_of)
-                .ok_or(LoadError::InvalidExprDagTopology)?;
-            Ok((Some(ty), taint))
+            Ok(Some(reg_type_id[u]))
         };
-        let (ty_a, taint_a) = fetch_live(a_is_reg, arg_a)?;
-        let (ty_b, taint_b) = fetch_live(b_is_reg, arg_b)?;
-        let (ty_c, taint_c) = fetch_live(c_is_reg, arg_c)?;
+        let ty_a = fetch_live(a_is_reg, arg_a)?;
+        let ty_b = fetch_live(b_is_reg, arg_b)?;
+        let ty_c = fetch_live(c_is_reg, arg_c)?;
 
         if opcode == OP_BRANCH_FALSE {
             if !a_is_reg
@@ -1712,7 +1642,6 @@ pub fn verify_single_flat_expr_dag(
                 || out_coarse_ty != 0
                 || out_nullable
                 || ty_a != Some(TY_BOOL_ID)
-                || taint_a != TAINT_PUBLIC
                 || arg_b == 0
                 || arg_c == 0
                 || branch_sp >= MAX_BRANCH_DEPTH
@@ -1745,18 +1674,13 @@ pub fn verify_single_flat_expr_dag(
             continue;
         }
 
-        let joined_taint = join_taint(join_taint(taint_a, taint_b), taint_c);
         let computed_ty_id = match opcode {
             OP_CONST_SCALAR => {
                 if a_is_reg || b_is_reg || c_is_reg || arg_b != 0 || arg_c != 0 {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
-                let res_ty = infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
-                    .ok_or(LoadError::InvalidExprDagTopology)?;
-                if taint_of_type_id(res_ty, &nominal_inherent_taint_of) != Some(TAINT_PUBLIC) {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
-                res_ty
+                infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
+                    .ok_or(LoadError::InvalidExprDagTopology)?
             }
             OP_CONST_COLOR => {
                 if a_is_reg || b_is_reg || c_is_reg || arg_b != 0 || arg_c != 0 {
@@ -1822,7 +1746,7 @@ pub fn verify_single_flat_expr_dag(
                 let (Some(ta), Some(tb)) = (ty_a, ty_b) else {
                     return Err(LoadError::InvalidExprDagTopology);
                 };
-                if ty_c != Some(TY_BOOL_ID) || taint_c != TAINT_PUBLIC {
+                if ty_c != Some(TY_BOOL_ID) {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
                 merge_branch_types(ta, tb).ok_or(LoadError::InvalidExprDagTopology)?
@@ -1834,7 +1758,6 @@ pub fn verify_single_flat_expr_dag(
                     || arg_b != 0
                     || arg_c != 0
                     || (ta & NULLABLE_TYPE_BIT) == 0
-                    || taint_a == TAINT_OUTER_SECRET
                 {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
@@ -1847,55 +1770,21 @@ pub fn verify_single_flat_expr_dag(
                 if c_is_reg || arg_c > 1 || ta == TY_NULL_LITERAL || tb == TY_NULL_LITERAL {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
-                // Double-strip NULLABLE_TYPE_BIT (supports RowKey==RowKey?, Secret<Int>?==Int, and Secret<Int?>==Int)
-                let strip_base = |t: u16| {
-                    let s1 = t & !NULLABLE_TYPE_BIT;
-                    unwrap_secret_of(s1).unwrap_or(s1) & !NULLABLE_TYPE_BIT
-                };
-                if strip_base(ta) != strip_base(tb) {
+                if (ta & !NULLABLE_TYPE_BIT) != (tb & !NULLABLE_TYPE_BIT) {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
-                if joined_taint == TAINT_PUBLIC {
-                    TY_BOOL_ID
-                } else {
-                    let sec_bool = infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
-                        .ok_or(LoadError::InvalidExprDagTopology)?;
-                    if (sec_bool & NULLABLE_TYPE_BIT) != 0 || unwrap_secret_of(sec_bool) != Some(TY_BOOL_ID) {
-                        return Err(LoadError::InvalidExprDagTopology);
-                    }
-                    sec_bool
-                }
+                TY_BOOL_ID
             }
             OP_FIELD_OR_TUPLE_GET => {
                 let obj_ty = ty_a
                     .filter(|&id| !b_is_reg && !c_is_reg && (id & NULLABLE_TYPE_BIT) == 0)
                     .ok_or(LoadError::InvalidExprDagTopology)?;
-                if taint_a == TAINT_OUTER_SECRET {
-                    // Natively supports Secret<Struct>.field and branchless Secret<Struct?>?.field (automatic E506 monadic flattening)
-                    let inner_obj = unwrap_secret_of(obj_ty).ok_or(LoadError::InvalidExprDagTopology)?;
-                    let inner_nullable = (inner_obj & NULLABLE_TYPE_BIT) != 0;
-                    let base_struct = inner_obj & !NULLABLE_TYPE_BIT;
-                    if !matches!(nominal_kind_of(base_struct), Some(NominalTypeKind::Struct | NominalTypeKind::Tuple)) {
-                        return Err(LoadError::InvalidExprDagTopology);
-                    }
-                    let raw_field_ty = child_ty_of(opcode, base_struct, arg_b, 0)
-                        .ok_or(LoadError::InvalidExprDagTopology)?;
-                    let flat_field = unwrap_secret_of(raw_field_ty & !NULLABLE_TYPE_BIT)
-                        .map(|u| u | (raw_field_ty & NULLABLE_TYPE_BIT))
-                        .unwrap_or(raw_field_ty);
-                    let expected_inner = if inner_nullable { flat_field | NULLABLE_TYPE_BIT } else { flat_field };
-                    if arg_c == 0 || (arg_c & NULLABLE_TYPE_BIT) != 0 || unwrap_secret_of(arg_c) != Some(expected_inner) {
-                        return Err(LoadError::InvalidExprDagTopology);
-                    }
-                    arg_c
-                } else {
-                    if arg_c != 0
-                        || !matches!(nominal_kind_of(obj_ty), Some(NominalTypeKind::Struct | NominalTypeKind::Tuple))
-                    {
-                        return Err(LoadError::InvalidExprDagTopology);
-                    }
-                    child_ty_of(opcode, obj_ty, arg_b, 0).ok_or(LoadError::InvalidExprDagTopology)?
+                if arg_c != 0
+                    || !matches!(nominal_kind_of(obj_ty), Some(NominalTypeKind::Struct | NominalTypeKind::Tuple))
+                {
+                    return Err(LoadError::InvalidExprDagTopology);
                 }
+                child_ty_of(opcode, obj_ty, arg_b, 0).ok_or(LoadError::InvalidExprDagTopology)?
             }
             OP_UNWRAP_OPT => {
                 let opt_ty = ty_a
@@ -1908,13 +1797,7 @@ pub fn verify_single_flat_expr_dag(
                             && id != TY_NULL_LITERAL
                     })
                     .ok_or(LoadError::InvalidExprDagTopology)?;
-                if taint_a == TAINT_OUTER_SECRET {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
-                let base_ty = opt_ty & !NULLABLE_TYPE_BIT;
-                taint_of_type_id(base_ty, &nominal_inherent_taint_of)
-                    .ok_or(LoadError::InvalidExprDagTopology)?;
-                base_ty
+                opt_ty & !NULLABLE_TYPE_BIT
             }
             OP_MAKE_COMPOSITE => {
                 // 4 legal forms, all enforcing exact per-slot type_assignable_to_slot;
@@ -1984,9 +1867,8 @@ pub fn verify_single_flat_expr_dag(
                         let (Some(ta), Some(tb)) = (ty_a, ty_b) else {
                             return Err(LoadError::InvalidExprDagTopology);
                         };
-                        // Forbids chained slot mutation on Enum (eliminates cross-variant type confusion & Secret laundering)
+                        // Forbids chained slot mutation on Enum (eliminates cross-variant type confusion)
                         if (ta & NULLABLE_TYPE_BIT) != 0
-                            || taint_a == TAINT_OUTER_SECRET
                             || !matches!(
                                 nominal_kind_of(ta),
                                 Some(NominalTypeKind::Struct | NominalTypeKind::Tuple | NominalTypeKind::List)
@@ -2005,13 +1887,7 @@ pub fn verify_single_flat_expr_dag(
                 };
                 if (comp_ty & NULLABLE_TYPE_BIT) != 0
                     || comp_ty < FIRST_NOMINAL_TYPE_ID
-                    || unwrap_secret_of(comp_ty).is_some()
                 {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
-                let ct = taint_of_type_id(comp_ty, &nominal_inherent_taint_of)
-                    .ok_or(LoadError::InvalidExprDagTopology)?;
-                if joined_taint != TAINT_PUBLIC && ct == TAINT_PUBLIC {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
                 comp_ty
@@ -2027,28 +1903,16 @@ pub fn verify_single_flat_expr_dag(
                             && id >= FIRST_NOMINAL_TYPE_ID
                     })
                     .ok_or(LoadError::InvalidExprDagTopology)?;
-                let list_base = unwrap_secret_of(list_ty).unwrap_or(list_ty);
-                if nominal_kind_of(list_base) != Some(NominalTypeKind::List) {
+                if nominal_kind_of(list_ty) != Some(NominalTypeKind::List) {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
-                let res_ty = child_ty_of(opcode, list_ty, 0, 0).ok_or(LoadError::InvalidExprDagTopology)?;
-                let rt = taint_of_type_id(res_ty, &nominal_inherent_taint_of)
-                    .ok_or(LoadError::InvalidExprDagTopology)?;
-                if taint_a == TAINT_OUTER_SECRET {
-                    if (res_ty & NULLABLE_TYPE_BIT) != 0 || unwrap_secret_of(res_ty) != Some(TY_INT_ID) || rt != TAINT_OUTER_SECRET {
-                        return Err(LoadError::InvalidExprDagTopology);
-                    }
-                } else if res_ty != TY_INT_ID {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
-                res_ty
+                TY_INT_ID
             }
             OP_IS_VARIANT => {
                 let enum_ty = ty_a
                     .filter(|&id| !b_is_reg && !c_is_reg && arg_c == 0 && (id & NULLABLE_TYPE_BIT) == 0 && id >= FIRST_NOMINAL_TYPE_ID)
                     .ok_or(LoadError::InvalidExprDagTopology)?;
-                if taint_a == TAINT_OUTER_SECRET
-                    || nominal_kind_of(enum_ty) != Some(NominalTypeKind::Enum)
+                if nominal_kind_of(enum_ty) != Some(NominalTypeKind::Enum)
                     || child_ty_of(opcode, enum_ty, arg_b, 0).is_none()
                 {
                     return Err(LoadError::InvalidExprDagTopology);
@@ -2059,7 +1923,7 @@ pub fn verify_single_flat_expr_dag(
                 let enum_ty = ty_a
                     .filter(|&id| !b_is_reg && !c_is_reg && (id & NULLABLE_TYPE_BIT) == 0 && id >= FIRST_NOMINAL_TYPE_ID)
                     .ok_or(LoadError::InvalidExprDagTopology)?;
-                if taint_a == TAINT_OUTER_SECRET || nominal_kind_of(enum_ty) != Some(NominalTypeKind::Enum) {
+                if nominal_kind_of(enum_ty) != Some(NominalTypeKind::Enum) {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
                 child_ty_of(opcode, enum_ty, arg_b, arg_c).ok_or(LoadError::InvalidExprDagTopology)?
@@ -2075,8 +1939,6 @@ pub fn verify_single_flat_expr_dag(
                     })
                     .ok_or(LoadError::InvalidExprDagTopology)?;
                 if !matches!(ty_b, Some(TY_INT_ID | TY_U64_ID))
-                    || taint_a == TAINT_OUTER_SECRET
-                    || taint_b != TAINT_PUBLIC
                     || nominal_kind_of(list_ty) != Some(NominalTypeKind::List)
                 {
                     return Err(LoadError::InvalidExprDagTopology);
@@ -2090,61 +1952,44 @@ pub fn verify_single_flat_expr_dag(
                 TY_BOOL_ID
             }
             OP_RICH_SPAN => {
-                let Some(ta) = ty_a else { return Err(LoadError::InvalidExprDagTopology); };
-                let inner_a = unwrap_secret_of(ta).unwrap_or(ta);
-                if (ta & NULLABLE_TYPE_BIT) != 0
-                    || (inner_a != TY_STRING_ID && inner_a != TY_RICH_SPAN_ID)
-                    || taint_b != TAINT_PUBLIC
-                    || taint_c != TAINT_PUBLIC
+                if !matches!(ty_a, Some(TY_STRING_ID | TY_RICH_SPAN_ID))
+                    || (!b_is_reg && arg_b != 0)
+                    || (!c_is_reg && arg_c != 0)
                 {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
-                if taint_a == TAINT_OUTER_SECRET {
-                    let res_ty = infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
-                        .ok_or(LoadError::InvalidExprDagTopology)?;
-                    if (res_ty & NULLABLE_TYPE_BIT) != 0 || unwrap_secret_of(res_ty) != Some(TY_RICH_SPAN_ID) {
-                        return Err(LoadError::InvalidExprDagTopology);
-                    }
-                    res_ty
-                } else {
-                    TY_RICH_SPAN_ID
-                }
+                TY_RICH_SPAN_ID
             }
             OP_BUILD_RICH_TEXT => {
                 // Mode 1 (single-arg List variable): (a_is_reg, !b_is_reg, !c_is_reg), arg_b==0 && arg_c==0
                 // Mode 2 (0 B chained append): b_is_reg == true, (opt_prev_rich, span_a, opt_span_b)
                 if a_is_reg && !b_is_reg && !c_is_reg {
-                    let Some(ta) = ty_a else { return Err(LoadError::InvalidExprDagTopology); };
-                    if arg_b != 0 || arg_c != 0 || is_any_nullable(ta) {
+                    let Some(list_ty) = ty_a else { return Err(LoadError::InvalidExprDagTopology); };
+                    if arg_b != 0 || arg_c != 0 || is_any_nullable(list_ty) {
                         return Err(LoadError::InvalidExprDagTopology);
                     }
-                    let list_ty = unwrap_secret_of(ta).unwrap_or(ta);
                     if nominal_kind_of(list_ty) != Some(NominalTypeKind::List) {
                         return Err(LoadError::InvalidExprDagTopology);
                     }
                     let elem_ty = child_ty_of(OP_INDEX_LIST, list_ty, 0, 0)
                         .ok_or(LoadError::InvalidExprDagTopology)?;
-                    let elem_inner = unwrap_secret_of(elem_ty).unwrap_or(elem_ty);
-                    if (elem_ty & NULLABLE_TYPE_BIT) != 0 || elem_inner != TY_RICH_SPAN_ID {
+                    if elem_ty != TY_RICH_SPAN_ID {
                         return Err(LoadError::InvalidExprDagTopology);
                     }
                 } else if b_is_reg {
                     if let Some(ta) = ty_a {
-                        let inner_a = unwrap_secret_of(ta).unwrap_or(ta);
-                        if (ta & NULLABLE_TYPE_BIT) != 0 || inner_a != TY_RICH_TEXT_ID {
+                        if ta != TY_RICH_TEXT_ID {
                             return Err(LoadError::InvalidExprDagTopology);
                         }
                     } else if arg_a != 0 {
                         return Err(LoadError::InvalidExprDagTopology);
                     }
                     let Some(tb) = ty_b else { return Err(LoadError::InvalidExprDagTopology); };
-                    let inner_b = unwrap_secret_of(tb).unwrap_or(tb);
-                    if (tb & NULLABLE_TYPE_BIT) != 0 || inner_b != TY_RICH_SPAN_ID {
+                    if tb != TY_RICH_SPAN_ID {
                         return Err(LoadError::InvalidExprDagTopology);
                     }
                     if let Some(tc) = ty_c {
-                        let inner_c = unwrap_secret_of(tc).unwrap_or(tc);
-                        if (tc & NULLABLE_TYPE_BIT) != 0 || inner_c != TY_RICH_SPAN_ID {
+                        if tc != TY_RICH_SPAN_ID {
                             return Err(LoadError::InvalidExprDagTopology);
                         }
                     } else if arg_c != 0 {
@@ -2153,55 +1998,23 @@ pub fn verify_single_flat_expr_dag(
                 } else {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
-
-                if joined_taint != TAINT_PUBLIC {
-                    let res_ty = infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
-                        .ok_or(LoadError::InvalidExprDagTopology)?;
-                    if (res_ty & NULLABLE_TYPE_BIT) != 0 || unwrap_secret_of(res_ty) != Some(TY_RICH_TEXT_ID) {
-                        return Err(LoadError::InvalidExprDagTopology);
-                    }
-                    res_ty
-                } else {
-                    TY_RICH_TEXT_ID
-                }
-            }
-            OP_WRAP_SECRET => {
-                // One-way lift (0 B, O(1) check): U -> SecretWrap(U), U? -> SecretWrap(U?), Secret<U>? -> Secret<U?>
-                let Some(ta) = ty_a else { return Err(LoadError::InvalidExprDagTopology); };
-                if b_is_reg
-                    || c_is_reg
-                    || arg_c != 0
-                    || ta == TY_NULL_LITERAL
-                    || taint_a == TAINT_OUTER_SECRET
-                    || (arg_b & NULLABLE_TYPE_BIT) != 0
-                {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
-                let expected_inner = unwrap_secret_of(ta & !NULLABLE_TYPE_BIT)
-                    .map(|u| u | (ta & NULLABLE_TYPE_BIT))
-                    .unwrap_or(ta);
-                if unwrap_secret_of(arg_b) != Some(expected_inner) {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
-                arg_b
+                TY_RICH_TEXT_ID
             }
             OP_FORMAT => {
-                // Chained f"..." formatting (E210: 6 non-null scalars & their SecretWrap; precision :.0..=18 on Number|Ratio only)
+                // Chained scalar formatting with optional numeric precision.
                 let Some(tb) = ty_b else { return Err(LoadError::InvalidExprDagTopology); };
                 if c_is_reg || (tb & NULLABLE_TYPE_BIT) != 0 {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
                 if let Some(ta) = ty_a {
-                    let inner_a = unwrap_secret_of(ta).unwrap_or(ta);
-                    if (ta & NULLABLE_TYPE_BIT) != 0 || inner_a != TY_STRING_ID {
+                    if ta != TY_STRING_ID {
                         return Err(LoadError::InvalidExprDagTopology);
                     }
                 } else if arg_a != 0 {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
-                let inner_b = unwrap_secret_of(tb).unwrap_or(tb);
                 if !matches!(
-                    inner_b,
+                    tb,
                     TY_STRING_ID | TY_INT_ID | TY_U64_ID | TY_NUMBER_ID | TY_RATIO_ID | TY_BOOL_ID
                 ) {
                     return Err(LoadError::InvalidExprDagTopology);
@@ -2211,21 +2024,12 @@ pub fn verify_single_flat_expr_dag(
                     if (arg_c & !0x01FF) != 0
                         || (arg_c & FMT_PRECISION_FLAG) == 0
                         || prec > FMT_MAX_PRECISION
-                        || !matches!(inner_b, TY_NUMBER_ID | TY_RATIO_ID)
+                        || !matches!(tb, TY_NUMBER_ID | TY_RATIO_ID)
                     {
                         return Err(LoadError::InvalidExprDagTopology);
                     }
                 }
-                if joined_taint != TAINT_PUBLIC {
-                    let res_ty = infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
-                        .ok_or(LoadError::InvalidExprDagTopology)?;
-                    if (res_ty & NULLABLE_TYPE_BIT) != 0 || unwrap_secret_of(res_ty) != Some(TY_STRING_ID) {
-                        return Err(LoadError::InvalidExprDagTopology);
-                    }
-                    res_ty
-                } else {
-                    TY_STRING_ID
-                }
+                TY_STRING_ID
             }
             OP_KEYED_LOOKUP => {
                 // The type resolver checks the exact table key and returns the nullable value type.
@@ -2235,9 +2039,19 @@ pub fn verify_single_flat_expr_dag(
                 infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
                     .ok_or(LoadError::InvalidExprDagTopology)?
             }
+            OP_BOUNDED_LOOKUP if flags & 7 == LOOKUP_REG_MASK => {
+                // The resolver checks the field ordinal or contains mode and the exact key type.
+                if ty_a.and_then(&nominal_kind_of) != Some(NominalTypeKind::List)
+                    || ty_c.is_none_or(is_any_nullable)
+                {
+                    return Err(LoadError::InvalidExprDagTopology);
+                }
+                infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
+                    .ok_or(LoadError::InvalidExprDagTopology)?
+            }
             OP_KEY_CHORD => {
                 // The type resolver checks the exact nested tuple and list shape for speech.
-                if joined_taint != TAINT_PUBLIC || ty_a != Some(TY_STRING_ID) || ty_b != Some(TY_BOOL_ID)
+                if ty_a != Some(TY_STRING_ID) || ty_b != Some(TY_BOOL_ID)
                     || (!c_is_reg && !matches!(arg_c, KEY_CHORD_CAPTION | KEY_CHORD_ARIA))
                     || infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
                         != Some(TY_STRING_ID | NULLABLE_TYPE_BIT)
@@ -2247,9 +2061,6 @@ pub fn verify_single_flat_expr_dag(
                 TY_STRING_ID | NULLABLE_TYPE_BIT
             }
             OP_BUILD_GRADIENT => {
-                if joined_taint != TAINT_PUBLIC {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
                 let res_ty = infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
                     .ok_or(LoadError::InvalidExprDagTopology)?;
                 if res_ty != TY_GRADIENT_ID {
@@ -2258,9 +2069,6 @@ pub fn verify_single_flat_expr_dag(
                 TY_GRADIENT_ID
             }
             OP_CONSTRUCT_SIZE => {
-                if joined_taint != TAINT_PUBLIC {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
                 let res_ty = infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
                     .ok_or(LoadError::InvalidExprDagTopology)?;
                 if !matches!(res_ty, TY_SIZE_SPEC_ID | TY_TRACK_SIZE_ID) {
@@ -2269,7 +2077,7 @@ pub fn verify_single_flat_expr_dag(
                 res_ty
             }
             OP_LOAD_I18N => {
-                if joined_taint != TAINT_PUBLIC {
+                if a_is_reg || (!b_is_reg && arg_b != 0) || (!c_is_reg && arg_c != 0) {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
                 let res_ty = infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
@@ -2280,7 +2088,7 @@ pub fn verify_single_flat_expr_dag(
                 res_ty
             }
             _ => {
-                // Scalar fallback (OP_PURE_ARITH / OP_PURE_CLAMP / OP_PURE_COLOR_OP): dual-layer null check, forbids ContainsSecret, locks rt == joined_taint
+                // Scalar operations require non-null operands.
                 if matches!(ty_a, Some(t) if is_any_nullable(t))
                     || matches!(ty_b, Some(t) if is_any_nullable(t))
                     || matches!(ty_c, Some(t) if is_any_nullable(t))
@@ -2289,21 +2097,11 @@ pub fn verify_single_flat_expr_dag(
                 }
                 let res_ty = infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
                     .ok_or(LoadError::InvalidExprDagTopology)?;
-                let rt = taint_of_type_id(res_ty, &nominal_inherent_taint_of)
-                    .ok_or(LoadError::InvalidExprDagTopology)?;
-                if joined_taint == TAINT_CONTAINS_SECRET || rt != joined_taint {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
                 res_ty
             }
         };
 
-        let computed_taint = taint_of_type_id(computed_ty_id, &nominal_inherent_taint_of)
-            .ok_or(LoadError::InvalidExprDagTopology)?;
-        if is_mod_owner && computed_taint != TAINT_PUBLIC {
-            return Err(LoadError::ModPolicyOrBoundsViolation);
-        }
-        if coarse_ty_of(computed_ty_id) != Some(out_coarse_ty)
+        if !valid_type(computed_ty_id) || coarse_ty_of(computed_ty_id) != Some(out_coarse_ty)
             || ((computed_ty_id & NULLABLE_TYPE_BIT) != 0) != out_nullable
         {
             return Err(LoadError::InvalidExprDagTopology);
@@ -2312,12 +2110,9 @@ pub fn verify_single_flat_expr_dag(
         bit_set(&mut live_mask, idx);
     }
 
-    let final_taint = taint_of_type_id(reg_type_id[count - 1], &nominal_inherent_taint_of)
-        .ok_or(LoadError::InvalidExprDagTopology)?;
     if branch_sp != 0
         || !bit_is_set(&live_mask, count - 1)
         || reg_type_id[count - 1] != expected_result_ty_id
-        || final_taint != expected_result_taint
     {
         return Err(LoadError::InvalidExprDagTopology);
     }
@@ -2668,10 +2463,10 @@ pub fn verify_fretb_envelope(
 | **`E605`** | `E_UNDECLARED_FONT_FAMILY` | Compile/Pack | References logical font family not registered in `[fonts.families]` |
 | **`E606`** | `E_MISSING_ASSET` | Compile/Pack | Referenced `[assets]`/`[fonts]`/`[i18n]` file missing or corrupt |
 | **`E607`** | `E_I18N_CONTRACT_MISMATCH` | Compile/Check | `t("key", ...)` key or `args`/`inline` signature mismatches `.ftl` |
-| **`E608`** | `E_CORRUPT_FRETB_CONTAINER` | Mount | Malformed `.fretb`/`.fretpak`, broken 16 B zero-gap/zero-padding, non-ascending/empty/missing required sections, non-zero `App` target SemVer, `0x04 TypeTable` value-type cycle or taint fixed-point mismatch, or `BLAKE3_128` failure |
+| **`E608`** | `E_CORRUPT_FRETB_CONTAINER` | Mount | Malformed `.fretb`/`.fretpak`, broken 16 B zero-gap/zero-padding, non-ascending/empty/missing required sections, non-zero `App` target SemVer, `0x04 TypeTable` value-type cycle, invalid nominal kind or nonzero reserved field, or `BLAKE3_128` failure |
 | **`E609`** | `E_BINDING_OR_VERSION_MISMATCH` | Mount | `App` `HostSchemaHash` mismatch, or `Mod` `TargetPkgIdHash` / binary `target_version` SemVer range mismatch. A separate `IncompatibleAbiFingerprint` variant shares this code and requests recompilation |
-| **`E610`** | `E_MOD_FORBIDDEN_BINARY_SECTION` | Mount | `mod.fretb` carries App-only sections (`0x0A..=0x0C` or `0x0F..=0x11`), `0x04` contains `SecretWrap` or non-public taint, illegal `owner_raw`, or non-allowlisted `FlatExprDag` opcode |
-| **`E611`** | `E_INVALID_EXPR_DAG` | Mount | `0x0D` orphan ops, cross-branch uninitialized register read, crossing branches, non-zero unused flags/args, mixed-`Struct` or cross-variant `Enum` secret laundering, `Secret<T?>` inner-null penetration, illegal `OP_WRAP_SECRET`/`OP_FORMAT` type or precision, `TypeId`/`SecretWrap` taint mismatch, secret `span` style, `AppSkin` privilege escalation, or `OuterSecret` control-flow escape |
+| **`E610`** | `E_MOD_FORBIDDEN_BINARY_SECTION` | Mount | App-only sections in `mod.fretb` (`0x0A..=0x0C` or `0x0F..=0x11`), invalid or role-incompatible `owner_raw`, or any opcode outside the `ModOverride` or `ModSkin` allowlist (including unassigned `0x1F`) |
+| **`E611`** | `E_INVALID_EXPR_DAG` | Mount | Orphan ops, uninitialized registers, crossing branches, opcodes outside the `AppSkin` or `AppComponent` allowlist (including unassigned `0x1F`), nonzero descriptor byte 8 or unused operands, invalid composite writes, or type, nullability or precision mismatches |
 | **`E612`** | `E_TOKEN_ABI_MISMATCH` | Mount | Demand-imported `(slot_path_hash, SlotTypeTag)` missing or retyped, `DiscreteEnum` `type_abi_hash` / `local_type_id` mismatch, illegal `$view`/`$env` ref in `0x06`/`0x09`/`0x11`, or out-of-range `local_schema` |
 | **`E613`** | `E_MOD_BINARY_BOUNDS_VIOLATION` | Mount | Offline ROM dynamic slot or nested gradient, `NaN`/ungranted HDR static RGBA, Mod `OP_LOAD_PSEUDO_STATE` `arg_c != 0`, forged `PseudoStateMask` high bits (`24..=31`), `@portal`-crossing `0x10` scope binding, invalid `RomCornerRadiusMode` payload, Mod viewport units / `0.01px` micro-font / negative delay / `iterations > 16` strobe / zero-duration spin / forbidden `$env` slot, `0x01` `declared < derived_min`, or PNG decompression bomb |
 | **`E614`** | `E_BUNDLE_SIGNATURE_INVALID` | Mount | Policy requires Ed25519 signature but missing or 96 B domain-separated verification fails |

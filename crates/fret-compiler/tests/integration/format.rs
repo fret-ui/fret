@@ -162,7 +162,7 @@ fn compile_exemplars(sources: &[String]) {
     };
     assert!(studio.contains("component StudioWorkbench"));
     assert!(inventory.contains("component InventoryTransfer"));
-    assert!(inventory.contains("component StreamerLobbyBadge"));
+    assert!(inventory.contains("component LobbyCodeInput"));
     assert!(hud.contains("component PhantomHud"));
 
     let mut fs = MemoryPackageFs::new();
