@@ -21,6 +21,7 @@ python3 tools/check_docs.py
 ## Boundaries
 
 - Inject time and assets into hostless and renderer crates; keep ambient clocks, filesystem I/O, windows, event loops, and native accessibility adapters in the host.
+- Isolate OS-native FFI, COM, Objective-C, and system protocol bindings (IME, rich native clipboard formats, OS drag-and-drop, etc.) in per-OS crates under `platform/` (`fret-platform-*`) exposing safe, non-reentrant Rust APIs; keep `crates/` and `kits/` `#![forbid(unsafe_code)]`, and add or extend a `platform/` crate whenever native OS integration is genuinely needed instead of building brittle safe workarounds in `fret-host`.
 - Keep one `@fret(1)` v1 pipeline (`fret-syntax` -> `fret-compiler` -> `fret-loader` -> `fret-data`), one headless control contract (`CONTROL_TAGS` / `BaseRuntime`), and one `DrawList` ABI for CPU and GPU; reload assets in place on canonical `v1` names without legacy or cross-version compatibility forks.
 - Mutate retained state in place without cloning unchanged subtrees, whole-tree validation scans, or steady-state per-frame heap allocations.
 - Keep interaction in headless controllers; express visual styling via pure-static `skin` + single-node `O(1)` `when` predicates, `as export part` masks, and `@theme` scopes over read-only visual projections; route domain engines and stylized shaders through host extension seams.
@@ -35,6 +36,7 @@ python3 tools/check_docs.py
 - **Runtime APIs, ABI budgets, or lifecycle changes**: read [Core Contracts](docs/contracts.md).
 - **Layering, subsystem topology, or ownership**: read [Architecture](docs/architecture.md) and the owning [ADR](docs/adr/README.md).
 - **Controls, skins, or capability placement**: read [ADR-0002](docs/adr/0002-capability-placement.md), [ADR-0012](docs/adr/0012-skin-agnostic-controls.md), and [ADR-0029](docs/adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md).
+- **OS-native adapters (`platform/*`), IME, or FFI boundaries**: read [ADR-0026](docs/adr/0026-platform-adapter-layer-and-windows-tsf-ime.md).
 - **Component UX defaults, visual/style debugging, or per-component audits**: read [Component Craft Standards](docs/component-craft-standards.md) and follow [the component craft skill](.agents/skills/fret-component-craft/SKILL.md); record systemic authoring or styling traps as DSL lint/oracle candidates in Section 5.
 - **Editing or validating `.fret` files**: read the frozen [`@fret(1)` language specification](docs/fret-language-spec.md) and the [authoring skill](.agents/skills/fret-authoring/SKILL.md).
 - **Package manifests (`fret.toml`), `.fretb`/`.fretpak` binary ABI, or Mod sandboxing**: read the frozen [Package & Binary ABI Specification](docs/fret-pkg-abi-spec.md).
