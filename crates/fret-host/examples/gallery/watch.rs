@@ -1,13 +1,14 @@
-//! Native dev mode. Watch editable gallery, app, and story roots and refresh each tab on its next frame.
+//! Native dev mode. Watch the gallery and its registry dependencies and refresh each tab on its next frame.
 use super::*;
 use fret_data::asset::{AssetDirectory, AssetProvider, AssetStatus};
 use fret_host::{HostEventProxy, hot_reload::FsAssetProvider, session::HostEvent};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 struct Sources {
     root: PathBuf,
     assets: FsAssetProvider,
+    changed_on_load: bool,
 }
 
 impl Sources {
@@ -15,6 +16,7 @@ impl Sources {
         Ok(Self {
             assets: FsAssetProvider::with_atomic_save_wakeup(&root, wake)?,
             root,
+            changed_on_load: false,
         })
     }
 
@@ -23,7 +25,9 @@ impl Sources {
         for error in changes.errors {
             eprintln!("gallery watcher: {error}");
         }
-        !changes.changed.is_empty() || !changes.directories.is_empty()
+        std::mem::take(&mut self.changed_on_load)
+            || !changes.changed.is_empty()
+            || !changes.directories.is_empty()
     }
 
     fn load(&mut self, prefix: &str, files: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
@@ -47,10 +51,18 @@ impl Sources {
                 if kind.is_dir() {
                     pending.push(path);
                 } else if kind.is_file()
-                    && (path.ends_with(".fret")
-                        || prefix == "registries/fret-ui-app"
-                        || prefix == "registries/stories")
+                    && (path.ends_with(".fret") || prefix.starts_with("registries/"))
                 {
+                    // Navigation may precede the asynchronous refresh. Refetch the file
+                    // and preserve any change we observe for the other mounted tabs.
+                    let previous = self
+                        .assets
+                        .revision(&path)
+                        .map(|_| self.assets.fetch(&path));
+                    if previous.is_some() {
+                        let uri = self.assets.package_roots().resolve(&path)?;
+                        self.assets.evict(&uri);
+                    }
                     let AssetStatus::Ready { bytes, .. } = self.assets.fetch(&path) else {
                         return Err(format!(
                             "source unavailable: {}",
@@ -58,6 +70,9 @@ impl Sources {
                         )
                         .into());
                     };
+                    if let Some(AssetStatus::Ready { bytes: old, .. }) = previous {
+                        self.changed_on_load |= old.as_ref() != bytes.as_ref();
+                    }
                     files.push((format!("{prefix}/{path}"), bytes.as_ref().to_vec()));
                 }
             }
@@ -73,8 +88,7 @@ impl Sources {
 
 pub(super) struct Watch {
     gallery: Sources,
-    app: Sources,
-    stories: Sources,
+    registries: BTreeMap<&'static str, Sources>,
     catalog: StoryCatalog,
     pending: BTreeSet<SurfaceId>,
 }
@@ -109,13 +123,20 @@ impl Watch {
         wake: impl Fn() + Clone + Send + 'static,
         pending: BTreeSet<SurfaceId>,
     ) -> Result<Self> {
-        let mut stories = Sources::new(stories_root, wake.clone())?;
-        // Prime story subscriptions at startup so editing any story triggers hot-reload immediately.
-        stories.prime("registries/stories")?;
+        let mut registries = BTreeMap::new();
+        for dir in package::registry_directories(REGISTRIES) {
+            let root = match dir {
+                "fret-ui-app" => app_root.clone(),
+                "stories" => stories_root.clone(),
+                _ => package::registries_dir().join(dir),
+            };
+            let mut sources = Sources::new(root, wake.clone())?;
+            sources.prime(&format!("registries/{dir}"))?;
+            registries.insert(dir, sources);
+        }
         Ok(Self {
-            gallery: Sources::new(gallery_root, wake.clone())?,
-            app: Sources::new(app_root, wake)?,
-            stories,
+            gallery: Sources::new(gallery_root, wake)?,
+            registries,
             catalog: StoryCatalog::discover()?,
             pending,
         })
@@ -132,17 +153,7 @@ impl Watch {
     pub(super) fn compile(&mut self, id: SurfaceId) -> Result<(UiBlueprint, Option<String>)> {
         let mut files = Vec::new();
         self.gallery.load("host-example/src", &mut files)?;
-        self.app.load("registries/fret-ui-app", &mut files)?;
-        if id != APP_SURFACE {
-            self.stories.load("registries/stories", &mut files)?;
-        }
-        let story_raw = self.story_rel_path(id).and_then(|rel| {
-            let key = format!("registries/stories/src/{rel}");
-            files
-                .iter()
-                .find(|(path, _)| path == &key)
-                .and_then(|(_, bytes)| String::from_utf8(bytes.clone()).ok())
-        });
+        files.sort_by(|a, b| a.0.cmp(&b.0));
         let entry = match id {
             APP_SURFACE => "app_showcase.fret",
             STUDIO_SURFACE | DUAL_SURFACE => "showcase.fret",
@@ -184,22 +195,29 @@ impl Watch {
             )?;
         }
         files.push(("host-example/fret.toml".into(), manifest.into_bytes()));
-        for dir in [
-            "fret-ui-icons",
-            "fret-ui-studio",
-            "fret-ui-game",
-            "recipes/hud",
-        ] {
-            if id != APP_SURFACE || dir == "fret-ui-icons" {
-                package::read_package(
-                    &package::registries_dir().join(dir),
-                    &format!("registries/{dir}"),
-                    &mut files,
-                )?;
+        let mut package = package::cache::Package::new(files);
+        let story_path = self
+            .story_rel_path(id)
+            .map(|rel| format!("registries/stories/src/{rel}"));
+        let mut story_raw = None;
+        for dir in package::registry_directories(registries) {
+            let prefix = format!("registries/{dir}");
+            let mut files = Vec::new();
+            self.registries
+                .get_mut(dir)
+                .expect("watched registry")
+                .load(&prefix, &mut files)?;
+            if dir == "stories"
+                && let Some(key) = &story_path
+            {
+                story_raw = files
+                    .iter()
+                    .find(|(path, _)| path == key)
+                    .and_then(|(_, bytes)| String::from_utf8(bytes.clone()).ok());
             }
+            package.add_registry(package::cache::Registry::snapshot(prefix, files));
         }
-        let blueprint =
-            UiBlueprint::from_package_files_with_tags("host-example", files, &custom_tags())?;
+        let blueprint = package.compile_live(&custom_tags())?;
         Ok((blueprint, story_raw))
     }
 }
@@ -210,7 +228,11 @@ impl GalleryApp {
             return Ok(());
         };
         // Poll all watched providers unconditionally to rearm every native event stream.
-        if watch.gallery.changed() | watch.app.changed() | watch.stories.changed() {
+        let mut changed = watch.gallery.changed();
+        for registry in watch.registries.values_mut() {
+            changed |= registry.changed();
+        }
+        if changed {
             watch.pending.extend(self.mounts.keys().copied());
             watch.pending.extend(self.pending_stories.keys().copied());
         }
@@ -331,6 +353,11 @@ fn disk_sources_follow_nested_edits_without_embedding_or_caching_them() -> Resul
     files.clear();
     sources.load("src", &mut files)?;
     assert_eq!(files[0].1, b"after");
+    fs::write(temp.path().join("themes/dark.fret"), "again")?;
+    files.clear();
+    sources.load("src", &mut files)?;
+    assert_eq!(files[0].1, b"again");
+    assert!(sources.changed(), "navigation consumed another tab's edit");
     Ok(())
 }
 
@@ -349,7 +376,6 @@ fn first_navigation_compiles_the_watched_story_and_publishes_the_same_source() -
     copy_dir_recursive(&package::registries_dir().join("stories"), &stories)?;
     let path = stories.join("src").join(story.uri.rel_path());
     let source = fs::read_to_string(&path)?.replace("Project name", "Watched project");
-    fs::write(&path, &source)?;
     gallery.app.watch = Some(Box::new(Watch::open_with_roots(
         package::repository().join("crates/fret-host/examples/gallery"),
         package::registries_dir().join("fret-ui-app"),
@@ -357,12 +383,55 @@ fn first_navigation_compiles_the_watched_story_and_publishes_the_same_source() -
         || {},
         [id].into(),
     )?));
+    // The provider already captured the old revision while priming subscriptions.
+    fs::write(&path, &source)?;
     gallery.app.pending_stories.insert(id, story.clone());
     let mut ui = story_surface(story)?;
     gallery.app.reload_changed(id, &mut ui)?;
     step_headless(&mut gallery, id, &mut ui, super::capture::SCREEN)?;
     assert_eq!(gallery.app.story_sources[&id], source);
     verification::text_node(&ui, "Watched project")?;
+    Ok(())
+}
+
+#[test]
+fn app_registry_component_edit_refreshes_the_live_mount() -> Result<()> {
+    let (mut gallery, [(id, mut ui), ..]) = HeadlessGallery::new()?;
+    let temp = tempfile::tempdir()?;
+    let app = temp.path().join("fret-ui-app");
+    copy_dir_recursive(&package::registries_dir().join("fret-ui-app"), &app)?;
+    let component = app.join("src/gallery.fret");
+    let (tx, rx) = std::sync::mpsc::channel();
+    gallery.app.watch = Some(Box::new(Watch::open_with_roots(
+        package::repository().join("crates/fret-host/examples/gallery"),
+        app,
+        package::registries_dir().join("stories"),
+        move || {
+            let _ = tx.send(());
+        },
+        [id].into(),
+    )?));
+    gallery.app.reload_changed(id, &mut ui)?;
+    step_headless(&mut gallery, id, &mut ui, super::capture::SCREEN)?;
+    let original = "Configure the Atlas preview and review its recent exports.";
+    let edited = "Review the latest exports from the watched app.";
+    verification::text_node(&ui, original)?;
+    let source = fs::read_to_string(&component)?;
+    fs::write(&component, source.replacen(original, edited, 1))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        gallery.app.reload_changed(id, &mut ui)?;
+        step_headless(&mut gallery, id, &mut ui, super::capture::SCREEN)?;
+        if verification::text_node(&ui, edited).is_ok() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "app component edit was not applied"
+        );
+        let _ = rx.recv_timeout(Duration::from_millis(100));
+    }
+    assert!(verification::text_node(&ui, original).is_err());
     Ok(())
 }
 

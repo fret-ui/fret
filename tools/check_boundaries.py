@@ -6323,8 +6323,101 @@ def check_node_lifecycle(sources: Mapping[Path, str], errors: list[str]) -> None
             errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {message}")
 
 
+def after_generic_args(tokens: list[str], groups: dict[int, int], start: int) -> int:
+    """Skip a Rust generic parameter or argument list, including function bounds."""
+    depth = 0
+    for i in ungrouped_indices(groups, start, len(tokens)):
+        if tokens[i] == "<":
+            depth += 1
+        elif tokens[i] == ">" and tokens[i - 1] != "-":
+            depth -= 1
+            if not depth:
+                return i + 1
+    return len(tokens)
+
+
+def mount_impl_owner(tokens: list[str], groups: dict[int, int], i: int) -> tuple[int, bool] | None:
+    """Find the impl body and its self type, ignoring trait arguments and where bounds."""
+    # Exclude argument and return-position impl Trait inside an enclosing impl.
+    if i and tokens[i - 1] not in {";", "{", "}", "]", "unsafe", "default", "const"}:
+        return None
+    start = i + 1
+    if tokens[start:start + 1] == ["<"]:
+        start = after_generic_args(tokens, groups, start)
+    end = rust_decl_end(tokens, groups, start, {"for", "where", "{", ";"})
+    if tokens[end:end + 1] == ["for"]:
+        start = end + 1
+        end = rust_decl_end(tokens, groups, start, {"where", "{", ";"})
+    body = rust_decl_end(tokens, groups, end, {"{", ";"})
+    if body not in groups:
+        return None
+    # Walk qualified paths without treating Wrapper<MountedBundle> as the owner.
+    while groups.get(start) == end - 1 and tokens[start] == "(":
+        start, end = start + 1, end - 1
+    if tokens[start:start + 1] == ["::"]:
+        start += 1
+    while start + 1 < end and tokens[start + 1] == "::":
+        start += 2
+    return body, start < end and tokens[start] == "MountedBundle"
+
+
+def whole_receiver(tokens: list[str], groups: dict[int, int], start: int, end: int) -> bool:
+    """Strip grouping and reborrows, leaving field and index projections intact."""
+    while start < end:
+        if tokens[start] == "(" and groups.get(start) == end - 1:
+            start, end = start + 1, end - 1
+        elif tokens[start] == "&":
+            start += 1
+            if start < end and tokens[start] == "mut":
+                start += 1
+        elif tokens[start] == "*":
+            start += 1
+        else:
+            break
+    return tokens[start:end] == ["self"]
+
+
+def mount_replacement_rule() -> RustSourceRule:
+    owners: list[tuple[int, bool]] = []
+
+    def check(_path: Path, tokens: list[str], groups: dict[int, int], i: int) -> str | None:
+        token = tokens[i]
+        while owners and i >= owners[-1][0]:
+            owners.pop()
+        if token == "impl":
+            owner = mount_impl_owner(tokens, groups, i)
+            if owner is not None:
+                body, mounted = owner
+                owners.append((groups[body], mounted))
+        if not owners or not owners[-1][1]:
+            return None
+        if token == "*":
+            # Allow (*self).field and *self.field, and distinguish = from == and =>.
+            end = groups.get(i + 1, i + 1) + 1
+            if not whole_receiver(tokens, groups, i + 1, end):
+                return None
+            end = _after_grouping_parens(tokens, groups, end - 1) + 1
+            if tokens[end:end + 1] != ["="] or tokens[end + 1:end + 2] in (["="], [">"]):
+                return None
+        elif token in {"replace", "swap", "take"} and tokens[i - 1] not in {".", "fn"}:
+            opening = i + 1
+            if tokens[opening:opening + 2] == ["::", "<"]:
+                opening = after_generic_args(tokens, groups, opening + 1)
+            if opening not in groups or tokens[opening] != "(":
+                return None
+            if not any(whole_receiver(tokens, groups, start, end)
+                       for start, end in fret_arguments(tokens, groups, opening)):
+                return None
+        else:
+            return None
+        return "do not overwrite the entire MountedBundle receiver"
+
+    return check
+
+
 def check_mounted_bundle(sources: Mapping[Path, str], errors: list[str]) -> None:
-    """Keep the retired mount name confined to its alias and accessibility tests."""
+    """Preserve mount identity and confine the retired name to its temporary exceptions."""
+    data = ROOT / "crates/fret-data/src"
     exceptions = {
         "crates/fret-data/src/patch/reconcile.rs": "pub type MountedBlueprint = MountedBundle;",
         "crates/fret-data/src/patch/mod.rs": "pub use reconcile::MountedBlueprint;",
@@ -6334,7 +6427,13 @@ def check_mounted_bundle(sources: Mapping[Path, str], errors: list[str]) -> None
         "crates/fret-a11y/tests/suite/live_controls.rs",
     }
     for path, source in sources.items():
-        if path.suffix != ".rs" or "MountedBlueprint" not in source:
+        if path.suffix != ".rs":
+            continue
+        if path.is_relative_to(data) and "MountedBundle" in source:
+            violations, _ = scan_production_rust_file(path, source, sources, mount_replacement_rule())
+            for line, message in violations:
+                errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {message}")
+        if "MountedBlueprint" not in source:
             continue
         name = path.relative_to(ROOT).as_posix()
         allowed = exceptions.get(name)

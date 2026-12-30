@@ -1,6 +1,6 @@
 # End-to-end frame benchmarks
 
-On the RTX 4090 (revision `12c058dc5b`, after completing [Plan 97](plans/97-end-to-end-profiling-and-120hz-performance-hardening.md)), the 3,000-row eager app (21,040 retained nodes) finishes a row hover in **0.4689 ms at p95** (down from 11.2231 ms, **23.9x**) and 144 Hz wheel scrolling in **2.0455 ms at p95** with **0 / 64 missed deadlines** (down from 18.2866 ms and 64 / 64 missed). Sorting 3,000 live rows runs VM flush in **0.9494 ms at p95** (down from 439.0989 ms, **462.5x**), cold text preparation finishes in **21.5191 ms** (down from 934.1436 ms, **43.4x**), and the 1,000,000-row virtual list finishes a 144 Hz fling frame in **2.1463 ms at p95** with **2 draw calls** (down from 70) and 41 retained nodes.
+At `e56825fff3`, all eight paced RTX 4090 workloads met every deadline. The 3,000-row app scrolled at **2.3326 ms p95** at 144 Hz. Filtering the same eager list took **37.8393 ms p50** and **284.7180 ms p95**. The million-row virtual list used 41 retained nodes and two draw calls at **2.2280 ms p95**.
 
 These are Fret measurements for the app and list workloads modeled on [gui-bench](https://github.com/zortax/gui-bench), plus native stress cases from the [profiling plan](plans/97-end-to-end-profiling-and-120hz-performance-hardening.md). Comparing frameworks requires matching fixtures, fonts, input sequences, completion fences and hardware. This run measures one implementation.
 
@@ -26,20 +26,37 @@ Comparison between the `97-W1` baseline (`b3611fcd7a`) and the completed `97-W2`
 | `Hud120Hz` | Draw calls / `transform_change` | 131 / 128 | 3 / 0 | 43.7x fewer draws; 0 transform breaks |
 | `StudioDcc` | Total p50 / p95 | 1.0775 / 1.1874 ms | 0.8326 / 1.0977 ms | 0 missed 120 Hz; 0.80 ms CPU thru prepare |
 
+## Post-Foundations & Plan 100 (`e56825fff3`) vs Plan 97 (`12c058dc5b`)
+
+The two RTX 4090 `--release` sweeps used the same frame contract. The [Plan 100](plans/100-fearless-architecture-subtraction-and-modernization.md) revision includes the core foundation changes through F4 and the virtualization work through 100-W2C.
+
+| Scenario | Metric | Plan 97 | Post-foundations | Change |
+| --- | --- | ---: | ---: | ---: |
+| `ParityApp3000.click_filter` | Total p50 | 64.4215 ms | 37.8393 ms | -41.3% |
+| `ParityApp3000.click_filter` | Total p95 | 340.9808 ms | 284.7180 ms | -16.5% |
+| `ParityApp3000.click_filter` | Median allocated bytes | 1,650,804 | 1,055,836 | -36.0% |
+| `ParityApp3000.click_filter` | Median allocation count | 1,937 | 157 | -91.9% |
+| `ParityApp3000.key_type` | Total p95 | 222.3391 ms | 193.6865 ms | -12.9% |
+| `ParityApp3000.scroll_wheel` | Total p95 | 2.0455 ms | 2.3326 ms | +14.0% |
+| `ParityApp3000.hover_row` | Total p50 / p95 | 0.3518 / 0.4689 ms | 0.6999 / 2.7389 ms | See recheck below |
+| Six 144 Hz and two 120 Hz workloads | Missed deadlines | 7 / 512 | 0 / 512 | 0 / 64 in each case |
+
+`ParityApp3000.hover_row` showed a single-run spike in GPU completion time. The full trace puts `wgpu_render` at **2.5099 ms p95** and **8.7862 ms max**, including the host wait. An isolated recheck measured **0.3163 / 0.3726 ms** total p50 / p95. The tables retain the full sweep. The trace alone cannot identify the cause of the jitter.
+
 ## Reproduce the release run
 
 Run in PowerShell 7 at the repository root with the locked dependencies cached. The relative paths below place the dedicated build directory, report and trace beside the checkout. Use a fresh shell with no workload or capture filter set.
 
 ```powershell
-$env:CARGO_TARGET_DIR = '../target-p97-final'
+$env:CARGO_TARGET_DIR = '../target-post-foundations'
 $env:CARGO_INCREMENTAL = '0'
 $env:CARGO_NET_OFFLINE = 'true'
 $env:FRET_BENCH_WARMUP = '16'
 $env:FRET_BENCH_SAMPLES = '64'
-$env:FRET_BENCH_TRACE_PATH = '../plan97-final-trace.json'
-cargo run --manifest-path benches/fret-bench/Cargo.toml --release --features fret --bin profile-bench > ../plan97-final-report.json
+$env:FRET_BENCH_TRACE_PATH = '../post-foundations-trace.json'
+cargo run --manifest-path benches/fret-bench/Cargo.toml --release --features fret --bin profile-bench > ../post-foundations-report.json
 if ($LASTEXITCODE -ne 0) { throw 'profile-bench failed' }
-$report = Get-Content -Raw ../plan97-final-report.json | ConvertFrom-Json
+$report = Get-Content -Raw ../post-foundations-report.json | ConvertFrom-Json
 $trace = Get-Content -Raw $env:FRET_BENCH_TRACE_PATH | ConvertFrom-Json
 $report.workloads | Select-Object id, samples, median_ms, p95_ms, p99_ms
 $trace.traceEvents.Count
@@ -51,7 +68,7 @@ Set `FRET_BENCH_WORKLOAD` before running to select `ParityStartupIdle`, `ParityA
 
 | Property | Recorded configuration |
 | --- | --- |
-| Date and code | 2026-12-29, revision `12c058dc5b` (Plan 97-W1/W2A/W2B/W2C/W3 complete) |
+| Date and code | 2026-12-30, revision `e56825fff3` (post-foundations, Plan 100 in progress) |
 | Host | Windows 11 build 26300, Intel Core i9-13900KF, 64 GB RAM |
 | Build | Rust 1.100.0, release, debug assertions disabled |
 | Adapter | NVIDIA GeForce RTX 4090, discrete GPU, Vulkan, NVIDIA driver 621.47 |
@@ -68,12 +85,11 @@ All fixtures compile `@fret(1)` in memory, verify the `.fretb` with `FretBundle`
 
 ## Scenario results and remaining headroom
 
-- **Startup and idle.** The in-process 30-row first frame dropped from 1,549.0614 ms to **841.0226 ms**, with `wgpu_prepare` down from 916.9065 ms to **25.7880 ms** via lazy pipeline specialization. Setup took 810.4241 ms including 6.9452 ms for bundle loading, model/mount creation and font setup (the remainder is Vulkan/wgpu device & offscreen init). The tree reported `WakeDemand::Parked` before and after a 1.000074 s sleep, with 0 ms process CPU and idle RSS of 120,590,336 bytes (down from 186,417,152 bytes).
-- **Eager app (30..3,000 rows, up to 21,040 retained nodes).** Hovering any row or nav entry on 3,000 live rows now completes in **0.4689 ms** / **0.9018 ms** at p95 (with `paint_extract` at 0.0491 ms via cached `MeasuredTextEnvelope` + `ClipChildBands` culling and `input` at 0.0207 ms via `ClipChildBands` spatial hit-testing). 144 Hz wheel scrolling on 3,000 live rows hits **2.0455 ms p95** with **0 / 64 missed deadlines** (`paint_extract` 0.0824 ms). Sorting 3,000 live rows uses in-place keyed-`for` reconciliation (`vm_flush` 0.9494 ms, down 462.5x). Full-list filter/type re-mounting of 1,500–3,000 eager nodes (`click_filter` / `key_type`) remains the largest remaining eager-list cost (addressed ergonomically by `@virtual` and structurally by Plan 100's `fret-data` subtraction).
-- **Virtual lists (10k / 1M rows).** Both maintain 41 retained nodes, 64 inertial frames, 36 window revisions, **0 B** on every inertia tick, **0 missed 144 Hz deadlines**, and **2 draw calls** (down from 70 via 2D-translation folding). Median per-frame allocation dropped from 51,520 B to **10,652 B** (residual allocations come from host snapshot/wgpu submission; the whole-frame 0 B budget remains an explicit follow-up target).
-- **HUD (120 Hz, 40 bars + 128 damage numbers over caller depth scene).** Missed **0 deadlines**, collapsed from 131 draws (`128` transform breaks) to **3 draws (`0` transform breaks)**, and reduced CPU through extraction to 1.2979 / 1.3940 / 1.4509 ms and CPU through prepare to 1.5855 / 1.6963 / 1.8186 ms (still above the 1.0000 ms p95 stretch target by 0.6963 ms; Plan 100-W1A `BundleChanges` lockless queues and W2 host telemetry channels target the remaining `vm_flush` + `layout_text` slice).
-- **Studio DCC (10k outliner + simultaneous mouse/touch drag on DragNumber and SplitPane).** Missed **0 120 Hz deadlines**, p50/p95/p99 = **0.8326 / 1.0977 / 1.2885 ms**, CPU through prepare p95 = **0.8046 ms**, 5 draws, 4,672 B instance upload, 120 B atlas upload.
-- **Cold text spike.** First-frame total dropped from 935.9921 ms to **23.5322 ms** (`wgpu_prepare` 21.5191 ms, 43.4x faster), against a warm median of **0.4508 ms** (0 B CPU allocations, 0 B atlas upload, 2 draws).
+- **Startup and idle.** The 819.9097 ms first frame included 788.4076 ms of setup, of which 7.4597 ms covered bundle loading, mounting and fonts. The parked tree used 0 ms of process CPU over 1.000155 s, with idle RSS of 130,273,280 bytes.
+- **Eager app.** At 3,000 rows and 21,040 nodes, filtering and typing still dominated. Filter p95 reached 142.4264 ms in `vm_flush` and 137.6598 ms in `layout_text`. Sorting finished in 9.4862 ms total at p95.
+- **Virtual lists.** Both sizes retained 41 nodes over 64 inertial frames and 36 window revisions. Inertia ticks allocated 0 B. Whole-frame median allocation was 10,652 B, above the zero-allocation goal.
+- **HUD and Studio.** The HUD rendered 40 bars and 128 damage numbers in three draws. CPU time through prepare reached 1.8346 ms p95, above the 1 ms goal. Studio used five draws and took 1.0008 ms p95 through prepare.
+- **Cold text.** The first frame took 25.8758 ms, including 23.6536 ms in `wgpu_prepare`. Warm frames took 0.4753 ms at p50 with zero CPU allocation through extraction and zero atlas upload.
 
 ## Frame times
 
@@ -81,41 +97,41 @@ All times are milliseconds. The tables use nearest ranks rounded to four decimal
 
 | Scenario | Frames | Total p50 | Total p95 | Total p99 | Target Hz | Missed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `ParityStartupIdle` | 1 | 841.0226 | 841.0226 | 841.0226 | — | — |
-| `ParityApp30.hover_nav` | 64 | 0.3749 | 0.5660 | 3.4986 | — | — |
-| `ParityApp30.hover_row` | 64 | 0.3770 | 0.4786 | 0.5155 | — | — |
-| `ParityApp30.click_filter` | 64 | 1.4174 | 3.4822 | 3.8318 | — | — |
-| `ParityApp30.click_sort` | 64 | 0.8164 | 1.0360 | 12.6335 | — | — |
-| `ParityApp30.key_type` | 64 | 2.6528 | 3.2116 | 10.9535 | — | — |
-| `ParityApp30.scroll_wheel` | 64 | 1.0782 | 1.5392 | 2.5143 | 144 | 5 |
-| `ParityApp30.resize` | 64 | 0.7827 | 0.9108 | 1.1597 | — | — |
-| `ParityApp300.hover_nav` | 64 | 0.2930 | 0.3638 | 0.4994 | — | — |
-| `ParityApp300.hover_row` | 64 | 0.3158 | 0.3905 | 0.7112 | — | — |
-| `ParityApp300.click_filter` | 64 | 4.4455 | 25.5653 | 37.7600 | — | — |
-| `ParityApp300.click_sort` | 64 | 1.7541 | 4.5161 | 15.8237 | — | — |
-| `ParityApp300.key_type` | 64 | 17.7156 | 18.9059 | 21.8069 | — | — |
-| `ParityApp300.scroll_wheel` | 64 | 1.6137 | 3.2742 | 6.8357 | 144 | 1 |
-| `ParityApp300.resize` | 64 | 2.2493 | 4.7635 | 6.4187 | — | — |
-| `ParityApp1000.hover_nav` | 64 | 0.6878 | 0.7640 | 0.8568 | — | — |
-| `ParityApp1000.hover_row` | 64 | 0.7075 | 1.3621 | 4.2025 | — | — |
-| `ParityApp1000.click_filter` | 64 | 14.1439 | 87.9861 | 97.4564 | — | — |
-| `ParityApp1000.click_sort` | 64 | 3.2528 | 4.9463 | 7.0538 | — | — |
-| `ParityApp1000.key_type` | 64 | 38.6270 | 40.1353 | 41.2952 | — | — |
-| `ParityApp1000.scroll_wheel` | 64 | 1.5180 | 1.9435 | 7.1697 | 144 | 1 |
-| `ParityApp1000.resize` | 64 | 5.3343 | 7.2312 | 8.1789 | — | — |
-| `ParityApp3000.hover_nav` | 64 | 0.6904 | 0.9018 | 1.6079 | — | — |
-| `ParityApp3000.hover_row` | 64 | 0.3518 | 0.4689 | 1.1663 | — | — |
-| `ParityApp3000.click_filter` | 64 | 64.4215 | 340.9808 | 431.9819 | — | — |
-| `ParityApp3000.click_sort` | 64 | 8.7281 | 9.7352 | 10.1582 | — | — |
-| `ParityApp3000.key_type` | 64 | 194.4233 | 222.3391 | 226.4245 | — | — |
-| `ParityApp3000.scroll_wheel` | 64 | 1.3957 | 2.0455 | 2.6007 | 144 | 0 |
-| `ParityApp3000.resize` | 64 | 14.2485 | 15.2354 | 17.2195 | — | — |
-| `ParityList10k` | 64 | 0.5140 | 2.3107 | 2.4317 | 144 | 0 |
-| `ParityList1m` | 64 | 0.5375 | 2.1463 | 2.2044 | 144 | 0 |
-| `Hud120Hz` | 64 | 1.7825 | 2.0997 | 2.1617 | 120 | 0 |
-| `ColdTextSpike.cold` | 1 | 23.5322 | 23.5322 | 23.5322 | — | — |
-| `ColdTextSpike.warm` | 64 | 0.4508 | 0.5147 | 0.7092 | — | — |
-| `StudioDcc` | 64 | 0.8326 | 1.0977 | 1.2885 | 120 | 0 |
+| `ParityStartupIdle` | 1 | 819.9097 | 819.9097 | 819.9097 | — | — |
+| `ParityApp30.hover_nav` | 64 | 0.3305 | 0.3655 | 0.4094 | — | — |
+| `ParityApp30.hover_row` | 64 | 0.3332 | 0.4091 | 0.4729 | — | — |
+| `ParityApp30.click_filter` | 64 | 1.3524 | 3.5290 | 4.2305 | — | — |
+| `ParityApp30.click_sort` | 64 | 0.8463 | 1.0110 | 1.6829 | — | — |
+| `ParityApp30.key_type` | 64 | 2.6229 | 2.9277 | 3.0615 | — | — |
+| `ParityApp30.scroll_wheel` | 64 | 0.9314 | 1.2374 | 2.1339 | 144 | 0 |
+| `ParityApp30.resize` | 64 | 0.7899 | 0.9316 | 1.6461 | — | — |
+| `ParityApp300.hover_nav` | 64 | 0.3080 | 0.3602 | 0.5093 | — | — |
+| `ParityApp300.hover_row` | 64 | 0.3037 | 0.3627 | 0.6223 | — | — |
+| `ParityApp300.click_filter` | 64 | 4.8338 | 24.7312 | 25.7429 | — | — |
+| `ParityApp300.click_sort` | 64 | 1.3305 | 1.6328 | 2.3449 | — | — |
+| `ParityApp300.key_type` | 64 | 17.3119 | 19.5499 | 20.5701 | — | — |
+| `ParityApp300.scroll_wheel` | 64 | 1.3778 | 2.7130 | 3.3295 | 144 | 0 |
+| `ParityApp300.resize` | 64 | 2.1521 | 3.0631 | 4.2586 | — | — |
+| `ParityApp1000.hover_nav` | 64 | 0.4516 | 0.8750 | 0.9987 | — | — |
+| `ParityApp1000.hover_row` | 64 | 0.4447 | 0.7313 | 1.5176 | — | — |
+| `ParityApp1000.click_filter` | 64 | 12.3609 | 81.5806 | 83.6181 | — | — |
+| `ParityApp1000.click_sort` | 64 | 3.0775 | 4.9263 | 6.3542 | — | — |
+| `ParityApp1000.key_type` | 64 | 36.9727 | 39.0478 | 39.8139 | — | — |
+| `ParityApp1000.scroll_wheel` | 64 | 1.4051 | 2.7281 | 3.7042 | 144 | 0 |
+| `ParityApp1000.resize` | 64 | 4.8568 | 7.3079 | 7.7551 | — | — |
+| `ParityApp3000.hover_nav` | 64 | 0.4660 | 0.7235 | 1.0817 | — | — |
+| `ParityApp3000.hover_row` | 64 | 0.6999 | 2.7389 | 9.1561 | — | — |
+| `ParityApp3000.click_filter` | 64 | 37.8393 | 284.7180 | 291.4672 | — | — |
+| `ParityApp3000.click_sort` | 64 | 7.4801 | 9.4862 | 12.7299 | — | — |
+| `ParityApp3000.key_type` | 64 | 188.0796 | 193.6865 | 202.1671 | — | — |
+| `ParityApp3000.scroll_wheel` | 64 | 1.3955 | 2.3326 | 5.6677 | 144 | 0 |
+| `ParityApp3000.resize` | 64 | 13.2381 | 14.8554 | 15.6607 | — | — |
+| `ParityList10k` | 64 | 0.5055 | 2.2081 | 2.3260 | 144 | 0 |
+| `ParityList1m` | 64 | 0.5372 | 2.2280 | 2.9392 | 144 | 0 |
+| `Hud120Hz` | 64 | 1.7490 | 2.1542 | 6.2306 | 120 | 0 |
+| `ColdTextSpike.cold` | 1 | 25.8758 | 25.8758 | 25.8758 | — | — |
+| `ColdTextSpike.warm` | 64 | 0.4753 | 0.5355 | 0.6319 | — | — |
+| `StudioDcc` | 64 | 0.9301 | 1.2798 | 1.5354 | 120 | 0 |
 
 ## Input, controls and publication
 
@@ -123,41 +139,41 @@ Each cell shows p50 / p95 / p99 in ms. Only `ParityStartupIdle` has a separate s
 
 | Scenario | `input` | `controls` | `vm_flush` |
 | --- | ---: | ---: | ---: |
-| `ParityStartupIdle` | 0.0001 / 0.0001 / 0.0001 | 0.0000 / 0.0000 / 0.0000 | 0.3515 / 0.3515 / 0.3515 |
-| `ParityApp30.hover_nav` | 0.0227 / 0.0453 / 0.0518 | 0.0000 / 0.0001 / 0.0001 | 0.0453 / 0.0565 / 0.0872 |
-| `ParityApp30.hover_row` | 0.0353 / 0.0394 / 0.0482 | 0.0001 / 0.0001 / 0.0001 | 0.0463 / 0.0561 / 0.0667 |
-| `ParityApp30.click_filter` | 0.0332 / 0.0459 / 0.0943 | 0.0172 / 0.0314 / 0.0402 | 0.3691 / 1.6096 / 1.7888 |
-| `ParityApp30.click_sort` | 0.0294 / 0.0330 / 0.0684 | 0.0143 / 0.0168 / 0.0364 | 0.0504 / 0.0644 / 0.1042 |
-| `ParityApp30.key_type` | 0.0202 / 0.0314 / 0.0336 | 0.0119 / 0.0189 / 0.0205 | 1.1213 / 1.2178 / 1.3395 |
-| `ParityApp30.scroll_wheel` | 0.0921 / 0.1273 / 0.6817 | 0.0050 / 0.0065 / 0.0089 | 0.0985 / 0.1230 / 0.8869 |
-| `ParityApp30.resize` | 0.0001 / 0.0001 / 0.0001 | 0.0000 / 0.0001 / 0.0001 | 0.0088 / 0.0113 / 0.0178 |
-| `ParityApp300.hover_nav` | 0.0169 / 0.0234 / 0.0373 | 0.0000 / 0.0001 / 0.0001 | 0.0356 / 0.0496 / 0.0588 |
-| `ParityApp300.hover_row` | 0.0166 / 0.0245 / 0.0337 | 0.0000 / 0.0001 / 0.0001 | 0.0413 / 0.0529 / 0.0625 |
-| `ParityApp300.click_filter` | 0.0572 / 0.0707 / 0.0871 | 0.0395 / 0.0481 / 0.0540 | 2.8019 / 14.3192 / 16.0173 |
-| `ParityApp300.click_sort` | 0.0287 / 0.0540 / 0.2472 | 0.0155 / 0.0251 / 0.0718 | 0.0909 / 0.1038 / 0.1964 |
-| `ParityApp300.key_type` | 0.0371 / 0.0491 / 0.0618 | 0.0352 / 0.0439 / 0.0553 | 10.2751 / 10.9002 / 13.3510 |
-| `ParityApp300.scroll_wheel` | 0.0732 / 0.2018 / 0.2977 | 0.0055 / 0.0187 / 0.1275 | 0.1017 / 0.3307 / 0.5217 |
-| `ParityApp300.resize` | 0.0001 / 0.0003 / 0.0007 | 0.0001 / 0.0002 / 0.0003 | 0.0151 / 0.0417 / 0.0540 |
-| `ParityApp1000.hover_nav` | 0.0206 / 0.0289 / 0.0351 | 0.0000 / 0.0001 / 0.0001 | 0.0426 / 0.0552 / 0.0616 |
-| `ParityApp1000.hover_row` | 0.0201 / 0.0401 / 0.0578 | 0.0000 / 0.0001 / 0.0002 | 0.0496 / 0.0867 / 0.1515 |
-| `ParityApp1000.click_filter` | 0.0650 / 0.0993 / 0.1070 | 0.0530 / 0.0609 / 0.0885 | 10.9388 / 48.9828 / 52.4132 |
-| `ParityApp1000.click_sort` | 0.0382 / 0.0641 / 0.0983 | 0.0282 / 0.0448 / 0.1452 | 0.2518 / 0.3152 / 0.7807 |
-| `ParityApp1000.key_type` | 0.0449 / 0.0561 / 0.0614 | 0.0717 / 0.0815 / 0.4771 | 23.5476 / 24.8598 / 26.5196 |
-| `ParityApp1000.scroll_wheel` | 0.0646 / 0.0821 / 0.1038 | 0.0042 / 0.0059 / 0.0073 | 0.0873 / 0.1105 / 0.1134 |
-| `ParityApp1000.resize` | 0.0002 / 0.0003 / 0.0004 | 0.0001 / 0.0002 / 0.0003 | 0.0266 / 0.0355 / 0.0517 |
-| `ParityApp3000.hover_nav` | 0.0192 / 0.0424 / 0.0636 | 0.0001 / 0.0001 / 0.0002 | 0.0406 / 0.0741 / 0.3269 |
-| `ParityApp3000.hover_row` | 0.0147 / 0.0207 / 0.0293 | 0.0000 / 0.0001 / 0.0001 | 0.0386 / 0.0512 / 0.0596 |
-| `ParityApp3000.click_filter` | 0.0703 / 0.1267 / 0.1376 | 0.0814 / 0.1274 / 0.1530 | 55.0166 / 179.1656 / 234.3819 |
-| `ParityApp3000.click_sort` | 0.0713 / 0.0791 / 0.1548 | 0.0724 / 0.0794 / 0.1074 | 0.8372 / 0.9494 / 1.1664 |
-| `ParityApp3000.key_type` | 0.0490 / 0.0612 / 0.1230 | 0.1458 / 0.1579 / 0.1648 | 109.1668 / 123.5452 / 137.5268 |
-| `ParityApp3000.scroll_wheel` | 0.0442 / 0.0707 / 0.0799 | 0.0017 / 0.0044 / 0.0052 | 0.0541 / 0.0863 / 0.1111 |
-| `ParityApp3000.resize` | 0.0002 / 0.0003 / 0.0005 | 0.0002 / 0.0002 / 0.0003 | 0.0330 / 0.0369 / 0.0448 |
-| `ParityList10k` | 0.0002 / 0.0005 / 0.0006 | 0.0176 / 0.0495 / 0.0651 | 0.0321 / 1.6225 / 1.7053 |
-| `ParityList1m` | 0.0003 / 0.0005 / 0.0005 | 0.0241 / 0.0473 / 0.0555 | 0.0370 / 1.5184 / 1.5700 |
-| `Hud120Hz` | 0.0312 / 0.0380 / 0.0739 | 0.0483 / 0.0914 / 0.1258 | 0.6047 / 0.6645 / 0.6752 |
-| `ColdTextSpike.cold` | 0.0001 / 0.0001 / 0.0001 | 0.0000 / 0.0000 / 0.0000 | 0.0433 / 0.0433 / 0.0433 |
-| `ColdTextSpike.warm` | 0.0000 / 0.0001 / 0.0001 | 0.0000 / 0.0001 / 0.0001 | 0.0033 / 0.0078 / 0.0101 |
-| `StudioDcc` | 0.0901 / 0.1542 / 0.1693 | 0.0129 / 0.0241 / 0.0304 | 0.0630 / 0.0932 / 0.1045 |
+| `ParityStartupIdle` | 0.0000 / 0.0000 / 0.0000 | 0.0000 / 0.0000 / 0.0000 | 0.3745 / 0.3745 / 0.3745 |
+| `ParityApp30.hover_nav` | 0.0170 / 0.0352 / 0.0400 | 0.0000 / 0.0001 / 0.0001 | 0.0356 / 0.0421 / 0.0907 |
+| `ParityApp30.hover_row` | 0.0292 / 0.0371 / 0.1222 | 0.0000 / 0.0001 / 0.0001 | 0.0357 / 0.0479 / 0.0569 |
+| `ParityApp30.click_filter` | 0.0318 / 0.0376 / 0.0729 | 0.0149 / 0.0190 / 0.0736 | 0.3109 / 1.5692 / 2.3069 |
+| `ParityApp30.click_sort` | 0.0288 / 0.0347 / 0.1317 | 0.0127 / 0.0194 / 0.0298 | 0.0469 / 0.0612 / 0.2796 |
+| `ParityApp30.key_type` | 0.0181 / 0.0240 / 0.0363 | 0.0106 / 0.0147 / 0.0575 | 1.0894 / 1.2292 / 1.3332 |
+| `ParityApp30.scroll_wheel` | 0.0694 / 0.4033 / 0.4492 | 0.0017 / 0.0103 / 0.0117 | 0.0530 / 0.1098 / 0.1612 |
+| `ParityApp30.resize` | 0.0001 / 0.0001 / 0.0001 | 0.0000 / 0.0001 / 0.0001 | 0.0080 / 0.0087 / 0.0407 |
+| `ParityApp300.hover_nav` | 0.0169 / 0.0225 / 0.0302 | 0.0000 / 0.0001 / 0.0001 | 0.0373 / 0.0468 / 0.0495 |
+| `ParityApp300.hover_row` | 0.0153 / 0.0207 / 0.0226 | 0.0000 / 0.0001 / 0.0001 | 0.0379 / 0.0481 / 0.0512 |
+| `ParityApp300.click_filter` | 0.0518 / 0.0752 / 0.0834 | 0.0310 / 0.0501 / 0.0542 | 2.7145 / 14.0439 / 14.3577 |
+| `ParityApp300.click_sort` | 0.0299 / 0.0451 / 0.0796 | 0.0155 / 0.0199 / 0.0509 | 0.0889 / 0.1242 / 0.2353 |
+| `ParityApp300.key_type` | 0.0307 / 0.0377 / 0.0450 | 0.0302 / 0.0425 / 0.1189 | 9.7136 / 10.4042 / 10.5101 |
+| `ParityApp300.scroll_wheel` | 0.0379 / 0.1747 / 0.3718 | 0.0016 / 0.0104 / 0.0138 | 0.0530 / 0.2401 / 0.3990 |
+| `ParityApp300.resize` | 0.0001 / 0.0001 / 0.0001 | 0.0000 / 0.0001 / 0.0002 | 0.0085 / 0.0109 / 0.0118 |
+| `ParityApp1000.hover_nav` | 0.0181 / 0.0233 / 0.0237 | 0.0000 / 0.0001 / 0.0001 | 0.0390 / 0.0477 / 0.1132 |
+| `ParityApp1000.hover_row` | 0.0143 / 0.0200 / 0.0308 | 0.0000 / 0.0001 / 0.0001 | 0.0367 / 0.0503 / 0.0591 |
+| `ParityApp1000.click_filter` | 0.0615 / 0.0735 / 0.0869 | 0.0486 / 0.0561 / 0.0732 | 9.4095 / 45.7153 / 46.4198 |
+| `ParityApp1000.click_sort` | 0.0298 / 0.0445 / 0.0682 | 0.0198 / 0.0304 / 0.0359 | 0.1956 / 0.2508 / 0.2708 |
+| `ParityApp1000.key_type` | 0.0395 / 0.0508 / 0.1627 | 0.0600 / 0.0675 / 0.0831 | 22.0810 / 23.1577 / 24.4937 |
+| `ParityApp1000.scroll_wheel` | 0.0379 / 0.1790 / 0.2104 | 0.0016 / 0.0100 / 0.0111 | 0.0573 / 0.2211 / 0.2846 |
+| `ParityApp1000.resize` | 0.0001 / 0.0002 / 0.0005 | 0.0000 / 0.0001 / 0.0003 | 0.0096 / 0.0168 / 0.0251 |
+| `ParityApp3000.hover_nav` | 0.0172 / 0.0307 / 0.0546 | 0.0000 / 0.0001 / 0.0001 | 0.0365 / 0.0499 / 0.0919 |
+| `ParityApp3000.hover_row` | 0.0196 / 0.0421 / 0.0679 | 0.0000 / 0.0001 / 0.0001 | 0.0479 / 0.0797 / 0.1445 |
+| `ParityApp3000.click_filter` | 0.0675 / 0.0943 / 0.1676 | 0.0786 / 0.0900 / 0.2123 | 30.8188 / 142.4264 / 144.5291 |
+| `ParityApp3000.click_sort` | 0.0532 / 0.0721 / 0.0811 | 0.0506 / 0.0708 / 0.0723 | 0.7018 / 0.8400 / 0.9272 |
+| `ParityApp3000.key_type` | 0.0429 / 0.0580 / 0.0857 | 0.1429 / 0.1608 / 0.5614 | 103.4069 / 106.2743 / 109.6697 |
+| `ParityApp3000.scroll_wheel` | 0.0402 / 0.1800 / 0.3865 | 0.0016 / 0.0101 / 0.0202 | 0.0582 / 0.2612 / 0.3148 |
+| `ParityApp3000.resize` | 0.0001 / 0.0003 / 0.0003 | 0.0001 / 0.0002 / 0.0003 | 0.0276 / 0.0355 / 0.0406 |
+| `ParityList10k` | 0.0002 / 0.0004 / 0.0005 | 0.0130 / 0.0518 / 0.0564 | 0.0497 / 1.6944 / 1.8386 |
+| `ParityList1m` | 0.0002 / 0.0005 / 0.0005 | 0.0126 / 0.0566 / 0.0980 | 0.0818 / 1.6420 / 2.2212 |
+| `Hud120Hz` | 0.0072 / 0.0321 / 0.0377 | 0.0413 / 0.0909 / 0.2566 | 0.6011 / 0.7017 / 2.2658 |
+| `ColdTextSpike.cold` | 0.0001 / 0.0001 / 0.0001 | 0.0000 / 0.0000 / 0.0000 | 0.0441 / 0.0441 / 0.0441 |
+| `ColdTextSpike.warm` | 0.0000 / 0.0001 / 0.0001 | 0.0000 / 0.0001 / 0.0001 | 0.0048 / 0.0081 / 0.0092 |
+| `StudioDcc` | 0.1138 / 0.4447 / 0.4528 | 0.0136 / 0.0212 / 0.0265 | 0.0632 / 0.0916 / 0.1438 |
 
 ## Layout, extraction and rendering
 
@@ -165,41 +181,41 @@ Each cell shows p50 / p95 / p99 in ms.
 
 | Scenario | `layout_text` | `paint_extract` | `wgpu_prepare` | `wgpu_render` |
 | --- | ---: | ---: | ---: | ---: |
-| `ParityStartupIdle` | 3.1083 / 3.1083 / 3.1083 | 0.5323 / 0.5323 / 0.5323 | 25.7880 / 25.7880 / 25.7880 | 0.7973 / 0.7973 / 0.7973 |
-| `ParityApp30.hover_nav` | 0.0041 / 0.0052 / 0.0112 | 0.0679 / 0.0789 / 0.0937 | 0.1054 / 0.1157 / 0.1239 | 0.1229 / 0.2626 / 3.2392 |
-| `ParityApp30.hover_row` | 0.0040 / 0.0048 / 0.0130 | 0.0671 / 0.0802 / 0.0855 | 0.1049 / 0.1175 / 0.1886 | 0.1169 / 0.1889 / 0.2485 |
-| `ParityApp30.click_filter` | 0.0740 / 0.9919 / 1.0839 | 0.1004 / 0.1880 / 0.1969 | 0.4449 / 0.4653 / 0.6100 | 0.1466 / 0.2654 / 0.5104 |
-| `ParityApp30.click_sort` | 0.0468 / 0.0542 / 0.0880 | 0.0947 / 0.1030 / 0.1209 | 0.4525 / 0.5300 / 0.7345 | 0.1303 / 0.2382 / 11.8519 |
-| `ParityApp30.key_type` | 0.6722 / 0.7820 / 0.8796 | 0.1973 / 0.2196 / 0.3167 | 0.4532 / 0.4984 / 0.7435 | 0.1487 / 0.4164 / 8.3828 |
-| `ParityApp30.scroll_wheel` | 0.0161 / 0.0218 / 0.0357 | 0.1069 / 0.1182 / 0.2200 | 0.5044 / 0.6365 / 0.8061 | 0.2418 / 0.4664 / 0.8841 |
-| `ParityApp30.resize` | 0.1288 / 0.1417 / 0.1600 | 0.0966 / 0.1085 / 0.1217 | 0.3304 / 0.4736 / 0.7433 | 0.1276 / 0.1899 / 0.2961 |
-| `ParityApp300.hover_nav` | 0.0031 / 0.0048 / 0.0055 | 0.0338 / 0.0417 / 0.0445 | 0.1023 / 0.1096 / 0.1119 | 0.0987 / 0.1273 / 0.2899 |
-| `ParityApp300.hover_row` | 0.0036 / 0.0045 / 0.0048 | 0.0328 / 0.0381 / 0.0824 | 0.1047 / 0.1091 / 0.1381 | 0.1138 / 0.1742 / 0.5033 |
-| `ParityApp300.click_filter` | 0.3664 / 9.4604 / 22.5029 | 0.2285 / 0.4675 / 0.6024 | 0.4732 / 0.4953 / 0.6680 | 0.3105 / 0.5737 / 2.4728 |
-| `ParityApp300.click_sort` | 0.2366 / 0.2690 / 0.3006 | 0.2692 / 0.3118 / 0.4867 | 0.4697 / 0.6688 / 0.7122 | 0.4799 / 3.3825 / 14.6849 |
-| `ParityApp300.key_type` | 5.7317 / 6.2277 / 6.6886 | 0.3337 / 0.4048 / 0.4252 | 0.4838 / 0.5681 / 0.6057 | 0.7676 / 1.1538 / 2.9695 |
-| `ParityApp300.scroll_wheel` | 0.0153 / 0.0321 / 0.0715 | 0.0709 / 0.2186 / 0.3326 | 0.6259 / 0.9379 / 1.4292 | 0.6463 / 2.2601 / 6.0436 |
-| `ParityApp300.resize` | 0.8757 / 1.8155 / 3.2127 | 0.2886 / 0.5947 / 0.6640 | 0.4822 / 0.7772 / 1.2893 | 0.5198 / 2.8627 / 4.8148 |
-| `ParityApp1000.hover_nav` | 0.0038 / 0.0051 / 0.0059 | 0.0388 / 0.0450 / 0.0469 | 0.1058 / 0.1123 / 0.1159 | 0.4767 / 0.5500 / 0.6080 |
-| `ParityApp1000.hover_row` | 0.0042 / 0.0083 / 0.0157 | 0.0371 / 0.0584 / 0.1037 | 0.1085 / 0.1300 / 0.1523 | 0.4853 / 1.0330 / 3.9709 |
-| `ParityApp1000.click_filter` | 1.0342 / 35.2081 / 37.2357 | 1.0719 / 1.6386 / 1.7258 | 0.6885 / 0.7641 / 0.9524 | 0.6861 / 2.5066 / 12.7377 |
-| `ParityApp1000.click_sort` | 0.7326 / 0.8113 / 1.5159 | 0.9782 / 1.4401 / 2.0498 | 0.6553 / 0.7070 / 0.8146 | 0.5374 / 2.5471 / 3.4927 |
-| `ParityApp1000.key_type` | 12.9694 / 13.4808 / 13.8901 | 0.5493 / 0.6426 / 0.7215 | 0.4909 / 0.5405 / 0.6086 | 0.8103 / 0.9329 / 3.4770 |
-| `ParityApp1000.scroll_wheel` | 0.0128 / 0.0165 / 0.0174 | 0.0693 / 0.0811 / 0.0883 | 0.6921 / 0.7328 / 0.7448 | 0.6048 / 1.1465 / 6.2180 |
-| `ParityApp1000.resize` | 2.8697 / 3.1602 / 3.5827 | 1.1414 / 1.4003 / 2.3768 | 0.5098 / 0.7241 / 0.7472 | 0.6226 / 2.9700 / 3.4616 |
-| `ParityApp3000.hover_nav` | 0.0035 / 0.0073 / 0.0105 | 0.0387 / 0.0659 / 0.0768 | 0.1049 / 0.1259 / 0.1382 | 0.4724 / 0.6584 / 1.0330 |
-| `ParityApp3000.hover_row` | 0.0032 / 0.0045 / 0.0057 | 0.0376 / 0.0491 / 0.0867 | 0.1036 / 0.1127 / 0.1518 | 0.1517 / 0.1967 / 0.8458 |
-| `ParityApp3000.click_filter` | 2.9979 / 154.8049 / 214.6929 | 3.8968 / 5.2696 / 10.0646 | 0.6907 / 0.9950 / 1.1818 | 0.7417 / 3.4616 / 8.9883 |
-| `ParityApp3000.click_sort` | 2.3216 / 2.8068 / 3.0184 | 4.0876 / 4.7475 / 5.4476 | 0.7023 / 0.7414 / 0.7542 | 0.6308 / 0.7593 / 1.8286 |
-| `ParityApp3000.key_type` | 80.7633 / 84.0554 / 99.7694 | 2.5029 / 2.9468 / 3.7350 | 0.4934 / 0.5214 / 0.5675 | 0.8525 / 3.5386 / 3.8312 |
-| `ParityApp3000.scroll_wheel` | 0.0058 / 0.0124 / 0.0166 | 0.0569 / 0.0824 / 0.0960 | 0.6708 / 0.7307 / 0.8826 | 0.5330 / 1.3989 / 2.0110 |
-| `ParityApp3000.resize` | 9.1037 / 9.8394 / 9.9883 | 3.6959 / 4.0235 / 4.2748 | 0.5403 / 0.7443 / 0.7587 | 0.6691 / 0.9430 / 3.3160 |
-| `ParityList10k` | 0.0098 / 0.1703 / 0.1978 | 0.0468 / 0.1190 / 0.1880 | 0.1568 / 0.1736 / 0.1805 | 0.2063 / 0.3202 / 0.4068 |
-| `ParityList1m` | 0.0063 / 0.1469 / 0.1765 | 0.0392 / 0.0814 / 0.0890 | 0.1524 / 0.1702 / 0.2025 | 0.2243 / 0.3778 / 0.4114 |
-| `Hud120Hz` | 0.4133 / 0.4666 / 0.4868 | 0.1960 / 0.2325 / 0.2582 | 0.2833 / 0.3080 / 0.4167 | 0.2307 / 0.3806 / 0.4115 |
-| `ColdTextSpike.cold` | 1.0854 / 1.0854 / 1.0854 | 0.1434 / 0.1434 / 0.1434 | 21.5191 / 21.5191 / 21.5191 | 0.7395 / 0.7395 / 0.7395 |
-| `ColdTextSpike.warm` | 0.0019 / 0.0044 / 0.0055 | 0.0175 / 0.0248 / 0.0271 | 0.3627 / 0.3708 / 0.3753 | 0.0653 / 0.0984 / 0.2945 |
-| `StudioDcc` | 0.1422 / 0.2047 / 0.2318 | 0.0396 / 0.0520 / 0.0619 | 0.2753 / 0.3031 / 0.3344 | 0.1992 / 0.3639 / 0.4247 |
+| `ParityStartupIdle` | 3.4840 / 3.4840 / 3.4840 | 0.5542 / 0.5542 / 0.5542 | 26.2629 / 26.2629 / 26.2629 | 0.8093 / 0.8093 / 0.8093 |
+| `ParityApp30.hover_nav` | 0.0031 / 0.0036 / 0.0042 | 0.0630 / 0.0723 / 0.0763 | 0.1026 / 0.1088 / 0.1222 | 0.1016 / 0.1120 / 0.1374 |
+| `ParityApp30.hover_row` | 0.0029 / 0.0043 / 0.0083 | 0.0621 / 0.0746 / 0.0961 | 0.1033 / 0.1107 / 0.1189 | 0.0976 / 0.1245 / 0.1870 |
+| `ParityApp30.click_filter` | 0.0743 / 1.0851 / 1.1807 | 0.0776 / 0.1975 / 0.2867 | 0.4743 / 0.5355 / 0.6419 | 0.1333 / 0.2544 / 0.4467 |
+| `ParityApp30.click_sort` | 0.0489 / 0.0546 / 0.0969 | 0.0964 / 0.1170 / 0.5276 | 0.4818 / 0.5744 / 0.6262 | 0.1275 / 0.2245 / 0.2822 |
+| `ParityApp30.key_type` | 0.6771 / 0.7621 / 0.8442 | 0.1965 / 0.2168 / 0.3556 | 0.4822 / 0.5187 / 0.5805 | 0.1383 / 0.2617 / 0.3325 |
+| `ParityApp30.scroll_wheel` | 0.0055 / 0.0089 / 0.0228 | 0.0803 / 0.0993 / 0.1020 | 0.4975 / 0.5414 / 1.2360 | 0.1408 / 0.3100 / 0.7164 |
+| `ParityApp30.resize` | 0.1267 / 0.1416 / 0.2941 | 0.0917 / 0.1114 / 0.1656 | 0.4500 / 0.5386 / 0.9038 | 0.1161 / 0.2215 / 0.5031 |
+| `ParityApp300.hover_nav` | 0.0032 / 0.0045 / 0.0060 | 0.0355 / 0.0432 / 0.0546 | 0.1066 / 0.1232 / 0.2067 | 0.1039 / 0.1251 / 0.2208 |
+| `ParityApp300.hover_row` | 0.0033 / 0.0045 / 0.0051 | 0.0311 / 0.0381 / 0.0407 | 0.1065 / 0.1346 / 0.2071 | 0.1059 / 0.1339 / 0.4154 |
+| `ParityApp300.click_filter` | 0.3355 / 10.0029 / 10.1082 | 0.2503 / 0.4727 / 0.5149 | 0.5029 / 0.5478 / 0.7662 | 0.2824 / 0.4692 / 1.0621 |
+| `ParityApp300.click_sort` | 0.2447 / 0.2786 / 0.3489 | 0.2740 / 0.3469 / 0.4216 | 0.4892 / 0.5905 / 0.6769 | 0.1775 / 0.3936 / 1.0035 |
+| `ParityApp300.key_type` | 5.9709 / 6.8004 / 7.0068 | 0.3259 / 0.5471 / 0.6316 | 0.5010 / 0.5644 / 0.7436 | 0.5990 / 2.8854 / 3.4208 |
+| `ParityApp300.scroll_wheel` | 0.0059 / 0.0160 / 0.0323 | 0.0460 / 0.0697 / 0.1731 | 0.6647 / 0.7730 / 1.0875 | 0.5094 / 1.7778 / 2.6967 |
+| `ParityApp300.resize` | 0.8835 / 1.0438 / 1.1297 | 0.2444 / 0.3206 / 0.6239 | 0.4932 / 0.7116 / 0.7653 | 0.4708 / 1.0012 / 2.8623 |
+| `ParityApp1000.hover_nav` | 0.0036 / 0.0044 / 0.0048 | 0.0372 / 0.0432 / 0.0650 | 0.1075 / 0.1320 / 0.1787 | 0.2575 / 0.6411 / 0.8058 |
+| `ParityApp1000.hover_row` | 0.0032 / 0.0042 / 0.0048 | 0.0308 / 0.0388 / 0.0403 | 0.1048 / 0.1126 / 0.2055 | 0.2561 / 0.4910 / 1.2878 |
+| `ParityApp1000.click_filter` | 0.9968 / 33.3423 / 36.8278 | 1.0065 / 1.3981 / 1.8517 | 0.7136 / 0.8169 / 0.9017 | 0.6459 / 0.8223 / 1.4493 |
+| `ParityApp1000.click_sort` | 0.7646 / 0.8535 / 1.0894 | 0.8695 / 1.0691 / 1.3354 | 0.6846 / 0.7937 / 0.8144 | 0.5026 / 2.5463 / 3.7028 |
+| `ParityApp1000.key_type` | 12.9376 / 13.6762 / 14.3427 | 0.4875 / 0.5938 / 0.8334 | 0.5119 / 0.5391 / 0.6291 | 0.7971 / 1.7229 / 3.5856 |
+| `ParityApp1000.scroll_wheel` | 0.0059 / 0.0103 / 0.0316 | 0.0469 / 0.0642 / 1.1503 | 0.6473 / 0.8125 / 0.9470 | 0.5293 / 1.8190 / 3.0392 |
+| `ParityApp1000.resize` | 2.8559 / 3.2201 / 3.9219 | 0.7514 / 1.0315 / 1.2426 | 0.5017 / 0.7242 / 0.7856 | 0.5059 / 3.4198 / 3.8047 |
+| `ParityApp3000.hover_nav` | 0.0032 / 0.0045 / 0.0070 | 0.0382 / 0.0472 / 0.0589 | 0.1053 / 0.1123 / 0.1837 | 0.2653 / 0.4936 / 0.8564 |
+| `ParityApp3000.hover_row` | 0.0042 / 0.0099 / 0.0160 | 0.0439 / 0.0905 / 0.1190 | 0.1112 / 0.1436 / 0.1608 | 0.4754 / 2.5099 / 8.7862 |
+| `ParityApp3000.click_filter` | 2.5253 / 137.6598 / 141.5947 | 2.6076 / 4.5048 / 6.5686 | 0.7076 / 0.7423 / 0.8711 | 0.7067 / 1.1204 / 3.9010 |
+| `ParityApp3000.click_sort` | 2.2730 / 2.9033 / 5.9455 | 3.1032 / 4.4080 / 5.1655 | 0.6959 / 0.7716 / 0.8035 | 0.5764 / 0.9114 / 6.3784 |
+| `ParityApp3000.key_type` | 81.0265 / 84.0837 / 92.9236 | 2.3315 / 3.1262 / 3.6693 | 0.5163 / 0.6543 / 0.8637 | 0.8044 / 1.0115 / 2.4209 |
+| `ParityApp3000.scroll_wheel` | 0.0058 / 0.0157 / 0.0183 | 0.0572 / 0.0927 / 0.1131 | 0.6769 / 0.7588 / 0.8651 | 0.5095 / 1.6638 / 4.6251 |
+| `ParityApp3000.resize` | 9.1335 / 9.8616 / 10.5543 | 2.8652 / 3.7236 / 4.1207 | 0.5493 / 0.7599 / 0.8012 | 0.5593 / 0.9272 / 2.2839 |
+| `ParityList10k` | 0.0096 / 0.1354 / 0.1571 | 0.0382 / 0.2122 / 0.2821 | 0.1563 / 0.2000 / 0.2434 | 0.1375 / 0.2667 / 0.7412 |
+| `ParityList1m` | 0.0196 / 0.1330 / 0.1590 | 0.0401 / 0.2181 / 0.2786 | 0.1601 / 0.1888 / 0.2118 | 0.1456 / 0.2786 / 0.4492 |
+| `Hud120Hz` | 0.4276 / 0.5038 / 2.1610 | 0.1845 / 0.2076 / 0.7014 | 0.2850 / 0.3217 / 0.6437 | 0.1483 / 0.3601 / 0.7749 |
+| `ColdTextSpike.cold` | 1.1692 / 1.1692 / 1.1692 | 0.1607 / 0.1607 / 0.1607 | 23.6536 / 23.6536 / 23.6536 | 0.8470 / 0.8470 / 0.8470 |
+| `ColdTextSpike.warm` | 0.0024 / 0.0042 / 0.0053 | 0.0188 / 0.0238 / 0.0292 | 0.3705 / 0.3947 / 0.4849 | 0.0755 / 0.1033 / 0.2008 |
+| `StudioDcc` | 0.1455 / 0.2121 / 0.3131 | 0.0391 / 0.0475 / 0.0586 | 0.2814 / 0.3037 / 0.5223 | 0.1650 / 0.3387 / 0.7853 |
 
 ## Memory and renderer counters
 
@@ -207,41 +223,41 @@ Nodes are the final retained count after the last interaction. Search can leave 
 
 | Scenario | Nodes | Allocations | Allocated bytes | `rss_bytes` | `draw_calls` | `batch_breaks` | Instance upload | Atlas upload |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `ParityStartupIdle` | 250 | 60083 | 19079240 | 120479744 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 49408 | 12087 |
-| `ParityApp30.hover_nav` | 250 | 66 | 10684 | 200773632 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
-| `ParityApp30.hover_row` | 250 | 66 | 10684 | 202715136 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
-| `ParityApp30.click_filter` | 250 | 150 | 44416 | 204337152 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 22016 | 0 |
-| `ParityApp30.click_sort` | 250 | 102 | 32776 | 204406784 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 41584 | 0 |
-| `ParityApp30.key_type` | 124 | 1184 | 500069 | 204771328 | 4 | 2 / 0 / 1 / 0 / 0 / 0 | 9904 | 0 |
-| `ParityApp30.scroll_wheel` | 250 | 67 | 10708 | 204734464 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 47504 | 0 |
-| `ParityApp30.resize` | 250 | 179 | 49521 | 204816384 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 49408 | 0 |
-| `ParityApp300.hover_nav` | 2140 | 66 | 10684 | 214560768 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
-| `ParityApp300.hover_row` | 2140 | 66 | 10684 | 214405120 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
-| `ParityApp300.click_filter` | 2140 | 338 | 212496 | 216576000 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 22016 | 0 |
-| `ParityApp300.click_sort` | 2140 | 106 | 118216 | 215756800 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 42400 | 0 |
-| `ParityApp300.key_type` | 1006 | 7888 | 3222183 | 215740416 | 4 | 2 / 0 / 1 / 0 / 0 / 0 | 9904 | 0 |
-| `ParityApp300.scroll_wheel` | 2140 | 67 | 10708 | 215633920 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 47504 | 0 |
-| `ParityApp300.resize` | 2140 | 719 | 315201 | 217919488 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 49408 | 0 |
-| `ParityApp1000.hover_nav` | 7040 | 66 | 10684 | 237256704 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
-| `ParityApp1000.hover_row` | 7040 | 66 | 10684 | 230658048 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
-| `ParityApp1000.click_filter` | 7040 | 756 | 593560 | 236421120 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 22016 | 0 |
-| `ParityApp1000.click_sort` | 7040 | 107 | 328008 | 231038976 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 42400 | 0 |
-| `ParityApp1000.key_type` | 1937 | 16963 | 6692403 | 233299968 | 4 | 2 / 0 / 1 / 0 / 0 / 0 | 9904 | 0 |
-| `ParityApp1000.scroll_wheel` | 7040 | 67 | 10708 | 231239680 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 47504 | 0 |
-| `ParityApp1000.resize` | 7040 | 2119 | 1004001 | 232845312 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 49408 | 0 |
-| `ParityApp3000.hover_nav` | 21040 | 66 | 10684 | 290471936 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
-| `ParityApp3000.hover_row` | 21040 | 66 | 10684 | 290725888 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
-| `ParityApp3000.click_filter` | 21040 | 1937 | 1650804 | 304500736 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 22016 | 0 |
-| `ParityApp3000.click_sort` | 21040 | 109 | 953160 | 291332096 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 43408 | 0 |
-| `ParityApp3000.key_type` | 10834 | 79531 | 32718553 | 299974656 | 4 | 2 / 0 / 1 / 0 / 0 / 0 | 9904 | 0 |
-| `ParityApp3000.scroll_wheel` | 21040 | 67 | 10708 | 290816000 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 47504 | 0 |
-| `ParityApp3000.resize` | 21040 | 6119 | 2972001 | 293900288 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 49408 | 0 |
-| `ParityList10k` | 41 | 65 | 10652 | 201658368 | 2 | 1 / 0 / 0 / 0 / 0 / 0 | 18800 | 0 |
-| `ParityList1m` | 41 | 65 | 10652 | 201502720 | 2 | 1 / 0 / 0 / 0 / 0 / 0 | 18800 | 0 |
-| `Hud120Hz` | 259 | 534 | 135876 | 270520320 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 47280 | 154 |
-| `ColdTextSpike.cold` | 38 | 41287 | 15449353 | 273711104 | 2 | 1 / 0 / 0 / 0 / 0 / 0 | 156912 | 48709 |
-| `ColdTextSpike.warm` | 38 | 51 | 9724 | 273944576 | 2 | 1 / 0 / 0 / 0 / 0 / 0 | 0 | 0 |
-| `StudioDcc` | 54 | 137 | 30252 | 279007232 | 5 | 3 / 0 / 1 / 0 / 0 / 0 | 4672 | 120 |
+| `ParityStartupIdle` | 250 | 60053 | 19086672 | 130154496 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 49408 | 12087 |
+| `ParityApp30.hover_nav` | 250 | 66 | 10684 | 141713408 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
+| `ParityApp30.hover_row` | 250 | 66 | 10684 | 143716352 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
+| `ParityApp30.click_filter` | 250 | 121 | 36880 | 145149952 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 22016 | 0 |
+| `ParityApp30.click_sort` | 250 | 99 | 32336 | 145158144 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 41584 | 0 |
+| `ParityApp30.key_type` | 124 | 1141 | 490341 | 145575936 | 4 | 2 / 0 / 1 / 0 / 0 / 0 | 9904 | 0 |
+| `ParityApp30.scroll_wheel` | 250 | 67 | 10708 | 145678336 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 47504 | 0 |
+| `ParityApp30.resize` | 250 | 179 | 49521 | 145715200 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 49408 | 0 |
+| `ParityApp300.hover_nav` | 2140 | 66 | 10684 | 155803648 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
+| `ParityApp300.hover_row` | 2140 | 66 | 10684 | 156205056 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
+| `ParityApp300.click_filter` | 2140 | 141 | 143352 | 157687808 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 22016 | 0 |
+| `ParityApp300.click_sort` | 2140 | 103 | 117776 | 156807168 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 42400 | 0 |
+| `ParityApp300.key_type` | 1006 | 7611 | 3130283 | 155045888 | 4 | 2 / 0 / 1 / 0 / 0 / 0 | 9904 | 0 |
+| `ParityApp300.scroll_wheel` | 2140 | 67 | 10708 | 155049984 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 47504 | 0 |
+| `ParityApp300.resize` | 2140 | 719 | 315201 | 156766208 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 49408 | 0 |
+| `ParityApp1000.hover_nav` | 7040 | 66 | 10684 | 176545792 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
+| `ParityApp1000.hover_row` | 7040 | 66 | 10684 | 176066560 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
+| `ParityApp1000.click_filter` | 7040 | 146 | 326504 | 175357952 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 22016 | 0 |
+| `ParityApp1000.click_sort` | 7040 | 104 | 327568 | 170029056 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 42400 | 0 |
+| `ParityApp1000.key_type` | 1937 | 16402 | 6503447 | 172822528 | 4 | 2 / 0 / 1 / 0 / 0 / 0 | 9904 | 0 |
+| `ParityApp1000.scroll_wheel` | 7040 | 67 | 10708 | 171577344 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 47504 | 0 |
+| `ParityApp1000.resize` | 7040 | 2119 | 1004001 | 172519424 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 49408 | 0 |
+| `ParityApp3000.hover_nav` | 21040 | 66 | 10684 | 229289984 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
+| `ParityApp3000.hover_row` | 21040 | 66 | 10684 | 229531648 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 336 | 0 |
+| `ParityApp3000.click_filter` | 21040 | 157 | 1055836 | 245211136 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 22016 | 0 |
+| `ParityApp3000.click_sort` | 21040 | 106 | 952720 | 230592512 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 43408 | 0 |
+| `ParityApp3000.key_type` | 10834 | 77248 | 31439864 | 239661056 | 4 | 2 / 0 / 1 / 0 / 0 / 0 | 9904 | 0 |
+| `ParityApp3000.scroll_wheel` | 21040 | 67 | 10708 | 228999168 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 47504 | 0 |
+| `ParityApp3000.resize` | 21040 | 6119 | 2972001 | 232980480 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 49408 | 0 |
+| `ParityList10k` | 41 | 65 | 10652 | 146878464 | 2 | 1 / 0 / 0 / 0 / 0 / 0 | 18800 | 0 |
+| `ParityList1m` | 41 | 65 | 10652 | 149098496 | 2 | 1 / 0 / 0 / 0 / 0 / 0 | 18800 | 0 |
+| `Hud120Hz` | 259 | 534 | 135876 | 156131328 | 3 | 2 / 0 / 0 / 0 / 0 / 0 | 47280 | 154 |
+| `ColdTextSpike.cold` | 38 | 41288 | 15449629 | 155738112 | 2 | 1 / 0 / 0 / 0 / 0 / 0 | 156912 | 48709 |
+| `ColdTextSpike.warm` | 38 | 51 | 9724 | 155971584 | 2 | 1 / 0 / 0 / 0 / 0 / 0 | 0 | 0 |
+| `StudioDcc` | 54 | 136 | 30220 | 161886208 | 5 | 3 / 0 / 1 / 0 / 0 / 0 | 4672 | 120 |
 
 ## Editor stress benchmarks (`editor-bench`, Plan 98-W4)
 

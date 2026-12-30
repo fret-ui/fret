@@ -24,6 +24,74 @@ class MountedBundleTests(unittest.TestCase):
         check_boundaries.check_mounted_bundle({check_boundaries.ROOT / path: source}, errors)
         return errors
 
+    def test_mount_cannot_replace_the_receiver(self):
+        for module, header in [
+            ("runtime/mount.rs", "impl MountedBundle"),
+            ("runtime/mount/reload/commit.rs", "impl crate::runtime::MountedBundle"),
+            ("patch/reconcile.rs", "impl Commit for MountedBundle"),
+            ("patch/reconcile/publication.rs", "impl<T: Fn() -> T> Commit<T> for crate::runtime::MountedBundle where T: Copy"),
+            ("frame.rs", "impl<'a, T> MountedBundle<'a, T> where T: Copy"),
+            ("frame.rs", "impl<F: Fn() -> u32> MountedBundle<F>"),
+        ]:
+            path = f"crates/fret-data/src/{module}"
+            for call in [
+                "std::mem::replace(self, next)", "core::mem::replace(self, next)",
+                "std::ptr::replace(self, next)", "mem /* gap */ ::replace(\n self, next)",
+                "use std::mem::replace; replace(self, next)", "use std::mem as m; m::replace(self, next)",
+                "mem::replace::<_>(self, next)", "mem::replace(&mut *self, next)",
+                "mem::swap(self, &mut next)", "swap(&mut next, (&mut *(self)))",
+                "mem::take(self)", "take::<Vec<Option<T>>>((self))", "*self = next", "(*self) = next",
+            ]:
+                with self.subTest(path=path, call=call):
+                    source = f"{header} {{ fn commit(&mut self) {{\n    {call};\n}} }}"
+                    self.assertEqual(self.check(path, source), [
+                        f"{path}:2: do not overwrite the entire MountedBundle receiver",
+                    ])
+
+    def test_nested_impl_restores_its_outer_owner(self):
+        source = """impl MountedBundle {
+            fn commit(&mut self, arg: impl Copy) -> impl Copy {
+                impl Other { fn update(&mut self) { mem::take(self); } }
+                *self = next;
+            }
+        }
+        impl Other {
+            fn update(&mut self) {
+                impl MountedBundle { fn commit(&mut self) { swap(next, self); } }
+                mem::take(self);
+            }
+        }"""
+        path = "crates/fret-data/src/frame.rs"
+        self.assertEqual(self.check(path, source), [
+            f"{path}:{line}: do not overwrite the entire MountedBundle receiver" for line in (4, 9)
+        ])
+
+    def test_mount_allows_field_replacement_and_ignores_non_code(self):
+        source = '''
+            #[cfg(test)] mod tests { impl MountedBundle { fn reset(&mut self) { *self = next; } } }
+            impl Invalidation { fn relink_mods(&mut self) { std::mem::replace(self, next); } }
+            impl Trait<MountedBundle> for Other { fn update(&mut self) { *self = next; } }
+            impl Wrapper<MountedBundle> { fn update(&mut self) { mem::take(self); } }
+            impl MountedBundle {
+                fn commit(&mut self) {
+                    // std::mem::replace(self, staged)
+                    let example = "mem::replace(self, next)";
+                    std::mem::replace(&mut self.image, staged);
+                    mem::replace(self.scratch.slot(), next);
+                    mem::replace(other, next);
+                    swap(&mut other, nested(self, next));
+                    self.scratch.replace(self);
+                    target.take::<_>(self);
+                    (*self).bundle = next;
+                    (*self.foo) = next;
+                    let equal = *self == next;
+                }
+            }
+        '''
+        self.assertEqual(self.check("crates/fret-data/src/runtime/mount/dirty.rs", source), [])
+        other = "impl MountedBundle { fn update(&mut self) { mem::take(self); } }"
+        self.assertEqual(self.check("crates/fret-data/tests/mount.rs", other), [])
+
     def test_temporary_exceptions_are_narrow(self):
         exceptions = {
             "crates/fret-data/src/patch/reconcile.rs": "pub type MountedBlueprint = MountedBundle;",

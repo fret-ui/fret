@@ -8,24 +8,7 @@ use std::{
 use fret_data::UiBlueprint;
 
 #[path = "cache.rs"]
-mod cache;
-
-struct Registry {
-    files: Vec<(String, Vec<u8>)>,
-    digest: OnceLock<[u8; 32]>,
-}
-
-type PackageFiles = Arc<Registry>;
-
-fn registry(directory: &Path, mounted_at: &str) -> io::Result<PackageFiles> {
-    let mut files = Vec::new();
-    read_package(directory, mounted_at, &mut files)?;
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(Arc::new(Registry {
-        files,
-        digest: OnceLock::new(),
-    }))
-}
+pub(super) mod cache;
 
 pub(super) fn cache_enabled() -> bool {
     std::env::var_os("FRET_WORKBENCH_STACK_CHILD").is_none()
@@ -59,26 +42,31 @@ pub(super) fn read_package(
     Ok(())
 }
 
-fn cached_registry_package(directory: &Path, mounted_at: &str) -> io::Result<PackageFiles> {
-    if std::env::var_os("FRET_REGISTRIES_DIR").is_some() {
-        return registry(directory, mounted_at);
+fn registry(directory: &'static str) -> Result<Arc<cache::Registry>, Box<dyn std::error::Error>> {
+    let read = |root: PathBuf| {
+        let path = root.join(directory);
+        let prefix = format!("registries/{directory}");
+        let mut files = Vec::new();
+        read_package(&path, &prefix, &mut files)
+            .map_err(|error| format!("read package at {}: {error}", path.display()))?;
+        Ok(cache::Registry::snapshot(prefix, files))
+    };
+    if let Some(root) = std::env::var_os("FRET_REGISTRIES_DIR") {
+        return read(root.into());
     }
-    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), PackageFiles>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (directory.to_path_buf(), mounted_at.to_owned());
-    if let Some(existing) = cache
+    // Official sources are fixed for a non-watching process. Serialize only the
+    // first read per directory, including the digest, across catalog workers.
+    static OFFICIAL: OnceLock<Mutex<HashMap<&str, Arc<cache::Registry>>>> = OnceLock::new();
+    let mut snapshots = OFFICIAL
+        .get_or_init(Default::default)
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&key)
-    {
-        return Ok(Arc::clone(existing));
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(snapshot) = snapshots.get(directory) {
+        return Ok(Arc::clone(snapshot));
     }
-    let shared = registry(directory, mounted_at)?;
-    cache
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(key, Arc::clone(&shared));
-    Ok(shared)
+    let snapshot = read(registries_dir())?;
+    snapshots.insert(directory, Arc::clone(&snapshot));
+    Ok(snapshot)
 }
 
 pub(super) struct Entry<'a> {
@@ -103,6 +91,14 @@ pub(super) fn compile<'a>(
     registries: &[(&str, &str)],
     tags: &[fret_data::patch::CustomTagSpec],
 ) -> Result<UiBlueprint, Box<dyn std::error::Error>> {
+    sources(entry, modules, registries)?.compile(tags)
+}
+
+pub(super) fn sources<'a>(
+    entry: impl Into<Entry<'a>>,
+    modules: &[(&str, &str)],
+    registries: &[(&str, &str)],
+) -> Result<cache::Package, Box<dyn std::error::Error>> {
     let Entry {
         path: entry,
         deny,
@@ -135,18 +131,27 @@ pub(super) fn compile<'a>(
             source.as_bytes().to_vec(),
         )
     }));
-    // The manifest includes the entry, registries and lint levels.
-    let mut inputs = cache_enabled().then(|| vec![cache::digest(&files)]);
-    let root = registries_dir();
-    for directory in [
+    let mut package = cache::Package::new(files);
+    for directory in registry_directories(registries) {
+        package.add_registry(registry(directory)?);
+    }
+    Ok(package)
+}
+
+pub(super) fn registry_directories<'a>(
+    registries: &'a [(&'a str, &'a str)],
+) -> impl Iterator<Item = &'static str> + 'a {
+    [
         "fret-ui-app",
         "fret-ui-studio",
         "fret-ui-icons",
         "fret-ui-game",
         "recipes/hud",
         "stories",
-    ] {
-        if directory == "fret-ui-icons"
+    ]
+    .into_iter()
+    .filter(|&directory| {
+        directory == "fret-ui-icons"
             || (directory == "fret-ui-app"
                 && registries
                     .iter()
@@ -154,22 +159,5 @@ pub(super) fn compile<'a>(
             || registries
                 .iter()
                 .any(|(_, dependency)| *dependency == "stories" || *dependency == directory)
-        {
-            let package = root.join(directory);
-            let cached = cached_registry_package(&package, &format!("registries/{directory}"))
-                .map_err(|error| format!("read package at {}: {error}", package.display()))?;
-            if let Some(inputs) = &mut inputs {
-                inputs.push(*cached.digest.get_or_init(|| cache::digest(&cached.files)));
-            }
-            files.extend(cached.files.iter().cloned());
-        }
-    }
-    if let Some(inputs) = inputs {
-        return cache::compile(files, &inputs, tags);
-    }
-    Ok(UiBlueprint::from_package_files_with_tags(
-        "host-example",
-        files,
-        tags,
-    )?)
+    })
 }

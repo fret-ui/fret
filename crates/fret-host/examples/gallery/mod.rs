@@ -2614,8 +2614,12 @@ export component Showcase() {{
 }
 
 fn compile_story(story: &stories::Story) -> Result<UiBlueprint> {
+    story_package(story)?.compile(&custom_tags())
+}
+
+fn story_package(story: &stories::Story) -> Result<package::cache::Package> {
     let shell = story_source(story);
-    package::compile(
+    package::sources(
         "story.fret",
         &[
             ("story.fret", &shell),
@@ -2625,7 +2629,6 @@ fn compile_story(story: &stories::Story) -> Result<UiBlueprint> {
             ("outliner_row.fret", OUTLINER_ROW),
         ],
         REGISTRIES,
-        &custom_tags(),
     )
 }
 
@@ -6564,6 +6567,99 @@ export component Story() {
             active = next;
         }
         assert!(gallery.app.errors.is_empty(), "{:?}", gallery.app.errors);
+        Ok(())
+    }
+
+    #[test]
+    fn gallery_cache_shares_libraries_across_story_workers() -> Result<()> {
+        let catalog = StoryCatalog::discover()?;
+        let cache = package::cache::LibraryCache::default();
+        thread::scope(|scope| -> Result<()> {
+            let mut workers = Vec::new();
+            for id in ["app.controls", "app.workspace"] {
+                let story = catalog.iter().find(|story| story.header.id == id).unwrap();
+                let cache = &cache;
+                workers.push(
+                    thread::Builder::new()
+                        .stack_size(STACK_BYTES)
+                        .spawn_scoped(scope, move || {
+                            story_package(story)
+                                .unwrap()
+                                .assert_matches_cold(cache, &custom_tags());
+                        })?,
+                );
+            }
+            for worker in workers {
+                worker.join().unwrap();
+            }
+            Ok(())
+        })?;
+        use std::sync::atomic::Ordering::Relaxed;
+        assert_eq!(cache.builds.load(Relaxed), 1);
+        // Each worker builds only its own host package, never the six registries.
+        assert_eq!(cache.compiled_packages.load(Relaxed), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn gallery_cache_compiles_on_a_one_mib_stack() -> Result<()> {
+        const CHILD: &str = "FRET_GALLERY_CACHE_STACK_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            thread::Builder::new()
+                .stack_size(STACK_BYTES)
+                .spawn(|| {
+                    let catalog = StoryCatalog::discover().unwrap();
+                    let story = catalog
+                        .iter()
+                        .find(|s| s.header.id == "app.controls")
+                        .unwrap();
+                    let first = compile_story(story).unwrap();
+                    let repeat = compile_story(story).unwrap();
+                    assert!(Arc::ptr_eq(
+                        &first.source_snapshots[0],
+                        &repeat.source_snapshots[0]
+                    ));
+                })?
+                .join()
+                .unwrap();
+            println!("cached story complete");
+            return Ok(());
+        }
+        // Separate processes exercise a cold library build, then a disk hit.
+        // Each process also repeats the request to exercise the RAM hit.
+        let temp = tempfile::tempdir()?;
+        let run = || -> Result<()> {
+            let child = std::process::Command::new(std::env::current_exe()?)
+                .env(CHILD, "1")
+                .env_remove("FRET_NO_TEST_CACHE")
+                .env_remove("FRET_WORKBENCH_STACK_CHILD")
+                .env("CARGO_TARGET_DIR", temp.path())
+                .args([
+                    "--exact",
+                    "native::tests::gallery_cache_compiles_on_a_one_mib_stack",
+                    "--nocapture",
+                ])
+                .output()?;
+            assert!(
+                child.status.success()
+                    && String::from_utf8_lossy(&child.stdout).contains("cached story complete"),
+                "{child:?}"
+            );
+            Ok(())
+        };
+        run()?;
+        let namespace = fs::read_dir(temp.path())?.next().unwrap()?.path();
+        let generation = fs::read_dir(namespace)?
+            .flatten()
+            .find(|entry| entry.path().is_dir())
+            .unwrap();
+        let entry = fs::read_dir(generation.path())?
+            .flatten()
+            .find(|entry| entry.path().extension().is_some_and(|ext| ext == "fretb"))
+            .unwrap();
+        let modified = entry.metadata()?.modified()?;
+        run()?;
+        assert_eq!(entry.path().metadata()?.modified()?, modified);
         Ok(())
     }
 

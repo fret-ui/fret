@@ -5,7 +5,7 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     sync::{
-        Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -13,7 +13,7 @@ use std::{
 use fret_compiler::{
     CompileOutput, EmitSource, HostType, MaterialShaderParam, MaterialShaderParamType,
     MaterialShaderRef, MaterialShaderSite, MemoryPackageFs, NodeSource, ProjectedSource,
-    RowTemplateEntry,
+    RowTemplateEntry, SharedCompiledLibraries,
 };
 use fret_data::{
     UiBlueprint, blueprint::host_tag_names, patch::CustomTagSpec, runtime::FretBundle,
@@ -169,7 +169,7 @@ fn cache_prunes_only_unused_generations_in_its_own_namespace() {
     assert!(other.exists());
 }
 
-pub(super) fn digest(files: &[File]) -> Key {
+fn digest(files: &[File]) -> Key {
     let mut hash = Blake3Hasher::new();
     for (path, contents) in files {
         field(&mut hash, path.as_bytes());
@@ -191,78 +191,327 @@ fn key(executable: &Key, inputs: &[Key], names: &[String]) -> Key {
     hash.finalize()
 }
 
-pub(super) fn compile(
+// Keep one generation per registry set and host tag set. Replacing a generation
+// leaves existing workers on their immutable snapshot until they finish.
+#[derive(PartialEq, Eq, Hash)]
+struct LibraryScope {
+    roots: Vec<String>,
+    host_tags: Vec<String>,
+}
+
+struct Generation {
+    digests: Vec<Key>,
+    libraries: Arc<OnceLock<Option<SharedCompiledLibraries>>>,
+}
+
+#[derive(Default)]
+pub(crate) struct LibraryCache {
+    generations: Mutex<HashMap<LibraryScope, Generation>>,
+    #[cfg(test)]
+    pub(crate) builds: AtomicU64,
+    #[cfg(test)]
+    pub(crate) compiled_packages: AtomicU64,
+}
+
+pub(crate) struct Registry {
+    root: String,
     files: Vec<File>,
-    inputs: &[Key],
-    tags: &[CustomTagSpec],
-) -> Result<UiBlueprint> {
-    static IDENTITY: OnceLock<Option<Cache>> = OnceLock::new();
-    static RAM: OnceLock<Mutex<HashMap<Key, UiBlueprint>>> = OnceLock::new();
-    let Some(cache) = IDENTITY.get_or_init(identity) else {
-        return Ok(UiBlueprint::from_package_files_with_tags(
-            "host-example",
+    digest: Key,
+}
+
+impl Registry {
+    pub(crate) fn snapshot(root: String, mut files: Vec<File>) -> Arc<Self> {
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        Arc::new(Self {
+            root,
+            digest: digest(&files),
             files,
-            tags,
-        )?);
-    };
-    let names = host_tag_names(tags);
-    let key = key(&cache.fingerprint, inputs, &names);
-    let ram = RAM.get_or_init(Default::default);
-    let lookup = || {
-        ram.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-            .cloned()
-    };
-    if let Some(hit) = lookup() {
-        return Ok(hit);
+        })
     }
-    let path = cache.root.join(hex(&key)).with_extension("fretb");
-    // Only serialize cold builds of this key. Closing the file also releases
-    // the OS lock if a nextest process is killed mid-compile.
-    let mut hit = load(&path, &key, &files);
-    let _lock = if hit.is_none() {
-        let lock = lock_entry(&path).ok();
-        if let Some(hit) = lookup() {
-            return Ok(hit);
+}
+
+pub(crate) struct Package {
+    local: Vec<File>,
+    registries: Vec<Arc<Registry>>,
+    inputs: Vec<Key>,
+    roots: Vec<String>,
+}
+
+impl Package {
+    pub(crate) fn new(files: Vec<File>) -> Self {
+        Self {
+            inputs: vec![digest(&files)],
+            local: files,
+            registries: Vec::new(),
+            roots: Vec::new(),
         }
-        hit = load(&path, &key, &files);
-        lock
-    } else {
-        None
-    };
-    let blueprint = if let Some(hit) = hit {
-        hit
-    } else {
-        let mut package = MemoryPackageFs::new();
-        for (path, bytes) in &files {
-            package.insert_bytes(path.clone(), bytes.clone());
+    }
+
+    pub(crate) fn add_registry(&mut self, registry: Arc<Registry>) {
+        // Asset-only directories still participate in both content keys.
+        self.inputs.push(registry.digest);
+        let manifest = format!("{}/fret.toml", registry.root);
+        if registry
+            .files
+            .binary_search_by(|(path, _)| path.cmp(&manifest))
+            .is_ok()
+        {
+            self.roots.push(registry.root.clone());
         }
-        let names: Vec<_> = names.iter().map(String::as_str).collect();
-        let output = fret_compiler::compile_package_with_host_tags(
-            &package,
+        self.registries.push(registry);
+    }
+
+    fn registry_files(&self) -> impl Iterator<Item = &File> {
+        self.registries.iter().flat_map(|registry| &registry.files)
+    }
+
+    fn files(&self) -> impl Iterator<Item = File> + '_ {
+        self.local.iter().chain(self.registry_files()).cloned()
+    }
+
+    fn cold_output(&self, tags: &[&str]) -> CompileOutput {
+        let mut fs = MemoryPackageFs::new();
+        for (path, bytes) in self.files() {
+            fs.insert_bytes(path, bytes);
+        }
+        fret_compiler::compile_package_with_host_tags(
+            &fs,
             "host-example",
             None,
             &Default::default(),
-            &names,
+            tags,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn assert_matches_cold(&self, cache: &LibraryCache, tags: &[CustomTagSpec]) {
+        let names = host_tag_names(tags);
+        let host_tags: Vec<_> = names.iter().map(String::as_str).collect();
+        let linked = self
+            .link(cache, &host_tags)
+            .expect("shared library compilation");
+        let cold = self.cold_output(&host_tags);
+        assert_eq!(linked.diagnostics, cold.diagnostics);
+        assert!(cold.fretb.is_some(), "{:?}", cold.diagnostics);
+        assert!(
+            linked.fretb == cold.fretb,
+            "linked bundle differs from cold output"
         );
-        let Some(blueprint) = restore(&files, &output) else {
-            // Keep the source loader's complete diagnostics and error type.
-            return Ok(UiBlueprint::from_package_files_with_tags(
-                "host-example",
-                files,
-                tags,
-            )?);
+        assert_eq!(linked.node_sources, cold.node_sources);
+        assert_eq!(linked.emit_sources, cold.emit_sources);
+        assert_eq!(linked.global_sources, cold.global_sources);
+        assert_eq!(linked.asset_paths, cold.asset_paths);
+        assert_eq!(linked.projected_sources, cold.projected_sources);
+        assert_eq!(linked.row_templates, cold.row_templates);
+        assert_eq!(linked.internal_row_entries, cold.internal_row_entries);
+        let blueprint = restore(self, &linked).expect("linked blueprint");
+        let expected = restore(self, &cold).expect("cold blueprint");
+        // Decoding an SVG assigns a fresh IconId. Compare its digest and payload
+        // along with the source projections and public mount contract.
+        assert!(blueprint.icon_assets() == expected.icon_assets());
+        assert_eq!(blueprint.host_types(), expected.host_types());
+        assert_eq!(blueprint.material_shaders(), expected.material_shaders());
+        assert_eq!(blueprint.source_snapshots, expected.source_snapshots);
+        assert!(blueprint.declarations == expected.declarations);
+        assert_eq!(
+            blueprint.extract_manifest_with_tags(tags).unwrap(),
+            expected.extract_manifest_with_tags(tags).unwrap(),
+        );
+    }
+
+    fn link(&self, cache: &LibraryCache, tags: &[&str]) -> Option<CompileOutput> {
+        // The first input covers only the host manifest and local modules.
+        let digests = &self.inputs[1..];
+        let scope = LibraryScope {
+            roots: self.roots.clone(),
+            host_tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
         };
-        if _lock.is_some() {
-            let _ = publish(&path, &key, &output);
+        let libraries = {
+            let mut generations = cache.generations.lock().unwrap_or_else(|e| e.into_inner());
+            let generation = generations.entry(scope).or_insert_with(|| Generation {
+                digests: digests.to_vec(),
+                libraries: Arc::default(),
+            });
+            if generation.digests != digests {
+                generation.digests = digests.to_vec();
+                generation.libraries = Arc::default();
+            }
+            Arc::clone(&generation.libraries)
+        };
+        let mut fs = MemoryPackageFs::new();
+        for (path, bytes) in self.registry_files() {
+            fs.insert_bytes(path, bytes.clone());
         }
-        blueprint
+        // Never let a frozen dependency read an unkeyed host file. Workers still
+        // need the registry assets at link time, even on a snapshot hit.
+        let shared = libraries
+            .get_or_init(|| {
+                #[cfg(test)]
+                cache.builds.fetch_add(1, Ordering::Relaxed);
+                let roots: Vec<_> = self.roots.iter().map(String::as_str).collect();
+                SharedCompiledLibraries::compile_with_host_tags(&fs, &roots, None, tags).ok()
+            })
+            .as_ref()?;
+        for (path, bytes) in &self.local {
+            fs.insert_bytes(path, bytes.clone());
+        }
+        // compile_package_with_libraries passes an empty host tag list.
+        let mut worker = shared.worker();
+        let output = worker.compile_package_output(
+            &fs,
+            "host-example",
+            None,
+            &Default::default(),
+            None,
+            tags,
+            false,
+        );
+        #[cfg(test)]
+        cache.compiled_packages.fetch_add(
+            worker
+                .stats(fret_compiler::query::QueryKind::CompiledLibrary)
+                .recomputes,
+            Ordering::Relaxed,
+        );
+        Some(output)
+    }
+
+    fn compile_miss(
+        self,
+        tags: &[CustomTagSpec],
+        names: &[String],
+        target: Option<(&Path, &Key)>,
+    ) -> Result<UiBlueprint> {
+        static LIBRARIES: OnceLock<LibraryCache> = OnceLock::new();
+        if super::cache_enabled() {
+            let host_tags: Vec<_> = names.iter().map(String::as_str).collect();
+            let output = self
+                .link(LIBRARIES.get_or_init(Default::default), &host_tags)
+                .unwrap_or_else(|| self.cold_output(&host_tags));
+            if let Some(blueprint) = restore(&self, &output) {
+                if let Some((path, key)) = target {
+                    let _ = publish(path, key, &output);
+                }
+                return Ok(blueprint);
+            }
+        }
+        // Keep the source loader's complete diagnostics and error type.
+        Ok(UiBlueprint::from_package_files_with_tags(
+            "host-example",
+            self.files(),
+            tags,
+        )?)
+    }
+
+    // Live edits share libraries without pinning a full blueprint for every save.
+    pub(crate) fn compile_live(self, tags: &[CustomTagSpec]) -> Result<UiBlueprint> {
+        self.compile_miss(tags, &host_tag_names(tags), None)
+    }
+
+    pub(crate) fn compile(self, tags: &[CustomTagSpec]) -> Result<UiBlueprint> {
+        static IDENTITY: OnceLock<Option<Cache>> = OnceLock::new();
+        static RAM: OnceLock<Mutex<HashMap<Key, UiBlueprint>>> = OnceLock::new();
+        if !super::cache_enabled() {
+            return self.compile_live(tags);
+        }
+        let Some(cache) = IDENTITY.get_or_init(identity) else {
+            return self.compile_live(tags);
+        };
+        let names = host_tag_names(tags);
+        let key = key(&cache.fingerprint, &self.inputs, &names);
+        let ram = RAM.get_or_init(Default::default);
+        let lookup = || {
+            ram.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .cloned()
+        };
+        if let Some(hit) = lookup() {
+            return Ok(hit);
+        }
+        let path = cache.root.join(hex(&key)).with_extension("fretb");
+        // Only serialize cold builds of this key. Closing the file also releases
+        // the OS lock if a nextest process is killed mid-compile.
+        let mut hit = load(&path, &key, &self);
+        let lock = if hit.is_none() {
+            let lock = lock_entry(&path).ok();
+            if let Some(hit) = lookup() {
+                return Ok(hit);
+            }
+            hit = load(&path, &key, &self);
+            lock
+        } else {
+            None
+        };
+        let blueprint = if let Some(hit) = hit {
+            hit
+        } else {
+            self.compile_miss(tags, &names, lock.as_ref().map(|_| (path.as_path(), &key)))?
+        };
+        ram.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, blueprint.clone());
+        Ok(blueprint)
+    }
+}
+
+#[test]
+fn cache_publishes_a_valid_app_when_an_unused_library_cannot_freeze() {
+    if !super::cache_enabled() {
+        return;
+    }
+    let mut package = Package::new(vec![
+        (
+            "host-example/fret.toml".into(),
+            b"[package]\nname='app'\nversion='1.0.0'\nrole='app'\nentry='main.fret'".to_vec(),
+        ),
+        (
+            "host-example/main.fret".into(),
+            b"@fret(1)\nexport component Main() { row }".to_vec(),
+        ),
+    ]);
+    package.add_registry(Registry::snapshot(
+        "assets".into(),
+        vec![("assets/new.bin".into(), vec![1])],
+    ));
+    assert!(package.roots.is_empty());
+    package.add_registry(Registry::snapshot(
+        "unused".into(),
+        vec![("unused/fret.toml".into(), b"invalid".to_vec())],
+    ));
+    assert!(package.link(&LibraryCache::default(), &[]).is_none());
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("app.fretb");
+    let key = key(&[0; 32], &package.inputs, &[]);
+    let expected = package.cold_output(&[]).fretb.unwrap();
+    package.compile_miss(&[], &[], Some((&path, &key))).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    assert!(path.with_extension("meta").is_file());
+}
+
+#[test]
+fn cache_invalidates_on_registry_bytes_and_host_tags() {
+    let cache = LibraryCache::default();
+    let package = |label: &str| {
+        let mut package = Package::new(vec![
+            ("host-example/fret.toml".into(), b"[package]\nname='app'\nversion='1.0.0'\nrole='app'\nentry='main.fret'\n[dependencies]\nui={path='../ui'}".to_vec()),
+            ("host-example/main.fret".into(), b"@fret(1)\nimport { Label } from \"ui\"\nexport component Main() { Label() }".to_vec()),
+        ]);
+        package.add_registry(Registry::snapshot("ui".into(), vec![
+            ("ui/fret.toml".into(), b"[package]\nname='ui'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='label.fret'".to_vec()),
+            ("ui/label.fret".into(), format!("@fret(1)\nexport component Label() {{ text(\"{label}\") }}").into_bytes()),
+        ]));
+        package
     };
-    ram.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key, blueprint.clone());
-    Ok(blueprint)
+    let before = package("Before");
+    let after = package("Edited");
+    before.assert_matches_cold(&cache, &[]);
+    after.assert_matches_cold(&cache, &[]);
+    assert_eq!(cache.builds.load(Ordering::Relaxed), 2);
+    after.link(&cache, &["extra_tag"]).unwrap();
+    assert_eq!(cache.builds.load(Ordering::Relaxed), 3);
+    before.assert_matches_cold(&cache, &[]);
+    assert_eq!(cache.builds.load(Ordering::Relaxed), 4);
 }
 
 fn lock_entry(path: &Path) -> io::Result<fs::File> {
@@ -277,9 +526,9 @@ fn lock_entry(path: &Path) -> io::Result<fs::File> {
     Ok(lock)
 }
 
-fn restore(files: &[File], output: &CompileOutput) -> Option<UiBlueprint> {
+fn restore(package: &Package, output: &CompileOutput) -> Option<UiBlueprint> {
     let bundle = FretBundle::from_fretb(output.fretb.as_deref()?, &Default::default()).ok()?;
-    UiBlueprint::from_package_compilation(files.iter().cloned(), [], &bundle, output).ok()
+    UiBlueprint::from_package_compilation(package.files(), [], &bundle, output).ok()
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -514,7 +763,7 @@ fn publish(path: &Path, key: &Key, output: &CompileOutput) -> Result<()> {
     Ok(())
 }
 
-fn load(path: &Path, key: &Key, files: &[File]) -> Option<UiBlueprint> {
+fn load(path: &Path, key: &Key, package: &Package) -> Option<UiBlueprint> {
     let bytes = fs::read(path).ok()?;
     let companion = fs::read(path.with_extension("meta")).ok()?;
     let (expected, metadata) = companion.split_at_checked(32)?;
@@ -597,5 +846,5 @@ fn load(path: &Path, key: &Key, files: &[File]) -> Option<UiBlueprint> {
         }
         output.diagnostics.push(warning);
     }
-    restore(files, &output)
+    restore(package, &output)
 }

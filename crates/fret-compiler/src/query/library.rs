@@ -305,7 +305,19 @@ impl SharedCompiledLibraries {
         roots: &[&str],
         workspace: Option<&WorkspaceManifest>,
     ) -> Result<Self, QueryError> {
+        Self::compile_with_host_tags(fs, roots, workspace, &[])
+    }
+
+    /// Checks the entire library graph with the host's registered tags. Pass the
+    /// same tags to each worker's [`QueryDb::compile_package_output`] to reuse the checks.
+    pub fn compile_with_host_tags(
+        fs: &dyn PackageFs,
+        roots: &[&str],
+        workspace: Option<&WorkspaceManifest>,
+        host_tags: &[&str],
+    ) -> Result<Self, QueryError> {
         let mut db = QueryDb::new(usize::MAX);
+        db.set_host_tags(host_tags.iter().map(|tag| (*tag).to_owned()).collect());
         let mut warnings = BTreeMap::new();
         for root in roots {
             let project = db.load_package_graph(fs, root, workspace)?;
@@ -2796,6 +2808,52 @@ mod tests {
             format!("{root}/src/main.fret"),
             "@fret(1)\nexport component Widget() { row }",
         );
+    }
+
+    #[test]
+    fn shared_host_tags_check_transitive_libraries_once() {
+        let mut fs = MemoryPackageFs::new();
+        library(&mut fs, "base", "base", "1.0.0", "");
+        fs.insert_text(
+            "base/src/main.fret",
+            "@fret(1)\nexport component Widget() { vendor_frame }",
+        );
+        library(
+            &mut fs,
+            "ui",
+            "ui",
+            "1.0.0",
+            "[dependencies]\nbase={path='../base'}",
+        );
+        fs.insert_text(
+            "ui/src/main.fret",
+            "@fret(1)\nexport import { Widget } from \"base\"",
+        );
+        let tags = ["vendor_frame"];
+        let shared =
+            SharedCompiledLibraries::compile_with_host_tags(&fs, &["ui"], None, &tags).unwrap();
+        let mut worker = shared.worker();
+        assert_eq!(worker.host_tags(), tags);
+        for root in ["ui", "base"] {
+            let library = shared.get(root).unwrap();
+            assert!(!library.has_errors(), "{:?}", library.diagnostics);
+            let id = library.package_id;
+            assert!(Arc::ptr_eq(&worker.compiled_library(id).unwrap(), library));
+            let ctx = worker.catalog_ctx_for_root(id);
+            assert!(worker.package_errors_inner(id, ctx).unwrap().is_empty());
+            let file = worker.package_spec(id).unwrap().exports["."];
+            worker.module_semantics(file).unwrap();
+            worker.interface_hash(file).unwrap();
+        }
+        for kind in [
+            Q::CompiledLibrary,
+            Q::PackageErrors,
+            Q::ModuleSemantics,
+            Q::InterfaceHash,
+        ] {
+            assert_eq!(worker.stats(kind).recomputes, 0, "{kind:?}");
+            assert!(worker.stats(kind).hits >= 2, "{kind:?}");
+        }
     }
 
     #[test]
