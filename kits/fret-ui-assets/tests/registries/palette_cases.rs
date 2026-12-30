@@ -669,7 +669,7 @@ export component Scene() {{
             let mut ui = SceneBuilder::new(&source, [260, 80])
                 .reduced_motion(reduced)
                 .mount();
-            let fill_id = package_fixtures::part(&ui, "fill");
+            let fill_id = package_fixtures::part(&ui, "indicator");
             let track = required_bounds(&ui, package_fixtures::part(&ui, "track"));
             let mut renderer = CpuGoldenRenderer::default();
             let positions = [0, 300, 300, 300, 300].map(|ms| {

@@ -99,8 +99,8 @@ export component Scene() {
             .contains(SemanticsFlags::DISABLED)
     );
     assert_eq!(disabled_style.opacity, 1.0);
-    assert_eq!(enabled_style.cursor, Some(CursorIcon::Pointer));
-    assert_ne!(disabled_style.cursor, Some(CursorIcon::Pointer));
+    assert_eq!(enabled_style.cursor, Some(CursorIcon::Default));
+    assert_eq!(disabled_style.cursor, Some(CursorIcon::Default));
 
     let destructive = only(
         &ui,
@@ -873,10 +873,10 @@ export component Scene() {{
                     let mid_x = b.x + b.width * 0.5;
                     let mid_y = b.y + b.height * 0.5;
                     for (x, y) in [
-                        (mid_x, b.y - 2.0),
-                        (mid_x, b.y + b.height + 1.0),
-                        (b.x - 2.0, mid_y),
-                        (b.x + b.width + 1.0, mid_y),
+                        (mid_x, b.y.floor() - 2.0),
+                        (mid_x, (b.y + b.height).ceil() + 1.0),
+                        (b.x.floor() - 2.0, mid_y),
+                        ((b.x + b.width).ceil() + 1.0, mid_y),
                     ] {
                         let shade = image.pixel(x.round() as u32, y.round() as u32).unwrap()[0];
                         assert!((160..240).contains(&shade), "halo {x},{y}: {shade}, {b:?}");

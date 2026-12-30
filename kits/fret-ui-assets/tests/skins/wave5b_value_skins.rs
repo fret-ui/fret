@@ -605,12 +605,17 @@ state choices: List<RowKey> = [1u64]
             );
             assert!(decoration.shadows.is_empty());
             if node == group_choice {
+                let surface_bg = if painted.background.a > 0.0 {
+                    painted.background
+                } else {
+                    token(&ui, "surface.base")
+                };
                 assert!(
-                    color_contrast(painted.border_color, painted.background) >= 3.0,
+                    color_contrast(painted.border_color, surface_bg) >= 3.0,
                     "{palette}"
                 );
                 assert!(
-                    color_contrast(painted.text_color, painted.background) >= 4.5,
+                    color_contrast(painted.text_color, surface_bg) >= 4.5,
                     "{palette}"
                 );
             }
@@ -737,18 +742,28 @@ CheckboxGroup(selected: [1u64], items: [
             let state = ui.tree.pseudo_state(item);
             assert!(state.contains(PseudoState::DISABLED));
             assert_eq!(state.contains(PseudoState::CHECKED), checked);
-            let style = style(&ui, item);
-            assert_eq!(
-                style.decoration.is_some_and(|decoration| {
-                    decoration.shadows.iter().any(|mark| {
-                        mark.inset
-                            && mark.spread >= 2.0
-                            && color_contrast(mark.color, style.background) >= 3.0
-                    })
-                }),
-                checked,
-                "{palette}/{label}"
-            );
+            let mark = ui
+                .tree
+                .find_by_key(item, "checkbox_mark")
+                .expect("checkbox mark inside group item");
+            let mark_style = style(&ui, mark);
+            let glyph = ui.tree.children(mark)[0];
+            let glyph_style = style(&ui, glyph);
+            if checked {
+                assert_eq!(
+                    glyph_style.opacity, 1.0,
+                    "{palette}/{label}: checked glyph visible"
+                );
+                assert!(
+                    color_contrast(glyph_style.text_color, mark_style.background) >= 3.0,
+                    "{palette}/{label}: checked glyph contrast"
+                );
+            } else {
+                assert_eq!(
+                    glyph_style.opacity, 0.0,
+                    "{palette}/{label}: unchecked glyph hidden"
+                );
+            }
         }
     }
 }
@@ -1032,7 +1047,7 @@ col(w: 360dp, gap: 10dp) @theme(apply: accent_BRAND) {
                 .unwrap()
                 .live_nodes()
                 .find(|&id| {
-                    ui.mounted().unwrap().part(id) == Some("fill")
+                    ui.mounted().unwrap().part(id) == Some("indicator")
                         && std::iter::successors(Some(id), |&n| ui.tree.parent(n))
                             .any(|n| n == meter)
                 })

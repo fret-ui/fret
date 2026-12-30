@@ -466,7 +466,7 @@ export component Story() {
     // Delegating components may own no node spans. Check their mounted roots by handle.
     let catalog = package_fixtures::fixture(
         r#"@fret(1)
-import { AccordionContent, AccordionRoot, AccordionSection, AccordionTrigger, Alert, AlertDialog, Avatar, AvatarGroup, AvatarGroupCount, AvatarRoot, Button, ButtonGroup, ButtonGroupSeparator, ButtonGroupText, Card, Collapsible, ComboboxEmpty, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, ConfirmDialog, ContextMenu, ContextMenuCheckboxItem, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuLabel, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DialogClose, DialogContent, Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHandle, DrawerHeader, DrawerTitle, DrawerTrigger, DropdownMenuArrow, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, Empty, EmptyState, FieldError, HoldButton, HoverCard, HoverCardArrow, IconButton, InputGroupButton, KbdSequence, Menu, NumberField, PaginationLink, PinInput, Popover, PopoverArrow, Progress, ProgressIndicator, ProgressLabel, ProgressRoot, ProgressTrack, ProgressValue, RadioGroup, RadioGroupIndicator, RadioGroupItem, RadioGroupRoot, RangeSlider, SecretPinInput, SegmentedControl, SegmentedControlItem, SegmentedControlRoot, Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectRoot, SelectSeparator, SelectTrigger, Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, Tag, TagDismiss, TextArea, TooltipArrow, TooltipContent, TooltipTrigger, light } from "@fret_ui/app"
+import { AccordionContent, AccordionRoot, AccordionSection, AccordionTrigger, Alert, AlertDialog, Avatar, AvatarGroup, AvatarGroupCount, AvatarRoot, Button, ButtonGroup, ButtonGroupSeparator, ButtonGroupText, Card, CheckboxGroup, Collapsible, ComboboxEmpty, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, ConfirmDialog, ContextMenu, ContextMenuCheckboxItem, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuLabel, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DialogClose, DialogContent, Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHandle, DrawerHeader, DrawerTitle, DrawerTrigger, DropdownMenuArrow, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, Empty, EmptyState, FieldError, HoldButton, HoverCard, HoverCardArrow, IconButton, InputGroupButton, KbdSequence, Menu, NumberField, PaginationLink, PinInput, Popover, PopoverArrow, Progress, ProgressIndicator, ProgressLabel, ProgressRoot, ProgressTrack, ProgressValue, RadioGroup, RadioGroupIndicator, RadioGroupItem, RadioGroupRoot, RangeSlider, SecretPinInput, SegmentedControl, SegmentedControlItem, SegmentedControlRoot, Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectRoot, SelectSeparator, SelectTrigger, Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, Tag, TagDismiss, TextArea, TooltipArrow, TooltipContent, TooltipTrigger, light } from "@fret_ui/app"
 import { Icons } from "@fret_ui/icons"
 
 export component Story() {
@@ -488,6 +488,7 @@ export component Story() {
         Avatar &avatar_facade(label: "Ada Lovelace", initials: "AL")
         EmptyState &empty_state_facade(title: "No artifacts")
         TextArea &text_area_facade(label: "Notes")
+        CheckboxGroup &checkbox_group_facade(items: [{ id: 1u64, label: "Security" }])
         KbdSequence &kbd_sequence_facade(strokes: ["Primary+K", "Primary+S"])
         ButtonGroup(attached: true) {
             ButtonGroupText &button_group_text(label: "Branch")
@@ -854,6 +855,11 @@ export component Story() {
             "empty_state_facade",
         ),
         ("components/text_area.fret", "TextArea", "text_area_facade"),
+        (
+            "components/checkbox_group.fret",
+            "CheckboxGroup",
+            "checkbox_group_facade",
+        ),
         ("components/kbd.fret", "KbdSequence", "kbd_sequence_facade"),
         (
             "components/button_group.fret",

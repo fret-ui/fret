@@ -19,18 +19,18 @@ export(package) skin ChoiceControlSkin(invalid: Bool = false, coarse: Bool = fal
     align_y: .center
     gap: $AppTokens.space.sm
     radius: radii::radius_sm()
-    border: { width: 1px, color: #00000000 }
+    border: { width: 1px, color: .transparent }
     text_style: $AppTokens.font.body
     line_height: 1.4x
     color: $AppTokens.text.primary
-    cursor: .pointer
+    cursor: .default
     when coarse { h: clamp(app_target(coarse, 0dp), .fit, .unbounded) }
     ...InteractiveSurfaceMotionSkin
     when .high_contrast {
         when .hover { bg: $AppTokens.surface.hover }
         when .pressed { bg: $AppTokens.surface.pressed }
     }
-    when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
+    when .disabled { color: $AppTokens.text.disabled }
     ...FocusSkin(invalid: invalid)
 }
 
@@ -42,13 +42,11 @@ skin ChoiceMarkSkin(invalid: Bool = false) {
     margin_top: inset
     margin_bottom: inset
     radius: radii::radius_xs()
+    corner_smoothing: radii::radius_smoothing()
     border: { width: 1px, color: $AppTokens.border.choice }
     bg: $AppTokens.surface.input
     a11y: .decorative
     hit: .none
-    when !.high_contrast && !.disabled {
-        box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
-    }
     when .pressed {
         bg: $AppTokens.surface.pressed
         border_color: $AppTokens.border.focus
@@ -70,6 +68,15 @@ skin ChoiceMarkSkin(invalid: Bool = false) {
         }
     }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
+    when .disabled {
+        bg: $AppTokens.surface.muted_subtle
+        border_color: mix_color($AppTokens.border.choice, $AppTokens.surface.muted_subtle, 0.2)
+        when .checked || .indeterminate { bg: $AppTokens.surface.track }
+        when .high_contrast {
+            border_color: $AppTokens.text.disabled
+            border_style: .dashed
+        }
+    }
 }
 
 export(package) component CheckboxMark(invalid: Bool = false) {
@@ -101,30 +108,42 @@ export(package) component CheckboxGlyph(
         mixed ? $Icons.minus : $Icons.check,
         size: 14dp,
         anchor: .center,
+        stroke_width: 2px,
+        stroke_linecap: .round,
+        stroke_linejoin: .round,
         color: brand::solid_selection_ink(),
         skin: ChoiceGlyphMotion(mixed: mixed, animate: animate),
         a11y: .decorative,
         ...root,
-    ) as export part glyph: Skin<Paint>
+    ) as export part glyph: Skin<Paint> {
+        when .disabled {
+            color: $AppTokens.text.disabled
+            stroke_width: 3.5px
+        }
+    }
 }
 
 export component Checkbox(
     inout checked: Bool? = state(false),
     label: String = t("fret-ui-app-show-grid"),
+    disabled: Bool = false,
+    invalid: Bool = false,
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Checkbox {
     event change(Bool?)
+    let is_invalid = invalid || aria_invalid
     row &trigger(
         key: "checkbox",
         w: clamp(app_target($env.pointer_coarse, 0dp), .fit, 100%),
-        skin: ChoiceControlSkin(invalid: aria_invalid, coarse: $env.pointer_coarse),
+        skin: ChoiceControlSkin(invalid: is_invalid, coarse: $env.pointer_coarse),
         ...root,
         value <=>? checked,
+        disabled: disabled,
         a11y_label: label,
-        aria_invalid: aria_invalid,
+        aria_invalid: is_invalid,
     ) @wire(headless::Checkbox::Trigger) as export part trigger: Skin<Paint, Typography> {
-        CheckboxMark(invalid: aria_invalid)
+        CheckboxMark(invalid: is_invalid)
             @wire(headless::Checkbox::Indicator)
             as export part indicator = indicator: Skin<Paint>
             @visual_from(
@@ -139,11 +158,11 @@ export component Checkbox(
             CheckboxGlyph(key: "checkbox_glyph", animate: true)
                 @wire(headless::Checkbox::Glyph)
                 as export part glyph = glyph: Skin<Paint>
-                @visual_from(&trigger, .checked)
+                @visual_from(&trigger, .checked, .disabled)
             CheckboxGlyph(key: "checkbox_mixed_glyph", mixed: true, animate: true)
                 @wire(headless::Checkbox::Glyph)
                 as export part glyph = glyph: Skin<Paint>
-                @visual_from(&trigger, .indeterminate)
+                @visual_from(&trigger, .indeterminate, .disabled)
         }
         text(label, key: "checkbox_label", w: 1fr, overflow_wrap: .anywhere)
             as export part label: Skin<Paint, Typography>

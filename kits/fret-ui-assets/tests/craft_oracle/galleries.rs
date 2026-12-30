@@ -177,8 +177,8 @@ fn app_gallery_craft_defaults_and_layout_hold_across_themes_directions_and_scale
             );
             assert_eq!(ring.border_width, 1.0, "{label}: radio outline width");
             assert_eq!(
-                ring.border_color, center.background,
-                "{label}: filled center"
+                ring.border_color, ring.background,
+                "{label}: filled checked indicator"
             );
             assert_eq!(center.opacity, 1.0, "{label}: Balanced dot");
             assert!(
@@ -193,9 +193,9 @@ fn app_gallery_craft_defaults_and_layout_hold_across_themes_directions_and_scale
                 );
                 let other_dot = ui.tree.find_by_key(other, "radio_dot").unwrap();
                 let other_ring = ui.tree.style(ui.tree.parent(other_dot).unwrap()).unwrap();
-                assert_eq!(
+                assert_ne!(
                     ring.background, other_ring.background,
-                    "{label}: radio interior"
+                    "{label}: checked vs unchecked radio interior"
                 );
                 assert_eq!(
                     ui.tree.style(other_dot).unwrap().opacity,

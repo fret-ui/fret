@@ -94,15 +94,14 @@ export skin PinSlotSkin(invalid: Bool = false) {
     }
 }
 
-// Use the stronger edge ink for a keyboard halo that contrasts with the page.
-fn pin_halo() -> Color = with_alpha(
-    $AppTokens.focus.edge_color,
-    $AppTokens.surface.dark || $AppTokens.contrast.high ? $AppTokens.focus.halo_alpha : 0.85,
+fn pin_halo() -> Color = $AppTokens.contrast.high ? $AppTokens.border.focus : with_alpha(
+    $AppTokens.focus.ring_color,
+    $AppTokens.focus.halo_alpha,
 )
 
-fn pin_invalid_halo() -> Color = with_alpha(
+fn pin_invalid_halo() -> Color = $AppTokens.contrast.high ? $AppTokens.status.danger : with_alpha(
     $AppTokens.status.danger,
-    $AppTokens.surface.dark || $AppTokens.contrast.high ? $AppTokens.focus.invalid_alpha : 0.85,
+    $AppTokens.focus.invalid_alpha,
 )
 
 // A separator is a real flex item, including its own gap. Long labels may

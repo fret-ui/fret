@@ -45,16 +45,6 @@ export skin FieldSkin(invalid: Bool = false) {
         // Reserve the outline for focus so a validation halo never hides keyboard navigation.
         when .focused {
             outline: { width: $AppTokens.focus.halo_width, color: danger_halo }
-            // Light surfaces need a stronger keyboard cue than the translucent error tint.
-            when .focus_visible_within {
-                outline: {
-                    width: $AppTokens.focus.halo_width,
-                    color: $AppTokens.surface.dark ? danger_halo : with_alpha(
-                        $AppTokens.status.danger,
-                        0.8,
-                    ),
-                }
-            }
             when .high_contrast {
                 outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.status.danger }
             }

@@ -5,6 +5,8 @@ import { app_target } from "../themes/comfortable.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
+import { FocusOutlineSkin } from "./chrome.fret"
+
 const rating_indices: List<Int> = [
     1,
     2,
@@ -28,23 +30,40 @@ const rating_indices: List<Int> = [
     20,
 ]
 
-skin RatingSkin(invalid: Bool = false) {
-    radius: radii::radius_sm()
+export skin RatingSkin(invalid: Bool = false) {
+    radius: radii::radius_md()
+    corner_smoothing: radii::radius_smoothing()
     font_family: $AppTokens.font.ui
     font_size: $AppTokens.font.size_3xl
     line_height: 1.2x
     cursor: .default
     when invalid || .invalid { outline: { width: 1px, color: $AppTokens.status.danger } }
+    ...FocusOutlineSkin(invalid: invalid)
+    // Keep the focus edge inside the halo without changing the item hit boxes.
     when .focus_visible {
-        outline: { width: 2dp, color: $AppTokens.border.focus }
-        when invalid || .invalid { outline: { width: 2dp, color: $AppTokens.status.danger } }
+        box_shadow: { inset: true, spread: 1px, color: $AppTokens.focus.edge_color }
+        when invalid || .invalid {
+            box_shadow: { inset: true, spread: 1px, color: $AppTokens.status.danger }
+        }
     }
     when .disabled { cursor: .auto }
 }
 
-skin RatingItemSkin {
-    // Brand fills are paired with on_accent. Stars sit directly on the card.
-    color: $AppTokens.text.primary
+// Only the split star needs a paint mask. Each half still lays out a full glyph.
+skin RatingClipSkin {
+    w: 100%
+    h: 100%
+    when .indeterminate {
+        w: 50%
+        clip_path: [(0%, 0%), (100%, 0%), (100%, 100%), (0%, 100%)]
+    }
+}
+
+export skin RatingItemSkin(filled: Bool = true) {
+    w: 100%
+    when .indeterminate { w: 200% }
+    color: filled ? $AppTokens.text.primary : $AppTokens.text.muted
+    text_align: .center
     when .disabled { color: $AppTokens.text.disabled }
 }
 
@@ -58,15 +77,17 @@ export component Rating(
     a11y_label: String = t("fret-ui-app-rating"),
     item_label: String = "",
     show_value: Bool = false,
+    invalid: Bool = false,
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Rating {
     event change(Number)
+    let is_invalid = invalid || aria_invalid
     let extent = app_target($env.pointer_coarse, max(32dp, 2rem))
     flow &rating(
         dir: .row,
         wrap: show_value,
-        skin: RatingSkin(invalid: aria_invalid),
+        skin: RatingSkin(invalid: is_invalid),
         w: .fit,
         h: .fit,
         ...root,
@@ -76,7 +97,7 @@ export component Rating(
         allow_clear: allow_clear,
         read_only: read_only,
         disabled: disabled,
-        aria_invalid: aria_invalid,
+        aria_invalid: is_invalid,
         a11y_label: a11y_label,
         item_label: item_label,
     ) as export part root: Skin<Paint> {
@@ -87,7 +108,14 @@ export component Rating(
                     h: extent,
                     hit: .none,
                     a11y: .decorative,
-                ) @wire(headless::Rating::Item) as export part item: Skin<Paint, Typography> {
+                )
+                    @wire(headless::Rating::Item)
+                    as export part item: Skin<Paint, Typography>
+                    @container(axis: .inline) {
+                    // Keep a narrow row intact when the readout wraps below it.
+                    when container.w < $AppTokens.font.size_3xl {
+                        font_size: $AppTokens.font.size_sm
+                    }
                     // The controller previews filled stars on non-hit-testable items.
                     when .selected { transform: { scale: 1.08 } }
                     when !.high_contrast && !.reduced_motion {
@@ -100,45 +128,22 @@ export component Rating(
                             @transition(prop: .scale, duration: 0ms, curve: .linear)
                         }
                     }
-                    // Keep the two half-star glyphs on disjoint paint clips.
-                    stack(anchor: .end, w: 100%, h: extent, overflow: .clip, a11y: .decorative)
-                        @visual_from(&star, .checked, .indeterminate, .disabled) {
-                        when .checked { visible: false }
-                        when .disabled && .checked { visible: false }
-                        when .indeterminate { w: 50% }
-                        when .disabled && .indeterminate { w: 50% }
+                    // Logical anchors place the filled half at the reading start.
+                    stack(anchor: .end, skin: RatingClipSkin, a11y: .decorative)
+                        @visual_from(&star, .indeterminate) {
+                        when &star.checked { visible: false }
                         text(
                             "☆",
-                            w: extent,
+                            skin: RatingItemSkin(filled: false),
                             anchor: .end,
-                            text_align: .center,
-                            color: $AppTokens.text.muted,
                             a11y: .decorative,
-                        ) @visual_from(&star, .disabled) {
-                            when .disabled { color: $AppTokens.text.disabled }
-                        }
+                        ) @visual_from(&star, .indeterminate, .disabled)
                     }
-                    frame(
-                        anchor: .start,
-                        w: 100%,
-                        h: extent,
-                        overflow: .clip,
-                        visible: false,
-                        a11y: .decorative,
-                    ) @visual_from(&star, .checked, .indeterminate, .disabled) {
-                        when .checked || .indeterminate { visible: true }
-                        when .disabled && .checked { visible: true }
-                        when .disabled && .indeterminate { visible: true }
-                        when .indeterminate { w: 50% }
-                        when .disabled && .indeterminate { w: 50% }
-                        text(
-                            "★",
-                            skin: RatingItemSkin,
-                            w: extent,
-                            self_align_y: .center,
-                            text_align: .center,
-                            a11y: .decorative,
-                        ) @visual_from(&star, .disabled)
+                    stack(anchor: .start, skin: RatingClipSkin, visible: false, a11y: .decorative)
+                        @visual_from(&star, .indeterminate) {
+                        when &star.checked || &star.indeterminate { visible: true }
+                        text("★", skin: RatingItemSkin, anchor: .start, a11y: .decorative)
+                            @visual_from(&star, .indeterminate, .disabled)
                     }
                 }
             }
@@ -149,7 +154,9 @@ export component Rating(
                 key: "rating-value",
                 w: count >= 10 ? 5.5rem : 4rem,
                 self_align_y: .center,
+                pad_x: 0.5rem,
                 font_size: $AppTokens.font.size_sm,
+                font_weight: 500,
                 direction: .ltr,
                 text_align: .end,
                 font_numeric: .tabular,

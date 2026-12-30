@@ -49,7 +49,7 @@ fn registered_svg_icons_keep_the_canonical_stroke_width() {
         .iter()
         .filter(|asset| asset.uri.ends_with(".svg"))
         .collect();
-    assert_eq!(icons.len(), 75);
+    assert_eq!(icons.len(), 76);
     for asset in icons {
         let source = crate::package_fixtures::source(&asset.uri);
         let icon = Icon::from_svg_bytes(source.as_bytes())

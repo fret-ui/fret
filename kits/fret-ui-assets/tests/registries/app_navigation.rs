@@ -1589,14 +1589,16 @@ export component Fixture() {{
         };
 
         // 1. Legacy & Compound invalid RadioGroup items: checked/unchecked keep danger border
-        //    through hover & press while painting hover/pressed bg; disabled keeps disabled border.
-        for (label, expected_border, interactive) in [
-            ("Legacy Checked", danger, true),
-            ("Legacy Unchecked", danger, true),
-            ("Legacy Disabled", disabled_border, false),
-            ("Compound Checked", danger, true),
-            ("Compound Unchecked", danger, true),
-            ("Compound Disabled", disabled_border, false),
+        //    through hover & press while painting their respective hover/pressed bg; disabled keeps disabled border.
+        let checked_hover_bg = palette("$accent.selection-hover");
+        let checked_pressed_bg = palette("$accent.selection-active");
+        for (label, expected_border, interactive, is_checked) in [
+            ("Legacy Checked", danger, true, true),
+            ("Legacy Unchecked", danger, true, false),
+            ("Legacy Disabled", disabled_border, false, false),
+            ("Compound Checked", danger, true, true),
+            ("Compound Unchecked", danger, true, false),
+            ("Compound Disabled", disabled_border, false, false),
         ] {
             let [option] = Finder::Role(SemanticsRole::RadioButton)
                 .and(Finder::Label(label))
@@ -1622,7 +1624,15 @@ export component Fixture() {{
                     s_hov.border_color, expected_border,
                     "{theme_name}/{label}: hover border"
                 );
-                assert_eq!(s_hov.background, hover_bg, "{theme_name}/{label}: hover bg");
+                assert_eq!(
+                    s_hov.background,
+                    if is_checked {
+                        checked_hover_bg
+                    } else {
+                        hover_bg
+                    },
+                    "{theme_name}/{label}: hover bg"
+                );
                 ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, p));
                 ui.pump(Duration::ZERO).unwrap();
                 let s_pr = ui.tree.style(ind).unwrap();
@@ -1631,7 +1641,12 @@ export component Fixture() {{
                     "{theme_name}/{label}: pressed border"
                 );
                 assert_eq!(
-                    s_pr.background, pressed_bg,
+                    s_pr.background,
+                    if is_checked {
+                        checked_pressed_bg
+                    } else {
+                        pressed_bg
+                    },
                     "{theme_name}/{label}: pressed bg"
                 );
                 ui.dispatch(

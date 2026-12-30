@@ -495,7 +495,7 @@ export skin ButtonSkin(variant: ButtonVariant = .Solid) {
             when .focus_visible {
                 outline: {
                     width: $AppTokens.focus.halo_width,
-                    offset: $AppTokens.focus.button_offset,
+                    offset: 2px,
                     color: $AppTokens.border.focus,
                 }
             }

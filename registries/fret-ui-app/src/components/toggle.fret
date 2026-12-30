@@ -1,9 +1,7 @@
 @fret(1)
 import "../themes/radius.fret" as radii
 
-import "../themes/accent.fret" as brand
-
-import { InstantPressMotionSkin, InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
+import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
 import { app_target } from "../themes/comfortable.fret"
 
@@ -15,7 +13,7 @@ import { ChoiceItem } from "./select.fret"
 
 import { FocusSkin } from "./chrome.fret"
 
-import { button_extent, button_height_limit, ButtonSizeSkin, ButtonSize } from "./button.fret"
+import { button_extent, button_height_limit, ButtonSize } from "./button.fret"
 
 export enum ToggleSize { Xs, Sm, Md, Lg, Xl, Icon }
 
@@ -23,75 +21,119 @@ fn button_size(size: ToggleSize) -> ButtonSize {
     match size { .Xs => .Xs, .Sm => .Sm, .Md => .Md, .Lg => .Lg, .Xl => .Xl, .Icon => .Icon }
 }
 
-skin ToggleSizeSkin(size: ButtonSize, coarse: Bool) {
-    ...ButtonSizeSkin(size: size)
-    w: clamp(button_extent(size, coarse), .fit, .unbounded)
-    pad_x: size == .Sm ? 6dp : size == .Lg ? 10dp : 8dp
-    gap: 8dp
+export enum ToggleVariant { Default, Outline }
+
+export skin ToggleSizeSkin(size: ToggleSize = .Md, min_target: Length = 0dp) {
+    w: clamp(max(min_target, button_extent(button_size(size), false)), .fit, .unbounded)
+    h: clamp(
+        max(min_target, button_extent(button_size(size), false)),
+        .fit,
+        button_height_limit(button_size(size)),
+    )
+    pad_x: size == .Icon ? 0dp : 10dp
+    pad_y: size == .Icon ? 0dp : 0.25rem
+    gap: $AppTokens.space.xs
     align_x: .center
     align_y: .center
-    when coarse {
-        w: clamp(app_target(coarse, 0dp), .fit, .unbounded)
-        h: clamp(button_extent(size, true), .fit, button_height_limit(size))
-        when size == .Icon { size: button_extent(size, true) }
+    radius: radii::radius_lg()
+    corner_smoothing: radii::radius_smoothing()
+    text_style: $AppTokens.font.body
+    font_weight: 500
+    match size {
+        .Xs => {
+            radius: radii::radius_md();
+            font_size: $AppTokens.font.size_xs
+        },
+        .Sm => {
+            radius: radii::radius_md();
+            font_size: $AppTokens.font.size_sm
+        },
+        .Xl => {
+            font_size: $AppTokens.font.size_lg
+        },
+        .Icon => {
+            w: max(min_target, button_extent(.Icon, false))
+            h: max(min_target, button_extent(.Icon, false))
+        },
+        _ => {},
     }
 }
 
-skin ToggleSkin(invalid: Bool = false) {
+skin ToggleChromeSkin(variant: ToggleVariant, invalid: Bool, grouped: Bool) {
     ...InteractiveSurfaceMotionSkin
-    when .checked { @transition(prop: .bg, duration: motion_instant, curve: .linear) }
+    bg: .transparent
     color: $AppTokens.text.primary
-    bg: #00000000
-    border: { width: 1px, color: #00000000 }
-    when .hover && !.checked { bg: $AppTokens.surface.hover }
-    when .checked {
-        bg: $AppTokens.surface.elevated
-        when .hover { bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.pressed, 0.4) }
+    radius: radii::radius_lg()
+    corner_smoothing: radii::radius_smoothing()
+    border: { width: 1px, color: .transparent }
+    match variant {
+        .Default => {},
+        .Outline => {
+            border_color: $AppTokens.border.input
+        },
     }
-    when .pressed { bg: $AppTokens.surface.pressed }
-    when .focus_visible { z_index: 10; border_color: $AppTokens.focus.edge_color }
+    when .pressed {
+        bg: $AppTokens.surface.pressed
+        when .checked {
+            bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.24)
+            when .high_contrast {
+                bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.05)
+            }
+        }
+    }
+    else when .checked {
+        bg: grouped ? $AppTokens.surface.pressed : $AppTokens.surface.elevated
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+        when .hover {
+            bg: grouped ? mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.10) : $AppTokens.surface.pressed
+        }
+    }
+    else when .hover { bg: $AppTokens.surface.hover }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+    }
     when .high_contrast {
         when !.focus_visible && !invalid && !.invalid { border_color: $AppTokens.border.default }
+        when .disabled { color: mix_color($AppTokens.text.disabled, $AppTokens.text.primary, 0.32) }
         when .checked {
             when !.focus_visible && !invalid && !.invalid {
                 border_color: $AppTokens.accent.selection_mark
             }
             box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
         }
+        when invalid || .invalid { border_color: $AppTokens.status.danger }
     }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
-    when .disabled {
-        @transition(prop: .bg, duration: motion_instant, curve: .linear)
-        opacity: 1.0
-        color: $AppTokens.text.disabled
-    }
-    when .disabled && .checked {
-        bg: $AppTokens.surface.elevated
-        when .high_contrast {
-            box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
-        }
-    }
+    when .focus_visible { z_index: 10 }
     ...FocusSkin(invalid: invalid)
+}
+
+export skin ToggleSkin(variant: ToggleVariant = .Default, invalid: Bool = false) {
+    ...ToggleChromeSkin(variant: variant, invalid: invalid, grouped: false)
 }
 
 export component Toggle(
     inout checked: Bool = state(false),
     label: String = t("fret-ui-app-toggle"),
     size: ToggleSize = .Md,
+    variant: ToggleVariant = .Default,
     disabled: Bool = false,
+    invalid: Bool = false,
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Toggle {
     event change(Bool)
+    let is_invalid = invalid || aria_invalid
     row(
         skin: [
-            ToggleSkin(invalid: aria_invalid),
-            ToggleSizeSkin(size: button_size(size), coarse: $env.pointer_coarse),
+            ToggleSkin(variant: variant, invalid: is_invalid),
+            ToggleSizeSkin(size: size, min_target: app_target($env.pointer_coarse, 0dp)),
         ],
         ...root,
         value <=>? checked,
         disabled: disabled,
-        aria_invalid: aria_invalid,
+        aria_invalid: is_invalid,
         a11y_label: label,
         align_y: .center,
     ) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint, Typography> {
@@ -118,42 +160,35 @@ export component ToggleGroup<T>(
     orientation: LayoutOrientation = .Horizontal,
     size: ToggleSize = .Md,
     disabled: Bool = false,
+    invalid: Bool = false,
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ToggleGroup {
     event change(T)
     let vertical = orientation == .Vertical
     let joined = !spaced
-    let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
-    let show_outer_border = joined && contrast
+    let is_invalid = invalid || aria_invalid
     flow(
         dir: vertical ? .col : .row,
         wrap: false,
         w: .fit,
+        align_x: vertical ? .stretch : .start,
         align_y: vertical ? .start : .center,
         gap: spaced ? $AppTokens.space.xs : 0dp,
-        skin: ToggleGroupRootSkin(
-            joined: joined,
-            show_outer_border: show_outer_border,
-            aria_invalid: aria_invalid,
-            disabled: disabled,
-            contrast: contrast,
-            variant: .Default,
-        ),
         ...root,
         value <=>? selected,
         multiple: multiple,
         allow_empty: allow_empty,
         orientation: vertical ? .vertical : .horizontal,
         disabled: disabled,
-        aria_invalid: aria_invalid,
+        aria_invalid: is_invalid,
         a11y_label: label,
-    ) as export part root: Skin<Layout, Paint> {
+    ) @item_group as export part root: Skin<Layout, Paint> {
         provide toggle_group_variant: .Default
         provide toggle_group_size: size
         provide toggle_group_orientation: orientation
         provide toggle_group_joined: joined
-        provide toggle_group_invalid: aria_invalid
+        provide toggle_group_invalid: is_invalid
         for item in items key item.id {
             ToggleGroupItem::<RowKey>(value: item.id, label: item.label, disabled: item.disabled) {
                 export part item = item
@@ -162,128 +197,34 @@ export component ToggleGroup<T>(
     }
 }
 
-export enum ToggleVariant { Default, Outline }
-
 context toggle_group_variant: ToggleVariant = .Default
 
 context toggle_group_size: ToggleSize = .Md
 
 context toggle_group_orientation: LayoutOrientation = .Horizontal
 
-context toggle_group_joined: Bool = true
+context toggle_group_joined: Bool = false
 
 context toggle_group_invalid: Bool = false
 
-skin ToggleGroupItemSkin(variant: ToggleVariant) {
-    ...InstantPressMotionSkin
-    color: $AppTokens.text.primary
-    bg: #00000000
-    border: { width: 1px, color: variant == .Outline ? $AppTokens.border.input : #00000000 }
-    when .pressed {
-        bg: $AppTokens.surface.pressed
-        when .checked { bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.24) }
-        box_shadow: null
-    }
-    else when .checked {
-        z_index: 1
-        bg: $AppTokens.surface.pressed
-        border_color: $AppTokens.border.choice
-        when .hover { bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.14) }
-    }
-    else when .hover {
-        bg: $AppTokens.surface.hover
-        when variant == .Outline { border_color: $AppTokens.border.strong }
-    }
-    when .focus_visible {
-        z_index: 10
-        border_color: $AppTokens.focus.edge_color
-    }
-    when .high_contrast {
-        border: { width: 1px, color: $AppTokens.border.default }
-        when .checked && !.pressed {
-            bg: brand::solid_primary()
-            color: brand::solid_ink()
-            border_color: brand::solid_primary()
-            when .hover { bg: brand::solid_hover() }
-        }
-        when .checked && .disabled {
-            box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
-        }
-        when .pressed {
-            bg: $AppTokens.surface.pressed
-            color: $AppTokens.text.primary
-            border_color: $AppTokens.border.strong
-            box_shadow: null
-        }
-    }
-    when .invalid { border_color: $AppTokens.status.danger }
-    when .disabled {
-        opacity: 1.0
-        color: $AppTokens.text.disabled
-        when .checked && !.high_contrast { bg: $AppTokens.surface.pressed }
-        when variant == .Outline { border_color: $AppTokens.border.subtle }
-        when .checked { border_color: $AppTokens.border.default }
-    }
-    ...FocusSkin
+export skin ToggleGroupItemSkin(variant: ToggleVariant = .Default, invalid: Bool = false) {
+    ...ToggleChromeSkin(variant: variant, invalid: invalid, grouped: true)
 }
 
-skin ToggleGroupJoinedItemSkin {
-    ...InstantPressMotionSkin
-    color: $AppTokens.text.primary
-    bg: #00000000
-    border: { width: 0px, color: #00000000 }
-    when .pressed {
-        bg: $AppTokens.surface.pressed
-        when .checked { bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.24) }
-        box_shadow: null
-    }
-    else when .checked {
-        z_index: 1
-        bg: $AppTokens.surface.pressed
-        when .hover { bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.14) }
-    }
-    else when .hover { bg: $AppTokens.surface.hover }
-    when .focus_visible { z_index: 10 }
-    when .high_contrast {
-        when .checked && !.pressed {
-            bg: brand::solid_primary()
-            color: brand::solid_ink()
-            when .hover { bg: brand::solid_hover() }
-        }
-        when .checked && .disabled {
-            box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
-        }
-        when .pressed {
-            bg: $AppTokens.surface.pressed
-            color: $AppTokens.text.primary
-            box_shadow: null
-        }
-    }
-    when .disabled {
-        opacity: 1.0
-        color: $AppTokens.text.disabled
-        when .checked && !.high_contrast { bg: $AppTokens.surface.pressed }
-    }
-    ...FocusSkin
-}
-
-skin ToggleGroupRootSkin(
-    joined: Bool,
-    show_outer_border: Bool,
-    aria_invalid: Bool,
-    disabled: Bool,
-    contrast: Bool,
-    variant: ToggleVariant,
-) {
-    radius: joined ? radii::radius_md() : 0dp
-    corner_smoothing: joined ? radii::radius_smoothing() : 0.0
-    overflow: joined ? .clip : .visible
-    border: {
-        width: show_outer_border ? 1px : 0px,
-        color: !show_outer_border ? #00000000 : aria_invalid ? $AppTokens.status.danger : disabled ? $AppTokens.border.subtle : contrast ? $AppTokens.border.default : $AppTokens.border.input,
-    }
-    when joined && variant == .Outline && !disabled && !contrast {
-        box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
+skin JoinedToggleItemSkin(orientation: LayoutOrientation) {
+    radius: 0dp
+    corner_smoothing: radii::radius_smoothing()
+    match orientation {
+        .Horizontal => {
+            when .first_item { radius_start: radii::radius_lg() }
+            when .last_item { radius_end: radii::radius_lg() }
+            when !.first_item { border_start_width: 0px }
+        },
+        .Vertical => {
+            when .first_item { radius_top: radii::radius_lg() }
+            when .last_item { radius_bottom: radii::radius_lg() }
+            when !.first_item { border_top_width: 0px }
+        },
     }
 }
 
@@ -298,27 +239,21 @@ export component ToggleGroupRoot<T>(
     allow_empty: Bool = true,
     orientation: LayoutOrientation = .Horizontal,
     disabled: Bool = false,
+    invalid: Bool = false,
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ToggleGroup {
+    event change(T?)
     let vertical = orientation == .Vertical
     let joined = spacing == 0dp
-    let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
-    let show_outer_border = joined && (variant == .Outline || contrast)
+    let is_invalid = invalid || aria_invalid
     flow(
         dir: vertical ? .col : .row,
         wrap: false,
         w: .fit,
+        align_x: vertical ? .stretch : .start,
         align_y: vertical ? .start : .center,
         gap: spacing,
-        skin: ToggleGroupRootSkin(
-            joined: joined,
-            show_outer_border: show_outer_border,
-            aria_invalid: aria_invalid,
-            disabled: disabled,
-            contrast: contrast,
-            variant: variant,
-        ),
         ...root,
         value <=>? selected,
         default_value: default_selected,
@@ -326,14 +261,14 @@ export component ToggleGroupRoot<T>(
         allow_empty: allow_empty,
         orientation: vertical ? .vertical : .horizontal,
         disabled: disabled,
-        aria_invalid: aria_invalid,
+        aria_invalid: is_invalid,
         a11y_label: label,
-    ) as export part root: Skin<Layout, Paint> {
+    ) @item_group as export part root: Skin<Layout, Paint> {
         provide toggle_group_variant: variant
         provide toggle_group_size: size
         provide toggle_group_orientation: orientation
         provide toggle_group_joined: joined
-        provide toggle_group_invalid: aria_invalid
+        provide toggle_group_invalid: is_invalid
         slot
     }
 }
@@ -344,7 +279,6 @@ export component ToggleGroupItem<K>(
     variant: ToggleVariant? = null,
     size: ToggleSize? = null,
     disabled: Bool = false,
-    attached: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ToggleGroup::Item {
     consume toggle_group_variant as inherited_variant
@@ -354,48 +288,30 @@ export component ToggleGroupItem<K>(
     consume toggle_group_invalid as invalid
     let resolved_variant = variant ?? inherited_variant
     let resolved_size = size ?? inherited_size
-    let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
-    let show_divider = !attached && joined && (resolved_variant == .Outline || contrast)
+    let min_target = app_target($env.pointer_coarse, 0dp)
     row(
         skin: [
-            attached ? null : joined ? ToggleGroupJoinedItemSkin : ToggleGroupItemSkin(
-                variant: resolved_variant,
-            ),
-            attached ? null : ToggleSizeSkin(
-                size: button_size(resolved_size),
-                coarse: $env.pointer_coarse,
-            ),
+            ToggleGroupItemSkin(variant: resolved_variant, invalid: invalid),
+            ToggleSizeSkin(size: resolved_size, min_target: min_target),
+            joined ? JoinedToggleItemSkin(orientation: orientation) : null,
         ],
-        pad_x: attached ? 0dp : (resolved_size == .Icon ? 0dp : 12dp),
-        display: attached ? .contents : .auto,
+        pad_x: resolved_size == .Icon ? 0dp : (joined ? 8dp : 10dp),
         item_key: value,
         disabled: disabled,
-        a11y_label: attached ? null : label,
+        a11y_label: label,
         aria_invalid: invalid,
         ...root,
     ) as export part item: Skin<Paint, Typography> {
-        when !attached && joined {
-            radius: 0dp
-            when show_divider && orientation == .Horizontal {
-                border_start_width: 1px
-                border_start_color: contrast ? $AppTokens.border.default : $AppTokens.border.input
-                margin_start: -1px
-            }
-            when show_divider && orientation == .Vertical {
-                border_top_width: 1px
-                border_top_color: contrast ? $AppTokens.border.default : $AppTokens.border.input
-                margin_top: -1px
-            }
-            when .focus_visible {
-                z_index: 10
-                outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
-            }
+        when orientation == .Vertical {
+            w: clamp(
+                max(min_target, button_extent(button_size(resolved_size), false)),
+                1fr,
+                .unbounded,
+            )
         }
         slot {
-            if !attached {
-                if let title = label {
-                    text(title)
-                }
+            if let title = label {
+                text(title)
             }
         }
     }
@@ -406,12 +322,14 @@ export component ToggleGroupSeparator(...root: Props<Layout, Paint, A11y>) {
     consume toggle_group_joined as joined
     let vertical = orientation == .Vertical
     frame(
-        w: vertical ? 100% : 1px,
+        w: vertical ? .auto : 1px,
         h: vertical ? 1px : 20dp,
         margin_x: vertical || joined ? 0dp : $AppTokens.space.xs,
         margin_y: !vertical || joined ? 0dp : $AppTokens.space.xs,
         bg: $AppTokens.border.subtle,
         a11y: .decorative,
         ...root,
-    ) as export part separator: Skin<Paint>
+    ) as export part separator: Skin<Paint> {
+        when .high_contrast { bg: $AppTokens.border.strong }
+    }
 }
