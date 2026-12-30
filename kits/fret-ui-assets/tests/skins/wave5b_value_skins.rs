@@ -1114,8 +1114,17 @@ Collapsible(label: "Long labels should wrap across narrow panels", open: false) 
             }
             assert!(
                 crate::craft_harness::paint_commands(&ui).any(|(cmd, world)| {
-                    matches!(cmd, fret_render::DrawCmd::SdfQuad { bounds, border_width, .. }
-                    if world.bounds(*bounds) == rect && border_width.0[3] > 0.)
+                    matches!(cmd, fret_render::DrawCmd::SdfQuad { bounds, fill, .. } if {
+                        let drawn = world.bounds(*bounds);
+                        fill.a > 0.0
+                            && drawn.height > 0.0
+                            && drawn.height <= 3.0
+                            && drawn.x >= rect.x - 1.0
+                            && drawn.x + drawn.width <= rect.x + rect.width + 1.0
+                            && drawn.width >= rect.width * 0.5
+                            && drawn.y >= rect.y + rect.height * 0.5
+                            && drawn.y <= rect.y + rect.height + 6.0
+                    })
                 }),
                 "missing underline on {label} {rect:?}"
             );

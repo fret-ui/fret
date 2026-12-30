@@ -84,13 +84,13 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 
 ## Wave 3 — Navigation, Disclosure & Layout
 
-- [ ] **`Tabs` suite (`tabs.fret`)**
-- [ ] **`SegmentedControl` suite (`segmented_control.fret`)**
-- [ ] **`Accordion` / `Collapsible` (`accordion.fret`)**
-- [ ] **`Breadcrumb` suite (`breadcrumb.fret`)**
-- [ ] **`Pagination` suite (`pagination.fret`)**
-- [ ] **`Stepper` suite (`stepper.fret`)**
-- [ ] **`Toolbar` (`toolbar.fret`)**
+- [x] **`Tabs` suite (`tabs.fret`)** — Verified all 6 `headless::Tabs` roles, `default_selected`/`disabled`/`indicator_space`, `export on { change, close }`, Nova `32dp` tray / `3dp` pad / `26dp` trigger, `.concentric`/`.parent_radius` (`7dp` Light/Dark, `6dp` HC with `1px` tray border) + `corner_smoothing`, removed artificial `72dp` min-width, vertical long-title wrapping, `DSL-11` disabled-selected & HC pressed `>= 7:1` polarity, exported `TabsListSkin`/`TabsTriggerSkin`, verified real-GPU Light/Dark/HC/RTL/2×/Overflow PNGs.
+- [x] **`SegmentedControl` suite (`segmented_control.fret`)** — Added `default_selected`, `invalid || aria_invalid` (preserving danger border under keyboard focus), `.Sm`/`.Md`/`.Lg` tiers, fixed disabled-group indicator covering disabled tint, yellow HC focus border preserving 2px cyan inset bar, preserved 160ms spring `@flip` (`0ms` HC/reduced-motion), shared `SegmentPillSkin`, exported 3 public skins, verified real-GPU Light/Dark/HC/RTL/2×/Focus/States PNGs.
+- [x] **`Accordion` / `Collapsible` (`accordion.fret`)** — `T1`/`T2` (`inout? open`, `open_change(Bool)`, `change(T?)`), native `text_decoration: .underline` + `3dp` offset (replacing fake `border_bottom` hack), `@item_group` `!.last_item` dividers, Nova `0.625rem` vertical padding (`px-0` body alignment), `1rem` 180° chevron, `clamp(0dp, .fit, 1fr)` narrow wrap alignment fix, exported 4 public skins, verified real-GPU Light/Dark/HC/RTL/2×/Focus PNGs.
+- [x] **`Breadcrumb` suite (`breadcrumb.fret`)** — Deduplicated `Breadcrumb` facade onto compound primitives (`BreadcrumbRoot`..`BreadcrumbEllipsis`), Nova `0.375rem`/`0.25rem` rhythm, `0.875rem` RTL-mirrored chevron, `1.25rem`/`1rem` ellipsis, exported `BreadcrumbLinkSkin`/`BreadcrumbPageSkin`, verified real-GPU Light/Dark/HC/RTL/2×/Focus PNGs.
+- [x] **`Pagination` suite (`pagination.fret`)** — Deduplicated `Pagination` onto all 7 WAI-ARIA compound primitives (`navigation -> list -> listitem -> button`), fixed broken double-slot forwarding in `PaginationLink` with clean `slot prefix`/`slot`/`slot suffix` + `has_slot(...)`, active `.Outline` (`border.choice`), optical `6dp` prev/next pad + `1rem` RTL-mirrored chevrons, exported `PaginationLinkSkin`/`PaginationEllipsisSkin`, verified real-GPU Light/Dark/HC/RTL/2×/Focus PNGs.
+- [x] **`Stepper` suite (`stepper.fret`)** — Deduplicated onto all 7 compound primitives, explicit `corner_smoothing: 0.0` circular-to-pill badges (+ sharp-radius fallback), added `error_step: RowKey?` & `StepperItem(error: Bool)` while preserving 4-field `StepItem` compatibility, direct Frame-0 badge/title ink sync (`stepper_indicator_ink`/`stepper_title_ink`) for instant active & disabled-current HC contrast (`>= 7:1`), narrow title wrap fix, exported 5 public skins, verified real-GPU Light/Dark/HC/RTL/2×/Focus PNGs.
+- [x] **`Toolbar` (`toolbar.fret`)** — Removed legacy `box_shadow`, Nova `surface.raised` + `1px border.ring` (`border.strong` in HC), `radius_xl()` + `corner_smoothing`, exported `ToolbarSkin(framed:)`, `clamp(0dp, .fit, 1fr)` narrow wrap, verified real-GPU Light/Dark/HC/RTL/2×/320px-Dark-RTL-2× PNGs.
 - [ ] **`ActionBar` (`action_bar.fret`)**
 - [ ] **`PageHeader` (`page_header.fret`)**
 - [ ] **`SettingsRow` (`settings_row.fret`)**

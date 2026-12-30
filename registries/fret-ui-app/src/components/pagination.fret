@@ -1,13 +1,20 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
-
 import { Icon, Icons } from "@fret_ui/icons"
 
 import { AppTextSkin } from "./chrome.fret"
 
-import { Button, ButtonSize, PressButton } from "./button.fret"
+import {
+    Button,
+    ButtonSize,
+    ButtonSizeSkin,
+    ButtonSkin,
+    button_extent,
+    button_height_limit,
+} from "./button.fret"
+
+const click_cue: AssetRef<Cue> = "cues/click.wav"
 
 enum PaginationTail { Next, Status }
 
@@ -38,93 +45,59 @@ export component Pagination(
 ) {
     let last_page = max(0, page_count)
     let current_page = last_page > 0 ? clamp(1, normalized_page ?? page, last_page) : 0
+    let pages: List<Int> = show_pages && last_page > 1 ? page_window(current_page, last_page) : []
     let tail: List<PaginationTail> = show_pages ? [.Next, .Status] : [.Status, .Next]
-    flow(
-        dir: .row,
-        wrap: true,
-        align_y: .center,
-        gap: 4dp,
-        skin: AppTextSkin,
-        text_style: $AppTokens.font.body,
-        ...root,
-        role: .navigation,
-        a11y_label: label,
-        disabled: disabled,
-    ) as export part root: Skin<Paint, Typography> {
-        Button(
-            label: previous_label,
-            variant: .Ghost,
-            size: .Md,
-            disabled: current_page <= 1 || disabled,
-        ) as export part previous = trigger {
-            on activate => emit write_intent(page, current_page - 1)
-            fill prefix {
-                icon($Icons.chevron_left, size: 16dp, mirror_rtl: true, a11y: .decorative)
+    PaginationRoot(label: label, disabled: disabled, ...root) {
+        export part root
+        PaginationContent() {
+            PaginationItem() {
+                PaginationPrevious(label: previous_label, disabled: current_page <= 1) {
+                    export part previous
+                    on activate => emit write_intent(page, current_page - 1)
+                }
             }
-        }
-        if show_pages && last_page > 1 {
-            flow(
-                dir: .row,
-                wrap: true,
-                w: clamp(0dp, .fit, 100%),
-                gap: $AppTokens.space.xs,
-                align_y: .center,
-            ) {
-                for destination in page_window(current_page, last_page) key destination {
-                    if destination < 0 {
-                        frame(size: 36dp, key: "pagination_ellipsis", a11y: .decorative) {
-                            text("…", anchor: .center)
-                        }
-                    } else if destination <= last_page {
-                        PressButton(
-                            label: f"{destination}",
-                            a11y_label: f"{page_prefix} {destination}",
-                            aria_current: destination == current_page ? .page : null,
-                            variant: destination == current_page ? .Outline : .Ghost,
-                            size: .Md,
-                            w: clamp(
-                                app_target($env.pointer_coarse, $AppDensityTokens.control.height),
-                                .fit,
-                                80dp,
-                            ),
-                            pad_x: 4dp,
-                            font_numeric: .tabular,
-                            detent: false,
-                            disabled: disabled,
-                        ) {
-                            on activate => {
-                                if destination != current_page {
-                                    emit write_intent(page, destination)
+            for destination in pages key destination {
+                if destination <= last_page {
+                    PaginationItem() {
+                        if destination < 0 {
+                            PaginationEllipsis()
+                        } else {
+                            PaginationLink(
+                                label: f"{destination}",
+                                a11y_label: f"{page_prefix} {destination}",
+                                active: destination == current_page,
+                            ) {
+                                on activate => {
+                                    if destination != current_page {
+                                        emit write_intent(page, destination)
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-        for item in tail key item {
-            if item == .Next {
-                Button(
-                    label: next_label,
-                    variant: .Ghost,
-                    size: .Md,
-                    disabled: current_page >= last_page || disabled,
-                ) as export part next = trigger {
-                    on activate => emit write_intent(page, current_page + 1)
-                    fill suffix {
-                        icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, a11y: .decorative)
+            for item in tail key item {
+                if item == .Next {
+                    PaginationItem() {
+                        PaginationNext(label: next_label, disabled: current_page >= last_page) {
+                            export part next
+                            on activate => emit write_intent(page, current_page + 1)
+                        }
+                    }
+                } else if show_status {
+                    PaginationItem() {
+                        text(
+                            f"{current_page} / {last_page}",
+                            key: "pagination_page",
+                            role: .status,
+                            a11y_live: .polite,
+                            color: $AppTokens.text.secondary,
+                            font_numeric: .tabular,
+                            direction: .ltr,
+                        ) as export part page: Skin<Paint, Typography>
                     }
                 }
-            } else if show_status {
-                text(
-                    f"{current_page} / {last_page}",
-                    key: "pagination_page",
-                    role: .status,
-                    a11y_live: .polite,
-                    color: $AppTokens.text.secondary,
-                    font_numeric: .tabular,
-                    direction: .ltr,
-                ) as export part page: Skin<Paint, Typography>
             }
         }
     }
@@ -160,7 +133,9 @@ export component PaginationContent(wrap: Bool = true, ...root: Props<Layout, Pai
         dir: .row,
         wrap: wrap,
         align_y: .center,
-        gap: $AppTokens.space.xs,
+        w: clamp(0dp, .fit, 100%),
+        align_x: .center,
+        gap: 2dp,
         ...root,
         role: .list,
     ) as export part pagination_content: Skin<Layout, Paint> {
@@ -175,6 +150,15 @@ export component PaginationItem(...root: Props<Layout, Paint, A11y>) {
     }
 }
 
+export skin PaginationLinkSkin(active: Bool = false) {
+    ...ButtonSkin(variant: active ? .Outline : .Ghost)
+    cursor: .default
+    font_numeric: .tabular
+    // Keep the current page edge distinct from both the card and the selected fill.
+    when .selected && !.high_contrast { border_color: $AppTokens.border.choice }
+    when .disabled && active { border_color: $AppTokens.border.choice }
+}
+
 export component PaginationLink(
     label: String = "",
     a11y_label: String? = null,
@@ -182,31 +166,42 @@ export component PaginationLink(
     size: ButtonSize = .Md,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Button {
     event activate()
     consume pagination_disabled as group_disabled
-    let is_disabled = disabled || group_disabled
-    PressButton(
+    let extent = max(button_extent(size, $env.pointer_coarse), 1.5rem)
+    let has_prefix = has_slot(prefix)
+    let has_suffix = has_slot(suffix)
+    let edge = has_prefix || has_suffix ? 10dp : 4dp
+    stack(
         key: "pagination_link",
-        label: label,
-        a11y_label: a11y_label ?? label,
+        skin: [PaginationLinkSkin(active: active), ButtonSizeSkin(size: size)],
+        w: size == .Icon ? extent : clamp(extent, .fit, .unbounded),
+        h: size == .Icon ? extent : clamp(extent, .fit, button_height_limit(size)),
+        pad_start: size == .Icon ? 0dp : has_prefix ? 6dp : edge,
+        pad_end: size == .Icon ? 0dp : has_suffix ? 6dp : edge,
+        a11y_label: a11y_label ?? (label != "" ? label : null),
         aria_current: active ? .page : null,
-        selected: active,
-        variant: active ? .Outline : .Ghost,
-        size: size,
-        pad_x: size == .Icon ? 0dp : 4dp,
-        font_numeric: .tabular,
-        detent: false,
-        disabled: is_disabled,
         ...root,
-    ) as export part link = trigger {
-        when size != .Icon {
-            w: clamp(app_target($env.pointer_coarse, $AppDensityTokens.control.height), .fit, 80dp)
+        selected: active,
+        disabled: disabled || group_disabled,
+        cue_asset: click_cue,
+        cue_haptic: .light,
+    ) @wire(headless::Button::Trigger) as export part link: Skin<Paint, Typography> {
+        on press => emit self::activate()
+        row(anchor: .center, align_y: .center, gap: size == .Xs || size == .Sm ? 4dp : 6dp) {
+            slot prefix {
+                if size == .Icon && !has_slot() && label != "" {
+                    text(label, key: "caption")
+                }
+            }
+            slot {
+                if size != .Icon && label != "" {
+                    text(label, key: "caption") as export part caption: Skin<Paint, Typography>
+                }
+            }
+            slot suffix
         }
-        on activate => emit self::activate()
-        export part caption = caption
-        fill prefix => slot
-        fill suffix => slot
     }
 }
 
@@ -216,19 +211,19 @@ export component PaginationPrevious(
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    event activate()
     consume pagination_disabled as group_disabled
     Button(
         key: "pagination_previous",
         label: label,
         variant: .Ghost,
         size: show_label ? .Md : .Icon,
+        pad_start: show_label ? 6dp : 0dp,
         disabled: disabled || group_disabled,
         ...root,
     ) as export part previous = trigger {
-        on activate => emit self::activate()
+        export on activate
         fill prefix {
-            icon($Icons.chevron_left, size: 16dp, mirror_rtl: true, a11y: .decorative)
+            Icon(glyph: $Icons.chevron_left, size: 1rem, mirror_rtl: true, a11y: .decorative)
         }
     }
 }
@@ -239,42 +234,38 @@ export component PaginationNext(
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    event activate()
     consume pagination_disabled as group_disabled
     Button(
         key: "pagination_next",
         label: label,
         variant: .Ghost,
         size: show_label ? .Md : .Icon,
+        pad_end: show_label ? 6dp : 0dp,
         disabled: disabled || group_disabled,
         ...root,
     ) as export part next = trigger {
-        on activate => emit self::activate()
-        fill prefix {
-            if !show_label {
-                icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, a11y: .decorative)
-            }
-        }
+        export on activate
+        // The trailing chevron replaces Button's icon-only prefix fallback.
+        fill prefix {}
         fill suffix {
-            if show_label {
-                icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, a11y: .decorative)
-            }
+            Icon(glyph: $Icons.chevron_right, size: 1rem, mirror_rtl: true, a11y: .decorative)
         }
     }
 }
 
+export skin PaginationEllipsisSkin {
+    size: 2rem
+    color: $AppTokens.text.primary
+}
+
 export component PaginationEllipsis(...root: Props<Layout, Paint, A11y>) {
-    stack(
-        key: "pagination_ellipsis",
-        size: app_target($env.pointer_coarse, $AppDensityTokens.control.height),
-        a11y: .decorative,
-        ...root,
-    ) as export part ellipsis: Skin<Paint> {
+    stack(key: "pagination_ellipsis", skin: PaginationEllipsisSkin, a11y: .decorative, ...root)
+        as export part ellipsis: Skin<Paint> {
         slot {
-            Icon(
-                glyph: $Icons.more_horizontal,
-                size: 16dp,
-                color: $AppTokens.text.muted,
+            icon(
+                $Icons.more_horizontal,
+                size: 1rem,
+                stroke_width: 3px,
                 anchor: .center,
                 a11y: .decorative,
             )

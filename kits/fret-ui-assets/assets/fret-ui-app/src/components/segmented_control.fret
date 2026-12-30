@@ -5,7 +5,7 @@ import "../themes/accent.fret" as brand
 
 import { InstantPressMotionSkin, inverted_surface } from "./overlay_motion.fret"
 
-import { ActivationMode, pill_pressed, tray_hover } from "./tabs.fret"
+import { ActivationMode, tray_hover } from "./tabs.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
@@ -15,29 +15,37 @@ import { Icon } from "@fret_ui/icons"
 
 import { ChoiceItem } from "./select.fret"
 
-import { FocusSkin } from "./chrome.fret"
+import { FocusOutlineSkin } from "./chrome.fret"
+
+export enum SegmentedControlSize { Sm, Md, Lg }
 
 export component SegmentedControl(
     items: List<ChoiceItem>,
     inout? selected: RowKey?,
+    default_selected: RowKey? = null,
     label: String = t("fret-ui-app-view"),
     activation: ActivationMode = .Automatic,
     disabled: Bool = false,
+    invalid: Bool = false,
     aria_invalid: Bool = false,
     equal_width: Bool = false,
+    size: SegmentedControlSize = .Md,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event change(RowKey)
     SegmentedControlRoot::<RowKey>(
         value <=>? selected,
+        default_value: default_selected,
         label: label,
         activation: activation,
         disabled: disabled,
+        invalid: invalid,
         aria_invalid: aria_invalid,
         equal_width: equal_width,
+        size: size,
         ...root,
     ) {
-        export part root = root
+        export part { root }
         on change(next) => {
             if let key = next {
                 emit self::change(key)
@@ -49,95 +57,119 @@ export component SegmentedControl(
                 label: item.label,
                 disabled: item.disabled,
             ) {
-                export part item = item
+                export part { item, indicator }
             }
         }
     }
 }
 
-skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false) {
+fn segment_height(size: SegmentedControlSize) -> Length = match size {
+    .Sm => $AppDensityTokens.control.height_sm - 2 * $AppDensityTokens.control.tray_pad,
+    .Md => $AppDensityTokens.control.segment_height,
+    .Lg => $AppDensityTokens.control.height_lg - 2 * $AppDensityTokens.control.tray_pad,
+}
+
+export skin SegmentedControlSkin(size: SegmentedControlSize = .Md) {
+    wrap: true
+    h: clamp(segment_height(size) + 2 * $AppDensityTokens.control.tray_pad, .fit, .unbounded)
+    align_y: .stretch
+    pad: $AppDensityTokens.control.tray_pad
+    gap: $AppDensityTokens.control.tray_gap
+    bg: $AppTokens.surface.tab_tray
+    radius: radii::radius_lg()
+    corner_smoothing: radii::radius_smoothing()
+}
+
+// The moving indicator and the reduced-motion item paint the same pill, never both.
+skin SegmentPillSkin(on_item: Bool, invalid: Bool) {
+    when .checked && !.disabled && !.high_contrast && (.reduced_motion == on_item) {
+        let feedback = $AppTokens.surface.dark ? $AppTokens.border.strong : $AppTokens.surface.pressed
+        bg: $AppTokens.surface.tab_active
+        when .pressed { bg: mix_color($AppTokens.surface.tab_active, feedback, 0.50) }
+        else when .hover { bg: mix_color($AppTokens.surface.tab_active, feedback, 0.22) }
+        when !.focus_visible && !invalid && !.invalid { border_color: $AppTokens.border.tab_active }
+        when !.focus_visible {
+            box_shadow: [
+                { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
+                { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
+            ]
+        }
+    }
+}
+
+export skin SegmentItemSkin(
+    size: SegmentedControlSize = .Md,
+    invalid: Bool = false,
+    coarse: Bool = false,
+) {
     ...InstantPressMotionSkin
-    h: clamp(
-        app_target(coarse, app_row_min_height($AppDensityTokens.control.segment_height)),
-        .fit,
-        .unbounded,
-    )
+    h: clamp(app_target(coarse, app_row_min_height(segment_height(size))), .fit, .unbounded)
     align_x: .center
     align_y: .center
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
     radius: max(0dp, radii::radius_lg() - $AppDensityTokens.control.tray_pad)
+    corner_smoothing: radii::radius_smoothing()
     text_style: $AppTokens.font.body
-    font_size: $AppTokens.font.size_md
+    font_size: size == .Sm ? $AppTokens.font.size_sm : $AppTokens.font.size_md
     font_weight: 500
-    color: $env.prefers_high_contrast ? $AppTokens.text.primary : mix_color(
-        $AppTokens.text.secondary,
-        $AppTokens.text.primary,
-        0.35,
-    )
-    border: { width: 1px, color: #00000000 }
+    color: mix_color($AppTokens.text.secondary, $AppTokens.text.primary, 0.35)
+    border: { width: 1px, color: .transparent }
     cursor: .default
-    when (.hover || .pressed) && !.checked {
-        color: $AppTokens.text.primary
-        when !.pressed {
-            bg: tray_hover()
-            when .high_contrast { bg: $AppTokens.surface.hover }
-        }
-    }
-    when .checked {
+    when .checked || .hover || .pressed { color: $AppTokens.text.primary }
+    when .checked && !.disabled && !.reduced_motion && !.high_contrast {
         bg: $AppTokens.surface.tab_tray
-        color: $AppTokens.text.primary
-        when !.reduced_motion && !.high_contrast { z_index: -1 }
-        when .reduced_motion {
-            bg: $AppTokens.surface.tab_active
-            when !.focus_visible && !invalid && !.invalid {
-                border_color: $AppTokens.border.tab_active
-            }
-            box_shadow: [
-                { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
-                { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
-            ]
-            when .pressed { bg: pill_pressed() }
-            else when .hover {
-                bg: mix_color($AppTokens.surface.tab_active, $AppTokens.surface.pressed, 0.20)
-            }
-        }
-        when .high_contrast {
-            bg: brand::solid_primary()
-            color: brand::solid_ink()
-            when !.focus_visible && !invalid && !.invalid { border_color: $AppTokens.border.strong }
-            box_shadow: null
-            when .pressed {
-                bg: $AppTokens.accent.selection_subtle
-                color: $AppTokens.text.primary
-            }
-            else when .hover { bg: brand::solid_hover() }
-        }
+        when !.focus_visible { z_index: -1 }
     }
     when .pressed && !.checked { transform: { y: 1px } }
+    else when .hover && !.checked {
+        bg: tray_hover()
+        when .high_contrast { bg: $AppTokens.surface.hover }
+    }
+    ...SegmentPillSkin(on_item: true, invalid: invalid)
     when .disabled {
         color: $AppTokens.text.disabled
-        cursor: .auto
+        bg: $AppTokens.surface.tab_tray
         when .checked {
             bg: $AppTokens.surface.raised
             color: $AppTokens.text.secondary
             border_color: $AppTokens.border.default
         }
-        when !.checked { bg: $AppTokens.surface.tab_tray }
-        when .high_contrast {
+    }
+    when .high_contrast {
+        when !.disabled { color: $AppTokens.text.primary }
+        when .checked && !.disabled {
+            bg: brand::solid_primary()
+            color: brand::solid_ink()
+            when !.focus_visible && !invalid && !.invalid { border_color: $AppTokens.border.strong }
+            when .pressed { bg: brand::solid_active() }
+            else when .hover { bg: brand::solid_hover() }
+            when .focus_visible {
+                bg: $AppTokens.accent.selection_subtle
+                when .pressed { bg: $AppTokens.surface.pressed }
+                else when .hover { bg: $AppTokens.surface.hover }
+                color: $AppTokens.text.primary
+                box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
+            }
+        }
+        when .disabled {
             border_style: .dashed
             border_color: $AppTokens.text.primary
+            when .checked {
+                bg: $AppTokens.accent.selection_subtle
+                border_color: $AppTokens.accent.selection_mark
+            }
         }
     }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
-    ...FocusSkin(invalid: invalid)
-    when .focus_visible { box_shadow: null }
-    when .focus_visible && .checked && !.pressed {
-        when .high_contrast { box_shadow: { color: brand::solid_ink(), spread: 2px, inset: true } }
+    ...FocusOutlineSkin(invalid: invalid)
+    when .focus_visible {
+        when !invalid && !.invalid { border_color: $AppTokens.focus.edge_color }
+        z_index: 10
     }
 }
 
-skin SegmentItemIndicatorSkin(invalid: Bool) {
+export skin SegmentItemIndicatorSkin(invalid: Bool = false) {
     w: 100% + 2 * $AppDensityTokens.control.pad_x + 2px
     h: 100% + 2 * $AppDensityTokens.control.pad_y + 2px
     anchor: .center
@@ -145,30 +177,17 @@ skin SegmentItemIndicatorSkin(invalid: Bool) {
     hit: .none
     a11y: .decorative
     radius: .parent_radius
-    border: { width: 1px, color: #00000000 }
-    when .checked {
-        display: .auto
-        when !.reduced_motion && !.high_contrast {
-            bg: $AppTokens.surface.tab_active
-            when !.focus_visible && !invalid && !.invalid {
-                border_color: $AppTokens.border.tab_active
-            }
-            box_shadow: [
-                { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
-                { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
-            ]
-            when .pressed { bg: pill_pressed() }
-            else when .hover {
-                bg: mix_color($AppTokens.surface.tab_active, $AppTokens.surface.pressed, 0.20)
-            }
-            when invalid || .invalid || .focus_visible {
-                bg_clip: .padding_box
-                border_color: #00000000
-            }
-            when .focus_visible { box_shadow: null }
-        }
+    border: { width: 1px, color: .transparent }
+    when .checked && !.disabled { display: .auto }
+    ...SegmentPillSkin(on_item: false, invalid: invalid)
+    // Leave the stationary item edge exposed while the fill moves under the label.
+    when !.high_contrast && !.reduced_motion && (.focus_visible || invalid || .invalid) {
+        w: 100% + 2 * $AppDensityTokens.control.pad_x
+        h: 100% + 2 * $AppDensityTokens.control.pad_y
     }
 }
+
+context segmented_size: SegmentedControlSize = .Md
 
 context segmented_invalid: Bool = false
 
@@ -180,33 +199,30 @@ export component SegmentedControlRoot<K>(
     label: String = t("fret-ui-app-view"),
     activation: ActivationMode = .Automatic,
     disabled: Bool = false,
+    invalid: Bool = false,
     aria_invalid: Bool = false,
     equal_width: Bool = false,
+    size: SegmentedControlSize = .Md,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::RadioGroup {
     event change(K?)
+    let is_invalid = invalid || aria_invalid
     row(
         key: "segmented_control_root",
         w: equal_width ? 100% : clamp(0dp, .fit, 100%),
-        wrap: true,
-        h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
-        align_y: .stretch,
-        pad: $AppDensityTokens.control.tray_pad,
-        gap: $AppDensityTokens.control.tray_gap,
-        bg: $AppTokens.surface.tab_tray,
-        radius: radii::radius_lg(),
-        corner_smoothing: radii::radius_smoothing(),
+        skin: SegmentedControlSkin(size: size),
         ...root,
         orientation: .horizontal,
         activation: activation == .Manual ? .manual : .automatic,
         value <=>? value,
         default_value: default_value,
         disabled: disabled,
-        aria_invalid: aria_invalid,
+        aria_invalid: is_invalid,
         a11y_label: label,
     ) as export part root: Skin<Paint> {
         on change(key: next) => emit self::change(next)
-        provide segmented_invalid: aria_invalid
+        provide segmented_invalid: is_invalid
+        provide segmented_size: size
         provide segmented_equal_width: equal_width
         slot
     }
@@ -218,22 +234,23 @@ export component SegmentedControlItem<K>(
     icon: AssetRef<Icon>? = null,
     inverted: Bool = false,
     disabled: Bool = false,
+    invalid: Bool = false,
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::RadioGroup::Item {
+    consume segmented_size as size
     consume segmented_invalid as group_invalid
     consume segmented_equal_width as equal_width
-    let invalid = aria_invalid || group_invalid
+    let is_invalid = invalid || aria_invalid || group_invalid
     let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
     let minimum = app_target($env.pointer_coarse, 0dp)
     stack &seg(
-        skin: SegmentItemSkin(invalid: invalid, coarse: $env.pointer_coarse),
+        skin: SegmentItemSkin(size: size, invalid: is_invalid, coarse: $env.pointer_coarse),
         w: clamp(minimum, .fit, 100%),
-        corner_smoothing: radii::radius_smoothing(),
         item_key: value,
         a11y_label: label != "" ? label : null,
         disabled: disabled,
-        aria_invalid: invalid,
+        aria_invalid: is_invalid,
         ...root,
     ) as export part item: Skin<Paint, Typography> {
         when equal_width {
@@ -241,11 +258,7 @@ export component SegmentedControlItem<K>(
             self_align_y: .stretch
         }
         if !disabled {
-            frame(
-                key: "segment_selection",
-                skin: SegmentItemIndicatorSkin(invalid: invalid),
-                corner_smoothing: radii::radius_smoothing(),
-            )
+            frame(key: "segment_selection", skin: SegmentItemIndicatorSkin(invalid: is_invalid))
                 @wire(headless::RadioGroup::Indicator)
                 as export part indicator: Skin<Paint>
                 @visual_from(&seg, .checked, .disabled, .pressed, .hover, .focus_visible, .invalid)
@@ -262,13 +275,7 @@ export component SegmentedControlItem<K>(
             }
             slot
         } else {
-            row(
-                anchor: .center,
-                align_y: .center,
-                gap: $AppTokens.space.xs,
-                color: .inherit,
-                hit: .none,
-            ) {
+            row(anchor: .center, align_y: .center, gap: 6dp, color: .inherit, hit: .none) {
                 provide inverted_surface: inverted
                 if let glyph = icon {
                     Icon(glyph: glyph, size: 16dp, a11y: .decorative)

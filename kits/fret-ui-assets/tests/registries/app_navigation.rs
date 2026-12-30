@@ -366,10 +366,25 @@ export component Fixture() {
     let [next] = button("Next").find(&ui.snapshot()).try_into().unwrap();
     let [page_one] = button("Page 1").find(&ui.snapshot()).try_into().unwrap();
     let status = keyed(&ui, "pagination_page");
-    let page_buttons = ui.tree.parent(page_one).unwrap();
+    let [list] = ui.tree.children(nav).try_into().unwrap();
     assert_eq!(
-        ui.tree.children(nav),
-        &[previous, page_buttons, next, status]
+        ui.tree.semantic_node(list).unwrap().role,
+        SemanticsRole::List
+    );
+    let page_item = ui.tree.parent(page_one).unwrap();
+    assert_eq!(
+        ui.tree.semantic_node(page_item).unwrap().role,
+        SemanticsRole::ListItem
+    );
+    let list_children = ui.tree.children(list);
+    assert_eq!(ui.tree.parent(previous), Some(list_children[0]));
+    assert_eq!(
+        ui.tree.parent(next),
+        Some(list_children[list_children.len() - 2])
+    );
+    assert_eq!(
+        ui.tree.parent(status),
+        Some(list_children[list_children.len() - 1])
     );
     let assert_page = |ui: &FretTester, label, status: &str| {
         let [current] = button(label).find(&ui.snapshot()).try_into().unwrap();
@@ -425,7 +440,11 @@ export component Fixture() {
     assert!(ui.store.set(show_pages, false.into()));
     ui.pump(Duration::ZERO).unwrap();
     assert!(button("Page 3").find(&ui.snapshot()).is_empty());
-    assert_eq!(ui.tree.children(nav), &[previous, status, next]);
+    let compact_items = ui.tree.children(list);
+    assert_eq!(compact_items.len(), 3);
+    assert_eq!(ui.tree.parent(previous), Some(compact_items[0]));
+    assert_eq!(ui.tree.parent(status), Some(compact_items[1]));
+    assert_eq!(ui.tree.parent(next), Some(compact_items[2]));
     assert_eq!(
         ui.tree
             .text_content(keyed(&ui, "pagination_page"))

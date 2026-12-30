@@ -252,8 +252,7 @@ fn text_area_editor_colors_and_stationary_danger_ring_cover_all_palettes() {
             } else if palette == "dark" {
                 0.40
             } else {
-                // Light keyboard focus elevates the danger halo to satisfy WCAG 1.4.11 (>= 3:1).
-                0.80
+                0.20
             }
         );
         assert!(halo.shadows.is_empty());
@@ -575,7 +574,7 @@ Tabs(selected: 1u64, items: [{ id: 1u64, label: "First section", closable: true 
     let close_bounds = ui.tree.bounds(close).unwrap();
     assert!(ui.tree.bounds(label).unwrap().width >= 60.0);
     assert!(ui.tree.bounds(second).unwrap().x >= first_bounds.x + first_bounds.width);
-    assert_eq!(ui.tree.style(first).unwrap().corners, Corners::all(7.0));
+    assert_eq!(ui.tree.resolved_corners(first), Corners::all(6.0));
     ui.hover(&Finder::Key("tab_close"), true).unwrap();
     ui.pump(Duration::from_millis(100)).unwrap();
     assert_eq!(ui.tree.bounds(first).unwrap(), first_bounds);

@@ -690,7 +690,10 @@ export component Scene() {
         let tray = keyed(&ui, "tabs_list");
         assert_eq!(ui.tree.style(tray).unwrap().corners.top_left, 10.);
         let tab = package_fixtures::parts(&ui, "tab").next().unwrap();
-        assert_eq!(ui.tree.style(tab).unwrap().corners.top_left, 7.);
+        assert_eq!(
+            ui.tree.resolved_corners(tab).top_left,
+            if high { 6. } else { 7. }
+        );
         if !high {
             assert_eq!(required_bounds(&ui, tray).height, 32.);
         }

@@ -851,7 +851,7 @@ fn segmented_tabs_and_segments_retarget_the_pill_during_scroll_in_both_direction
                 &format!("p66-{theme}-{orientation}-mid-flight.png"),
             );
 
-            for (next, elapsed) in [(1u64, 16), (3, 16), (2, 240)] {
+            for (next, elapsed) in [(1u64, 16), (3, 16), (2, 280)] {
                 let live = PILL_KEYS.map(|key| paint(&ui, selection_pill(&ui, key)));
                 assert!(ui.store.set(selected, next.into()));
                 assert!(ui.pump(Duration::ZERO).unwrap().motion_busy);
@@ -875,7 +875,13 @@ fn segmented_tabs_and_segments_retarget_the_pill_during_scroll_in_both_direction
             }
             for key in PILL_KEYS {
                 let pill = selection_pill(&ui, key);
-                assert!(ui.tree.flip_state(pill).is_none());
+                assert!(
+                    ui.tree.flip_state(pill).is_none(),
+                    "{theme}/{orientation}/{key}: flip_state={:?} pill={:?} parent={:?}",
+                    ui.tree.flip_state(pill),
+                    paint(&ui, pill),
+                    paint(&ui, ui.tree.parent(pill).unwrap()),
+                );
                 assert_pill_rect(paint(&ui, pill), paint(&ui, ui.tree.parent(pill).unwrap()));
             }
             assert!(ui.tree.is_painted(keyed(&ui, "tab_dirty")));

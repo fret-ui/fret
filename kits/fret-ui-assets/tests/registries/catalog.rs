@@ -466,7 +466,7 @@ export component Story() {
     // Delegating components may own no node spans. Check their mounted roots by handle.
     let catalog = package_fixtures::fixture(
         r#"@fret(1)
-import { AccordionContent, AccordionRoot, AccordionSection, AccordionTrigger, Alert, AlertDialog, Avatar, AvatarGroup, AvatarGroupCount, AvatarRoot, Button, ButtonGroup, ButtonGroupSeparator, ButtonGroupText, Card, CheckboxGroup, Collapsible, ComboboxEmpty, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, ConfirmDialog, ContextMenu, ContextMenuCheckboxItem, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuLabel, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DialogClose, DialogContent, Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHandle, DrawerHeader, DrawerTitle, DrawerTrigger, DropdownMenuArrow, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, Empty, EmptyState, FieldError, HoldButton, HoverCard, HoverCardArrow, IconButton, InputGroupButton, KbdSequence, Menu, NumberField, PaginationLink, PinInput, Popover, PopoverArrow, Progress, ProgressIndicator, ProgressLabel, ProgressRoot, ProgressTrack, ProgressValue, RadioGroup, RadioGroupIndicator, RadioGroupItem, RadioGroupRoot, RangeSlider, SecretPinInput, SegmentedControl, SegmentedControlItem, SegmentedControlRoot, Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectRoot, SelectSeparator, SelectTrigger, Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, Tag, TagDismiss, TextArea, TooltipArrow, TooltipContent, TooltipTrigger, light } from "@fret_ui/app"
+import { AccordionContent, AccordionRoot, AccordionSection, AccordionTrigger, Alert, AlertDialog, Avatar, AvatarGroup, AvatarGroupCount, AvatarRoot, Breadcrumb, Button, ButtonGroup, ButtonGroupSeparator, ButtonGroupText, Card, CheckboxGroup, Collapsible, ComboboxEmpty, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, ConfirmDialog, ContextMenu, ContextMenuCheckboxItem, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuLabel, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DialogClose, DialogContent, Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHandle, DrawerHeader, DrawerTitle, DrawerTrigger, DropdownMenuArrow, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, Empty, EmptyState, FieldError, HoldButton, HoverCard, HoverCardArrow, IconButton, InputGroupButton, KbdSequence, Menu, NumberField, Pagination, PaginationContent, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious, PaginationRoot, PinInput, Popover, PopoverArrow, Progress, ProgressIndicator, ProgressLabel, ProgressRoot, ProgressTrack, ProgressValue, RadioGroup, RadioGroupIndicator, RadioGroupItem, RadioGroupRoot, RangeSlider, SecretPinInput, SegmentedControl, SegmentedControlItem, SegmentedControlRoot, Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectRoot, SelectSeparator, SelectTrigger, Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, Tag, TagDismiss, TextArea, TooltipArrow, TooltipContent, TooltipTrigger, light } from "@fret_ui/app"
 import { Icons } from "@fret_ui/icons"
 
 export component Story() {
@@ -478,6 +478,7 @@ export component Story() {
     state choice: RowKey? = 1u64
     state dm_open: Bool = false
     state select_open: Bool? = true
+    state page: Int = 2
     col(w: 640px, gap: 8px) @theme(apply: light) {
         HoldButton(label: "Hold to export")
         Button &button_facade(label: "Save")
@@ -516,7 +517,15 @@ export component Story() {
             FieldError &field_error(message: "Subdomain is required.")
         }
         InputGroupButton &input_group_button(label: "Reset")
-        PaginationLink &pagination_link(label: "2", active: true)
+        Breadcrumb &breadcrumb_facade(items: [{ id: 1u64, label: "Home" }, { id: 2u64, label: "Docs" }])
+        Pagination &pagination_facade(page <=> page, page_count: 5)
+        PaginationRoot() {
+            PaginationContent() {
+                PaginationItem() { PaginationPrevious &pagination_previous() }
+                PaginationItem() { PaginationLink &pagination_link(label: "2", active: true) }
+                PaginationItem() { PaginationNext &pagination_next() }
+            }
+        }
         NumberField &number(label: "Retries", value: 2)
         PinInput &pin(label: "Code")
         SecretPinInput &secret_pin(value <=> secret, label: "Private code")
@@ -906,9 +915,29 @@ export component Story() {
             "input_group_button",
         ),
         (
+            "components/breadcrumb.fret",
+            "Breadcrumb",
+            "breadcrumb_facade",
+        ),
+        (
+            "components/pagination.fret",
+            "Pagination",
+            "pagination_facade",
+        ),
+        (
+            "components/pagination.fret",
+            "PaginationPrevious",
+            "pagination_previous",
+        ),
+        (
             "components/pagination.fret",
             "PaginationLink",
             "pagination_link",
+        ),
+        (
+            "components/pagination.fret",
+            "PaginationNext",
+            "pagination_next",
         ),
         ("components/number_field.fret", "NumberField", "number"),
         ("components/pin_input.fret", "PinInput", "pin"),

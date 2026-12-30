@@ -1,13 +1,15 @@
 @fret(1)
 import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
 import { ChoiceItem } from "./select.fret"
 
-import { AppTextSkin, SolidFocusSkin } from "./chrome.fret"
+import { AppTextSkin } from "./chrome.fret"
 
 context breadcrumb_wrap: Bool = true
 
@@ -37,7 +39,7 @@ export component BreadcrumbList(
         dir: .row,
         wrap: wrap,
         w: 100%,
-        gap: 6dp,
+        gap: 0.375rem,
         align_y: .center,
         color: $AppTokens.text.muted,
         ...root,
@@ -55,12 +57,37 @@ export component BreadcrumbItem(...root: Props<Layout, Paint, Typography, A11y>)
         role: .listitem,
         w: clamp(0dp, .fit, 100%),
         align_y: .center,
-        gap: 6dp,
-        overflow: .clip,
+        gap: 0.25rem,
         ...root,
     ) as export part breadcrumb_item: Skin<Paint, Typography> {
         when !wrap { w: clamp(0dp, .fit, 1fr) }
         slot
+    }
+}
+
+component BreadcrumbLabel(label: String) {
+    consume breadcrumb_wrap as wrap
+    if label != "" {
+        text(label, w: clamp(0dp, .fit, 1fr), overflow_wrap: .anywhere)
+            as export part caption: Skin<Paint, Typography> {
+            when !wrap { max_lines: 1; truncate: true }
+        }
+    }
+}
+
+export skin BreadcrumbLinkSkin {
+    bg: .transparent
+    radius: radii::radius_xs()
+    corner_smoothing: radii::radius_smoothing()
+    color: $AppTokens.text.muted
+    font_weight: 400
+    cursor: .pointer
+    @transition(prop: .color, duration: $AppTokens.motion.normal, curve: .ease_out)
+    when .hover || .pressed || .focus_visible { color: $AppTokens.text.primary }
+    when .focus_visible { outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus } }
+    when .disabled { color: $AppTokens.text.disabled; cursor: .default }
+    when .pressed || .reduced_motion || .high_contrast {
+        @transition(prop: .color, duration: 0ms, curve: .linear)
     }
 }
 
@@ -73,33 +100,31 @@ export component BreadcrumbLink(
 
     row(
         key: "breadcrumb-link",
-        skin: SolidFocusSkin,
-        color: $AppTokens.text.muted,
-        font_weight: 400,
+        skin: BreadcrumbLinkSkin,
         w: clamp(app_target($env.pointer_coarse, 0dp), .fit, 1fr),
+        h: clamp(
+            app_target($env.pointer_coarse, $AppDensityTokens.control.height_xs),
+            .fit,
+            .unbounded,
+        ),
+        pad_y: 0.25rem,
         align_y: .center,
-        overflow: .clip,
         role: .link,
         a11y_label: label != "" ? label : null,
-        h: clamp(app_target($env.pointer_coarse, $AppDensityTokens.control.height_xs), .fit, 80dp),
-        cursor: .pointer,
         disabled: disabled,
         ...root,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
-        @transition(prop: .color, duration: $AppTokens.motion.normal, curve: .ease_out)
-        when .hover { color: $AppTokens.text.primary }
-        when .pressed {
-            color: $AppTokens.text.primary;
-            @transition(prop: .color, duration: 0ms, curve: .linear)
-        }
-        when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
         on press => emit self::activate()
         slot {
-            if label != "" {
-                text(label, w: clamp(0dp, .fit, 1fr), truncate: true)
-            }
+            BreadcrumbLabel(label: label)
         }
     }
+}
+
+export skin BreadcrumbPageSkin {
+    color: $AppTokens.text.primary
+    font_weight: 400
+    cursor: .default
 }
 
 export component BreadcrumbPage(
@@ -108,38 +133,23 @@ export component BreadcrumbPage(
 ) {
     row(
         key: "breadcrumb_page",
+        skin: BreadcrumbPageSkin,
         w: clamp(0dp, .fit, 1fr),
         align_y: .center,
-        color: $AppTokens.text.primary,
-        font_weight: 400,
         aria_current: .page,
         ...root,
     ) as export part current: Skin<Paint, Typography> {
         slot {
-            if label != "" {
-                text(label, w: clamp(0dp, .fit, 1fr), truncate: true)
-            }
+            BreadcrumbLabel(label: label)
         }
     }
 }
 
 export component BreadcrumbSeparator(...root: Props<Layout, Paint, Typography, A11y>) {
-    row(
-        key: "breadcrumb_separator",
-        w: .fit,
-        align_y: .center,
-        color: $AppTokens.text.muted,
-        a11y: .decorative,
-        ...root,
-    ) as export part separator: Skin<Paint, Typography> {
+    row(key: "breadcrumb_separator", w: .fit, align_y: .center, a11y: .decorative, ...root)
+        as export part separator: Skin<Paint, Typography> {
         slot {
-            icon(
-                $Icons.chevron_right,
-                size: 14dp,
-                color: $AppTokens.text.muted,
-                mirror_rtl: true,
-                a11y: .decorative,
-            )
+            Icon(glyph: $Icons.chevron_right, size: 0.875rem, mirror_rtl: true)
         }
     }
 }
@@ -147,19 +157,23 @@ export component BreadcrumbSeparator(...root: Props<Layout, Paint, Typography, A
 export component BreadcrumbEllipsis(...root: Props<Layout, Paint, A11y>) {
     stack(
         key: "breadcrumb_ellipsis",
-        size: app_target($env.pointer_coarse, 24dp),
-        color: $AppTokens.text.muted,
-        a11y: .decorative,
+        size: 1.25rem,
+        cursor: .default,
+        role: .img,
+        a11y_label: t("fret-ui-app-steps"),
         ...root,
     ) as export part ellipsis: Skin<Paint> {
         slot {
-            Icon(
-                glyph: $Icons.more_horizontal,
-                size: 16dp,
-                color: $AppTokens.text.muted,
+            icon(
+                $Icons.more_horizontal,
+                size: 1rem,
                 anchor: .center,
-                a11y: .decorative,
-            )
+                color: .inherit,
+                stroke_width: 3px,
+                stroke_linecap: .round,
+            ) {
+                when .high_contrast { color: $AppTokens.text.primary; stroke_width: 4px }
+            }
         }
     }
 }
@@ -172,54 +186,24 @@ export component Breadcrumb(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event select(RowKey)
-    col(
-        w: 100%,
-        skin: AppTextSkin,
-        text_style: $AppTokens.font.body,
-        ...root,
-        role: .navigation,
-        a11y_label: label,
-    ) as export part root: Skin<Paint, Typography> {
-        flow(dir: .row, wrap: wrap, w: 100%, gap: 6dp, align_y: .center, role: .list) {
+
+    BreadcrumbRoot(label: label, ...root) as export part root = root {
+        BreadcrumbList(wrap: wrap) as export part list = list {
             for item, index in items key item.id {
-                row(
-                    role: .listitem,
-                    w: clamp(0dp, .fit, 100%),
-                    align_y: .center,
-                    gap: 6dp,
-                    overflow: .clip,
-                ) {
-                    when !wrap { w: clamp(0dp, .fit, 1fr) }
+                // Keep each separator with its destination across line breaks.
+                BreadcrumbItem() as export part item = breadcrumb_item {
                     if index > 0 {
-                        icon(
-                            $Icons.chevron_right,
-                            size: 14dp,
-                            color: $AppTokens.text.muted,
-                            mirror_rtl: true,
-                            a11y: .decorative,
-                        )
+                        BreadcrumbSeparator() as export part separator = separator
                     }
                     if index + 1 == len(items) {
-                        text(
-                            item.label,
-                            color: $AppTokens.text.primary,
-                            font_weight: 400,
-                            aria_current: .page,
-                            w: clamp(0dp, .fit, 1fr),
-                            truncate: true,
-                        ) as export part current: Skin<Paint, Typography>
+                        BreadcrumbPage(label: item.label) as export part current = current
                     } else if interactive {
                         BreadcrumbLink(label: item.label, disabled: item.disabled)
                             as export part segment = trigger {
                             on activate => emit self::select(item.id)
                         }
                     } else {
-                        text(
-                            item.label,
-                            color: $AppTokens.text.muted,
-                            w: clamp(0dp, .fit, 1fr),
-                            truncate: true,
-                        ) as export part segment: Skin<Paint, Typography>
+                        BreadcrumbLabel(label: item.label) as export part segment = caption
                     }
                 }
             }

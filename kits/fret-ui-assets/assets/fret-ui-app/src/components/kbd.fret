@@ -170,23 +170,11 @@ skin KbdSkin(inverted: Bool = false, active: Bool = false) {
             }
         },
         (true, true) => {
-            bg: mix_color(
-                $AppTokens.text.primary,
-                $AppTokens.surface.overlay,
-                $AppTokens.surface.dark ? 0.38 : 0.12,
-            )
+            bg: $AppTokens.surface.overlay
             bg_clip: .border_box
-            border_color: mix_color(
-                $AppTokens.text.primary,
-                $AppTokens.surface.overlay,
-                $AppTokens.surface.dark ? 0.65 : 0.35,
-            )
-            color: $AppTokens.surface.overlay
-            when .high_contrast {
-                bg: $AppTokens.surface.overlay
-                border_color: $AppTokens.text.primary
-                color: $AppTokens.text.primary
-            }
+            border_color: $AppTokens.surface.overlay
+            color: $AppTokens.text.primary
+            when .high_contrast { border_color: $AppTokens.text.primary }
         },
     }
 }

@@ -7,6 +7,22 @@ import { LayoutOrientation } from "./separator.fret"
 
 import { AppTextSkin } from "./chrome.fret"
 
+export skin ToolbarSkin(framed: Bool = false) {
+    ...AppTextSkin
+    text_style: $AppTokens.font.body
+    gap: $AppTokens.space.xs
+    bg: framed ? $AppTokens.surface.raised : .transparent
+    when framed {
+        pad: $AppTokens.space.xs
+        radius: radii::radius_xl()
+        corner_smoothing: radii::radius_smoothing()
+        border: { width: 1px, color: $AppTokens.border.ring }
+        when .high_contrast { border_color: $AppTokens.border.strong }
+    }
+}
+
+/// Wire each action with `@wire(headless::Toolbar::Item)` for an explicit
+/// roving order. Leave separators unwired and group related actions to wrap together.
 export component Toolbar(
     label: String = t("fret-ui-app-toolbar"),
     orientation: LayoutOrientation = .Horizontal,
@@ -17,25 +33,16 @@ export component Toolbar(
     let vertical = orientation == .Vertical
     flow(
         dir: vertical ? .col : .row,
-        wrap: false,
+        wrap: !vertical,
+        w: clamp(0dp, .fit, 1fr),
         align_x: vertical ? .center : .start,
         align_y: vertical ? .start : .center,
-        gap: $AppTokens.space.xs,
-        skin: AppTextSkin,
-        text_style: $AppTokens.font.body,
+        skin: ToolbarSkin(framed: framed),
         ...root,
         orientation: vertical ? .vertical : .horizontal,
         a11y_label: label,
         disabled: disabled,
     ) as export part root: Skin<Layout, Paint> {
-        when framed {
-            pad: 4dp
-            radius: radii::radius_md()
-            border: { width: 1px, color: $AppTokens.border.subtle }
-            when !.high_contrast {
-                box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
-            }
-        }
         slot
     }
 }
