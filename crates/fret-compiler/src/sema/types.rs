@@ -597,17 +597,28 @@ impl TypeArena {
 
     /// Interns the built-in `VirtualCell<T>` record.
     pub fn virtual_cell(&mut self, elem: TypeId) -> TypeId {
+        use fret_loader::schema::{VIRTUAL_CELL_FIELDS, VirtualCellFieldKind as Kind};
         let int = self.primitive(PrimitiveType::Int);
+        let u64_ty = self.primitive(PrimitiveType::U64);
+        let string = self.primitive(PrimitiveType::String);
+        let members = VIRTUAL_CELL_FIELDS
+            .iter()
+            .map(|&(name, kind)| {
+                let ty = match kind {
+                    Kind::Int => int,
+                    Kind::RowKey => u64_ty,
+                    Kind::Region => string,
+                    Kind::Payload => elem,
+                };
+                (name.to_owned(), Some(ty))
+            })
+            .collect();
         self.intern(TypeKind::Nominal(NominalDef {
             kind: NominalKind::Struct,
             name: "VirtualCell".to_owned(),
             origin: None,
             type_args: vec![elem],
-            members: vec![
-                ("row".to_owned(), Some(int)),
-                ("col".to_owned(), Some(int)),
-                ("value".to_owned(), Some(elem)),
-            ],
+            members,
         }))
     }
 

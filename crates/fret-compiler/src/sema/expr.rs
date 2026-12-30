@@ -2708,6 +2708,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
             })
             .collect();
         let mut elem_ty = self.resolver.types.unknown();
+        let mut two_dim_virtual = false;
         let mut key_expr = None;
 
         if let Some(src_b) = stmts.iter().find_map(|s| match *s {
@@ -2738,18 +2739,20 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                         self.check_expr_assigned(x, env, count);
                     }
                 }
-                if let Some(axis) = env.scroll_axis.as_deref() {
-                    let two = att.args.get(self.body.args()).unwrap_or_default().iter().any(|x| {
-                        matches!(x,HirArg::Named(k,_) if matches!(self.body.text(*k),Some("row_extent"|"col_extent")))
-                    });
-                    if axis != "dynamic" && two != (axis == "both") {
-                        let owner = self.owner;
-                        self.resolver.error_owner(
-                            owner,
-                            "E307",
-                            "virtual extent must match static viewport axes",
-                        );
-                    }
+                let two = att.args.get(self.body.args()).unwrap_or_default().iter().any(|x| {
+                    matches!(x,HirArg::Named(k,_) if matches!(self.body.text(*k),Some("row_extent"|"col_extent")))
+                });
+                two_dim_virtual = two;
+                if let Some(axis) = env.scroll_axis.as_deref()
+                    && axis != "dynamic"
+                    && two != (axis == "both")
+                {
+                    let owner = self.owner;
+                    self.resolver.error_owner(
+                        owner,
+                        "E307",
+                        "virtual extent must match static viewport axes",
+                    );
                 }
                 att.args
                     .get(self.body.args())
@@ -2775,7 +2778,11 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                 if self.check_sink(eid, iter_ty, TaintSink::CollectionStructure("iteration"))
                     && let Some(el) = self.resolver.types.list_elem(iter_ty)
                 {
-                    elem_ty = el;
+                    elem_ty = if two_dim_virtual {
+                        self.resolver.types.virtual_cell(el)
+                    } else {
+                        el
+                    };
                 }
             }
         }
@@ -2786,7 +2793,12 @@ impl<'a> StatementFrame<'_, '_, 'a> {
         }
         if let Some(&idx_pat) = patterns.get(1) {
             let int_ty = self.prim(PrimitiveType::Int);
-            self.bind_pattern(idx_pat, int_ty, &mut loop_env);
+            let idx_ty = if two_dim_virtual {
+                self.resolver.types.tuple(vec![int_ty, int_ty])
+            } else {
+                int_ty
+            };
+            self.bind_pattern(idx_pat, idx_ty, &mut loop_env);
         }
         if let Some(keid) = key_expr {
             let kty = self.check_expr(keid, &loop_env, None);

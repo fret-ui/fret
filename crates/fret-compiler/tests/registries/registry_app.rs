@@ -89,6 +89,7 @@ const MODULES: &[&str] = &[
     "components/toggle.fret",
     "components/toolbar.fret",
     "components/tooltip.fret",
+    "components/virtual_grid.fret",
     "components/virtual_list.fret",
     "core.fret",
     "gallery.fret",
@@ -592,6 +593,9 @@ export component RegistryApp(contrast: Bool = false) {
                 Toast(open: open, presentation: .Floating, show_dismiss: true)
                 UndoToast(remaining: 0.6)
                 ScrollArea(h: 200dp) { text("Scrollable content", selectable: true) }
+                VirtualGrid::<ChoiceItem>(adapter: null, label: "Available choices", h: 160dp) {
+                    fill cell(row: r, col: c) { text(f"{r}/{c}", selectable: false) }
+                }
                 VirtualList::<ChoiceItem>(adapter: choice_window, label: "Dynamic virtual rows", h: 160dp) {
                     fill item(item: item, index: index) { text(item.label, selectable: false) }
                 }
@@ -713,7 +717,7 @@ fn app_modules() -> Vec<String> {
 #[test]
 fn app_inventory_exports_and_format_are_canonical() {
     let modules = app_modules();
-    assert_eq!(MODULES.len(), 76);
+    assert_eq!(MODULES.len(), 77);
     assert_eq!(
         modules,
         MODULES

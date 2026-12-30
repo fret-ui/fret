@@ -2767,6 +2767,8 @@ impl UiTree {
             let seat = self.event_seat();
             if self.focused_for_seat(seat).is_some_and(|id| self.can_interact_for_seat(root, seat, id, Interaction::Pointer)) {
                 self.blur_for_pointer_hit(root, seat, pointer_target);
+            } else if self.focused_for_seat(seat).is_none() {
+                self.cancel_parked_logical_focus_on_pointer_blur(root, seat);
             }
         };
         fn activation_owner(&self, path: &[NodeId]) -> Option<NodeId> = path.iter().copied()

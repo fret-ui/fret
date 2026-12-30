@@ -32,6 +32,7 @@ mod resource;
 pub mod runtime;
 pub mod semantics;
 pub use debug_origin::{NodeDebugOrigin, NodeSourceMap};
+pub use semantics::SemanticsActions;
 mod spatial;
 mod state;
 pub mod surface;

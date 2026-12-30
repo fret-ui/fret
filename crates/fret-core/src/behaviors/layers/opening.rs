@@ -1083,7 +1083,9 @@ impl UiTree {
         let seats: SmallVec<[_; 1]> = self
             .focus_seats()
             .filter(|&seat| {
-                let target = self.seat_scope_target(surface, seat);
+                let target = self
+                    .parked_focus_owner(surface, seat)
+                    .or_else(|| self.seat_scope_target(surface, seat));
                 let in_extent = !local
                     || target.is_some_and(|node| self.layer_matches_mount(layer, Some(node)))
                     || target.is_none()
@@ -1241,6 +1243,7 @@ impl UiTree {
         }
         self.layers_changed(id);
         if layer.kind == LayerKind::Modal {
+            self.cancel_occluded_logical_focus(surface, layer);
             self.revoke_blocked_dismissals(surface);
         }
         if (trapping || layer.block_shortcuts) && !layer.is_passive_menu() {

@@ -415,7 +415,7 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
         let standalone = (
             package_fixtures::fixture(
                 r#"@fret(1)
-import { DateField, KbdSequence, RadioGroup, ScrollArea, Tooltip, TooltipProvider, VirtualList, light } from "@fret_ui/app"
+import { DateField, KbdSequence, RadioGroup, ScrollArea, Tooltip, TooltipProvider, VirtualGrid, VirtualList, light } from "@fret_ui/app"
 
 export component Story() {
     state selected: RowKey? = 1u64
@@ -431,6 +431,9 @@ export component Story() {
         })
         ScrollArea(w: 120px, h: 80px) {
             fill { text("Scrollable content", h: 160px) }
+        }
+        VirtualGrid::<String>(adapter: null, label: "Available cells", h: 96dp) {
+            fill cell(row: r, col: c) { text(f"{r}/{c}", selectable: false) }
         }
         VirtualList::<String>(adapter: null, label: "Dynamic virtual rows", empty: true, w: 120px, h: 80px)
         TooltipProvider(delay_ms: 80, skip_delay_ms: 220) {

@@ -44,6 +44,28 @@ export component App(adapter: VirtualAdapter<Int>, step: Length = 1.5rem, height
 }
 
 #[test]
+fn fixed_virtual_row_extent_checks_grid_rows_and_cell_fills() {
+    let source = r#"
+component VirtualGrid<T>(adapter: VirtualAdapter<T>, row_extent: Length) {
+    scroll_view(w: 100%, h: 120dp, axis: .both) {
+        for cell, (r, c) in @virtual(adapter, row_extent: row_extent, col_extent: 80dp) {
+            slot cell(row: r, col: c)
+        }
+    }
+}
+export component App(adapter: VirtualAdapter<Int>) {
+    VirtualGrid::<Int>(adapter: adapter, row_extent: 2.5rem) {
+        fill cell(row: r, col: c) { frame(h: .fit) { text(f"{r}/{c}") } }
+    }
+}
+"#;
+    let rule = "fixed_virtual_row_extent";
+    expect_warnings(source, rule, 0);
+    expect_warnings(&source.replace("2.5rem", "40dp"), rule, 1);
+    expect_warnings(&source.replace(".fit", "40px"), rule, 1);
+}
+
+#[test]
 fn fixed_virtual_row_extent_checks_virtual_list_estimate_and_item_height() {
     let source = r#"
 component VirtualList<T>(adapter: VirtualAdapter<T>?, estimated_extent: Length = 2.5rem) {

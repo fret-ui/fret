@@ -1509,3 +1509,104 @@ fn check_stationary_hover(mut tree: UiTree, surface: NodeId, container: NodeId) 
     tree.reconcile_active_pointer_hover();
     assert!(tree.pointer_hovers(PointerId::Mouse, outside));
 }
+
+#[test]
+fn modal_opening_cancels_only_occluded_parked_jumps_across_seats() {
+    for global in [false, true] {
+        for left_seat in [SeatId::PRIMARY, SeatId(1)] {
+            let mut tree = UiTree::new();
+            let surface = box_at(&mut tree, None, VIEWPORT, false);
+            let lifetime = Arc::new(());
+            let left = box_at(&mut tree, Some(surface), LEFT, false);
+            let right = box_at(&mut tree, Some(surface), RIGHT, false);
+            let right_seat = if left_seat == SeatId::PRIMARY {
+                SeatId(1)
+            } else {
+                SeatId::PRIMARY
+            };
+            for (owner, seat, rect) in [(left, left_seat, LEFT), (right, right_seat, RIGHT)] {
+                restrict(&mut tree, owner, &lifetime);
+                let row = box_at(&mut tree, Some(owner), rect, true);
+                assert!(tree.set_focus_for_seat(surface, seat, row));
+                tree.request_logical_focus(surface, seat, owner, "far".into())
+                    .unwrap();
+                tree.reset_virtual_subtrees([row]);
+                assert_eq!(tree.focused_for_seat(seat), None);
+                assert!(tree.pending_logical_focus(surface, seat, owner).is_some());
+            }
+            // This idle seat has a separate surface and cannot be cancelled by
+            // the opening's ordinary autofocus on the parent surface.
+            let nested = box_at(&mut tree, Some(left), LEFT, false);
+            let child = box_at(&mut tree, Some(nested), LEFT, true);
+            let nested_seat = SeatId(2);
+            assert!(tree.set_focus_for_seat(nested, nested_seat, child));
+            tree.request_logical_focus(nested, nested_seat, nested, "far".into())
+                .unwrap();
+            tree.reset_virtual_subtrees([child]);
+            assert!(
+                tree.pending_logical_focus(nested, nested_seat, nested)
+                    .is_some()
+            );
+            let dialog = box_at(&mut tree, (!global).then_some(left), LEFT, false);
+            box_at(&mut tree, Some(dialog), LEFT, true);
+            tree.open_presentation(OpenPresentation::surface(surface, modal(dialog)))
+                .unwrap();
+            assert!(tree.close_layer(dialog));
+            assert!(
+                tree.pending_logical_focus(nested, nested_seat, nested)
+                    .is_none()
+            );
+            assert!(
+                tree.pending_logical_focus(surface, left_seat, left)
+                    .is_none()
+            );
+            assert_eq!(
+                tree.pending_logical_focus(surface, right_seat, right)
+                    .is_some(),
+                !global
+            );
+        }
+    }
+}
+
+#[test]
+fn pointer_blur_cancels_an_idle_jump_on_empty_space_or_a_nonfocusable_hit() {
+    use fret_core::layout::{LayoutPass, ViewportMetrics};
+    for hit in [false, true] {
+        let mut tree = UiTree::new();
+        let surface = box_at(&mut tree, None, VIEWPORT, false);
+        let owner = box_at(&mut tree, Some(surface), LEFT, false);
+        let row = box_at(&mut tree, Some(owner), LEFT, true);
+        tree.set_hit_mode(surface, fret_core::HitMode::None)
+            .unwrap();
+        if hit {
+            let panel = box_at(&mut tree, Some(surface), RIGHT, false);
+            tree.set_hit_mode(panel, fret_core::HitMode::Bounds)
+                .unwrap();
+        }
+        let seat = SeatId::PRIMARY;
+        assert!(tree.set_focus_in(surface, row));
+        let request = tree
+            .request_logical_focus(surface, seat, owner, "far".into())
+            .unwrap();
+        tree.reset_virtual_subtrees([row]);
+        assert_eq!(tree.focused(), None);
+        assert!(tree.pending_logical_focus(surface, seat, owner).is_some());
+        let revision = tree.focus_revision_for_seat(seat);
+        let intent = tree.focus_intent_revision_for_seat(seat);
+        assert_eq!(tree.hit_test(surface, RIGHT_PRESS).is_some(), hit);
+        click(&mut tree, surface, RIGHT_PRESS);
+        assert!(tree.pending_logical_focus(surface, seat, owner).is_none());
+        assert_eq!(tree.focus_revision_for_seat(seat), revision + 1);
+        assert_eq!(tree.focus_intent_revision_for_seat(seat), intent + 1);
+        tree.set_logical_focus_item(row, owner, "far".into(), 742);
+        tree.layout(LayoutPass::new(ViewportMetrics::new([240., 140.])));
+        assert!(!tree.complete_logical_focus(
+            surface,
+            seat,
+            request,
+            tree.occupant_id(row).unwrap()
+        ));
+        assert_eq!(tree.focused(), None);
+    }
+}

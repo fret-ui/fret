@@ -77,17 +77,21 @@ impl Occupant {
                 .map(UiValue::I64)
                 .map_err(|_| rom::INVALID)
         };
-        Ok(UiValue::List(
-            [
-                index(column_index)?,
-                UiValue::U64(public_key(column)?),
-                region.name().into(),
-                index(self.row)?,
-                UiValue::U64(public_key(row)?),
-                value.clone(),
-            ]
-            .into(),
-        ))
+        let col_idx = index(column_index)?;
+        let col_key = UiValue::U64(public_key(column)?);
+        let row_idx = index(self.row)?;
+        let row_key = UiValue::U64(public_key(row)?);
+        let region_name: UiValue = region.name().into();
+        let fields = fret_loader::schema::VIRTUAL_CELL_FIELDS.map(|(name, _)| match name {
+            "col_index" => col_idx.clone(),
+            "col_key" => col_key.clone(),
+            "region" => region_name.clone(),
+            "row_index" => row_idx.clone(),
+            "row_key" => row_key.clone(),
+            "value" => value.clone(),
+            _ => unreachable!("VIRTUAL_CELL_FIELDS covered exhaustively"),
+        });
+        Ok(UiValue::List(fields.into()))
     }
 
     pub(super) fn region(&self, budget: WindowBudget) -> Option<VirtualRegion> {

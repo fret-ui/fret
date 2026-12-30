@@ -1462,15 +1462,15 @@ impl UiTree {
 
     /// Focus can narrow the presentation boundary. A surface-wide pick without a
     /// target must never lift a local trap onto a sibling mount or panel.
-    fn focused_boundary(
+    fn scope_boundary_for_anchor(
         &self,
         surface: NodeId,
-        seat: SeatId,
+        anchor: Option<NodeId>,
         target: Option<NodeId>,
         boundary: Option<NodeId>,
         traps: impl Fn(ScopePolicy) -> bool,
     ) -> Option<NodeId> {
-        let focused = self.focused_for_seat(seat)?;
+        let focused = anchor?;
         if !self.anchor_presents_on(surface, focused)
             || !self.is_available(focused)
             || !self.interaction_mount_live(focused)
@@ -1499,11 +1499,20 @@ impl UiTree {
         seat: SeatId,
         target: Option<NodeId>,
     ) -> Option<NodeId> {
+        self.focus_boundary_at(surface, self.focused_for_seat(seat), target)
+    }
+
+    pub(super) fn focus_boundary_at(
+        &self,
+        surface: NodeId,
+        anchor: Option<NodeId>,
+        target: Option<NodeId>,
+    ) -> Option<NodeId> {
         if !self.is_available(surface) {
             return None;
         }
         let layer = self.keyboard_layer_after_close(surface, target, &[]);
-        self.focused_boundary(surface, seat, target, layer, |policy| policy.traps_tab)
+        self.scope_boundary_for_anchor(surface, anchor, target, layer, |policy| policy.traps_tab)
             .or(layer)
     }
 
@@ -1538,9 +1547,13 @@ impl UiTree {
             return (None, None);
         }
         let trap = self
-            .focused_boundary(surface, seat, target, layer.map(|l| l.root), |policy| {
-                policy.pointer
-            })
+            .scope_boundary_for_anchor(
+                surface,
+                self.focused_for_seat(seat),
+                target,
+                layer.map(|l| l.root),
+                |policy| policy.pointer,
+            )
             .or_else(|| {
                 layer
                     .filter(|l| self.focus_scope_policy(l.root).pointer)

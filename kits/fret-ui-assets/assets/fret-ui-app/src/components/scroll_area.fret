@@ -61,12 +61,12 @@ export(package) component ScrollEdgeFade(vertical: Bool = true, ...root: Props<L
     }
 }
 
-skin ScrollTrackSkin {
+export(package) skin ScrollTrackSkin {
     radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill())
     when .hover { bg: $AppTokens.control.scroll_track_hover }
 }
 
-skin ScrollThumbSkin {
+export(package) skin ScrollThumbSkin {
     ...FocusOutlineSkin
     bg: $AppTokens.text.muted
     radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill())

@@ -18,6 +18,8 @@ mod app_inputs;
 mod app_navigation;
 #[path = "registries/app_patterns.rs"]
 mod app_patterns;
+#[path = "registries/app_virtual_grid.rs"]
+mod app_virtual_grid;
 #[path = "registries/catalog.rs"]
 mod catalog;
 #[path = "registries/component_behavior/mod.rs"]

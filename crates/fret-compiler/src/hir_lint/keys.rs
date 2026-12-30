@@ -119,25 +119,30 @@ impl Walk<'_> {
     ) {
         let b = self.b;
         let Some(c) = callee else { return };
-        if !c.parameters.contains_key("estimated_extent")
-            || !r.universe.body(c.owner).is_some_and(|(_, _, body)| {
-                body.attachments().values().iter().any(|a| {
-                    a.kind == AttachmentKind::Directive(fret_syntax::BuiltinDirective::Virtual)
-                })
+        let (extent, slot) = if c.parameters.contains_key("row_extent") {
+            ("row_extent", "cell")
+        } else if c.parameters.contains_key("estimated_extent") {
+            ("estimated_extent", "item")
+        } else {
+            return;
+        };
+        if !r.universe.body(c.owner).is_some_and(|(_, _, body)| {
+            body.attachments().values().iter().any(|a| {
+                a.kind == AttachmentKind::Directive(fret_syntax::BuiltinDirective::Virtual)
             })
-            || sema::component::node_prop_expr(b, n, "orientation")
-                .and_then(|e| sema::dot_member_name(b, e))
-                == Some("Horizontal")
+        }) || sema::component::node_prop_expr(b, n, "orientation")
+            .and_then(|e| sema::dot_member_name(b, e))
+            == Some("Horizontal")
         {
             return;
         }
         let mut sites = Vec::new();
-        sites.extend(sema::component::node_prop_expr(b, n, "estimated_extent"));
+        sites.extend(sema::component::node_prop_expr(b, n, extent));
         let mut stack = vec![n.children];
         while let Some(a) = stack.pop() {
             for &s in b.block(a).unwrap_or_default() {
                 match s {
-                    HirStmt::Control(Control::Fill(_), a) if block_name(b, a) != Some("item") => {}
+                    HirStmt::Control(Control::Fill(_), a) if block_name(b, a) != Some(slot) => {}
                     HirStmt::Control(_, a) => stack.push(a),
                     HirStmt::Node(h) => {
                         if let Some(child) = b.nodes().get(h)

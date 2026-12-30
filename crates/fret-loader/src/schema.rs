@@ -3320,9 +3320,44 @@ pub fn valid_motion_curve(slots: &[(u16, Option<u64>)]) -> bool {
     }
 }
 
+/// Canonical field kind in the built-in 2D `@virtual` `VirtualCell<T>` record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VirtualCellFieldKind {
+    /// Zero-based row or column index (`Int`).
+    Int,
+    /// Stable public row or column key (`RowKey` / `u64`).
+    RowKey,
+    /// Band region name (`"corner"`, `"column_header"`, `"row_header"`, `"body"`).
+    Region,
+    /// Generic cell payload (`T`).
+    Payload,
+}
+
+/// Canonical alphabetically ordered fields of the built-in `VirtualCell<T>` record.
+///
+/// Shared as the single source of truth across Sema, compiler ABI lowering,
+/// `fret-data` type tables, and runtime 2D virtual cell projection.
+pub const VIRTUAL_CELL_FIELDS: [(&str, VirtualCellFieldKind); 6] = [
+    ("col_index", VirtualCellFieldKind::Int),
+    ("col_key", VirtualCellFieldKind::RowKey),
+    ("region", VirtualCellFieldKind::Region),
+    ("row_index", VirtualCellFieldKind::Int),
+    ("row_key", VirtualCellFieldKind::RowKey),
+    ("value", VirtualCellFieldKind::Payload),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_cell_fields_are_strictly_sorted() {
+        assert!(
+            VIRTUAL_CELL_FIELDS
+                .windows(2)
+                .all(|w| matches!(w, [a, b] if a.0 < b.0))
+        );
+    }
 
     #[test]
     fn host_domains_reject_incompatible_wire_values() {

@@ -37,6 +37,7 @@ pub use fret_core::input::{
     ArenaCandidateId, DragAxis, GestureAdmissionError, GestureDelivery, GestureEvent,
     GestureEvents, GestureId, GestureSpec, PointerSequenceKey,
 };
+pub use fret_core::semantics::SemanticsActions;
 pub use fret_core::{
     ChangeReason, ControlledValue, CoreEditProposal, EditSession, FrameClockSample, FrameStage,
     ItemEligibility, OccupantEpoch, OccupantId, RoutingVerdict, SeatSelectionCursor,
@@ -45,10 +46,12 @@ pub use fret_core::{
 };
 pub use fret_data::WriterAuthority;
 pub use fret_data::patch::{
-    KeyedVecAdapter, VirtualAdapterError, VirtualAdapterSnapshot, VirtualAdapters,
-    VirtualAxis as VirtualWindowAxis, VirtualAxisSize, VirtualAxisWindow, VirtualCell,
-    VirtualItemKey, VirtualKeyLease, VirtualKeyOracle, VirtualReadingAnchor, VirtualRegion,
-    VirtualRevision, VirtualRowLease, VirtualRowSize, VirtualWindowItem, VirtualWindowSnapshot,
+    GuardedRowAction, GuardedVirtualDrop, KeyedVecAdapter, RowPoolTemplate, SlotId, SlotToken,
+    VirtualAdapterError, VirtualAdapterSnapshot, VirtualAdapters, VirtualAxis as VirtualWindowAxis,
+    VirtualAxisSize, VirtualAxisWindow, VirtualCell, VirtualFieldSource, VirtualItemKey,
+    VirtualKeyLease, VirtualKeyOracle, VirtualReadingAnchor, VirtualRegion, VirtualRevision,
+    VirtualRowLease, VirtualRowPool, VirtualRowPoolError, VirtualRowSize, VirtualViewportSummary,
+    VirtualWindowItem, VirtualWindowSnapshot, VirtualWriteScope,
 };
 pub use fret_data::schema::{ControlAttachError, ControlAttachErrorKind};
 pub use fuzzy::{CommandMatcher, DefaultCommandMatcher, FuzzyMatch, fuzzy_match};

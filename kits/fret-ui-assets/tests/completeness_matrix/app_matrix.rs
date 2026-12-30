@@ -88,7 +88,7 @@ import {
     CommandSeparator, ConfirmDialog, DataGrid, Drawer, FieldGroup, Frame, FramePanel, KbdSequence,
     ListRow, PageHeader, PasswordInput, RadioGroup, RadioGroupIndicator, RadioGroupItem,
     RadioGroupRoot, SettingsRow, Sheet, Slider, Submenu, TextArea,
-    ToggleGroup, Toolbar, Tooltip, TooltipProvider, VirtualList, light,
+    ToggleGroup, Toolbar, Tooltip, TooltipProvider, VirtualGrid, VirtualList, light,
 } from "@fret_ui/app"
 import { Gallery } from "@fret_ui/app/gallery"
 
@@ -178,6 +178,9 @@ export component CoreExtras() {
                 }
                 CommandSeparator()
             }
+        }
+        VirtualGrid::<String>(adapter: null, label: "Available cells", h: 96dp) {
+            fill cell(row: r, col: c) { text(f"{r}/{c}", selectable: false) }
         }
         VirtualList::<String>(adapter: null, label: "Dynamic virtual rows", empty: true, h: 96dp)
         KbdSequence(strokes: ["Primary+K", "Primary+S"], active_prefix: "Primary+K")

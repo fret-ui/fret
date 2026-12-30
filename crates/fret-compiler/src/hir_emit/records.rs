@@ -3612,8 +3612,9 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
             .and_then(|a| b.attachments().get(a))
             .and_then(|a| a.args.get(b.args()))
             .is_some_and(|args| {
-                args.iter()
-                    .any(|arg| matches!(arg,HirArg::Named(k,_) if b.text(*k)==Some("row_extent")))
+                args.iter().any(|arg| {
+                    matches!(arg, HirArg::Named(k, _) if matches!(b.text(*k), Some("row_extent" | "col_extent")))
+                })
             });
         let elem = self.image.types.list_elem(list.ty).ok_or(INVALID)?;
         let (elem, index_ty) = if grid {

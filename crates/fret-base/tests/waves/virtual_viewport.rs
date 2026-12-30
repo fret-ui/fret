@@ -150,6 +150,11 @@ fn far_jump_survives_recycling_the_focused_pool_slot() {
         project(&mut tree, &mut pool, 0);
         let first = pool.slot_token(&0).unwrap().occupant();
         assert!(tree.set_focus_in(surface, first.node));
+        let other = SeatId(7);
+        assert!(tree.set_focus_for_seat(surface, other, first.node));
+        let other_request = tree
+            .request_logical_focus(surface, other, owner, "7421".into())
+            .unwrap();
         let request = tree
             .request_logical_focus(surface, seat, owner, "7420".into())
             .unwrap();
@@ -169,6 +174,19 @@ fn far_jump_survives_recycling_the_focused_pool_slot() {
         assert!(tree.complete_logical_focus(surface, seat, request, target));
         assert_eq!(tree.focused(), Some(target.node));
         assert!(tree.pending_logical_focus(surface, seat, owner).is_none());
+        assert_eq!(
+            tree.focused_for_seat(other),
+            (focus_mode == FocusMode::All).then_some(owner)
+        );
+        assert_eq!(
+            tree.pending_logical_focus(surface, other, owner),
+            Some((other_request, "7421"))
+        );
+        assert!(!tree.complete_logical_focus(surface, other, other_request, target));
+        let second = pool.slot_token(&7421).unwrap().occupant();
+        assert!(tree.complete_logical_focus(surface, other, other_request, second));
+        assert_eq!(tree.focused_for_seat(other), Some(second.node));
+        assert_eq!(tree.focused(), Some(target.node));
     }
 }
 

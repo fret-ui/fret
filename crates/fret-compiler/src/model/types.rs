@@ -542,19 +542,21 @@ impl Types {
         )
     }
     pub(crate) fn virtual_cell(&mut self, payload: Ty) -> Result<Ty, TypeError> {
+        use fret_loader::schema::{VIRTUAL_CELL_FIELDS, VirtualCellFieldKind as Kind};
         self.anonymous(
             NominalTypeKind::Struct,
-            [
-                ("col_index", TY_INT_ID),
-                ("col_key", TY_U64_ID),
-                ("region", TY_STRING_ID),
-                ("row_index", TY_INT_ID),
-                ("row_key", TY_U64_ID),
-                ("value", payload),
-            ]
-            .into_iter()
-            .map(|(name, ty)| (name.to_owned(), ty))
-            .collect(),
+            VIRTUAL_CELL_FIELDS
+                .iter()
+                .map(|&(name, kind)| {
+                    let ty = match kind {
+                        Kind::Int => TY_INT_ID,
+                        Kind::RowKey => TY_U64_ID,
+                        Kind::Region => TY_STRING_ID,
+                        Kind::Payload => payload,
+                    };
+                    (name.to_owned(), ty)
+                })
+                .collect(),
         )
     }
 

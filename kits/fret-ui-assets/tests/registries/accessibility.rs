@@ -799,3 +799,161 @@ export component Main() {
         "DateField label should remain non-selectable"
     );
 }
+
+#[test]
+fn virtual_reveal_resolves_an_offscreen_accesskit_key_before_rebinding_focus() {
+    use fret_a11y::{ActionResult, VirtualItem, VirtualViewport, accesskit::ActionRequest};
+    use fret_base::{NodePool, PoolChange, SemanticsActions};
+    use fret_core::{
+        FocusMode, NodeKind, NodeStyle, SeatId, UiTree, layout::Length, semantics::SemanticsNode,
+    };
+
+    let mut tree = UiTree::new();
+    let owner = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(160.);
+            s.height = Length::Px(40.);
+            s.focus_mode = FocusMode::All;
+        }),
+    );
+    let mut semantics = SemanticsNode::new(SemanticsRole::ListBox);
+    semantics.actions = fret_core::SemanticsActions::REVEAL_VIRTUAL;
+    tree.node_mut(owner)
+        .unwrap()
+        .set_semantics(Some(semantics))
+        .unwrap();
+    let mut ui = FretTester::new(tree, DataStore::new(), owner, (160., 40.));
+    let mut pool = NodePool::<usize>::default();
+    let mut bind = |ui: &mut FretTester, index: usize| {
+        pool.reconcile(&mut ui.tree, [index], |tree, change| {
+            if let PoolChange::Bind {
+                node,
+                key,
+                previous,
+            } = change
+            {
+                if previous.is_none() {
+                    tree.append_child(owner, node).unwrap();
+                    tree.set_control_focus_mode(node, Some(FocusMode::All));
+                }
+                tree.node_mut(node)
+                    .unwrap()
+                    .set_semantics(Some(SemanticsNode::new(SemanticsRole::Row)))
+                    .unwrap();
+                tree.set_logical_focus_item(node, owner, key.to_string().into(), *key);
+            }
+        });
+        ui.layout();
+        pool.slot_token(&index).unwrap().occupant()
+    };
+    let old = bind(&mut ui, 0);
+    assert!(ui.tree.set_focus_in(owner, old.node));
+    let mut bridge = bridge();
+    let publish = |bridge: &mut Accessibility, ui: &FretTester, index, node| {
+        bridge.set_virtual_viewport(
+            &ui.tree,
+            VirtualViewport {
+                container: owner,
+                total_count: 1000,
+                visible: index..index + 1,
+                fixed_nodes: &[],
+                a11y_focused_item: None,
+            },
+            |i| {
+                Some(VirtualItem::new(
+                    i.to_string(),
+                    (i == index).then_some(node),
+                ))
+            },
+        );
+        project(bridge, ui)
+    };
+    let update = publish(&mut bridge, &ui, 0, old.node);
+    let offscreen = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.position_in_set() == Some(8))
+        .unwrap()
+        .0;
+    let mut index = None;
+    for action in [Action::ScrollIntoView, Action::Focus] {
+        let ActionResult::RevealVirtual(reveal) = bridge.action(
+            &mut ui.tree,
+            ActionRequest {
+                action,
+                target_node: offscreen,
+                target_tree: TreeId::ROOT,
+                data: None,
+            },
+        ) else {
+            panic!("expected a reveal for an unrealized item")
+        };
+        assert_eq!((reveal.container, reveal.action), (owner, action));
+        assert!(ui.tree.semantic_action_allowed(
+            owner,
+            reveal.container,
+            SemanticsActions::REVEAL_VIRTUAL
+        ));
+        let key = bridge.virtual_reveal_key(&ui.tree, reveal).unwrap();
+        index = Some(key.parse::<usize>().unwrap());
+        assert_eq!(ui.tree.focused(), Some(old.node));
+    }
+    let index = index.unwrap();
+    assert_eq!(index, 8);
+    let request = ui
+        .tree
+        .request_logical_focus(owner, SeatId::PRIMARY, owner, index.to_string().into())
+        .unwrap();
+    let new = bind(&mut ui, index);
+    assert_eq!(old.node, new.node);
+    assert!(!old.is_live_in(&ui.tree));
+    assert!(
+        ui.tree
+            .complete_logical_focus(owner, SeatId::PRIMARY, request, new)
+    );
+    let update = publish(&mut bridge, &ui, index, new.node);
+    assert_eq!(update.focus, offscreen);
+    assert_eq!(access_id(&bridge, new.node), offscreen);
+}
+
+#[test]
+fn virtual_reveal_rejects_disabled_secret_and_modal_occluded_owners() {
+    use fret_base::SemanticsActions;
+    use fret_core::{
+        NodeKind, NodeStyle, PseudoState, UiTree,
+        behaviors::{Layer, LayerKind, OpenPresentation},
+        semantics::{SemanticsFlags, SemanticsNode},
+    };
+    let mut tree = UiTree::new();
+    let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let owner = tree
+        .spawn_child(surface, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let reveal = SemanticsActions::REVEAL_VIRTUAL;
+    let publish = |tree: &mut UiTree, secret| {
+        let mut node = SemanticsNode::new(SemanticsRole::ListBox);
+        node.actions = reveal;
+        node.flags.set(SemanticsFlags::SECRET, secret);
+        tree.node_mut(owner)
+            .unwrap()
+            .set_semantics(Some(node))
+            .unwrap();
+    };
+    publish(&mut tree, false);
+    assert!(tree.semantic_action_allowed(surface, owner, reveal));
+    tree.set_pseudo_state(owner, PseudoState::DISABLED, true);
+    assert!(!tree.semantic_action_allowed(surface, owner, reveal));
+    tree.set_pseudo_state(owner, PseudoState::DISABLED, false);
+    publish(&mut tree, true);
+    assert!(!tree.semantic_action_allowed(surface, owner, reveal));
+    publish(&mut tree, false);
+    assert!(tree.semantic_action_allowed(surface, owner, reveal));
+    let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.open_presentation(OpenPresentation::surface(
+        surface,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
+    assert!(!tree.semantic_action_allowed(surface, owner, reveal));
+}

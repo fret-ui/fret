@@ -1,4 +1,4 @@
-// fret-story {"schema": 1, "title": "Windowed option lists", "symbols": ["Combobox", "Autocomplete", "Select", "CommandPalette", "VirtualList"], "viewport": [480, 420]}
+// fret-story {"schema": 1, "title": "Windowed option lists", "symbols": ["Combobox", "Autocomplete", "Select", "CommandPalette", "VirtualList", "VirtualGrid"], "viewport": [480, 420]}
 @fret(1)
 @story("app.virtual_collections")
 
@@ -90,6 +90,17 @@ export component Story() {
             h: 120dp,
         ) {
             fill item(item: item, index: _index) {
+                text(item.label)
+            }
+        }
+        app::VirtualGrid::<app::ChoiceItem>(
+            adapter: null,
+            label: "Dynamic virtual grid",
+            empty: true,
+            empty_label: "Attach adapter to stream cells",
+            h: 120dp,
+        ) {
+            fill cell(item: item, row: _row, col: _col) {
                 text(item.label)
             }
         }

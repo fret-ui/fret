@@ -730,8 +730,38 @@ export component ScopedGridHints(
         }
         scroll_view(w: 200dp, h: 120dp, axis: .both) {
             for cell, (r, c) in @virtual(adapter, row_extent: 24dp, col_extent: 48dp, rows: 8, cols: 4) {
-                text(f"{cell.value}:{r}:{c}:{cell.row_key}:{cell.col_key}:{cell.region}")
+                text(f"{cell.value}:{r}:{c}:{cell.row_key}:{cell.col_key}:{cell.region}:{cell.row_index}:{cell.col_index}")
             }
+        }
+    }
+}
+"#));
+
+    let bad_virtual_cell_field = app(r#"struct Choice { label: String }
+extern readonly cells: VirtualAdapter<Choice>
+export component BadVirtualCellField() {
+    scroll_view(w: 200dp, h: 120dp, axis: .both) {
+        for cell, (r, c) in @virtual(cells, row_extent: 24dp, col_extent: 48dp, rows: 4, cols: 4) {
+            text(cell.label)
+        }
+    }
+}
+"#);
+    assert!(
+        !bad_virtual_cell_field.diagnostics.is_empty()
+            && !bad_virtual_cell_field
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E608"),
+        "invalid 2D virtual cell field must fail in Sema rather than emitting E608: {:?}",
+        bad_virtual_cell_field.diagnostics
+    );
+    clean(&app(r#"struct Choice { label: String }
+extern readonly cells: VirtualAdapter<Choice>
+export component GoodVirtualCellPayload() {
+    scroll_view(w: 200dp, h: 120dp, axis: .both) {
+        for cell, (r, c) in @virtual(cells, row_extent: 24dp, col_extent: 48dp, rows: 4, cols: 4) {
+            text(f"{cell.value.label}:{cell.row_index}:{cell.col_index}:{r}:{c}")
         }
     }
 }

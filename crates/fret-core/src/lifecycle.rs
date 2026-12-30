@@ -71,6 +71,7 @@ impl UiTree {
             | Transition::NodeRemoved(root) => {
                 match transition {
                     Transition::NodeRemoved(_) => {
+                        self.park_logical_focus(std::iter::once(root), false);
                         self.capture_removed_shared_elements(&[root]);
                         self.retire_unmounted_captures(root);
                     }
@@ -122,6 +123,7 @@ impl UiTree {
                 for &root in roots {
                     self.retire_unmounted_captures(root);
                 }
+                self.park_logical_focus(roots.iter().copied(), false);
                 self.retire_subtrees(roots, false);
             }
             Transition::NodeReparented {

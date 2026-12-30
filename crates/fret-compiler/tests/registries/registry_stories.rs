@@ -621,6 +621,7 @@ const STORIES: [Story; 42] = [
             "Select",
             "CommandPalette",
             "VirtualList",
+            "VirtualGrid",
         ],
         viewport: [480, 420],
         fixture: None,

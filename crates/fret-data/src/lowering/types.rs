@@ -390,6 +390,7 @@ impl Linker {
     }
 
     fn virtual_cell(&mut self, value: TypeId) -> TypeId {
+        use fret_loader::schema::{VIRTUAL_CELL_FIELDS, VirtualCellFieldKind as Kind};
         if let Some(&cell) = self.cells.get(&value) {
             return cell;
         }
@@ -400,17 +401,18 @@ impl Linker {
         self.graph.nominal.push((
             "VirtualCell".into(),
             Members::Struct(
-                [
-                    ("row_key", key),
-                    ("col_key", key),
-                    ("row_index", index_ty),
-                    ("col_index", index_ty),
-                    ("region", region),
-                    ("value", value),
-                ]
-                .into_iter()
-                .map(|(name, ty)| (name.into(), ty, true))
-                .collect(),
+                VIRTUAL_CELL_FIELDS
+                    .iter()
+                    .map(|&(name, kind)| {
+                        let ty = match kind {
+                            Kind::Int => index_ty,
+                            Kind::RowKey => key,
+                            Kind::Region => region,
+                            Kind::Payload => value,
+                        };
+                        (name.into(), ty, true)
+                    })
+                    .collect(),
             ),
         ));
         let cell = self.intern(Type::Nominal(index));

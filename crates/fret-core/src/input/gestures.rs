@@ -1171,6 +1171,7 @@ impl UiTree {
         };
         if changed {
             if !active {
+                self.cancel_inactive_window_jumps();
                 self.input
                     .gestures
                     .modifiers

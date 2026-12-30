@@ -187,6 +187,7 @@ struct LogicalFocusRequest {
     id: u64,
     key: SmolStr,
     origin: LogicalFocusOrigin,
+    parked: bool,
 }
 
 /// Stable identity and position of a row that may be recycled by a virtual collection.
@@ -589,8 +590,8 @@ impl UiTree {
         }
     }
 
-    /// Requests a logical row without moving focus. Keep the initiating focus live or
-    /// recycle its slot through [`Self::reset_virtual_subtrees`]. Complete the request
+    /// Requests a logical row without moving focus. Retiring a focused descendant
+    /// parks focus on its owner when possible. Complete the request
     /// with the newly bound occupant via [`Self::complete_logical_focus`].
     /// A new request supersedes the previous request for this seat.
     pub fn request_logical_focus(
@@ -604,9 +605,15 @@ impl UiTree {
         origin.focus?;
         let id = crate::tree::next_identity();
         self.cancel_nav_continuation(surface, seat);
-        self.focus
-            .logical_requests
-            .insert(seat, LogicalFocusRequest { id, key, origin });
+        self.focus.logical_requests.insert(
+            seat,
+            LogicalFocusRequest {
+                id,
+                key,
+                origin,
+                parked: false,
+            },
+        );
         self.request_anim_frame(surface);
         Some(id)
     }
@@ -619,7 +626,7 @@ impl UiTree {
         owner: NodeId,
     ) -> Option<(u64, &str)> {
         let request = self.focus.logical_requests.get(&seat)?;
-        (self.logical_focus_origin(surface, seat, owner).as_ref() == Some(&request.origin))
+        self.logical_request_current(surface, seat, owner, request)
             .then_some((request.id, request.key.as_str()))
     }
 
@@ -657,11 +664,7 @@ impl UiTree {
             return false;
         };
         let owner = pending.origin.owner;
-        if self
-            .logical_focus_origin(surface, seat, owner.node)
-            .as_ref()
-            != Some(&pending.origin)
-        {
+        if !self.logical_request_current(surface, seat, owner.node, pending) {
             self.focus.logical_requests.remove(&seat);
             return false;
         }
@@ -673,12 +676,70 @@ impl UiTree {
         {
             return false;
         }
-        if self.navigate_focus_for_seat(surface, seat, occupant.node) {
-            self.focus.logical_requests.remove(&seat);
-            true
-        } else {
-            false
+        self.navigate_focus_for_seat(surface, seat, occupant.node)
+    }
+
+    // Check credentials while the barrier is present. Closing it must not
+    // revive an earlier intent, even for seats with no physical focus.
+    fn retain_logical_focus_requests(
+        &mut self,
+        keep: impl Fn(&Self, SeatId, &LogicalFocusRequest) -> bool,
+    ) {
+        if self.focus.logical_requests.is_empty() {
+            return;
         }
+        let mut requests = std::mem::take(&mut self.focus.logical_requests);
+        requests.retain(|&seat, request| keep(self, seat, request));
+        self.focus.logical_requests = requests;
+    }
+
+    pub(crate) fn cancel_inactive_window_jumps(&mut self) {
+        self.retain_logical_focus_requests(|tree, _, request| {
+            tree.window_has_focus(request.origin.surface.node)
+        });
+    }
+
+    pub(super) fn cancel_occluded_logical_focus(&mut self, surface: NodeId, layer: super::Layer) {
+        self.retain_logical_focus_requests(|tree, _, request| {
+            let owner = request.origin.owner.node;
+            let root = request.origin.surface.node;
+            // A child surface has its own layer stack. Test the new modal on
+            // the presenting surface, including its mount and portal extent.
+            !tree.surface_ancestors(root).any(|node| node == surface)
+                || !tree.layer_matches_mount(layer, Some(owner))
+                || tree.scope_contains(layer.root, owner)
+        });
+    }
+
+    pub(crate) fn parked_focus_owner(&self, surface: NodeId, seat: SeatId) -> Option<NodeId> {
+        let origin = &self.focus.logical_requests.get(&seat)?.origin;
+        (origin.focus.is_none() && origin.surface.node == surface).then_some(origin.owner.node)
+    }
+
+    pub(crate) fn cancel_parked_logical_focus_on_pointer_blur(
+        &mut self,
+        root: NodeId,
+        seat: SeatId,
+    ) {
+        if let Some(owner) = self.parked_focus_owner(root, seat)
+            && (owner == root
+                || self.can_interact_for_seat(root, seat, owner, Interaction::Pointer))
+        {
+            self.focus.logical_requests.remove(&seat);
+            let focus = self.focus.seats.get_mut(seat);
+            focus.revision = focus.revision.wrapping_add(1);
+            focus.intent_revision = focus.intent_revision.wrapping_add(1);
+        }
+    }
+
+    fn logical_request_current(
+        &self,
+        surface: NodeId,
+        seat: SeatId,
+        owner: NodeId,
+        request: &LogicalFocusRequest,
+    ) -> bool {
+        self.logical_focus_origin(surface, seat, owner).as_ref() == Some(&request.origin)
     }
 
     fn logical_focus_origin(
@@ -695,6 +756,7 @@ impl UiTree {
         {
             return None;
         }
+        let anchor = Some(focus.unwrap_or(owner));
         let opening = |node| self.routed_layer_scope(surface, node).map(|scope| scope.id);
         Some(LogicalFocusOrigin {
             surface: self.occupant_id(surface)?,
@@ -705,7 +767,7 @@ impl UiTree {
             owner: self.occupant_id(owner)?,
             focus_opening: focus.and_then(opening),
             owner_opening: opening(owner),
-            trap: self.focus_trap(surface, seat).map(|node| {
+            trap: self.focus_boundary_at(surface, anchor, anchor).map(|node| {
                 let scope = self
                     .live_scope_at(node, ScopeKind::FocusScope)
                     .map(|scope| scope.id)
@@ -724,45 +786,65 @@ impl UiTree {
         roots: impl IntoIterator<Item = NodeId, IntoIter: Clone>,
     ) {
         let roots = roots.into_iter();
-        if !self.focus.logical_requests.is_empty() {
-            let mut after = None;
-            while let Some((seat, focus)) = self.next_focused_seat(after) {
-                after = Some(seat);
-                let Some(request) = self.focus.logical_requests.get(&seat) else {
-                    continue;
-                };
-                let origin = &request.origin;
-                let surface = origin.surface.node;
-                let owner = origin.owner.node;
-                if focus == owner
-                    || origin.focus_opening != origin.owner_opening
-                    || !self.is_within(focus, owner)
-                    || !roots.clone().any(|root| self.is_within(focus, root))
-                    || roots.clone().any(|root| self.is_within(owner, root))
-                    || self.logical_focus_origin(surface, seat, owner).as_ref() != Some(origin)
-                {
-                    continue;
-                }
-                // Isolate exactly one controlled transition. Normal reset and all later
-                // focus operations must see the request and can invalidate it as usual.
-                let Some(mut request) = self.focus.logical_requests.remove(&seat) else {
-                    continue;
-                };
-                let origin = &mut request.origin;
-                origin.focus = if self.restore_focus_directly(surface, seat, owner) {
-                    Some(origin.owner)
-                } else {
-                    self.focus_in(surface, seat, None, FocusCause::Restored);
-                    None
-                };
-                origin.focus_opening = origin.focus.and(origin.owner_opening);
-                origin.focus_revision = origin.focus_revision.wrapping_add(1);
-                if self.logical_focus_origin(surface, seat, owner).as_ref() == Some(origin) {
-                    self.focus.logical_requests.insert(seat, request);
-                }
+        self.park_logical_focus(roots.clone(), false);
+        self.reset_interactive_subtrees(roots);
+    }
+
+    pub(crate) fn park_logical_focus(
+        &mut self,
+        roots: impl Iterator<Item = NodeId> + Clone,
+        allow_rotated_focus: bool,
+    ) {
+        if self.focus.logical_requests.is_empty() {
+            return;
+        }
+        let mut after = None;
+        while let Some((seat, focus)) = self.next_focused_seat(after) {
+            after = Some(seat);
+            let Some(request) = self.focus.logical_requests.get(&seat) else {
+                continue;
+            };
+            let origin = &request.origin;
+            let surface = origin.surface.node;
+            let owner = origin.owner.node;
+            if request.parked
+                || focus == owner
+                || origin.focus_opening != origin.owner_opening
+                || !roots.clone().any(|root| self.is_within(focus, root))
+                || !self.is_within(focus, owner)
+                || roots.clone().any(|root| self.is_within(owner, root))
+            {
+                continue;
+            }
+            let Some(mut current) = self.logical_focus_origin(surface, seat, owner) else {
+                continue;
+            };
+            // Direct retirement advances this slot's epoch before retiring its focus scope.
+            // All other credentials, including the seat's exact revision, must still match.
+            if allow_rotated_focus && origin.focus.is_some_and(|old| old.node == focus) {
+                current.focus = origin.focus;
+            }
+            if current != *origin {
+                continue;
+            }
+            // Isolate one recovery from the normal cancellation in apply_focus_in.
+            let Some(mut request) = self.focus.logical_requests.remove(&seat) else {
+                continue;
+            };
+            request.parked = true;
+            let origin = &mut request.origin;
+            origin.focus = if self.restore_focus_directly(surface, seat, owner) {
+                Some(origin.owner)
+            } else {
+                self.focus_in(surface, seat, None, FocusCause::Restored);
+                None
+            };
+            origin.focus_opening = origin.focus.and(origin.owner_opening);
+            origin.focus_revision = origin.focus_revision.wrapping_add(1);
+            if self.logical_focus_origin(surface, seat, owner).as_ref() == Some(origin) {
+                self.focus.logical_requests.insert(seat, request);
             }
         }
-        self.reset_interactive_subtrees(roots);
     }
 
     fn request_linked_logical_focus(
@@ -974,6 +1056,10 @@ impl UiTree {
                 rules.scope_return = scope_return;
             }
             self.sync_focus_scope(id, axes);
+            self.retain_logical_focus_requests(|tree, seat, request| {
+                let origin = &request.origin;
+                tree.logical_request_current(origin.surface.node, seat, origin.owner.node, request)
+            });
             self.prune_focus_rules(id);
             if pointer_changed { self.invalidate_pointer_geometry(); }
             if let Some(target) = return_focus {
@@ -1095,6 +1181,7 @@ impl UiTree {
     }
 
     pub(crate) fn retire_focus_scope(&mut self, node: NodeId) {
+        self.park_logical_focus(std::iter::once(node), true);
         if let Some(rules) = self.focus.rules.get_mut(&node)
             && let Some(scope) = rules.scope.take()
         {
@@ -1224,28 +1311,24 @@ impl UiTree {
 
     pub(crate) fn note_seat_surface(&mut self, root: NodeId, seat: SeatId) {
         if self.is_available(root) {
-            let focus = self.focus.seats.get_mut(seat);
-            if focus.target.is_none() {
-                focus.surface = Some(root);
-            }
+            self.set_idle_seat_surface(seat, Some(root));
         }
     }
 
     pub(super) fn restore_idle_seat_surface(&mut self, seat: SeatId, surface: Option<NodeId>) {
         let surface = surface.filter(|&surface| self.is_available(surface));
+        self.set_idle_seat_surface(seat, surface);
+    }
+
+    fn set_idle_seat_surface(&mut self, seat: SeatId, surface: Option<NodeId>) {
         let focus = self.focus.seats.get_mut(seat);
-        if focus.target.is_none() {
+        if focus.target.is_none() && focus.surface != surface {
             focus.surface = surface;
+            self.focus.logical_requests.remove(&seat);
         }
     }
 
     pub(crate) fn sync_focus_surface(&mut self, root: NodeId, seat: SeatId) {
-        // Dispatch synchronizes the seat before reactivating an inactive window.
-        if !self.focus.logical_requests.is_empty() && !self.window_has_focus(root) {
-            let mut requests = std::mem::take(&mut self.focus.logical_requests);
-            requests.retain(|_, request| self.window_has_focus(request.origin.surface.node));
-            self.focus.logical_requests = requests;
-        }
         if let Some(id) = self.focused_for_seat(seat)
             && self.focus_surface(seat) != Some(root)
             && (self.is_within(id, root) || self.layers.surface(self.routed_root(id)) == Some(root))
@@ -1450,9 +1533,7 @@ impl UiTree {
                 .continuations
                 .retain(|&(_, owner), _| owner != seat);
         }
-        if changed || surface_changed || id.is_none() || cause != FocusCause::Navigated {
-            self.focus.logical_requests.remove(&seat);
-        }
+        self.focus.logical_requests.remove(&seat);
         if changed || matches!(cause, FocusCause::Programmatic | FocusCause::Accessibility) {
             focus.revision = focus.revision.wrapping_add(1);
             if cause != FocusCause::Restored {
@@ -2454,6 +2535,287 @@ mod tests {
             NodeStyle::default().with(|style| style.focus_mode = FocusMode::All),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn logical_jump_survives_only_internal_retirement() {
+        use crate::{
+            InputEvent, OpenPresentation,
+            layout::{LayoutPass, ViewportMetrics},
+        };
+        #[derive(Debug, Clone, Copy)]
+        enum Event {
+            Rotate,
+            RotateParent,
+            Remove,
+            Batch,
+            AllChildren,
+            Reselect,
+            Hidden,
+            Disabled,
+            AriaHidden,
+            Sibling,
+            Outside,
+            Clear,
+            Modal,
+            Trap,
+            Blur,
+            Seat,
+            Owner,
+            Unmount,
+            Suspend,
+            Surface,
+        }
+        use Event::*;
+        for event in [
+            Rotate,
+            RotateParent,
+            Remove,
+            Batch,
+            AllChildren,
+            Reselect,
+            Hidden,
+            Disabled,
+            AriaHidden,
+            Sibling,
+            Outside,
+            Clear,
+            Modal,
+            Trap,
+            Blur,
+            Seat,
+            Owner,
+            Unmount,
+            Suspend,
+            Surface,
+        ] {
+            let mut tree = UiTree::new();
+            let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+            let owner = focusable(&mut tree, surface);
+            if matches!(event, Surface) {
+                tree.set_control_focus_mode(owner, Some(FocusMode::None));
+            }
+            let row = focusable(&mut tree, owner);
+            let child = focusable(&mut tree, row);
+            let sibling = focusable(&mut tree, owner);
+            let outside = focusable(&mut tree, surface);
+            let seat = SeatId::PRIMARY;
+            assert!(tree.set_focus_in(surface, child));
+            let request = tree
+                .request_logical_focus(surface, seat, owner, "far".into())
+                .unwrap();
+            match event {
+                Rotate => {
+                    tree.retire_occupant(child).unwrap();
+                }
+                RotateParent => {
+                    tree.retire_occupant(row).unwrap();
+                }
+                Remove => assert!(tree.remove_subtree(row)),
+                Batch => tree.remove_child_subtrees(owner, &[row, sibling]).unwrap(),
+                AllChildren => assert_eq!(tree.remove_children(owner).unwrap(), 2),
+                Hidden => tree
+                    .node_mut(row)
+                    .unwrap()
+                    .edit_style(|style| style.display = Display::None)
+                    .unwrap(),
+                Disabled => tree.set_pseudo_state(row, PseudoState::DISABLED, true),
+                AriaHidden => {
+                    assert!(tree.set_aria_hidden(row, true));
+                }
+                Suspend => tree.suspend_input(row),
+                _ => {
+                    tree.reset_virtual_subtrees([row]);
+                    tree.retire_reset_occupant(row).unwrap();
+                    assert!(tree.pending_logical_focus(surface, seat, owner).is_some());
+                }
+            }
+            match event {
+                Reselect => assert!(tree.navigate_focus_for_seat(surface, seat, owner)),
+                Sibling => assert!(tree.navigate_focus_for_seat(surface, seat, sibling)),
+                Outside => assert!(tree.set_focus_in(surface, outside)),
+                Clear => tree.clear_focus_for_seat(seat),
+                Modal => {
+                    let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
+                    focusable(&mut tree, modal);
+                    tree.open_presentation(OpenPresentation::surface(
+                        surface,
+                        Layer::new(modal, LayerKind::Modal),
+                    ))
+                    .unwrap();
+                    assert!(tree.close_layer(modal));
+                }
+                Trap => {
+                    tree.set_focus_scope(
+                        owner,
+                        Some(FocusScope {
+                            trap: true,
+                            ..Default::default()
+                        }),
+                    );
+                    tree.set_focus_scope(owner, None);
+                }
+                Blur => {
+                    for active in [false, true] {
+                        let _ = tree.dispatch(
+                            surface,
+                            InputEvent::WindowFocus(active),
+                            Default::default(),
+                        );
+                    }
+                }
+                Seat => {
+                    tree.retire_input_seat(seat);
+                }
+                Owner => {
+                    tree.retire_occupant(owner).unwrap();
+                }
+                Unmount => assert!(tree.remove_subtree(owner)),
+                Surface => {
+                    assert_eq!(tree.focused(), None);
+                    let other = tree.spawn(NodeKind::Box, NodeStyle::default());
+                    tree.note_seat_surface(other, seat);
+                    tree.note_seat_surface(surface, seat);
+                }
+                Suspend | Hidden | Disabled | AriaHidden => {
+                    assert_ne!(tree.focused(), Some(child), "{event:?}");
+                    assert!(
+                        !tree.focus.logical_requests.contains_key(&seat),
+                        "{event:?}"
+                    );
+                    tree.remove_child_subtrees(owner, &[row]).unwrap();
+                }
+                Rotate | RotateParent | Remove | Batch | AllChildren => {}
+            }
+            let valid = matches!(event, Rotate | RotateParent | Remove | Batch | AllChildren);
+            assert_eq!(
+                tree.pending_logical_focus(surface, seat, owner).is_some(),
+                valid,
+                "{event:?}"
+            );
+            if valid {
+                assert_eq!(tree.focused(), Some(owner));
+            }
+            let target = if tree.kind(owner).is_some() {
+                focusable(&mut tree, owner)
+            } else {
+                outside
+            };
+            tree.set_logical_focus_item(target, owner, "far".into(), 7420);
+            tree.layout(LayoutPass::new(ViewportMetrics::new([320., 240.])));
+            let before = tree.focused();
+            let occupant = tree.occupant_id(target).unwrap();
+            assert_eq!(
+                tree.complete_logical_focus(surface, seat, request, occupant),
+                valid,
+                "{event:?}"
+            );
+            assert_eq!(tree.focused(), if valid { Some(target) } else { before });
+        }
+    }
+
+    #[test]
+    fn parked_jump_keeps_only_the_same_enclosing_trap() {
+        use crate::{
+            OpenPresentation,
+            layout::{LayoutPass, ViewportMetrics},
+        };
+        #[derive(Debug, Clone, Copy)]
+        enum Barrier {
+            Scope,
+            LocalModal,
+            ReplaceScope,
+            CloseModal,
+            InnerScope,
+        }
+        use Barrier::*;
+        for barrier in [Scope, LocalModal, ReplaceScope, CloseModal, InnerScope] {
+            let mut tree = UiTree::new();
+            let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+            let mount = focusable(&mut tree, surface);
+            let lifetime = std::sync::Arc::new(());
+            tree.set_mount_interaction_limits(mount, std::sync::Arc::downgrade(&lifetime), 1, 1)
+                .unwrap();
+            let boundary = focusable(&mut tree, mount);
+            let owner = focusable(&mut tree, boundary);
+            tree.set_control_focus_mode(owner, Some(FocusMode::None));
+            let row = focusable(&mut tree, owner);
+            let target = focusable(&mut tree, owner);
+            let trap = || {
+                Some(FocusScope {
+                    trap: true,
+                    ..Default::default()
+                })
+            };
+            let open = OpenPresentation::surface(surface, Layer::new(boundary, LayerKind::Modal));
+            match barrier {
+                InnerScope => tree.set_focus_scope(row, trap()),
+                Scope | ReplaceScope => tree.set_focus_scope(boundary, trap()),
+                LocalModal | CloseModal => {
+                    tree.open_presentation(open).unwrap();
+                }
+            }
+            let seat = SeatId::PRIMARY;
+            assert!(tree.set_focus_in(surface, row));
+            let request = tree.request_logical_focus(surface, seat, owner, "far".into());
+            if matches!(barrier, InnerScope) {
+                assert!(request.is_none());
+                continue;
+            }
+            let request = request.unwrap();
+            tree.reset_virtual_subtrees([row]);
+            assert_eq!(tree.focused(), None);
+            assert_eq!(
+                tree.pending_logical_focus(surface, seat, owner),
+                Some((request, "far")),
+                "{barrier:?}"
+            );
+            match barrier {
+                ReplaceScope => {
+                    tree.set_focus_scope(boundary, None);
+                    tree.set_focus_scope(boundary, trap());
+                }
+                CloseModal => {
+                    assert!(tree.close_layer(boundary));
+                }
+                _ => {}
+            }
+            tree.set_logical_focus_item(target, owner, "far".into(), 742);
+            tree.layout(LayoutPass::new(ViewportMetrics::new([320., 240.])));
+            let valid = matches!(barrier, Scope | LocalModal);
+            assert_eq!(
+                tree.complete_logical_focus(
+                    surface,
+                    seat,
+                    request,
+                    tree.occupant_id(target).unwrap()
+                ),
+                valid,
+                "{barrier:?}"
+            );
+            if valid {
+                assert_eq!(tree.focused(), Some(target));
+            }
+        }
+    }
+
+    #[test]
+    fn parked_jump_is_cancelled_at_window_blur_even_without_dispatch() {
+        let mut tree = UiTree::new();
+        let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let owner = focusable(&mut tree, surface);
+        tree.set_control_focus_mode(owner, Some(FocusMode::None));
+        let row = focusable(&mut tree, owner);
+        let seat = SeatId(1);
+        assert!(tree.set_focus_for_seat(surface, seat, row));
+        tree.request_logical_focus(surface, seat, owner, "far".into())
+            .unwrap();
+        tree.reset_virtual_subtrees([row]);
+        assert!(tree.pending_logical_focus(surface, seat, owner).is_some());
+        tree.change_window_focus(surface, false);
+        assert!(!tree.focus.logical_requests.contains_key(&seat));
+        tree.change_window_focus(surface, true);
+        assert!(tree.pending_logical_focus(surface, seat, owner).is_none());
     }
 
     #[test]
