@@ -153,6 +153,42 @@ typedef struct FretAssetDesc {
 typedef struct FretTelemetryIngress FretTelemetryIngress;
 typedef struct FretTelemetryBuffer { float translation[FRET_TELEMETRY_LANES][2]; } FretTelemetryBuffer;
 
+#define FRET_FAST_CHANNEL_DEFAULT_LANES UINT32_C(16)
+#define FRET_FAST_CHANNEL_MAX_LANES UINT32_C(64)
+
+/* Zero-layout presentation targets driven by a session fast channel. */
+enum {
+    FRET_FAST_TARGET_TRANSLATION = 1,      /* [tx, ty] logical px -> Transform2d.translate. */
+    FRET_FAST_TARGET_SCALE = 2,            /* [sx, sy] scale factors -> Transform2d.scale. */
+    FRET_FAST_TARGET_ROTATION = 3,         /* [radians] clockwise -> Transform2d.rotation. */
+    FRET_FAST_TARGET_OPACITY = 4,          /* [opacity] clamped to [0, 1]. */
+    FRET_FAST_TARGET_BACKGROUND_COLOR = 5, /* [r, g, b, a] linear RGBA (alpha clamped to [0, 1]). */
+    FRET_FAST_TARGET_TEXT_COLOR = 6,       /* [r, g, b, a] linear RGBA (alpha clamped to [0, 1]). */
+    FRET_FAST_TARGET_BORDER_COLOR = 7,     /* [r, g, b, a] linear RGBA (alpha clamped to [0, 1]). */
+    FRET_FAST_TARGET_TINT = 8,             /* [r, g, b, a] linear RGBA (alpha clamped to [0, 1]). */
+    FRET_FAST_TARGET_MATERIAL_VEC4 = 9     /* [x, y, z, w] 16-byte LE custom material parameters. */
+};
+
+typedef struct FretFastChannelIngress FretFastChannelIngress;
+typedef struct FretFastChannelDesc {
+    const FretChainedStruct *next_in_chain;
+    uint32_t lane_count; /* 0 selects FRET_FAST_CHANNEL_DEFAULT_LANES; max FRET_FAST_CHANNEL_MAX_LANES. */
+    uint32_t reserved;   /* Must be 0. */
+} FretFastChannelDesc;
+typedef struct FretFastChannelBindDesc {
+    const FretChainedStruct *next_in_chain;
+    uint32_t lane;       /* Lane index in [0, lane_count). */
+    uint32_t target;     /* FRET_FAST_TARGET_*. */
+    FretNodeHandle node; /* Live occupant handle from fret_session_find_node or hit_test. */
+    float deadzone;      /* Non-negative finite Euclidean change threshold; 0.0 applies every change. */
+    uint32_t reserved;   /* Must be 0. */
+} FretFastChannelBindDesc;
+typedef struct FretFastChannelWrite {
+    uint32_t lane;   /* Lane index in [0, lane_count). */
+    uint32_t count;  /* Active component count in values (1..=4). */
+    float values[4]; /* Finite float components; trailing entries beyond count are ignored. */
+} FretFastChannelWrite;
+
 enum {
     FRET_POINTER_MOVE = 0, FRET_POINTER_DOWN = 1, FRET_POINTER_UP = 2,
     FRET_POINTER_CANCEL = 3, FRET_POINTER_LEAVE = 4
@@ -160,6 +196,18 @@ enum {
 enum {
     FRET_NAV_UP = 1, FRET_NAV_DOWN = 2, FRET_NAV_LEFT = 3, FRET_NAV_RIGHT = 4,
     FRET_NAV_CONFIRM = 5, FRET_NAV_CANCEL = 6
+};
+enum {
+    FRET_INPUT_POINTER = 1, FRET_INPUT_WHEEL = 2, FRET_INPUT_NAVIGATE = 3, FRET_INPUT_TEXT = 4
+};
+enum {
+    FRET_POINTER_BUTTON_PRIMARY = 0, FRET_POINTER_BUTTON_SECONDARY = 1,
+    FRET_POINTER_BUTTON_MIDDLE = 2, FRET_POINTER_BUTTON_BACK = 3, FRET_POINTER_BUTTON_FORWARD = 4
+};
+enum { FRET_INPUT_DEVICE_GAMEPAD = 0, FRET_INPUT_DEVICE_KEYBOARD = 1 };
+enum {
+    FRET_MOD_SHIFT = 1u << 0, FRET_MOD_CTRL = 1u << 1, FRET_MOD_ALT = 1u << 2,
+    FRET_MOD_META = 1u << 3, FRET_MOD_CAPS_LOCK = 1u << 4, FRET_MOD_NUM_LOCK = 1u << 5
 };
 enum {
     FRET_CANCEL_CONTROLLER_DISCONNECTED = 1, FRET_CANCEL_OS_OVERLAY = 2, FRET_CANCEL_HOST = 3
@@ -196,6 +244,32 @@ enum {
     FRET_VALUE_VEC4 = 11, FRET_VALUE_COLOR = 12, FRET_VALUE_TEXTURE = 13, FRET_VALUE_LENGTH = 14
 };
 typedef struct FretTapeRange { uint32_t offset; uint32_t len; } FretTapeRange;
+/* One host input event in a FretInputBatch. Zero-initialize unused fields for the chosen kind. */
+typedef struct FretInputEvent {
+    uint32_t kind;       /* FRET_INPUT_POINTER, FRET_INPUT_WHEEL, FRET_INPUT_NAVIGATE, FRET_INPUT_TEXT. */
+    uint32_t phase;      /* FRET_POINTER_* for FRET_INPUT_POINTER; 0 otherwise. */
+    uint32_t button;     /* FRET_POINTER_BUTTON_* for pointer down/up; 0 otherwise. */
+    uint32_t navigation; /* FRET_NAV_* for FRET_INPUT_NAVIGATE; 0 otherwise. */
+    uint32_t device;     /* FRET_INPUT_DEVICE_* for FRET_INPUT_NAVIGATE; 0 otherwise. */
+    uint32_t seat;       /* Host seat ID for FRET_INPUT_NAVIGATE; 0 otherwise. */
+    uint32_t modifiers;  /* FRET_MOD_* bitmask for FRET_INPUT_WHEEL; 0 otherwise. */
+    uint32_t reserved;   /* Must be 0. */
+    float x;             /* Logical X coordinate for pointer/wheel; 0 otherwise. */
+    float y;             /* Logical Y coordinate for pointer/wheel; 0 otherwise. */
+    float dx;            /* Logical X delta for pointer move or wheel; 0 otherwise. */
+    float dy;            /* Logical Y delta for pointer move or wheel; 0 otherwise. */
+    FretTapeRange text;  /* UTF-8 byte slice in FretInputBatch.text_tape for FRET_INPUT_TEXT. */
+} FretInputEvent;
+typedef struct FretInputBatch {
+    const FretChainedStruct *next_in_chain;
+    const FretInputEvent *events;
+    size_t count;
+    FretBytes text_tape; /* Shared UTF-8 backing tape referenced by FRET_INPUT_TEXT events. */
+} FretInputBatch;
+typedef struct FretInputBatchResult {
+    size_t processed; /* Number of events dispatched from the start of the batch. */
+    size_t consumed;  /* Number of dispatched events consumed by retained UI. */
+} FretInputBatchResult;
 typedef struct FretValuePod {
     uint32_t kind;
     FretTapeRange bytes;
@@ -264,6 +338,21 @@ FretStatus fret_session_hit_test(FretContextPool *, FretContextHandle, FretSessi
 FretStatus fret_session_pointer(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t phase, float x, float y, float dx, float dy, uint32_t *consumed);
 FretStatus fret_session_navigate(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t navigation, uint32_t seat, uint32_t *consumed);
 FretStatus fret_session_text(FretContextPool *, FretContextHandle, FretSessionHandle, FretBytes, uint32_t *consumed);
+/* Atomically pre-validates and dispatches an ordered batch of host input events.
+ *
+ * Pre-validation failures (invalid arguments, malformed UTF-8 or tape ranges, capacity
+ * limits, unsupported descriptor chains, or FRET_ERR_BUSY while suspended) dispatch zero
+ * events and leave out_result and out_consumed_flags untouched.
+ *
+ * Dispatch-time failures (such as FRET_ERR_REJECTED or FRET_ERR_OUT_OF_MEMORY during
+ * pre-batch, mid-batch, or post-batch publication) still write out_result with the exact
+ * dispatched prefix (0..=batch->count) and populate out_consumed_flags[0..out_result->processed]
+ * when non-null, allowing the caller to recover and resume from batch->events + out_result->processed.
+ *
+ * out_consumed_flags is optional (pass NULL when not needed); when non-null and batch->count > 0,
+ * it must point to at least batch->count writable bytes (need not be pre-initialized).
+ */
+FretStatus fret_session_dispatch_input_batch(FretContextPool *, FretContextHandle, FretSessionHandle, const FretInputBatch *, FretInputBatchResult *out_result, uint8_t *out_consumed_flags);
 FretStatus fret_session_focus(FretContextPool *, FretContextHandle, FretSessionHandle, FretNodeHandle);
 FretStatus fret_session_cancel_all(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t reason);
 FretStatus fret_session_resume(FretContextPool *, FretContextHandle, FretSessionHandle);
@@ -272,6 +361,17 @@ FretStatus fret_session_pull_a11y(FretContextPool *, FretContextHandle, FretSess
 FretStatus fret_session_telemetry(FretContextPool *, FretContextHandle, FretSessionHandle, const FretTelemetryIngress **);
 FretStatus fret_session_bind_telemetry(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t lane, FretNodeHandle);
 FretStatus fret_session_tick_telemetry(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t *changed_mask);
+/* Configures (on first call) or borrows the session's generalized real-time fast channel.
+ * The returned ingress borrow stays at a stable address until session destruction.
+ * Quiesce the designated producer before destroying the session or its context.
+ */
+FretStatus fret_session_fast_channel(FretContextPool *, FretContextHandle, FretSessionHandle, const FretFastChannelDesc *, const FretFastChannelIngress **);
+FretStatus fret_session_fast_channel_bind(FretContextPool *, FretContextHandle, FretSessionHandle, const FretFastChannelBindDesc *);
+FretStatus fret_session_fast_channel_unbind(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t lane);
+/* Consumes dirty fast-channel lanes without entering layout or full-tree paint rebuilds.
+ * Either out_changed_mask or out_changed_count may be NULL when not needed.
+ */
+FretStatus fret_session_fast_channel_tick(FretContextPool *, FretContextHandle, FretSessionHandle, uint64_t *out_changed_mask, uint32_t *out_changed_count);
 FretStatus fret_session_pull_virtual_rows(FretContextPool *, FretContextHandle, FretSessionHandle, uint64_t first, uint32_t count, FretVirtualRows *);
 /* Pulls and stages the requested visible band plus overscan for an authored one-dimensional
  * VirtualAdapter<String>. adapter_id names the extern used by the loop. The provider returns
@@ -295,6 +395,26 @@ FretStatus fret_session_settle_edit(FretContextPool *, FretContextHandle, FretSe
 FretStatus fret_telemetry_begin_write(const FretTelemetryIngress *, FretTelemetryBuffer **);
 FretStatus fret_telemetry_publish(const FretTelemetryIngress *);
 FretStatus fret_telemetry_discard(const FretTelemetryIngress *);
+
+/* Generalized single-producer fast-channel API. The designated writer may invoke these calls
+ * concurrently with the UI thread without locking or allocating. Non-finite values and
+ * out-of-range lanes are rejected atomically with FRET_ERR_INVALID_ARGUMENT.
+ *
+ * Component-count contract: write accepts count in 1..=4. On tick, each bound target consumes
+ * its leading arity components (1 for rotation/opacity, 2 for translation/scale, 4 for colors
+ * and custom material vec4), ignoring trailing components and deterministically skipping any
+ * sample whose count is less than the bound target's arity.
+ *
+ * Rebind isolation: binding a lane to a new node or target snapshots the lane's sequence number
+ * so pre-bind samples written for a previous binding are never replayed.
+ *
+ * Batch visibility: fret_fast_channel_write_batch guarantees atomic all-or-nothing input
+ * validation and per-lane tear-free latest-wins publication, NOT cross-lane snapshot atomicity
+ * across distinct lanes during a concurrent tick.
+ */
+uint32_t fret_fast_channel_lane_count(const FretFastChannelIngress *);
+FretStatus fret_fast_channel_write(const FretFastChannelIngress *, uint32_t lane, const float *values, uint32_t count);
+FretStatus fret_fast_channel_write_batch(const FretFastChannelIngress *, const FretFastChannelWrite *writes, size_t count);
 
 #ifdef __cplusplus
 }

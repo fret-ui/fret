@@ -1,11 +1,11 @@
-use std::{collections::BTreeSet, ptr, time::Duration};
+use std::{collections::BTreeSet, mem::MaybeUninit, ptr, time::Duration};
 
 use fret_base::{
     BaseRuntime, CONTROL_TAGS, EditKey, UiSurfaceRuntime, WriteOutcome, WriteRejection,
 };
 use fret_core::{
     ChangeReason, Direction, FrameClockSample, InputEvent, NodeEligibility, NodeId, NodeKind,
-    NodeStyle, OccupantId, SeatId, UiAction, UiTree,
+    NodeStyle, OccupantId, PointerId, SeatId, UiAction, UiTree,
     input::DispatchOptions,
     layout::ViewportMetrics,
     paint::PaintCache,
@@ -27,6 +27,14 @@ use fret_render::DrawList;
 use crate::{
     abi::*,
     arena::{Allocator, Buffer, Owned},
+    fast_channel::{
+        FRET_FAST_CHANNEL_DEFAULT_LANES, FRET_FAST_CHANNEL_MAX_LANES, FastChannelBindings,
+        FastTarget, FretFastChannelBindDesc, FretFastChannelDesc, FretFastChannelIngress,
+    },
+    input::{
+        FretInputBatchResult, ValidatedBatch, decode_validated_event,
+        is_captured_mouse_continuation, uses_layout_geometry,
+    },
     packet::{FretRenderPacket, PacketBuilder},
     sync::*,
     telemetry::{FretTelemetryIngress, TelemetryBindings},
@@ -38,11 +46,14 @@ const DEFAULT_WINDOW_ROWS: u32 = 1024;
 
 pub(crate) struct Session {
     pub(crate) ingress: Owned<FretTelemetryIngress>,
+    fast_channel: Option<Owned<FretFastChannelIngress>>,
     pub(crate) symbols: Symbols,
     pub(crate) actions: ActionTape,
+    allocator: Allocator,
     ui: Ui,
     exposures: Exposures,
     bindings: TelemetryBindings,
+    fast_bindings: FastChannelBindings,
     packet: PacketBuilder,
     size: SurfaceSize,
     clock: FrameClockSample,
@@ -55,6 +66,10 @@ pub(crate) struct Session {
     next_receipt: u64,
     a11y: A11yStream,
     suspended: bool,
+    input_dirty: bool,
+    projection_epoch: u64,
+    #[cfg(test)]
+    publish_count: u64,
 }
 
 pub(crate) struct AppAsset<'a> {
@@ -490,15 +505,18 @@ impl Session {
         };
         Ok(Self {
             ingress: Owned::new(FretTelemetryIngress::default(), allocator)?,
+            fast_channel: None,
             symbols: Symbols::new(allocator),
             actions: ActionTape::new(
                 allocator,
                 reserve(desc.action_capacity, 64),
                 reserve(desc.action_str_capacity, 4096),
             )?,
+            allocator,
             ui: Ui::new(direction),
             exposures: Exposures::new(allocator),
             bindings: TelemetryBindings::default(),
+            fast_bindings: FastChannelBindings::default(),
             packet: PacketBuilder::new(allocator),
             size,
             clock: FrameClockSample {
@@ -522,6 +540,10 @@ impl Session {
             next_receipt: 1,
             a11y: A11yStream::new(allocator),
             suspended: false,
+            input_dirty: true,
+            projection_epoch: 0,
+            #[cfg(test)]
+            publish_count: 0,
         })
     }
 
@@ -612,6 +634,8 @@ impl Session {
             extern_paths,
         });
         self.staged_rows = VirtualAdapters::default();
+        self.input_dirty = true;
+        self.projection_epoch = self.projection_epoch.wrapping_add(1);
         Ok(())
     }
 
@@ -631,6 +655,10 @@ impl Session {
         self.exposures.clear();
         self.bindings = TelemetryBindings::default();
         self.tick_telemetry();
+        self.fast_bindings.clear();
+        self.tick_fast_channel();
+        self.input_dirty = true;
+        self.projection_epoch = self.projection_epoch.wrapping_add(1);
         Ok(())
     }
 
@@ -641,6 +669,7 @@ impl Session {
         if self.ui.text.register_font_bytes(bytes) == 0 {
             return Err(FRET_ERR_ASSET);
         }
+        self.input_dirty = true;
         Ok(())
     }
 
@@ -659,7 +688,9 @@ impl Session {
             &mut self.ui.store,
             extern_paths,
             &mut self.actions,
-        )
+        )?;
+        self.input_dirty = true;
+        Ok(())
     }
 
     pub(crate) fn render(&mut self, desc: FretFrameDesc) -> FretResult<FretRenderPacket> {
@@ -685,9 +716,49 @@ impl Session {
         self.size = size;
         self.clock = clock;
         self.tick_telemetry();
+        self.tick_fast_channel();
         self.publish(true)?;
         self.packet
             .prepare(&self.ui.list, &self.ui.text, size.logical, size.scale)
+    }
+
+    fn has_pending_selector_changes(&self) -> bool {
+        let Some(app) = &self.ui.app else {
+            return false;
+        };
+        let root = app.mount.root();
+        self.ui.tree.has_pending_selector_changes(|&node| {
+            node != root && app.mount.node_source_key(node).is_some()
+        })
+    }
+
+    fn needs_pre_input_publish(&mut self) -> bool {
+        self.input_dirty
+            || self.ui.pending_bundle_batch.is_some()
+            || self.ui.store.has_pending_sync(&self.ui.tree)
+            || self.has_pending_selector_changes()
+            || self
+                .size
+                .metrics(self.ui.root, self.clock)
+                .needs_layout(&self.ui.tree, &mut self.ui.text)
+    }
+
+    fn needs_post_input_publish(
+        &mut self,
+        dirty_before: usize,
+        focus_before: Option<NodeId>,
+        scroll_before: u64,
+    ) -> bool {
+        self.ui.pending_bundle_batch.is_some()
+            || self.ui.tree.dirty_nodes().len() != dirty_before
+            || self.ui.tree.focused() != focus_before
+            || self.ui.tree.scroll_revision() != scroll_before
+            || self.ui.store.has_pending_sync(&self.ui.tree)
+            || self.has_pending_selector_changes()
+            || self
+                .size
+                .metrics(self.ui.root, self.clock)
+                .needs_layout(&self.ui.tree, &mut self.ui.text)
     }
 
     pub(crate) fn input(&mut self, event: InputEvent) -> FretResult<bool> {
@@ -695,10 +766,100 @@ impl Session {
             return Err(FRET_ERR_BUSY);
         }
         self.tick_telemetry();
-        self.publish(false)?;
+        self.tick_fast_channel();
+        if self.needs_pre_input_publish() {
+            self.publish(false)?;
+        }
+        let dirty_before = self.ui.tree.dirty_nodes().len();
+        let focus_before = self.ui.tree.focused();
+        let scroll_before = self.ui.tree.scroll_revision();
         let consumed = self.track_occupants(|session| session.ui.dispatch(event));
-        self.publish(false)?;
+        self.input_dirty = true;
+        if consumed || self.needs_post_input_publish(dirty_before, focus_before, scroll_before) {
+            self.publish(false)?;
+        } else {
+            self.input_dirty = false;
+        }
         Ok(consumed)
+    }
+
+    pub(crate) fn is_suspended(&self) -> bool {
+        self.suspended
+    }
+
+    /// Dispatches a pre-validated batch. Returns `Ok(result)` on full completion, or
+    /// `Err((status, partial_result))` if a dispatch-time publication fails so the caller
+    /// knows the exact prefix already dispatched.
+    pub(crate) fn dispatch_input_batch(
+        &mut self,
+        batch: &ValidatedBatch<'_>,
+        mut consumed_flags: Option<&mut [MaybeUninit<u8>]>,
+    ) -> Result<FretInputBatchResult, (FretStatus, FretInputBatchResult)> {
+        let mut progress = FretInputBatchResult::default();
+        if batch.events.is_empty() {
+            return Ok(progress);
+        }
+        self.tick_telemetry();
+        self.tick_fast_channel();
+        if self.needs_pre_input_publish()
+            && let Err(status) = self.publish(false)
+        {
+            return Err((status, progress));
+        }
+        let mut dirty_before = self.ui.tree.dirty_nodes().len();
+        let mut focus_before = self.ui.tree.focused();
+        let mut scroll_before = self.ui.tree.scroll_revision();
+        let mut dirty_since_publish = false;
+        for (index, raw) in batch.events.iter().enumerate() {
+            let event = decode_validated_event(raw, batch.text_tape);
+            let consumed = self.track_occupants(|session| session.ui.dispatch(event));
+            if let Some(flags) = consumed_flags.as_deref_mut() {
+                flags[index].write(u8::from(consumed));
+            }
+            progress.processed = index + 1;
+            progress.consumed += usize::from(consumed);
+            self.input_dirty = true;
+            dirty_since_publish |= consumed;
+            if index + 1 < batch.events.len() {
+                let next = &batch.events[index + 1];
+                let captured_continuation =
+                    self.ui.tree.pointer_capture(PointerId::Mouse).is_some()
+                        && is_captured_mouse_continuation(next);
+                let has_authored_handlers = !self.ui.tree.queued_authored_input().0.is_empty();
+                let activated = self.ui.tree.input_activation().is_some();
+                let has_dismiss_or_drag = self.ui.tree.has_pending_dismiss_attempt(self.ui.root)
+                    || self.ui.tree.has_pending_drag_events();
+                let has_selector_changes = self.has_pending_selector_changes();
+                let needs_layout = self
+                    .size
+                    .metrics(self.ui.root, self.clock)
+                    .needs_layout(&self.ui.tree, &mut self.ui.text);
+                if has_authored_handlers
+                    || activated
+                    || has_dismiss_or_drag
+                    || (!captured_continuation
+                        && (has_selector_changes || (needs_layout && uses_layout_geometry(next))))
+                {
+                    if let Err(status) = self.publish(false) {
+                        return Err((status, progress));
+                    }
+                    dirty_since_publish = false;
+                    dirty_before = self.ui.tree.dirty_nodes().len();
+                    focus_before = self.ui.tree.focused();
+                    scroll_before = self.ui.tree.scroll_revision();
+                }
+            }
+        }
+        if dirty_since_publish
+            || self.needs_post_input_publish(dirty_before, focus_before, scroll_before)
+        {
+            if let Err(status) = self.publish(false) {
+                return Err((status, progress));
+            }
+        } else {
+            self.input_dirty = false;
+        }
+        Ok(progress)
     }
 
     pub(crate) fn resume(&mut self) -> FretResult<()> {
@@ -707,6 +868,7 @@ impl Session {
             self.publish(false)?;
             self.ui.dispatch(InputEvent::WindowFocus(true));
             self.suspended = false;
+            self.input_dirty = true;
         }
         Ok(())
     }
@@ -742,6 +904,7 @@ impl Session {
             self.ui.tree.cancel_node_edits(node);
         }
         self.suspended = true;
+        self.input_dirty = true;
         self.ui.dispatch(InputEvent::WindowFocus(false));
         Ok(())
     }
@@ -826,6 +989,7 @@ impl Session {
             name,
             ..Default::default()
         });
+        self.input_dirty = true;
         Ok(())
     }
 
@@ -843,6 +1007,7 @@ impl Session {
 
     pub(crate) fn hit(&mut self, point: [f32; 2]) -> Option<NodeId> {
         self.tick_telemetry();
+        self.tick_fast_channel();
         self.ui.tree.hit_test(self.ui.root, point)
     }
 
@@ -860,12 +1025,84 @@ impl Session {
 
     pub(crate) fn bind_telemetry(&mut self, lane: u32, node: FretNodeHandle) -> FretResult<()> {
         let target = self.resolve(node)?;
+        if self.fast_bindings.owns_translation(&self.ui.tree, target) {
+            return Err(FRET_ERR_BUSY);
+        }
         self.bindings.bind(&self.ui.tree, lane, target)
     }
 
     pub(crate) fn tick_telemetry(&mut self) -> u32 {
         self.ingress
             .consume_latest(|sample| self.bindings.apply(&mut self.ui.tree, sample))
+    }
+
+    pub(crate) fn open_fast_channel(
+        &mut self,
+        desc: FretFastChannelDesc,
+    ) -> FretResult<*const FretFastChannelIngress> {
+        crate::no_chain(desc.next_in_chain)?;
+        if desc.reserved != 0 || desc.lane_count > FRET_FAST_CHANNEL_MAX_LANES {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        if let Some(existing) = &self.fast_channel {
+            if desc.lane_count != 0 && desc.lane_count != existing.lane_count() {
+                return Err(FRET_ERR_BUSY);
+            }
+            return Ok(existing.as_ptr().cast_const());
+        }
+        let lane_count = if desc.lane_count == 0 {
+            FRET_FAST_CHANNEL_DEFAULT_LANES
+        } else {
+            desc.lane_count
+        };
+        let ingress = Owned::new(FretFastChannelIngress::new(lane_count), self.allocator)?;
+        let ptr = ingress.as_ptr().cast_const();
+        self.fast_channel = Some(ingress);
+        Ok(ptr)
+    }
+
+    pub(crate) fn bind_fast_channel(&mut self, desc: FretFastChannelBindDesc) -> FretResult<()> {
+        crate::no_chain(desc.next_in_chain)?;
+        if desc.reserved != 0 {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        if self.fast_channel.is_none() {
+            return Err(FRET_ERR_NOT_FOUND);
+        }
+        let target = FastTarget::from_code(desc.target)?;
+        let occupant = self.resolve(desc.node)?;
+        if target == FastTarget::Translation
+            && self.bindings.owns_translation(&self.ui.tree, occupant)
+        {
+            return Err(FRET_ERR_BUSY);
+        }
+        let ingress = self.fast_channel.as_deref().ok_or(FRET_ERR_NOT_FOUND)?;
+        self.fast_bindings.bind(
+            &self.ui.tree,
+            ingress,
+            desc.lane,
+            target,
+            occupant,
+            desc.deadzone,
+            self.projection_epoch,
+        )
+    }
+
+    pub(crate) fn unbind_fast_channel(&mut self, lane: u32) -> FretResult<()> {
+        let lane_count = self
+            .fast_channel
+            .as_ref()
+            .ok_or(FRET_ERR_NOT_FOUND)?
+            .lane_count();
+        self.fast_bindings.unbind(lane_count, lane)
+    }
+
+    pub(crate) fn tick_fast_channel(&mut self) -> (u64, u32) {
+        let Some(ingress) = &self.fast_channel else {
+            return (0, 0);
+        };
+        self.fast_bindings
+            .apply(&mut self.ui.tree, ingress, self.projection_epoch)
     }
 
     pub(crate) fn focus(&mut self, node: FretNodeHandle) -> FretResult<()> {
@@ -876,6 +1113,7 @@ impl Session {
         if !self.ui.tree.set_focus_in(self.ui.root, node) {
             return Err(FRET_ERR_REJECTED);
         }
+        self.input_dirty = true;
         Ok(())
     }
 
@@ -941,18 +1179,32 @@ impl Session {
                 })?;
             ui.controls
                 .reconcile_bundle(&mut ui.tree, &mut ui.store, &mut app.mount);
+            session.input_dirty = true;
+            session.projection_epoch = session.projection_epoch.wrapping_add(1);
             Ok(())
         })
     }
 
     fn publish(&mut self, paint: bool) -> FretResult<()> {
-        self.track_occupants(|session| session.ui.publish(session.size, session.clock, paint))?;
+        #[cfg(test)]
+        {
+            self.publish_count += 1;
+        }
+        let result =
+            self.track_occupants(|session| session.ui.publish(session.size, session.clock, paint));
+        // Advance projection_epoch unconditionally so FastChannel refreshes live node values
+        // after any attempted declarative projection or style recomputation.
+        self.projection_epoch = self.projection_epoch.wrapping_add(1);
+        result?;
         if self.suspended {
             // Cancellation closed the host leases. Drain the abandoned controller effects.
             self.ui.pending_bundle_batch = None;
+            self.input_dirty = false;
             Ok(())
         } else {
-            self.record()
+            self.record()?;
+            self.input_dirty = false;
+            Ok(())
         }
     }
 
@@ -1639,5 +1891,875 @@ export component Main() {
             }
             assert!(session.pending.is_empty());
         }
+    }
+
+    #[test]
+    fn input_batch_eliminates_double_publish_and_reconciles_mid_batch_when_needed() {
+        use crate::{fast_channel::*, input::*};
+
+        let mut files = MemoryPackageFs::new();
+        files.insert_text(
+            "fret.toml",
+            "[package]\nname = 'batch_test'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+        );
+        files.insert_text(
+            "src/main.fret",
+            r#"@fret(1)
+extern amount: Number? = "host.amount"
+action second_clicked() = "test.second_clicked"
+
+component Scrub(inout value: Number?) wraps headless::DragNumber {
+    row(
+        value <=> value,
+        allow_empty: true,
+        relative: true,
+        soft_min: -100,
+        soft_max: 100,
+        step: 1,
+        drag_speed: 1,
+    ) {
+        row(w: 120px, h: 25px, bg: #dae5f2) @wire(headless::DragNumber::Handle) as part handle
+        text_input(w: 120px, h: 25px) @wire(headless::DragNumber::Input) as part input
+    }
+}
+
+export component Main() {
+    state spacer_h: Length = 0px
+    col {
+        button &reveal(w: 80px, h: 24px, bg: #38afca) {
+            on click => { set spacer_h = 60px }
+        }
+        row(w: 80px, h: spacer_h)
+        button &second(w: 80px, h: 24px, bg: #44aa66) {
+            on click => { emit second_clicked() }
+        }
+        Scrub(value <=> amount)
+    }
+}
+"#,
+        );
+        let output = compile_package(&files, "", None, &CompileOptions::default());
+        let bytes = output
+            .fretb
+            .unwrap_or_else(|| panic!("{:?}", output.diagnostics));
+        let hash = output.abi_snapshot.unwrap().host_schema_hash;
+        let mut session = Session::new(
+            Allocator::default(),
+            FretSessionDesc::default(),
+            FretSessionLimits::default(),
+        )
+        .unwrap();
+        let amount = session.ui.store.path("host.amount");
+        assert!(session.ui.store.set(amount, UiValue::F64(20.0)));
+        session
+            .load(AppAsset {
+                bytes: &bytes,
+                entry: "Main",
+                host_schema_hash: hash,
+                externs: &["host.amount"],
+                actions: &["test.second_clicked"],
+                input_roles: &[],
+            })
+            .unwrap();
+        session.render(FretFrameDesc::default()).unwrap();
+        let after_frame = session.publish_count;
+
+        // Unconsumed pointer moves over empty space after a clean frame trigger 0 publishes.
+        let idle_moves = [FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_MOVE,
+            x: 500.0,
+            y: 400.0,
+            dx: 1.0,
+            dy: 0.0,
+            ..Default::default()
+        }; 10];
+        let idle_batch = FretInputBatch {
+            events: idle_moves.as_ptr(),
+            count: idle_moves.len(),
+            ..Default::default()
+        };
+        let validated =
+            unsafe { ValidatedBatch::validate(&idle_batch, session.max_asset).unwrap() };
+        assert_eq!(
+            session.dispatch_input_batch(&validated, None).unwrap(),
+            FretInputBatchResult {
+                processed: 10,
+                consumed: 0,
+            }
+        );
+        assert_eq!(session.publish_count, after_frame);
+
+        // Single-event pointer click after a clean frame does NOT run a redundant pre-input publish.
+        let before_single = session.publish_count;
+        let _ = session
+            .input(
+                fret_core::input::PointerPhase::Move([1.0, 0.0])
+                    .at(fret_core::PointerId::Mouse, [510.0, 400.0]),
+            )
+            .unwrap();
+        assert_eq!(session.publish_count, before_single);
+
+        // A 5-event DragNumber scrub sequence [Down, Move x3, Up] finishes in ONE post-batch publish
+        // (10x fewer publishes than 2*5 individual calls) and preserves all 5 edit phases.
+        let scrub_y = 60.0;
+        let scrub_events = [
+            FretInputEvent {
+                kind: FRET_INPUT_POINTER,
+                phase: FRET_POINTER_DOWN,
+                x: 10.0,
+                y: scrub_y,
+                ..Default::default()
+            },
+            FretInputEvent {
+                kind: FRET_INPUT_POINTER,
+                phase: FRET_POINTER_MOVE,
+                x: 15.0,
+                y: scrub_y,
+                dx: 5.0,
+                ..Default::default()
+            },
+            FretInputEvent {
+                kind: FRET_INPUT_POINTER,
+                phase: FRET_POINTER_MOVE,
+                x: 25.0,
+                y: scrub_y,
+                dx: 10.0,
+                ..Default::default()
+            },
+            FretInputEvent {
+                kind: FRET_INPUT_POINTER,
+                phase: FRET_POINTER_MOVE,
+                x: 30.0,
+                y: scrub_y,
+                dx: 5.0,
+                ..Default::default()
+            },
+            FretInputEvent {
+                kind: FRET_INPUT_POINTER,
+                phase: FRET_POINTER_UP,
+                x: 30.0,
+                y: scrub_y,
+                ..Default::default()
+            },
+        ];
+        let scrub_batch = FretInputBatch {
+            events: scrub_events.as_ptr(),
+            count: scrub_events.len(),
+            ..Default::default()
+        };
+        let validated =
+            unsafe { ValidatedBatch::validate(&scrub_batch, session.max_asset).unwrap() };
+        let before_scrub = session.publish_count;
+        let mut flags = [const { MaybeUninit::<u8>::uninit() }; 5];
+        let result = session
+            .dispatch_input_batch(&validated, Some(&mut flags))
+            .unwrap();
+        assert_eq!(
+            result,
+            FretInputBatchResult {
+                processed: 5,
+                consumed: 5,
+            }
+        );
+        // SAFETY: All 5 slots were written during dispatch.
+        let init_flags = flags.map(|slot| unsafe { slot.assume_init() });
+        assert_eq!(init_flags, [1, 1, 1, 1, 1]);
+        assert_eq!(session.publish_count - before_scrub, 1);
+        let frame = session.actions.take();
+        let actions = unsafe { std::slice::from_raw_parts(frame.actions, frame.count) };
+        let phases: Vec<u32> = actions
+            .iter()
+            .filter(|pod| pod.kind == FRET_ACTION_EDIT)
+            .map(|pod| pod.phase)
+            .collect();
+        assert_eq!(
+            phases,
+            [
+                FRET_PHASE_BEGIN,
+                FRET_PHASE_LIVE,
+                FRET_PHASE_LIVE,
+                FRET_PHASE_LIVE,
+                FRET_PHASE_COMMIT,
+            ]
+        );
+
+        // Settle post-scrub frame hover before measuring clean-frame reveal_and_click publish count.
+        session.render(FretFrameDesc::default()).unwrap();
+
+        // Clicking &reveal expands spacer_h from 0px to 60px, moving &second from y=24..48
+        // to y=84..108. Clicking (20, 96) in the SAME batch only hits &second if mid-batch
+        // reconciliation flushed the state change and solved the new layout.
+        let reveal_and_click = [
+            FretInputEvent {
+                kind: FRET_INPUT_POINTER,
+                phase: FRET_POINTER_DOWN,
+                x: 20.0,
+                y: 12.0,
+                ..Default::default()
+            },
+            FretInputEvent {
+                kind: FRET_INPUT_POINTER,
+                phase: FRET_POINTER_UP,
+                x: 20.0,
+                y: 12.0,
+                ..Default::default()
+            },
+            FretInputEvent {
+                kind: FRET_INPUT_POINTER,
+                phase: FRET_POINTER_DOWN,
+                x: 20.0,
+                y: 96.0,
+                ..Default::default()
+            },
+            FretInputEvent {
+                kind: FRET_INPUT_POINTER,
+                phase: FRET_POINTER_UP,
+                x: 20.0,
+                y: 96.0,
+                ..Default::default()
+            },
+        ];
+        let reveal_batch = FretInputBatch {
+            events: reveal_and_click.as_ptr(),
+            count: reveal_and_click.len(),
+            ..Default::default()
+        };
+        let validated =
+            unsafe { ValidatedBatch::validate(&reveal_batch, session.max_asset).unwrap() };
+        let before_reveal = session.publish_count;
+        let result = session.dispatch_input_batch(&validated, None).unwrap();
+        assert_eq!(
+            result,
+            FretInputBatchResult {
+                processed: 4,
+                consumed: 4,
+            }
+        );
+        assert_eq!(session.publish_count - before_reveal, 2);
+        let frame = session.actions.take();
+        let actions = unsafe { std::slice::from_raw_parts(frame.actions, frame.count) };
+        let tape = unsafe { frame.action_str_tape.read().unwrap() };
+        assert!(actions.iter().any(|pod| {
+            pod.kind == FRET_ACTION_TRIGGER
+                && &tape[pod.name.offset as usize..(pod.name.offset + pod.name.len) as usize]
+                    == b"test.second_clicked"
+        }));
+
+        // Verify FastChannel lane count constant stays bounded and clean.
+        assert_eq!(FRET_FAST_CHANNEL_MAX_LANES, 64);
+    }
+
+    #[test]
+    fn fast_channel_mutates_all_targets_with_zero_layout_solves_and_custom_material() {
+        use crate::fast_channel::*;
+        use fret_render::{Color, MaterialId};
+
+        let mut session = Session::new(
+            Allocator::default(),
+            FretSessionDesc::default(),
+            FretSessionLimits::default(),
+        )
+        .unwrap();
+        let root = session.ui.root;
+        let quad = session
+            .ui
+            .tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let text_node = session
+            .ui
+            .tree
+            .spawn_child(root, NodeKind::Text("hello".into()), NodeStyle::default())
+            .unwrap();
+        let custom = session
+            .ui
+            .tree
+            .spawn_child(
+                root,
+                NodeKind::Custom {
+                    material: MaterialId(7),
+                    vertex_count: 6,
+                },
+                NodeStyle::default(),
+            )
+            .unwrap();
+        session.render(FretFrameDesc::default()).unwrap();
+
+        let quad_h = session.expose(quad, || Ok(1)).unwrap();
+        let text_h = session.expose(text_node, || Ok(2)).unwrap();
+        let custom_h = session.expose(custom, || Ok(3)).unwrap();
+
+        let ingress = session
+            .open_fast_channel(FretFastChannelDesc {
+                lane_count: 16,
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Non-custom nodes reject MaterialVec4 at bind time.
+        assert_eq!(
+            session.bind_fast_channel(FretFastChannelBindDesc {
+                lane: 8,
+                target: FRET_FAST_TARGET_MATERIAL_VEC4,
+                node: quad_h,
+                ..Default::default()
+            }),
+            Err(FRET_ERR_INVALID_ARGUMENT)
+        );
+
+        let binds = [
+            (0, FRET_FAST_TARGET_TRANSLATION, quad_h),
+            (1, FRET_FAST_TARGET_SCALE, quad_h),
+            (2, FRET_FAST_TARGET_ROTATION, quad_h),
+            (3, FRET_FAST_TARGET_OPACITY, quad_h),
+            (4, FRET_FAST_TARGET_BACKGROUND_COLOR, quad_h),
+            (5, FRET_FAST_TARGET_TEXT_COLOR, text_h),
+            (6, FRET_FAST_TARGET_BORDER_COLOR, quad_h),
+            (7, FRET_FAST_TARGET_TINT, quad_h),
+            (8, FRET_FAST_TARGET_MATERIAL_VEC4, custom_h),
+        ];
+        for (lane, target, node) in binds {
+            session
+                .bind_fast_channel(FretFastChannelBindDesc {
+                    lane,
+                    target,
+                    node,
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+
+        // Unwritten lanes do not alter authored styles or report changes.
+        assert_eq!(session.tick_fast_channel(), (0, 0));
+        assert_eq!(session.ui.tree.style(quad).unwrap().opacity, 1.0);
+        assert_eq!(session.ui.tree.transform(quad), None);
+
+        session.ui.tree.track_layout_solves(true);
+        let passes_before = session.ui.tree.layout_pass_count();
+
+        let writes = [
+            FretFastChannelWrite {
+                lane: 0,
+                count: 2,
+                values: [12.5, -7.25, 0.0, 0.0],
+            },
+            FretFastChannelWrite {
+                lane: 1,
+                count: 2,
+                values: [1.5, 0.75, 0.0, 0.0],
+            },
+            FretFastChannelWrite {
+                lane: 2,
+                count: 1,
+                values: [0.5, 0.0, 0.0, 0.0],
+            },
+            FretFastChannelWrite {
+                lane: 3,
+                count: 1,
+                values: [1.8, 0.0, 0.0, 0.0], // clamps to 1.0, wait: initial is 1.0 so test 0.42!
+            },
+            FretFastChannelWrite {
+                lane: 4,
+                count: 4,
+                values: [0.25, 0.5, 0.75, 0.9],
+            },
+            FretFastChannelWrite {
+                lane: 5,
+                count: 4,
+                values: [0.9, 0.2, 0.1, 1.0],
+            },
+            FretFastChannelWrite {
+                lane: 6,
+                count: 4,
+                values: [0.1, 0.3, 0.6, 0.8],
+            },
+            FretFastChannelWrite {
+                lane: 7,
+                count: 4,
+                values: [0.8, 0.7, 0.6, 0.5],
+            },
+            FretFastChannelWrite {
+                lane: 8,
+                count: 4,
+                values: [1.0, 2.0, 3.0, 4.0],
+            },
+        ];
+        // Override lane 3 with 0.42 so it changes from default 1.0.
+        let mut writes = writes;
+        writes[3].values[0] = 0.42;
+        // SAFETY: `ingress` is owned by the live session and `writes` is readable.
+        unsafe {
+            assert_eq!(
+                fret_fast_channel_write_batch(ingress, writes.as_ptr(), writes.len()),
+                FRET_OK
+            );
+        }
+        let (mask, count) = session.tick_fast_channel();
+        assert_eq!(count, 9);
+        assert_eq!(mask, (1u64 << 9) - 1);
+
+        // Zero layout solves and zero layout passes triggered by ticking all 9 presentation targets!
+        assert_eq!(session.ui.tree.layout_root_solve_count(root), 0);
+        assert_eq!(session.ui.tree.layout_pass_count(), passes_before);
+        assert!(
+            !session
+                .size
+                .metrics(root, session.clock)
+                .needs_layout(&session.ui.tree, &mut session.ui.text)
+        );
+
+        let transform = session.ui.tree.transform(quad).unwrap();
+        assert_eq!(transform.translate, [12.5, -7.25]);
+        assert_eq!(transform.scale, [1.5, 0.75]);
+        assert_eq!(transform.rotation, 0.5);
+        let style = session.ui.tree.style(quad).unwrap();
+        assert_eq!(style.opacity, 0.42);
+        assert_eq!(style.background, Color::from_linear(0.25, 0.5, 0.75, 0.9));
+        assert_eq!(style.border_color, Color::from_linear(0.1, 0.3, 0.6, 0.8));
+        assert_eq!(style.tint, Color::from_linear(0.8, 0.7, 0.6, 0.5));
+        assert_eq!(
+            session.ui.tree.style(text_node).unwrap().text_color,
+            Color::from_linear(0.9, 0.2, 0.1, 1.0)
+        );
+
+        // Clamping test: opacity 1.5 clamps to 1.0, and a subsequent 2.5 clamps to the same 1.0.
+        unsafe {
+            assert_eq!(fret_fast_channel_write(ingress, 3, &1.5f32, 1), FRET_OK);
+        }
+        assert_eq!(session.tick_fast_channel(), (1u64 << 3, 1));
+        assert_eq!(session.ui.tree.style(quad).unwrap().opacity, 1.0);
+        unsafe {
+            assert_eq!(fret_fast_channel_write(ingress, 3, &2.5f32, 1), FRET_OK);
+        }
+        assert_eq!(session.tick_fast_channel(), (0, 0));
+
+        // Even a subsequent frame() does not trigger a layout solve for fast-channel-only mutations!
+        session.render(FretFrameDesc::default()).unwrap();
+        assert_eq!(session.ui.tree.layout_root_solve_count(root), 0);
+        assert_eq!(session.ui.tree.layout_pass_count(), passes_before);
+    }
+
+    #[test]
+    fn input_batch_reconciles_wheel_enter_leave_and_hover_selector_matching_sequential() {
+        use crate::input::*;
+
+        let source = r#"@fret(1)
+action hit_target(String) = "test.hit"
+
+export component Main() {
+    state spacer_h: Length = 0px
+    col {
+        row {
+            frame &wheel_sensor(w: 40px, h: 24px, bg: #336699, hit: .opaque) {
+                on wheel => { set spacer_h = 60px }
+            }
+            frame &enter_sensor(w: 40px, h: 24px, bg: #339966, hit: .opaque) {
+                on pointer_enter => { set spacer_h = 60px }
+            }
+            frame &leave_sensor(w: 40px, h: 24px, bg: #996633, hit: .opaque) {
+                on pointer_leave => { set spacer_h = 0px }
+            }
+        }
+        row(w: 120px, h: spacer_h)
+        button &target(w: 120px, h: 24px, bg: #44aa66) {
+            on click => { emit hit_target("shifted") }
+        }
+    }
+}
+"#;
+        let mut files = MemoryPackageFs::new();
+        files.insert_text(
+            "fret.toml",
+            "[package]\nname = 'reconcile_test'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+        );
+        files.insert_text("src/main.fret", source);
+        let output = compile_package(&files, "", None, &CompileOptions::default());
+        let bytes = output
+            .fretb
+            .unwrap_or_else(|| panic!("{:?}", output.diagnostics));
+        let hash = output.abi_snapshot.unwrap().host_schema_hash;
+
+        let make_session = || {
+            let mut s = Session::new(
+                Allocator::default(),
+                FretSessionDesc::default(),
+                FretSessionLimits::default(),
+            )
+            .unwrap();
+            s.load(AppAsset {
+                bytes: &bytes,
+                entry: "Main",
+                host_schema_hash: hash,
+                externs: &[],
+                actions: &["test.hit"],
+                input_roles: &[],
+            })
+            .unwrap();
+            s.render(FretFrameDesc::default()).unwrap();
+            s
+        };
+
+        let drain_names = |session: &mut Session| -> Vec<String> {
+            let frame = session.actions.take();
+            if frame.count == 0 {
+                return Vec::new();
+            }
+            let pods = unsafe { std::slice::from_raw_parts(frame.actions, frame.count) };
+            let tape = unsafe { frame.action_str_tape.read().unwrap() };
+            pods.iter()
+                .filter(|pod| pod.kind == FRET_ACTION_TRIGGER)
+                .map(|pod| {
+                    let start = pod.name.offset as usize;
+                    let end = start + pod.name.len as usize;
+                    String::from_utf8(tape[start..end].to_vec()).unwrap()
+                })
+                .collect()
+        };
+
+        let run_parity = |events: &[FretInputEvent], expected_hits: usize| {
+            // Batched execution
+            let mut batched = make_session();
+            let batch = FretInputBatch {
+                events: events.as_ptr(),
+                count: events.len(),
+                ..Default::default()
+            };
+            let validated = unsafe { ValidatedBatch::validate(&batch, batched.max_asset).unwrap() };
+            let batch_res = batched.dispatch_input_batch(&validated, None).unwrap();
+            let batch_names = drain_names(&mut batched);
+
+            // Sequential single-event execution
+            let mut sequential = make_session();
+            let mut seq_consumed = 0usize;
+            for ev in events {
+                let decoded = decode_validated_event(ev, &[]);
+                seq_consumed += usize::from(sequential.input(decoded).unwrap());
+            }
+            let seq_names = drain_names(&mut sequential);
+
+            assert_eq!(batch_res.processed, events.len());
+            assert_eq!(batch_res.consumed, seq_consumed);
+            assert_eq!(batch_names, seq_names);
+            assert_eq!(batch_names.len(), expected_hits);
+        };
+
+        // 1. Wheel on &wheel_sensor (x=0..40) shifts &target to y=84..108 -> click at (20, 96) hits &target.
+        run_parity(
+            &[
+                FretInputEvent {
+                    kind: FRET_INPUT_WHEEL,
+                    x: 20.0,
+                    y: 12.0,
+                    dy: -20.0,
+                    ..Default::default()
+                },
+                FretInputEvent {
+                    kind: FRET_INPUT_POINTER,
+                    phase: FRET_POINTER_DOWN,
+                    x: 20.0,
+                    y: 96.0,
+                    ..Default::default()
+                },
+                FretInputEvent {
+                    kind: FRET_INPUT_POINTER,
+                    phase: FRET_POINTER_UP,
+                    x: 20.0,
+                    y: 96.0,
+                    ..Default::default()
+                },
+            ],
+            1,
+        );
+
+        // 2. Move into &enter_sensor (x=40..80, PointerEnter) shifts &target to y=84..108 -> click hits!
+        //    Then move into &leave_sensor (x=80..120) and Leave (PointerLeave) resets spacer_h to 0px
+        //    -> click at (20, 36) hits again!
+        run_parity(
+            &[
+                FretInputEvent {
+                    kind: FRET_INPUT_POINTER,
+                    phase: FRET_POINTER_MOVE,
+                    x: 60.0,
+                    y: 12.0,
+                    ..Default::default()
+                },
+                FretInputEvent {
+                    kind: FRET_INPUT_POINTER,
+                    phase: FRET_POINTER_DOWN,
+                    x: 60.0,
+                    y: 96.0,
+                    ..Default::default()
+                },
+                FretInputEvent {
+                    kind: FRET_INPUT_POINTER,
+                    phase: FRET_POINTER_UP,
+                    x: 60.0,
+                    y: 96.0,
+                    ..Default::default()
+                },
+                FretInputEvent {
+                    kind: FRET_INPUT_POINTER,
+                    phase: FRET_POINTER_MOVE,
+                    x: 100.0,
+                    y: 12.0,
+                    ..Default::default()
+                },
+                FretInputEvent {
+                    kind: FRET_INPUT_POINTER,
+                    phase: FRET_POINTER_LEAVE,
+                    ..Default::default()
+                },
+                FretInputEvent {
+                    kind: FRET_INPUT_POINTER,
+                    phase: FRET_POINTER_DOWN,
+                    x: 20.0,
+                    y: 36.0,
+                    ..Default::default()
+                },
+                FretInputEvent {
+                    kind: FRET_INPUT_POINTER,
+                    phase: FRET_POINTER_UP,
+                    x: 20.0,
+                    y: 36.0,
+                    ..Default::default()
+                },
+            ],
+            2,
+        );
+
+        // 3. Pure skin `when .hover` layout shift + consecutive hover transitions + pre-existing
+        //    pending selector state flushed before input!
+        let hover_source = r#"@fret(1)
+action clicked(String) = "test.hover_click"
+skin ExpanderSkin {
+    h: 24px
+    when .hover { h: 84px }
+}
+skin WideOnHover {
+    w: 40px
+    h: 24px
+    when .hover { w: 120px }
+}
+export component Main() {
+    col {
+        frame &expander(skin: ExpanderSkin, w: 80px, bg: #336699, hit: .opaque)
+        button &below(skin: WideOnHover, bg: #44aa66) {
+            on click => { emit clicked("below") }
+        }
+    }
+}
+"#;
+        let mut hover_files = MemoryPackageFs::new();
+        hover_files.insert_text(
+            "fret.toml",
+            "[package]\nname = 'hover_test'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+        );
+        hover_files.insert_text("src/main.fret", hover_source);
+        let hover_out = compile_package(&hover_files, "", None, &CompileOptions::default());
+        let hover_bytes = hover_out
+            .fretb
+            .unwrap_or_else(|| panic!("{:?}", hover_out.diagnostics));
+        let hover_hash = hover_out.abi_snapshot.unwrap().host_schema_hash;
+
+        let mut hover_session = Session::new(
+            Allocator::default(),
+            FretSessionDesc::default(),
+            FretSessionLimits::default(),
+        )
+        .unwrap();
+        hover_session
+            .load(AppAsset {
+                bytes: &hover_bytes,
+                entry: "Main",
+                host_schema_hash: hover_hash,
+                externs: &[],
+                actions: &["test.hover_click"],
+                input_roles: &[],
+            })
+            .unwrap();
+        hover_session.render(FretFrameDesc::default()).unwrap();
+
+        // Hovering &expander grows it from 24px -> 84px, shifting &below to y=84..108.
+        let hover_events = [
+            FretInputEvent {
+                kind: FRET_INPUT_POINTER,
+                phase: FRET_POINTER_MOVE,
+                x: 20.0,
+                y: 12.0,
+                ..Default::default()
+            },
+            FretInputEvent {
+                kind: FRET_INPUT_POINTER,
+                phase: FRET_POINTER_DOWN,
+                x: 20.0,
+                y: 96.0,
+                ..Default::default()
+            },
+            FretInputEvent {
+                kind: FRET_INPUT_POINTER,
+                phase: FRET_POINTER_UP,
+                x: 20.0,
+                y: 96.0,
+                ..Default::default()
+            },
+        ];
+        let hover_batch = FretInputBatch {
+            events: hover_events.as_ptr(),
+            count: hover_events.len(),
+            ..Default::default()
+        };
+        let validated =
+            unsafe { ValidatedBatch::validate(&hover_batch, hover_session.max_asset).unwrap() };
+        hover_session
+            .dispatch_input_batch(&validated, None)
+            .unwrap();
+        assert_eq!(drain_names(&mut hover_session), ["test.hover_click"]);
+        let expander = hover_session.locate("expander").unwrap();
+        let below = hover_session.locate("below").unwrap();
+        // After clicking at (20, 96), &expander lost hover (h=24px) while &below was hovered (w=120px).
+        assert_eq!(hover_session.ui.tree.bounds(expander).unwrap().height, 24.0);
+        assert_eq!(hover_session.ui.tree.bounds(below).unwrap().width, 120.0);
+        // Move pointer to empty space to test consecutive hover-off transition back to w=40px.
+        assert!(
+            !hover_session
+                .input(
+                    fret_core::input::PointerPhase::Move([0.0, 0.0])
+                        .at(PointerId::Mouse, [500.0, 400.0])
+                )
+                .unwrap()
+        );
+        assert_eq!(hover_session.ui.tree.bounds(below).unwrap().width, 40.0);
+
+        // Consecutive hover transition + pre-existing pending selector state flushed before input:
+        // Hover &below at (20, 36) -> pending `when .hover { w: 120px }`, then simulate a clean
+        // `input_dirty = false` flag so ONLY `has_pending_selector_changes()` triggers pre-input publish.
+        let _ = hover_session.ui.dispatch(
+            fret_core::input::PointerPhase::Move([0.0, 0.0]).at(PointerId::Mouse, [20.0, 36.0]),
+        );
+        hover_session.input_dirty = false;
+        assert!(hover_session.has_pending_selector_changes());
+        assert!(hover_session.needs_pre_input_publish());
+        // Single-event click at x=100, y=36 (outside initial 40px width, inside expanded 120px width)
+        // must flush the pre-existing hover expansion first, hit &below, and emit `test.hover_click`!
+        assert!(
+            hover_session
+                .input(
+                    fret_core::input::PointerPhase::Down(fret_core::PointerButton::Primary)
+                        .at(PointerId::Mouse, [100.0, 36.0])
+                )
+                .unwrap()
+        );
+        assert!(
+            hover_session
+                .input(
+                    fret_core::input::PointerPhase::Up(fret_core::PointerButton::Primary)
+                        .at(PointerId::Mouse, [100.0, 36.0])
+                )
+                .unwrap()
+        );
+        assert_eq!(drain_names(&mut hover_session), ["test.hover_click"]);
+        assert_eq!(hover_session.ui.tree.bounds(below).unwrap().width, 120.0);
+    }
+
+    #[test]
+    fn fast_channel_concurrent_coupled_pairs_never_tear_on_every_tick() {
+        use crate::fast_channel::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut session = Session::new(
+            Allocator::default(),
+            FretSessionDesc::default(),
+            FretSessionLimits::default(),
+        )
+        .unwrap();
+        let root = session.ui.root;
+        let node = session
+            .ui
+            .tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        session.render(FretFrameDesc::default()).unwrap();
+        let handle = session.expose(node, || Ok(1)).unwrap();
+
+        let ingress_ptr = session
+            .open_fast_channel(FretFastChannelDesc {
+                lane_count: 64,
+                ..Default::default()
+            })
+            .unwrap();
+        session
+            .bind_fast_channel(FretFastChannelBindDesc {
+                lane: 0,
+                target: FRET_FAST_TARGET_TRANSLATION,
+                node: handle,
+                ..Default::default()
+            })
+            .unwrap();
+        session
+            .bind_fast_channel(FretFastChannelBindDesc {
+                lane: 63,
+                target: FRET_FAST_TARGET_OPACITY,
+                node: handle,
+                ..Default::default()
+            })
+            .unwrap();
+
+        let ingress = unsafe { &*ingress_ptr };
+        let done = AtomicBool::new(false);
+        let mut observed_changes = 0usize;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for step in 1..=10_000u32 {
+                    let k = step as f32;
+                    let writes = [
+                        FretFastChannelWrite {
+                            lane: 0,
+                            count: 2,
+                            values: [k, k * 2.0 + 1.0, 0.0, 0.0],
+                        },
+                        FretFastChannelWrite {
+                            lane: 63,
+                            count: 1,
+                            values: [
+                                if step == 10_000 {
+                                    0.45
+                                } else {
+                                    0.1 + (step % 8) as f32 * 0.1
+                                },
+                                0.0,
+                                0.0,
+                                0.0,
+                            ],
+                        },
+                    ];
+                    unsafe {
+                        assert_eq!(
+                            fret_fast_channel_write_batch(ingress, writes.as_ptr(), writes.len()),
+                            FRET_OK
+                        );
+                    }
+                }
+                done.store(true, Ordering::Release);
+            });
+            while !done.load(Ordering::Acquire) {
+                let (mask, _) = session.tick_fast_channel();
+                if (mask & 1) != 0 {
+                    observed_changes += 1;
+                    let [x, y] = session.ui.tree.transform(node).unwrap().translate;
+                    assert_eq!(y, x * 2.0 + 1.0, "torn (x, y) pair: ({x}, {y})");
+                }
+            }
+            let (mask, _) = session.tick_fast_channel();
+            if (mask & 1) != 0 {
+                observed_changes += 1;
+            }
+        });
+        assert!(observed_changes > 0);
+        assert_eq!(
+            session.ui.tree.transform(node).unwrap().translate,
+            [10_000.0, 20_001.0]
+        );
+        assert!((session.ui.tree.style(node).unwrap().opacity - 0.45).abs() < 1e-6);
     }
 }

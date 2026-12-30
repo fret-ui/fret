@@ -46,6 +46,38 @@ enum class NavDirection : std::uint32_t {
     Cancel = FRET_NAV_CANCEL,
 };
 
+enum class InputEventKind : std::uint32_t {
+    Pointer = FRET_INPUT_POINTER,
+    Wheel = FRET_INPUT_WHEEL,
+    Navigate = FRET_INPUT_NAVIGATE,
+    Text = FRET_INPUT_TEXT,
+};
+
+enum class PointerButton : std::uint32_t {
+    Primary = FRET_POINTER_BUTTON_PRIMARY,
+    Secondary = FRET_POINTER_BUTTON_SECONDARY,
+    Middle = FRET_POINTER_BUTTON_MIDDLE,
+    Back = FRET_POINTER_BUTTON_BACK,
+    Forward = FRET_POINTER_BUTTON_FORWARD,
+};
+
+enum class InputDevice : std::uint32_t {
+    Gamepad = FRET_INPUT_DEVICE_GAMEPAD,
+    Keyboard = FRET_INPUT_DEVICE_KEYBOARD,
+};
+
+enum class FastChannelTarget : std::uint32_t {
+    Translation = FRET_FAST_TARGET_TRANSLATION,
+    Scale = FRET_FAST_TARGET_SCALE,
+    Rotation = FRET_FAST_TARGET_ROTATION,
+    Opacity = FRET_FAST_TARGET_OPACITY,
+    BackgroundColor = FRET_FAST_TARGET_BACKGROUND_COLOR,
+    TextColor = FRET_FAST_TARGET_TEXT_COLOR,
+    BorderColor = FRET_FAST_TARGET_BORDER_COLOR,
+    Tint = FRET_FAST_TARGET_TINT,
+    MaterialVec4 = FRET_FAST_TARGET_MATERIAL_VEC4,
+};
+
 enum class CancelReason : std::uint32_t {
     ControllerDisconnected = FRET_CANCEL_CONTROLLER_DISCONNECTED,
     OsOverlay = FRET_CANCEL_OS_OVERLAY,
@@ -261,6 +293,34 @@ private:
     const FretTelemetryIngress* ingress_ = nullptr;
 };
 
+// Generalized real-time producer borrow. One producer may write concurrently with the UI thread
+// without locking or allocating. Quiesce the producer before the owning Session is destroyed.
+// write_batch() validates all entries atomically and publishes each lane tear-free latest-wins,
+// without guaranteeing cross-lane snapshot atomicity across distinct lanes.
+class FastChannel {
+public:
+    FastChannel() noexcept = default;
+    explicit FastChannel(const FretFastChannelIngress* ingress) noexcept : ingress_(ingress) {}
+    explicit operator bool() const noexcept { return ingress_ != nullptr; }
+
+    [[nodiscard]] std::uint32_t lane_count() const noexcept {
+        return ::fret_fast_channel_lane_count(ingress_);
+    }
+    Status write(std::uint32_t lane, std::span<const float> values) const noexcept {
+        if (values.size() > 4) {
+            return Status::InvalidArgument;
+        }
+        return static_cast<Status>(
+            ::fret_fast_channel_write(ingress_, lane, values.data(), static_cast<std::uint32_t>(values.size())));
+    }
+    Status write_batch(std::span<const FretFastChannelWrite> writes) const noexcept {
+        return static_cast<Status>(::fret_fast_channel_write_batch(ingress_, writes.data(), writes.size()));
+    }
+
+private:
+    const FretFastChannelIngress* ingress_ = nullptr;
+};
+
 class Session {
 public:
     Session() noexcept = default;
@@ -296,6 +356,25 @@ public:
     }
     Result<bool> text(ByteSpan utf8) noexcept { return input(::fret_session_text, to_bytes(utf8)); }
     Result<bool> text(std::string_view utf8) noexcept { return input(::fret_session_text, to_bytes(utf8)); }
+    Result<FretInputBatchResult> dispatch_input_batch(
+        std::span<const FretInputEvent> events,
+        ByteSpan text_tape = {},
+        std::span<std::uint8_t> consumed_flags = {}) noexcept {
+        if (!consumed_flags.empty() && consumed_flags.size() < events.size()) {
+            return {Status::InvalidArgument, {}};
+        }
+        FretInputBatch batch{};
+        batch.events = events.data();
+        batch.count = events.size();
+        batch.text_tape = to_bytes(text_tape);
+        FretInputBatchResult result{};
+        const auto status = call(
+            ::fret_session_dispatch_input_batch,
+            &batch,
+            &result,
+            consumed_flags.empty() ? nullptr : consumed_flags.data());
+        return {status, result};
+    }
     Status focus(FretNodeHandle node) noexcept { return call(::fret_session_focus, node); }
     Status cancel_all(CancelReason reason) noexcept {
         return call(::fret_session_cancel_all, static_cast<std::uint32_t>(reason));
@@ -320,6 +399,22 @@ public:
     }
     Result<std::uint32_t> tick_telemetry() noexcept {
         return read<std::uint32_t>(::fret_session_tick_telemetry);
+    }
+
+    Result<FastChannel> fast_channel(const FretFastChannelDesc& desc = {}) noexcept {
+        const auto result = read<const FretFastChannelIngress*>(::fret_session_fast_channel, &desc);
+        return {result.status, FastChannel(result.value)};
+    }
+    Status bind_fast_channel(const FretFastChannelBindDesc& desc) noexcept {
+        return call(::fret_session_fast_channel_bind, &desc);
+    }
+    Status unbind_fast_channel(std::uint32_t lane) noexcept {
+        return call(::fret_session_fast_channel_unbind, lane);
+    }
+    Result<std::uint64_t> tick_fast_channel(std::uint32_t* changed_count = nullptr) noexcept {
+        std::uint64_t changed_mask = 0;
+        const auto status = call(::fret_session_fast_channel_tick, &changed_mask, changed_count);
+        return {status, changed_mask};
     }
 
     // Channel B rows and labels borrow host memory until the next provider call or teardown.

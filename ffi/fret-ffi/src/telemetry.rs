@@ -157,10 +157,28 @@ pub(crate) struct TelemetryBindings {
 }
 
 impl TelemetryBindings {
+    pub(crate) fn owns_translation(&self, tree: &UiTree, target: OccupantId) -> bool {
+        self.bindings.iter().flatten().any(|binding| {
+            binding.occupant == target
+                && binding.occupant.is_live_in(tree)
+                && !tree.is_exiting_snapshot(binding.occupant.node)
+        })
+    }
+
     pub(crate) fn bind(&mut self, tree: &UiTree, lane: u32, target: OccupantId) -> FretResult<()> {
         let index = lane as usize;
-        let slot = self.bindings.get(index).ok_or(FRET_ERR_INVALID_ARGUMENT)?;
-        if slot.is_some_and(|binding| binding.occupant == target) {
+        if index >= self.bindings.len() {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        for slot in &mut self.bindings {
+            if let Some(binding) = slot
+                && (!binding.occupant.is_live_in(tree)
+                    || tree.is_exiting_snapshot(binding.occupant.node))
+            {
+                *slot = None;
+            }
+        }
+        if self.bindings[index].is_some_and(|binding| binding.occupant == target) {
             return Ok(());
         }
         // One owner per node avoids two lanes fighting over its transform.

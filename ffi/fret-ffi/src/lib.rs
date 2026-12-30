@@ -7,6 +7,8 @@
 
 pub mod abi;
 mod arena;
+mod fast_channel;
+mod input;
 pub mod packet;
 mod session;
 mod sync;
@@ -14,9 +16,10 @@ mod telemetry;
 mod virtual_rows;
 
 use std::{
-    mem,
+    mem::{self, MaybeUninit},
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::{self, NonNull},
+    slice,
 };
 
 use arena::{Allocator, Owned};
@@ -24,10 +27,13 @@ use fret_core::{
     ActiveInputDevice, InputEvent, NavDirection, PointerButton, PointerId, SeatId,
     input::PointerPhase,
 };
+use input::ValidatedBatch;
 use session::{AppAsset, Session, handle_id, split_handle};
 
 pub use abi::*;
+pub use fast_channel::*;
 pub use fret_a11y;
+pub use input::*;
 pub use packet::*;
 pub use sync::*;
 pub use telemetry::*;
@@ -436,6 +442,59 @@ session_call! {
 }
 
 session_call! {
+    /// Atomically pre-validates and dispatches an ordered batch of host input events.
+    ///
+    /// On pre-validation failure (invalid arguments, malformed UTF-8 or tape ranges, capacity
+    /// limits, unsupported chains, or `FRET_ERR_BUSY` while suspended), zero events are
+    /// dispatched and neither `out_result` nor `out_consumed_flags` is modified.
+    ///
+    /// On dispatch-time publication failure (such as `FRET_ERR_REJECTED` or
+    /// `FRET_ERR_OUT_OF_MEMORY`), `out_result` is still written with the exact prefix already
+    /// dispatched (`processed`, `consumed`) and `out_consumed_flags[..processed]` is initialized
+    /// when non-null so the host can recover and resume from `events[processed..]`.
+    ///
+    /// Pass null for `out_consumed_flags` when per-event consumption flags are not needed.
+    /// Otherwise `out_consumed_flags` must provide at least `batch->count` writable bytes
+    /// (which need not be pre-initialized).
+    fn fret_session_dispatch_input_batch(
+        batch: *const FretInputBatch,
+        out_result: *mut FretInputBatchResult,
+        out_consumed_flags: *mut u8
+    ) |s, _generation| {
+        checked_ptr(out_result)?;
+        // SAFETY: The caller keeps the batch descriptor, event slice, and text tape readable
+        // for the duration of this call, and `out_consumed_flags` writable when nonnull.
+        let validated = ValidatedBatch::validate(batch, s.max_asset)?;
+        if s.is_suspended() {
+            return Err(FRET_ERR_BUSY);
+        }
+        let flags = if out_consumed_flags.is_null() || validated.events.is_empty() {
+            None
+        } else {
+            checked_ptr(out_consumed_flags)?;
+            // SAFETY: Casting to `MaybeUninit<u8>` allows callers to pass uninitialized writable
+            // output storage of at least `validated.events.len()` bytes disjoint from inputs/pool.
+            Some(slice::from_raw_parts_mut(
+                out_consumed_flags.cast::<MaybeUninit<u8>>(),
+                validated.events.len(),
+            ))
+        };
+        match s.dispatch_input_batch(&validated, flags) {
+            Ok(result) => {
+                // SAFETY: `out_result` was checked aligned and nonnull.
+                out_result.write(result);
+                Ok(())
+            }
+            Err((status, partial)) => {
+                // SAFETY: `out_result` was checked aligned and nonnull; report exact dispatched prefix.
+                out_result.write(partial);
+                Err(status)
+            }
+        }
+    }
+}
+
+session_call! {
     /// Moves logical focus to the live occupant of a node handle.
     fn fret_session_focus(node: FretNodeHandle) |s, _generation| {
         s.focus(node)
@@ -489,6 +548,64 @@ session_call! {
     /// Consumes the latest telemetry sample without entering layout or painting.
     fn fret_session_tick_telemetry(changed_mask: *mut u32) |s, _generation| {
         write_out(changed_mask, || Ok(s.tick_telemetry()))
+    }
+}
+
+session_call! {
+    /// Configures or borrows the session's generalized real-time fast channel.
+    fn fret_session_fast_channel(
+        desc: *const FretFastChannelDesc,
+        out: *mut *const FretFastChannelIngress
+    ) |s, _generation| {
+        write_out(out, || {
+            // SAFETY: Null selects defaults; nonnull descriptors must be readable.
+            let desc = descriptor(desc)?;
+            s.open_fast_channel(desc)
+        })
+    }
+}
+
+session_call! {
+    /// Binds a configured fast-channel lane to a zero-layout presentation target on a live node.
+    fn fret_session_fast_channel_bind(desc: *const FretFastChannelBindDesc) |s, _generation| {
+        checked_ptr(desc)?;
+        // SAFETY: `desc` was checked nonnull and aligned.
+        let desc = descriptor(desc)?;
+        s.bind_fast_channel(desc)
+    }
+}
+
+session_call! {
+    /// Releases a fast-channel lane's binding without invalidating the ingress borrow.
+    fn fret_session_fast_channel_unbind(lane: u32) |s, _generation| {
+        s.unbind_fast_channel(lane)
+    }
+}
+
+session_call! {
+    /// Consumes dirty fast-channel lanes without entering layout or full-tree paint rebuilds.
+    ///
+    /// Either output pointer may be null when that value is not needed.
+    fn fret_session_fast_channel_tick(
+        out_changed_mask: *mut u64,
+        out_changed_count: *mut u32
+    ) |s, _generation| {
+        if !out_changed_mask.is_null() {
+            checked_ptr(out_changed_mask)?;
+        }
+        if !out_changed_count.is_null() {
+            checked_ptr(out_changed_count)?;
+        }
+        let (mask, count) = s.tick_fast_channel();
+        if !out_changed_mask.is_null() {
+            // SAFETY: Checked nonnull and aligned writable output slot.
+            out_changed_mask.write(mask);
+        }
+        if !out_changed_count.is_null() {
+            // SAFETY: Checked nonnull and aligned writable output slot.
+            out_changed_count.write(count);
+        }
+        Ok(())
     }
 }
 

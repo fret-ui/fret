@@ -107,9 +107,38 @@ int main(void) {
         index_of_fn
     );
     layout!(FretTelemetryBuffer, translation);
+    layout!(FretFastChannelDesc, next_in_chain, lane_count, reserved);
+    layout!(
+        FretFastChannelBindDesc,
+        next_in_chain,
+        lane,
+        target,
+        node,
+        deadzone,
+        reserved
+    );
+    layout!(FretFastChannelWrite, lane, count, values);
     layout!(FretA11yAlert, kind, reserved, text);
     layout!(FretA11yAlerts, alerts, count);
     layout!(FretTapeRange, offset, len);
+    layout!(
+        FretInputEvent,
+        kind,
+        phase,
+        button,
+        navigation,
+        device,
+        seat,
+        modifiers,
+        reserved,
+        x,
+        y,
+        dx,
+        dy,
+        text
+    );
+    layout!(FretInputBatch, next_in_chain, events, count, text_tape);
+    layout!(FretInputBatchResult, processed, consumed);
     layout!(FretValuePod, kind, bytes, reserved, bits);
     layout!(
         FretActionPod,
@@ -216,6 +245,41 @@ int main(void) {
         reserved
     );
     layout!(FretShaderModule, code, vertex_entry, fragment_entry);
+    macro_rules! constant {
+        ($name:ident) => {{
+            let name = stringify!($name);
+            writeln!(c, "printf(\"{name} %u\\n\", (unsigned)({name}));").unwrap();
+            writeln!(rust, "{name} {}", $name).unwrap();
+        }};
+    }
+    constant!(FRET_FAST_CHANNEL_DEFAULT_LANES);
+    constant!(FRET_FAST_CHANNEL_MAX_LANES);
+    constant!(FRET_FAST_TARGET_TRANSLATION);
+    constant!(FRET_FAST_TARGET_SCALE);
+    constant!(FRET_FAST_TARGET_ROTATION);
+    constant!(FRET_FAST_TARGET_OPACITY);
+    constant!(FRET_FAST_TARGET_BACKGROUND_COLOR);
+    constant!(FRET_FAST_TARGET_TEXT_COLOR);
+    constant!(FRET_FAST_TARGET_BORDER_COLOR);
+    constant!(FRET_FAST_TARGET_TINT);
+    constant!(FRET_FAST_TARGET_MATERIAL_VEC4);
+    constant!(FRET_INPUT_POINTER);
+    constant!(FRET_INPUT_WHEEL);
+    constant!(FRET_INPUT_NAVIGATE);
+    constant!(FRET_INPUT_TEXT);
+    constant!(FRET_POINTER_BUTTON_PRIMARY);
+    constant!(FRET_POINTER_BUTTON_SECONDARY);
+    constant!(FRET_POINTER_BUTTON_MIDDLE);
+    constant!(FRET_POINTER_BUTTON_BACK);
+    constant!(FRET_POINTER_BUTTON_FORWARD);
+    constant!(FRET_INPUT_DEVICE_GAMEPAD);
+    constant!(FRET_INPUT_DEVICE_KEYBOARD);
+    constant!(FRET_MOD_SHIFT);
+    constant!(FRET_MOD_CTRL);
+    constant!(FRET_MOD_ALT);
+    constant!(FRET_MOD_META);
+    constant!(FRET_MOD_CAPS_LOCK);
+    constant!(FRET_MOD_NUM_LOCK);
     c.push_str("return 0;\n}\n");
 
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
@@ -257,6 +321,12 @@ fn abi_v1_fixed_width_records() {
     assert_eq!(size_of::<FretNodeHandle>(), 8);
     assert_eq!(size_of::<FretSymbolId>(), 4);
     assert_eq!(size_of::<FretTelemetryBuffer>(), 64);
+    assert_eq!(size_of::<FretFastChannelWrite>(), 24);
+    assert_eq!(size_of::<FretInputEvent>(), 56);
+    assert_eq!(offset_of!(FretInputEvent, x), 32);
+    assert_eq!(offset_of!(FretInputEvent, text), 48);
+    assert_eq!(FRET_FAST_CHANNEL_DEFAULT_LANES, 16);
+    assert_eq!(FRET_FAST_CHANNEL_MAX_LANES, 64);
     assert_eq!(size_of::<FretAtlasOp>(), 48);
     assert_eq!(size_of::<FretTransientDesc>(), 32);
     assert_eq!(size_of::<FretPassDesc>(), 56);

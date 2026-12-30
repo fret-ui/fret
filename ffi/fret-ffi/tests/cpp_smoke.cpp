@@ -99,6 +99,40 @@ void check_unload(fret::Session& session, const char* asset_path, const char* ha
     check(session.focus(old_node.value) == Status::StaleHandle);
     check(session.bind_telemetry(0, new_node.value) == Status::Ok);
     check(session.pointer(fret::PointerPhase::Move, 0, 0).status == Status::Ok);
+
+    // Exercise generalized FastChannel binding and live tick on a mounted node.
+    const auto fast = session.fast_channel(FretFastChannelDesc{nullptr, 16, 0});
+    check(fast && fast.value && fast.value.lane_count() == 16);
+    FretFastChannelBindDesc bind_opacity{};
+    bind_opacity.lane = 1;
+    bind_opacity.target = static_cast<std::uint32_t>(fret::FastChannelTarget::Opacity);
+    bind_opacity.node = new_node.value;
+    check(session.bind_fast_channel(bind_opacity) == Status::Ok);
+    FretFastChannelBindDesc bind_scale{};
+    bind_scale.lane = 2;
+    bind_scale.target = static_cast<std::uint32_t>(fret::FastChannelTarget::Scale);
+    bind_scale.node = new_node.value;
+    check(session.bind_fast_channel(bind_scale) == Status::Ok);
+    const std::array<float, 1> alpha{0.6F};
+    const std::array<float, 2> scale{1.5F, 1.5F};
+    check(fast.value.write(1, alpha) == Status::Ok);
+    check(fast.value.write(2, scale) == Status::Ok);
+    std::uint32_t changed_count = 0;
+    const auto fast_tick = session.tick_fast_channel(&changed_count);
+    check(fast_tick && changed_count == 2 && fast_tick.value == ((1ULL << 1) | (1ULL << 2)));
+    check(session.unbind_fast_channel(1) == Status::Ok);
+
+    // Exercise real consumed events via dispatch_input_batch on &target.
+    const std::array<FretInputEvent, 2> click_batch{{
+        FretInputEvent{FRET_INPUT_POINTER, FRET_POINTER_DOWN, FRET_POINTER_BUTTON_PRIMARY, 0, 0, 0,
+                       0, 0, 10.0F, 10.0F, 0.0F, 0.0F, {0, 0}},
+        FretInputEvent{FRET_INPUT_POINTER, FRET_POINTER_UP, FRET_POINTER_BUTTON_PRIMARY, 0, 0, 0, 0,
+                       0, 10.0F, 10.0F, 0.0F, 0.0F, {0, 0}},
+    }};
+    std::array<std::uint8_t, 2> click_flags{0, 0};
+    const auto clicked = session.dispatch_input_batch(click_batch, {}, click_flags);
+    check(clicked && clicked.value.processed == 2 && clicked.value.consumed == 2 &&
+          click_flags[0] == 1 && click_flags[1] == 1);
 }
 
 } // namespace
@@ -185,6 +219,20 @@ int main(int argc, char** argv) {
     check(session.text("x").status == Status::Ok);
     check(session.pointer(fret::PointerPhase::Move, 0, 0).status == Status::Ok);
     check(session.navigate(fret::NavDirection::Confirm, 0).status == Status::Ok);
+    const std::array<FretInputEvent, 1> batch_events{{
+        FretInputEvent{
+            FRET_INPUT_POINTER, FRET_POINTER_MOVE, 0, 0, 0, 0, 0, 0, 1.0F, 2.0F, 0.0F, 0.0F, {0, 0}},
+    }};
+    std::array<std::uint8_t, 1> batch_flags{0};
+    const auto batched = session.dispatch_input_batch(batch_events, {}, batch_flags);
+    check(batched && batched.value.processed == 1 && batched.value.consumed == 0 && batch_flags[0] == 0);
+    const auto fast = session.fast_channel(FretFastChannelDesc{nullptr, 16, 0});
+    check(fast && fast.value && fast.value.lane_count() == 16);
+    const std::array<float, 2> pos{3.0F, 4.0F};
+    check(fast.value.write(0, pos) == Status::Ok);
+    std::uint32_t fast_changed = 0;
+    const auto fast_tick = session.tick_fast_channel(&fast_changed);
+    check(fast_tick && fast_tick.value == 0 && fast_changed == 0);
 
     auto replacement_context = fret::Context::create();
     check(replacement_context && replacement_context.value);

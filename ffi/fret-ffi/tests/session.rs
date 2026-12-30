@@ -1750,3 +1750,1438 @@ export component Main() {
     host.find("pilot");
     host.find("operator");
 }
+
+fn packet_instances(packet: FretRenderPacket) -> Vec<FretGpuInstance> {
+    // SAFETY: Caller holds a live render packet from the current frame.
+    let ssbo = unsafe { packet.instance_ssbo.read().unwrap() };
+    let (instances, _) = ssbo.split_at(packet.auxiliary.start as usize);
+    let (before, slice, after) = unsafe { instances.align_to::<FretGpuInstance>() };
+    assert!(before.is_empty() && after.is_empty());
+    slice.to_vec()
+}
+
+#[test]
+fn input_batch_dispatches_mixed_events_with_flags_and_zero_steady_alloc() {
+    let source = r#"@fret(1)
+extern amount: Number? = "host.amount"
+action clicked(String) = "test.clicked"
+action context() = "test.context"
+
+component Scrub(inout value: Number?) wraps headless::DragNumber {
+    row(
+        value <=> value,
+        allow_empty: true,
+        relative: true,
+        soft_min: -100,
+        soft_max: 100,
+        step: 1,
+        drag_speed: 1,
+    ) {
+        row(w: 120px, h: 25px, bg: #dae5f2) @wire(headless::DragNumber::Handle) as part handle
+        text_input(key: "editor", w: 120px, h: 25px) @wire(headless::DragNumber::Input) as part input
+    }
+}
+
+export component Main() {
+    col {
+        button &btn(w: 60px, h: 24px, bg: #38afca) {
+            on click => { emit clicked("primary") }
+            on context_menu => { emit context() }
+        }
+        button &nav_target(w: 60px, h: 24px, bg: #5599cc) {
+            on click => { emit clicked("nav") }
+        }
+        Scrub(value <=> amount)
+    }
+}
+"#;
+    let asset = Asset::compile_source(source, &["host.amount"], &["test.clicked", "test.context"]);
+    let mut host = Host::new(FretSessionDesc::default());
+    assert_eq!(host.load(&asset), FRET_OK);
+    let path = host.intern("host.amount");
+    let mut patch = Vec::new();
+    record(&mut patch, FRET_PATCH_F64, path, &10.0f64.to_le_bytes());
+    assert_eq!(host.patch(&patch), FRET_OK);
+    host.frame();
+    let _ = host.actions();
+
+    // Empty batch (both null descriptor and count == 0) succeeds cleanly.
+    let mut result = FretInputBatchResult {
+        processed: 99,
+        consumed: 99,
+    };
+    unsafe {
+        assert_eq!(
+            fret_session_dispatch_input_batch(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                ptr::null(),
+                &mut result,
+                ptr::null_mut(),
+            ),
+            FRET_OK
+        );
+        assert_eq!(result, FretInputBatchResult::default());
+        let empty = FretInputBatch::default();
+        result = FretInputBatchResult {
+            processed: 77,
+            consumed: 77,
+        };
+        assert_eq!(
+            fret_session_dispatch_input_batch(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &empty,
+                &mut result,
+                ptr::null_mut(),
+            ),
+            FRET_OK
+        );
+        assert_eq!(result, FretInputBatchResult::default());
+    }
+
+    // Focus editor via handle and commit UTF-8 chunks via shared text_tape alongside pointer/nav/wheel.
+    let editor = host.find("editor");
+    let nav_target = host.find("nav_target");
+    let text_tape = "42€!".as_bytes();
+    let mixed = [
+        // 0: idle move outside any button (unconsumed)
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_MOVE,
+            x: 500.0,
+            y: 400.0,
+            dx: 2.0,
+            dy: 0.0,
+            ..Default::default()
+        },
+        // 1..2: primary click on &btn
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_DOWN,
+            button: FRET_POINTER_BUTTON_PRIMARY,
+            x: 20.0,
+            y: 12.0,
+            ..Default::default()
+        },
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_UP,
+            button: FRET_POINTER_BUTTON_PRIMARY,
+            x: 20.0,
+            y: 12.0,
+            ..Default::default()
+        },
+        // 3..4: secondary button press & release on &btn (triggers context_menu)
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_DOWN,
+            button: FRET_POINTER_BUTTON_SECONDARY,
+            x: 20.0,
+            y: 12.0,
+            ..Default::default()
+        },
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_UP,
+            button: FRET_POINTER_BUTTON_SECONDARY,
+            x: 20.0,
+            y: 12.0,
+            ..Default::default()
+        },
+        // 5: wheel event with shift modifier
+        FretInputEvent {
+            kind: FRET_INPUT_WHEEL,
+            modifiers: FRET_MOD_SHIFT,
+            x: 20.0,
+            y: 12.0,
+            dx: 0.0,
+            dy: -30.0,
+            ..Default::default()
+        },
+        // 6: keyboard navigation down to &nav_target
+        FretInputEvent {
+            kind: FRET_INPUT_NAVIGATE,
+            navigation: FRET_NAV_DOWN,
+            device: FRET_INPUT_DEVICE_KEYBOARD,
+            seat: 0,
+            ..Default::default()
+        },
+        // 7: gamepad confirm on &nav_target
+        FretInputEvent {
+            kind: FRET_INPUT_NAVIGATE,
+            navigation: FRET_NAV_CONFIRM,
+            device: FRET_INPUT_DEVICE_GAMEPAD,
+            seat: 0,
+            ..Default::default()
+        },
+    ];
+    // Pass genuinely uninitialized storage for out_consumed_flags to verify sound MaybeUninit writes.
+    let mut raw_flags = [const { std::mem::MaybeUninit::<u8>::uninit() }; 8];
+    let batch = FretInputBatch {
+        events: mixed.as_ptr(),
+        count: mixed.len(),
+        text_tape: FretBytes::of(text_tape),
+        ..Default::default()
+    };
+    unsafe {
+        assert_eq!(
+            fret_session_focus(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                host.find("btn")
+            ),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_dispatch_input_batch(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &batch,
+                &mut result,
+                raw_flags.as_mut_ptr().cast::<u8>(),
+            ),
+            FRET_OK
+        );
+    }
+    assert_eq!(result.processed, mixed.len());
+    // SAFETY: All `result.processed == 8` slots were written on success.
+    let flags = raw_flags.map(|slot| unsafe { slot.assume_init() });
+    assert_eq!(flags[0], 0);
+    assert_eq!(flags[1], 1);
+    assert_eq!(flags[2], 1);
+    assert_eq!(
+        result.consumed,
+        flags.iter().map(|&f| usize::from(f)).sum::<usize>()
+    );
+    let (actions, tape) = host.actions();
+    let names: Vec<&[u8]> = actions
+        .iter()
+        .filter(|pod| pod.kind == FRET_ACTION_TRIGGER)
+        .map(|pod| bytes(&tape, pod.name))
+        .collect();
+    assert!(names.contains(&&b"test.clicked"[..]), "{actions:?}");
+    assert!(names.contains(&&b"test.context"[..]), "{actions:?}");
+    let _ = nav_target;
+
+    // TextCommit batch referencing distinct slices of one UTF-8 text tape.
+    unsafe {
+        assert_eq!(
+            fret_session_focus(&mut *host.pool, host.context, host.session, editor),
+            FRET_OK
+        );
+    }
+    let text_events = [
+        FretInputEvent {
+            kind: FRET_INPUT_TEXT,
+            text: FretTapeRange { offset: 0, len: 2 }, // "42"
+            ..Default::default()
+        },
+        FretInputEvent {
+            kind: FRET_INPUT_TEXT,
+            text: FretTapeRange { offset: 2, len: 4 }, // "€!"
+            ..Default::default()
+        },
+    ];
+    let text_batch = FretInputBatch {
+        events: text_events.as_ptr(),
+        count: text_events.len(),
+        text_tape: FretBytes::of(text_tape),
+        ..Default::default()
+    };
+    let mut text_flags = [const { std::mem::MaybeUninit::<u8>::uninit() }; 2];
+    unsafe {
+        assert_eq!(
+            fret_session_dispatch_input_batch(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &text_batch,
+                &mut result,
+                text_flags.as_mut_ptr().cast::<u8>(),
+            ),
+            FRET_OK
+        );
+    }
+    assert_eq!(
+        result,
+        FretInputBatchResult {
+            processed: 2,
+            consumed: 2,
+        }
+    );
+    assert_eq!(text_flags.map(|slot| unsafe { slot.assume_init() }), [1, 1]);
+
+    // Steady-state pointer-move batch allocates zero bytes.
+    let steady_moves = [
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_MOVE,
+            x: 500.0,
+            y: 400.0,
+            dx: 1.0,
+            dy: 0.0,
+            ..Default::default()
+        },
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_MOVE,
+            x: 505.0,
+            y: 400.0,
+            dx: 5.0,
+            dy: 0.0,
+            ..Default::default()
+        },
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_MOVE,
+            x: 510.0,
+            y: 400.0,
+            dx: 5.0,
+            dy: 0.0,
+            ..Default::default()
+        },
+    ];
+    let steady_batch = FretInputBatch {
+        events: steady_moves.as_ptr(),
+        count: steady_moves.len(),
+        ..Default::default()
+    };
+    let mut steady_flags = [const { std::mem::MaybeUninit::<u8>::uninit() }; 3];
+    // Warm once, then assert zero allocations across 128 batched frames.
+    unsafe {
+        assert_eq!(
+            fret_session_dispatch_input_batch(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &steady_batch,
+                &mut result,
+                steady_flags.as_mut_ptr().cast::<u8>(),
+            ),
+            FRET_OK
+        );
+    }
+    let measured = allocation_counter::measure(|| {
+        for _ in 0..128 {
+            unsafe {
+                assert_eq!(
+                    fret_session_dispatch_input_batch(
+                        &mut *host.pool,
+                        host.context,
+                        host.session,
+                        &steady_batch,
+                        &mut result,
+                        steady_flags.as_mut_ptr().cast::<u8>(),
+                    ),
+                    FRET_OK
+                );
+            }
+            assert_eq!(
+                result,
+                FretInputBatchResult {
+                    processed: 3,
+                    consumed: 0,
+                }
+            );
+        }
+    });
+    assert_eq!(measured.bytes_total, 0, "{measured:?}");
+}
+
+#[test]
+fn input_batch_rejects_invalid_events_atomically_with_zero_partial_mutation() {
+    let mut host = Host::new(FretSessionDesc::default());
+    assert_eq!(host.load(&Asset::compile()), FRET_OK);
+    let title = host.intern("host.title");
+    let mut patch = Vec::new();
+    record(&mut patch, FRET_PATCH_UTF8, title, b"ready");
+    assert_eq!(host.patch(&patch), FRET_OK);
+    host.frame();
+    let _ = host.actions();
+
+    let valid_click_down = FretInputEvent {
+        kind: FRET_INPUT_POINTER,
+        phase: FRET_POINTER_DOWN,
+        x: 10.0,
+        y: 10.0,
+        ..Default::default()
+    };
+    let valid_click_up = FretInputEvent {
+        kind: FRET_INPUT_POINTER,
+        phase: FRET_POINTER_UP,
+        x: 10.0,
+        y: 10.0,
+        ..Default::default()
+    };
+
+    let bad_events = [
+        // NaN coordinate mid-batch
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_MOVE,
+            x: f32::NAN,
+            y: 10.0,
+            ..Default::default()
+        },
+        // Infinite delta
+        FretInputEvent {
+            kind: FRET_INPUT_WHEEL,
+            x: 10.0,
+            y: 10.0,
+            dy: f32::INFINITY,
+            ..Default::default()
+        },
+        // Zero / unknown kind
+        FretInputEvent::default(),
+        // Unknown pointer button
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_DOWN,
+            button: 99,
+            x: 10.0,
+            y: 10.0,
+            ..Default::default()
+        },
+        // Non-zero button on pointer move
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_MOVE,
+            button: FRET_POINTER_BUTTON_SECONDARY,
+            x: 10.0,
+            y: 10.0,
+            ..Default::default()
+        },
+        // Invalid modifier bit on wheel
+        FretInputEvent {
+            kind: FRET_INPUT_WHEEL,
+            modifiers: 1 << 20,
+            x: 10.0,
+            y: 10.0,
+            ..Default::default()
+        },
+        // Invalid navigation device
+        FretInputEvent {
+            kind: FRET_INPUT_NAVIGATE,
+            navigation: FRET_NAV_DOWN,
+            device: 7,
+            ..Default::default()
+        },
+        // Non-zero reserved field
+        FretInputEvent {
+            kind: FRET_INPUT_NAVIGATE,
+            navigation: FRET_NAV_DOWN,
+            reserved: 1,
+            ..Default::default()
+        },
+        // Out-of-bounds FretTapeRange
+        FretInputEvent {
+            kind: FRET_INPUT_TEXT,
+            text: FretTapeRange { offset: 2, len: 10 },
+            ..Default::default()
+        },
+        // Overflowing FretTapeRange
+        FretInputEvent {
+            kind: FRET_INPUT_TEXT,
+            text: FretTapeRange {
+                offset: u32::MAX,
+                len: 2,
+            },
+            ..Default::default()
+        },
+        // Invalid UTF-8 in FretTapeRange (byte 4 is 0xFF)
+        FretInputEvent {
+            kind: FRET_INPUT_TEXT,
+            text: FretTapeRange { offset: 3, len: 2 },
+            ..Default::default()
+        },
+        // Non-zero unused delta on PointerDown
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_DOWN,
+            x: 10.0,
+            y: 10.0,
+            dx: 1.0,
+            ..Default::default()
+        },
+        // Non-zero unused coord on PointerLeave
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_LEAVE,
+            x: 1.0,
+            ..Default::default()
+        },
+        // Non-zero unused coord on Navigate
+        FretInputEvent {
+            kind: FRET_INPUT_NAVIGATE,
+            navigation: FRET_NAV_DOWN,
+            x: 2.0,
+            ..Default::default()
+        },
+        // Non-zero unused coord on TextCommit
+        FretInputEvent {
+            kind: FRET_INPUT_TEXT,
+            y: 3.0,
+            text: FretTapeRange { offset: 0, len: 2 },
+            ..Default::default()
+        },
+    ];
+    let mixed_tape = [b'o', b'k', b'!', 0xC3, 0xFF];
+
+    for bad in bad_events {
+        let seq = [valid_click_down, valid_click_up, bad];
+        let batch = FretInputBatch {
+            events: seq.as_ptr(),
+            count: seq.len(),
+            text_tape: FretBytes::of(&mixed_tape),
+            ..Default::default()
+        };
+        let mut result = FretInputBatchResult {
+            processed: 0xDEAD,
+            consumed: 0xBEEF,
+        };
+        let mut flags = [0x5Au8; 3];
+        unsafe {
+            assert_eq!(
+                fret_session_dispatch_input_batch(
+                    &mut *host.pool,
+                    host.context,
+                    host.session,
+                    &batch,
+                    &mut result,
+                    flags.as_mut_ptr(),
+                ),
+                FRET_ERR_INVALID_ARGUMENT,
+                "expected atomic rejection for {bad:?}"
+            );
+        }
+        // Output buffers and session state must remain completely untouched.
+        assert_eq!(
+            result,
+            FretInputBatchResult {
+                processed: 0xDEAD,
+                consumed: 0xBEEF,
+            }
+        );
+        assert_eq!(flags, [0x5A; 3]);
+        assert!(host.actions().0.is_empty());
+    }
+
+    // Non-null next_in_chain is rejected with FRET_ERR_UNSUPPORTED without partial mutation.
+    let unknown = FretChainedStruct {
+        s_type: 999,
+        next_in_chain: ptr::null(),
+    };
+    let seq = [valid_click_down, valid_click_up];
+    let chained = FretInputBatch {
+        next_in_chain: &unknown,
+        events: seq.as_ptr(),
+        count: seq.len(),
+        ..Default::default()
+    };
+    let mut result = FretInputBatchResult {
+        processed: 0x1234,
+        consumed: 0x5678,
+    };
+    unsafe {
+        assert_eq!(
+            fret_session_dispatch_input_batch(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &chained,
+                &mut result,
+                ptr::null_mut(),
+            ),
+            FRET_ERR_UNSUPPORTED
+        );
+    }
+    assert_eq!(
+        result,
+        FretInputBatchResult {
+            processed: 0x1234,
+            consumed: 0x5678,
+        }
+    );
+    assert!(host.actions().0.is_empty());
+
+    // Suspended session rejects batches atomically.
+    unsafe {
+        assert_eq!(
+            fret_session_cancel_all(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                FRET_CANCEL_HOST,
+            ),
+            FRET_OK
+        );
+        let valid_batch = FretInputBatch {
+            events: seq.as_ptr(),
+            count: seq.len(),
+            ..Default::default()
+        };
+        assert_eq!(
+            fret_session_dispatch_input_batch(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &valid_batch,
+                &mut result,
+                ptr::null_mut(),
+            ),
+            FRET_ERR_BUSY
+        );
+        assert_eq!(
+            result,
+            FretInputBatchResult {
+                processed: 0x1234,
+                consumed: 0x5678,
+            }
+        );
+        assert_eq!(
+            fret_session_resume(&mut *host.pool, host.context, host.session),
+            FRET_OK
+        );
+    }
+    assert!(host.actions().0.is_empty());
+
+    // Valid batch succeeds immediately after all rejected attempts.
+    let valid_batch = FretInputBatch {
+        events: seq.as_ptr(),
+        count: seq.len(),
+        ..Default::default()
+    };
+    unsafe {
+        assert_eq!(
+            fret_session_dispatch_input_batch(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &valid_batch,
+                &mut result,
+                ptr::null_mut(),
+            ),
+            FRET_OK
+        );
+    }
+    assert_eq!(
+        result,
+        FretInputBatchResult {
+            processed: 2,
+            consumed: 2,
+        }
+    );
+    assert_eq!(host.actions().0.len(), 4);
+}
+
+#[test]
+fn input_batch_reports_exact_prefix_on_mid_batch_oom_and_resumes_tail_once() {
+    let source = r#"@fret(1)
+action first(String) = "test.first"
+action second(String) = "test.second"
+export component Main() {
+    col {
+        button &b1(w: 80px, h: 24px, bg: #38afca) {
+            on click => { emit first("payload exceeding initial 16 byte action tape") }
+        }
+        button &b2(w: 80px, h: 24px, bg: #44aa66) {
+            on click => { emit second("tail") }
+        }
+    }
+}
+"#;
+    let asset = Asset::compile_source(source, &[], &["test.first", "test.second"]);
+    let mut tracked = Allocations::default();
+    let mut host = Host::with_context(
+        FretSessionDesc {
+            action_str_capacity: 16,
+            ..Default::default()
+        },
+        FretContextDesc {
+            allocator: FretAllocator {
+                alloc_fn: Some(tracked_allocate),
+                realloc_fn: Some(tracked_grow),
+                free_fn: Some(tracked_free),
+                user_data: ptr::from_mut(&mut tracked).cast(),
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(host.load(&asset), FRET_OK);
+    host.frame();
+
+    let events = [
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_DOWN,
+            x: 20.0,
+            y: 12.0,
+            ..Default::default()
+        },
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_UP,
+            x: 20.0,
+            y: 12.0,
+            ..Default::default()
+        },
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_DOWN,
+            x: 20.0,
+            y: 36.0,
+            ..Default::default()
+        },
+        FretInputEvent {
+            kind: FRET_INPUT_POINTER,
+            phase: FRET_POINTER_UP,
+            x: 20.0,
+            y: 36.0,
+            ..Default::default()
+        },
+    ];
+    let batch = FretInputBatch {
+        events: events.as_ptr(),
+        count: events.len(),
+        ..Default::default()
+    };
+    let mut result = FretInputBatchResult::default();
+    let mut flags = [0xEEu8; 4];
+
+    // Fail byte-tape growth mid-batch after click 1 activates &b1 (2 events processed).
+    tracked.reject_byte_growth = true;
+    unsafe {
+        assert_eq!(
+            fret_session_dispatch_input_batch(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &batch,
+                &mut result,
+                flags.as_mut_ptr(),
+            ),
+            FRET_ERR_OUT_OF_MEMORY
+        );
+    }
+    assert_eq!(
+        result,
+        FretInputBatchResult {
+            processed: 2,
+            consumed: 2,
+        }
+    );
+    assert_eq!(flags, [1, 1, 0xEE, 0xEE]);
+    assert!(host.actions().0.is_empty());
+
+    // Lift allocation cap and resume ONLY the remaining tail `events[result.processed..]`.
+    tracked.reject_byte_growth = false;
+    let tail = &events[result.processed..];
+    let tail_batch = FretInputBatch {
+        events: tail.as_ptr(),
+        count: tail.len(),
+        ..Default::default()
+    };
+    let mut tail_result = FretInputBatchResult::default();
+    let mut tail_flags = [const { std::mem::MaybeUninit::<u8>::uninit() }; 2];
+    unsafe {
+        assert_eq!(
+            fret_session_dispatch_input_batch(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &tail_batch,
+                &mut tail_result,
+                tail_flags.as_mut_ptr().cast::<u8>(),
+            ),
+            FRET_OK
+        );
+    }
+    assert_eq!(
+        tail_result,
+        FretInputBatchResult {
+            processed: 2,
+            consumed: 2,
+        }
+    );
+    assert_eq!(tail_flags.map(|s| unsafe { s.assume_init() }), [1, 1]);
+
+    // Both `test.first` (from the retried pending publication) and `test.second` arrive once each.
+    let (actions, tape) = host.actions();
+    let names: Vec<&[u8]> = actions
+        .iter()
+        .filter(|pod| pod.kind == FRET_ACTION_TRIGGER)
+        .map(|pod| bytes(&tape, pod.name))
+        .collect();
+    assert_eq!(names, [&b"test.first"[..], &b"test.second"[..]]);
+    drop(host);
+    assert_eq!(tracked.live_bytes, 0);
+}
+
+#[test]
+fn fast_channel_drives_render_packet_targets_with_allocator_ownership_and_zero_steady_alloc() {
+    let mut tracked = Allocations::default();
+    let mut host = Host::with_context(
+        FretSessionDesc::default(),
+        FretContextDesc {
+            allocator: FretAllocator {
+                alloc_fn: Some(tracked_allocate),
+                realloc_fn: Some(tracked_grow),
+                free_fn: Some(tracked_free),
+                user_data: ptr::from_mut(&mut tracked).cast(),
+            },
+            ..Default::default()
+        },
+    );
+    let asset = Asset::compile();
+    assert_eq!(host.load(&asset), FRET_OK);
+    host.frame();
+    let target = host.find("target");
+
+    // Binding before opening the fast channel returns FRET_ERR_NOT_FOUND.
+    let mut ingress = ptr::null();
+    unsafe {
+        assert_eq!(
+            fret_session_fast_channel_bind(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &FretFastChannelBindDesc {
+                    lane: 0,
+                    target: FRET_FAST_TARGET_TRANSLATION,
+                    node: target,
+                    ..Default::default()
+                },
+            ),
+            FRET_ERR_NOT_FOUND
+        );
+        // Invalid lane count (> 64) or non-zero reserved rejected.
+        assert_eq!(
+            fret_session_fast_channel(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &FretFastChannelDesc {
+                    lane_count: FRET_FAST_CHANNEL_MAX_LANES + 1,
+                    ..Default::default()
+                },
+                &mut ingress,
+            ),
+            FRET_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            fret_session_fast_channel(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &FretFastChannelDesc {
+                    lane_count: 32,
+                    ..Default::default()
+                },
+                &mut ingress,
+            ),
+            FRET_OK
+        );
+        assert_eq!(fret_fast_channel_lane_count(ingress), 32);
+        assert_eq!(fret_fast_channel_lane_count(ptr::null()), 0);
+
+        // Idempotent borrow with same count or 0 returns exact stable address; different count is BUSY.
+        let mut again = ptr::null();
+        assert_eq!(
+            fret_session_fast_channel(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                ptr::null(),
+                &mut again,
+            ),
+            FRET_OK
+        );
+        assert_eq!(again, ingress);
+        assert_eq!(
+            fret_session_fast_channel(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &FretFastChannelDesc {
+                    lane_count: 16,
+                    ..Default::default()
+                },
+                &mut again,
+            ),
+            FRET_ERR_BUSY
+        );
+
+        // Bind multiple disjoint targets on the same node simultaneously.
+        let binds = [
+            FretFastChannelBindDesc {
+                lane: 0,
+                target: FRET_FAST_TARGET_TRANSLATION,
+                node: target,
+                deadzone: 0.05,
+                ..Default::default()
+            },
+            FretFastChannelBindDesc {
+                lane: 1,
+                target: FRET_FAST_TARGET_OPACITY,
+                node: target,
+                ..Default::default()
+            },
+            FretFastChannelBindDesc {
+                lane: 2,
+                target: FRET_FAST_TARGET_SCALE,
+                node: target,
+                ..Default::default()
+            },
+            FretFastChannelBindDesc {
+                lane: 3,
+                target: FRET_FAST_TARGET_ROTATION,
+                node: target,
+                ..Default::default()
+            },
+            FretFastChannelBindDesc {
+                lane: 4,
+                target: FRET_FAST_TARGET_BACKGROUND_COLOR,
+                node: target,
+                ..Default::default()
+            },
+        ];
+        for desc in &binds {
+            assert_eq!(
+                fret_session_fast_channel_bind(&mut *host.pool, host.context, host.session, desc),
+                FRET_OK
+            );
+        }
+
+        // Duplicate (node, target) on a different lane conflicts with FRET_ERR_BUSY.
+        assert_eq!(
+            fret_session_fast_channel_bind(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &FretFastChannelBindDesc {
+                    lane: 10,
+                    target: FRET_FAST_TARGET_OPACITY,
+                    node: target,
+                    ..Default::default()
+                },
+            ),
+            FRET_ERR_BUSY
+        );
+        // Legacy telemetry cannot hijack a node whose translation is owned by FastChannel.
+        assert_eq!(
+            fret_session_bind_telemetry(&mut *host.pool, host.context, host.session, 0, target),
+            FRET_ERR_BUSY
+        );
+
+        // Non-finite single write and atomic batch write are rejected without touching any lane.
+        let bad_val = [f32::NAN, 1.0];
+        assert_eq!(
+            fret_fast_channel_write(ingress, 0, bad_val.as_ptr(), 2),
+            FRET_ERR_INVALID_ARGUMENT
+        );
+        let bad_batch = [
+            FretFastChannelWrite {
+                lane: 0,
+                count: 2,
+                values: [100.0, 0.0, 0.0, 0.0],
+            },
+            FretFastChannelWrite {
+                lane: 1,
+                count: 1,
+                values: [f32::INFINITY, 0.0, 0.0, 0.0],
+            },
+        ];
+        assert_eq!(
+            fret_fast_channel_write_batch(ingress, bad_batch.as_ptr(), bad_batch.len()),
+            FRET_ERR_INVALID_ARGUMENT
+        );
+        let mut mask = 99u64;
+        let mut count = 99u32;
+        assert_eq!(
+            fret_session_fast_channel_tick(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &mut mask,
+                &mut count,
+            ),
+            FRET_OK
+        );
+        assert_eq!((mask, count), (0, 0));
+
+        // Write valid translation, opacity, scale, rotation, and linear background color.
+        let updates = [
+            FretFastChannelWrite {
+                lane: 0,
+                count: 2,
+                values: [80.0, 10.0, 0.0, 0.0],
+            },
+            FretFastChannelWrite {
+                lane: 1,
+                count: 1,
+                values: [0.5, 0.0, 0.0, 0.0],
+            },
+            FretFastChannelWrite {
+                lane: 2,
+                count: 2,
+                values: [2.0, 1.0, 0.0, 0.0],
+            },
+            FretFastChannelWrite {
+                lane: 3,
+                count: 1,
+                values: [0.0, 0.0, 0.0, 0.0], // already 0.0 -> no transform change reported
+            },
+            FretFastChannelWrite {
+                lane: 4,
+                count: 4,
+                values: [0.2, 0.4, 0.6, 0.8],
+            },
+        ];
+        assert_eq!(
+            fret_fast_channel_write_batch(ingress, updates.as_ptr(), updates.len()),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_fast_channel_tick(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &mut mask,
+                &mut count,
+            ),
+            FRET_OK
+        );
+        assert_eq!(mask, (1 << 0) | (1 << 1) | (1 << 2) | (1 << 4));
+        assert_eq!(count, 4);
+
+        // Hit geometry reflects translation + 2x horizontal scale immediately (original 0..40 -> center 20,
+        // scaled 2x around center => -20..60, translated +80 => 60..140, y: 10..35).
+        assert_eq!(host.hit(130.0, 20.0), target);
+        assert_ne!(host.hit(10.0, 10.0), target);
+
+        // Render packet GPU instance reflects updated opacity and linear RGBA fill!
+        let packet = host.frame();
+        let instances = packet_instances(packet);
+        let quad = instances
+            .iter()
+            .find(|inst| inst.color == [0.2, 0.4, 0.6, 0.8])
+            .expect("rendered GPU instance must carry updated FastChannel background color");
+        assert!((quad.params[0] - 0.5).abs() < 1e-6, "{quad:?}");
+        assert!((quad.transform_x[0] - 2.0).abs() < 1e-6, "{quad:?}");
+
+        // Sub-deadzone translation write produces 0 changes.
+        let sub_deadzone = [80.02f32, 10.02];
+        assert_eq!(
+            fret_fast_channel_write(ingress, 0, sub_deadzone.as_ptr(), 2),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_fast_channel_tick(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &mut mask,
+                ptr::null_mut(),
+            ),
+            FRET_OK
+        );
+        assert_eq!(mask, 0);
+
+        // Steady-state multi-target ticks allocate zero bytes.
+        let measured = allocation_counter::measure(|| {
+            for step in 0..256 {
+                let batch = [
+                    FretFastChannelWrite {
+                        lane: 0,
+                        count: 2,
+                        values: [82.0 + (step % 16) as f32, 10.0, 0.0, 0.0],
+                    },
+                    FretFastChannelWrite {
+                        lane: 1,
+                        count: 1,
+                        values: [0.25 + (step % 4) as f32 * 0.2, 0.0, 0.0, 0.0],
+                    },
+                    FretFastChannelWrite {
+                        lane: 4,
+                        count: 4,
+                        values: [0.1 + (step % 5) as f32 * 0.1, 0.4, 0.6, 0.9],
+                    },
+                ];
+                assert_eq!(
+                    fret_fast_channel_write_batch(ingress, batch.as_ptr(), batch.len()),
+                    FRET_OK
+                );
+                assert_eq!(
+                    fret_session_fast_channel_tick(
+                        &mut *host.pool,
+                        host.context,
+                        host.session,
+                        ptr::null_mut(),
+                        &mut count,
+                    ),
+                    FRET_OK
+                );
+                assert_eq!(count, 3);
+            }
+        });
+        assert_eq!(measured.bytes_total, 0, "{measured:?}");
+
+        // Unbinding lane 0 lets legacy telemetry bind translation cleanly.
+        assert_eq!(
+            fret_session_fast_channel_unbind(&mut *host.pool, host.context, host.session, 0),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_bind_telemetry(&mut *host.pool, host.context, host.session, 0, target),
+            FRET_OK
+        );
+
+        // Unloading retires bindings cleanly while keeping the ingress pointer stable across remount.
+        assert_eq!(
+            fret_session_unload_fretb(&mut *host.pool, host.context, host.session),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_fast_channel_bind(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &FretFastChannelBindDesc {
+                    lane: 1,
+                    target: FRET_FAST_TARGET_OPACITY,
+                    node: target,
+                    ..Default::default()
+                },
+            ),
+            FRET_ERR_STALE_HANDLE
+        );
+        assert_eq!(host.load(&asset), FRET_OK);
+        let mut after_reload = ptr::null();
+        assert_eq!(
+            fret_session_fast_channel(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                ptr::null(),
+                &mut after_reload,
+            ),
+            FRET_OK
+        );
+        assert_eq!(after_reload, ingress);
+        // Rebinding lane 1 onto the newly mounted node must NOT replay the old node's pre-reload opacity!
+        host.frame();
+        let reloaded_target = host.find("target");
+        assert_eq!(
+            fret_session_fast_channel_bind(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &FretFastChannelBindDesc {
+                    lane: 1,
+                    target: FRET_FAST_TARGET_OPACITY,
+                    node: reloaded_target,
+                    ..Default::default()
+                },
+            ),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_fast_channel_tick(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &mut mask,
+                &mut count,
+            ),
+            FRET_OK
+        );
+        assert_eq!((mask, count), (0, 0));
+        let reloaded_packet = host.frame();
+        let reloaded_instances = packet_instances(reloaded_packet);
+        assert!(
+            reloaded_instances
+                .iter()
+                .all(|inst| (inst.params[0] - 1.0).abs() < 1e-6),
+            "stale pre-reload opacity must not replay onto remounted node: {reloaded_instances:?}"
+        );
+    }
+
+    drop(host);
+    assert_eq!(tracked.live_bytes, 0);
+}
+
+#[test]
+fn fast_channel_refreshes_after_declarative_patch_and_hover_reprojection() {
+    let source = r#"@fret(1)
+extern alpha: Number = "host.alpha"
+skin HoverBox {
+    bg: #224466
+    when .hover { bg: #ff0000 }
+}
+export component Main() {
+    col {
+        button &box(skin: HoverBox, w: 80px, h: 40px, opacity: alpha, a11y_label: "Box")
+    }
+}
+"#;
+    let asset = Asset::compile_source(source, &["host.alpha"], &[]);
+    let mut host = Host::new(FretSessionDesc::default());
+    assert_eq!(host.load(&asset), FRET_OK);
+    let alpha_path = host.intern("host.alpha");
+    let mut patch = Vec::new();
+    record(
+        &mut patch,
+        FRET_PATCH_F64,
+        alpha_path,
+        &1.0f64.to_le_bytes(),
+    );
+    assert_eq!(host.patch(&patch), FRET_OK);
+    host.frame();
+
+    let node = host.find("box");
+    let mut ingress = ptr::null();
+    let mut mask = 0u64;
+    let mut count = 0u32;
+    unsafe {
+        assert_eq!(
+            fret_session_fast_channel(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &FretFastChannelDesc {
+                    lane_count: 8,
+                    ..Default::default()
+                },
+                &mut ingress,
+            ),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_fast_channel_bind(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &FretFastChannelBindDesc {
+                    lane: 0,
+                    target: FRET_FAST_TARGET_OPACITY,
+                    node,
+                    deadzone: 0.05,
+                    ..Default::default()
+                },
+            ),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_fast_channel_bind(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &FretFastChannelBindDesc {
+                    lane: 1,
+                    target: FRET_FAST_TARGET_BACKGROUND_COLOR,
+                    node,
+                    ..Default::default()
+                },
+            ),
+            FRET_OK
+        );
+
+        // 1. FastChannel sets opacity = 0.4 and bg = [0.1, 0.2, 0.3, 1.0].
+        assert_eq!(fret_fast_channel_write(ingress, 0, &0.4f32, 1), FRET_OK);
+        let custom_bg = [0.1f32, 0.2, 0.3, 1.0];
+        assert_eq!(
+            fret_fast_channel_write(ingress, 1, custom_bg.as_ptr(), 4),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_fast_channel_tick(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &mut mask,
+                &mut count,
+            ),
+            FRET_OK
+        );
+        assert_eq!((mask, count), (0b11, 2));
+
+        // 2. Host patch overwrites opacity to 0.8, and hover reprojection overwrites bg to red!
+        patch.clear();
+        record(
+            &mut patch,
+            FRET_PATCH_F64,
+            alpha_path,
+            &0.8f64.to_le_bytes(),
+        );
+        assert_eq!(host.patch(&patch), FRET_OK);
+        assert_eq!(host.pointer(FRET_POINTER_MOVE, 20.0, 20.0, 0.0), FRET_OK);
+        let overwritten = packet_instances(host.frame());
+        assert!(
+            overwritten
+                .iter()
+                .any(|inst| (inst.params[0] - 0.8).abs() < 1e-6 && inst.color[0] > 0.9),
+            "expected patch + hover reprojection to overwrite opacity & bg: {overwritten:?}"
+        );
+
+        // 3. Re-submitting the EXACT original FastChannel values (0.4 and [0.1, 0.2, 0.3, 1.0])
+        //    must NOT be skipped by stale last_words cache; deadzone must also compare vs live 0.8!
+        assert_eq!(fret_fast_channel_write(ingress, 0, &0.4f32, 1), FRET_OK);
+        assert_eq!(
+            fret_fast_channel_write(ingress, 1, custom_bg.as_ptr(), 4),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_fast_channel_tick(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &mut mask,
+                &mut count,
+            ),
+            FRET_OK
+        );
+        assert_eq!((mask, count), (0b11, 2));
+        let restored = packet_instances(host.frame());
+        assert!(
+            restored.iter().any(|inst| {
+                (inst.params[0] - 0.4).abs() < 1e-6 && inst.color == [0.1, 0.2, 0.3, 1.0]
+            }),
+            "FastChannel must restore overwritten opacity & bg: {restored:?}"
+        );
+    }
+}
+
+#[test]
+fn fast_channel_concurrent_producer_latest_wins_across_threads() {
+    let mut host = Host::new(FretSessionDesc::default());
+    assert_eq!(host.load(&Asset::compile()), FRET_OK);
+    host.frame();
+    let target = host.find("target");
+
+    let mut ingress_ptr = ptr::null();
+    unsafe {
+        assert_eq!(
+            fret_session_fast_channel(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &FretFastChannelDesc {
+                    lane_count: 64,
+                    ..Default::default()
+                },
+                &mut ingress_ptr,
+            ),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_fast_channel_bind(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &FretFastChannelBindDesc {
+                    lane: 0,
+                    target: FRET_FAST_TARGET_TRANSLATION,
+                    node: target,
+                    ..Default::default()
+                },
+            ),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_fast_channel_bind(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &FretFastChannelBindDesc {
+                    lane: 63,
+                    target: FRET_FAST_TARGET_OPACITY,
+                    node: target,
+                    ..Default::default()
+                },
+            ),
+            FRET_OK
+        );
+    }
+
+    let ingress = unsafe { &*ingress_ptr };
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            for step in 0..10_000u32 {
+                let offset = (step % 200) as f32;
+                let x = 20.0 + offset;
+                let y = 10.0 + offset;
+                let opacity = if step == 9_999 {
+                    0.35
+                } else {
+                    0.2 + (step % 7) as f32 * 0.1
+                };
+                let writes = [
+                    FretFastChannelWrite {
+                        lane: 0,
+                        count: 2,
+                        values: [x, y, 0.0, 0.0],
+                    },
+                    FretFastChannelWrite {
+                        lane: 63,
+                        count: 1,
+                        values: [opacity, 0.0, 0.0, 0.0],
+                    },
+                ];
+                // Wait-free latest-wins: producer NEVER receives FRET_ERR_CAPACITY!
+                unsafe {
+                    assert_eq!(
+                        fret_fast_channel_write_batch(ingress, writes.as_ptr(), writes.len()),
+                        FRET_OK
+                    );
+                }
+            }
+            done.store(true, Ordering::Release);
+        });
+        while !done.load(Ordering::Acquire) {
+            let mut mask = 0u64;
+            unsafe {
+                assert_eq!(
+                    fret_session_fast_channel_tick(
+                        &mut *host.pool,
+                        host.context,
+                        host.session,
+                        &mut mask,
+                        ptr::null_mut(),
+                    ),
+                    FRET_OK
+                );
+            }
+        }
+        // Final drain after producer completion guarantees latest sample is applied.
+        unsafe {
+            assert_eq!(
+                fret_session_fast_channel_tick(
+                    &mut *host.pool,
+                    host.context,
+                    host.session,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                ),
+                FRET_OK
+            );
+        }
+    });
+
+    // Final step 9999 -> offset = 199 => translate (219, 209), so 40x25 box occupies x:219..259, y:209..234.
+    assert_eq!(host.hit(230.0, 220.0), target);
+    assert_ne!(host.hit(10.0, 10.0), target);
+    let packet = host.frame();
+    let instances = packet_instances(packet);
+    assert!(
+        instances
+            .iter()
+            .any(|inst| (inst.params[0] - 0.35).abs() < 1e-6),
+        "{instances:?}"
+    );
+}
