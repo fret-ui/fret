@@ -272,6 +272,7 @@ struct Check<'a, 'b> {
     owner: OwnerId,
     b: &'a BodyHir,
     root: Option<NodeId>,
+    exclusive_roots: &'a BTreeSet<NodeId>,
     root_wire: Option<WireRole>,
     atoms: BTreeMap<String, u8>,
     body_exclusions: BTreeSet<String>,
@@ -795,7 +796,9 @@ impl Check<'_, '_> {
                     if let Some(HirAttr::Spread(caps)) = b.attrs().get(a) {
                         match *caps {
                             SpreadCaps::Whole => {
-                                if self.root != Some(id) || self.grant.props.is_empty() {
+                                if !self.exclusive_roots.contains(&id)
+                                    || self.grant.props.is_empty()
+                                {
                                     self.r.error_at(
                                         self.owner,
                                         id,
@@ -1131,6 +1134,7 @@ pub(super) fn validate<'a>(
     owner: OwnerId,
     b: &'a BodyHir,
     root: Option<NodeId>,
+    exclusive_roots: &'a BTreeSet<NodeId>,
     wraps: Option<&WrappedControllerSummary>,
 ) -> (BTreeSet<String>, ScopeContract) {
     let mut tree = Tree::default();
@@ -1189,6 +1193,7 @@ pub(super) fn validate<'a>(
         owner,
         b,
         root,
+        exclusive_roots,
         root_wire: wraps.and_then(|w| w.wire_role),
         atoms,
         body_exclusions,

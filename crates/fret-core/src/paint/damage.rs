@@ -19,6 +19,7 @@ use super::{FullDamageReason, PaintDamagePath, quad_outsets};
 pub(super) enum PaintKey {
     Node(NodeId),
     Preview { anchor: NodeId, node: NodeId },
+    Outline(NodeId),
     Overlay(NodeId),
     Scrim(NodeId),
     Backdrop(NodeId),
@@ -236,6 +237,7 @@ impl super::PaintCache {
             let node = match key {
                 PaintKey::Node(node)
                 | PaintKey::Preview { node, .. }
+                | PaintKey::Outline(node)
                 | PaintKey::Overlay(node)
                 | PaintKey::Scrim(node)
                 | PaintKey::Backdrop(node) => node,

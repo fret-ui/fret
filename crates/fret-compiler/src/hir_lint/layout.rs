@@ -874,16 +874,33 @@ impl Walk<'_> {
     pub(super) fn list_loop(&mut self, body: Block, parent: Context, resolver: &HirResolver<'_>) {
         let b = self.b;
         let stmts = b.block(body).unwrap_or_default();
-        let index = stmts
-            .iter()
-            .filter_map(|s| match *s {
-                HirStmt::Pattern(p) => match b.patterns().get(p)? {
-                    HirPattern::Bind(k) => Some(*k),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .nth(1);
+        let mut patterns = stmts.iter().filter_map(|s| match *s {
+            HirStmt::Pattern(p) => Some(p),
+            _ => None,
+        });
+        let mut item_binders = Vec::new();
+        if let Some(first_pat) = patterns.next() {
+            let mut pat_stack = vec![first_pat];
+            while let Some(pid) = pat_stack.pop() {
+                match b.patterns().get(pid) {
+                    Some(HirPattern::Bind(k)) => item_binders.push(*k),
+                    Some(HirPattern::Named(_, sub)) => pat_stack.push(*sub),
+                    Some(HirPattern::Tuple(block) | HirPattern::Alternative(block))
+                    | Some(HirPattern::Variant(_, block, _)) => {
+                        for stmt in b.block(*block).unwrap_or_default() {
+                            if let HirStmt::Pattern(sub) = *stmt {
+                                pat_stack.push(sub);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let index = patterns.next().and_then(|p| match b.patterns().get(p)? {
+            HirPattern::Bind(k) => Some(*k),
+            _ => None,
+        });
         let Some(source) = stmts.iter().find_map(|s| match *s {
             HirStmt::Control(Control::Source, src) => b.block(src),
             _ => None,
@@ -933,13 +950,15 @@ impl Walk<'_> {
             return;
         };
         let key = exprs.next();
-        let is_index = |e| matches!(b.exprs().get(sema::unwrap_group(b,e)),Some(HirExpr::Ident(k)) if Some(*k)==index);
+        let is_index = |e| matches!(b.exprs().get(sema::unwrap_group(b, e)), Some(HirExpr::Ident(k)) if Some(*k) == index);
+        let is_item = |e| matches!(b.exprs().get(sema::unwrap_group(b, e)), Some(HirExpr::Ident(k)) if item_binders.contains(k));
         if !matches!(expr, HirExpr::List(_))
             && !self.positional_projection(iterable)
             && key.is_none_or(|e| {
-                branches(b, e)
-                    .into_iter()
-                    .all(|x| descendants(b, x).into_iter().any(is_index))
+                branches(b, e).into_iter().all(|x| {
+                    let nodes = descendants(b, x);
+                    nodes.iter().copied().any(is_index) && !nodes.iter().copied().any(is_item)
+                })
             })
         {
             self.lint(

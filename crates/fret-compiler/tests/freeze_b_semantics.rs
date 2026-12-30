@@ -1052,3 +1052,78 @@ export component PaletteAndTransfer() {
     let encoded = db.emit_package_rom(p).expect("encode ABI v1 bundle");
     assert!(!encoded.is_empty());
 }
+
+#[test]
+fn branched_single_root_whole_spread_and_conditional_transparent_compile() {
+    let valid = r#"
+component PressFace(label: String, ...root: Props<Layout, Paint, Typography, A11y>) {
+    row(...root) { text(label) }
+}
+component HoldFace(label: String, ...root: Props<Layout, Paint, Typography, A11y>) {
+    stack(...root) { text(label) }
+}
+export component PolyButton(
+    label: String,
+    hold: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    if !hold {
+        PressFace(label: label, ...root)
+    } else {
+        HoldFace(label: label, ...root)
+    }
+}
+export component App(hold: Bool = false, muted: Bool = false) {
+    col(bg: muted ? .transparent : #ffffff, border_color: muted ? .transparent : #111111) {
+        PolyButton(key: "poly", label: "Run", hold: hold, pad_x: 8dp)
+    }
+}
+"#;
+    let (mut db, p, f) = project(valid);
+    let sema = db.module_semantics(f).unwrap();
+    let errors: Vec<_> = sema
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let encoded = db.emit_package_rom(p).expect("encode ABI v1 bundle");
+    assert!(!encoded.is_empty());
+
+    // Missing `...root` on one mutually-exclusive branch must still fail E411.
+    check(
+        r#"
+component A(...root: Props<Layout, Paint>) { row(...root) }
+component B() { row }
+export component Bad(flag: Bool = false, ...root: Props<Layout, Paint>) {
+    if flag { A(...root) } else { B() }
+}
+export component App() { Bad() }
+"#,
+        Some("E411"),
+    );
+
+    // Child root grant narrower than caller whole spread on a branch must still fail E412.
+    check(
+        r#"
+component A(...root: Props<Layout, Paint>) { row(...root) }
+component Narrow(...root: Props<Layout>) { row(...root) }
+export component Bad(flag: Bool = false, ...root: Props<Layout, Paint>) {
+    if flag { A(...root) } else { Narrow(...root) }
+}
+export component App() { Bad() }
+"#,
+        Some("E412"),
+    );
+
+    // `wraps` still requires a single concrete root node (never a branched `if`/`else`).
+    check(
+        r#"
+export component BadWrap(flag: Bool = false) wraps headless::Button {
+    if flag { row } else { col }
+}
+export component App() { BadWrap() }
+"#,
+        Some("E411"),
+    );
+}

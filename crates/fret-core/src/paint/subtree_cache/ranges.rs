@@ -303,10 +303,10 @@ impl UiTree {
             || self.layer_blend_mode(id) != BlendMode::SrcOver
             || self.layer_effect(id).is_some()
             || self.styles.backdrop_blur(id).is_some()
-            || self
-                .styles
-                .decoration(id)
-                .is_some_and(|d| d.shadows.iter().any(|s| !s.inset))
+            || self.styles.decoration(id).is_some_and(|d| {
+                d.shadows.iter().any(|s| !s.inset)
+                    || (d.ring_width > 0.0 && d.ring_color.a > 0.0 && d.ring_offset < 0.0)
+            })
     }
 
     // Reserve the entire ring even when its current ink is transparent. Color

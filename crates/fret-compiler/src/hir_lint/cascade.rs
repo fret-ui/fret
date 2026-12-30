@@ -134,7 +134,10 @@ impl<'a> Styles<'a> {
     pub fn state_change(&self, g: u64) -> bool {
         self.axes.iter().any(|(k, &mask)| {
             k.starts_with('.')
-                && k != ".high_contrast"
+                && !matches!(
+                    k.as_str(),
+                    ".high_contrast" | ".reduced_motion" | ".first_item" | ".last_item"
+                )
                 && g & mask & !((g & !mask) << mask.trailing_zeros()) != 0
         })
     }

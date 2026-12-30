@@ -533,3 +533,51 @@ fn skin_places_mandatory_children_and_reproduces_matching_part_keys() {
     assert_eq!(skin.matches(r#"item_key: "part-1""#).count(), 2);
     assert!(fret_syntax::parse(&skin).is_ok());
 }
+
+#[test]
+fn headless_docs_resolve_index_controller_and_role() {
+    let catalog = standard_descriptor_catalog();
+    let descriptors = &catalog;
+    let index = fret_tooling::headless_symbol_docs(descriptors, "headless")
+        .unwrap()
+        .expect("headless index");
+    assert!(index.contains("# Headless Controllers"));
+    assert!(index.contains("`headless::ScrollArea` (runtime tag `scroll_area`)"));
+    assert!(index.contains("`headless::Button` (runtime tag `base_button`)"));
+
+    let scroll = fret_tooling::headless_symbol_docs(descriptors, "headless::ScrollArea")
+        .unwrap()
+        .expect("ScrollArea docs");
+    for expected in [
+        "# `headless::ScrollArea`",
+        "wraps headless::ScrollArea",
+        "## @wire Roles",
+        "`headless::ScrollArea::Viewport` (part `viewport`)",
+        "`headless::ScrollArea::VerticalThumb` (part `vertical_thumb`)",
+        "## Properties",
+    ] {
+        assert!(
+            scroll.contains(expected),
+            "missing {expected} in:\n{scroll}"
+        );
+    }
+
+    let viewport =
+        fret_tooling::headless_symbol_docs(descriptors, "headless::ScrollArea::Viewport")
+            .unwrap()
+            .expect("Viewport role docs");
+    assert!(viewport.contains("# `headless::ScrollArea::Viewport`"));
+    assert!(viewport.contains("runtime part `viewport`"));
+    assert!(viewport.contains("## Part Contract"));
+
+    assert!(
+        fret_tooling::headless_symbol_docs(descriptors, "headless::NoSuchController")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        fret_tooling::headless_symbol_docs(descriptors, "headless::ScrollArea::NoSuchRole")
+            .unwrap()
+            .is_none()
+    );
+}

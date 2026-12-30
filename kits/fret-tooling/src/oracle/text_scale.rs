@@ -399,7 +399,7 @@ pub fn inspect_text_scale(
     {
         expected_sizes += 1;
         let matched = scaled.nodes.get(path).filter(|after| {
-            after.presented
+            (after.presented || after.deferred_to_scroll)
                 && after.ppem > before.ppem
                 && before
                     .ppem

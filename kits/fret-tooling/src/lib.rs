@@ -36,7 +36,7 @@ pub use diagnostics::{
     Applicability, Diagnostic, RelatedSpan, Severity, SourceDiagnostic, apply_fixes,
     check_blueprint, check_error, projection_diagnostics, source_diagnostics,
 };
-pub use docs::{minimal_skin, symbol_docs};
+pub use docs::{headless_symbol_docs, minimal_skin, symbol_docs};
 pub use format::{FormatError, format_edits, format_source};
 pub use fret_syntax as syntax;
 pub use overlay::SourceOverlay;

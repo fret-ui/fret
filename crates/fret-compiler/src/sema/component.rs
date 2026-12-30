@@ -695,6 +695,7 @@ pub fn compute_component_summary(
     let mut flow_roots = FlowCardinality::ZERO;
     let mut root_slot = None;
     let mut verified_root_node = None;
+    let mut exclusive_roots = BTreeSet::new();
     let mut root_lacks_portal_host = false;
     let mut forwarded_root = None;
     let mut spread_on_verified_root = false;
@@ -815,7 +816,8 @@ pub fn compute_component_summary(
         root_slot = flow.root_slot(comp_body);
 
         flow.validate_calls(owner, &mut resolver);
-        // 4d. Verified single root node, forwarded root, and portal host tracking.
+        // 4d. Verified single root node, mutually-exclusive single-root branches,
+        // forwarded root, and portal host tracking.
         let flow_items: Vec<HirStmt> = body
             .block(comp_body)
             .unwrap_or_default()
@@ -828,22 +830,30 @@ pub fn compute_component_summary(
         {
             verified_root_node = Some(*root_id);
         }
-        if let Some(root_id) = verified_root_node
-            && let Some(root_node) = body.nodes().get(root_id)
+        if flow_roots == FlowCardinality::ONE
+            && !collect_exclusive_roots(body, comp_body, &mut exclusive_roots)
         {
-            let root_tag = nominal_name(body, root_node.tag).unwrap_or_default();
-            let root_callee = scope
-                .resolve(&root_tag)
-                .filter(|s| s.kind == ItemKind::Component)
-                .map(|s| s.owner);
-            let has_portal_host = node_has_directive(body, root_node, BuiltinDirective::PortalHost);
-            root_lacks_portal_host = !has_portal_host
-                && root_callee.is_none_or(|c| {
-                    universe
-                        .component_contracts
-                        .get(&c)
-                        .is_none_or(|contract| contract.root_lacks_portal_host)
-                });
+            exclusive_roots.clear();
+        }
+        if !exclusive_roots.is_empty() {
+            root_lacks_portal_host = exclusive_roots.iter().all(|&root_id| {
+                body.nodes().get(root_id).is_none_or(|root_node| {
+                    let root_tag = nominal_name(body, root_node.tag).unwrap_or_default();
+                    let root_callee = scope
+                        .resolve(&root_tag)
+                        .filter(|s| s.kind == ItemKind::Component)
+                        .map(|s| s.owner);
+                    let has_portal_host =
+                        node_has_directive(body, root_node, BuiltinDirective::PortalHost);
+                    !has_portal_host
+                        && root_callee.is_none_or(|c| {
+                            universe
+                                .component_contracts
+                                .get(&c)
+                                .is_none_or(|contract| contract.root_lacks_portal_host)
+                        })
+                })
+            });
         }
         if let Some(root_caps) = root_capability_mask
             && spreads == 1
@@ -930,6 +940,7 @@ pub fn compute_component_summary(
         owner,
         body,
         verified_root_node,
+        &exclusive_roots,
         wraps.as_ref(),
     );
     // 5. Finalize slots & SlotHostProjection / SlotSurfaceContract
@@ -2641,6 +2652,84 @@ impl HirFlow<'_> {
             }
             _ => None,
         }
+    }
+}
+
+fn collect_exclusive_roots(body: &BodyHir, block: Block, out: &mut BTreeSet<NodeId>) -> bool {
+    let flow_items: Vec<HirStmt> = body
+        .block(block)
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .filter(|s| is_flow_stmt(*s))
+        .collect();
+    let [only] = flow_items.as_slice() else {
+        return false;
+    };
+    collect_exclusive_roots_stmt(body, *only, out)
+}
+
+fn collect_exclusive_roots_stmt(body: &BodyHir, stmt: HirStmt, out: &mut BTreeSet<NodeId>) -> bool {
+    match stmt {
+        HirStmt::Node(nid) => {
+            out.insert(nid);
+            true
+        }
+        HirStmt::Control(Control::Scope, inner) => collect_exclusive_roots(body, inner, out),
+        HirStmt::Control(Control::If, ctrl) => {
+            let stmts = body.block(ctrl).unwrap_or_default();
+            let mut scopes = Vec::new();
+            let mut else_block = None;
+            for &s in stmts {
+                match s {
+                    HirStmt::Control(Control::Scope, b) => scopes.push(b),
+                    HirStmt::Control(Control::Else, b) => else_block = Some(b),
+                    _ => {}
+                }
+            }
+            let (Some(&then_body), Some(eb)) = (scopes.get(1), else_block) else {
+                return false;
+            };
+            if !collect_exclusive_roots(body, then_body, out) {
+                return false;
+            }
+            let else_items: Vec<HirStmt> = body
+                .block(eb)
+                .unwrap_or_default()
+                .iter()
+                .copied()
+                .filter(|s| matches!(s, HirStmt::Control(Control::Scope | Control::If, _)))
+                .collect();
+            let [else_stmt] = else_items.as_slice() else {
+                return false;
+            };
+            collect_exclusive_roots_stmt(body, *else_stmt, out)
+        }
+        HirStmt::Control(Control::Match, ctrl) => {
+            let mut saw_arm = false;
+            for &s in body.block(ctrl).unwrap_or_default() {
+                if let HirStmt::Control(Control::Arm, ab) = s {
+                    saw_arm = true;
+                    let arm_scopes: Vec<Block> = body
+                        .block(ab)
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|item| match *item {
+                            HirStmt::Control(Control::Scope, b) => Some(b),
+                            _ => None,
+                        })
+                        .collect();
+                    let [arm_body] = arm_scopes.as_slice() else {
+                        return false;
+                    };
+                    if !collect_exclusive_roots(body, *arm_body, out) {
+                        return false;
+                    }
+                }
+            }
+            saw_arm
+        }
+        _ => false,
     }
 }
 

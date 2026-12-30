@@ -82,6 +82,11 @@ fn for_missing_stable_key_checks_the_index_binder_and_format_holes() {
         1,
     );
     expect_warnings(
+        r#"export component App(items: List<String>) { for item, idx in items key f"{item}#{idx}" { frame } }"#,
+        rule,
+        0,
+    );
+    expect_warnings(
         "export component App(items: List<String>) { for item, idx in items key item { frame } }",
         rule,
         0,

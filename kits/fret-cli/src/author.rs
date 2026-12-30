@@ -10,7 +10,7 @@ use fret_data::asset::{AssetUri, LoadOutcome};
 use fret_tooling::{
     ProjectSchema,
     diagnostics::SourceDiagnosticCode,
-    docs::{builtin_symbol_docs, symbol_docs},
+    docs::{builtin_symbol_docs, headless_symbol_docs, symbol_docs},
     format::{FormatError, format_source},
     project::ProjectCompilation,
     project_symbol_docs,
@@ -144,11 +144,12 @@ fn docs_with_story_projects(
     } else if template.is_some() {
         return Err("--component requires --entry".into());
     }
-    let mut text = catalog
-        .iter()
-        .find(|tag| tag.key == symbol || format!("{}::{}", tag.package, tag.key) == symbol)
-        .map(symbol_docs)
-        .transpose()?
+    let mut text = headless_symbol_docs(catalog, symbol)?
+        .or(catalog
+            .iter()
+            .find(|tag| tag.key == symbol || format!("{}::{}", tag.package, tag.key) == symbol)
+            .map(symbol_docs)
+            .transpose()?)
         .or_else(|| builtin_symbol_docs(symbol))
         .or_else(|| project_symbol_docs(&schema, symbol, tags));
     let stories =

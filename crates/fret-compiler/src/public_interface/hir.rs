@@ -185,12 +185,17 @@ fn project_root(
         }
     }
     spreads.sort_unstable_by_key(|(id, ..)| *id);
+    let whole_root_spreads = contract.single_flow_root
+        && !spreads.is_empty()
+        && spreads
+            .iter()
+            .all(|&(_, _, c)| matches!(c, SpreadCaps::Whole));
     let mut targets = Vec::new();
     for &(_, node, caps) in &spreads {
         let mut exclusions = BTreeMap::<String, u8>::new();
         let mask = match caps {
             SpreadCaps::Whole
-                if spreads.len() == 1
+                if (spreads.len() == 1
                     && (contract.forwarded_root.is_some()
                         || (contract.single_flow_root
                             && sema::nominal_name(body, node.tag).is_some_and(|tag| {
@@ -207,7 +212,8 @@ fn project_root(
                                             .get(&(callee.owner.file.raw() as usize, r.start))
                                     })
                                     .is_some_and(|inner| inner.root_targets().next().is_some())
-                            }))) =>
+                            }))))
+                    || whole_root_spreads =>
             {
                 grant
             }

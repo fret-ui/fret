@@ -6,7 +6,13 @@ use std::{
     fmt::Write as _,
 };
 
-use fret_compiler::contract::{AuthoringSchema, DirectiveArgument, DirectiveSchema, QueryField};
+use fret_compiler::{
+    contract::{AuthoringSchema, DirectiveArgument, DirectiveSchema, QueryField},
+    hir::wire_table::{
+        CONTROLLERS, Cardinality, ControllerSpec, Ownership, Placement as WirePlacement,
+        WireRoleSpec,
+    },
+};
 use fret_data::schema::{
     BindingMode, DescriptorCatalog, DescriptorError, PartDescriptor, PayloadDescriptor, Placement,
     PropertyDescriptor, TagDescriptor,
@@ -17,6 +23,192 @@ use super::catalog::{
     TagScope, canonical_descriptor_property, descriptor_properties, presence_port,
     source_property_key, standard_catalog, validate_descriptor,
 };
+
+/// Render Markdown for `headless`, `headless::<Controller>`, or `headless::<Controller>::<Role>`.
+pub fn headless_symbol_docs(
+    catalog: &DescriptorCatalog,
+    symbol: &str,
+) -> Result<Option<String>, DescriptorError> {
+    if symbol == "headless" {
+        let mut output = String::from("# Headless Controllers\n\n");
+        for ctrl in CONTROLLERS {
+            let roles = if ctrl.roles.is_empty() {
+                "none".to_owned()
+            } else {
+                ctrl.roles
+                    .iter()
+                    .map(|role| format!("`{}`", role.nominal))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let _ = writeln!(
+                output,
+                "- `headless::{}` (runtime tag `{}`) - roles: {roles}",
+                ctrl.name, ctrl.tag
+            );
+        }
+        return Ok(Some(output));
+    }
+    let Some(rest) = symbol.strip_prefix("headless::") else {
+        return Ok(None);
+    };
+    if let Some((ctrl_name, role_name)) = rest.split_once("::") {
+        let Some(ctrl) = CONTROLLERS.iter().find(|c| c.name == ctrl_name) else {
+            return Ok(None);
+        };
+        let Some(role) = ctrl.roles.iter().find(|r| r.nominal == role_name) else {
+            return Ok(None);
+        };
+        let tag = catalog.iter().find(|tag| tag.key == ctrl.tag);
+        return Ok(Some(headless_role_docs(ctrl, role, tag)));
+    }
+    let Some(ctrl) = CONTROLLERS.iter().find(|c| c.name == rest) else {
+        return Ok(None);
+    };
+    let mut output = format!(
+        "# `headless::{}`\n\nUse with `wraps headless::{}` (runtime tag `{}`).\n",
+        ctrl.name, ctrl.name, ctrl.tag
+    );
+    section(
+        &mut output,
+        "@wire Roles",
+        ctrl.roles
+            .iter()
+            .map(|role| format_wire_role_line(ctrl, role)),
+    );
+    if let Some(tag) = catalog.iter().find(|tag| tag.key == ctrl.tag) {
+        let base = symbol_docs(tag)?;
+        let body = base
+            .split_once("\n\n")
+            .map_or(base.as_str(), |(_, tail)| tail);
+        output.push('\n');
+        output.push_str(body);
+    }
+    Ok(Some(output))
+}
+
+fn format_wire_role_line(ctrl: &ControllerSpec, role: &WireRoleSpec) -> String {
+    let cardinality = match role.cardinality {
+        Cardinality::ZeroOrOne => "0..=1",
+        Cardinality::One => "1 (required)",
+        Cardinality::ZeroOrMore => "0..*",
+        Cardinality::OneOrMore => "1..* (required)",
+    };
+    let placement = match role.placement {
+        WirePlacement::Descendant => Cow::Borrowed("descendant"),
+        WirePlacement::DirectChild => Cow::Borrowed("direct child"),
+        WirePlacement::DescendantOf(parent) => Cow::Owned(format!("descendant of `{parent}`")),
+        WirePlacement::DirectChildOrChildOf(parent) => {
+            Cow::Owned(format!("direct child or child of `{parent}`"))
+        }
+    };
+    let ownership = match role.ownership {
+        Ownership::Primary => "primary",
+        Ownership::Decorator => "decorator",
+    };
+    let mut line = format!(
+        "`headless::{}::{}` (part `{}`) - {cardinality} - {placement} - {ownership}",
+        ctrl.name, role.nominal, role.name
+    );
+    if let Some(max) = role.max_count
+        && max > 1
+    {
+        let _ = write!(line, " - max {max}");
+    }
+    if role.projected {
+        line.push_str(" - projected");
+    }
+    if !role.routes.is_empty() {
+        let _ = write!(line, " - routes {:?}", role.routes);
+    }
+    if let Some(paired) = role.paired_role
+        && let Some(other) = ctrl.roles.iter().find(|r| r.wire.role == paired)
+    {
+        let _ = write!(line, " - paired with `{}`", other.nominal);
+    }
+    line
+}
+
+fn headless_role_docs(
+    ctrl: &ControllerSpec,
+    role: &WireRoleSpec,
+    tag: Option<&TagDescriptor>,
+) -> String {
+    let mut output = format!(
+        "# `headless::{}::{}`\n\nWire role on `headless::{}` (runtime part `{}`, wire id `{}:{}`).\n\n- {}\n",
+        ctrl.name,
+        role.nominal,
+        ctrl.name,
+        role.name,
+        role.wire.controller.0,
+        role.wire.role.0,
+        format_wire_role_line(ctrl, role),
+    );
+    if let Some(tag) = tag {
+        section(
+            &mut output,
+            "Part Contract",
+            tag.parts
+                .iter()
+                .filter(|part| part.id == role.name)
+                .map(|part| {
+                    let max = part
+                        .max
+                        .map_or_else(|| "profile limit".into(), |max| max.to_string());
+                    let mut text = format!(
+                        "`{}` - {:?} - {} to {max}",
+                        part.id, part.placement, part.min
+                    );
+                    for (label, target) in [
+                        ("parent", &part.parent),
+                        ("required with", &part.required_when),
+                        ("key", &part.key),
+                        ("paired with", &part.pair),
+                    ] {
+                        if let Some(target) = target {
+                            let _ = write!(text, " - {label} `{target}`");
+                        }
+                    }
+                    text
+                }),
+        );
+        section(
+            &mut output,
+            "Events",
+            tag.events
+                .iter()
+                .filter(|event| event.owner == role.name)
+                .map(|event| format!("`{}` - owner `{}`", event.key, event.owner)),
+        );
+        section(
+            &mut output,
+            "Outputs",
+            tag.outputs
+                .iter()
+                .filter(|item| item.source == role.name)
+                .map(|item| {
+                    format!(
+                        "`{}` - `{}` from `{}` - {:?} - {:?}",
+                        item.key, item.kind, item.source, item.visibility, item.usage
+                    )
+                }),
+        );
+        section(
+            &mut output,
+            "Public Parts",
+            tag.public_parts
+                .iter()
+                .filter(|item| item.part == role.name)
+                .map(|item| {
+                    format!(
+                        "`{}` - `{}` - {:?} - style groups {:?}",
+                        item.key, item.part, item.cardinality, item.style_groups
+                    )
+                }),
+        );
+    }
+    output
+}
 
 /// Render Markdown for an already resolved tag from any descriptor catalog.
 pub fn symbol_docs(tag: &TagDescriptor) -> Result<String, DescriptorError> {

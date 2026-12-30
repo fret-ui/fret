@@ -528,6 +528,12 @@ fn state_border_changes_compare_with_resting_width() {
             0,
         );
     }
+    for structural in ["first_item", "last_item", "reduced_motion"] {
+        let source = format!(
+            "skin Base {{ border: {{ width: 0px, color: #000 }} }}\nexport component App() {{ row(skin: Base) {{ when .{structural} {{ border_start_width: 1px }} }} }}"
+        );
+        check_rule(rule, &source, 0);
+    }
     let compound = r#"
 skin Base { border_width: 1px }
 export component App(chosen: Bool) {

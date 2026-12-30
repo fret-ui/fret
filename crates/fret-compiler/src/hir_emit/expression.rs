@@ -1220,7 +1220,8 @@ impl Owner<'_, '_> {
                 },
             ));
         }
-        if want.map(crate::model::types::base) == Some(TY_COLOR_ID) && name == "transparent" {
+        if name == "transparent" && want.is_none_or(|t| crate::model::types::base(t) == TY_COLOR_ID)
+        {
             return Ok(Expr::new(TY_COLOR_ID, E::Constant(Constant::Color([0; 4]))));
         }
         if let Some(value) = crate::model::tokens::preference_predicate(name) {

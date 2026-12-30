@@ -771,6 +771,83 @@ fn scaled_overlay_glyph_coverage_measures_clipped_ink_in_a_reached_item() {
 }
 
 #[test]
+fn text_scale_2x_accepts_rows_scrolled_below_scrollport_fold_and_rejects_static_clip() {
+    let capture = |font_size: f32, overflow: Overflow| {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, sized(160.0, 60.0));
+        let container = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                sized(140.0, 44.0).with(|style| {
+                    style.flex_direction = FlexDirection::Column;
+                    style.overflow_y = overflow;
+                }),
+            )
+            .unwrap();
+        let row_h = font_size * 1.25;
+        for text_value in ["A1", "A2"] {
+            let label = tree
+                .spawn_child(
+                    container,
+                    NodeKind::Text(text_value.into()),
+                    sized(120.0, row_h).with(|style| {
+                        style.flex_shrink = 0.0;
+                        style.text_color = Color::WHITE;
+                    }),
+                )
+                .unwrap();
+            assert!(
+                tree.node_mut(label)
+                    .unwrap()
+                    .apply_property("font-size", &UiValue::Length(Length::Rem(0.75)))
+            );
+        }
+        let mut viewport = ViewportMetrics::new([160.0, 60.0]);
+        viewport.root_font_size = font_size;
+        let mut text = TextLayoutCache::new();
+        assert!(
+            text.register_font_bytes(include_bytes!(
+                "../../../fret-test/tests/fixtures/FiraMono-subset.ttf"
+            )) > 0
+        );
+        tree.layout(
+            LayoutPass::new(viewport)
+                .with_text(&mut text, 1.0)
+                .for_root(root, RootSizing::Surface),
+        );
+        let mut draw = DrawList::new();
+        extract_draw_list(
+            &tree,
+            root,
+            &mut text,
+            &mut PaintCache::new(),
+            1.0,
+            &mut draw,
+        );
+        TextScaleSample::capture(&tree, root, &mut text, &draw, font_size, 1.0)
+    };
+
+    let scroll_1x = capture(16.0, Overflow::Scroll);
+    let scroll_2x = capture(32.0, Overflow::Scroll);
+    let scroll_finding = inspect_text_scale(&scroll_1x, &scroll_2x, 0);
+    assert_eq!(
+        scroll_finding.verdict,
+        OracleVerdict::Pass,
+        "below-fold rows in a scrollable container must not fail text-scale-2x: {scroll_finding:?}"
+    );
+
+    let clip_1x = capture(16.0, Overflow::Clip);
+    let clip_2x = capture(32.0, Overflow::Clip);
+    let clip_finding = inspect_text_scale(&clip_1x, &clip_2x, 0);
+    assert_eq!(
+        clip_finding.verdict,
+        OracleVerdict::Fail,
+        "rows pushed outside a non-scrollable clip container must still fail text-scale-2x: {clip_finding:?}"
+    );
+}
+
+#[test]
 fn modal_exit_detects_a_blocking_layer_and_passes_after_close_or_unmount() {
     let (mut tree, root, _, opener) = focus_fixture();
     let modal = tree

@@ -563,7 +563,7 @@ impl ExprChecker<'_> {
                                 "color" | "fill" | "direction" | "typography_boundary"
                             )))
                     || (dot == "transparent"
-                        && (!direct
+                        && (*has_argument_list
                             || !(matches!(key, "bg" | "color" | "tint" | "fill")
                                 || key.ends_with("_color"))))
                 {

@@ -512,12 +512,25 @@ impl PreviewCache {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct DeferredOutline {
+    node: NodeId,
+    bounds: Rect,
+    corners: Corners,
+    corner_smoothing: f32,
+    ring_width: f32,
+    ring_offset: f32,
+    ring_color: Color,
+    opacity: f32,
+}
+
 #[derive(Debug)]
 struct PaintScope {
     end: usize,
     pops: [bool; 6],
     extra_clips: u16,
     parent: PaintContext,
+    outline: Option<DeferredOutline>,
     overlay: Option<PaintOverlayContext>,
 }
 
@@ -1451,7 +1464,11 @@ fn extract_impl<const PUBLIC: bool>(
             ctx = scope.parent;
             focus_clips.truncate(ctx.focus_clip_count);
             concentric.truncate(ctx.concentric_depth);
-            if scope.pops == [false; 6] && scope.extra_clips == 0 && scope.overlay.is_none() {
+            if scope.pops == [false; 6]
+                && scope.extra_clips == 0
+                && scope.outline.is_none()
+                && scope.overlay.is_none()
+            {
                 continue;
             }
             let mut pops = [
@@ -1464,17 +1481,26 @@ fn extract_impl<const PUBLIC: bool>(
             ]
             .into_iter()
             .zip(scope.pops);
-            if let Some(context) = scope.overlay
-                && let Some(overlay) = hooks.overlay.as_deref_mut()
-            {
+            let has_overlay = scope.overlay.is_some() && hooks.overlay.is_some();
+            if scope.outline.is_some() || has_overlay {
                 out.extend_commands(
                     pops.by_ref()
                         .take(2)
                         .filter_map(|(cmd, pop)| pop.then_some(cmd)),
                 );
-                overlay.paint(tree, context, out);
-                if let Some(damage) = damage.as_mut() {
-                    damage.mark(PaintKey::Overlay(context.node), out);
+                if let Some(outline) = scope.outline {
+                    paint_deferred_outline(outline, out);
+                    if let Some(damage) = damage.as_mut() {
+                        damage.mark(PaintKey::Outline(outline.node), out);
+                    }
+                }
+                if let Some(context) = scope.overlay
+                    && let Some(overlay) = hooks.overlay.as_deref_mut()
+                {
+                    overlay.paint(tree, context, out);
+                    if let Some(damage) = damage.as_mut() {
+                        damage.mark(PaintKey::Overlay(context.node), out);
+                    }
                 }
             }
             out.extend_commands(pops.filter_map(|(cmd, pop)| pop.then_some(cmd)));
@@ -1509,6 +1535,7 @@ fn extract_impl<const PUBLIC: bool>(
                     pops: [true, false, false, false, false, false],
                     extra_clips: 0,
                     parent: ctx,
+                    outline: None,
                     overlay: None,
                 });
                 ctx.space = next.space;
@@ -1677,6 +1704,7 @@ fn extract_impl<const PUBLIC: bool>(
                 pops: [false, true, false, false, false, false],
                 extra_clips,
                 parent: ctx,
+                outline: None,
                 overlay: None,
             });
             if track_focus_clips {
@@ -1691,6 +1719,7 @@ fn extract_impl<const PUBLIC: bool>(
                 pops: [false, panel_clip.is_some(), false, false, false, true],
                 extra_clips: 0,
                 parent: ctx,
+                outline: None,
                 overlay: None,
             });
             if has_concentric {
@@ -1771,6 +1800,7 @@ fn extract_impl<const PUBLIC: bool>(
                         ],
                         extra_clips: 0,
                         parent: parent_ctx,
+                        outline: None,
                         overlay: None,
                     });
                     if track_focus_clips && let Some(clip) = outer_clip {
@@ -1812,6 +1842,7 @@ fn extract_impl<const PUBLIC: bool>(
                         pops: [false, clip_box.is_some(), false, false, false, true],
                         extra_clips: 0,
                         parent: parent_ctx,
+                        outline: None,
                         overlay: None,
                     });
                     ctx.space = panel_sample.space.compose(TransformSpace::Affine(affine));
@@ -1851,6 +1882,7 @@ fn extract_impl<const PUBLIC: bool>(
                     pops: [false, clip_box.is_some(), false, false, false, true],
                     extra_clips: 0,
                     parent: ctx,
+                    outline: None,
                     overlay: None,
                 });
                 ctx.space = ctx.space.compose(TransformSpace::Affine(affine));
@@ -1904,6 +1936,10 @@ fn extract_impl<const PUBLIC: bool>(
             && !ctx.subpixel
             && !styles.preserves_pixel_edges(id)
             && (focus_clips.is_empty() || styles.decoration(id).is_none())
+            && !(node.has_children
+                && styles.decoration(id).is_some_and(|d| {
+                    d.ring_width > 0.0 && d.ring_color.a > 0.0 && d.ring_offset < 0.0
+                }))
             && !clips
             && path.is_none()
             && let Some([1., 0., 0., 1., tx, ty]) =
@@ -1951,6 +1987,7 @@ fn extract_impl<const PUBLIC: bool>(
                     pops: [false; 6],
                     extra_clips: 0,
                     parent: ctx,
+                    outline: None,
                     overlay: None,
                 });
                 ctx.layout_origin = layout_origin;
@@ -2133,6 +2170,7 @@ fn extract_impl<const PUBLIC: bool>(
             || effect.is_some()
             || opacity < 1.0
                 && (paints_overlay
+                    || (branch && style.has_inset_ring())
                     || footprints.overlap(
                         tree,
                         order,
@@ -2313,6 +2351,12 @@ fn extract_impl<const PUBLIC: bool>(
         } else {
             false
         };
+        let deferred_outline = (branch && visible)
+            .then(|| style.deferred_inset_outline(id, draw_bounds, opacity))
+            .flatten();
+        if deferred_outline.is_some() {
+            style.defer_ring = true;
+        }
         if visible
             || visible_stroke
             || hidden_text
@@ -2395,6 +2439,7 @@ fn extract_impl<const PUBLIC: bool>(
         ];
         let push_concentric = has_concentric && branch && flags.display() != Display::Contents;
         if paints_overlay
+            || deferred_outline.is_some()
             || pops != [false; 6]
             || push_concentric
             || (branch && (layout_origin != ctx.layout_origin || opacity != ctx.opacity))
@@ -2404,6 +2449,7 @@ fn extract_impl<const PUBLIC: bool>(
                 pops,
                 extra_clips: 0,
                 parent: ctx,
+                outline: deferred_outline,
                 overlay: paints_overlay.then_some(PaintOverlayContext {
                     node: id,
                     bounds: draw_bounds,
@@ -2918,6 +2964,7 @@ struct PaintStyle<'a> {
     border_colors: Option<BorderColors>,
     decoration: Option<&'a QuadDecoration>,
     ring_offset: Option<f32>,
+    defer_ring: bool,
     backdrop_blur: f32,
 }
 
@@ -2947,8 +2994,45 @@ impl<'a> PaintStyle<'a> {
             border_colors: styles.resolved_border_colors(id, direction),
             decoration: styles.decoration(id),
             ring_offset: None,
+            defer_ring: false,
             backdrop_blur: styles.backdrop_blur(id).copied().unwrap_or_default(),
         }
+    }
+
+    fn has_inset_ring(&self) -> bool {
+        self.decoration.is_some_and(|decoration| {
+            let ring_offset = self.ring_offset.unwrap_or(decoration.ring_offset);
+            decoration.ring_width > 0.0
+                && decoration.ring_color.a > 0.0
+                && ring_offset < 0.0
+                && ring_offset.is_finite()
+                && decoration.ring_width.is_finite()
+        })
+    }
+
+    fn deferred_inset_outline(
+        &self,
+        node: NodeId,
+        bounds: Rect,
+        opacity: f32,
+    ) -> Option<DeferredOutline> {
+        let decoration = self.decoration?;
+        let ring_offset = self.ring_offset.unwrap_or(decoration.ring_offset);
+        (decoration.ring_width > 0.0
+            && decoration.ring_color.a > 0.0
+            && ring_offset < 0.0
+            && ring_offset.is_finite()
+            && decoration.ring_width.is_finite())
+        .then_some(DeferredOutline {
+            node,
+            bounds,
+            corners: self.corners,
+            corner_smoothing: self.corner_smoothing,
+            ring_width: decoration.ring_width,
+            ring_offset,
+            ring_color: decoration.ring_color,
+            opacity,
+        })
     }
 
     fn decoration_view(&self) -> Option<QuadDecorationView<'a>> {
@@ -2961,6 +3045,11 @@ impl<'a> PaintStyle<'a> {
         view.border_colors = self.border_colors;
         if let Some(offset) = self.ring_offset {
             view.ring_offset = offset;
+        }
+        if self.defer_ring {
+            view.ring_width = 0.0;
+            view.ring_offset = 0.0;
+            view.ring_color = Color::TRANSPARENT;
         }
         Some(view)
     }
@@ -2990,9 +3079,35 @@ impl<'a> PaintStyle<'a> {
 fn paints_quad(style: &PaintStyle<'_>) -> bool {
     style.visual.background.a > 0.0
         || style.paints_border()
-        || style
-            .decoration
-            .is_some_and(|decoration| *decoration != Default::default())
+        || style.decoration.is_some_and(|decoration| {
+            if style.defer_ring {
+                !decoration.shadows.is_empty()
+                    || decoration.gradient.is_some()
+                    || decoration.border_gradient.is_some()
+                    || decoration.border_style != Default::default()
+            } else {
+                *decoration != Default::default()
+            }
+        })
+}
+
+fn paint_deferred_outline(outline: DeferredOutline, out: &mut DrawList) {
+    let decoration = out.push_decoration_view(QuadDecorationView::default().with(|d| {
+        d.ring_width = outline.ring_width;
+        d.ring_offset = outline.ring_offset;
+        d.ring_color = outline.ring_color;
+    }));
+    out.push_quad(
+        outline.bounds,
+        Color::TRANSPARENT,
+        BorderWidths::default(),
+        outline.opacity,
+        QuadPaint::default().with(|paint| {
+            paint.corners = outline.corners;
+            paint.corner_smoothing = outline.corner_smoothing;
+            paint.decoration = Some(decoration);
+        }),
+    );
 }
 
 fn paints_backdrop(tree: &UiTree, id: NodeId, radius: f32) -> bool {
@@ -3522,5 +3637,80 @@ mod tests {
         let mut tree = UiTree::new();
         let id = tree.spawn(NodeKind::Box, style);
         assert_eq!(quad_outset(&PaintStyle::new(&tree, id)), 13.0);
+    }
+
+    #[test]
+    fn container_inset_outline_paints_after_clipped_children() {
+        let mut tree = UiTree::new();
+        let container = tree.spawn(
+            NodeKind::Box,
+            crate::NodeStyle::default().with(|style| {
+                style.overflow_x = crate::layout::Overflow::Clip;
+                style.overflow_y = crate::layout::Overflow::Clip;
+                style.corners = Corners::all(8.0);
+                style.corner_smoothing = Some(0.6);
+                style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                    decoration.ring_width = 2.0;
+                    decoration.ring_offset = -2.0;
+                    decoration.ring_color = Color::WHITE;
+                }));
+            }),
+        );
+        tree.set_bounds(container, Rect::new(0.0, 0.0, 100.0, 80.0));
+        let child = tree
+            .spawn_child(
+                container,
+                NodeKind::Box,
+                crate::NodeStyle::default().with(|style| {
+                    style.background = Color::from_srgb8(230, 199, 106, 255);
+                }),
+            )
+            .unwrap();
+        tree.set_bounds(child, Rect::new(0.0, 0.0, 100.0, 80.0));
+        let mut text = TextLayoutCache::new();
+        let mut paint = PaintCache::new();
+        let mut list = DrawList::new();
+        extract_draw_list_unobserved(&tree, container, &mut text, &mut paint, 1.0, &mut list);
+
+        let child_pos = list
+            .commands()
+            .iter()
+            .position(|cmd| {
+                matches!(
+                    cmd,
+                    DrawCmd::SdfQuad { fill, .. } if *fill == Color::from_srgb8(230, 199, 106, 255)
+                )
+            })
+            .expect("opaque child quad emitted");
+        let pop_clip_pos = list
+            .commands()
+            .iter()
+            .rposition(|cmd| matches!(cmd, DrawCmd::PopClip))
+            .expect("overflow clip popped");
+        let ring_pos = list
+            .commands()
+            .iter()
+            .position(|cmd| {
+                let DrawCmd::SdfQuad {
+                    paint: Some(quad_id),
+                    ..
+                } = cmd
+                else {
+                    return false;
+                };
+                let Some(paint) = list.quad_paint(*quad_id) else {
+                    return false;
+                };
+                let Some(dec_id) = paint.decoration else {
+                    return false;
+                };
+                list.decoration(dec_id)
+                    .is_some_and(|d| d.ring_width == 2.0 && d.ring_offset == -2.0)
+            })
+            .expect("inset focus ring emitted");
+        assert!(
+            child_pos < pop_clip_pos && pop_clip_pos < ring_pos,
+            "inset outline must paint after clipped children: child={child_pos}, pop_clip={pop_clip_pos}, ring={ring_pos}"
+        );
     }
 }
