@@ -262,11 +262,7 @@ fn publish(
     if ::core::matches!(value, ::fret_data::UiValue::Null) {
         store.try_key::<()>(path).map_err(|_| rejected)?;
     }
-    let changed = store.set(key, ::core::clone::Clone::clone(&value));
-    if !changed && store.get(key) != ::core::option::Option::Some(&value) {
-        return ::core::result::Result::Err(rejected);
-    }
-    ::core::result::Result::Ok(changed)
+    store.try_set(key, value).map_err(|_| rejected)
 }
 
 #[allow(deprecated)]
@@ -282,7 +278,7 @@ struct ViewModelState {
 pub struct ViewModel {
     store: ::fret_data::store::StoreId,
     state: ViewModelState,
-    pending: ViewModelState,
+    revisions: [::core::option::Option<::core::primitive::u64>; 2],
     dirty_words: [::core::primitive::u64; 1],
     key_0: ::fret_data::PathId,
     key_1: ::fret_data::PathId,
@@ -313,7 +309,7 @@ impl ViewModel {
         ::core::result::Result::Ok(Self {
             store: store.id(),
             state: ::core::default::Default::default(),
-            pending: ::core::default::Default::default(),
+            revisions: [::core::option::Option::None; 2],
             dirty_words: [0; 1],
             key_0: store.path("domain"),
             key_1: store.path("root"),
@@ -326,31 +322,35 @@ impl ViewModel {
         if store.id() != self.store {
             return ::core::result::Result::Err(ViewModelSyncError::WrongStore);
         }
-        self.state.domain = store.public_value(self.key_0).and_then(fret_decode_0);
-        self.state.root = store.public_value(self.key_1).and_then(fret_decode_1::<false>);
+        if self.dirty_words[0] & 0x1 == 0 && self.revisions[0] != store.revision(self.key_0) {
+            self.state.domain = store.public_value(self.key_0).and_then(fret_decode_0);
+            self.revisions[0] = store.revision(self.key_0);
+        }
+        if self.dirty_words[0] & 0x2 == 0 && self.revisions[1] != store.revision(self.key_1) {
+            self.state.root = store.public_value(self.key_1).and_then(fret_decode_1::<false>);
+            self.revisions[1] = store.revision(self.key_1);
+        }
         ::core::result::Result::Ok(())
     }
 
     /// Forgets the comparison values while keeping pending host writes queued.
     pub fn invalidate(&mut self) {
-        self.state = ::core::default::Default::default();
+        self.revisions.fill(::core::option::Option::None);
+        if self.dirty_words[0] & 0x1 == 0 { self.state.domain = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x2 == 0 { self.state.root = ::core::option::Option::None; }
     }
     pub fn set_domain(&mut self, value: crate :: Domain) {
-        if self.state.domain.as_ref().is_some_and(|saved| fret_storage_eq_0(saved, &value)) {
-            self.pending.domain = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x1;
-        } else if !self.pending.domain.as_ref().is_some_and(|pending| fret_storage_eq_0(pending, &value)) {
-            self.pending.domain = ::core::option::Option::Some(value);
+        if (self.revisions[0].is_none() && self.dirty_words[0] & 0x1 == 0)
+            || !self.state.domain.as_ref().is_some_and(|saved| fret_storage_eq_0(saved, &value)) {
+            self.state.domain = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x1;
         }
     }
 
     pub fn set_root(&mut self, value: Node) {
-        if self.state.root.as_ref().is_some_and(|saved| fret_storage_eq_1(saved, &value)) {
-            self.pending.root = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x2;
-        } else if !self.pending.root.as_ref().is_some_and(|pending| fret_storage_eq_1(pending, &value)) {
-            self.pending.root = ::core::option::Option::Some(value);
+        if (self.revisions[1].is_none() && self.dirty_words[0] & 0x2 == 0)
+            || !self.state.root.as_ref().is_some_and(|saved| fret_storage_eq_1(saved, &value)) {
+            self.state.root = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x2;
         }
     }
@@ -368,18 +368,18 @@ impl ViewModel {
                 let changed = match word * 64 + bit {
                     0 => {
                         let key = self.key_0;
-                        let value = self.pending.domain.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.domain.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_0(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "domain", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.domain = self.pending.domain.take();
+                        self.revisions[0] = store.revision(key);
                         changed
                     }
                     1 => {
                         let key = self.key_1;
-                        let value = self.pending.root.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.root.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_1::<false>(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "root", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.root = self.pending.root.take();
+                        self.revisions[1] = store.revision(key);
                         changed
                     }
                     _ => ::core::unreachable!("dirty view model field"),
@@ -562,12 +562,12 @@ pub enum NodeWrite<'s> {
     #[doc(hidden)] Deferred(FieldEdit<'s, ()>),
 }
 impl<'s> NodeWrite<'s> {
-    fn decode(token: ::fret_data::SettleToken<'s>, path: ::fret_data::StackPath, value: &'s ::fret_data::UiValue, steps: &[::fret_data::ValueStep<'_>]) -> Result<Self, ::fret_data::WriteRejection> {
+    fn decode(token: ::fret_data::SettleToken<'s>, path: ::fret_data::StackPath, steps: &[::fret_data::ValueStep<'_>]) -> Result<Self, ::fret_data::WriteRejection> {
         Ok(match steps {
-            [] => Self::Replace(PendingEdit::new(value, token, path, fret_decode_1::<false>)),
-            [::fret_data::ValueStep::Index(0) | ::fret_data::ValueStep::Field("label"), steps @ ..] => { let path=path.descend(::fret_data::PathStep::Index(0))?; { if !steps.is_empty() {return Err(invalid_write())}; let edit=FieldEdit::new(value.as_str().ok_or_else(invalid_write)?,token,path); Self::Label(edit) } },
-            [::fret_data::ValueStep::Index(1) | ::fret_data::ValueStep::Field("tags"), steps @ ..] => { let path=path.descend(::fret_data::PathStep::Index(1))?; { if !steps.is_empty() {return Err(invalid_write())} let edit=PendingEdit::new(value,token,path,fret_decode_3); Self::Tags(edit) } },
-            [::fret_data::ValueStep::Index(2) | ::fret_data::ValueStep::Field("children"), steps @ ..] => { if !token.context().is_commit() {return Ok(Self::Deferred(FieldEdit::new((),token,path)))} let path=path.descend(::fret_data::PathStep::Index(2))?; { let [::fret_data::ValueStep::Index(index), rest @ ..] = steps else {return Err(invalid_write())}; let index=*index; let steps=rest; let path=path.descend(::fret_data::PathStep::Index(index))?;let edit=NodeWrite::decode(token,path,value,steps)?;let edit=::std::boxed::Box::new(edit); Self::Children { index, edit } } },
+            [] => Self::Replace(PendingEdit::new(token.absolute_proposal()?, token, path, fret_decode_1::<false>)),
+            [::fret_data::ValueStep::Index(0) | ::fret_data::ValueStep::Field("label"), steps @ ..] => { let path=path.descend(::fret_data::PathStep::Index(0))?; { if !steps.is_empty() {return Err(invalid_write())}; let text=if token.context().is_cancel() { "" } else { token.absolute_proposal()?.as_str().ok_or_else(invalid_write)? }; let edit=FieldEdit::new(text,token,path); Self::Label(edit) } },
+            [::fret_data::ValueStep::Index(1) | ::fret_data::ValueStep::Field("tags"), steps @ ..] => { let path=path.descend(::fret_data::PathStep::Index(1))?; { if !steps.is_empty() {return Err(invalid_write())} let edit=PendingEdit::new(token.absolute_proposal()?,token,path,fret_decode_3); Self::Tags(edit) } },
+            [::fret_data::ValueStep::Index(2) | ::fret_data::ValueStep::Field("children"), steps @ ..] => { if !token.context().is_commit() {return Ok(Self::Deferred(FieldEdit::new((),token,path)))} let path=path.descend(::fret_data::PathStep::Index(2))?; { let [::fret_data::ValueStep::Index(index), rest @ ..] = steps else {return Err(invalid_write())}; let index=*index; let steps=rest; let path=path.descend(::fret_data::PathStep::Index(index))?;let edit=NodeWrite::decode(token,path,steps)?;let edit=::std::boxed::Box::new(edit); Self::Children { index, edit } } },
             _ => return Err(invalid_write()),
         })
     }
@@ -618,7 +618,6 @@ struct MountedPaths {
     id: ::fret_data::MountId,
     entry: ::core::option::Option<::std::string::String>,
     ports: ::std::vec::Vec<(::fret_data::PathId, u16)>,
-    lenses: ::std::collections::HashMap<::fret_data::PathId, (::fret_data::PathId, ::fret_data::StackPath)>,
 }
 
 #[allow(dead_code)]
@@ -636,8 +635,7 @@ impl Bindings {
         let ports: ::std::vec::Vec<_> = ENTRY_PORTS.iter().filter(|port| port.inout).filter_map(|port| {
             mount.claim_entry_port(tree, store, port.id).map(|path| (path, port.id))
         }).collect();
-        let lenses = store.write_lenses().filter(|(_,base,_)| mount.owns_extern(tree,store,*base) || ports.iter().any(|(p,_)|p==base)).map(|(path,base,steps)|(path,(base,steps))).collect();
-        result.mounted = ::core::option::Option::Some(MountedPaths {id:mount.mount_id(), entry, ports, lenses});
+        result.mounted = ::core::option::Option::Some(MountedPaths {id:mount.mount_id(), entry, ports});
         Ok(result)
     }
 
@@ -664,6 +662,8 @@ fn invalid_write() -> ::fret_data::WriteRejection {
 // A domain lens may have already acknowledged a failed normalization hook.
 struct ReceiptBackend<'a> { inner: &'a mut dyn ::fret_data::SettleBackend, answered: bool }
 impl ::fret_data::SettleBackend for ReceiptBackend<'_> {
+    fn resolve_write_lens(&self, path: ::fret_data::PathId) -> ::core::option::Option<(::fret_data::PathId, ::fret_data::StackPath)> { self.inner.resolve_write_lens(path) }
+    fn resolve_cancel_lens(&self, path: ::fret_data::PathId) -> ::core::option::Option<(::fret_data::PathId, ::fret_data::StackPath)> { self.inner.resolve_cancel_lens(path) }
     fn expected_host_schema_hash(&self) -> ::core::option::Option<[u8;16]> {self.inner.expected_host_schema_hash()}
     fn write_subpath(&mut self, slot: ::fret_data::TargetSlot, steps: &[::fret_data::PathStep], value: ::fret_data::UiValue) -> Result<u64,::fret_data::WriteRejection> {self.inner.write_subpath(slot,steps,value)}
     fn read_subpath(&self, slot: ::fret_data::TargetSlot, steps: &[::fret_data::PathStep]) -> ::core::option::Option<::fret_data::UiValue> {self.inner.read_subpath(slot,steps)}
@@ -679,34 +679,39 @@ type WriteHandler<'a> = dyn for<'s> FnMut(::fret_data::WriteContext<'s>, WriteIn
 impl Bindings {
     #[inline(never)]
     fn dispatch_write(&self, backend: &mut dyn ::fret_data::SettleBackend, action: &::fret_data::UiAction, steps: &[::fret_data::ValueStep<'_>], handler: &mut WriteHandler<'_>) -> ::fret_data::SettleDispatch {
-        use ::fret_data::{SettleDispatch as Dispatch, UiAction, EditMode, TargetSlot, StackPath, SettleToken, WriteContext, ValueTaint};
+        use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext, ValueTaint};
         use ::core::option::Option::{Some, None};
-        let UiAction::SetPath {path, phase, seat, tx, mode, channel, ..} = action else {return Dispatch::NotWrite};
+        let UiAction::SetPath {path, phase, seat, tx, ..} = action else {return Dispatch::NotWrite};
         if backend.expected_host_schema_hash() != Some(HOST_SCHEMA_HASH) { return Dispatch::UnmatchedMount; }
         let mounted = self.mounted.as_ref();
         let entry = mounted.and_then(|m| m.entry.as_deref());
         if entry.zip(backend.mounted_entry_name()).is_some_and(|(expected, actual)| expected != actual) {
             return Dispatch::UnmatchedMount;
         }
-        let (root, projection) = mounted.and_then(|m|m.lenses.get(path)).copied().unwrap_or((*path, StackPath::default()));
+        let lens = match phase {
+            ::fret_data::EditPhase::Cancel => backend.resolve_cancel_lens(*path),
+            _ => backend.resolve_write_lens(*path),
+        };
+        let (root, projection) = lens.unwrap_or((*path, StackPath::default()));
+        if lens.is_some() && !steps.is_empty() {
+            backend.acknowledge_port(action, Err(invalid_write()));
+            return Dispatch::Handled;
+        }
         let steps = if projection.full_steps().is_empty() {steps} else {projection.full_steps()};
         let port = mounted.and_then(|m|m.ports.iter().find(|(p,_)|*p==root).map(|(_,id)|(&m.id,*id)));
         let mut backend = ReceiptBackend {inner:backend, answered:false};
         let mut run = || -> Result<Dispatch,::fret_data::WriteRejection> {
-            let proposal = || match (mode,channel) { (EditMode::Absolute(value), None) => Ok(value), _ => Err(invalid_write()) };
             if root == self.paths.domain.id() {
-                let value = proposal()?;
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
+                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                let intent = { if !steps.is_empty() {return Err(::fret_data::WriteRejection { code: "unsupported_subpath".into(), message: "External codecs require a whole-value write".into() })}; if !ctx.is_commit() {let _settled=token.defer_raw(); return Ok(Dispatch::Handled)}; let edit=::fret_data::Edit::new(fret_decode_0(value).ok_or_else(invalid_write)?,token); WriteIntent::Domain(edit) };
+                let intent = { if !steps.is_empty() {return Err(::fret_data::WriteRejection { code: "unsupported_subpath".into(), message: "External codecs require a whole-value write".into() })}; if !ctx.is_commit() {let _settled=token.defer_raw(); return Ok(Dispatch::Handled)}; let value=token.absolute_proposal()?; let edit=::fret_data::Edit::new(fret_decode_0(value).ok_or_else(invalid_write)?,token); WriteIntent::Domain(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
             if root == self.paths.root.id() {
-                let value = proposal()?;
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
+                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                let intent = { let path=::fret_data::StackPath::default();let edit=NodeWrite::decode(token,path,value,steps)?; WriteIntent::Root(edit) };
+                let intent = { let path=::fret_data::StackPath::default();let edit=NodeWrite::decode(token,path,steps)?; WriteIntent::Root(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }

@@ -97,7 +97,7 @@ impl Lenses<'_, '_> {
                 self.lens(child, &record, &name)?;
                 self.active.remove(&child);
             }
-            let _ = write!(decode, "let edit={name}::decode(token,path,value,steps)?;");
+            let _ = write!(decode, "let edit={name}::decode(token,path,steps)?;");
             if recursive {
                 decode.push_str("let edit=::std::boxed::Box::new(edit);");
             }
@@ -121,7 +121,7 @@ impl Lenses<'_, '_> {
         } else if !root && id & 0x7fff >= 32 && view.kind() != Some(Kind::SecretWrap) {
             let _ = write!(
                 decode,
-                "if !steps.is_empty() {{return Err(invalid_write())}} let edit=PendingEdit::new(value,token,path,{});",
+                "if !steps.is_empty() {{return Err(invalid_write())}} let edit=PendingEdit::new(token.absolute_proposal()?,token,path,{});",
                 codec.decode()
             );
             (
@@ -131,18 +131,18 @@ impl Lenses<'_, '_> {
             )
         } else {
             let secret = view.kind() == Some(Kind::SecretWrap) && view.child_type(0) == Some(11);
-            let (proposal, canonical, read, convert) = if secret {
+            let (proposal, canonical, mut read, convert) = if secret {
                 (
                     "::fret_data::SecretStr<'s>".into(),
                     codec.rust.clone(),
-                    "::fret_data::SecretStr::new(value.as_str().ok_or_else(invalid_write)?)".into(),
+                    "::fret_data::SecretStr::new(text)".into(),
                     "::fret_data::Secret::new(proposed.expose_secret().to_owned())",
                 )
             } else if id == 11 {
                 (
                     "&'s str".into(),
                     "::std::string::String".into(),
-                    "value.as_str().ok_or_else(invalid_write)?".into(),
+                    "text".into(),
                     "proposed.into()",
                 )
             } else {
@@ -161,6 +161,24 @@ impl Lenses<'_, '_> {
             // Top-level owned edits expose the configured domain type directly.
             if root && (external || (id & 0x7fff >= 32 && view.kind() != Some(Kind::SecretWrap))) {
                 decode.push_str("if !ctx.is_commit() {let _settled=token.defer_raw(); return Ok(Dispatch::Handled)}; ");
+            }
+            if secret || id == 11 {
+                decode.push_str(r#"let text=if token.context().is_cancel() { "" } else { token.absolute_proposal()?.as_str().ok_or_else(invalid_write)? }; "#);
+            } else if external || id & 0x7fff >= 32 {
+                decode.push_str("let value=token.absolute_proposal()?; ");
+            } else {
+                let address = if root {
+                    "::fret_data::StackPath::default()"
+                } else {
+                    "path"
+                };
+                read = format!("token.decode_proposal_at(&{address}, {})?", codec.decode());
+                if matches!(id & 0x7fff, 0..=5 | 7 | 8) {
+                    // Cancel carries no proposal and can outlive the addressed row.
+                    read = format!(
+                        "if token.context().is_cancel() {{ ::core::default::Default::default() }} else {{ {read} }}"
+                    );
+                }
             }
             let edit = if root {
                 "::fret_data::Edit"
@@ -252,6 +270,11 @@ impl Lenses<'_, '_> {
             token.push_str("            Self::Deferred(edit) => edit.at(depth).into_parts().1,\n");
             apply.push_str("            Self::Deferred(edit) => { let reason=invalid_write(); let _settled=edit.reject(reason.clone()); return Err(reason); },\n");
         }
+        let channel = if crate::types::vector_record(fields) {
+            "        let component;\n        let steps = if let ([], ::core::option::Option::Some(axis)) = (steps, token.context().channel()) {\n            component = [::fret_data::ValueStep::Index(axis.index())];\n            &component[..]\n        } else { steps };\n"
+        } else {
+            ""
+        };
         let dec = codec.decode();
         let _ = writeln!(
             self.output,
@@ -261,9 +284,9 @@ pub enum {name}<'s> {{
     Replace(PendingEdit<'s, {rust}>),
 {variants}}}
 impl<'s> {name}<'s> {{
-    fn decode(token: ::fret_data::SettleToken<'s>, path: ::fret_data::StackPath, value: &'s ::fret_data::UiValue, steps: &[::fret_data::ValueStep<'_>]) -> Result<Self, ::fret_data::WriteRejection> {{
-        Ok(match steps {{
-            [] => Self::Replace(PendingEdit::new(value, token, path, {dec})),
+    fn decode(token: ::fret_data::SettleToken<'s>, path: ::fret_data::StackPath, steps: &[::fret_data::ValueStep<'_>]) -> Result<Self, ::fret_data::WriteRejection> {{
+{channel}        Ok(match steps {{
+            [] => Self::Replace(PendingEdit::new(token.absolute_proposal()?, token, path, {dec})),
 {decode}            _ => return Err(invalid_write()),
         }})
     }}

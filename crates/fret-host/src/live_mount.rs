@@ -379,6 +379,21 @@ impl HostBindableMount for LiveMount {
     fn mount_id(&self) -> MountId {
         LiveMount::mount_id(self)
     }
+    fn mounted_entry_name(&self) -> Option<&str> {
+        self.mount.mounted_entry_name()
+    }
+    fn owns_write_root(&self, tree: &UiTree, store: &DataStore, path: PathId) -> bool {
+        self.mount.owns_write_root(tree, store, path)
+    }
+    fn owns_published_write(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        source: NodeId,
+        path: PathId,
+    ) -> bool {
+        self.mount.owns_published_write(tree, store, source, path)
+    }
     fn host_schema_hash(&self) -> Option<[u8; 16]> {
         HostBindableMount::host_schema_hash(&*self.mount)
     }

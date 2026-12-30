@@ -18,7 +18,7 @@ impl ValueStep<'_> {
         }
     }
 
-    fn get_mut(self, parent: &mut UiValue) -> Option<&mut UiValue> {
+    pub(crate) fn get_mut(self, parent: &mut UiValue) -> Option<&mut UiValue> {
         match (self, parent) {
             (Self::Field(name), UiValue::Object(fields)) => Arc::make_mut(fields).get_mut(name),
             (Self::Index(index), UiValue::List(items)) => Arc::make_mut(items).get_mut(index),
@@ -135,6 +135,7 @@ impl DataStore {
             let _ = replace_leaf(root, steps, previous);
             return false;
         }
+        let claimed = inherited.is_some();
         if let Some(candidate) = inherited {
             self.state.values.replace(index, candidate);
         }
@@ -144,6 +145,9 @@ impl DataStore {
             self.value_revision = self.value_revision.wrapping_add(1);
             self.mark_bundle_change(path);
             return true;
+        }
+        if claimed {
+            self.mark_fallback_shadowed(path);
         }
         let stable_row = row_index.filter(|&row| {
             self.state

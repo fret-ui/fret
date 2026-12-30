@@ -4,7 +4,7 @@ use dockspace::{DockLayout, ItemId, ItemKeyMap};
 use fret_base::BaseRuntime;
 use fret_core::{UiAction, UiTree, text::TextLayoutCache};
 use fret_data::{
-    DataStore, UiValue,
+    DataStore, PathId, StackPath, UiValue,
     frame::PublishedAction,
     settle::{PathStep, SettleBackend, TargetSlot, WriteReceipt, WriteRejection},
 };
@@ -117,6 +117,18 @@ impl<'a> ActionContext<'a> {
 pub(crate) type ActionHandler = Box<dyn FnMut(&mut ActionContext<'_>, &PublishedAction)>;
 
 impl SettleBackend for ActionContext<'_> {
+    fn mounted_entry_name(&self) -> Option<&str> {
+        self.ui.mounted_entry_name()
+    }
+    fn resolve_published_write(&self, published: &PublishedAction) -> Option<UiAction> {
+        self.ui.resolve_published_write(published)
+    }
+    fn resolve_write_lens(&self, path: PathId) -> Option<(PathId, StackPath)> {
+        self.ui.resolve_write_lens(path)
+    }
+    fn resolve_cancel_lens(&self, path: PathId) -> Option<(PathId, StackPath)> {
+        self.ui.resolve_cancel_lens(path)
+    }
     fn expected_host_schema_hash(&self) -> Option<[u8; 16]> {
         self.ui.expected_host_schema_hash()
     }
@@ -432,7 +444,7 @@ mod tests {
     fn builder_mount_and_peer_publish_together_and_share_committed_deltas() {
         use fret_core::NodeId;
         use fret_data::{
-            BlueprintError, parse_blueprint,
+            BlueprintError, HostBindableMount, parse_blueprint,
             patch::{CompiledBundleOptions, CompiledModule},
             runtime::MountedBundle,
             runtime::{BundleMountOptions, FretBundle},
@@ -474,7 +486,7 @@ mod tests {
             }
         }
         const SOURCE: &str = r#"@fret(1)
-extern readonly shown: Bool
+extern shown: Bool
 export component App() { col { if shown { frame &item(w: 20px, h: 12px) } } }
 "#;
         enum Kind {
@@ -538,22 +550,35 @@ export component App() { col { if shown { frame &item(w: 20px, h: 12px) } } }
             assert!(ui.store.set(shown, true.into()));
             ui.flush_mounts_with_app(SurfaceId::ROOT, None, &mut text, &mut kit)
                 .unwrap();
-            let item = ui.live_mount().unwrap().named_node("item").unwrap();
+            let live = ui.live_mount().unwrap();
+            let item = live.named_node("item").unwrap();
             let peer_item = kit.peer.named_node("item").unwrap();
+            // Both mounts own this extern, but only one owns each new source.
+            assert_eq!(live.mounted_entry_name(), Some("App"));
+            assert!(live.owns_write_root(&ui.tree, &ui.store, shown));
+            assert!(live.owns_published_write(&ui.tree, &ui.store, item, shown));
+            assert!(!live.owns_published_write(&ui.tree, &ui.store, peer_item, shown));
+            assert!(
+                kit.peer
+                    .owns_published_write(&ui.tree, &ui.store, peer_item, shown)
+            );
             assert!(ui.store.set(shown, false.into()));
             ui.flush_mounts_with_app(SurfaceId::ROOT, None, &mut text, &mut kit)
                 .unwrap();
             assert_eq!(kit.calls, 2);
             assert!(ui.tree.kind(item).is_none());
             assert!(ui.tree.kind(peer_item).is_none());
-            let tracked = !matches!(kind, Kind::Direct);
-            assert_eq!(kit.after, if tracked { 2 } else { 0 });
+            assert!(
+                !ui.live_mount()
+                    .unwrap()
+                    .owns_published_write(&ui.tree, &ui.store, item, shown)
+            );
+            // Only the source hook depends on module metadata. All bundle
+            // kinds report the creation and retirement of their write sources.
+            assert_eq!(kit.after, if matches!(kind, Kind::Direct) { 0 } else { 2 });
             for changes in [&kit.added, &kit.removed] {
                 assert_eq!(changes.iter().filter(|&&id| id == peer_item).count(), 1);
-                assert_eq!(
-                    changes.iter().filter(|&&id| id == item).count(),
-                    usize::from(tracked)
-                );
+                assert_eq!(changes.iter().filter(|&&id| id == item).count(), 1);
             }
         }
     }
@@ -607,6 +632,98 @@ export component App(inout query: String = state("default")) { text &output(quer
         ui.flush_mounts_with_app(SurfaceId::ROOT, None, &mut text, &mut App)
             .unwrap();
         assert_eq!(ui.tree.text_content(output).unwrap().as_str(), "canonical");
+    }
+
+    #[test]
+    fn surface_and_action_context_resolve_live_entry_proposals() {
+        use fret_core::{CommitPolicy, EditMode, EditPhase, ValueEdit};
+        use fret_data::{
+            HostBindableMount,
+            runtime::{BundleMountOptions, FretBundle},
+        };
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+struct Settings { enabled: Bool, count: Int }
+export component Panel(inout settings: Settings) { row &editor(value <=>? settings.count) }
+"#,
+        )
+        .unwrap();
+        let port_id = bundle.entry_ports("Panel").unwrap()[0].descriptor.port_id;
+        let mut app = AppHost::with_mount(HostConfig::new("Panel", 320, 200), |parts| {
+            LiveMount::mount_bundle(
+                parts,
+                &bundle,
+                "Panel",
+                BundleMountOptions::default().with_parameters(&[(
+                    "settings",
+                    UiValue::from(vec![UiValue::Bool(false), UiValue::I64(1)]),
+                )]),
+            )
+        })
+        .unwrap();
+        let ui = app.primary.as_mut();
+        let mount = ui.live_mount().unwrap();
+        let source = mount.named_node("editor").unwrap();
+        let root = mount.entry_port_path(&ui.tree, &ui.store, port_id).unwrap();
+        let slot = TargetSlot::EntryPort {
+            mount: mount.mount_id(),
+            port_id,
+        };
+        let mut text = TextLayoutCache::new();
+        let mut clipboard = ClipboardService::default();
+        let mut textures = TextureUploads::default();
+        let mut queue = Vec::new();
+        for n in [2, 3] {
+            assert!(ui.tree.edit_bound_value(
+                source,
+                "value",
+                ValueEdit {
+                    mode: EditMode::Absolute(UiValue::I64(n)),
+                    phase: EditPhase::Commit,
+                    trigger: CommitPolicy::Change,
+                    source_kind: Default::default()
+                }
+            ));
+            let frame = ui.store.publish_frame(&mut ui.tree, []).unwrap();
+            let [published] = frame.actions.as_slice() else {
+                panic!("missing projected edit")
+            };
+            let settle = |backend: &mut dyn SettleBackend| {
+                assert_eq!(backend.mounted_entry_name(), Some("Panel"));
+                let action = backend.resolve_published_write(published).unwrap();
+                let UiAction::SetPath {
+                    path,
+                    mode: EditMode::Absolute(value),
+                    ..
+                } = &action
+                else {
+                    panic!()
+                };
+                let (target, steps) = backend.resolve_write_lens(*path).unwrap();
+                assert_eq!(target, root);
+                assert_eq!(steps.full_steps(), &[PathStep::Index(1)]);
+                let rev = backend
+                    .write_subpath(slot.clone(), steps.full_steps(), value.clone())
+                    .unwrap();
+                backend.acknowledge_port(&action, Ok((value.clone(), rev)));
+            };
+            if n == 2 {
+                settle(ui);
+            } else {
+                settle(&mut ActionContext::new(
+                    SurfaceId::ROOT,
+                    ui,
+                    &mut textures,
+                    &mut clipboard,
+                    &mut text,
+                    &mut queue,
+                ));
+            }
+            assert_eq!(
+                ui.read_subpath(slot.clone(), &[PathStep::Index(1)]),
+                Some(UiValue::I64(n))
+            );
+        }
     }
 
     #[test]

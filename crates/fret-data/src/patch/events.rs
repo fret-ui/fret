@@ -979,13 +979,14 @@ impl DataStore {
             let Some(routed) = routed else {
                 return;
             };
-            // Native editors have no authored event stamp. Preserve the scalar
-            // proposal when a host record lens rewrites the wire action to its root.
+            // Native edits may have no authored event stamp. Preserve the original
+            // operation when a record or vector lens routes it to its root.
             if action.edit.is_none()
                 && matches!(&routed, UiAction::SetPath { path: root, .. } if root != path)
-                && action
-                    .text_proposal()
-                    .is_some_and(|edit| edit.tx() == *tx && edit.path() == *path)
+                && (matches!(action.writer, Some(fret_core::WriterAuthority::HostPath(bound) | fret_core::WriterAuthority::ProjectedHostPath { local: bound, .. }) if bound == *path)
+                    || action
+                        .text_proposal()
+                        .is_some_and(|edit| edit.tx() == *tx && edit.path() == *path))
             {
                 action.edit = Some(AuthoredEdit {
                     mode: mode.clone(),

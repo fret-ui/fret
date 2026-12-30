@@ -398,11 +398,7 @@ fn publish(
     if ::core::matches!(value, ::fret_data::UiValue::Null) {
         store.try_key::<()>(path).map_err(|_| rejected)?;
     }
-    let changed = store.set(key, ::core::clone::Clone::clone(&value));
-    if !changed && store.get(key) != ::core::option::Option::Some(&value) {
-        return ::core::result::Result::Err(rejected);
-    }
-    ::core::result::Result::Ok(changed)
+    store.try_set(key, value).map_err(|_| rejected)
 }
 
 #[allow(deprecated)]
@@ -416,7 +412,7 @@ struct ViewModelState {
 pub struct ViewModel {
     store: ::fret_data::store::StoreId,
     state: ViewModelState,
-    pending: ViewModelState,
+    revisions: [::core::option::Option<::core::primitive::u64>; 0],
     dirty_words: [::core::primitive::u64; 0],
     pub table: table::ViewModel,
 }
@@ -446,7 +442,7 @@ impl ViewModel {
         ::core::result::Result::Ok(Self {
             store: store.id(),
             state: ::core::default::Default::default(),
-            pending: ::core::default::Default::default(),
+            revisions: [::core::option::Option::None; 0],
             dirty_words: [0; 0],
             table: table::ViewModel::bind(bundle,store)?,
         })
@@ -464,7 +460,7 @@ impl ViewModel {
 
     /// Forgets the comparison values while keeping pending host writes queued.
     pub fn invalidate(&mut self) {
-        self.state = ::core::default::Default::default();
+        self.revisions.fill(::core::option::Option::None);
         self.table.invalidate();
     }
     pub fn sync_to_store(&mut self, store: &mut ::fret_data::DataStore) -> ::core::result::Result<usize, ViewModelSyncError> {
@@ -624,7 +620,7 @@ struct ViewModelState {
 pub struct ViewModel {
     store: ::fret_data::store::StoreId,
     state: ViewModelState,
-    pending: ViewModelState,
+    revisions: [::core::option::Option<::core::primitive::u64>; 16],
     dirty_words: [::core::primitive::u64; 1],
     key_0: ::fret_data::PathId,
     key_1: ::fret_data::PathId,
@@ -652,7 +648,7 @@ impl ViewModel {
         ::core::result::Result::Ok(Self {
             store: store.id(),
             state: ::core::default::Default::default(),
-            pending: ::core::default::Default::default(),
+            revisions: [::core::option::Option::None; 16],
             dirty_words: [0; 1],
             key_0: store.path("table.columns"),
             key_1: store.path("table.current_theme"),
@@ -679,185 +675,217 @@ impl ViewModel {
         if store.id() != self.store {
             return ::core::result::Result::Err(ViewModelSyncError::WrongStore);
         }
-        self.state.columns = store.public_value(self.key_0).and_then(fret_decode_3::<false>);
-        self.state.current_theme = store.public_value(self.key_1).and_then(fret_decode_4);
-        self.state.engine_telemetry = store.public_value(self.key_2).and_then(fret_decode_4);
-        self.state.facet_all_label = store.public_value(self.key_3).and_then(fret_decode_4);
-        self.state.facet_blocked_label = store.public_value(self.key_4).and_then(fret_decode_4);
-        self.state.facet_draft_label = store.public_value(self.key_5).and_then(fret_decode_4);
-        self.state.facet_ready_label = store.public_value(self.key_6).and_then(fret_decode_4);
-        self.state.facet_review_label = store.public_value(self.key_7).and_then(fret_decode_4);
-        self.state.footer_summary = store.public_value(self.key_8).and_then(fret_decode_4);
-        self.state.group_mode = store.public_value(self.key_9).and_then(fret_decode_4);
-        self.state.large_scale_on = store.public_value(self.key_10).and_then(fret_decode_6);
-        self.state.pin_left_on = store.public_value(self.key_11).and_then(fret_decode_6);
-        self.state.pin_right_on = store.public_value(self.key_12).and_then(fret_decode_6);
-        self.state.status_banner = store.public_value(self.key_13).and_then(fret_decode_4);
-        self.state.status_filter = store.public_value(self.key_14).and_then(fret_decode_4);
-        self.state.variable_height_on = store.public_value(self.key_15).and_then(fret_decode_6);
+        if self.dirty_words[0] & 0x1 == 0 && self.revisions[0] != store.revision(self.key_0) {
+            self.state.columns = store.public_value(self.key_0).and_then(fret_decode_3::<false>);
+            self.revisions[0] = store.revision(self.key_0);
+        }
+        if self.dirty_words[0] & 0x2 == 0 && self.revisions[1] != store.revision(self.key_1) {
+            self.state.current_theme = store.public_value(self.key_1).and_then(fret_decode_4);
+            self.revisions[1] = store.revision(self.key_1);
+        }
+        if self.dirty_words[0] & 0x4 == 0 && self.revisions[2] != store.revision(self.key_2) {
+            self.state.engine_telemetry = store.public_value(self.key_2).and_then(fret_decode_4);
+            self.revisions[2] = store.revision(self.key_2);
+        }
+        if self.dirty_words[0] & 0x8 == 0 && self.revisions[3] != store.revision(self.key_3) {
+            self.state.facet_all_label = store.public_value(self.key_3).and_then(fret_decode_4);
+            self.revisions[3] = store.revision(self.key_3);
+        }
+        if self.dirty_words[0] & 0x10 == 0 && self.revisions[4] != store.revision(self.key_4) {
+            self.state.facet_blocked_label = store.public_value(self.key_4).and_then(fret_decode_4);
+            self.revisions[4] = store.revision(self.key_4);
+        }
+        if self.dirty_words[0] & 0x20 == 0 && self.revisions[5] != store.revision(self.key_5) {
+            self.state.facet_draft_label = store.public_value(self.key_5).and_then(fret_decode_4);
+            self.revisions[5] = store.revision(self.key_5);
+        }
+        if self.dirty_words[0] & 0x40 == 0 && self.revisions[6] != store.revision(self.key_6) {
+            self.state.facet_ready_label = store.public_value(self.key_6).and_then(fret_decode_4);
+            self.revisions[6] = store.revision(self.key_6);
+        }
+        if self.dirty_words[0] & 0x80 == 0 && self.revisions[7] != store.revision(self.key_7) {
+            self.state.facet_review_label = store.public_value(self.key_7).and_then(fret_decode_4);
+            self.revisions[7] = store.revision(self.key_7);
+        }
+        if self.dirty_words[0] & 0x100 == 0 && self.revisions[8] != store.revision(self.key_8) {
+            self.state.footer_summary = store.public_value(self.key_8).and_then(fret_decode_4);
+            self.revisions[8] = store.revision(self.key_8);
+        }
+        if self.dirty_words[0] & 0x200 == 0 && self.revisions[9] != store.revision(self.key_9) {
+            self.state.group_mode = store.public_value(self.key_9).and_then(fret_decode_4);
+            self.revisions[9] = store.revision(self.key_9);
+        }
+        if self.dirty_words[0] & 0x400 == 0 && self.revisions[10] != store.revision(self.key_10) {
+            self.state.large_scale_on = store.public_value(self.key_10).and_then(fret_decode_6);
+            self.revisions[10] = store.revision(self.key_10);
+        }
+        if self.dirty_words[0] & 0x800 == 0 && self.revisions[11] != store.revision(self.key_11) {
+            self.state.pin_left_on = store.public_value(self.key_11).and_then(fret_decode_6);
+            self.revisions[11] = store.revision(self.key_11);
+        }
+        if self.dirty_words[0] & 0x1000 == 0 && self.revisions[12] != store.revision(self.key_12) {
+            self.state.pin_right_on = store.public_value(self.key_12).and_then(fret_decode_6);
+            self.revisions[12] = store.revision(self.key_12);
+        }
+        if self.dirty_words[0] & 0x2000 == 0 && self.revisions[13] != store.revision(self.key_13) {
+            self.state.status_banner = store.public_value(self.key_13).and_then(fret_decode_4);
+            self.revisions[13] = store.revision(self.key_13);
+        }
+        if self.dirty_words[0] & 0x4000 == 0 && self.revisions[14] != store.revision(self.key_14) {
+            self.state.status_filter = store.public_value(self.key_14).and_then(fret_decode_4);
+            self.revisions[14] = store.revision(self.key_14);
+        }
+        if self.dirty_words[0] & 0x8000 == 0 && self.revisions[15] != store.revision(self.key_15) {
+            self.state.variable_height_on = store.public_value(self.key_15).and_then(fret_decode_6);
+            self.revisions[15] = store.revision(self.key_15);
+        }
         ::core::result::Result::Ok(())
     }
 
     /// Forgets the comparison values while keeping pending host writes queued.
     pub fn invalidate(&mut self) {
-        self.state = ::core::default::Default::default();
+        self.revisions.fill(::core::option::Option::None);
+        if self.dirty_words[0] & 0x1 == 0 { self.state.columns = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x2 == 0 { self.state.current_theme = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x4 == 0 { self.state.engine_telemetry = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x8 == 0 { self.state.facet_all_label = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x10 == 0 { self.state.facet_blocked_label = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x20 == 0 { self.state.facet_draft_label = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x40 == 0 { self.state.facet_ready_label = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x80 == 0 { self.state.facet_review_label = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x100 == 0 { self.state.footer_summary = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x200 == 0 { self.state.group_mode = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x400 == 0 { self.state.large_scale_on = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x800 == 0 { self.state.pin_left_on = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x1000 == 0 { self.state.pin_right_on = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x2000 == 0 { self.state.status_banner = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x4000 == 0 { self.state.status_filter = ::core::option::Option::None; }
+        if self.dirty_words[0] & 0x8000 == 0 { self.state.variable_height_on = ::core::option::Option::None; }
     }
     pub fn set_columns(&mut self, value: ::core::option::Option<::std::vec::Vec<TableColItem>>) {
-        if self.state.columns.as_ref().is_some_and(|saved| fret_storage_eq_3(saved, &value)) {
-            self.pending.columns = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x1;
-        } else if !self.pending.columns.as_ref().is_some_and(|pending| fret_storage_eq_3(pending, &value)) {
-            self.pending.columns = ::core::option::Option::Some(value);
+        if (self.revisions[0].is_none() && self.dirty_words[0] & 0x1 == 0)
+            || !self.state.columns.as_ref().is_some_and(|saved| fret_storage_eq_3(saved, &value)) {
+            self.state.columns = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x1;
         }
     }
 
     pub fn set_current_theme(&mut self, value: ::core::option::Option<::std::sync::Arc<::core::primitive::str>>) {
-        if self.state.current_theme.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
-            self.pending.current_theme = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x2;
-        } else if !self.pending.current_theme.as_ref().is_some_and(|pending| fret_storage_eq_4(pending, &value)) {
-            self.pending.current_theme = ::core::option::Option::Some(value);
+        if (self.revisions[1].is_none() && self.dirty_words[0] & 0x2 == 0)
+            || !self.state.current_theme.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
+            self.state.current_theme = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x2;
         }
     }
 
     pub fn set_engine_telemetry(&mut self, value: ::core::option::Option<::std::sync::Arc<::core::primitive::str>>) {
-        if self.state.engine_telemetry.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
-            self.pending.engine_telemetry = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x4;
-        } else if !self.pending.engine_telemetry.as_ref().is_some_and(|pending| fret_storage_eq_4(pending, &value)) {
-            self.pending.engine_telemetry = ::core::option::Option::Some(value);
+        if (self.revisions[2].is_none() && self.dirty_words[0] & 0x4 == 0)
+            || !self.state.engine_telemetry.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
+            self.state.engine_telemetry = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x4;
         }
     }
 
     pub fn set_facet_all_label(&mut self, value: ::core::option::Option<::std::sync::Arc<::core::primitive::str>>) {
-        if self.state.facet_all_label.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
-            self.pending.facet_all_label = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x8;
-        } else if !self.pending.facet_all_label.as_ref().is_some_and(|pending| fret_storage_eq_4(pending, &value)) {
-            self.pending.facet_all_label = ::core::option::Option::Some(value);
+        if (self.revisions[3].is_none() && self.dirty_words[0] & 0x8 == 0)
+            || !self.state.facet_all_label.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
+            self.state.facet_all_label = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x8;
         }
     }
 
     pub fn set_facet_blocked_label(&mut self, value: ::core::option::Option<::std::sync::Arc<::core::primitive::str>>) {
-        if self.state.facet_blocked_label.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
-            self.pending.facet_blocked_label = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x10;
-        } else if !self.pending.facet_blocked_label.as_ref().is_some_and(|pending| fret_storage_eq_4(pending, &value)) {
-            self.pending.facet_blocked_label = ::core::option::Option::Some(value);
+        if (self.revisions[4].is_none() && self.dirty_words[0] & 0x10 == 0)
+            || !self.state.facet_blocked_label.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
+            self.state.facet_blocked_label = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x10;
         }
     }
 
     pub fn set_facet_draft_label(&mut self, value: ::core::option::Option<::std::sync::Arc<::core::primitive::str>>) {
-        if self.state.facet_draft_label.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
-            self.pending.facet_draft_label = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x20;
-        } else if !self.pending.facet_draft_label.as_ref().is_some_and(|pending| fret_storage_eq_4(pending, &value)) {
-            self.pending.facet_draft_label = ::core::option::Option::Some(value);
+        if (self.revisions[5].is_none() && self.dirty_words[0] & 0x20 == 0)
+            || !self.state.facet_draft_label.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
+            self.state.facet_draft_label = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x20;
         }
     }
 
     pub fn set_facet_ready_label(&mut self, value: ::core::option::Option<::std::sync::Arc<::core::primitive::str>>) {
-        if self.state.facet_ready_label.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
-            self.pending.facet_ready_label = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x40;
-        } else if !self.pending.facet_ready_label.as_ref().is_some_and(|pending| fret_storage_eq_4(pending, &value)) {
-            self.pending.facet_ready_label = ::core::option::Option::Some(value);
+        if (self.revisions[6].is_none() && self.dirty_words[0] & 0x40 == 0)
+            || !self.state.facet_ready_label.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
+            self.state.facet_ready_label = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x40;
         }
     }
 
     pub fn set_facet_review_label(&mut self, value: ::core::option::Option<::std::sync::Arc<::core::primitive::str>>) {
-        if self.state.facet_review_label.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
-            self.pending.facet_review_label = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x80;
-        } else if !self.pending.facet_review_label.as_ref().is_some_and(|pending| fret_storage_eq_4(pending, &value)) {
-            self.pending.facet_review_label = ::core::option::Option::Some(value);
+        if (self.revisions[7].is_none() && self.dirty_words[0] & 0x80 == 0)
+            || !self.state.facet_review_label.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
+            self.state.facet_review_label = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x80;
         }
     }
 
     pub fn set_footer_summary(&mut self, value: ::core::option::Option<::std::sync::Arc<::core::primitive::str>>) {
-        if self.state.footer_summary.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
-            self.pending.footer_summary = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x100;
-        } else if !self.pending.footer_summary.as_ref().is_some_and(|pending| fret_storage_eq_4(pending, &value)) {
-            self.pending.footer_summary = ::core::option::Option::Some(value);
+        if (self.revisions[8].is_none() && self.dirty_words[0] & 0x100 == 0)
+            || !self.state.footer_summary.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
+            self.state.footer_summary = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x100;
         }
     }
 
     pub fn set_group_mode(&mut self, value: ::core::option::Option<::std::sync::Arc<::core::primitive::str>>) {
-        if self.state.group_mode.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
-            self.pending.group_mode = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x200;
-        } else if !self.pending.group_mode.as_ref().is_some_and(|pending| fret_storage_eq_4(pending, &value)) {
-            self.pending.group_mode = ::core::option::Option::Some(value);
+        if (self.revisions[9].is_none() && self.dirty_words[0] & 0x200 == 0)
+            || !self.state.group_mode.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
+            self.state.group_mode = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x200;
         }
     }
 
     pub fn set_large_scale_on(&mut self, value: ::core::option::Option<::core::primitive::bool>) {
-        if self.state.large_scale_on.as_ref().is_some_and(|saved| fret_storage_eq_6(saved, &value)) {
-            self.pending.large_scale_on = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x400;
-        } else if !self.pending.large_scale_on.as_ref().is_some_and(|pending| fret_storage_eq_6(pending, &value)) {
-            self.pending.large_scale_on = ::core::option::Option::Some(value);
+        if (self.revisions[10].is_none() && self.dirty_words[0] & 0x400 == 0)
+            || !self.state.large_scale_on.as_ref().is_some_and(|saved| fret_storage_eq_6(saved, &value)) {
+            self.state.large_scale_on = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x400;
         }
     }
 
     pub fn set_pin_left_on(&mut self, value: ::core::option::Option<::core::primitive::bool>) {
-        if self.state.pin_left_on.as_ref().is_some_and(|saved| fret_storage_eq_6(saved, &value)) {
-            self.pending.pin_left_on = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x800;
-        } else if !self.pending.pin_left_on.as_ref().is_some_and(|pending| fret_storage_eq_6(pending, &value)) {
-            self.pending.pin_left_on = ::core::option::Option::Some(value);
+        if (self.revisions[11].is_none() && self.dirty_words[0] & 0x800 == 0)
+            || !self.state.pin_left_on.as_ref().is_some_and(|saved| fret_storage_eq_6(saved, &value)) {
+            self.state.pin_left_on = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x800;
         }
     }
 
     pub fn set_pin_right_on(&mut self, value: ::core::option::Option<::core::primitive::bool>) {
-        if self.state.pin_right_on.as_ref().is_some_and(|saved| fret_storage_eq_6(saved, &value)) {
-            self.pending.pin_right_on = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x1000;
-        } else if !self.pending.pin_right_on.as_ref().is_some_and(|pending| fret_storage_eq_6(pending, &value)) {
-            self.pending.pin_right_on = ::core::option::Option::Some(value);
+        if (self.revisions[12].is_none() && self.dirty_words[0] & 0x1000 == 0)
+            || !self.state.pin_right_on.as_ref().is_some_and(|saved| fret_storage_eq_6(saved, &value)) {
+            self.state.pin_right_on = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x1000;
         }
     }
 
     pub fn set_status_banner(&mut self, value: ::core::option::Option<::std::sync::Arc<::core::primitive::str>>) {
-        if self.state.status_banner.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
-            self.pending.status_banner = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x2000;
-        } else if !self.pending.status_banner.as_ref().is_some_and(|pending| fret_storage_eq_4(pending, &value)) {
-            self.pending.status_banner = ::core::option::Option::Some(value);
+        if (self.revisions[13].is_none() && self.dirty_words[0] & 0x2000 == 0)
+            || !self.state.status_banner.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
+            self.state.status_banner = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x2000;
         }
     }
 
     pub fn set_status_filter(&mut self, value: ::core::option::Option<::std::sync::Arc<::core::primitive::str>>) {
-        if self.state.status_filter.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
-            self.pending.status_filter = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x4000;
-        } else if !self.pending.status_filter.as_ref().is_some_and(|pending| fret_storage_eq_4(pending, &value)) {
-            self.pending.status_filter = ::core::option::Option::Some(value);
+        if (self.revisions[14].is_none() && self.dirty_words[0] & 0x4000 == 0)
+            || !self.state.status_filter.as_ref().is_some_and(|saved| fret_storage_eq_4(saved, &value)) {
+            self.state.status_filter = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x4000;
         }
     }
 
     pub fn set_variable_height_on(&mut self, value: ::core::option::Option<::core::primitive::bool>) {
-        if self.state.variable_height_on.as_ref().is_some_and(|saved| fret_storage_eq_6(saved, &value)) {
-            self.pending.variable_height_on = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x8000;
-        } else if !self.pending.variable_height_on.as_ref().is_some_and(|pending| fret_storage_eq_6(pending, &value)) {
-            self.pending.variable_height_on = ::core::option::Option::Some(value);
+        if (self.revisions[15].is_none() && self.dirty_words[0] & 0x8000 == 0)
+            || !self.state.variable_height_on.as_ref().is_some_and(|saved| fret_storage_eq_6(saved, &value)) {
+            self.state.variable_height_on = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x8000;
         }
     }
@@ -875,130 +903,130 @@ impl ViewModel {
                 let changed = match word * 64 + bit {
                     0 => {
                         let key = self.key_0;
-                        let value = self.pending.columns.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.columns.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_3::<false>(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.columns", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.columns = self.pending.columns.take();
+                        self.revisions[0] = store.revision(key);
                         changed
                     }
                     1 => {
                         let key = self.key_1;
-                        let value = self.pending.current_theme.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.current_theme.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_4(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.current_theme", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.current_theme = self.pending.current_theme.take();
+                        self.revisions[1] = store.revision(key);
                         changed
                     }
                     2 => {
                         let key = self.key_2;
-                        let value = self.pending.engine_telemetry.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.engine_telemetry.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_4(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.engine_telemetry", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.engine_telemetry = self.pending.engine_telemetry.take();
+                        self.revisions[2] = store.revision(key);
                         changed
                     }
                     3 => {
                         let key = self.key_3;
-                        let value = self.pending.facet_all_label.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.facet_all_label.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_4(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.facet_all_label", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.facet_all_label = self.pending.facet_all_label.take();
+                        self.revisions[3] = store.revision(key);
                         changed
                     }
                     4 => {
                         let key = self.key_4;
-                        let value = self.pending.facet_blocked_label.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.facet_blocked_label.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_4(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.facet_blocked_label", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.facet_blocked_label = self.pending.facet_blocked_label.take();
+                        self.revisions[4] = store.revision(key);
                         changed
                     }
                     5 => {
                         let key = self.key_5;
-                        let value = self.pending.facet_draft_label.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.facet_draft_label.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_4(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.facet_draft_label", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.facet_draft_label = self.pending.facet_draft_label.take();
+                        self.revisions[5] = store.revision(key);
                         changed
                     }
                     6 => {
                         let key = self.key_6;
-                        let value = self.pending.facet_ready_label.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.facet_ready_label.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_4(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.facet_ready_label", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.facet_ready_label = self.pending.facet_ready_label.take();
+                        self.revisions[6] = store.revision(key);
                         changed
                     }
                     7 => {
                         let key = self.key_7;
-                        let value = self.pending.facet_review_label.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.facet_review_label.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_4(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.facet_review_label", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.facet_review_label = self.pending.facet_review_label.take();
+                        self.revisions[7] = store.revision(key);
                         changed
                     }
                     8 => {
                         let key = self.key_8;
-                        let value = self.pending.footer_summary.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.footer_summary.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_4(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.footer_summary", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.footer_summary = self.pending.footer_summary.take();
+                        self.revisions[8] = store.revision(key);
                         changed
                     }
                     9 => {
                         let key = self.key_9;
-                        let value = self.pending.group_mode.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.group_mode.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_4(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.group_mode", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.group_mode = self.pending.group_mode.take();
+                        self.revisions[9] = store.revision(key);
                         changed
                     }
                     10 => {
                         let key = self.key_10;
-                        let value = self.pending.large_scale_on.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.large_scale_on.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_6(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.large_scale_on", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.large_scale_on = self.pending.large_scale_on.take();
+                        self.revisions[10] = store.revision(key);
                         changed
                     }
                     11 => {
                         let key = self.key_11;
-                        let value = self.pending.pin_left_on.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.pin_left_on.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_6(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.pin_left_on", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.pin_left_on = self.pending.pin_left_on.take();
+                        self.revisions[11] = store.revision(key);
                         changed
                     }
                     12 => {
                         let key = self.key_12;
-                        let value = self.pending.pin_right_on.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.pin_right_on.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_6(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.pin_right_on", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.pin_right_on = self.pending.pin_right_on.take();
+                        self.revisions[12] = store.revision(key);
                         changed
                     }
                     13 => {
                         let key = self.key_13;
-                        let value = self.pending.status_banner.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.status_banner.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_4(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.status_banner", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.status_banner = self.pending.status_banner.take();
+                        self.revisions[13] = store.revision(key);
                         changed
                     }
                     14 => {
                         let key = self.key_14;
-                        let value = self.pending.status_filter.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.status_filter.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_4(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.status_filter", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.status_filter = self.pending.status_filter.take();
+                        self.revisions[14] = store.revision(key);
                         changed
                     }
                     15 => {
                         let key = self.key_15;
-                        let value = self.pending.variable_height_on.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.variable_height_on.as_ref().cloned().expect("dirty view model field");
                         let encoded = fret_encode_6(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "table.variable_height_on", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.variable_height_on = self.pending.variable_height_on.take();
+                        self.revisions[15] = store.revision(key);
                         changed
                     }
                     _ => ::core::unreachable!("dirty view model field"),
@@ -1390,7 +1418,6 @@ struct MountedPaths {
     id: ::fret_data::MountId,
     entry: ::core::option::Option<::std::string::String>,
     ports: ::std::vec::Vec<(::fret_data::PathId, u16)>,
-    lenses: ::std::collections::HashMap<::fret_data::PathId, (::fret_data::PathId, ::fret_data::StackPath)>,
 }
 
 #[allow(dead_code)]
@@ -1408,8 +1435,7 @@ impl Bindings {
         let ports: ::std::vec::Vec<_> = ENTRY_PORTS.iter().filter(|port| port.inout).filter_map(|port| {
             mount.claim_entry_port(tree, store, port.id).map(|path| (path, port.id))
         }).collect();
-        let lenses = store.write_lenses().filter(|(_,base,_)| mount.owns_extern(tree,store,*base) || ports.iter().any(|(p,_)|p==base)).map(|(path,base,steps)|(path,(base,steps))).collect();
-        result.mounted = ::core::option::Option::Some(MountedPaths {id:mount.mount_id(), entry, ports, lenses});
+        result.mounted = ::core::option::Option::Some(MountedPaths {id:mount.mount_id(), entry, ports});
         Ok(result)
     }
 
@@ -1436,6 +1462,8 @@ fn invalid_write() -> ::fret_data::WriteRejection {
 // A domain lens may have already acknowledged a failed normalization hook.
 struct ReceiptBackend<'a> { inner: &'a mut dyn ::fret_data::SettleBackend, answered: bool }
 impl ::fret_data::SettleBackend for ReceiptBackend<'_> {
+    fn resolve_write_lens(&self, path: ::fret_data::PathId) -> ::core::option::Option<(::fret_data::PathId, ::fret_data::StackPath)> { self.inner.resolve_write_lens(path) }
+    fn resolve_cancel_lens(&self, path: ::fret_data::PathId) -> ::core::option::Option<(::fret_data::PathId, ::fret_data::StackPath)> { self.inner.resolve_cancel_lens(path) }
     fn expected_host_schema_hash(&self) -> ::core::option::Option<[u8;16]> {self.inner.expected_host_schema_hash()}
     fn write_subpath(&mut self, slot: ::fret_data::TargetSlot, steps: &[::fret_data::PathStep], value: ::fret_data::UiValue) -> Result<u64,::fret_data::WriteRejection> {self.inner.write_subpath(slot,steps,value)}
     fn read_subpath(&self, slot: ::fret_data::TargetSlot, steps: &[::fret_data::PathStep]) -> ::core::option::Option<::fret_data::UiValue> {self.inner.read_subpath(slot,steps)}
@@ -1451,21 +1479,28 @@ type WriteHandler<'a> = dyn for<'s> FnMut(::fret_data::WriteContext<'s>, WriteIn
 impl Bindings {
     #[inline(never)]
     fn dispatch_write(&self, backend: &mut dyn ::fret_data::SettleBackend, action: &::fret_data::UiAction, steps: &[::fret_data::ValueStep<'_>], handler: &mut WriteHandler<'_>) -> ::fret_data::SettleDispatch {
-        use ::fret_data::{SettleDispatch as Dispatch, UiAction, EditMode, TargetSlot, StackPath, SettleToken, WriteContext, ValueTaint};
+        use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext, ValueTaint};
         use ::core::option::Option::{Some, None};
-        let UiAction::SetPath {path, phase, seat, tx, mode, channel, ..} = action else {return Dispatch::NotWrite};
+        let UiAction::SetPath {path, phase, seat, tx, ..} = action else {return Dispatch::NotWrite};
         if backend.expected_host_schema_hash() != Some(HOST_SCHEMA_HASH) { return Dispatch::UnmatchedMount; }
         let mounted = self.mounted.as_ref();
         let entry = mounted.and_then(|m| m.entry.as_deref());
         if entry.zip(backend.mounted_entry_name()).is_some_and(|(expected, actual)| expected != actual) {
             return Dispatch::UnmatchedMount;
         }
-        let (root, projection) = mounted.and_then(|m|m.lenses.get(path)).copied().unwrap_or((*path, StackPath::default()));
+        let lens = match phase {
+            ::fret_data::EditPhase::Cancel => backend.resolve_cancel_lens(*path),
+            _ => backend.resolve_write_lens(*path),
+        };
+        let (root, projection) = lens.unwrap_or((*path, StackPath::default()));
+        if lens.is_some() && !steps.is_empty() {
+            backend.acknowledge_port(action, Err(invalid_write()));
+            return Dispatch::Handled;
+        }
         let steps = if projection.full_steps().is_empty() {steps} else {projection.full_steps()};
         let port = mounted.and_then(|m|m.ports.iter().find(|(p,_)|*p==root).map(|(_,id)|(&m.id,*id)));
         let mut backend = ReceiptBackend {inner:backend, answered:false};
         let mut run = || -> Result<Dispatch,::fret_data::WriteRejection> {
-            let proposal = || match (mode,channel) { (EditMode::Absolute(value), None) => Ok(value), _ => Err(invalid_write()) };
 
             Ok(Dispatch::UnmatchedMount)
         };

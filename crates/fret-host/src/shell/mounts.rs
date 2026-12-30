@@ -3,8 +3,10 @@ use std::time::Duration;
 use fret_base::{BaseRuntime, WriteOutcome};
 use fret_core::{FrameStage, UiAction, UiTree, text::TextLayoutCache};
 use fret_data::{
-    DataStore, HostBindableMount, UiValue,
-    frame::{FrameEnvironment, PublishedBatch, SettlementOutcome, SurfaceFrameInput},
+    DataStore, HostBindableMount, PathId, PathOrigin, StackPath, UiValue,
+    frame::{
+        FrameEnvironment, PublishedAction, PublishedBatch, SettlementOutcome, SurfaceFrameInput,
+    },
     runtime::{BundleError, MountedBundle},
     settle::{
         MountSettleContext, PathStep, SettleBackend, TargetSlot, WriteReceipt, WriteRejection,
@@ -295,7 +297,39 @@ fn acknowledge(
     }
 }
 
+impl HostedSurface {
+    fn owns_write_root(&self, path: PathId) -> bool {
+        match &self.live_mount {
+            Some(mount) => mount.owns_write_root(&self.tree, &self.store, path),
+            None => self.store.origin(path) == Some(PathOrigin::Host),
+        }
+    }
+}
+
 impl SettleBackend for HostedSurface {
+    fn mounted_entry_name(&self) -> Option<&str> {
+        self.live_mount.as_ref()?.mounted_entry_name()
+    }
+
+    fn resolve_published_write(&self, published: &PublishedAction) -> Option<UiAction> {
+        match &self.live_mount {
+            Some(mount) => published.resolve_mount_write(mount, &self.tree, &self.store),
+            None => published.resolve_write(&self.tree, &self.store),
+        }
+    }
+
+    fn resolve_write_lens(&self, path: PathId) -> Option<(PathId, StackPath)> {
+        self.store
+            .resolve_write_lens(path)
+            .filter(|(root, _)| self.owns_write_root(*root))
+    }
+
+    fn resolve_cancel_lens(&self, path: PathId) -> Option<(PathId, StackPath)> {
+        self.store
+            .resolve_cancel_lens(&self.tree, path)
+            .filter(|(root, _)| self.owns_write_root(*root))
+    }
+
     fn expected_host_schema_hash(&self) -> Option<[u8; 16]> {
         self.live_mount.as_ref()?.host_schema_hash()
     }

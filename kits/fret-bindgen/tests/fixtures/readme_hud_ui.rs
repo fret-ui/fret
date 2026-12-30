@@ -124,11 +124,7 @@ fn publish(
     if ::core::matches!(value, ::fret_data::UiValue::Null) {
         store.try_key::<()>(path).map_err(|_| rejected)?;
     }
-    let changed = store.set(key, ::core::clone::Clone::clone(&value));
-    if !changed && store.get(key) != ::core::option::Option::Some(&value) {
-        return ::core::result::Result::Err(rejected);
-    }
-    ::core::result::Result::Ok(changed)
+    store.try_set(key, value).map_err(|_| rejected)
 }
 
 #[derive(::core::fmt::Debug, ::core::default::Default)]
@@ -141,7 +137,7 @@ struct ViewModelState {
 pub struct ViewModel {
     store: ::fret_data::store::StoreId,
     state: ViewModelState,
-    pending: ViewModelState,
+    revisions: [::core::option::Option<::core::primitive::u64>; 1],
     dirty_words: [::core::primitive::u64; 1],
     key_0: ::fret_data::PathKey<::core::primitive::i64>,
 }
@@ -170,7 +166,7 @@ impl ViewModel {
         ::core::result::Result::Ok(Self {
             store: store.id(),
             state: ::core::default::Default::default(),
-            pending: ::core::default::Default::default(),
+            revisions: [::core::option::Option::None; 1],
             dirty_words: [0; 1],
             key_0: store.key("player.mana"),
         })
@@ -182,20 +178,22 @@ impl ViewModel {
         if store.id() != self.store {
             return ::core::result::Result::Err(ViewModelSyncError::WrongStore);
         }
-        self.state.player_mana = store.public_value(self.key_0.id()).and_then(<::core::primitive::i64 as ::fret_data::UiValueCodec>::decode);
+        if self.dirty_words[0] & 0x1 == 0 && self.revisions[0] != store.revision(self.key_0.id()) {
+            self.state.player_mana = store.public_value(self.key_0.id()).and_then(<::core::primitive::i64 as ::fret_data::UiValueCodec>::decode);
+            self.revisions[0] = store.revision(self.key_0.id());
+        }
         ::core::result::Result::Ok(())
     }
 
     /// Forgets the comparison values while keeping pending host writes queued.
     pub fn invalidate(&mut self) {
-        self.state = ::core::default::Default::default();
+        self.revisions.fill(::core::option::Option::None);
+        if self.dirty_words[0] & 0x1 == 0 { self.state.player_mana = ::core::option::Option::None; }
     }
     pub fn set_player_mana(&mut self, value: ::core::primitive::i64) {
-        if self.state.player_mana.as_ref().is_some_and(|saved| <::core::primitive::i64 as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
-            self.pending.player_mana = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x1;
-        } else if !self.pending.player_mana.as_ref().is_some_and(|pending| <::core::primitive::i64 as ::fret_data::UiValueCodec>::storage_eq(pending, &value)) {
-            self.pending.player_mana = ::core::option::Option::Some(value);
+        if (self.revisions[0].is_none() && self.dirty_words[0] & 0x1 == 0)
+            || !self.state.player_mana.as_ref().is_some_and(|saved| <::core::primitive::i64 as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
+            self.state.player_mana = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x1;
         }
     }
@@ -213,10 +211,10 @@ impl ViewModel {
                 let changed = match word * 64 + bit {
                     0 => {
                         let key = self.key_0.id();
-                        let value = self.pending.player_mana.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.player_mana.as_ref().cloned().expect("dirty view model field");
                         let encoded = <::core::primitive::i64 as ::fret_data::UiValueCodec>::encode(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, "player.mana", ::fret_data::PathPrivacy::Public, encoded)?;
-                        self.state.player_mana = self.pending.player_mana.take();
+                        self.revisions[0] = store.revision(key);
                         changed
                     }
                     _ => ::core::unreachable!("dirty view model field"),
@@ -328,7 +326,6 @@ struct MountedPaths {
     id: ::fret_data::MountId,
     entry: ::core::option::Option<::std::string::String>,
     ports: ::std::vec::Vec<(::fret_data::PathId, u16)>,
-    lenses: ::std::collections::HashMap<::fret_data::PathId, (::fret_data::PathId, ::fret_data::StackPath)>,
 }
 
 impl Bindings {
@@ -345,8 +342,7 @@ impl Bindings {
         let ports: ::std::vec::Vec<_> = ENTRY_PORTS.iter().filter(|port| port.inout).filter_map(|port| {
             mount.claim_entry_port(tree, store, port.id).map(|path| (path, port.id))
         }).collect();
-        let lenses = store.write_lenses().filter(|(_,base,_)| mount.owns_extern(tree,store,*base) || ports.iter().any(|(p,_)|p==base)).map(|(path,base,steps)|(path,(base,steps))).collect();
-        result.mounted = ::core::option::Option::Some(MountedPaths {id:mount.mount_id(), entry, ports, lenses});
+        result.mounted = ::core::option::Option::Some(MountedPaths {id:mount.mount_id(), entry, ports});
         Ok(result)
     }
 
@@ -373,6 +369,8 @@ fn invalid_write() -> ::fret_data::WriteRejection {
 // A domain lens may have already acknowledged a failed normalization hook.
 struct ReceiptBackend<'a> { inner: &'a mut dyn ::fret_data::SettleBackend, answered: bool }
 impl ::fret_data::SettleBackend for ReceiptBackend<'_> {
+    fn resolve_write_lens(&self, path: ::fret_data::PathId) -> ::core::option::Option<(::fret_data::PathId, ::fret_data::StackPath)> { self.inner.resolve_write_lens(path) }
+    fn resolve_cancel_lens(&self, path: ::fret_data::PathId) -> ::core::option::Option<(::fret_data::PathId, ::fret_data::StackPath)> { self.inner.resolve_cancel_lens(path) }
     fn expected_host_schema_hash(&self) -> ::core::option::Option<[u8;16]> {self.inner.expected_host_schema_hash()}
     fn write_subpath(&mut self, slot: ::fret_data::TargetSlot, steps: &[::fret_data::PathStep], value: ::fret_data::UiValue) -> Result<u64,::fret_data::WriteRejection> {self.inner.write_subpath(slot,steps,value)}
     fn read_subpath(&self, slot: ::fret_data::TargetSlot, steps: &[::fret_data::PathStep]) -> ::core::option::Option<::fret_data::UiValue> {self.inner.read_subpath(slot,steps)}
@@ -388,21 +386,28 @@ type WriteHandler<'a> = dyn for<'s> FnMut(::fret_data::WriteContext<'s>, WriteIn
 impl Bindings {
     #[inline(never)]
     fn dispatch_write(&self, backend: &mut dyn ::fret_data::SettleBackend, action: &::fret_data::UiAction, steps: &[::fret_data::ValueStep<'_>], handler: &mut WriteHandler<'_>) -> ::fret_data::SettleDispatch {
-        use ::fret_data::{SettleDispatch as Dispatch, UiAction, EditMode, TargetSlot, StackPath, SettleToken, WriteContext, ValueTaint};
+        use ::fret_data::{SettleDispatch as Dispatch, UiAction, TargetSlot, StackPath, SettleToken, WriteContext, ValueTaint};
         use ::core::option::Option::{Some, None};
-        let UiAction::SetPath {path, phase, seat, tx, mode, channel, ..} = action else {return Dispatch::NotWrite};
+        let UiAction::SetPath {path, phase, seat, tx, ..} = action else {return Dispatch::NotWrite};
         if backend.expected_host_schema_hash() != Some(HOST_SCHEMA_HASH) { return Dispatch::UnmatchedMount; }
         let mounted = self.mounted.as_ref();
         let entry = mounted.and_then(|m| m.entry.as_deref());
         if entry.zip(backend.mounted_entry_name()).is_some_and(|(expected, actual)| expected != actual) {
             return Dispatch::UnmatchedMount;
         }
-        let (root, projection) = mounted.and_then(|m|m.lenses.get(path)).copied().unwrap_or((*path, StackPath::default()));
+        let lens = match phase {
+            ::fret_data::EditPhase::Cancel => backend.resolve_cancel_lens(*path),
+            _ => backend.resolve_write_lens(*path),
+        };
+        let (root, projection) = lens.unwrap_or((*path, StackPath::default()));
+        if lens.is_some() && !steps.is_empty() {
+            backend.acknowledge_port(action, Err(invalid_write()));
+            return Dispatch::Handled;
+        }
         let steps = if projection.full_steps().is_empty() {steps} else {projection.full_steps()};
         let port = mounted.and_then(|m|m.ports.iter().find(|(p,_)|*p==root).map(|(_,id)|(&m.id,*id)));
         let mut backend = ReceiptBackend {inner:backend, answered:false};
         let mut run = || -> Result<Dispatch,::fret_data::WriteRejection> {
-            let proposal = || match (mode,channel) { (EditMode::Absolute(value), None) => Ok(value), _ => Err(invalid_write()) };
 
             Ok(Dispatch::UnmatchedMount)
         };

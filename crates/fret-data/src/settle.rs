@@ -2,11 +2,12 @@
 
 use std::{fmt, sync::Arc};
 
-use fret_core::{EditPhase, SeatId, TransactionId, UiAction, UiTree, layout::Length};
+use fret_core::{EditMode, EditPhase, SeatId, TransactionId, UiAction, UiTree, layout::Length};
 use fret_render::{Color, TextureId};
 use smol_str::SmolStr;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::expr::VectorChannel;
 use crate::frame::PublishedAction;
 use crate::patch::{HostBindableMount, WriterAuthority};
 use crate::{DataStore, MountId, PathId, PathOrigin, UiValue, ValueStep};
@@ -103,6 +104,7 @@ pub struct StackPath {
     steps: [PathStep; MAX_INLINE_PATH_STEPS],
     len: u8,
     prefix_len: u8,
+    channel: Option<VectorChannel>,
 }
 
 impl Default for StackPath {
@@ -111,11 +113,17 @@ impl Default for StackPath {
             steps: [PathStep::Index(0); MAX_INLINE_PATH_STEPS],
             len: 0,
             prefix_len: 0,
+            channel: None,
         }
     }
 }
 
 impl StackPath {
+    pub(crate) fn select_channel(mut self, channel: VectorChannel) -> Self {
+        self.channel = Some(channel);
+        self
+    }
+
     /// Appends a step without allocating and reports excessive nesting.
     pub fn descend(mut self, step: PathStep) -> Result<Self, WriteRejection> {
         let next = self
@@ -169,10 +177,38 @@ fn invalid_value() -> WriteRejection {
     }
 }
 
+fn finite_mode(mode: &EditMode) -> bool {
+    match mode {
+        EditMode::Absolute(value) => crate::value::value_is_finite(value),
+        EditMode::RelativeDelta(x) | EditMode::ScaleRatio(x) => x.is_finite(),
+    }
+}
+
+// Core's controller arithmetic saturates. A host transaction must reject
+// unrepresentable candidates before narrowing to its actual storage type.
+fn checked_proposal(mode: &EditMode, base: &UiValue) -> Option<UiValue> {
+    let integer = match base {
+        UiValue::I64(x) => i128::from(*x),
+        UiValue::U64(x) => i128::from(*x),
+        _ => return mode.apply_to(base),
+    };
+    let candidate = match mode {
+        EditMode::Absolute(value) => return Some(value.clone()),
+        EditMode::RelativeDelta(delta) => integer.checked_add(delta.round() as i128)?,
+        EditMode::ScaleRatio(1.0) => integer,
+        EditMode::ScaleRatio(ratio) => (integer as f64 * ratio).round() as i128,
+    };
+    match base {
+        UiValue::I64(_) => i64::try_from(candidate).ok().map(UiValue::I64),
+        _ => u64::try_from(candidate).ok().map(UiValue::U64),
+    }
+}
+
 /// The identity and phase of one proposed host write.
 #[derive(Clone, Copy)]
 pub struct WriteContext<'s> {
     edit_key: Option<&'s UiAction>,
+    channel: Option<VectorChannel>,
     phase: EditPhase,
     seat: SeatId,
     tx_id: TransactionId,
@@ -189,6 +225,7 @@ impl<'s> WriteContext<'s> {
     ) -> Self {
         Self {
             edit_key: None,
+            channel: None,
             phase,
             seat,
             tx_id,
@@ -198,8 +235,75 @@ impl<'s> WriteContext<'s> {
 
     /// Supplies the action used by the host to resolve its generation-sensitive edit key.
     pub const fn with_edit_key(mut self, action: &'s UiAction) -> Self {
+        if let UiAction::SetPath { channel, .. } = action {
+            self.channel = *channel;
+        }
         self.edit_key = Some(action);
         self
+    }
+
+    /// Combines a projected component with the channel carried on the wire.
+    pub fn with_projection(mut self, projection: &StackPath) -> Result<Self, WriteRejection> {
+        if let Some(channel) = projection.channel {
+            if self.channel.is_some_and(|explicit| explicit != channel) {
+                return Err(invalid_value());
+            }
+            self.channel = Some(channel);
+        }
+        Ok(self)
+    }
+
+    /// Returns the originating presentation surface for controller writes.
+    pub const fn surface(self) -> Option<fret_core::SurfaceOrigin> {
+        match self.edit_key {
+            Some(UiAction::SetPath { surface, .. }) => Some(*surface),
+            _ => None,
+        }
+    }
+
+    /// The component selected by a direct action or a mounted vector lens.
+    pub const fn channel(self) -> Option<VectorChannel> {
+        self.channel
+    }
+
+    /// Original operation before resolution against the host value.
+    pub fn mode(self) -> Option<&'s crate::EditMode> {
+        match self.edit_key? {
+            UiAction::SetPath { mode, .. } => Some(mode),
+            _ => None,
+        }
+    }
+
+    /// Applies the original operation to one target's scalar at gesture begin.
+    /// Use the same baseline on every preview and commit, including when a
+    /// preview has already changed the store. Cancellation restores the baseline.
+    pub fn apply_to<T: crate::UiValueCodec>(self, baseline: T) -> Option<T> {
+        let base = baseline.encode()?;
+        if !crate::value::value_is_finite(&base)
+            || self.mode().is_some_and(|mode| !finite_mode(mode))
+        {
+            return None;
+        }
+        if self.phase == EditPhase::Cancel {
+            return T::decode(&base);
+        }
+        let mode = self.mode()?;
+        let value = if let Some(channel) = self.channel
+            && base.as_vector().is_some()
+        {
+            mode.apply_channel(channel, &base, &base)?
+        } else {
+            checked_proposal(mode, &base)?
+        };
+        if T::KIND == crate::ValueKind::F64
+            && let UiValue::I64(x) = value
+        {
+            if x.unsigned_abs() > crate::MAX_EXACT_INTEGER {
+                return None;
+            }
+            return T::decode(&UiValue::F64(x as f64));
+        }
+        T::decode(&value)
     }
 
     /// Returns the originating action, when this edit has a controller receipt.
@@ -222,6 +326,10 @@ impl<'s> WriteContext<'s> {
     pub const fn taint(self) -> ValueTaint {
         self.taint
     }
+    /// Reports whether the host should retire the draft without applying a proposal.
+    pub const fn is_cancel(self) -> bool {
+        matches!(self.phase, EditPhase::Cancel)
+    }
     /// Reports whether the write was submitted for final acceptance.
     pub const fn is_commit(self) -> bool {
         matches!(self.phase, EditPhase::Commit)
@@ -239,6 +347,56 @@ impl fmt::Debug for WriteContext<'_> {
     }
 }
 
+/// Host-owned gesture lifecycle around the atomic [`fret_core::TransactionSink`].
+///
+/// Keep the baseline and preview in the host, keyed by transaction, seat and
+/// surface. Only a successful commit may record Undo. The batch must carry
+/// the stable targets and transaction identity required by the host's apply
+/// implementation. A commit may also arrive without a preceding begin.
+pub trait HostTransactionSink<Batch>: fret_core::TransactionSink<Batch> {
+    /// Capture the starting values without changing the committed document.
+    fn begin_transaction(&mut self, context: WriteContext<'_>) -> Result<(), Self::Rejection>;
+
+    /// Replace the current preview with a batch based on the starting values.
+    fn preview_edit(
+        &mut self,
+        context: WriteContext<'_>,
+        batch: Batch,
+    ) -> Result<(), Self::Rejection>;
+
+    /// Apply all fields atomically through the same sink as a discrete edit.
+    /// Hosts must retire any preview on acceptance or rejection.
+    fn commit_transaction(
+        &mut self,
+        _context: WriteContext<'_>,
+        batch: Batch,
+    ) -> Result<Self::Receipt, Self::Rejection> {
+        self.apply(batch)
+    }
+
+    /// Discard the preview and restore the starting projection without Undo.
+    fn cancel_transaction(&mut self, context: WriteContext<'_>) -> Result<(), Self::Rejection>;
+}
+
+impl WriteContext<'_> {
+    /// Forwards one gesture phase, building a batch only for preview or commit.
+    /// A receipt is returned only on commit. The caller publishes the canonical
+    /// readback using its [`Edit`] or [`SettleToken`].
+    pub fn dispatch_transaction<Batch, S: HostTransactionSink<Batch> + ?Sized>(
+        self,
+        sink: &mut S,
+        batch: impl FnOnce(&S) -> Result<Batch, S::Rejection>,
+    ) -> Result<Option<S::Receipt>, S::Rejection> {
+        match self.phase {
+            EditPhase::Begin => sink.begin_transaction(self)?,
+            EditPhase::Live => sink.preview_edit(self, batch(sink)?)?,
+            EditPhase::Commit => return sink.commit_transaction(self, batch(sink)?).map(Some),
+            EditPhase::Cancel => sink.cancel_transaction(self)?,
+        }
+        Ok(None)
+    }
+}
+
 /// Host services required to publish and acknowledge a canonical edit.
 pub trait SettleBackend {
     /// Returns the selected entry for bindings that share a package schema.
@@ -251,6 +409,18 @@ pub trait SettleBackend {
     /// [`PublishedAction::resolve_write`] after verifying their selected mount.
     fn resolve_published_write(&self, _published: &PublishedAction) -> Option<UiAction> {
         None
+    }
+
+    /// Resolves an active projection at dispatch time. Backends without
+    /// projections handle direct paths only.
+    fn resolve_write_lens(&self, _path: PathId) -> Option<(PathId, StackPath)> {
+        None
+    }
+
+    /// Resolves a cancellation, including a held address whose row has retired.
+    /// Backends without retained projections can use their usual lookup.
+    fn resolve_cancel_lens(&self, path: PathId) -> Option<(PathId, StackPath)> {
+        self.resolve_write_lens(path)
     }
 
     /// Returns the mounted host ABI fingerprint if a mount has been selected.
@@ -272,6 +442,32 @@ pub trait SettleBackend {
 }
 
 impl PublishedAction {
+    /// Resolves a published write on the selected mount. A cancellation can
+    /// outlive the source node but still requires ownership of its backing.
+    pub fn resolve_mount_write(
+        &self,
+        mount: &(impl HostBindableMount + ?Sized),
+        tree: &UiTree,
+        store: &DataStore,
+    ) -> Option<UiAction> {
+        let UiAction::SetPath {
+            source,
+            path,
+            phase,
+            ..
+        } = self.action
+        else {
+            return None;
+        };
+        let root = store.row_source_path(path);
+        let owned = if phase == EditPhase::Cancel && !self.is_live(tree) {
+            mount.owns_write_root(tree, store, root)
+        } else {
+            mount.owns_published_write(tree, store, source, root)
+        };
+        owned.then(|| self.resolve_write(tree, store))?
+    }
+
     /// Recovers the controller proposal from a host record write. Publication
     /// merges a field into its root, but the generated lens needs the original
     /// path and edit mode to produce a scalar receipt. Direct writes keep their
@@ -295,13 +491,13 @@ impl PublishedAction {
             WriterAuthority::HostPath(bound) => bound,
             WriterAuthority::ProjectedHostPath { local, host }
                 if store.row_source_path(local) == host
-                    && self.occupant == tree.occupant_id(source)
-                    && self.occupant.is_some()
-                    && self.text_proposal().is_none_or(|p| {
-                        p.path() == local && p.tx() == tx && p.phase() == phase
-                    })
-                    && self.is_live(tree)
-                    && store.writer_authority(local) == writer =>
+                    && (phase == EditPhase::Cancel
+                        || (self.occupant == tree.occupant_id(source)
+                            && self.occupant.is_some()
+                            && self.text_proposal().is_none_or(|p| {
+                                p.path() == local && p.tx() == tx && p.phase() == phase
+                            })
+                            && self.is_live(tree))) =>
             {
                 local
             }
@@ -316,7 +512,14 @@ impl PublishedAction {
         let mut action = self.action.clone();
         if path != bound {
             let edit = self.edit.as_ref()?;
-            if store.row_source_path(bound) != path || edit.tx != tx || edit.phase != phase {
+            if (store.row_source_path(bound) != path
+                && store
+                    .vector_projection(bound)
+                    .is_none_or(|(base, _)| base != path)
+                && !(phase == EditPhase::Cancel && store.projection_parent(bound) == Some(path)))
+                || edit.tx != tx
+                || edit.phase != phase
+            {
                 return None;
             }
             if let UiAction::SetPath { path, mode, .. } = &mut action {
@@ -383,12 +586,19 @@ where
     }
 
     fn resolve_published_write(&self, published: &PublishedAction) -> Option<UiAction> {
-        let UiAction::SetPath { source, path, .. } = published.action else {
-            return None;
-        };
-        self.mount
-            .owns_published_write(self.tree, self.store, source, path)
-            .then(|| published.resolve_write(self.tree, self.store))?
+        published.resolve_mount_write(self.mount, self.tree, self.store)
+    }
+
+    fn resolve_write_lens(&self, path: PathId) -> Option<(PathId, StackPath)> {
+        self.store
+            .resolve_write_lens(path)
+            .filter(|(root, _)| self.mount.owns_write_root(self.tree, self.store, *root))
+    }
+
+    fn resolve_cancel_lens(&self, path: PathId) -> Option<(PathId, StackPath)> {
+        self.store
+            .resolve_cancel_lens(self.tree, path)
+            .filter(|(root, _)| self.mount.owns_write_root(self.tree, self.store, *root))
     }
 
     fn expected_host_schema_hash(&self) -> Option<[u8; 16]> {
@@ -493,6 +703,35 @@ fn write_path(
 #[derive(Debug)]
 pub struct Settled<'s>(std::marker::PhantomData<&'s mut &'s ()>);
 
+fn vector_width(value: &UiValue) -> Option<usize> {
+    if let Some(lanes) = value.as_vector() {
+        return lanes.iter().all(|x| x.is_finite()).then_some(lanes.len());
+    }
+    let lanes = value.as_list()?;
+    ((2..=4).contains(&lanes.len())
+        && lanes
+            .iter()
+            .all(|lane| matches!(lane, UiValue::F64(x) if x.is_finite())))
+    .then_some(lanes.len())
+}
+
+fn normalize_vector(target: &mut UiValue, storage: &UiValue) -> Option<()> {
+    let width = vector_width(storage)?;
+    if vector_width(target)? != width {
+        return None;
+    }
+    if storage.as_vector().is_some()
+        && let UiValue::List(fields) = target
+    {
+        let mut packed = storage.clone();
+        for (i, field) in fields.iter().enumerate() {
+            packed = VectorChannel::from_index(i)?.merge(&packed, field)?;
+        }
+        *target = packed;
+    }
+    Some(())
+}
+
 /// Exclusive authority to answer one dispatched write.
 #[must_use]
 pub struct SettleToken<'s> {
@@ -556,6 +795,78 @@ impl<'s> SettleToken<'s> {
                 Err(error)
             }
         }
+    }
+
+    /// Borrows an absolute whole-value proposal without copying its payload.
+    pub fn absolute_proposal(&self) -> Result<&'s UiValue, WriteRejection> {
+        match (self.context.mode(), self.context.channel()) {
+            (Some(crate::EditMode::Absolute(value)), None) => Ok(value),
+            _ => Err(invalid_value()),
+        }
+    }
+
+    /// Decodes a generated scalar. Relative input is cumulative, so a preview
+    /// in the store may not be a usable baseline. A mixed projection stays null.
+    /// If the tentative result cannot be represented, expose the current value
+    /// and leave the operation available through [`WriteContext::apply_to`].
+    pub fn decode_proposal_at<P>(
+        &self,
+        path: &StackPath,
+        decode: fn(&UiValue) -> Option<P>,
+    ) -> Result<P, WriteRejection> {
+        let mode = self
+            .context
+            .mode()
+            .filter(|mode| finite_mode(mode))
+            .ok_or_else(invalid_value)?;
+        let current = if let Some(channel) = self.context.channel() {
+            let (_, vector) = self.channel_parent(path, channel)?;
+            channel
+                .project(&vector)
+                .or_else(|| vector.as_list()?.get(channel.index()).cloned())
+        } else if let EditMode::Absolute(value) = mode {
+            return decode(value).ok_or_else(invalid_value);
+        } else {
+            self.backend
+                .read_subpath(self.slot.clone(), path.full_steps())
+        }
+        .ok_or_else(stale_target)?;
+        if let EditMode::Absolute(value) = mode {
+            return decode(value).ok_or_else(invalid_value);
+        }
+        if !matches!(
+            current,
+            UiValue::I64(_) | UiValue::U64(_) | UiValue::F64(_) | UiValue::Null
+        ) {
+            return Err(invalid_value());
+        }
+        checked_proposal(mode, &current)
+            .as_ref()
+            .and_then(decode)
+            .or_else(|| decode(&current))
+            .ok_or_else(invalid_value)
+    }
+
+    fn channel_parent<'a>(
+        &self,
+        path: &'a StackPath,
+        channel: VectorChannel,
+    ) -> Result<(&'a [PathStep], UiValue), WriteRejection> {
+        let Some((PathStep::Index(index), parent)) = path.full_steps().split_last() else {
+            return Err(invalid_value());
+        };
+        if *index != channel.index() {
+            return Err(invalid_value());
+        }
+        let vector = self
+            .backend
+            .read_subpath(self.slot.clone(), parent)
+            .ok_or_else(stale_target)?;
+        let width = vector_width(&vector).ok_or_else(invalid_value)?;
+        if channel.index() >= width {
+            return Err(invalid_value());
+        }
+        Ok((parent, vector))
     }
 
     /// Stages a preview readback and keeps the controller edit open.
@@ -631,6 +942,11 @@ impl<'s> SettleToken<'s> {
         leaf: Option<UiValue>,
         terminal: bool,
     ) -> Option<WriteReceipt> {
+        if let Some(channel) = self.context.channel() {
+            return self
+                .write_channel(channel, value, leaf, terminal)
+                .transpose();
+        }
         let steps = if leaf.is_some() {
             self.path.prefix_steps()
         } else {
@@ -642,6 +958,44 @@ impl<'s> SettleToken<'s> {
             Ok(revision) => canonical.map(|value| Ok((value, revision))),
             Err(error) => Some(Err(error)),
         }
+    }
+
+    fn write_channel(
+        &mut self,
+        channel: VectorChannel,
+        mut value: UiValue,
+        leaf: Option<UiValue>,
+        terminal: bool,
+    ) -> Result<Option<(UiValue, u64)>, WriteRejection> {
+        let (parent, mut vector) = self.channel_parent(&self.path, channel)?;
+        let (steps, canonical) = if leaf.is_some() {
+            let prefix = self.path.prefix_steps();
+            let target = parent
+                .get(prefix.len()..)
+                .ok_or_else(stale_target)?
+                .iter()
+                .try_fold(&mut value, |root, step| step.get_mut(root))
+                .ok_or_else(stale_target)?;
+            normalize_vector(target, &vector).ok_or_else(invalid_value)?;
+            let scalar = channel
+                .project(target)
+                .or_else(|| target.as_list()?.get(channel.index()).cloned())
+                .ok_or_else(invalid_value)?;
+            (prefix, scalar)
+        } else if let UiValue::List(fields) = &mut vector {
+            if !matches!(value, UiValue::F64(x) if x.is_finite()) {
+                return Err(invalid_value());
+            }
+            Arc::make_mut(fields)[channel.index()] = value.clone();
+            (parent, std::mem::replace(&mut value, vector))
+        } else {
+            value = channel.merge(&vector, &value).ok_or_else(invalid_value)?;
+            (parent, channel.project(&value).ok_or_else(invalid_value)?)
+        };
+        let revision = self
+            .backend
+            .write_subpath(self.slot.clone(), steps, value)?;
+        Ok(terminal.then_some((canonical, revision)))
     }
 
     fn acknowledge(self, outcome: WriteReceipt) -> Settled<'s> {

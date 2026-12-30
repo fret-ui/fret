@@ -192,26 +192,61 @@ impl DataStore {
         ))
     }
 
+    pub(crate) fn projection_parent(&self, path: PathId) -> Option<PathId> {
+        self.state.projection_parent(path)
+    }
+
     /// Returns the named backing path, including for a synthetic row projection.
     pub fn row_source_path(&self, path: PathId) -> PathId {
         self.state.row_source_path(path)
     }
 
-    /// Enumerates mounted projections of canonical list-backed records for typed host writes.
-    pub fn write_lenses(&self) -> impl Iterator<Item = (PathId, PathId, crate::StackPath)> + '_ {
-        self.state
-            .projections
-            .iter()
-            .filter_map(|(&path, projection)| {
-                let Projection::Fields(lens) = projection else {
-                    return None;
-                };
-                let mut steps = crate::StackPath::default();
-                for field in &lens.fields {
-                    steps = steps.descend(crate::PathStep::Index(field.ordinal)).ok()?;
-                }
-                Some((path, lens.base, steps))
-            })
+    /// Looks up one live list-backed record projection, including chained
+    /// projections. A vector component is carried separately from record indices.
+    pub fn resolve_write_lens(&self, path: PathId) -> Option<(PathId, crate::StackPath)> {
+        self.state.fields(path)?;
+        self.is_writable(path).then(|| self.field_address(path))?
+    }
+
+    /// Resolves a cancellation even when its row or source has retired. This
+    /// address is for ending the original transaction only, never a new edit.
+    pub fn resolve_cancel_lens(
+        &self,
+        tree: &UiTree,
+        path: PathId,
+    ) -> Option<(PathId, crate::StackPath)> {
+        let lens = self.state.fields(path)?;
+        if lens.owner.is_none() && !self.retiring_projections.get(&tree.id())?.contains(&path) {
+            return None;
+        }
+        self.field_address(path)
+    }
+
+    fn field_address(&self, path: PathId) -> Option<(PathId, crate::StackPath)> {
+        let lens = self.state.fields(path)?;
+        let mut chain = [None; crate::MAX_INLINE_PATH_STEPS];
+        let mut base = path;
+        let mut depth = 0;
+        while let Some(parent) = self.state.fields(base) {
+            *chain.get_mut(depth)? = Some(parent);
+            depth += 1;
+            base = parent.base;
+        }
+        let component = self
+            .public_value(lens.base)
+            .and_then(|base| lens.vector_input(base));
+        let mut steps = crate::StackPath::default();
+        for (i, parent) in chain[..depth].iter().enumerate().rev() {
+            let fields = &parent.as_ref()?.fields;
+            let len = fields.len() - usize::from(i == 0 && component.is_some());
+            for field in &fields[..len] {
+                steps = steps.descend(crate::PathStep::Index(field.ordinal)).ok()?;
+            }
+        }
+        if let Some((_, channel)) = component {
+            steps = steps.select_channel(channel);
+        }
+        Some((base, steps))
     }
 
     /// Resolves a projected row field into its backing list, row index, and field name.
@@ -842,6 +877,73 @@ mod tests {
 
     fn object(x: f32) -> UiValue {
         UiValue::from(BTreeMap::from([("pos".into(), UiValue::Vec2([x, 7.]))]))
+    }
+
+    #[test]
+    fn chained_row_vector_preserves_the_scalar_action_until_cancel_delivery() {
+        use fret_core::{CommitPolicy, ValueEdit, WriteBinding};
+        let mut store = DataStore::new();
+        let mut tree = UiTree::new();
+        let token = mount(&mut store, &tree);
+        let source = tree.spawn(NodeKind::Box, Default::default());
+        let root = store.path("items");
+        let row = UiValue::from(BTreeMap::from([
+            ("id".into(), I64(1)),
+            ("pos".into(), UiValue::Vec2([2., 3.])),
+        ]));
+        assert!(store.set(root, UiValue::from(vec![row])));
+        let position = store
+            .project_row(root, "id", &ValueKey::I64(1), 0, "pos")
+            .unwrap();
+        let x = store
+            .allocate_value_lens(token, position, smallvec::smallvec![field(0, "x")])
+            .unwrap();
+        tree.set_write_bindings(
+            source,
+            &[(
+                "value".into(),
+                WriteBinding {
+                    path: x,
+                    commit: CommitPolicy::Change,
+                },
+            )],
+        );
+        assert!(tree.edit_bound_value(
+            source,
+            "value",
+            ValueEdit {
+                mode: EditMode::RelativeDelta(1.),
+                phase: EditPhase::Begin,
+                trigger: CommitPolicy::Change,
+                source_kind: Default::default()
+            }
+        ));
+        let frame = store.publish_frame(&mut tree, []).unwrap();
+        let [event] = frame.actions.as_slice() else {
+            panic!("missing begin")
+        };
+        assert_eq!(
+            event.writer,
+            Some(WriterAuthority::ProjectedHostPath {
+                local: x,
+                host: root
+            })
+        );
+        assert!(
+            matches!(event.resolve_write(&tree, &store), Some(UiAction::SetPath {path, mode: EditMode::RelativeDelta(1.),channel:Some(VectorChannel::X),..}) if path==x)
+        );
+        store.hold_projection(tree.id(), x);
+        assert!(store.set(root, UiValue::from(Vec::<UiValue>::new())));
+        assert!(tree.remove_subtree(source));
+        let frame = store.publish_frame(&mut tree, []).unwrap();
+        let [event] = frame.actions.as_slice() else {
+            panic!("missing cancel")
+        };
+        assert!(
+            matches!(event.resolve_write(&tree, &store), Some(UiAction::SetPath {path, phase:EditPhase::Cancel,..}) if path==x)
+        );
+        assert!(store.resolve_write_lens(x).is_none());
+        assert!(store.resolve_cancel_lens(&tree, x).is_some());
     }
 
     #[test]

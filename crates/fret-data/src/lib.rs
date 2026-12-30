@@ -50,12 +50,13 @@ pub use blueprint::{parse_blueprint, parse_blueprint_document, parse_blueprint_w
 #[cfg(not(feature = "source"))]
 pub use blueprint::ParseLimits;
 pub use environment::{Breakpoints, ColorScheme, SurfaceEnvironment};
+pub use expr::VectorChannel;
 #[cfg(feature = "source")]
 #[doc(hidden)]
 pub use fret_compiler::{PackageFs, compile_package_with_host_tags};
 pub use fret_core::{ActionId, ActionInterner, UiAction};
 #[doc(hidden)]
-pub use fret_core::{EditMode, UiTree};
+pub use fret_core::{EditMode, EditPhase, UiTree};
 #[doc(hidden)]
 pub use fret_loader::blake3_64;
 #[cfg(feature = "source")]
@@ -82,13 +83,14 @@ pub use sandbox::{
 };
 pub use schema::sha256::digest_bytes as sha256_digest;
 pub use settle::{
-    Edit, ExtractLeaf, IntoCanonical, MAX_INLINE_PATH_STEPS, MountSettleContext, PathStep, Secret,
-    SecretStr, SettleBackend, SettleDispatch, SettleToken, Settled, StackPath, TargetSlot,
-    ValueTaint, WriteContext, WriteLens, WriteReceipt, WriteRejection,
+    Edit, ExtractLeaf, HostTransactionSink, IntoCanonical, MAX_INLINE_PATH_STEPS,
+    MountSettleContext, PathStep, Secret, SecretStr, SettleBackend, SettleDispatch, SettleToken,
+    Settled, StackPath, TargetSlot, ValueTaint, WriteContext, WriteLens, WriteReceipt,
+    WriteRejection,
 };
 pub use store::{
-    DataSnapshot, DataStore, KeyedTableId, PublicWrite, PublicWriteCursor, PublicWriteKind,
-    SharedReadStore, StoreError, ValueStep,
+    DataSnapshot, DataStore, KeyedTableId, ListDelta, ListDeltaError, PublicWrite,
+    PublicWriteCursor, PublicWriteKind, SharedReadStore, StoreError, ValueStep,
 };
 pub use value::{
     MountId, PathId, PathInterner, PathKey, PathOrigin, PathPrivacy, UiCodecLayout, UiValue,

@@ -700,6 +700,22 @@ impl<'a> Codecs<'a> {
         encode.push_str("].into()))\n}");
         self.code.push_str("}\n");
         let mut decode = String::new();
+        if vector_record(members) {
+            let width = fields.len();
+            let _ = writeln!(
+                decode,
+                "if let (false, {VALUE}::Vec{width}(lanes)) = (WIRE, value) {{ return {OPTION}::Some({rust} {{"
+            );
+            for (index, field) in fields.iter().enumerate() {
+                let _ = writeln!(
+                    decode,
+                    "    {}: {}(&{VALUE}::F64(lanes[{index}].into()))?,",
+                    field.ident,
+                    field.ty.decode()
+                );
+            }
+            decode.push_str("}); }\n");
+        }
         decode_fields(&mut decode, &fields, rust, "", "WIRE");
         self.signatures.insert(rust.clone(), signature);
         self.render_codec(codec, &encode, &decode);
@@ -926,6 +942,11 @@ let value = &stored;
 if WIRE {{ {envelope}::encode_payload_with_codec("length-text", stored) }} else {{ {OPTION}::Some(stored) }}"#
     );
     (encode, decode)
+}
+
+// The VM accepts packed vector storage for two to four Number fields.
+pub(super) fn vector_record(fields: &[(String, Option<u16>)]) -> bool {
+    (2..=4).contains(&fields.len()) && fields.iter().all(|(_, id)| *id == Some(3))
 }
 
 fn primitive_name(id: u16) -> &'static str {

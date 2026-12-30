@@ -118,6 +118,10 @@ pub trait HostBindableMount {
     }
     /// Checks that this live entry admits the path as a host write destination.
     fn owns_extern(&self, tree: &UiTree, store: &DataStore, path: PathId) -> bool;
+    /// Checks ownership of an extern or a claimed entry port backing.
+    fn owns_write_root(&self, tree: &UiTree, store: &DataStore, path: PathId) -> bool {
+        self.owns_extern(tree, store, path)
+    }
     /// Checks the source and root destination of a published host proposal.
     /// Implementations that expose entry ports should also admit their own backings.
     fn owns_published_write(
@@ -127,7 +131,7 @@ pub trait HostBindableMount {
         _source: NodeId,
         path: PathId,
     ) -> bool {
-        self.owns_extern(tree, store, path)
+        self.owns_write_root(tree, store, path)
     }
     /// Resolves the live backing path of a writable entry inout port.
     fn entry_port_path(&self, tree: &UiTree, store: &DataStore, port_id: u16) -> Option<PathId>;
@@ -210,6 +214,14 @@ impl HostBindableMount for MountedBundle {
                 .any(|slot| slot.path == path && slot.descriptor.flags & EXTERN_FLAG_READONLY == 0)
     }
 
+    fn owns_write_root(&self, tree: &UiTree, store: &DataStore, path: PathId) -> bool {
+        self.owns_extern(tree, store, path)
+            || (self.check_owner(tree, store).is_ok()
+                && self
+                    .publication_owner()
+                    .is_some_and(|token| store.owns_bundle_state(token, path)))
+    }
+
     fn owns_published_write(
         &self,
         tree: &UiTree,
@@ -219,10 +231,7 @@ impl HostBindableMount for MountedBundle {
     ) -> bool {
         self.check_owner(tree, store).is_ok()
             && (source == self.bundle.root || self.live_node_index(source).is_some())
-            && (self.owns_extern(tree, store, path)
-                || self
-                    .publication_owner()
-                    .is_some_and(|token| store.owns_bundle_state(token, path)))
+            && self.owns_write_root(tree, store, path)
     }
 
     fn entry_port_path(&self, tree: &UiTree, store: &DataStore, port_id: u16) -> Option<PathId> {

@@ -31,7 +31,8 @@ pub(super) fn render(
             ty.rust(),
         );
     }
-    let words = fields.len().div_ceil(64);
+    let count = fields.len();
+    let words = count.div_ceil(64);
     let _ = writeln!(
         out,
         r#"}}
@@ -42,7 +43,7 @@ pub(super) fn render(
 pub struct ViewModel {{
     store: ::fret_data::store::StoreId,
     state: ViewModelState,
-    pending: ViewModelState,
+    revisions: [::core::option::Option<::core::primitive::u64>; {count}],
     dirty_words: [::core::primitive::u64; {words}],"#,
     );
     for (index, (_, ty)) in fields.iter().enumerate() {
@@ -80,7 +81,7 @@ impl ViewModel {{
         r#"        ::core::result::Result::Ok(Self {{
             store: store.id(),
             state: ::core::default::Default::default(),
-            pending: ::core::default::Default::default(),
+            revisions: [::core::option::Option::None; {count}],
             dirty_words: [0; {words}],"#,
     );
     for (index, (path, ty)) in fields.iter().enumerate() {
@@ -118,9 +119,14 @@ impl ViewModel {{
             ),
             PathType::Schema(codec) => (format!("self.key_{index}"), codec.decode()),
         };
+        let word = index / 64;
+        let bit = 1_u64 << (index % 64);
         let _ = writeln!(
             out,
-            "        self.state.{name} = store.{}({key}).and_then({decode});",
+            r#"        if self.dirty_words[{word}] & {bit:#x} == 0 && self.revisions[{index}] != store.revision({key}) {{
+            self.state.{name} = store.{}({key}).and_then({decode});
+            self.revisions[{index}] = store.revision({key});
+        }}"#,
             if path.secret { "get" } else { "public_value" }
         );
     }
@@ -133,9 +139,18 @@ impl ViewModel {{
 
     /// Forgets the comparison values while keeping pending host writes queued.
     pub fn invalidate(&mut self) {
-        self.state = ::core::default::Default::default();
+        self.revisions.fill(::core::option::Option::None);
 "#,
     );
+    for (index, (path, _)) in fields.iter().enumerate() {
+        let name = local(path);
+        let word = index / 64;
+        let bit = 1_u64 << (index % 64);
+        let _ = writeln!(
+            out,
+            "        if self.dirty_words[{word}] & {bit:#x} == 0 {{ self.state.{name} = ::core::option::Option::None; }}"
+        );
+    }
     for bus in groups {
         let _ = writeln!(out, "        self.{bus}.invalidate();");
     }
@@ -154,11 +169,9 @@ impl ViewModel {{
         let _ = writeln!(
             out,
             r#"    pub fn set_{name}(&mut self, value: {ty}) {{
-        if self.state.{name}.as_ref().is_some_and(|saved| {compare}(saved, &value)) {{
-            self.pending.{name} = ::core::option::Option::None;
-            self.dirty_words[{word}] &= !{bit:#x};
-        }} else if !self.pending.{name}.as_ref().is_some_and(|pending| {compare}(pending, &value)) {{
-            self.pending.{name} = ::core::option::Option::Some(value);
+        if (self.revisions[{index}].is_none() && self.dirty_words[{word}] & {bit:#x} == 0)
+            || !self.state.{name}.as_ref().is_some_and(|saved| {compare}(saved, &value)) {{
+            self.state.{name} = ::core::option::Option::Some(value);
             self.dirty_words[{word}] |= {bit:#x};
         }}
     }}
@@ -184,10 +197,10 @@ impl ViewModel {{
                 out,
                 r#"                    {index} => {{
                         let key = {key};
-                        let value = self.pending.{name}.as_ref().cloned().expect("dirty view model field");
+                        let value = self.state.{name}.as_ref().cloned().expect("dirty view model field");
                         let encoded = {encode}(value).ok_or(ViewModelSyncError::Rejected(key))?;
                         let changed = publish(store, key, {base:?}, ::fret_data::PathPrivacy::{privacy}, encoded)?;
-                        self.state.{name} = self.pending.{name}.take();
+                        self.revisions[{index}] = store.revision(key);
                         changed
                     }}"#,
             );
@@ -260,10 +273,6 @@ fn publish(
     if ::core::matches!(value, ::fret_data::UiValue::Null) {
         store.try_key::<()>(path).map_err(|_| rejected)?;
     }
-    let changed = store.set(key, ::core::clone::Clone::clone(&value));
-    if !changed && store.get(key) != ::core::option::Option::Some(&value) {
-        return ::core::result::Result::Err(rejected);
-    }
-    ::core::result::Result::Ok(changed)
+    store.try_set(key, value).map_err(|_| rejected)
 }
 "#;

@@ -333,3 +333,217 @@ fn nested_projected_edits_detach_only_the_modified_branch() {
     };
     assert!(Arc::ptr_eq(a, b));
 }
+
+#[test]
+fn keyed_deltas_keep_host_and_store_in_step_without_cloning_unchanged_rows() {
+    use fret_data::{ListDelta::*, ListDeltaError::*, ValueKey};
+    let mut store = DataStore::new();
+    let path = store.path("rows");
+    let encode = |(id, value): (i64, i64)| {
+        Some(UiValue::from(std::collections::BTreeMap::from([
+            ("id".into(), UiValue::I64(id)),
+            ("value".into(), UiValue::I64(value)),
+        ])))
+    };
+    let key = |row: &UiValue| match row.as_object()?.get("id")? {
+        UiValue::I64(key) => Some(*key),
+        _ => None,
+    };
+    let mut items = vec![];
+    let mut projection = None;
+    for (delta, expected) in [
+        (Reset(vec![(1, 10), (2, 20)]), Ok(true)),
+        (
+            Update {
+                key: 1,
+                item: (1, 11),
+            },
+            Ok(true),
+        ),
+        (
+            Update {
+                key: 1,
+                item: (1, 11),
+            },
+            Ok(false),
+        ),
+        (
+            Move {
+                key: 1,
+                to_index: 1,
+            },
+            Ok(true),
+        ),
+        (
+            Move {
+                key: 1,
+                to_index: 0,
+            },
+            Ok(true),
+        ),
+        (
+            Move {
+                key: 1,
+                to_index: 0,
+            },
+            Ok(false),
+        ),
+        (
+            Insert {
+                index: 1,
+                item: (3, 30),
+            },
+            Ok(true),
+        ),
+        (
+            Insert {
+                index: 0,
+                item: (3, 0),
+            },
+            Err(DuplicateKey),
+        ),
+        (
+            Update {
+                key: 1,
+                item: (2, 0),
+            },
+            Err(InvalidKey),
+        ),
+        (
+            Move {
+                key: 2,
+                to_index: 3,
+            },
+            Err(IndexOutOfBounds),
+        ),
+        (Remove { key: 9 }, Err(MissingKey)),
+        (Reset(vec![(4, 1), (4, 2)]), Err(DuplicateKey)),
+        (Remove { key: 3 }, Ok(true)),
+        (Clear, Ok(true)),
+        (Clear, Ok(false)),
+    ] {
+        let revision = store.revision(path).unwrap();
+        let stable = matches!(delta, Update { .. } | Move { .. });
+        let storage =
+            |store: &DataStore| store.get(path).unwrap().as_list().map(<[UiValue]>::as_ptr);
+        let before = storage(&store);
+        let encoded = delta.clone().try_map(encode).unwrap();
+        assert_eq!(delta.apply_to_vec(&mut items, |row| row.0), expected);
+        assert_eq!(store.apply_list_delta(path, encoded, key), expected);
+        assert_eq!(
+            store.revision(path),
+            Some(revision + u64::from(expected == Ok(true)))
+        );
+        if stable {
+            assert_eq!(storage(&store), before);
+        }
+        assert_eq!(
+            store.get(path),
+            Some(&UiValue::from(
+                items.iter().copied().filter_map(encode).collect::<Vec<_>>()
+            ))
+        );
+        let projected = *projection.get_or_insert_with(|| {
+            store
+                .project_row(path, "id", &ValueKey::I64(1), 0, "value")
+                .unwrap()
+        });
+        assert_eq!(
+            store.get(projected),
+            Some(
+                &items
+                    .iter()
+                    .find(|row| row.0 == 1)
+                    .map_or(UiValue::Null, |row| UiValue::I64(row.1))
+            )
+        );
+    }
+}
+
+#[test]
+fn list_deltas_preserve_float_bits_and_initialize_empty_lists() {
+    use fret_data::ListDelta::*;
+    let mut store = DataStore::new();
+    let mut rows = Vec::new();
+    for delta in [Reset(vec![]), Clear] {
+        let path = store.path(if matches!(delta, Clear) {
+            "clear"
+        } else {
+            "reset"
+        });
+        assert_eq!(store.apply_list_delta(path, delta, |_| Some(0)), Ok(true));
+        assert_eq!(store.get(path).unwrap().as_list(), Some(&[][..]));
+    }
+    let path = store.path("values");
+    for delta in [
+        Reset(vec![0_f64]),
+        Update { key: 0, item: -0. },
+        Reset(vec![0.]),
+    ] {
+        let encoded = delta.clone().try_map(|x| Some(UiValue::F64(x))).unwrap();
+        assert_eq!(delta.apply_to_vec(&mut rows, |_| 0), Ok(true));
+        assert_eq!(store.apply_list_delta(path, encoded, |_| Some(0)), Ok(true));
+        assert_eq!(
+            store.get(path).unwrap().as_list().unwrap(),
+            &[UiValue::F64(rows[0])]
+        );
+    }
+}
+
+#[test]
+fn list_deltas_claim_inherited_rows_and_moves_preserve_snapshots() {
+    use fret_data::ListDelta::*;
+    for delta in [
+        Update {
+            key: 1,
+            item: I64(11),
+        },
+        Update {
+            key: 1,
+            item: I64(1),
+        },
+        Move {
+            key: 1,
+            to_index: 1,
+        },
+        Move {
+            key: 1,
+            to_index: 0,
+        },
+    ] {
+        let shared = SharedReadStore::new();
+        assert!(shared.set("rows", UiValue::from(vec![I64(1), I64(2)])));
+        let mut store = DataStore::with_fallback(&shared);
+        let path = store.path("rows");
+        let key = |row: &UiValue| match row {
+            I64(id) => Some(id % 10),
+            _ => None,
+        };
+        store.apply_list_delta(path, delta, key).unwrap();
+        let before = store.get(path).unwrap().clone();
+        let snapshot = store.snapshot();
+        assert!(shared.set("rows", UiValue::from(vec![I64(3)])));
+        assert!(!store.has_pending_fallback());
+        assert_eq!(store.sync_fallback(), 0);
+        assert_eq!(store.get(path), Some(&before));
+        let key0 = key(&before.as_list().unwrap()[0]).unwrap();
+        assert_eq!(
+            store.apply_list_delta(
+                path,
+                Move {
+                    key: key0,
+                    to_index: 1
+                },
+                key
+            ),
+            Ok(true)
+        );
+        assert_ne!(store.get(path), Some(&before));
+        let mut restored = DataStore::new();
+        assert_eq!(restored.hydrate(&snapshot), 1);
+        assert_eq!(
+            restored.get(restored.find_path("rows").unwrap()),
+            Some(&before)
+        );
+    }
+}

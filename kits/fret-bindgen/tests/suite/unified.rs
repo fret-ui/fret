@@ -645,3 +645,808 @@ fn independent_and_composed_record_lenses_stage_only_the_selected_subtree() {
         [12, 21, 22].map(|count| Ok((UiValue::I64(count), 8)))
     );
 }
+
+const VECTORS: &str = r#"@fret(1)
+export struct Point { x: Number, y: Number }
+export struct Position { x: Number, y: Number, z: Number }
+export struct Rotation { x: Number, y: Number, z: Number, w: Number }
+export struct Transform { position: Position, weight: Number }
+extern point: Point
+extern rotation: Rotation
+extern transform: Transform
+export component Main() { row &root }
+"#;
+
+#[test]
+fn vector_bindings() {
+    let output = generate(&parse_blueprint(VECTORS).unwrap(), &Options::default()).unwrap();
+    super::support::assert_fixture("vectors.rs", &output);
+}
+
+mod vectors {
+    include!("../fixtures/vectors.rs");
+}
+
+#[test]
+fn mounted_lenses_follow_late_registration_and_in_place_reload() {
+    use fret_data::patch::{mount_blueprint, patch_blueprint};
+    use vectors::{TransformWrite, WriteIntent};
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let paths = vectors::Paths::intern(&mut store);
+    let root = paths.transform.id();
+    assert!(store.set(
+        root,
+        UiValue::from(vec![UiValue::Vec3([1., 2., 3.]), UiValue::F64(10.)])
+    ));
+    let mut mount = mount_blueprint(
+        &mut tree,
+        &mut store,
+        parse_blueprint(VECTORS).unwrap(),
+        "Main",
+        None,
+    )
+    .unwrap();
+    let bindings = vectors::Bindings::bind_mount(&mount, &tree, &mut store).unwrap();
+    let mut previous = None;
+    for (field, mode, expected) in [
+        ("weight", EditMode::RelativeDelta(2.), 12.),
+        ("position.z", EditMode::ScaleRatio(3.), 9.),
+    ] {
+        let source = VECTORS.replace(
+            "row &root",
+            &format!("row &root(value <=> transform.{field})"),
+        );
+        patch_blueprint(
+            &mut tree,
+            &mut store,
+            &mut mount,
+            parse_blueprint(&source).unwrap(),
+        )
+        .unwrap();
+        let node = mount.named_node("root").unwrap();
+        let lens = mount.node_write_binding(node, "value").unwrap().path;
+        if let Some(old) = previous {
+            assert_ne!(old, lens);
+            assert!(store.resolve_write_lens(old).is_none());
+        }
+        previous = Some(lens);
+        let mut event = write(&tree, node, lens, UiValue::Null);
+        let UiAction::SetPath { mode: op, .. } = &mut event else {
+            unreachable!()
+        };
+        *op = mode;
+        let mut receipts = Vec::new();
+        let mut backend =
+            MountSettleContext::new(&mount, &mut tree, &mut store, |_, _, _, result| {
+                receipts.push(result)
+            });
+        assert_eq!(
+            bindings.settle_write(&mut backend, &event, |ctx, intent| {
+                let WriteIntent::Transform(edit) = intent else {
+                    panic!()
+                };
+                let leaf = match edit {
+                    TransformWrite::Weight(edit) => {
+                        assert_eq!(ctx.apply_to(20.0_f64), Some(22.));
+                        edit
+                    }
+                    TransformWrite::Position(vectors::PositionWrite::Z(edit)) => {
+                        assert_eq!(ctx.channel(), Some(fret_data::VectorChannel::Z));
+                        assert_eq!(ctx.apply_to(20.0_f64), Some(60.));
+                        edit
+                    }
+                    _ => panic!(),
+                };
+                assert_eq!(leaf.copied(), expected);
+                Ok(leaf.commit_only(Ok))
+            }),
+            SettleDispatch::Handled
+        );
+        assert_eq!(
+            receipts,
+            [Ok((UiValue::F64(expected), store.revision(root).unwrap()))]
+        );
+    }
+    assert_eq!(
+        store.get(root).unwrap().as_list().unwrap(),
+        &[UiValue::Vec3([1., 2., 9.]), UiValue::F64(12.)]
+    );
+}
+
+#[test]
+fn channel_proposals_preserve_siblings_and_acknowledge_the_canonical_scalar_once() {
+    use fret_data::{VectorChannel::*, patch::mount_blueprint};
+    use vectors::{PointWrite, RotationWrite, WriteIntent};
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let paths = vectors::Paths::intern(&mut store);
+    let (point, rotation) = (paths.point.id(), paths.rotation.id());
+    assert!(store.set(point, UiValue::Vec2([1., 4.])));
+    assert!(store.set(rotation, UiValue::Vec4([1., 2., 3., 4.])));
+    let mount = mount_blueprint(
+        &mut tree,
+        &mut store,
+        parse_blueprint(VECTORS).unwrap(),
+        "Main",
+        None,
+    )
+    .unwrap();
+    let bindings = vectors::Bindings::bind_mount(&mount, &tree, &mut store).unwrap();
+    for (path, axis, mode, expected) in [
+        (point, X, EditMode::Absolute(UiValue::F64(6.)), Some(6.)),
+        (point, Y, EditMode::RelativeDelta(3.), Some(7.)),
+        (rotation, W, EditMode::ScaleRatio(2.), Some(9.)),
+        (point, X, EditMode::ScaleRatio(2.), None),
+        (point, W, EditMode::RelativeDelta(1.), None),
+        (point, Y, EditMode::RelativeDelta(f64::INFINITY), None),
+    ] {
+        let mut event = write(&tree, mount.root(), path, UiValue::Null);
+        let UiAction::SetPath {
+            channel, mode: op, ..
+        } = &mut event
+        else {
+            unreachable!()
+        };
+        *channel = Some(axis);
+        *op = mode;
+        let mut receipts = Vec::new();
+        let mut staged = paths.rotation.get(&store).unwrap();
+        let mut backend =
+            MountSettleContext::new(&mount, &mut tree, &mut store, |_, _, _, result| {
+                receipts.push(result)
+            });
+        assert_eq!(
+            bindings.settle_write(&mut backend, &event, |ctx, intent| {
+                assert_eq!(ctx.channel(), Some(axis));
+                match intent {
+                    WriteIntent::Point(PointWrite::X(edit) | PointWrite::Y(edit)) => {
+                        if expected.is_none() {
+                            assert_eq!(edit.copied(), 12.);
+                            return Err(WriteRejection {
+                                code: "veto".into(),
+                                message: "locked".into(),
+                            });
+                        }
+                        Ok(edit.commit_only(Ok))
+                    }
+                    WriteIntent::Rotation(edit @ RotationWrite::W(_)) => {
+                        edit.settle_commit_only(&mut staged, ctx, |rotation| {
+                            rotation.w += 1.;
+                            Ok(())
+                        })
+                    }
+                    _ => panic!(),
+                }
+            }),
+            SettleDispatch::Handled
+        );
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(
+            receipts.pop().unwrap().ok(),
+            expected.map(|n| (UiValue::F64(n), store.revision(path).unwrap()))
+        );
+    }
+    assert_eq!(store.get(point), Some(&UiValue::Vec2([6., 7.])));
+    assert_eq!(store.get(rotation), Some(&UiValue::Vec4([1., 2., 3., 9.])));
+}
+
+#[test]
+fn view_model_keeps_one_state_and_skips_clean_collections() {
+    let output = generate(&parse_blueprint(SOURCE).unwrap(), &Options::default()).unwrap();
+    assert!(!output.code.contains("pending: ViewModelState"));
+    assert!(!output.code.contains("store.write_lenses()"));
+    let bundle = super::support::bundle(&parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap());
+    let mut store = DataStore::new();
+    let paths = ui::Paths::intern(&mut store);
+    let mut model = ui::ViewModel::bind(&bundle, &mut store).unwrap();
+    let item = ui::Item {
+        count: 1,
+        label: "preserve unchanged rows".into(),
+    };
+    model.table.set_rows(vec![item.clone()]);
+    assert_eq!(model.sync_to_store(&mut store), Ok(1));
+    let rows = paths.table_rows.id();
+    let revision = store.revision(rows);
+    model.set_total(42);
+    assert!(store.set(paths.total.id(), UiValue::I64(3)));
+    model.sync_from_store(&store).unwrap();
+    assert_eq!(model.sync_to_store(&mut store), Ok(1));
+    assert_eq!(store.get(paths.total.id()), Some(&UiValue::I64(42)));
+    assert_eq!(store.revision(rows), revision);
+    assert_eq!(paths.table_rows.get(&store), Some(vec![item.clone()]));
+    let old_owners = std::sync::Arc::strong_count(&item.label);
+    model.set_total(99);
+    model.invalidate();
+    // Invalidation drops the clean collection but keeps the queued scalar.
+    assert_eq!(std::sync::Arc::strong_count(&item.label), old_owners - 1);
+    assert_eq!(model.sync_to_store(&mut store), Ok(1));
+    assert_eq!(store.get(paths.total.id()), Some(&UiValue::I64(99)));
+    model.sync_from_store(&store).unwrap();
+    model.table.set_rows(Vec::new());
+    // Replacing a queued value releases the previous model allocation immediately.
+    assert_eq!(std::sync::Arc::strong_count(&item.label), old_owners - 1);
+    model.sync_from_store(&store).unwrap();
+    assert_eq!(std::sync::Arc::strong_count(&item.label), old_owners - 1);
+    assert_eq!(model.sync_to_store(&mut store), Ok(1));
+    assert_eq!(paths.table_rows.get(&store), Some(vec![]));
+}
+
+#[test]
+fn late_mounted_vector_routes_a_published_relative_write_through_existing_bindings() {
+    use fret_core::{CommitPolicy, ValueEdit};
+    let source = VECTORS.replace("row &root", "row &root(value <=> point.y)");
+    let bundle = super::support::bundle(&parse_blueprint(&source).unwrap().compile(&[]).unwrap());
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let bindings = vectors::Bindings::bind(&bundle, &mut store).unwrap();
+    let point = bindings.paths.point.id();
+    assert!(store.set(point, UiValue::Vec2([1., 5.])));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&bindings.paths.extern_paths()),
+        )
+        .unwrap();
+    let node = mount.named_node("root").unwrap();
+    assert!(tree.edit_bound_value(
+        node,
+        "value",
+        ValueEdit {
+            mode: EditMode::RelativeDelta(4.),
+            phase: EditPhase::Commit,
+            trigger: CommitPolicy::Change,
+            source_kind: Default::default(),
+        }
+    ));
+    let frame = store.publish_frame(&mut tree, [&mut mount]).unwrap();
+    let [event] = frame.actions.as_slice() else {
+        panic!("expected one published write")
+    };
+    let mut receipts = Vec::new();
+    let mut backend = MountSettleContext::new(&mount, &mut tree, &mut store, |_, _, _, result| {
+        receipts.push(result)
+    });
+    assert_eq!(
+        bindings.settle_published_write(&mut backend, event, |ctx, intent| {
+            let vectors::WriteIntent::Point(vectors::PointWrite::Y(edit)) = intent else {
+                panic!()
+            };
+            assert_eq!(ctx.apply_to(11.0_f64), Some(15.));
+            Ok(edit.commit_only(Ok))
+        }),
+        SettleDispatch::Handled
+    );
+    assert_eq!(store.get(point), Some(&UiValue::Vec2([1., 9.])));
+    assert_eq!(
+        receipts,
+        [Ok((UiValue::F64(9.), store.revision(point).unwrap()))]
+    );
+}
+
+#[test]
+fn inserted_rows_publish_typed_writes_without_rebinding() {
+    use fret_core::{CommitPolicy, ValueEdit};
+    use fret_data::{ListDelta, patch::mount_blueprint};
+    let source = SOURCE.replace(
+        "    frame &panel(bg: $Palette.ink)",
+        r#"
+    for item, index in Table::rows key item.label {
+        row(key: "editor", value <=> Table::rows[index].count)
+    }"#,
+    );
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let rows = ui::Paths::intern(&mut store).table_rows;
+    assert!(rows.set(&mut store, vec![]));
+    let mut mount = mount_blueprint(
+        &mut tree,
+        &mut store,
+        parse_blueprint(&source).unwrap(),
+        "App",
+        None,
+    )
+    .unwrap();
+    let bindings = ui::Bindings::bind_mount(&mount, &tree, &mut store).unwrap();
+    let delta = ListDelta::Insert {
+        index: 0,
+        item: ui::Item {
+            count: 3,
+            label: "book".into(),
+        },
+    };
+    assert_eq!(
+        store.apply_list_delta(
+            rows.id(),
+            delta.try_map(ui::Item::into_ui_value).unwrap(),
+            |row| Some(ui::Item::from_ui_value(row)?.label)
+        ),
+        Ok(true)
+    );
+    store.flush_mounts(&mut tree, [&mut mount]).unwrap();
+    let editor = tree.find_by_key(mount.root(), "editor").unwrap();
+    assert!(tree.edit_bound_value(
+        editor,
+        "value",
+        ValueEdit {
+            mode: EditMode::RelativeDelta(2.),
+            phase: EditPhase::Commit,
+            trigger: CommitPolicy::Change,
+            source_kind: Default::default(),
+        }
+    ));
+    let frame = store.publish_frame(&mut tree, [&mut mount]).unwrap();
+    let [event] = frame.actions.as_slice() else {
+        panic!("expected one row proposal")
+    };
+    let mut receipts = Vec::new();
+    let mut backend = MountSettleContext::new(&mount, &mut tree, &mut store, |_, _, _, result| {
+        receipts.push(result)
+    });
+    assert_eq!(
+        bindings.settle_published_write(&mut backend, event, |ctx, intent| {
+            let ui::WriteIntent::Table(ui::table::Write::Rows {
+                index,
+                edit: ui::ItemWrite::Count(edit),
+            }) = intent
+            else {
+                panic!()
+            };
+            assert_eq!(index, 0);
+            assert_eq!(ctx.apply_to(10_i64), Some(12));
+            Ok(edit.commit_only(Ok))
+        }),
+        SettleDispatch::Handled
+    );
+    assert_eq!(rows.get(&store).unwrap()[0].count, 5);
+    assert_eq!(
+        receipts,
+        [Ok((UiValue::I64(5), store.revision(rows.id()).unwrap()))]
+    );
+
+    // The editor and row disappear between Begin and final delivery.
+    assert!(tree.edit_bound_value(
+        editor,
+        "value",
+        ValueEdit {
+            mode: EditMode::RelativeDelta(0.),
+            phase: EditPhase::Begin,
+            trigger: CommitPolicy::Change,
+            source_kind: Default::default(),
+        }
+    ));
+    let begin = store.publish_frame(&mut tree, [&mut mount]).unwrap();
+    assert_eq!(begin.actions.len(), 1);
+    assert!(rows.set(&mut store, vec![]));
+    let frame = store.publish_frame(&mut tree, [&mut mount]).unwrap();
+    let [cancel] = frame.actions.as_slice() else {
+        panic!("missing row cancellation: {:?}", frame.actions)
+    };
+    let mut backend = MountSettleContext::new(&mount, &mut tree, &mut store, |_, _, _, receipt| {
+        panic!("unexpected receipt {receipt:?}")
+    });
+    let mut delivered = false;
+    assert_eq!(
+        bindings.settle_published_write(&mut backend, cancel, |ctx, intent| {
+            let ui::WriteIntent::Table(ui::table::Write::Rows {
+                index: 0,
+                edit: ui::ItemWrite::Count(edit),
+            }) = intent
+            else {
+                panic!()
+            };
+            assert!(ctx.is_cancel());
+            delivered = true;
+            Ok(edit.cancel_unchanged())
+        }),
+        SettleDispatch::Handled
+    );
+    assert!(delivered);
+    assert!(rows.get(&store).unwrap().is_empty());
+}
+
+#[test]
+fn scalar_scrubs_apply_each_preview_to_the_hosts_gesture_baselines() {
+    use EditPhase::*;
+    use fret_data::patch::mount_blueprint;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let total = ui::Paths::intern(&mut store).total;
+    assert!(store.set_typed(total, 10));
+    let mount = mount_blueprint(
+        &mut tree,
+        &mut store,
+        parse_blueprint(SOURCE).unwrap(),
+        "App",
+        None,
+    )
+    .unwrap();
+    let bindings = ui::Bindings::bind_mount(&mount, &tree, &mut store).unwrap();
+    for (terminal, baseline) in [(Cancel, [10_i64, 20]), (Commit, [10, 20])] {
+        let mut receipts = Vec::new();
+        for (phase, ratio, expected) in [
+            (Begin, 1., baseline),
+            (Live, 1.5, [15, 30]),
+            (Live, 2., [20, 40]),
+            (
+                terminal,
+                3.,
+                if terminal == Cancel {
+                    baseline
+                } else {
+                    [30, 60]
+                },
+            ),
+        ] {
+            let mut action = write(&tree, mount.root(), total.id(), UiValue::Null);
+            let UiAction::SetPath {
+                phase: current,
+                mode,
+                ..
+            } = &mut action
+            else {
+                unreachable!()
+            };
+            *current = phase;
+            *mode = EditMode::ScaleRatio(ratio);
+            let mut backend =
+                MountSettleContext::new(&mount, &mut tree, &mut store, |_, _, _, result| {
+                    receipts.push(result)
+                });
+            assert_eq!(
+                bindings.settle_write(&mut backend, &action, |ctx, intent| {
+                    let ui::WriteIntent::Total(edit) = intent else {
+                        panic!()
+                    };
+                    let resolved = baseline.map(|value| ctx.apply_to(value).unwrap());
+                    assert_eq!(resolved, expected);
+                    Ok(match ctx.phase() {
+                        Begin => edit.defer_until_commit(),
+                        Live => edit.preview(resolved[0]),
+                        Commit => edit.commit(resolved[0]),
+                        Cancel => edit.restore(resolved[0]),
+                    })
+                }),
+                SettleDispatch::Handled
+            );
+            assert_eq!(store.get_typed(total), Some(expected[0]));
+            assert_eq!(receipts.len(), usize::from(phase == terminal));
+        }
+    }
+}
+
+const GESTURES: &str = r#"@fret(1)
+export struct Axis { x: Number, y: Number, z: Number }
+extern mixed: Number?
+extern mixed_count: Int?
+extern unsigned: Int
+extern signed: Int
+export component Inspector(inout position: Axis = state({ x: 1.0, y: 2.0, z: 3.0 })) {
+    row &axis(value <=>? position.y)
+}
+"#;
+
+#[test]
+fn gesture_bindings() {
+    let mut options = Options::default();
+    options.path_types.insert("unsigned".into(), "u32".into());
+    options.path_types.insert("signed".into(), "i32".into());
+    let output = generate(&parse_blueprint(GESTURES).unwrap(), &options).unwrap();
+    super::support::assert_fixture("gestures.rs", &output);
+}
+
+mod gestures {
+    include!("../fixtures/gestures.rs");
+}
+
+#[test]
+fn list_move_rolls_back_a_heterogeneous_tuple() {
+    use fret_data::{ListDelta, ListDeltaError, patch::mount_blueprint};
+    let source = "@fret(1)\nextern pair: (Int, String)\nexport component Main() { row }";
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let path = store.path("pair");
+    let initial = UiValue::from(vec![UiValue::I64(1), UiValue::from("name")]);
+    assert!(store.set(path, initial.clone()));
+    let _mount = mount_blueprint(
+        &mut tree,
+        &mut store,
+        parse_blueprint(source).unwrap(),
+        "Main",
+        None,
+    )
+    .unwrap();
+    let revision = store.revision(path);
+    let delta = ListDelta::Move {
+        key: true,
+        to_index: 1,
+    };
+    assert_eq!(
+        store.apply_list_delta(path, delta, |row| Some(matches!(row, UiValue::I64(_)))),
+        Err(ListDeltaError::Rejected)
+    );
+    assert_eq!(store.revision(path), revision);
+    assert_eq!(store.get(path), Some(&initial));
+}
+
+#[test]
+fn normalized_vector_subtree_preserves_all_lanes_and_rejects_ambiguous_addresses() {
+    use fret_data::{VectorChannel, patch::mount_blueprint};
+    let source = VECTORS.replace("row &root", "row &root(value <=> transform.weight)");
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let root = vectors::Paths::intern(&mut store).transform;
+    let mut model = vectors::Transform {
+        position: vectors::Position {
+            x: 1.,
+            y: 2.,
+            z: 3.,
+        },
+        weight: 4.,
+    };
+    assert!(root.set(&mut store, model.clone()));
+    let mount = mount_blueprint(
+        &mut tree,
+        &mut store,
+        parse_blueprint(&source).unwrap(),
+        "Main",
+        None,
+    )
+    .unwrap();
+    let bindings = vectors::Bindings::bind_mount(&mount, &tree, &mut store).unwrap();
+    let source = mount.named_node("root").unwrap();
+    let field = mount.node_write_binding(source, "value").unwrap().path;
+    let mut action = write(&tree, source, root.id(), UiValue::F64(6.));
+    let UiAction::SetPath { channel, .. } = &mut action else {
+        unreachable!()
+    };
+    *channel = Some(VectorChannel::Y);
+    for packed in [false, true] {
+        if packed {
+            assert!(store.set_list_item(root.id(), 0, UiValue::Vec3([1., 2., 3.])));
+            model = root.get(&store).unwrap();
+        }
+        let mut receipts = Vec::new();
+        let mut backend =
+            MountSettleContext::new(&mount, &mut tree, &mut store, |_, _, _, outcome| {
+                receipts.push(outcome)
+            });
+        assert_eq!(
+            bindings.settle_subpath(
+                &mut backend,
+                &action,
+                &[PathStep::Field("position")],
+                |ctx, intent| {
+                    let vectors::WriteIntent::Transform(edit) = intent else {
+                        panic!()
+                    };
+                    edit.settle_commit_only(&mut model, ctx, |model| {
+                        model.position.x = 12.;
+                        model.position.y += 1.;
+                        model.position.z = 9.;
+                        model.weight = 5.;
+                        Ok(())
+                    })
+                }
+            ),
+            SettleDispatch::Handled
+        );
+        assert_eq!(
+            receipts,
+            [Ok((UiValue::F64(7.), store.revision(root.id()).unwrap()))]
+        );
+        assert_eq!(root.get(&store), Some(model.clone()));
+        assert_eq!(
+            store.get(root.id()).unwrap().as_list().unwrap()[0]
+                .as_vector()
+                .is_some(),
+            packed
+        );
+    }
+    let conflict = write(&tree, source, field, UiValue::F64(1.));
+    for proposal in [&action, &conflict] {
+        let mut receipts = Vec::new();
+        let mut backend =
+            MountSettleContext::new(&mount, &mut tree, &mut store, |_, _, _, outcome| {
+                receipts.push(outcome)
+            });
+        assert_eq!(
+            bindings.settle_subpath(
+                &mut backend,
+                proposal,
+                &[PathStep::Field("weight")],
+                |_, _| panic!("invalid channel or duplicate address")
+            ),
+            SettleDispatch::Handled
+        );
+        assert_eq!(receipts.len(), 1);
+        assert!(receipts[0].is_err());
+    }
+}
+
+#[test]
+fn claimed_and_parameter_backed_entry_fields_resolve_only_on_their_owner() {
+    use fret_core::{CommitPolicy, ValueEdit};
+    use gestures::{AxisWrite, WriteIntent};
+    let bundle = super::support::bundle(&parse_blueprint(GESTURES).unwrap().compile(&[]).unwrap());
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let paths = gestures::Paths::intern(&mut store).extern_paths();
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    let peer = bundle
+        .mount("Inspector", &mut tree, &mut store, options)
+        .unwrap();
+    for parameters in [vec![], vec![("position", UiValue::Vec3([1., 2., 3.]))]] {
+        let mount = bundle
+            .mount(
+                "Inspector",
+                &mut tree,
+                &mut store,
+                options.with_parameters(&parameters),
+            )
+            .unwrap();
+        let bindings = gestures::Bindings::bind_mount(&mount, &tree, &mut store).unwrap();
+        let port = bindings.inspector_ports().unwrap().position;
+        let root = mount.entry_port_path(&tree, &store, port.id).unwrap();
+        let node = mount.named_node("axis").unwrap();
+        let leaf = mount.node_write_binding(node, "value").unwrap().path;
+        assert_eq!(store.origin(root), Some(fret_data::PathOrigin::Host));
+        assert!(tree.edit_bound_value(
+            node,
+            "value",
+            ValueEdit {
+                mode: EditMode::Absolute(UiValue::F64(8.)),
+                phase: EditPhase::Commit,
+                trigger: CommitPolicy::Change,
+                source_kind: Default::default()
+            }
+        ));
+        let batch = store.publish_frame(&mut tree, []).unwrap();
+        let [event] = batch.actions.as_slice() else {
+            panic!("missing port proposal")
+        };
+        let wrong =
+            MountSettleContext::new(&peer, &mut tree, &mut store, |_, _, _, _| unreachable!());
+        assert!(wrong.resolve_write_lens(leaf).is_none());
+        assert!(wrong.resolve_published_write(event).is_none());
+        let mut receipts = Vec::new();
+        let mut backend =
+            MountSettleContext::new(&mount, &mut tree, &mut store, |_, _, _, outcome| {
+                receipts.push(outcome)
+            });
+        assert_eq!(backend.resolve_write_lens(leaf).unwrap().0, root);
+        assert_eq!(
+            bindings.settle_published_write(&mut backend, event, |_, intent| {
+                let WriteIntent::InspectorPosition {
+                    mount,
+                    edit: AxisWrite::Y(edit),
+                } = intent
+                else {
+                    panic!()
+                };
+                assert_eq!(mount, port.mount);
+                Ok(edit.commit_only(Ok))
+            }),
+            SettleDispatch::Handled
+        );
+        assert_eq!(
+            gestures::Axis::from_ui_value(store.get(root).unwrap())
+                .unwrap()
+                .y,
+            8.
+        );
+        assert_eq!(
+            receipts,
+            [Ok((UiValue::F64(8.), store.revision(root).unwrap()))]
+        );
+    }
+}
+
+#[test]
+fn mixed_and_bounded_scrubs_reach_handlers_even_after_preview() {
+    use EditPhase::*;
+    use gestures::WriteIntent;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mount = fret_data::patch::mount_blueprint(
+        &mut tree,
+        &mut store,
+        parse_blueprint(GESTURES).unwrap(),
+        "Inspector",
+        None,
+    )
+    .unwrap();
+    let bindings = gestures::Bindings::bind_mount(&mount, &tree, &mut store).unwrap();
+    let paths = &bindings.paths;
+    for path in [paths.mixed.id(), paths.mixed_count.id()] {
+        for (op, result) in [
+            (EditMode::RelativeDelta(5.), 15),
+            (EditMode::ScaleRatio(3.), 30),
+        ] {
+            let mut event = write(&tree, mount.root(), path, UiValue::Null);
+            let UiAction::SetPath { mode, .. } = &mut event else {
+                unreachable!()
+            };
+            *mode = op;
+            let mut backend =
+                MountSettleContext::new(&mount, &mut tree, &mut store, |_, _, _, result| {
+                    panic!("{result:?}")
+                });
+            assert_eq!(
+                bindings.settle_write(&mut backend, &event, |ctx, intent| {
+                    match intent {
+                        WriteIntent::Mixed(edit) => {
+                            assert_eq!(edit.copied(), None);
+                            assert_eq!(ctx.apply_to(10_f64), Some(f64::from(result)));
+                            Ok(edit.defer_until_commit())
+                        }
+                        WriteIntent::MixedCount(edit) => {
+                            assert_eq!(edit.copied(), None);
+                            assert_eq!(ctx.apply_to(10_i64), Some(i64::from(result)));
+                            Ok(edit.defer_until_commit())
+                        }
+                        _ => panic!(),
+                    }
+                }),
+                SettleDispatch::Handled
+            );
+        }
+    }
+    for path in [paths.unsigned.id(), paths.signed.id()] {
+        assert!(store.set(path, UiValue::I64(100)));
+        let mut receipts = Vec::new();
+        for (phase, delta, expected) in [
+            (Begin, 0., 100),
+            (Live, -100., 0),
+            (Live, -50., 50),
+            (Commit, -50., 50),
+        ] {
+            let mut event = write(&tree, mount.root(), path, UiValue::Null);
+            let UiAction::SetPath {
+                mode,
+                phase: status,
+                ..
+            } = &mut event
+            else {
+                unreachable!()
+            };
+            *mode = EditMode::RelativeDelta(delta);
+            *status = phase;
+            let mut backend =
+                MountSettleContext::new(&mount, &mut tree, &mut store, |_, _, _, result| {
+                    receipts.push(result)
+                });
+            assert_eq!(
+                bindings.settle_write(&mut backend, &event, |ctx, intent| {
+                    macro_rules! settle {
+                        ($edit:ident, $baseline:expr) => {{
+                            let value = ctx.apply_to($baseline).unwrap();
+                            Ok(match phase {
+                                Begin => $edit.defer_until_commit(),
+                                Live => $edit.preview(value),
+                                Commit => $edit.commit(value),
+                                Cancel => unreachable!(),
+                            })
+                        }};
+                    }
+                    match intent {
+                        WriteIntent::Unsigned(edit) => settle!(edit, 100_u32),
+                        WriteIntent::Signed(edit) => settle!(edit, 100_i32),
+                        _ => panic!(),
+                    }
+                }),
+                SettleDispatch::Handled
+            );
+            assert_eq!(store.get(path), Some(&UiValue::I64(expected)));
+        }
+        assert_eq!(
+            receipts,
+            [Ok((UiValue::I64(50), store.revision(path).unwrap()))]
+        );
+        let bad = write(&tree, mount.root(), path, UiValue::I64(i64::MAX));
+        let mut backend =
+            MountSettleContext::new(&mount, &mut tree, &mut store, |_, _, _, result| {
+                receipts.push(result)
+            });
+        assert_eq!(
+            bindings.settle_write(&mut backend, &bad, |_, _| panic!()),
+            SettleDispatch::Handled
+        );
+        assert!(receipts[1].is_err());
+    }
+}

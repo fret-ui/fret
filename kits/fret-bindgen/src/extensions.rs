@@ -27,8 +27,7 @@ fn route(out: &mut String, condition: &str, slot: &str, taint: &str, intent: &st
     let _ = writeln!(
         out,
         r#"            if {condition} {{
-                let value = proposal()?;
-                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::{taint}).with_edit_key(action);
+                let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::{taint}).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, {slot}, StackPath::default(), ctx);
                 let intent = {intent};
                 let _settled = handler(ctx,intent)?;
@@ -59,7 +58,7 @@ pub(super) fn render<'a>(
     layout::tokens(&mut out, source, bundle, options.edition)?;
     let slots = bundle.externs()?;
     let mut model_fields = BTreeMap::new();
-    for field in ["store", "state", "pending", "dirty_words"] {
+    for field in ["store", "state", "revisions", "dirty_words"] {
         crate::unique(&mut model_fields, "ViewModel field", "ViewModel", field)?;
     }
     let locals = paths.len()

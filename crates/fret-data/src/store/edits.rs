@@ -328,6 +328,7 @@ impl DataStore {
             }
             let (base, mode) = if let Some(lens) = self.state.fields(path)
                 && selected.is_none()
+                && matches!(mode, EditMode::Absolute(_))
                 && !matches!(selected_writer, WriterAuthority::ProjectedHostPath { .. })
             {
                 let proposal = self
