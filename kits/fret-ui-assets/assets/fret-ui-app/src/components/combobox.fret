@@ -9,7 +9,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { TagBorder } from "./tag.fret"
 
-import { AppTextSkin, AppControl } from "./button.fret"
+import { AppTextSkin, AppControl } from "./chrome.fret"
 
 import {
     Field,

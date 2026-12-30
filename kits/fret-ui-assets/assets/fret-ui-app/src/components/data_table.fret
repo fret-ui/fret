@@ -9,7 +9,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { FocusSkin, FocusOutlineSkin } from "./button.fret"
+import { FocusSkin, FocusOutlineSkin } from "./chrome.fret"
 
 import { ScrollOrientation } from "./scroll_area.fret"
 

@@ -9,6 +9,12 @@ export import "./components/card.fret"
 
 export import "./components/field.fret"
 
+export import "./components/input.fret"
+
+export import "./components/input_group.fret"
+
+export import "./components/number_field.fret"
+
 export import "./components/checkbox.fret"
 
 export import "./components/switch.fret"

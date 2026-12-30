@@ -59,7 +59,7 @@ Choose the lowest motion tier that expresses the transition without triggering p
 | Sheet, drawer & collapsible chrome | Edge slide `200ms`–`260ms` `.ease_out` enter, `160ms`–`200ms` `.ease_in` exit; `AppSidebar`/`Sidebar`/`Accordion`/`Collapsible` `180ms`–`200ms` critically damped reveal (`damping 1.0`) with fixed inner extent to prevent text reflow; Studio `InspectorSection` optional `0ms` / `120ms`–`150ms`. |
 | Preferences & idle | Snap spatial motion under `$env.prefers_reduced_motion`; disable blur and raise scrim opacity under reduced transparency or high contrast. Assert `WakeDemand::Parked` for 10 consecutive settled frames (no telemetry store feedback loops). |
 
-Render resting, hover, pressed, focused, open, selected, invalid, and disabled states as applicable. Visually inspect real **RTX 4090 Vulkan** PNGs via `read_file` across Light, Dark, High Contrast, RTL, 2× scale, and coarse pointer. For official App, Studio, Game, and icon registries, mirror `registries/` byte-for-byte into `kits/fret-ui-assets/assets/` via `python3 tools/sync_registries.py` and pass `parity`, `fret api-check`, `craft_oracle`, and affected `gpu_goldens`.
+Render resting, hover, pressed, focused, open, selected, invalid, and disabled states as applicable. Visually inspect real **GPU Vulkan/Metal** PNGs via `read_file` across Light, Dark, High Contrast, RTL, 2× scale, and coarse pointer. For official App, Studio, Game, and icon registries, mirror `registries/` byte-for-byte into `kits/fret-ui-assets/assets/` via `python3 tools/sync_registries.py` and pass `parity`, `fret api-check`, `craft_oracle`, and affected `gpu_goldens`.
 
 ## Turn Repeat Defects into Ratchets
 

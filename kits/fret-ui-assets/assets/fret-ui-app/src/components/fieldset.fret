@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppTextSkin } from "./button.fret"
+import { AppTextSkin } from "./chrome.fret"
 
 export component Fieldset(
     label: String = "",

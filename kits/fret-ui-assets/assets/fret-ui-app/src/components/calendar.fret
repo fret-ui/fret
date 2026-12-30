@@ -11,7 +11,7 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { action_button_height, FocusOutlineSkin, NeutralFocusSkin } from "./button.fret"
+import { action_button_height, FocusOutlineSkin, NeutralFocusSkin } from "./chrome.fret"
 
 // Records projected by fret-datetime into the skin.
 export struct CalendarDay {

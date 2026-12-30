@@ -3,7 +3,7 @@ import "../themes/radius.fret" as radii
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppTextSkin } from "./button.fret"
+import { AppTextSkin } from "./chrome.fret"
 
 export enum CardSize { Default, Sm }
 

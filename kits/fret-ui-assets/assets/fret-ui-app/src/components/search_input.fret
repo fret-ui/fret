@@ -11,7 +11,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { FieldSkin, SingleLineEditorInk } from "./field.fret"
 
-import { FocusSkin } from "./button.fret"
+import { FocusSkin } from "./chrome.fret"
 
 export component SearchInput(
     inout query: String = state(""),

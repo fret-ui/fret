@@ -5,7 +5,7 @@ import "../themes/accent.fret" as brand
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppTextSkin } from "./button.fret"
+import { AppTextSkin } from "./chrome.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 

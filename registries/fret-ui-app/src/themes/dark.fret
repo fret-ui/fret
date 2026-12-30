@@ -10,6 +10,7 @@ export theme dark for AppTokens {
         raised = #171717
         outline = #212121
         elevated = #262626
+        muted_subtle = #1F1F1F
         tab_active = #323232
         overlay = #171717
         input = #212121
@@ -39,6 +40,7 @@ export theme dark for AppTokens {
     border {
         subtle = #262626
         default = #2E2E2E
+        ring = #2E2E2E
         tab_active = #454545
         outline = $AppTokens.border.input
         input = #3A3A3A
@@ -75,6 +77,8 @@ export theme dark for AppTokens {
         warning_border = #FBBF2438
         danger = #F87474
         danger_tint = #361A1E
+        danger_tint_hover = #462025
+        danger_tint_active = #54262C
         danger_solid = #A24547
         danger_solid_selected = #8B393B
         danger_on_solid = #FFFFFF

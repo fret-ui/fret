@@ -1,7 +1,9 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppTextSkin, ActionButtonSkin, ButtonInkSkin, action_button_height } from "./button.fret"
+import { AppTextSkin, action_button_height } from "./chrome.fret"
+
+import { ActionButtonSkin, ButtonInkSkin } from "./button.fret"
 
 import { FieldMessageMode, form_message_mode } from "./field.fret"
 

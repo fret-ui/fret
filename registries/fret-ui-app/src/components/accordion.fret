@@ -5,7 +5,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { FocusOutlineSkin } from "./button.fret"
+import { FocusOutlineSkin } from "./chrome.fret"
 
 skin DisclosureTriggerSkin {
     ...FocusOutlineSkin

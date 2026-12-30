@@ -13,13 +13,9 @@ import { AppTokens, motion_instant } from "../themes/light.fret"
 
 import { ChoiceItem } from "./select.fret"
 
-import {
-    button_extent,
-    button_height_limit,
-    ButtonSizeSkin,
-    ButtonSize,
-    FocusSkin,
-} from "./button.fret"
+import { FocusSkin } from "./chrome.fret"
+
+import { button_extent, button_height_limit, ButtonSizeSkin, ButtonSize } from "./button.fret"
 
 export enum ToggleSize { Xs, Sm, Md, Lg, Xl, Icon }
 

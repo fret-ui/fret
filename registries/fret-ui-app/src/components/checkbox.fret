@@ -11,7 +11,7 @@ import { app_target } from "../themes/comfortable.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { FocusSkin } from "./button.fret"
+import { FocusSkin } from "./chrome.fret"
 
 export(package) skin ChoiceControlSkin(invalid: Bool = false, coarse: Bool = false) {
     pad_x: $AppTokens.space.xs

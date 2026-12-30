@@ -5,8 +5,9 @@ import { app_target } from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
+import { AppTextSkin } from "./chrome.fret"
+
 import {
-    AppTextSkin,
     ButtonSize,
     ButtonSizeSkin,
     ButtonSkin,

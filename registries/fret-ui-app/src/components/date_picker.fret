@@ -5,7 +5,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { AppControl } from "./button.fret"
+import { AppControl } from "./chrome.fret"
 
 import { FieldSkin } from "./field.fret"
 

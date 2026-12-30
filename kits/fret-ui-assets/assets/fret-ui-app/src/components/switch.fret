@@ -7,7 +7,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
-import { AppTextSkin, FocusSkin } from "./button.fret"
+import { AppTextSkin, FocusSkin } from "./chrome.fret"
 
 fn resolved_track_radius(radius_md: Length, radius_full: Length, track_height: Length) -> Length = radius_md == 0dp ? 0dp : min(
     radius_full,

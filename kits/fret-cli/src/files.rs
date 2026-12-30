@@ -691,9 +691,50 @@ impl Files {
                 .iter()
                 .find_map(|(id, package)| {
                     let suffix = path.strip_prefix(parent.join(id)).ok()?;
-                    Some(package.directory.path().join(suffix))
+                    Some((Some(id.as_str()), package.directory.path().join(suffix)))
                 })
-                .unwrap_or_else(|| path.to_owned())
+                .unwrap_or_else(|| (None, path.to_owned()))
+        };
+        let rewrite_mounted_manifest = |owner_id: &str, bytes: Vec<u8>| -> Vec<u8> {
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                return bytes;
+            };
+            let Ok(mut manifest) = toml::from_str::<toml::Table>(text) else {
+                return bytes;
+            };
+            let mut changed = false;
+            if let Some(dependencies) = manifest
+                .get_mut("dependencies")
+                .and_then(toml::Value::as_table_mut)
+            {
+                for (id, dependency) in dependencies {
+                    let has_mount = self.packages.contains_key(id)
+                        || embedded
+                            .as_ref()
+                            .is_some_and(|assets| assets.uri(&parent.join(id).join("fret.toml")).is_some());
+                    if has_mount
+                        && let Some(spec) = dependency.as_table_mut()
+                        && spec.contains_key("path")
+                    {
+                        let mut from = owner_id.split('/').peekable();
+                        let mut to = id.split('/').peekable();
+                        while from.peek().is_some() && from.peek() == to.peek() {
+                            from.next();
+                            to.next();
+                        }
+                        let relative =
+                            "../".repeat(from.count()) + &to.collect::<Vec<_>>().join("/");
+                        spec.insert("path".into(), relative.into());
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                return bytes;
+            }
+            toml::to_string(&manifest)
+                .map(String::into_bytes)
+                .unwrap_or(bytes)
         };
         let inside = |path: &Path| !self.confined || path.starts_with(self.root());
         let escapes = |path: &Path| {
@@ -707,7 +748,7 @@ impl Files {
         let embedded_uris = RefCell::new(BTreeMap::new());
         let fs = ProjectFiles::new(
             |path: &Path| {
-                let physical = resolve_disk(path);
+                let (mounted_id, physical) = resolve_disk(path);
                 let disk = (inside(&physical) && !escapes(&physical))
                     .then(|| {
                         self.project_uri(&physical)
@@ -723,7 +764,16 @@ impl Files {
                                 read_source(base, &physical).ok()
                             })
                     })
-                    .flatten();
+                    .flatten()
+                    .map(|bytes| {
+                        if let Some(owner_id) = mounted_id
+                            && path.file_name().is_some_and(|name| name == "fret.toml")
+                        {
+                            rewrite_mounted_manifest(owner_id, bytes)
+                        } else {
+                            bytes
+                        }
+                    });
                 if let Some(bytes) = disk {
                     if let Some(inputs) = &self.build_inputs {
                         inputs.borrow_mut().insert(physical.clone());
@@ -744,7 +794,7 @@ impl Files {
                 overlay(uri).or_else(|| embedded.read(path))
             },
             |path: &Path| {
-                let physical = resolve_disk(path);
+                let (_, physical) = resolve_disk(path);
                 if inside(&physical)
                     && !escapes(&physical)
                     && let Ok(entries) = fs::read_dir(physical)
@@ -758,7 +808,7 @@ impl Files {
                 Some(embedded.as_ref()?.list(path).cloned().collect())
             },
             |path: &Path| {
-                escapes(&resolve_disk(path))
+                escapes(&resolve_disk(path).1)
                     && embedded.as_ref().is_none_or(|assets| {
                         assets.uri(path).is_none() && assets.list(path).next().is_none()
                     })
@@ -770,7 +820,7 @@ impl Files {
             |path| {
                 embedded_uris.borrow().get(path).map_or_else(
                     || {
-                        let physical = resolve_disk(path);
+                        let (_, physical) = resolve_disk(path);
                         self.project_uri(&physical)
                             .map_or_else(|_| physical.display().to_string(), |uri| uri.to_string())
                     },

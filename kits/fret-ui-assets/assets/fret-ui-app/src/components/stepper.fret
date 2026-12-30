@@ -9,7 +9,9 @@ import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, PressButton, SolidFocusSkin } from "./button.fret"
+import { AppTextSkin, SolidFocusSkin } from "./chrome.fret"
+
+import { PressButton } from "./button.fret"
 
 import { InteractiveSurfaceMotionSkin, inverted_surface } from "./overlay_motion.fret"
 

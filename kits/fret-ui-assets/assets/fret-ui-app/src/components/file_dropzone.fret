@@ -5,7 +5,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, FocusSkin } from "./button.fret"
+import { AppTextSkin, FocusSkin } from "./chrome.fret"
 
 export component FileDropzone(
     label: String = t("fret-ui-app-dropzone-label"),

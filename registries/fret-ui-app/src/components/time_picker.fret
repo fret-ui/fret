@@ -5,7 +5,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
-import { AppTextSkin, FocusSkin } from "./button.fret"
+import { AppTextSkin, FocusSkin } from "./chrome.fret"
 
 import { FieldSkin } from "./field.fret"
 

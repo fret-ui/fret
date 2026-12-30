@@ -1,0 +1,223 @@
+@fret(1)
+import "../themes/radius.fret" as radii
+
+import { AppDensityTokens } from "../themes/comfortable.fret"
+
+import { AppTokens } from "../themes/light.fret"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { ButtonSize, ButtonVariant, PressButton } from "./button.fret"
+
+import { FieldSkin, SingleLineEditorInk } from "./field.fret"
+
+import { EnterKeyHint, ImePurpose, InputMode } from "./input.fret"
+
+import { LayoutOrientation } from "./separator.fret"
+
+export enum InputGroupAddonAlign { InlineStart, InlineEnd, BlockStart, BlockEnd }
+
+export component InputGroup(
+    invalid: Bool = false,
+    prefix_text: String = "",
+    suffix_text: String = "",
+    orientation: LayoutOrientation = .Horizontal,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    let vertical = orientation == .Vertical
+    flow &input_group(
+        key: "input_group",
+        dir: vertical ? .col : .row,
+        wrap: false,
+        w: 100%,
+        skin: FieldSkin,
+        h: vertical ? .fit : clamp($AppDensityTokens.control.height, .fit, 88dp),
+        gap: $AppTokens.space.sm,
+        align_y: vertical ? .stretch : .center,
+        ...root,
+        role: .group,
+        aria_invalid: invalid,
+    )
+        as export part frame: Skin<Paint, Typography>
+        @visual_from(&group_content, .focused, .invalid, .readonly, .disabled) {
+        flow &group_content(
+            dir: vertical ? .col : .row,
+            wrap: false,
+            overflow: .clip,
+            w: vertical ? 100% : 1fr,
+            aria_invalid: invalid,
+            align_y: vertical ? .stretch : .center,
+            gap: $AppTokens.space.sm,
+        ) {
+            slot prefix {
+                if prefix_text != "" {
+                    text(prefix_text, truncate: true, color: $AppTokens.text.secondary)
+                        @visual_from(&group_content, .invalid, .readonly, .disabled) {
+                        when .readonly { color: $AppTokens.text.muted }
+                        when .invalid { color: $AppTokens.status.danger_ink }
+                        when .disabled { color: $AppTokens.text.disabled }
+                    }
+                }
+            }
+            slot
+            slot suffix {
+                if suffix_text != "" {
+                    text(suffix_text, truncate: true, color: $AppTokens.text.secondary)
+                        @visual_from(&group_content, .invalid, .readonly, .disabled) {
+                        when .readonly { color: $AppTokens.text.muted }
+                        when .invalid { color: $AppTokens.status.danger_ink }
+                        when .disabled { color: $AppTokens.text.disabled }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component InputGroupAddon(
+    align: InputGroupAddonAlign = .InlineStart,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let is_block = align == .BlockStart || align == .BlockEnd
+    row(
+        key: "input_group_addon",
+        w: is_block ? 100% : .fit,
+        align_y: .center,
+        gap: $AppTokens.space.xs,
+        color: $AppTokens.text.secondary,
+        font_size: $AppTokens.font.size_sm,
+        font_weight: 500,
+        role: .group,
+        ...root,
+    ) as export part addon: Skin<Layout, Paint, Typography> {
+        slot
+    }
+}
+
+export component InputGroupText(
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    row(
+        key: "input_group_text",
+        w: .fit,
+        align_y: .center,
+        gap: $AppTokens.space.xs,
+        color: $AppTokens.text.secondary,
+        font_size: $AppTokens.font.size_sm,
+        ...root,
+    ) as export part addon_text: Skin<Paint, Typography> {
+        slot {
+            if label != "" {
+                text(label)
+            }
+        }
+    }
+}
+
+export component InputGroupButton(
+    label: String = t("fret-ui-app-apply"),
+    variant: ButtonVariant = .Ghost,
+    size: ButtonSize = .Xs,
+    icon: AssetRef<Icon>? = null,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event activate()
+    PressButton(
+        key: "input_group_button",
+        label: label,
+        variant: variant,
+        size: size,
+        detent: false,
+        icon_tier: .Xs,
+        radius: radii::radius_reveal(),
+        disabled: disabled,
+        ...root,
+    ) as export part trigger = trigger {
+        on activate => emit self::activate()
+        export part caption = caption
+        fill prefix {
+            slot prefix {
+                if let glyph = icon {
+                    Icon(glyph: glyph, size: 14dp, a11y: .decorative)
+                } else if size == .Icon {
+                    Icon(glyph: $Icons.check, size: 14dp, a11y: .decorative)
+                }
+            }
+        }
+        fill suffix => slot
+    }
+}
+
+export component InputGroupInput(
+    inout? value: String,
+    default_value: String? = null,
+    label: String? = null,
+    placeholder: String = "",
+    disabled: Bool = false,
+    read_only: Bool = false,
+    invalid: Bool = false,
+    autofocus: Bool = false,
+    numeric: Bool = false,
+    max_length: Int? = null,
+    select_all_on_focus: Bool = false,
+    input_mode: InputMode? = null,
+    ime_purpose: ImePurpose = .Normal,
+    enter_key_hint: EnterKeyHint? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event submit()
+    event change(String)
+    state local_value: String = default_value ?? ""
+    text_input(
+        key: "input_group_input",
+        w: 1fr,
+        skin: SingleLineEditorInk(coarse: $env.pointer_coarse),
+        value <=>? value ?? local_value using .change,
+        placeholder: placeholder,
+        disabled: disabled,
+        read_only: read_only,
+        autofocus: autofocus,
+        select_all_on_focus: select_all_on_focus,
+        ime_purpose: match ime_purpose {
+            .Normal => .normal,
+            .Password => .password,
+            .Number => .number,
+            .Decimal => .decimal,
+            .Email => .email,
+            .Url => .url,
+            .Phone => .phone,
+            .Search => .search,
+        },
+        a11y_label: label,
+        aria_invalid: invalid,
+        font_numeric: numeric ? .tabular : .proportional,
+        ...root,
+    ) as export part input: Skin<Paint, Typography> {
+        on submit => emit self::submit()
+        on change(next) => emit self::change(next)
+        when max_length != null { max_length: max_length ?? 0 }
+        when input_mode != null {
+            input_mode: match input_mode {
+                .Numeric => .numeric,
+                .Decimal => .decimal,
+                .Search => .search,
+                .Email => .email,
+                .Url => .url,
+                .None => .none,
+                _ => .text,
+            }
+        }
+        when enter_key_hint != null {
+            enter_key_hint: match enter_key_hint {
+                .Done => .done,
+                .Go => .go,
+                .Next => .next,
+                .Search => .search,
+                .Send => .send,
+                _ => .enter,
+            }
+        }
+    }
+}

@@ -5,7 +5,9 @@ import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, Button, ButtonSize, PressButton } from "./button.fret"
+import { AppTextSkin } from "./chrome.fret"
+
+import { Button, ButtonSize, PressButton } from "./button.fret"
 
 enum PaginationTail { Next, Status }
 

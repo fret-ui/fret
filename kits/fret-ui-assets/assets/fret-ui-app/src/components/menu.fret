@@ -9,14 +9,13 @@ import { AppDensityTokens, app_row_min_height, app_target } from "../themes/comf
 
 import { Icon, Icons } from "@fret_ui/icons"
 
+import { AppTextSkin, FocusSkin, ValidatedAppControl } from "./chrome.fret"
+
 import {
-    AppTextSkin,
     ButtonSize,
     ButtonSizeSkin,
     ButtonSkin,
     ButtonVariant,
-    FocusSkin,
-    ValidatedAppControl,
     button_extent,
     button_height_limit,
 } from "./button.fret"

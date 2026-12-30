@@ -41,7 +41,7 @@ export(package) skin OverlaySurfaceSkin {
     bg: $AppTokens.surface.overlay
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
-    border: { width: 1px, color: $AppTokens.border.subtle }
+    border: { width: 1px, color: $AppTokens.border.ring }
     radius: radii::radius_lg()
     corner_smoothing: radii::radius_smoothing()
     pad: $AppTokens.space.md
@@ -72,18 +72,19 @@ export(package) skin ElevatedSurfaceBaseSkin(elevation: OverlayElevation = .Popu
 
 export skin ElevatedSurfaceSkin(elevation: OverlayElevation = .Popup) {
     ...ElevatedSurfaceBaseSkin(elevation: elevation)
-    when .high_contrast { border_color: $AppTokens.border.default }
+    when .high_contrast { border_color: $AppTokens.border.strong }
 }
 
 export skin OverlayTitleSkin {
     color: $AppTokens.text.primary
     font_size: $AppTokens.font.size_md
-    font_weight: 600
+    font_weight: 500
 }
 
 export(package) skin DialogTitleSkin {
     ...OverlayTitleSkin
-    font_size: $AppTokens.font.size_xl
+    font_size: $AppTokens.font.size_lg
+    line_height: 1.2x
 }
 
 export skin OverlayDescriptionSkin {

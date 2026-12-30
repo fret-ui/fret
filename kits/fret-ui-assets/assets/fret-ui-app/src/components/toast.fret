@@ -9,7 +9,9 @@ import { Icons } from "@fret_ui/icons"
 
 import { StatusTone, StatusIcon, status_ink, status_tint, status_border } from "./badge.fret"
 
-import { Button, CloseButtonSkin, AppControl } from "./button.fret"
+import { CloseButtonSkin, AppControl } from "./chrome.fret"
+
+import { Button } from "./button.fret"
 
 import { Kbd, ShortcutBinding, shortcut_keys } from "./kbd.fret"
 

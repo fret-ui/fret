@@ -7,7 +7,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { ChoiceItem } from "./select.fret"
 
-import { AppTextSkin, SolidFocusSkin } from "./button.fret"
+import { AppTextSkin, SolidFocusSkin } from "./chrome.fret"
 
 context breadcrumb_wrap: Bool = true
 

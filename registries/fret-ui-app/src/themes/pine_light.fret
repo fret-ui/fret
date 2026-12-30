@@ -8,6 +8,7 @@ export theme pine_light for AppTokens {
         base = #F4F4EE
         raised = #FFFEFA
         elevated = #EAEAE1
+        muted_subtle = #EFEFE8
         overlay = #FFFEFA
         input = #FFFEFA
         hover = #E6EDE4
@@ -39,6 +40,7 @@ export theme pine_light for AppTokens {
     border {
         subtle = #162D2129
         default = #162D213D
+        ring = #162D2129
         input = #727F74
         strong = #55695F
         focus = #075947
@@ -58,6 +60,8 @@ export theme pine_light for AppTokens {
         warning_border = #78450F40
         danger = #A42B27
         danger_tint = #FDECE6
+        danger_tint_hover = #FADCD2
+        danger_tint_active = #F6C8B8
         danger_solid = #AC3329
         danger_solid_selected = #BF3830
         danger_border = #A42B2745

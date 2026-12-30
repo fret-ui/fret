@@ -37,6 +37,7 @@ export theme high_contrast for AppTokens @high_contrast {
         base = #000000
         raised = #0A0A0A
         elevated = #141414
+        muted_subtle = #141414
         tab_active = $AppTokens.accent.primary
         overlay = #000000
         input = #000000
@@ -72,6 +73,7 @@ export theme high_contrast for AppTokens @high_contrast {
     border {
         subtle = #8C8C8C
         default = #B3B3B3
+        ring = $AppTokens.border.strong
         tab_active = $AppTokens.border.strong
         input = #FFFFFF
         strong = #FFFFFF
@@ -105,6 +107,8 @@ export theme high_contrast for AppTokens @high_contrast {
         warning_border = $AppTokens.status.warning
         danger = #FFB6B6
         danger_tint = #301616
+        danger_tint_hover = #421D1D
+        danger_tint_active = #542626
         danger_solid = $AppTokens.status.danger
         danger_solid_selected = $AppTokens.status.danger_solid
         danger_on_solid = #000000

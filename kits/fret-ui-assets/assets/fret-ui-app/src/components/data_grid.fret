@@ -3,7 +3,7 @@ import "../themes/radius.fret" as radii
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppTextSkin, FocusSkin, SolidFocusSkin } from "./button.fret"
+import { AppTextSkin, FocusSkin, SolidFocusSkin } from "./chrome.fret"
 
 import { ScrollOrientation } from "./scroll_area.fret"
 

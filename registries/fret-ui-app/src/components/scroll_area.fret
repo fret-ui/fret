@@ -3,7 +3,7 @@ import "../themes/radius.fret" as radii
 
 import { AppTokens } from "../themes/light.fret"
 
-import { FocusOutlineSkin } from "./button.fret"
+import { FocusOutlineSkin } from "./chrome.fret"
 
 export enum ScrollOrientation { Horizontal, Vertical, Both }
 

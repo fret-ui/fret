@@ -11,7 +11,7 @@ import { app_target } from "../themes/comfortable.fret"
 
 import { ResizableHandle } from "./resizable.fret"
 
-import { SolidFocusSkin } from "./button.fret"
+import { SolidFocusSkin } from "./chrome.fret"
 
 import { InteractiveSurfaceMotionSkin, PopupMotionSkin } from "./overlay_motion.fret"
 

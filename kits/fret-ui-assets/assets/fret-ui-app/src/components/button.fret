@@ -3,7 +3,7 @@ import "../themes/radius.fret" as radii
 
 import "../themes/accent.fret" as brand
 
-import { InstantPressMotionSkin, InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
+import { InstantPressMotionSkin } from "./overlay_motion.fret"
 
 import { attached_buttons, attached_button_orientation } from "./button_group.fret"
 
@@ -25,103 +25,10 @@ export enum AriaCurrent { Page, Step, Location, Date, Time }
 
 const click_cue: AssetRef<Cue> = "cues/click.wav"
 
-export(package) skin AppTextSkin {
-    color: $AppTokens.text.primary
-}
-
-export(package) skin FocusOutlineSkin(invalid: Bool = false, validates: Bool = true) {
-    when .focus_visible {
-        outline: {
-            width: $AppTokens.focus.halo_width,
-            color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
-        }
-        when .high_contrast {
-            outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
-        }
-        when validates && (invalid || .invalid) {
-            outline: {
-                width: $AppTokens.focus.halo_width,
-                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha),
-            }
-            when .high_contrast {
-                outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.status.danger }
-            }
-        }
-    }
-}
-
-// A solid edge for targets without a contrasting focus border.
-export(package) skin SolidFocusSkin(inset: Bool = false) {
-    when .focus_visible {
-        outline: { width: 2px, offset: inset ? -2px : 0px, color: $AppTokens.border.focus }
-    }
-}
-
-export(package) skin CloseButtonSkin(coarse: Bool) {
-    ...SolidFocusSkin
-    size: coarse ? 36dp : 24dp
-    hit_slop: coarse ? 4dp : 0dp
-    radius: radii::radius_sm()
-    align_x: .center
-    align_y: .center
-    color: $AppTokens.text.muted
-    when .hover { bg: $AppTokens.surface.hover; color: $AppTokens.text.primary }
-    when .pressed { bg: $AppTokens.surface.pressed; color: $AppTokens.text.primary }
-    when .disabled { color: $AppTokens.text.disabled }
-}
-
-export(package) skin NeutralFocusSkin {
-    ...FocusOutlineSkin(validates: false)
-    when .focus_visible { border_color: $AppTokens.focus.edge_color }
-}
-
-export(package) skin FocusSkin(invalid: Bool = false, validates: Bool = true) {
-    ...FocusOutlineSkin(invalid: invalid, validates: validates)
-    when .focus_visible {
-        border_color: $AppTokens.focus.edge_color
-        when validates && (invalid || .invalid) { border_color: $AppTokens.status.danger }
-    }
-}
-
 skin RaisedControlSkin(enabled: Bool = true) {
     when enabled && !.focus_visible && !.high_contrast && !.pressed {
         box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
     }
-}
-
-export(package) skin AppControl(coarse: Bool = false) {
-    ...RaisedControlSkin
-    when coarse { w: clamp(app_target(coarse, 0dp), .fit, .unbounded) }
-    h: clamp(action_button_height(coarse), .fit, 80dp)
-    align_x: .center
-    align_y: .center
-    pad_x: $AppTokens.space.sm
-    pad_y: $AppTokens.space.xs
-    gap: $AppTokens.space.xs
-    radius: radii::radius_sm()
-    corner_smoothing: radii::radius_smoothing()
-    bg: $AppTokens.surface.raised
-    border: { width: 1px, color: $AppTokens.border.default }
-    color: $AppTokens.text.primary
-    text_style: $AppTokens.font.body
-    ...InteractiveSurfaceMotionSkin
-    when .hover { bg: $AppTokens.surface.hover }
-    when .pressed { bg: $AppTokens.surface.pressed }
-    when .disabled {
-        opacity: 0.55
-        color: $AppTokens.text.disabled
-        when .high_contrast {
-            opacity: 1.0
-            border_style: .dashed
-        }
-    }
-    ...NeutralFocusSkin
-}
-
-export(package) skin ValidatedAppControl(coarse: Bool = false) {
-    ...AppControl(coarse: coarse)
-    when .invalid { border_color: $AppTokens.status.danger }
-    ...FocusSkin
 }
 
 export skin ButtonSizeSkin(size: ButtonSize = .Md) {
@@ -163,11 +70,6 @@ export skin ButtonSizeSkin(size: ButtonSize = .Md) {
         },
     }
 }
-
-export(package) fn action_button_height(coarse: Bool) -> Length = app_target(
-    coarse,
-    $AppDensityTokens.control.height,
-)
 
 export(package) skin ActionButtonSkin(variant: ButtonVariant = .Solid) {
     ...ButtonSurfaceSkin(variant: variant)

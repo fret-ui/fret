@@ -13,7 +13,7 @@ import { AppDensityTokens, app_row_min_height, app_target } from "../themes/comf
 
 import { Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, FocusSkin, SolidFocusSkin } from "./button.fret"
+import { AppTextSkin, FocusSkin, SolidFocusSkin } from "./chrome.fret"
 
 import { ScrollBounce, ScrollEdgeFade } from "./scroll_area.fret"
 

@@ -7,13 +7,13 @@ import { app_target } from "../themes/comfortable.fret"
 
 import { Icons } from "@fret_ui/icons"
 
+import { AppTextSkin, CloseButtonSkin } from "./chrome.fret"
+
 import {
-    AppTextSkin,
     ButtonSize,
     ButtonSizeSkin,
     ButtonSkin,
     ButtonVariant,
-    CloseButtonSkin,
     button_extent,
     button_height_limit,
 } from "./button.fret"

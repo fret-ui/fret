@@ -16,7 +16,7 @@ export tokens AppRadiusTokens {
         md: Length = 8dp
         lg: Length = 10dp
         xl: Length = 14dp
-        "2xl": Length = 16dp
+        "2xl": Length = 18dp
         full: Length = $AppRadiusTokens.radius.md == 0dp ? 0dp : 50vmax
         pill: Length = $AppRadiusTokens.radius.full
     }
@@ -72,7 +72,7 @@ export theme radius_default for AppRadiusTokens {
         md = 8dp
         lg = 10dp
         xl = 14dp
-        "2xl" = 16dp
+        "2xl" = 18dp
     }
 }
 

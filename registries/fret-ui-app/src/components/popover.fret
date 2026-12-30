@@ -5,8 +5,9 @@ import { AppTokens } from "../themes/light.fret"
 
 import { app_target } from "../themes/comfortable.fret"
 
+import { AppTextSkin } from "./chrome.fret"
+
 import {
-    AppTextSkin,
     ButtonSize,
     ButtonSizeSkin,
     ButtonSkin,

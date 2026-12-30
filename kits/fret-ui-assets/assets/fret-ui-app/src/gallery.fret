@@ -3,7 +3,7 @@ import "./themes/radius.fret" as radii
 
 import "./core.fret"
 
-import { AppTextSkin } from "./components/button.fret"
+import { AppTextSkin } from "./components/chrome.fret"
 
 import { ChoiceControlSkin } from "./components/checkbox.fret"
 

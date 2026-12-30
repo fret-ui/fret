@@ -15,7 +15,7 @@ import { Icon } from "@fret_ui/icons"
 
 import { ChoiceItem } from "./select.fret"
 
-import { FocusSkin } from "./button.fret"
+import { FocusSkin } from "./chrome.fret"
 
 export component SegmentedControl(
     items: List<ChoiceItem>,

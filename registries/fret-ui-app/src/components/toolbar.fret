@@ -5,7 +5,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { LayoutOrientation } from "./separator.fret"
 
-import { AppTextSkin } from "./button.fret"
+import { AppTextSkin } from "./chrome.fret"
 
 export component Toolbar(
     label: String = t("fret-ui-app-toolbar"),

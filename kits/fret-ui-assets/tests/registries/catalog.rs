@@ -817,7 +817,7 @@ export component Story() {
         ("components/empty_state.fret", "Empty", "empty"),
         ("components/field.fret", "FieldError", "field_error"),
         (
-            "components/field.fret",
+            "components/input_group.fret",
             "InputGroupButton",
             "input_group_button",
         ),
@@ -826,7 +826,7 @@ export component Story() {
             "PaginationLink",
             "pagination_link",
         ),
-        ("components/field.fret", "NumberField", "number"),
+        ("components/number_field.fret", "NumberField", "number"),
         ("components/pin_input.fret", "PinInput", "pin"),
         ("components/pin_input.fret", "SecretPinInput", "secret_pin"),
         ("components/menu.fret", "Submenu", "submenu"),

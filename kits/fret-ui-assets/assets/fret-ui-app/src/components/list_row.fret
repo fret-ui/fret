@@ -5,7 +5,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
-import { FocusSkin } from "./button.fret"
+import { FocusSkin } from "./chrome.fret"
 
 skin ListRowSkin(selected: Bool, disabled: Bool) {
     h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)

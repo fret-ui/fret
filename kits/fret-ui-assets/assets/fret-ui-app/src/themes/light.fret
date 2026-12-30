@@ -50,6 +50,7 @@ export tokens AppTokens as app {
         raised: Color = #FFFFFF
         outline: Color = $app.surface.raised
         elevated: Color = #F5F5F5
+        muted_subtle: Color = #F7F7F7
         tab_tray: Color = $app.surface.elevated
         tab_active: Color = $app.surface.raised
         overlay: Color = #FFFFFF
@@ -92,6 +93,7 @@ export tokens AppTokens as app {
     border {
         subtle: Color = #E5E5E5
         default: Color = #E5E5E5
+        ring: Color = #E5E5E5
         tab_active: Color = $app.border.default
         outline: Color = $app.border.default
         input: Color = #E5E5E5
@@ -132,6 +134,8 @@ export tokens AppTokens as app {
         danger: Color = #B91C1C
         danger_ink: Color = $app.status.danger
         danger_tint: Color = #FFF0EF
+        danger_tint_hover: Color = #FDE2E1
+        danger_tint_active: Color = #FAD2D0
         danger_solid: Color = #B91C1C
         danger_solid_selected: Color = #BE343B
         danger_on_solid: Color = #FFFFFF
@@ -187,7 +191,7 @@ export tokens AppTokens as app {
         md: Length = 8dp
         lg: Length = 10dp
         xl: Length = 14dp
-        "2xl": Length = 16dp
+        "2xl": Length = 18dp
         full: Length = $app.radius.md == 0dp ? 0dp : 50vmax
         pill: Length = $app.radius.full
     }
