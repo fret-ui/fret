@@ -1,15 +1,18 @@
 //! Standalone editable paragraph geometry in logical pixels.
 
 use super::{
-    Affinity, Alignment, Caret, FontFeatureSettings, FontStyle, FontVariationSettings, FontWeight,
-    InlineBox, SemanticTextRun, TextDecorationStyle, TextDirection, TextLayout, TextLayoutCache,
-    TextStyle, cache, logical_rect, positive_or, rich::LayoutSpan, semantics,
-    typography::visual_groups_with_runs,
+    Affinity, Alignment, Caret, FontFeatureSettings, FontSnapshot, FontStyle,
+    FontVariationSettings, FontWeight, InlineBox, SemanticTextRun, TextDecorationStyle,
+    TextDirection, TextLayout, TextLayoutCache, TextStyle, cache, logical_rect, positive_or,
+    rich::LayoutSpan, semantics, typography::visual_groups_with_runs,
 };
 use crate::EditorPaintContext;
-use fret_render::{Color, FontScope, PositionedGlyph, Rect};
+use fret_render::{
+    Color, DrawList, FontInstanceKey, FontScope, GlyphRunSource, PositionedGlyph, Rect,
+};
 pub use parley::layout::BreakReason;
 use parley::{Cluster, Cursor, PositionedLayoutItem, Selection, layout::IndentOptions};
+use skrifa::{FontRef, GlyphId, MetadataProvider, instance::Size};
 use smol_str::SmolStr;
 use std::ops::Range;
 
@@ -69,7 +72,9 @@ pub struct ParagraphPaintStyle {
     pub background: Option<Color>,
     /// Underline pattern.
     pub underline: Option<TextDecorationStyle>,
-    /// Underline ink, defaulting to the glyph ink.
+    /// Draw a line through the text using the selected font's metrics.
+    pub strikethrough: bool,
+    /// Decoration ink, defaulting to the glyph ink.
     pub decoration_color: Option<Color>,
 }
 
@@ -256,12 +261,70 @@ pub enum ParagraphPaintError {
     InvalidSpans,
 }
 
+/// A directional run in visual order, with distances in logical pixels.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct ShapedParagraphRun {
+    /// Index into the visual lines.
+    pub line_index: usize,
+    /// Original UTF-8 bytes covered by the run.
+    pub byte_range: Range<usize>,
+    /// Positioned glyphs in the paragraph.
+    pub glyph_range: Range<usize>,
+    /// Local ID in the paragraph's font snapshot.
+    pub font_id: u32,
+    /// Stable identity of the selected instance.
+    pub font_key: Option<FontInstanceKey>,
+    /// Logical font size.
+    pub font_size: f32,
+    /// Whether the logical direction is right to left.
+    pub is_rtl: bool,
+    /// Baseline relative to the paragraph top.
+    pub baseline: f32,
+    /// Inline advance including spacing.
+    pub advance: f32,
+}
+
+/// A visual cluster, keeping all components of a ligature together.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct ShapedParagraphCluster {
+    /// Index into the visual lines.
+    pub line_index: usize,
+    /// Index into the paragraph's runs.
+    pub run_index: usize,
+    /// Original UTF-8 bytes. Display-only isolates have empty ranges.
+    pub byte_range: Range<usize>,
+    /// Positioned glyphs in the paragraph.
+    pub glyph_range: Range<usize>,
+    /// Inline advance in logical pixels.
+    pub advance: f32,
+    /// Whether the logical direction is right to left.
+    pub is_rtl: bool,
+    /// Whether the source consists of whitespace.
+    pub is_whitespace: bool,
+}
+
+/// A missing glyph and its source location, without the text itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MissingGlyphDiagnostic {
+    /// Index into the visual lines.
+    pub line_index: usize,
+    /// Original UTF-8 bytes of the affected cluster.
+    pub byte_range: Range<usize>,
+    /// Local ID in the paragraph's font snapshot.
+    pub font_id: u32,
+    /// Stable identity of the selected instance.
+    pub font_key: Option<FontInstanceKey>,
+}
+
 /// Reusable shaping and visual geometry, independent of any retained node.
 #[derive(Default)]
 pub struct ShapedParagraph {
     pub(super) layout: TextLayout,
     pub(super) map: Option<std::sync::Arc<super::geometry::DisplayMap>>,
-    scope: Option<FontScope>,
+    snapshot: Option<FontSnapshot>,
     dictionary_revision: u64,
     private: bool,
     text: super::buffer::EditBuffer,
@@ -269,18 +332,20 @@ pub struct ShapedParagraph {
     // Logical run starts survive visual reordering and line-edge reshaping.
     fonts: Vec<(usize, u32)>,
     glyphs: Vec<PositionedGlyph>,
+    runs: Vec<ShapedParagraphRun>,
+    clusters: Vec<ShapedParagraphCluster>,
+    missing: Vec<MissingGlyphDiagnostic>,
+    ink: Rect,
 }
 
 impl ShapedParagraph {
     pub(super) fn install(
         &mut self,
         request: &ParagraphShapeRequest<'_>,
-        scope: FontScope,
-        dictionary_revision: u64,
-        mut intern: impl FnMut(&parley::Run<'_, ()>) -> u32,
+        cache: &mut TextLayoutCache,
     ) {
-        self.scope = Some(scope);
-        self.dictionary_revision = dictionary_revision;
+        self.snapshot = None;
+        self.dictionary_revision = cache.dictionary_revision();
         self.private = request.is_private;
         self.text.replace(0..self.text.len(), request.text);
         self.break_lines(
@@ -291,28 +356,69 @@ impl ShapedParagraph {
         self.fonts.clear();
         for line in self.layout.lines() {
             for run in line.runs().filter(|r| !r.text_range().is_empty()) {
-                self.fonts.push((run.text_range().start, intern(&run)));
+                self.fonts
+                    .push((run.text_range().start, cache.intern_paragraph_font(&run)));
             }
         }
         self.fonts.sort_unstable_by_key(|pair| pair.0);
         self.fonts.dedup_by_key(|pair| pair.1);
+        self.snapshot = Some(cache.font_snapshot());
         self.position();
     }
 
     /// The resolver namespace and combined font and dictionary revision, or zero before shaping.
     pub fn font_scope(&self) -> FontScope {
-        self.scope.unwrap_or(FontScope::new(0, 0))
+        self.snapshot
+            .as_ref()
+            .map_or(FontScope::new(0, 0), FontSnapshot::font_scope)
     }
 
     /// Whether the current cache may resolve this paragraph's glyph IDs.
     pub fn is_compatible_with(&self, cache: &TextLayoutCache) -> bool {
-        self.scope == Some(cache.font_scope())
+        self.snapshot.is_some()
+            && self.font_scope() == cache.font_scope()
             && self.dictionary_revision == cache.dictionary_revision()
     }
 
     /// Whether this paragraph requires isolated glyph residency.
     pub fn is_private(&self) -> bool {
         self.private
+    }
+
+    /// Captured resolver, usable after the original cache changes or is dropped.
+    pub fn font_snapshot(&self) -> Option<&FontSnapshot> {
+        self.snapshot.as_ref()
+    }
+
+    /// Positioned glyphs relative to the paragraph origin, in drawing order.
+    pub fn glyphs(&self) -> &[PositionedGlyph] {
+        &self.glyphs
+    }
+
+    /// Directional runs in visual order across all lines.
+    pub fn runs(&self) -> &[ShapedParagraphRun] {
+        &self.runs
+    }
+
+    /// Shaping clusters in visual order across all lines.
+    pub fn clusters(&self) -> &[ShapedParagraphCluster] {
+        &self.clusters
+    }
+
+    /// Measured paragraph box in logical pixels.
+    pub fn logical_bounds(&self) -> Rect {
+        Rect::new(0., 0., self.width(), self.height())
+    }
+
+    /// Union of glyph ink in logical pixels, using advance boxes for unoutlined glyphs.
+    pub fn ink_bounds(&self) -> Rect {
+        self.ink
+    }
+
+    /// One location per source-backed glyph shaped to the missing glyph ID.
+    /// With no registered or system fonts, shaping emits no glyphs and no diagnostics.
+    pub fn missing_glyphs(&self) -> &[MissingGlyphDiagnostic] {
+        &self.missing
     }
 
     /// Current visual line summaries, including empty lines.
@@ -355,7 +461,7 @@ impl ShapedParagraph {
         alignment: Alignment,
         hanging_indent: f32,
     ) {
-        if self.scope.is_none() {
+        if self.snapshot.is_none() {
             return;
         }
         self.break_lines(max_width, alignment, hanging_indent);
@@ -382,39 +488,125 @@ impl ShapedParagraph {
     fn position(&mut self) {
         self.lines.clear();
         self.glyphs.clear();
+        self.runs.clear();
+        self.clusters.clear();
+        self.missing.clear();
+        let mut ink: Option<Rect> = None;
         let scale = self.layout.scale();
-        for line in self.layout.lines() {
+        for (line_index, line) in self.layout.lines().enumerate() {
+            let base = self.glyphs.len();
             let m = line.metrics();
             self.lines.push(ShapedVisualLineMetrics {
                 baseline: m.baseline / scale,
                 ascent: (m.baseline - m.content_block_min_coord) / scale,
                 descent: (m.content_block_max_coord - m.baseline) / scale,
                 y_range: m.block_min_coord / scale..m.block_max_coord / scale,
-                bytes: {
-                    let range = line.text_range();
-                    self.source_byte(range.start)..self.source_byte(range.end)
-                },
+                bytes: self.source_range(line.text_range()),
                 break_reason: line.break_reason(),
                 indent: m.indent / scale,
                 direction: semantics::direction(self.layout.is_rtl()),
             });
+            // Parley's positioned items can split at an inline box or style change.
+            // Keep their exact pen positions, then index them by visual shaping group.
+            let font_id_at = |start| {
+                let index = self.fonts.partition_point(|(byte, _)| *byte <= start);
+                self.fonts[..index].last().map(|&(_, id)| id)
+            };
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(g) = item else {
                     continue;
                 };
                 let run = g.run();
-                let index = self
-                    .fonts
-                    .partition_point(|(start, _)| *start <= run.text_range().start);
-                let Some(&(_, font_id)) = self.fonts[..index].last() else {
-                    continue;
+                let Some(font_id) = font_id_at(run.text_range().start) else {
+                    break;
                 };
                 let size_px_q4 = (run.font_size() * 16.0).round() as u16;
                 self.glyphs.extend(g.positioned_glyphs().map(|glyph| {
                     cache::positioned_glyph(glyph, font_id, size_px_q4, [0.0; 2], scale)
                 }));
             }
+            let mut groups = visual_groups_with_runs(line).peekable();
+            while let Some((first, run)) = groups.peek() {
+                let run = *run;
+                let Some(font_id) = font_id_at(run.text_range().start) else {
+                    break;
+                };
+                let font = self.snapshot.as_ref().and_then(|s| s.font(font_id));
+                let font_key = font.map(|f| f.instance_key());
+                let font_size = run.font_size() / scale;
+                let coords =
+                    cache::skrifa_coords(font.map_or(&[], |f| f.normalized_coords.as_slice()));
+                let run_ink = font.and_then(|font| {
+                    RunInk::new(font.source(), &coords, font_size, run.font_metrics(), scale)
+                });
+                let run_index = self.runs.len();
+                let start = base + first.glyphs.start;
+                let mut end = start;
+                while let Some((group, _)) = groups.next_if(|(_, r)| r.index() == run.index()) {
+                    end = base + group.glyphs.end;
+                    let glyph_range = base + group.glyphs.start..end;
+                    let byte_range = self.source_range(group.text);
+                    let is_whitespace = !byte_range.is_empty()
+                        && self
+                            .text
+                            .get(byte_range.clone())
+                            .is_some_and(|s| s.chars().all(char::is_whitespace));
+                    let advance = (group.x.end - group.x.start) / scale;
+                    for glyph in self.glyphs.get(glyph_range.clone()).unwrap_or_default() {
+                        if byte_range.is_empty() {
+                            continue;
+                        }
+                        if glyph.key.glyph_id == 0 {
+                            self.missing.push(MissingGlyphDiagnostic {
+                                line_index,
+                                byte_range: byte_range.clone(),
+                                font_id,
+                                font_key,
+                            });
+                        } else if is_whitespace {
+                            continue;
+                        }
+                        let Some(run_ink) = &run_ink else { continue };
+                        let bounds = run_ink.glyph_ink(glyph, advance);
+                        if bounds.width > 0. && bounds.height > 0. {
+                            ink = Some(
+                                ink.and_then(|old| old.bounding_union(bounds))
+                                    .unwrap_or(bounds),
+                            );
+                        }
+                    }
+                    self.clusters.push(ShapedParagraphCluster {
+                        line_index,
+                        run_index,
+                        byte_range,
+                        glyph_range,
+                        advance,
+                        is_rtl: run.is_rtl(),
+                        is_whitespace,
+                    });
+                }
+                self.runs.push(ShapedParagraphRun {
+                    line_index,
+                    byte_range: self.source_range(run.text_range()),
+                    glyph_range: start..end,
+                    font_id,
+                    font_key,
+                    font_size,
+                    is_rtl: run.is_rtl(),
+                    baseline: m.baseline / scale,
+                    advance: run.advance() / scale,
+                });
+            }
         }
+        self.ink = ink.unwrap_or_default();
+    }
+
+    fn source_range(&self, display: Range<usize>) -> Range<usize> {
+        let Some(map) = self.map.as_deref() else {
+            return display;
+        };
+        let start = map.source_byte(display.start);
+        start..map.source_end(display.end).max(start)
     }
 
     /// Visits positioned object rectangles without exposing Parley layout storage.
@@ -539,7 +731,7 @@ impl ShapedParagraph {
         base: usize,
         out: &mut Vec<SemanticTextRun>,
     ) -> usize {
-        if !self.private && self.scope.is_some() {
+        if !self.private && self.snapshot.is_some() {
             let first = out.len();
             semantics::collect_runs(
                 self.text.as_str(),
@@ -565,8 +757,44 @@ impl ShapedParagraph {
         paint_spans: &[ParagraphPaintSpan],
         ctx: &mut EditorPaintContext<'_>,
     ) -> Result<(), ParagraphPaintError> {
-        let scope = self.scope.ok_or(ParagraphPaintError::FontScopeMismatch)?;
-        ctx.check_scope(scope)?;
+        self.paint(origin, default_color, paint_spans, PaintTarget::Editor(ctx))
+    }
+
+    /// Emits this paragraph directly into a compatible draw list.
+    pub fn emit_draw_list(
+        &self,
+        origin: [f32; 2],
+        color: Color,
+        out: &mut DrawList,
+    ) -> Result<(), ParagraphPaintError> {
+        self.emit_draw_list_styled(origin, color, &[], out)
+    }
+
+    /// Emits backgrounds, glyphs and decorations with sorted, disjoint source spans.
+    /// An empty list adopts the paragraph's font scope after validation.
+    pub fn emit_draw_list_styled(
+        &self,
+        origin: [f32; 2],
+        default_color: Color,
+        paint_spans: &[ParagraphPaintSpan],
+        out: &mut DrawList,
+    ) -> Result<(), ParagraphPaintError> {
+        self.paint(origin, default_color, paint_spans, PaintTarget::List(out))
+    }
+
+    fn paint(
+        &self,
+        origin: [f32; 2],
+        default_color: Color,
+        paint_spans: &[ParagraphPaintSpan],
+        mut target: PaintTarget<'_, '_>,
+    ) -> Result<(), ParagraphPaintError> {
+        let scope = self
+            .snapshot
+            .as_ref()
+            .ok_or(ParagraphPaintError::FontScopeMismatch)?
+            .font_scope();
+        target.check_scope(scope)?;
         let mut end = 0;
         for span in paint_spans {
             if span.range.start < end || self.text.get(span.range.clone()).is_none() {
@@ -574,19 +802,16 @@ impl ShapedParagraph {
             }
             end = span.range.end;
         }
+        if let PaintTarget::List(out) = &mut target {
+            out.set_font_scope(scope);
+        }
         if paint_spans.is_empty() {
-            return ctx.push_glyph_run_checked(
-                scope,
-                &self.glyphs,
-                origin,
-                default_color,
-                self.private,
-            );
+            return target.glyphs(scope, &self.glyphs, origin, default_color, self.private);
         }
         if paint_spans.iter().any(|s| s.style.background.is_some()) {
             self.fragments(paint_spans, |_, bounds, _, style| {
                 if let Some(bg) = style.background {
-                    ctx.fill_rect(bounds.translated(origin), bg);
+                    target.fill(bounds.translated(origin), bg);
                 }
                 Ok(())
             })?;
@@ -597,7 +822,7 @@ impl ShapedParagraph {
         self.fragments(paint_spans, |glyphs, _, _, style| {
             let ink = style.foreground.unwrap_or(default_color);
             if ink != color {
-                ctx.push_glyph_run_checked(
+                target.glyphs(
                     scope,
                     &self.glyphs[start..glyphs.start],
                     origin,
@@ -609,15 +834,21 @@ impl ShapedParagraph {
             }
             Ok(())
         })?;
-        ctx.push_glyph_run_checked(scope, &self.glyphs[start..], origin, color, self.private)?;
-        if paint_spans.iter().any(|s| s.style.underline.is_some()) {
-            self.fragments(paint_spans, |_, _, line, style| {
+        target.glyphs(scope, &self.glyphs[start..], origin, color, self.private)?;
+        if paint_spans
+            .iter()
+            .any(|s| s.style.underline.is_some() || s.style.strikethrough)
+        {
+            self.fragments(paint_spans, |_, _, [underline, strike], style| {
+                let ink = style
+                    .decoration_color
+                    .or(style.foreground)
+                    .unwrap_or(default_color);
                 if let Some(pattern) = style.underline {
-                    let ink = style
-                        .decoration_color
-                        .or(style.foreground)
-                        .unwrap_or(default_color);
-                    ctx.decoration_underline(line.translated(origin), ink, pattern);
+                    target.underline(underline.translated(origin), ink, pattern);
+                }
+                if style.strikethrough {
+                    target.fill(strike.translated(origin), ink);
                 }
                 Ok(())
             })?;
@@ -633,7 +864,7 @@ impl ShapedParagraph {
         mut visit: impl FnMut(
             Range<usize>,
             Rect,
-            Rect,
+            [Rect; 2],
             ParagraphPaintStyle,
         ) -> Result<(), ParagraphPaintError>,
     ) -> Result<(), ParagraphPaintError> {
@@ -671,23 +902,166 @@ impl ShapedParagraph {
                     width,
                     (m.content_block_max_coord - m.content_block_min_coord) / scale,
                 );
-                let mark = Rect::new(
-                    x,
-                    (m.baseline - font.underline_offset) / scale,
-                    width,
-                    positive_or(font.underline_size, scale) / scale,
-                );
+                let mark = |offset, size| {
+                    Rect::new(
+                        x,
+                        (m.baseline - offset) / scale,
+                        width,
+                        positive_or(size, scale) / scale,
+                    )
+                };
                 count = group.glyphs.end;
                 visit(
                     base + group.glyphs.start..base + count,
                     background,
-                    mark,
+                    [
+                        mark(font.underline_offset, font.underline_size),
+                        mark(font.strikethrough_offset, font.strikethrough_size),
+                    ],
                     style,
                 )?;
             }
             base += count;
         }
         Ok(())
+    }
+}
+
+// Resolve the face, variation metrics and synthetic transforms once per visual run.
+struct RunInk<'a> {
+    face: FontRef<'a>,
+    metrics: skrifa::metrics::GlyphMetrics<'a>,
+    ascent: f32,
+    descent: f32,
+    outset: f32,
+    skew: f32,
+}
+
+impl<'a> RunInk<'a> {
+    fn new(
+        source: fret_render::FontSource<'a>,
+        coords: &'a [skrifa::instance::NormalizedCoord],
+        font_size: f32,
+        font: &parley::layout::FontMetrics,
+        scale: f32,
+    ) -> Option<Self> {
+        let face = FontRef::from_index(source.data, source.index).ok()?;
+        let metrics = face.glyph_metrics(Size::new(font_size), coords);
+        Some(Self {
+            face,
+            metrics,
+            ascent: font.ascent / scale,
+            descent: font.descent / scale,
+            outset: font_size * source.embolden_outset_em(),
+            skew: source
+                .skew_degrees
+                .filter(|v| v.is_finite())
+                .map_or(0., |v| v.to_radians().tan()),
+        })
+    }
+
+    fn glyph_ink(&self, glyph: &PositionedGlyph, advance: f32) -> Rect {
+        let id = GlyphId::from(glyph.key.glyph_id);
+        let (mut x_min, mut y_min, mut x_max, mut y_max) = match self.metrics.bounds(id) {
+            Some(b) if b.x_max > b.x_min && b.y_max > b.y_min => {
+                (b.x_min, b.y_min, b.x_max, b.y_max)
+            }
+            // An empty monochrome outline (e.g. the space under a combining
+            // mark) has no ink. Layered and bitmap glyphs can lack a base path.
+            _ if self.face.color_glyphs().get(id).is_some()
+                || self.face.outline_glyphs().get(id).is_none() =>
+            {
+                (
+                    0.,
+                    -self.descent,
+                    self.metrics.advance_width(id).unwrap_or(advance),
+                    self.ascent,
+                )
+            }
+            _ => return Rect::default(),
+        };
+        // Apply synthesis in baseline-relative Y-up space, in rasterizer order.
+        x_min -= self.outset;
+        y_min -= self.outset;
+        x_max += self.outset;
+        y_max += self.outset;
+        x_min += (y_min * self.skew).min(y_max * self.skew);
+        x_max += (y_min * self.skew).max(y_max * self.skew);
+        Rect::new(
+            glyph.x + x_min,
+            glyph.y - y_max,
+            x_max - x_min,
+            y_max - y_min,
+        )
+    }
+}
+
+enum PaintTarget<'a, 'b> {
+    Editor(&'a mut EditorPaintContext<'b>),
+    List(&'a mut DrawList),
+}
+
+impl PaintTarget<'_, '_> {
+    fn check_scope(&self, scope: FontScope) -> Result<(), ParagraphPaintError> {
+        match self {
+            Self::Editor(ctx) => ctx.check_scope(scope),
+            Self::List(out)
+                if out.font_scope() == scope
+                    || (out.commands().is_empty() && out.glyphs().is_empty()) =>
+            {
+                Ok(())
+            }
+            Self::List(_) => Err(ParagraphPaintError::FontScopeMismatch),
+        }
+    }
+
+    fn glyphs(
+        &mut self,
+        scope: FontScope,
+        glyphs: &[PositionedGlyph],
+        origin: [f32; 2],
+        color: Color,
+        private: bool,
+    ) -> Result<(), ParagraphPaintError> {
+        match self {
+            Self::Editor(ctx) => ctx.push_glyph_run_checked(scope, glyphs, origin, color, private),
+            Self::List(out) => {
+                if !glyphs.is_empty() && color.a > 0. {
+                    let source = match out.append_glyphs_at(glyphs, origin) {
+                        GlyphRunSource::Text { start, count } if private => {
+                            GlyphRunSource::PrivateText { start, count }
+                        }
+                        source => source,
+                    };
+                    out.push_glyph_pass(source, color, [0.; 2], 0.);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn fill(&mut self, rect: Rect, color: Color) {
+        match self {
+            Self::Editor(ctx) => ctx.fill_rect(rect, color),
+            Self::List(out) if color.a > 0. && rect.width > 0. && rect.height > 0. => {
+                out.push_quad(rect, color, Default::default(), 1., Default::default())
+            }
+            Self::List(_) => {}
+        }
+    }
+
+    fn underline(&mut self, mut rect: Rect, color: Color, style: TextDecorationStyle) {
+        if style == TextDecorationStyle::Solid {
+            return self.fill(rect, color);
+        }
+        match self {
+            Self::Editor(ctx) => ctx.decoration_underline(rect, color, style),
+            Self::List(out) if color.a > 0. && rect.width > 0. && rect.height > 0. => {
+                let pattern = style.pattern_for_line(&mut rect);
+                out.push_underline_quad(rect, color, 1., pattern);
+            }
+            Self::List(_) => {}
+        }
     }
 }
 
@@ -703,7 +1077,7 @@ impl std::fmt::Debug for ParagraphShapeRequest<'_> {
 impl std::fmt::Debug for ShapedParagraph {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ShapedParagraph")
-            .field("scope", &self.scope)
+            .field("scope", &self.font_scope())
             .field("private", &self.private)
             .finish_non_exhaustive()
     }

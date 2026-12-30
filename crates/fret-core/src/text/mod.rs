@@ -8,6 +8,8 @@ mod document;
 mod edit;
 mod effect;
 mod filter;
+mod font_db;
+pub use font_db::*;
 mod geometry;
 mod gestures;
 mod history;

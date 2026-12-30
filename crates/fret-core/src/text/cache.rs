@@ -23,13 +23,13 @@ use std::{
 use entries::Entries;
 use fallback::FontRange;
 use fret_render::{
-    DrawCmd, DrawList, FontResolver, FontScope, FontSource, GlyphKey, PixelSnap, PositionedGlyph,
-    Rect,
+    DrawCmd, DrawList, FontInstanceKey, FontResolver, FontScope, FontSource, GlyphKey, PixelSnap,
+    PositionedGlyph, Rect,
 };
 use icu_properties::{CodePointMapData, props::Script};
 use measured::{MeasureInput, MeasuredEntry, SingleLineFit};
 use numeric::{NumericLine, NumericProfiles};
-use parley::fontique::{Collection, CollectionOptions, SourceCache, Synthesis};
+use parley::fontique::{Collection, Synthesis};
 use parley::layout::GlyphRun;
 use parley::setting::Tag;
 use parley::style::BaselineShift;
@@ -51,12 +51,14 @@ use smol_str::SmolStr;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
-    Alignment, Blob, Brush, DictionaryProvider, FirstLine, FontData, FontFeatureSettings,
-    FontStyle, FontVariationSettings, GenericFamily, LineHeight, ResolvedTextStyle, RichSpan,
+    Alignment, Blob, Brush, DictionaryProvider, FirstLine, FontData, FontDatabase,
+    FontFeatureSettings, FontRegistrationError, FontSet, FontSetId, FontSnapshot, FontStyle,
+    FontVariationSettings, LineHeight, RegisteredFontFace, ResolvedTextStyle, RichSpan,
     RichSpanHit, RichText, RichToken, SemanticTextRun, TextBlock, TextBoxTrim, TextContent,
     TextDecorationLine, TextDirection, TextLayout, TextModifierUnit, TextOverflow,
     TextPresentation, TextStyle, TextVerticalAlign, VisibleCharsMode,
     bidi::BidiMap,
+    font_db::{copy_blob, single_face},
     geometry::{DisplayMap, EditGeometry, MaskMap, PreparedTextGeometry},
     logical_rect, positive_or,
     rich::LayoutSpan,
@@ -161,50 +163,22 @@ fn display_shaping_style(
     }
     style
 }
+pub(super) fn skrifa_coords(coords: &[i16]) -> SmallVec<[NormalizedCoord; 8]> {
+    coords
+        .iter()
+        .copied()
+        .map(NormalizedCoord::from_bits)
+        .collect()
+}
+
 fn cap_height_ratio(font: &FontRef<'_>, coords: LocationRef<'_>) -> Option<f32> {
     let height = font.metrics(Size::new(1.0), coords).cap_height?;
     (height.is_finite() && height > 0.0).then_some(height)
 }
 
 const FALLBACK_CAP_HEIGHT_RATIO: f32 = 0.7;
-const FALLBACK_GENERICS: [GenericFamily; 5] = [
-    GenericFamily::SystemUi,
-    GenericFamily::UiSansSerif,
-    GenericFamily::SansSerif,
-    GenericFamily::UiMonospace,
-    GenericFamily::Monospace,
-];
-
-fn install_system_ui_aliases(fonts: &mut Collection) {
-    let mono_names: &[&str] = if cfg!(target_os = "macos") {
-        &[".SF NS Mono", "SF Mono"]
-    } else if cfg!(target_os = "windows") {
-        &["Cascadia Mono"]
-    } else {
-        &[]
-    };
-    for (generic, fallback, names) in [
-        (
-            GenericFamily::SystemUi,
-            GenericFamily::SansSerif,
-            &["SF Pro"][..],
-        ),
-        (GenericFamily::UiSansSerif, GenericFamily::SystemUi, &[][..]),
-        (
-            GenericFamily::UiMonospace,
-            GenericFamily::Monospace,
-            mono_names,
-        ),
-    ] {
-        if fonts.generic_families(generic).next().is_some() {
-            continue;
-        }
-        if let Some(preferred) = names.iter().find_map(|name| fonts.family_id(name)) {
-            fonts.append_generic_families(generic, std::iter::once(preferred));
-        }
-        let fallback_ids: SmallVec<[_; 4]> = fonts.generic_families(fallback).collect();
-        fonts.append_generic_families(generic, fallback_ids.into_iter());
-    }
+pub(super) fn color_face(data: &Blob<u8>, index: u32) -> bool {
+    FontRef::from_index(data.as_ref(), index).is_ok_and(|font| fallback::color_font(&font))
 }
 
 /// Identity and placement of a cached semantic text layout.
@@ -227,6 +201,7 @@ records! {
         pub synthesis: Synthesis,
         /// Typographic cap height in ems for the selected face and variation instance.
         pub cap_height_ratio: f32,
+        instance_key: FontInstanceKey,
     }
     #[derive(Default)]
     struct CachedTextLayout {
@@ -894,7 +869,7 @@ struct TextShaper {
     probe_layout: TextLayout,
     font_db_rev: u64,
     by_face: FxHashMap<u64, SmallVec<[u32; 1]>>,
-    instances: Vec<GlyphFont>,
+    instances: Arc<Vec<GlyphFont>>,
     numeric_profiles: NumericProfiles,
     short_layouts: ShortLayouts,
     ellipses: FxHashMap<FontStyleKey<'static>, Weak<TextLayout>>,
@@ -905,20 +880,21 @@ struct TextShaper {
     private_hashers: [RandomState; 2],
 }
 
+// Keep local instance hashing consistent with FontInstanceKey::from_parts.
+fn canonical_float_bits(value: f32) -> u32 {
+    if value == 0.0 {
+        0
+    } else if value.is_nan() {
+        f32::NAN.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
 impl TextShaper {
-    fn new(system_fonts: bool, short_layouts: ShortLayouts) -> Self {
-        let mut collection = Collection::new(CollectionOptions {
-            shared: false,
-            system_fonts,
-        });
-        if system_fonts {
-            install_system_ui_aliases(&mut collection);
-        }
+    fn new(fonts: FontContext, short_layouts: ShortLayouts) -> Self {
         Self {
-            fonts: FontContext {
-                collection,
-                source_cache: SourceCache::new_shared(),
-            },
+            fonts,
             scratch: LayoutContext::new(),
             dictionary_provider: None,
             probe_layout: TextLayout::new(),
@@ -929,7 +905,7 @@ impl TextShaper {
             shapes: 0,
             reshapes: None,
             by_face: FxHashMap::default(),
-            instances: Vec::new(),
+            instances: Arc::default(),
             numeric_profiles: NumericProfiles::default(),
             short_layouts,
             ellipses: FxHashMap::default(),
@@ -984,10 +960,10 @@ impl TextShaper {
             coord.hash(&mut hash);
         }
         synthesis.embolden().hash(&mut hash);
-        synthesis.skew().map(f32::to_bits).hash(&mut hash);
+        synthesis.skew().map(canonical_float_bits).hash(&mut hash);
         for (tag, value) in synthesis.variation_settings() {
             tag.hash(&mut hash);
-            (if value == 0.0 { 0 } else { value.to_bits() }).hash(&mut hash);
+            canonical_float_bits(value).hash(&mut hash);
         }
         let ids = self.by_face.entry(hash.finish()).or_default();
         if let Some(id) = ids.iter().copied().find(|&id| {
@@ -1008,15 +984,19 @@ impl TextShaper {
         let cap_height_ratio = FontRef::from_index(face.data.as_ref(), face.index)
             .ok()
             .and_then(|face| {
-                let coords = normalized_coords
-                    .iter()
-                    .copied()
-                    .map(NormalizedCoord::from_bits)
-                    .collect::<SmallVec<[NormalizedCoord; 8]>>();
+                let coords = skrifa_coords(&normalized_coords);
                 cap_height_ratio(&face, LocationRef::new(&coords))
             })
             .unwrap_or(FALLBACK_CAP_HEIGHT_RATIO);
-        self.instances.push(GlyphFont {
+        let instance_key = FontInstanceKey::from_parts(
+            face.data.data(),
+            face.index,
+            &normalized_coords,
+            synthesis.embolden(),
+            synthesis.skew(),
+        );
+        Arc::make_mut(&mut self.instances).push(GlyphFont {
+            instance_key,
             face: face.clone(),
             normalized_coords,
             synthesis,
@@ -1766,6 +1746,7 @@ struct IsolateSpans {
 /// measured metrics across layout passes. Shaped layouts retain their drawing width
 /// and positioned glyphs across measurement probes.
 pub struct TextLayoutCache {
+    database: FontDatabase,
     shaper: TextShaper,
     entries: Entries<CachedTextLayout>,
     placeholders: Entries<CachedTextLayout>,
@@ -1844,7 +1825,7 @@ impl TextLayoutCache {
     /// Loads native fonts when the `system-fonts` Cargo feature is enabled.
     #[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
     pub fn with_system_fonts() -> Self {
-        Self::with_fonts(true, DEFAULT_LAYOUT_BUDGET)
+        Self::from_font_database(FontDatabase::with_system_fonts())
     }
 
     /// Starts with the bundled Noto Sans regular face and no OS font discovery.
@@ -1860,19 +1841,26 @@ impl TextLayoutCache {
     /// A result larger than the budget is produced on demand but cannot be reused.
     /// Borrowed results can keep that layout alive until the next cache update.
     /// The budget excludes the shaper's scratch space, installed editor snapshots, and
-    /// issued font IDs, which remain resolvable for the lifetime of this cache.
+    /// issued font IDs, which remain resolvable until a set is replaced or unmounted.
     pub fn with_budget(bytes: usize) -> Self {
-        Self::with_fonts(false, bytes)
+        Self::with_font_database_and_budget(FontDatabase::new(), bytes)
     }
 
-    fn with_fonts(system_fonts: bool, bytes: usize) -> Self {
+    /// Builds a cache from the supplied sources with the default layout budget.
+    pub fn from_font_database(db: FontDatabase) -> Self {
+        Self::with_font_database_and_budget(db, DEFAULT_LAYOUT_BUDGET)
+    }
+
+    /// Builds a cache from the supplied sources with a layout budget in bytes.
+    pub fn with_font_database_and_budget(db: FontDatabase, bytes: usize) -> Self {
         let placeholder_bytes = (bytes / 16).min(MAX_PLACEHOLDER_BUDGET);
         let short_layouts = ShortLayouts::new(bytes / 16);
         let shared_budget = bytes - placeholder_bytes - short_layouts.budget();
         // Small caches prioritize keeping their few usable shaped layouts resident.
         let measure_cap = if bytes >= 256 * 1024 { bytes / 4 } else { 0 };
         Self {
-            shaper: TextShaper::new(system_fonts, short_layouts),
+            shaper: TextShaper::new(db.context(), short_layouts),
+            database: db,
             entries: Entries::new(shared_budget),
             placeholders: Entries::new(placeholder_bytes),
             measured: Entries::new(measure_cap.saturating_sub(MEASURE_SCRATCH_BUDGET)),
@@ -1897,12 +1885,21 @@ impl TextLayoutCache {
         request: &super::ParagraphShapeRequest<'_>,
         out: &mut super::ShapedParagraph,
     ) {
-        let spans: SmallVec<[LayoutSpan<'_>; 4]> = request.layout_spans().collect();
         let boxes: SmallVec<[super::InlineBox; 4]> = request.boxes().collect();
         let style = request
             .style
             .resolve(crate::Direction::Ltr, None, DEFAULT_ROOT_FONT_SIZE);
         out.map = display_map(request.text, style, &[], out.map.take());
+        let spans: SmallVec<[LayoutSpan<'_>; 4]> = request
+            .layout_spans()
+            .filter_map(|mut span| {
+                if let Some(map) = out.map.as_deref() {
+                    span.range = map.display_byte(span.range.start, parley::Affinity::Downstream)
+                        ..map.display_byte(span.range.end, parley::Affinity::Upstream);
+                }
+                (!span.range.is_empty()).then_some(span)
+            })
+            .collect();
         let source = ShapeSource {
             text: out.map.as_deref().map_or(request.text, DisplayMap::text),
             original: Some(request.text),
@@ -1913,12 +1910,11 @@ impl TextLayoutCache {
         };
         self.shaper
             .build_source(&mut out.layout, source, style, request.scale_factor);
-        out.install(
-            request,
-            self.font_scope(),
-            self.dictionary_revision,
-            |run| self.shaper.intern(run),
-        );
+        out.install(request, self);
+    }
+
+    pub(super) fn intern_paragraph_font(&mut self, run: &Run<'_, Brush>) -> u32 {
+        self.shaper.intern(run)
     }
 
     fn entry_budget(&self) -> usize {
@@ -1940,9 +1936,7 @@ impl TextLayoutCache {
     /// Releases cached metrics, shapes, and glyph runs while preserving the font collection,
     /// issued font IDs, dictionary provider, and tree text inputs.
     pub fn clear(&mut self) {
-        self.entries.clear();
-        self.placeholders.clear();
-        self.caret_edges = Vec::new();
+        self.clear_entries();
         self.clear_measured();
         self.shaper.clear_layouts();
     }
@@ -1972,6 +1966,12 @@ impl TextLayoutCache {
         self.dictionary_revision += 1;
         self.clear();
         self.bump_font_revision();
+    }
+
+    fn clear_entries(&mut self) {
+        self.entries.clear();
+        self.placeholders.clear();
+        self.caret_edges = Vec::new();
     }
 
     fn clear_measured(&mut self) {
@@ -2120,46 +2120,102 @@ impl TextLayoutCache {
 
     /// Copies and registers fonts as UI, sans-serif, and monospace fallbacks.
     pub fn register_font_bytes(&mut self, bytes: &[u8]) -> usize {
-        self.register_font_blob(Blob::new(Arc::new(bytes.to_vec())))
+        self.register_font_blob(copy_blob(bytes))
     }
 
     /// Registers shared font data after existing generic families and returns the accepted face count.
     pub fn register_font_blob(&mut self, data: Blob<u8>) -> usize {
-        let fonts = &mut self.shaper.fonts.collection;
-        let registered = fonts.register_fonts(data.clone(), None);
-        let count = registered.iter().map(|(_, faces)| faces.len()).sum();
-        if count == 0 {
-            return 0;
+        let count = self
+            .database
+            .register_blob(&mut self.shaper.fonts.collection, data);
+        if count != 0 {
+            self.bump_font_revision();
         }
-        for generic in FALLBACK_GENERICS {
-            let mut families = SmallVec::<[_; 4]>::new();
-            for id in fonts
-                .generic_families(generic)
-                .chain(registered.iter().map(|(id, _)| *id))
-            {
-                if !families.contains(&id) {
-                    families.push(id);
-                }
-            }
-            fonts.set_generic_families(generic, families.into_iter());
-        }
-        let mut color_families: SmallVec<[_; 4]> =
-            fonts.generic_families(GenericFamily::Emoji).collect();
-        for (family, faces) in registered {
-            if !color_families.contains(&family)
-                && faces.iter().any(|face| {
-                    FontRef::from_index(data.as_ref(), face.index())
-                        .is_ok_and(|font| fallback::color_font(&font))
-                })
-            {
-                color_families.push(family);
-            }
-        }
-        if !color_families.is_empty() {
-            fonts.set_generic_families(GenericFamily::Emoji, color_families.into_iter());
-        }
-        self.bump_font_revision();
         count
+    }
+
+    /// Registers only the requested face, sharing a standalone SFNT without copying it.
+    pub fn register_font_face(
+        &mut self,
+        data: Blob<u8>,
+        face_index: u32,
+    ) -> Result<RegisteredFontFace, FontRegistrationError> {
+        self.register_standalone(
+            single_face(data, face_index, std::convert::identity)?,
+            face_index,
+        )
+    }
+
+    /// Copies and registers only the requested face of a collection or standalone font.
+    pub fn register_font_face_bytes(
+        &mut self,
+        bytes: &[u8],
+        face_index: u32,
+    ) -> Result<RegisteredFontFace, FontRegistrationError> {
+        self.register_standalone(single_face(bytes, face_index, copy_blob)?, face_index)
+    }
+
+    fn register_standalone(
+        &mut self,
+        data: Blob<u8>,
+        face_index: u32,
+    ) -> Result<RegisteredFontFace, FontRegistrationError> {
+        let face =
+            self.database
+                .register_face(&mut self.shaper.fonts.collection, data, face_index)?;
+        self.bump_font_revision();
+        Ok(face)
+    }
+
+    /// Returns the persistent font sources used when rebuilding the collection.
+    pub fn font_database(&self) -> &FontDatabase {
+        &self.database
+    }
+
+    /// Captures the current scope and all issued instances with one shared reference.
+    /// Capture after shaping or extracting every draw list this snapshot will resolve.
+    /// Later instances can share the same scope without being present in this snapshot.
+    pub fn font_snapshot(&self) -> FontSnapshot {
+        FontSnapshot::new(self.font_scope(), &self.shaper.instances)
+    }
+
+    /// Registers additional fonts without disturbing previously issued IDs.
+    /// Sets with no accepted faces still get a handle and leave the revision unchanged.
+    pub fn mount_font_set(&mut self, set: FontSet) -> FontSetId {
+        let count = set.install(&mut self.shaper.fonts.collection);
+        let id = self.database.mount_font_set(set);
+        if count != 0 {
+            self.bump_font_revision();
+        }
+        id
+    }
+
+    /// Replaces a live mount, rotating local IDs. Old snapshots remain usable.
+    pub fn replace_font_set(&mut self, id: FontSetId, set: FontSet) -> bool {
+        if !self.database.replace_font_set(id, set) {
+            return false;
+        }
+        self.rebuild_fonts();
+        true
+    }
+
+    /// Unloads a live mount. In-flight work can keep its previous snapshot.
+    pub fn unmount_font_set(&mut self, id: FontSetId) -> bool {
+        if !self.database.unmount_font_set(id) {
+            return false;
+        }
+        self.rebuild_fonts();
+        true
+    }
+
+    fn rebuild_fonts(&mut self) {
+        // Collection, source cache, layout scratch and issued IDs all pin blobs independently.
+        self.shaper.fonts = self.database.context();
+        self.shaper.scratch = LayoutContext::new();
+        self.shaper.instances = Arc::default();
+        self.shaper.by_face = FxHashMap::default();
+        self.clear_entries();
+        self.bump_font_revision();
     }
 
     fn geometry(
@@ -2748,6 +2804,7 @@ impl TextLayoutCache {
         /// dictionary provider change.
         pub fn font_db_rev(&self) -> u64 = self.shaper.font_db_rev;
         /// Returns the font namespace and revision needed to interpret this cache's glyph keys.
+        /// Interning more instances preserves this scope. Capture a fresh snapshot after extraction.
         pub fn font_scope(&self) -> FontScope = FontScope { namespace: self.font_namespace, revision: self.shaper.font_db_rev };
         /// Resolves a font id issued by this cache for glyph rasterization.
         pub fn font(&self, font_id: u32) -> Option<&GlyphFont> = self.shaper.instances.get(font_id as usize);
@@ -2759,7 +2816,8 @@ impl TextLayoutCache {
             self.sync_entry_budget();
         };
         /// Accesses the font database for registration and fallback configuration.
-        /// Existing layouts are invalidated on their next use.
+        /// Existing layouts are invalidated on their next use. Direct collection edits
+        /// are transient and cannot be replayed when a set is replaced or unmounted.
         pub fn font_collection_mut(&mut self) -> &mut Collection = {
             self.clear_measured();
             self.shaper.invalidate_font_sources();
@@ -3954,16 +4012,30 @@ fn visible_glyphs(
     })
 }
 
+impl GlyphFont {
+    /// Stable content identity of the instance at interning time.
+    /// Mutating the public fields of a clone does not recompute this key.
+    pub fn instance_key(&self) -> FontInstanceKey {
+        self.instance_key
+    }
+
+    pub(super) fn source(&self) -> FontSource<'_> {
+        FontSource {
+            data: self.face.data.data(),
+            index: self.face.index,
+            normalized_coords: &self.normalized_coords,
+            embolden: self.synthesis.embolden(),
+            skew_degrees: self.synthesis.skew(),
+        }
+    }
+}
+
 impl FontResolver for TextLayoutCache {
     fn resolve_font(&self, id: u32) -> Option<FontSource<'_>> {
-        let font = self.font(id)?;
-        Some(FontSource {
-            data: font.face.data.data(),
-            index: font.face.index,
-            normalized_coords: &font.normalized_coords,
-            embolden: font.synthesis.embolden(),
-            skew_degrees: font.synthesis.skew(),
-        })
+        self.font(id).map(GlyphFont::source)
+    }
+    fn resolve_font_key(&self, id: u32) -> Option<FontInstanceKey> {
+        self.font(id).map(GlyphFont::instance_key)
     }
 }
 
@@ -3974,6 +4046,16 @@ mod tests {
         NodeKind, NodeStyle,
         paint::{PaintCache, extract_draw_list},
     };
+
+    #[test]
+    fn instance_hash_canonicalizes_signed_zero_and_nan_payloads() {
+        assert_eq!(canonical_float_bits(-0.), canonical_float_bits(0.));
+        assert_eq!(
+            canonical_float_bits(f32::from_bits(0xffc0_0123)),
+            f32::NAN.to_bits()
+        );
+        assert_eq!(canonical_float_bits(-12.5), (-12.5f32).to_bits());
+    }
 
     // The Inter numeric glyph subset retains its variable axes and OpenType features.
     fn inter_variable_font() -> Vec<u8> {
