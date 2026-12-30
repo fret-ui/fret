@@ -23,7 +23,7 @@ impl GlyphDistance {
     pub fn raster(self, raster: GlyphRaster, size_px_q4: u16) -> Option<GlyphRaster> {
         const PPEM: f32 = 48.0;
         let ppem = match self {
-            Self::World => PPEM * raster.scale.clamp(1.0, 4.0),
+            Self::World => (PPEM * raster.scale.max(1.0)).min(64.0),
             Self::Transformed => PPEM,
             Self::Upright if size_px_q4 > (MAX_MASK_EXTENT as u16) * 16 => PPEM,
             Self::Upright
@@ -242,6 +242,27 @@ fn subpixel(position: f32) -> (f32, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn world_distance_raster_caps_bake_density() {
+        for (scale, expected) in [
+            (0.5, 48.0),
+            (1.0, 48.0),
+            (1.25, 60.0),
+            (2.0, 64.0),
+            (4.0, 64.0),
+        ] {
+            let raster = GlyphRaster {
+                scale,
+                zoom: 1.0,
+                offset: [0.0; 2],
+                snap: true,
+            };
+            let nominal = GlyphDistance::World.raster(raster, 16 * 16).unwrap();
+            assert_eq!(nominal.zoom * 16.0, expected);
+            assert!(!nominal.snap);
+        }
+    }
 
     #[test]
     fn quarter_pixel_binning_carries_across_the_integer_origin() {

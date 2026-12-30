@@ -46,7 +46,10 @@ pub use draw_list::{
     MaterialPayloadError, QuadDecorationId, QuadPaint, QuadPaintId, ResolvedDrawCmd, SnapMode,
     TexturePaint, TexturePaintId, TransformId, next_font_namespace,
 };
-pub use font::{FontResolver, FontSource, font_resolver};
+pub use font::{FontInstanceKey, FontResolver, FontSource, font_resolver};
+pub use glyph::{
+    GammaParams, GlyphMaskMeta, GlyphPaintId, GlyphPaintRecord, GlyphRunFlags, TextRenderMode,
+};
 pub use homography::Homography2d;
 pub use icon::{
     Icon, IconId, IconMaskIdentity, IconPath, IconStyle, StrokeLineCap, StrokeLineJoin,
@@ -63,11 +66,13 @@ pub use profile::{
     NoopProfiler, ProfileEvent, ProfileGuard, ProfileSpan, ProfilerSink, RecordingProfiler,
 };
 pub use quad_shader::{
-    FRAME_SHADER_PRELUDE, MaterialAdmissionError, MaterialAdmissionPolicy,
+    FRAME_SHADER_PRELUDE, GLYPH_SHADER_PRELUDE, MaterialAdmissionError, MaterialAdmissionPolicy,
     MaterialAdmissionReceipt, MaterialBindingKind, MaterialBindingReflection,
-    MaterialPayloadFieldReflection, MaterialShaderDigest, MaterialShaderReflection,
-    QUAD_SHADER_PRELUDE, ShaderComposeError, ShaderComposer, ShaderFeatureFlags,
-    ShaderModuleSource, admit_material_wesl, admit_material_wgsl, custom_material_wgsl_source,
+    MaterialBindingSummary, MaterialPayloadFieldReflection, MaterialShaderDigest,
+    MaterialShaderReflection, QUAD_SHADER_PRELUDE, ShaderComposeError, ShaderComposer,
+    ShaderFeatureFlags, ShaderModuleSource, admit_glyph_material_wesl, admit_glyph_material_wgsl,
+    admit_material_wesl, admit_material_wgsl, custom_glyph_material_wgsl_source,
+    custom_material_wgsl_source,
 };
 pub use sprite::{
     AlphaHitMask, AxisStretchMode, NineSliceStyle, SpriteRadialFill, linear_region_uv,

@@ -397,7 +397,8 @@ fn fret_dither_sdr(color: vec4<f32>, position: vec2<f32>) -> vec4<f32> {
 );
 
 /// WGSL ABI for custom materials. Prefix this to the shader or import its definitions with WESL.
-/// Fret owns group 0. The material may use groups 1 through 3. The trailing members of
+/// Fret owns group 0. The material may use groups 1 through 3 on the portable tier or
+/// 1 through 7 on the native tier, subject to host limits. The trailing members of
 /// `FretGlobals` are reserved. `fret_quad_vertex` emits a counterclockwise triangle strip
 /// for screen overlays and for world-space panels viewed from their local positive Z side.
 /// Call `fret_clip_coverage(input, item.clip)` with the instance's clip handle before divergent
@@ -432,6 +433,36 @@ fn fret_material_payload_vec4(item: FretMaterialInstance, i: u32) -> vec4<f32> {
 }
 "
 );
+
+/// The host calls `fret_apply_glyph_material` with sampled input and four
+/// zero-padded slots from the run's material payload. The wrapper initializes `fret_glyph_payload` before calling
+/// the authored WGSL function `fn fret_glyph_material(input: GlyphMaterialInput) -> vec4<f32>`.
+pub const GLYPH_SHADER_PRELUDE: &str = r"
+struct GlyphMaterialInput {
+    glyph_uv: vec2<f32>,
+    run_uv: vec2<f32>,
+    screen_position: vec2<f32>,
+    color: vec4<f32>,
+    coverage: f32,
+    signed_distance: f32,
+    glyph_index: u32,
+    cluster_index: u32,
+    glyph_count: u32,
+    cluster_count: u32,
+    time: f32,
+    flags: u32,
+}
+
+// Private to this invocation. The renderer passes four zero-padded payload slots.
+var<private> fret_glyph_payload: array<vec4<u32>, 4>;
+fn fret_glyph_payload_vec4(index: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(fret_glyph_payload[min(index, 3u)]);
+}
+fn fret_apply_glyph_material(input: GlyphMaterialInput, payload: array<vec4<u32>, 4>) -> vec4<f32> {
+    fret_glyph_payload = payload;
+    return fret_glyph_material(input);
+}
+";
 
 const PRELUDE_MODULE: &str = "fret::prelude";
 const FRAME_MODULE: &str = "fret::frame";
@@ -572,7 +603,7 @@ impl<'a> ShaderComposer<'a> {
         entry: &str,
         features: ShaderFeatureFlags<'_>,
     ) -> Result<String, ShaderComposeError> {
-        self.compose_source(entry, features, true)
+        self.compose_source(entry, features, true, QUAD_SHADER_PRELUDE)
     }
 
     fn compose_source(
@@ -580,9 +611,10 @@ impl<'a> ShaderComposer<'a> {
         entry: &str,
         features: ShaderFeatureFlags<'_>,
         emit_preludes: bool,
+        prelude: &'static str,
     ) -> Result<String, ShaderComposeError> {
         let mut sources = BTreeMap::from([
-            (PRELUDE_MODULE, QUAD_SHADER_PRELUDE),
+            (PRELUDE_MODULE, prelude),
             (FRAME_MODULE, FRAME_SHADER_PRELUDE),
         ]);
         for module in self.modules {
@@ -1062,7 +1094,8 @@ fn shader_whitespace(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\u{200e}' | '\u{200f}') || shader_line_break(ch)
 }
 
-const MAX_MATERIAL_GROUP: u32 = 3;
+const MAX_PORTABLE_MATERIAL_GROUP: u32 = 3;
+const MAX_NATIVE_MATERIAL_GROUP: u32 = 7;
 const PAYLOAD_WORD_BYTES: usize = 4;
 const PAYLOAD_SLOT_BYTES: usize = 4 * PAYLOAD_WORD_BYTES;
 const MAX_PAYLOAD_BYTES: usize = 4 * PAYLOAD_SLOT_BYTES;
@@ -1106,6 +1139,10 @@ impl fmt::Display for MaterialShaderDigest {
 /// Limits for admitting authored material source before backend compilation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MaterialAdmissionPolicy {
+    max_group: u32,
+    allow_binding_arrays: bool,
+    allow_f16: bool,
+    allow_subgroups: bool,
     max_source_bytes: usize,
     max_module_count: usize,
     max_extra_bind_groups: u32,
@@ -1123,11 +1160,34 @@ pub struct MaterialAdmissionPolicy {
 
 impl Default for MaterialAdmissionPolicy {
     fn default() -> Self {
-        Self::with_resource_permissions(false, false, false)
+        Self::portable()
     }
 }
 
 impl MaterialAdmissionPolicy {
+    /// WebGPU baseline with four total groups and no optional shader features.
+    pub const fn portable() -> Self {
+        Self::with_resource_permissions(false, false, false)
+    }
+
+    /// Opt-in upper bounds for native hosts with up to eight total groups.
+    /// Hosts must intersect these permissions with enabled device capabilities.
+    pub const fn native() -> Self {
+        Self {
+            max_group: MAX_NATIVE_MATERIAL_GROUP,
+            max_extra_bind_groups: MAX_NATIVE_MATERIAL_GROUP,
+            max_bindings_per_group: 16,
+            max_texture_bindings: 16,
+            max_sampler_bindings: 16,
+            max_storage_buffer_bindings: 8,
+            max_uniform_buffer_bindings: 12,
+            allow_binding_arrays: true,
+            allow_f16: true,
+            allow_subgroups: true,
+            ..Self::portable()
+        }
+    }
+
     /// Creates a host policy with default budgets and explicit permissions for storage
     /// textures, writable storage buffers, and atomics, in that order.
     pub const fn with_resource_permissions(
@@ -1138,7 +1198,11 @@ impl MaterialAdmissionPolicy {
         Self {
             max_source_bytes: 65_536,
             max_module_count: 16,
-            max_extra_bind_groups: MAX_MATERIAL_GROUP,
+            max_group: MAX_PORTABLE_MATERIAL_GROUP,
+            max_extra_bind_groups: MAX_PORTABLE_MATERIAL_GROUP,
+            allow_binding_arrays: false,
+            allow_f16: false,
+            allow_subgroups: false,
             max_bindings_per_group: 8,
             max_texture_bindings: 4,
             max_sampler_bindings: 4,
@@ -1166,6 +1230,10 @@ impl MaterialAdmissionPolicy {
             .with_max_uniform_buffer_bindings(other.max_uniform_buffer_bindings)
             .with_max_payload_bytes(other.max_payload_bytes)
             .with_max_statement_complexity(other.max_statement_complexity);
+        policy.max_group = policy.max_group.min(other.max_group);
+        policy.allow_binding_arrays &= other.allow_binding_arrays;
+        policy.allow_f16 &= other.allow_f16;
+        policy.allow_subgroups &= other.allow_subgroups;
         policy.allow_storage_textures &= other.allow_storage_textures;
         policy.allow_read_write_storage &= other.allow_read_write_storage;
         policy.allow_atomics &= other.allow_atomics;
@@ -1196,12 +1264,12 @@ impl MaterialAdmissionPolicy {
         self
     }
 
-    /// Returns the highest material-owned bind group allowed by the policy.
+    /// Returns the layout budget after reserved groups, further limited by the ABI.
     pub const fn max_extra_bind_groups(&self) -> u32 {
         self.max_extra_bind_groups
     }
 
-    /// Reduces the material bind group limit within the ABI range of zero to three.
+    /// Reduces the number of available material groups within this tier.
     #[must_use]
     pub fn with_max_extra_bind_groups(mut self, limit: u32) -> Self {
         self.max_extra_bind_groups = self.max_extra_bind_groups.min(limit);
@@ -1292,6 +1360,42 @@ impl MaterialAdmissionPolicy {
         self
     }
 
+    /// Returns whether the host permits resource binding arrays.
+    pub const fn allow_binding_arrays(&self) -> bool {
+        self.allow_binding_arrays
+    }
+
+    /// Disables resource binding arrays when false. A previous restriction cannot be lifted.
+    #[must_use]
+    pub const fn with_allow_binding_arrays(mut self, allowed: bool) -> Self {
+        self.allow_binding_arrays &= allowed;
+        self
+    }
+
+    /// Returns whether the host permits the f16 extension.
+    pub const fn allow_f16(&self) -> bool {
+        self.allow_f16
+    }
+
+    /// Disables the f16 extension when false. A previous restriction cannot be lifted.
+    #[must_use]
+    pub const fn with_allow_f16(mut self, allowed: bool) -> Self {
+        self.allow_f16 &= allowed;
+        self
+    }
+
+    /// Returns whether the host permits the subgroups extension.
+    pub const fn allow_subgroups(&self) -> bool {
+        self.allow_subgroups
+    }
+
+    /// Disables the subgroups extension when false. A previous restriction cannot be lifted.
+    #[must_use]
+    pub const fn with_allow_subgroups(mut self, allowed: bool) -> Self {
+        self.allow_subgroups &= allowed;
+        self
+    }
+
     /// Returns whether the host permits storage textures.
     pub const fn allow_storage_textures(&self) -> bool {
         self.allow_storage_textures
@@ -1323,6 +1427,28 @@ pub enum MaterialBindingKind {
     StorageTexture,
     /// A regular or comparison sampler.
     Sampler,
+    /// A fixed-size array of texture bindings.
+    TextureBindingArray,
+    /// A fixed-size array of regular or comparison sampler bindings.
+    SamplerBindingArray,
+}
+
+/// Reflected resource type and array cardinality of one binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaterialBindingSummary {
+    kind: MaterialBindingKind,
+    array_len: Option<u32>,
+}
+
+impl MaterialBindingSummary {
+    /// Resource type including binding arrays.
+    pub const fn kind(self) -> MaterialBindingKind {
+        self.kind
+    }
+    /// Fixed element count for an array or None for an individual binding.
+    pub const fn array_len(self) -> Option<u32> {
+        self.array_len
+    }
 }
 
 /// One binding declared by an authored shader.
@@ -1330,7 +1456,7 @@ pub enum MaterialBindingKind {
 pub struct MaterialBindingReflection {
     group: u32,
     binding: u32,
-    kind: MaterialBindingKind,
+    summary: MaterialBindingSummary,
     name: String,
 }
 
@@ -1347,7 +1473,12 @@ impl MaterialBindingReflection {
 
     /// Returns the resource kind of the binding.
     pub const fn kind(&self) -> MaterialBindingKind {
-        self.kind
+        self.summary.kind
+    }
+
+    /// Returns the binding type and its reflected array length.
+    pub const fn summary(&self) -> MaterialBindingSummary {
+        self.summary
     }
 
     /// Returns the WGSL variable name.
@@ -1409,12 +1540,12 @@ impl MaterialShaderReflection {
         self.digest
     }
 
-    /// Returns the selected vertex entry point name.
+    /// Returns the selected vertex entry name, empty for managed glyph materials.
     pub fn vertex_entry(&self) -> &str {
         &self.vertex_entry
     }
 
-    /// Returns the selected fragment entry point name.
+    /// Returns the selected fragment entry name or managed glyph function.
     pub fn fragment_entry(&self) -> &str {
         &self.fragment_entry
     }
@@ -1429,12 +1560,12 @@ impl MaterialShaderReflection {
         &self.payload_fields
     }
 
-    /// Returns the number of layout positions needed after Fret's group zero.
+    /// Returns the number of layout positions needed after the reserved groups.
     pub const fn extra_bind_group_count(&self) -> u32 {
         self.extra_bind_group_count
     }
 
-    /// Returns the number of sampled and storage texture bindings.
+    /// Returns the number of texture resources, counting individual array elements.
     pub const fn texture_binding_count(&self) -> u32 {
         self.texture_binding_count
     }
@@ -1501,6 +1632,11 @@ pub enum MaterialAdmissionError {
         /// Binding index declared in group zero.
         binding: u32,
     },
+    /// The glyph atlas is owned exclusively by the renderer.
+    ForbiddenGlyphAtlasDeclaration {
+        /// Authored binding index in group one.
+        binding: u32,
+    },
     /// The shader or its supplied layouts exceed the highest permitted bind group.
     BindGroupOutOfRange {
         /// Material bind group index outside the supported range.
@@ -1533,6 +1669,12 @@ pub enum MaterialAdmissionError {
         /// Allowed number of bindings for this kind.
         limit: u32,
     },
+    /// A resource array is not permitted by the host.
+    BindingArraysDisallowed,
+    /// A shader extension is unknown or disabled by the host.
+    ExtensionDisallowed(String),
+    /// A managed glyph shader refers to an identifier reserved by the renderer.
+    ReservedGlyphIdentifier(String),
     /// The shader declares a storage texture without host permission.
     StorageTexturesDisallowed,
     /// The shader declares a writable storage buffer without host permission.
@@ -1591,6 +1733,10 @@ impl fmt::Display for MaterialAdmissionError {
                     "material binding {binding} uses reserved group 0"
                 )
             }
+            Self::ForbiddenGlyphAtlasDeclaration { binding } => write!(
+                formatter,
+                "material binding {binding} uses reserved glyph atlas group 1"
+            ),
             Self::BindGroupOutOfRange { group, max_group } => {
                 write!(formatter, "material bind group {group} exceeds {max_group}")
             }
@@ -1615,6 +1761,16 @@ impl fmt::Display for MaterialAdmissionError {
             } => write!(
                 formatter,
                 "material has {count} {resource} bindings, limit is {limit}"
+            ),
+            Self::BindingArraysDisallowed => {
+                formatter.write_str("material binding arrays are disabled")
+            }
+            Self::ExtensionDisallowed(name) => {
+                write!(formatter, "material extension {name} is not allowed")
+            }
+            Self::ReservedGlyphIdentifier(name) => write!(
+                formatter,
+                "glyph identifier {name} is reserved by the renderer"
             ),
             Self::StorageTexturesDisallowed => {
                 formatter.write_str("material storage textures are disabled")
@@ -1763,9 +1919,74 @@ impl MaterialAdmissionReceipt {
     }
 }
 
+#[derive(Clone, Copy)]
+struct MaterialAbi<'a> {
+    vertex_entry: &'a str,
+    fragment_entry: &'a str,
+    reserved_groups: u32,
+    prelude: &'static str,
+}
+
+impl<'a> MaterialAbi<'a> {
+    const GLYPH: Self = Self {
+        vertex_entry: "",
+        fragment_entry: "fret_glyph_material",
+        reserved_groups: 2,
+        prelude: GLYPH_SHADER_PRELUDE,
+    };
+
+    fn quad(vertex_entry: &'a str, fragment_entry: &'a str) -> Self {
+        Self {
+            vertex_entry,
+            fragment_entry,
+            reserved_groups: 1,
+            prelude: QUAD_SHADER_PRELUDE,
+        }
+    }
+}
+
+/// Reflects a managed glyph function. Authors can use groups 2 through 3
+/// on the portable tier and 2 through 7 on the native tier, subject to policy.
+pub fn admit_glyph_material_wgsl(
+    source: &str,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<MaterialShaderReflection, MaterialAdmissionError> {
+    Ok(reflect_wgsl(source, MaterialAbi::GLYPH, policy)?.reflection)
+}
+
+/// Admits WGSL and inserts the glyph input declaration after leading directives.
+pub fn custom_glyph_material_wgsl_source(
+    source: &str,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<(String, MaterialShaderReflection), MaterialAdmissionError> {
+    Ok(reflect_wgsl(source, MaterialAbi::GLYPH, policy)?.assemble(source))
+}
+
+/// Links and admits a managed glyph material. The fret::prelude module exposes
+/// the glyph input declaration without any atlas bindings.
+pub fn admit_glyph_material_wesl(
+    modules: &[ShaderModuleSource<'_>],
+    entry_module: &str,
+    features: ShaderFeatureFlags<'_>,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<(String, MaterialShaderReflection), MaterialAdmissionError> {
+    reflect_wesl(modules, entry_module, features, MaterialAbi::GLYPH, policy)
+}
+
+fn reflect_wgsl(
+    source: &str,
+    abi: MaterialAbi<'_>,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<ReflectedMaterialSource, MaterialAdmissionError> {
+    check_material_module_count(1, policy)?;
+    check_material_source_bytes(source.len(), policy)?;
+    reflect_material_source(source, abi, source.len(), policy)
+}
+
 /// Reflects an authored WGSL material against the policy before backend compilation.
-/// Binding coordinates must be nonnegative integer literals. Authored bindings use individual
-/// resources. An optional @payload(name, offset_bytes, size_bytes) attribute on a module
+/// Binding coordinates must be nonnegative integer literals. When the policy permits
+/// texture or sampler binding arrays, each element counts toward the resource budget.
+/// An optional @payload(name, offset_bytes, size_bytes) attribute on a module
 /// declaration reflects a named range of four-byte-aligned instance payload words.
 pub fn admit_material_wgsl(
     source: &str,
@@ -1773,12 +1994,12 @@ pub fn admit_material_wgsl(
     fragment_entry: &str,
     policy: &MaterialAdmissionPolicy,
 ) -> Result<MaterialShaderReflection, MaterialAdmissionError> {
-    check_material_module_count(1, policy)?;
-    check_material_source_bytes(source.len(), policy)?;
-    Ok(
-        reflect_material_source(source, vertex_entry, fragment_entry, source.len(), policy)?
-            .reflection,
-    )
+    Ok(reflect_wgsl(
+        source,
+        MaterialAbi::quad(vertex_entry, fragment_entry),
+        policy,
+    )?
+    .reflection)
 }
 
 /// Admits authored WGSL and assembles the module for backend compilation.
@@ -1790,11 +2011,12 @@ pub fn custom_material_wgsl_source(
     fragment_entry: &str,
     policy: &MaterialAdmissionPolicy,
 ) -> Result<(String, MaterialShaderReflection), MaterialAdmissionError> {
-    check_material_module_count(1, policy)?;
-    check_material_source_bytes(source.len(), policy)?;
-    let material =
-        reflect_material_source(source, vertex_entry, fragment_entry, source.len(), policy)?;
-    Ok(material.assemble(source))
+    Ok(reflect_wgsl(
+        source,
+        MaterialAbi::quad(vertex_entry, fragment_entry),
+        policy,
+    )?
+    .assemble(source))
 }
 
 /// Links WESL modules, reflects the selected authored declarations, and returns WGSL
@@ -1808,19 +2030,30 @@ pub fn admit_material_wesl(
     fragment_entry: &str,
     policy: &MaterialAdmissionPolicy,
 ) -> Result<(String, MaterialShaderReflection), MaterialAdmissionError> {
+    reflect_wesl(
+        modules,
+        entry_module,
+        features,
+        MaterialAbi::quad(vertex_entry, fragment_entry),
+        policy,
+    )
+}
+
+fn reflect_wesl(
+    modules: &[ShaderModuleSource<'_>],
+    entry_module: &str,
+    features: ShaderFeatureFlags<'_>,
+    abi: MaterialAbi<'_>,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<(String, MaterialShaderReflection), MaterialAdmissionError> {
     check_material_module_count(modules.len(), policy)?;
     let source_bytes = modules.iter().fold(0_usize, |bytes, module| {
         bytes.saturating_add(module.source.len())
     });
     check_material_source_bytes(source_bytes, policy)?;
-    let authored = ShaderComposer::new(modules).compose_source(entry_module, features, false)?;
-    let material = reflect_material_source(
-        &authored,
-        vertex_entry,
-        fragment_entry,
-        source_bytes,
-        policy,
-    )?;
+    let authored =
+        ShaderComposer::new(modules).compose_source(entry_module, features, false, abi.prelude)?;
+    let material = reflect_material_source(&authored, abi, source_bytes, policy)?;
     Ok(material.assemble(&authored))
 }
 
@@ -1862,6 +2095,7 @@ fn material_syntax(token: ShaderToken<'_>, expected: &'static str) -> MaterialAd
 }
 
 struct ReflectedMaterialSource {
+    prelude: &'static str,
     reflection: MaterialShaderReflection,
     directive_end: usize,
     payload_attributes: Vec<Range<usize>>,
@@ -1869,7 +2103,7 @@ struct ReflectedMaterialSource {
 
 impl ReflectedMaterialSource {
     fn assemble(self, source: &str) -> (String, MaterialShaderReflection) {
-        let mut shader = String::with_capacity(source.len() + QUAD_SHADER_PRELUDE.len());
+        let mut shader = String::with_capacity(source.len() + self.prelude.len());
         let mut prelude_at = self.directive_end;
         let mut cursor = 0;
         for attribute in self.payload_attributes {
@@ -1881,7 +2115,7 @@ impl ReflectedMaterialSource {
             cursor = attribute.end;
         }
         shader.push_str(&source[cursor..]);
-        shader.insert_str(prelude_at, QUAD_SHADER_PRELUDE);
+        shader.insert_str(prelude_at, self.prelude);
         (shader, self.reflection)
     }
 }
@@ -1900,24 +2134,80 @@ struct ParsedMaterialItem<'a> {
     is_fragment_entry: bool,
 }
 
+fn glyph_signature(tokens: &[ShaderToken<'_>]) -> bool {
+    let mut signature = tokens
+        .iter()
+        .take_while(|token| token.text != "{")
+        .map(|token| token.text)
+        .skip(3)
+        .peekable();
+    if !signature
+        .next()
+        .and_then(|name| name.chars().next())
+        .is_some_and(shader_identifier_start)
+        || signature.next() != Some(":")
+        || signature.next() != Some("GlyphMaterialInput")
+    {
+        return false;
+    }
+    signature.next_if_eq(&",");
+    if signature.next() != Some(")")
+        || signature.next() != Some("-")
+        || signature.next() != Some(">")
+    {
+        return false;
+    }
+    signature.clone().eq(["vec4", "<", "f32", ">"]) || signature.eq(["vec4f"])
+}
+
 fn reflect_material_source(
     source: &str,
-    vertex_entry: &str,
-    fragment_entry: &str,
+    abi: MaterialAbi<'_>,
     source_bytes: usize,
     policy: &MaterialAdmissionPolicy,
 ) -> Result<ReflectedMaterialSource, MaterialAdmissionError> {
+    let MaterialAbi {
+        vertex_entry,
+        fragment_entry,
+        reserved_groups,
+        prelude,
+    } = abi;
+    let glyph = reserved_groups == MaterialAbi::GLYPH.reserved_groups;
+    let max_group = policy.max_group.min(
+        reserved_groups
+            .saturating_sub(1)
+            .saturating_add(policy.max_extra_bind_groups),
+    );
     let mut parser = ShaderParser::new(MATERIAL_SOURCE, source)?;
+    for token in &parser.tokens {
+        let name = token.text;
+        if glyph
+            && (matches!(
+                name,
+                "atlas"
+                    | "distance_atlas"
+                    | "atlas_sampler"
+                    | "vs_main"
+                    | "fs_main"
+                    | "fs_distance"
+            ) || name.starts_with("fret_")
+                && !matches!(name, "fret_glyph_material" | "fret_glyph_payload_vec4"))
+        {
+            return Err(MaterialAdmissionError::ReservedGlyphIdentifier(name.into()));
+        }
+        if name == "binding_array" && !policy.allow_binding_arrays() {
+            return Err(MaterialAdmissionError::BindingArraysDisallowed);
+        }
+    }
     let mut pending_bindings = BTreeMap::new();
-    let mut aliases = BTreeMap::new();
     let mut parsed_items = Vec::new();
-    let mut group_counts = [0; MAX_MATERIAL_GROUP as usize];
+    let mut group_counts = [0; MAX_NATIVE_MATERIAL_GROUP as usize];
     let mut payload_fields = Vec::new();
     let mut payload_attributes = Vec::new();
     let mut usage = MaterialShaderUsage::default();
     let mut leading_directives = true;
     let mut directive_end = 0;
-    let mut found_vertex = false;
+    let mut found_vertex = glyph;
     let mut found_fragment = false;
 
     while parser.peek().is_some() {
@@ -1932,6 +2222,12 @@ fn reflect_material_source(
             let token = parser.tokens[start + 1];
             let args = &parser.tokens[args];
             match name {
+                "vertex" | "fragment" | "compute" if glyph => {
+                    return Err(material_syntax(
+                        token,
+                        "a managed glyph function without a shader stage",
+                    ));
+                }
                 "vertex" => attrs.vertex = parser.cursor == start + 2,
                 "fragment" => attrs.fragment = parser.cursor == start + 2,
                 "group" | "binding" => {
@@ -1969,23 +2265,63 @@ fn reflect_material_source(
         let item = parser.declaration(parser.cursor)?;
         let tokens = &parser.tokens[item.tokens.clone()];
         let kind = tokens[0];
+        if kind.text == "enable" {
+            let args = trim_token_comma(&tokens[1..tokens.len() - 1]);
+            if args.len().is_multiple_of(2) {
+                return Err(material_syntax(
+                    kind,
+                    "a comma-separated list of shader extensions",
+                ));
+            }
+            for (i, &arg) in args.iter().enumerate() {
+                if i % 2 == 1 {
+                    if arg.text != "," {
+                        return Err(material_syntax(arg, "a comma between shader extensions"));
+                    }
+                    continue;
+                }
+                match arg.text {
+                    "f16" if policy.allow_f16() => {}
+                    "subgroups" if policy.allow_subgroups() => {}
+                    extension => {
+                        return Err(MaterialAdmissionError::ExtensionDisallowed(
+                            extension.into(),
+                        ));
+                    }
+                }
+            }
+        }
         leading_directives &= item.directive;
         if leading_directives {
             directive_end = tokens.last().map_or(directive_end, |token| token.end());
         }
         let mut is_fragment_entry = false;
         if let Some(name) = item.symbol {
-            if kind.text == "fn" && tokens.get(2).is_some_and(|token| token.text == "(") {
+            if glyph && matches!(name, "GlyphMaterialInput" | "fret_glyph_payload_vec4") {
+                return Err(material_syntax(
+                    kind,
+                    "a name outside the managed glyph prelude",
+                ));
+            }
+            if glyph && name == fragment_entry {
+                if found_fragment
+                    || kind.text != "fn"
+                    || tokens.get(2).is_none_or(|t| t.text != "(")
+                    || !glyph_signature(tokens)
+                {
+                    return Err(material_syntax(
+                        kind,
+                        "one fn fret_glyph_material(input: GlyphMaterialInput) -> vec4<f32>",
+                    ));
+                }
+                found_fragment = true;
+                is_fragment_entry = true;
+            } else if kind.text == "fn" && tokens.get(2).is_some_and(|token| token.text == "(") {
                 found_vertex |= attrs.vertex && name == vertex_entry;
                 if attrs.fragment && name == fragment_entry {
                     found_fragment = true;
                     is_fragment_entry = true;
                 }
-            } else if let [_, _, equals, ty, ..] = tokens
-                && kind.text == "alias"
-                && equals.text == "="
-            {
-                aliases.insert(name, ty.text);
             }
         }
         if attrs.group.is_some() || attrs.binding.is_some() {
@@ -2000,11 +2336,11 @@ fn reflect_material_source(
             if group == 0 {
                 return Err(MaterialAdmissionError::ForbiddenGroupZeroDeclaration { binding });
             }
-            if group > policy.max_extra_bind_groups {
-                return Err(MaterialAdmissionError::BindGroupOutOfRange {
-                    group,
-                    max_group: policy.max_extra_bind_groups,
-                });
+            if group < reserved_groups {
+                return Err(MaterialAdmissionError::ForbiddenGlyphAtlasDeclaration { binding });
+            }
+            if group > max_group {
+                return Err(MaterialAdmissionError::BindGroupOutOfRange { group, max_group });
             }
             if pending_bindings
                 .insert((group, binding), (name, item.tokens.clone()))
@@ -2012,7 +2348,7 @@ fn reflect_material_source(
             {
                 return Err(MaterialAdmissionError::DuplicateBinding { group, binding });
             }
-            let count = &mut group_counts[group as usize - 1];
+            let count = &mut group_counts[(group - reserved_groups) as usize];
             *count += 1;
             if *count > policy.max_bindings_per_group {
                 return Err(MaterialAdmissionError::TooManyBindingsInGroup {
@@ -2029,12 +2365,24 @@ fn reflect_material_source(
         });
     }
 
+    let mut aliases = BTreeMap::new();
+    for item in &parsed_items {
+        let tokens = &parser.tokens[item.tokens.clone()];
+        if tokens[0].text == "alias" {
+            let [kind, name, equals, ty @ .., _] = tokens else {
+                return Err(material_syntax(tokens[0], "an alias type"));
+            };
+            if equals.text != "=" || ty.is_empty() || aliases.insert(name.text, ty).is_some() {
+                return Err(material_syntax(*kind, "one explicit type per alias"));
+            }
+        }
+    }
     let type_env = MaterialTypeEnv::collect(&parser.tokens, &parsed_items, &aliases);
     let mut fn_callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut fragment_callees: BTreeSet<&str> = BTreeSet::new();
     for item in &parsed_items {
         let tokens = &parser.tokens[item.tokens.clone()];
-        usage.scan(tokens, &type_env, policy)?;
+        usage.scan(tokens, &type_env, policy, glyph)?;
         if tokens.first().is_some_and(|token| token.text == "fn")
             && tokens.get(2).is_some_and(|token| token.text == "(")
             && let Some(body_start) = tokens.iter().position(|token| token.text == "{")
@@ -2050,7 +2398,11 @@ fn reflect_material_source(
 
     for (found, stage, expected) in [
         (found_vertex, "vertex", vertex_entry),
-        (found_fragment, "fragment", fragment_entry),
+        (
+            found_fragment,
+            if glyph { "glyph" } else { "fragment" },
+            fragment_entry,
+        ),
     ] {
         if !found {
             return Err(MaterialAdmissionError::MissingEntryPoint {
@@ -2062,20 +2414,23 @@ fn reflect_material_source(
     let uses_fret_clip_coverage = reaches_clip_coverage(&fragment_callees, &fn_callees);
     let extra_bind_group_count = pending_bindings
         .last_key_value()
-        .map_or(0, |(&(group, _), _)| group);
+        .map_or(0, |(&(group, _), _)| {
+            group.saturating_add(1).saturating_sub(reserved_groups)
+        });
     let mut counts = MaterialResourceCounts::default();
     let mut bindings = Vec::with_capacity(pending_bindings.len());
     for ((group, binding), (name, tokens)) in pending_bindings {
-        let kind = material_binding_kind(&parser.tokens[tokens], &aliases)?;
-        counts.add(kind, policy)?;
+        let summary = material_binding_summary(&parser.tokens[tokens], &aliases, policy)?;
+        counts.add(summary, policy)?;
         bindings.push(MaterialBindingReflection {
             group,
             binding,
-            kind,
+            summary,
             name: name.into(),
         });
     }
     Ok(ReflectedMaterialSource {
+        prelude,
         directive_end,
         payload_attributes,
         reflection: MaterialShaderReflection {
@@ -2116,10 +2471,34 @@ fn shader_u32(text: &str) -> Option<u32> {
     }
 }
 
-fn material_binding_kind(
-    tokens: &[ShaderToken<'_>],
-    aliases: &BTreeMap<&str, &str>,
-) -> Result<MaterialBindingKind, MaterialAdmissionError> {
+// Keep the entire right-hand side, including the element type and cardinality
+// of an aliased binding array. All slices borrow the existing parser tokens.
+type MaterialAliases<'a, 'b> = BTreeMap<&'a str, &'b [ShaderToken<'a>]>;
+
+fn binding_type<'a, 'b>(
+    mut tokens: &'b [ShaderToken<'a>],
+    aliases: &MaterialAliases<'a, 'b>,
+) -> Result<&'b [ShaderToken<'a>], MaterialAdmissionError> {
+    for _ in 0..=aliases.len() {
+        let Some(&next) = aliases.get(tokens[0].text) else {
+            return Ok(tokens);
+        };
+        if tokens.len() != 1 {
+            return Err(material_syntax(tokens[0], "an unparameterized type alias"));
+        }
+        tokens = next;
+    }
+    Err(material_syntax(
+        tokens[0],
+        "a binding type without an alias cycle",
+    ))
+}
+
+fn material_binding_summary<'a>(
+    tokens: &[ShaderToken<'a>],
+    aliases: &MaterialAliases<'a, '_>,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<MaterialBindingSummary, MaterialAdmissionError> {
     let (address, declaration) = if tokens.get(1).is_some_and(|token| token.text == "<") {
         let close = tokens
             .iter()
@@ -2129,40 +2508,107 @@ fn material_binding_kind(
     } else {
         (&[][..], &tokens[1..])
     };
-    let [_, colon, ty, ..] = declaration else {
+    let [_, colon, ty @ .., _] = declaration else {
         return Err(material_syntax(tokens[0], "an explicit binding type"));
     };
-    if colon.text != ":" {
+    if colon.text != ":" || ty.is_empty() {
         return Err(material_syntax(*colon, "an explicit binding type"));
     }
-    let mut ty_name = ty.text;
-    // A valid alias chain can visit at most every declared alias once.
-    for _ in 0..aliases.len() {
-        let Some(&next) = aliases.get(ty_name) else {
-            break;
+    let ty = binding_type(ty, aliases)?;
+    let (element, array_len) = if ty[0].text == "binding_array" {
+        let invalid = || {
+            material_syntax(
+                ty[0],
+                "binding_array<T, N> with a texture or sampler and a positive literal count",
+            )
         };
-        ty_name = next;
-    }
-    if aliases.contains_key(ty_name) || ty_name == "binding_array" {
-        return Err(material_syntax(
-            *ty,
-            "a single resource type without an alias cycle",
-        ));
-    }
-    use MaterialBindingKind as Kind;
-    match address.first().map(|token| token.text) {
-        Some("uniform") => Ok(Kind::UniformBuffer),
-        Some("storage") if address.get(2).is_none_or(|token| token.text == "read") => {
-            Ok(Kind::StorageBufferReadOnly)
+        if !address.is_empty()
+            || ty.get(1).is_none_or(|t| t.text != "<")
+            || find_matching_delimiter(ty, 1, "<", ">") != Some(ty.len() - 1)
+        {
+            return Err(invalid());
         }
-        Some("storage") => Ok(Kind::StorageBufferReadWrite),
-        None if ty_name.starts_with("texture_storage_") => Ok(Kind::StorageTexture),
-        None if ty_name.starts_with("texture_") => Ok(Kind::Texture),
-        None if matches!(ty_name, "sampler" | "sampler_comparison") => Ok(Kind::Sampler),
-        _ => Err(material_syntax(
-            *ty,
-            "a uniform buffer, storage buffer, texture, or sampler",
-        )),
+        let args = trim_token_comma(&ty[2..ty.len() - 1]);
+        let [inner @ .., comma, len] = args else {
+            return Err(invalid());
+        };
+        if comma.text != "," || inner.is_empty() || find_type_end(inner, 0) != inner.len() {
+            return Err(invalid());
+        }
+        let len = shader_u32(len.text)
+            .filter(|&n| n > 0)
+            .ok_or_else(invalid)?;
+        (binding_type(inner, aliases)?, Some(len))
+    } else {
+        (ty, None)
+    };
+    use MaterialBindingKind as Kind;
+    let head = element[0];
+    let kind = match address.first().map(|token| token.text) {
+        Some("uniform") => Kind::UniformBuffer,
+        Some("storage") if address.get(2).is_none_or(|token| token.text == "read") => {
+            Kind::StorageBufferReadOnly
+        }
+        Some("storage") => Kind::StorageBufferReadWrite,
+        None if matches!(head.text, "sampler" | "sampler_comparison") && element.len() == 1 => {
+            if array_len.is_some() {
+                Kind::SamplerBindingArray
+            } else {
+                Kind::Sampler
+            }
+        }
+        None if head.text.starts_with("texture_") => {
+            let storage = head.text.starts_with("texture_storage_");
+            if storage && !policy.allow_storage_textures() {
+                return Err(MaterialAdmissionError::StorageTexturesDisallowed);
+            }
+            if array_len.is_some() {
+                if !valid_array_texture(element, aliases) {
+                    return Err(material_syntax(head, "a texture binding array element"));
+                }
+                Kind::TextureBindingArray
+            } else if storage {
+                Kind::StorageTexture
+            } else {
+                Kind::Texture
+            }
+        }
+        _ => {
+            return Err(material_syntax(
+                head,
+                "a uniform buffer, storage buffer, texture, or sampler",
+            ));
+        }
+    };
+    Ok(MaterialBindingSummary { kind, array_len })
+}
+
+fn valid_array_texture<'a>(tokens: &[ShaderToken<'a>], aliases: &MaterialAliases<'a, '_>) -> bool {
+    match tokens[0].text {
+        "texture_depth_2d"
+        | "texture_depth_2d_array"
+        | "texture_depth_cube"
+        | "texture_depth_cube_array"
+        | "texture_depth_multisampled_2d"
+        | "texture_external" => tokens.len() == 1,
+        "texture_1d"
+        | "texture_2d"
+        | "texture_2d_array"
+        | "texture_3d"
+        | "texture_cube"
+        | "texture_cube_array"
+        | "texture_multisampled_2d" => {
+            matches!(tokens, [_, open, _, close] if open.text == "<" && close.text == ">")
+                && binding_type(&tokens[2..3], aliases)
+                    .is_ok_and(|ty| ty.len() == 1 && matches!(ty[0].text, "f32" | "i32" | "u32"))
+        }
+        "texture_storage_1d"
+        | "texture_storage_2d"
+        | "texture_storage_2d_array"
+        | "texture_storage_3d" => {
+            matches!(tokens,[_,open,_,comma,_,close] if open.text=="<" && comma.text=="," && close.text==">")
+        }
+        _ => false,
     }
 }
 
@@ -2177,21 +2623,20 @@ struct MaterialResourceCounts {
 impl MaterialResourceCounts {
     fn add(
         &mut self,
-        kind: MaterialBindingKind,
+        summary: MaterialBindingSummary,
         policy: &MaterialAdmissionPolicy,
     ) -> Result<(), MaterialAdmissionError> {
         use MaterialBindingKind as Kind;
-        let (resource, count, limit) = match kind {
-            Kind::StorageTexture if !policy.allow_storage_textures => {
-                return Err(MaterialAdmissionError::StorageTexturesDisallowed);
-            }
+        let (resource, count, limit) = match summary.kind {
             Kind::StorageBufferReadWrite if !policy.allow_read_write_storage => {
                 return Err(MaterialAdmissionError::ReadWriteStorageDisallowed);
             }
-            Kind::Texture | Kind::StorageTexture => {
+            Kind::Texture | Kind::StorageTexture | Kind::TextureBindingArray => {
                 ("texture", &mut self.textures, policy.max_texture_bindings)
             }
-            Kind::Sampler => ("sampler", &mut self.samplers, policy.max_sampler_bindings),
+            Kind::Sampler | Kind::SamplerBindingArray => {
+                ("sampler", &mut self.samplers, policy.max_sampler_bindings)
+            }
             Kind::UniformBuffer => (
                 "uniform buffer",
                 &mut self.uniform_buffers,
@@ -2203,7 +2648,7 @@ impl MaterialResourceCounts {
                 policy.max_storage_buffer_bindings,
             ),
         };
-        *count += 1;
+        *count = count.saturating_add(summary.array_len.unwrap_or(1));
         if *count > limit {
             return Err(MaterialAdmissionError::ResourceBudgetExceeded {
                 resource,
@@ -2278,7 +2723,7 @@ enum BindingKind<'a> {
 }
 
 struct MaterialTypeEnv<'a, 'b> {
-    aliases: &'b BTreeMap<&'a str, &'a str>,
+    aliases: &'b MaterialAliases<'a, 'b>,
     struct_names: BTreeSet<&'a str>,
     struct_fields: BTreeMap<&'a str, BTreeMap<&'a str, BindingKind<'a>>>,
     instance_returning_fns: BTreeSet<&'a str>,
@@ -2289,7 +2734,7 @@ impl<'a, 'b> MaterialTypeEnv<'a, 'b> {
     fn collect(
         all_tokens: &[ShaderToken<'a>],
         items: &[ParsedMaterialItem<'a>],
-        aliases: &'b BTreeMap<&'a str, &'a str>,
+        aliases: &'b MaterialAliases<'a, 'b>,
     ) -> Self {
         let mut struct_names = BTreeSet::new();
         for item in items {
@@ -2391,12 +2836,12 @@ impl<'a, 'b> MaterialTypeEnv<'a, 'b> {
     }
 }
 
-fn resolve_alias<'a>(mut name: &'a str, aliases: &BTreeMap<&'a str, &'a str>) -> &'a str {
+fn resolve_alias<'a>(mut name: &'a str, aliases: &MaterialAliases<'a, '_>) -> &'a str {
     for _ in 0..aliases.len() {
         let Some(&next) = aliases.get(name) else {
             break;
         };
-        name = next;
+        name = next[0].text;
     }
     name
 }
@@ -2536,7 +2981,7 @@ fn find_expr_end(tokens: &[ShaderToken<'_>], start: usize) -> usize {
 
 fn classify_type<'a>(
     tokens: &[ShaderToken<'a>],
-    aliases: &BTreeMap<&'a str, &'a str>,
+    aliases: &MaterialAliases<'a, '_>,
     struct_names: &BTreeSet<&'a str>,
 ) -> BindingKind<'a> {
     let tokens = strip_leading_attributes(tokens);
@@ -2812,6 +3257,7 @@ impl MaterialShaderUsage {
         tokens: &[ShaderToken<'a>],
         env: &MaterialTypeEnv<'a, '_>,
         policy: &MaterialAdmissionPolicy,
+        glyph: bool,
     ) -> Result<(), MaterialAdmissionError> {
         let mut scopes = vec![env.module_bindings.clone()];
         let body_start = if tokens.first().is_some_and(|t| t.text == "fn")
@@ -2967,6 +3413,9 @@ impl MaterialShaderUsage {
                         {
                             &tokens[delimiter.start + 1..index]
                         }
+                        (")", "fret_glyph_payload_vec4", None) if glyph && in_body => {
+                            trim_token_comma(&tokens[delimiter.start + 1..index])
+                        }
                         (")", "fret_material_payload_vec4", Some(comma)) => {
                             trim_token_comma(&tokens[comma + 1..index])
                         }
@@ -3088,36 +3537,74 @@ const SHA256_ROUND_CONSTANTS: [u32; 64] = [
 ];
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
-    let mut hash = [
-        0x6a09e667_u32,
-        0xbb67ae85,
-        0x3c6ef372,
-        0xa54ff53a,
-        0x510e527f,
-        0x9b05688c,
-        0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let (blocks, tail) = bytes.as_chunks::<64>();
-    for block in blocks {
-        sha256_compress(&mut hash, block);
+    let mut digest = Sha256::new();
+    digest.update(bytes);
+    digest.finish()
+}
+
+// Stream collection-sized font sources directly from borrowed memory.
+pub(crate) struct Sha256 {
+    hash: [u32; 8],
+    tail: [u8; 64],
+    len: u64,
+}
+
+impl Sha256 {
+    pub(crate) fn new() -> Self {
+        Self {
+            tail: [0; 64],
+            len: 0,
+            hash: [
+                0x6a09e667_u32,
+                0xbb67ae85,
+                0x3c6ef372,
+                0xa54ff53a,
+                0x510e527f,
+                0x9b05688c,
+                0x1f83d9ab,
+                0x5be0cd19,
+            ],
+        }
     }
 
-    let mut last = [0; 64];
-    last[..tail.len()].copy_from_slice(tail);
-    last[tail.len()] = 0x80;
-    if tail.len() >= 56 {
+    pub(crate) fn update(&mut self, mut bytes: &[u8]) {
+        let used = (self.len % 64) as usize;
+        self.len = self.len.wrapping_add(bytes.len() as u64);
+        if used != 0 {
+            let count = (64 - used).min(bytes.len());
+            self.tail[used..used + count].copy_from_slice(&bytes[..count]);
+            if used + count < 64 {
+                return;
+            }
+            sha256_compress(&mut self.hash, &self.tail);
+            bytes = &bytes[count..];
+        }
+        let (blocks, tail) = bytes.as_chunks::<64>();
+        for block in blocks {
+            sha256_compress(&mut self.hash, block);
+        }
+        self.tail[..tail.len()].copy_from_slice(tail);
+    }
+
+    pub(crate) fn finish(self) -> [u8; 32] {
+        let mut hash = self.hash;
+        let tail = &self.tail[..(self.len % 64) as usize];
+        let mut last = [0; 64];
+        last[..tail.len()].copy_from_slice(tail);
+        last[tail.len()] = 0x80;
+        if tail.len() >= 56 {
+            sha256_compress(&mut hash, &last);
+            last = [0; 64];
+        }
+        last[56..].copy_from_slice(&self.len.wrapping_mul(8).to_be_bytes());
         sha256_compress(&mut hash, &last);
-        last = [0; 64];
-    }
-    last[56..].copy_from_slice(&(bytes.len() as u64).wrapping_mul(8).to_be_bytes());
-    sha256_compress(&mut hash, &last);
 
-    let mut digest = [0; 32];
-    for (output, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(hash) {
-        *output = word.to_be_bytes();
+        let mut digest = [0; 32];
+        for (output, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(hash) {
+            *output = word.to_be_bytes();
+        }
+        digest
     }
-    digest
 }
 
 fn sha256_compress(hash: &mut [u32; 8], block: &[u8; 64]) {
@@ -3159,6 +3646,97 @@ fn sha256_compress(hash: &mut [u32; 8], block: &[u8; 64]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod admission;
+
+    const GLYPH_FUNCTION: &str = "fn fret_glyph_material(input: GlyphMaterialInput) -> vec4<f32> { return vec4<f32>(input.coverage); }";
+
+    #[test]
+    fn glyph_bindings_start_after_the_atlas_and_obey_layout_limits() {
+        for group in 0..=4 {
+            let binding = format!("@group({group}u) @binding(0) var tex: texture_2d<f32>;");
+            let source = format!("{binding} {GLYPH_FUNCTION}");
+            let module = format!("import fret::prelude::{{GlyphMaterialInput}}; {source}");
+            for limit in 0..=3 {
+                let policy = MaterialAdmissionPolicy::default().with_max_extra_bind_groups(limit);
+                let wgsl = admit_glyph_material_wgsl(&source, &policy);
+                let wesl = admit_glyph_material_wesl(
+                    &[ShaderModuleSource::new("app::glyph", &module)],
+                    "app::glyph",
+                    ShaderFeatureFlags::default(),
+                    &policy,
+                );
+                if (2..=3).contains(&group) && group - 1 <= limit {
+                    let (code, reflected) = wesl.unwrap();
+                    assert_eq!(code.matches("struct GlyphMaterialInput").count(), 1);
+                    assert!(!code.contains("FretMaterialInstance"));
+                    for reflection in [wgsl.unwrap(), reflected] {
+                        assert_eq!(reflection.bindings()[0].group(), group);
+                        assert_eq!(reflection.extra_bind_group_count(), group - 1);
+                        assert_eq!(reflection.texture_binding_count(), 1);
+                        assert_eq!(reflection.fragment_entry(), "fret_glyph_material");
+                        assert_eq!(reflection.vertex_entry(), "");
+                    }
+                } else {
+                    assert!(
+                        wgsl.is_err() && wesl.is_err(),
+                        "group={group} limit={limit}"
+                    );
+                }
+            }
+        }
+        let source = format!(
+            "enable f16; @group(2) @binding(0) var a: sampler; @group(3) @binding(0) var b: texture_2d<f32>; {GLYPH_FUNCTION}"
+        );
+        assert!(matches!(
+            admit_glyph_material_wgsl(&source, &MaterialAdmissionPolicy::portable()),
+            Err(MaterialAdmissionError::ExtensionDisallowed(_))
+        ));
+        let (code, reflection) =
+            custom_glyph_material_wgsl_source(&source, &MaterialAdmissionPolicy::native()).unwrap();
+        assert!(code.starts_with("enable f16;"));
+        assert_eq!(reflection.extra_bind_group_count(), 2);
+        assert_eq!(reflection.bindings().len(), 2);
+        assert!(
+            admit_glyph_material_wgsl(
+                &source,
+                &MaterialAdmissionPolicy::native().with_max_texture_bindings(0)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn glyph_admission_requires_one_managed_function_with_the_exact_signature() {
+        let policy = MaterialAdmissionPolicy::default();
+        for bad in [
+            format!("// {GLYPH_FUNCTION}"),
+            format!("@fragment {GLYPH_FUNCTION}"),
+            format!("{GLYPH_FUNCTION} {GLYPH_FUNCTION}"),
+            format!("struct GlyphMaterialInput {{ x:f32 }} {GLYPH_FUNCTION}"),
+            GLYPH_FUNCTION.replace("GlyphMaterialInput", "FretVertex"),
+            GLYPH_FUNCTION.replace("input: GlyphMaterialInput", ""),
+            GLYPH_FUNCTION.replace(
+                "input: GlyphMaterialInput",
+                "input: GlyphMaterialInput, other: f32",
+            ),
+            GLYPH_FUNCTION.replace("vec4<f32>", "vec4<u32>"),
+            GLYPH_FUNCTION.replace("vec4<f32>", "vec3<f32>"),
+            GLYPH_FUNCTION.replace("fret_glyph_material", "other"),
+        ] {
+            assert!(admit_glyph_material_wgsl(&bad, &policy).is_err(), "{bad}");
+            assert!(
+                admit_glyph_material_wesl(
+                    &[ShaderModuleSource::new("app::bad", &bad)],
+                    "app::bad",
+                    ShaderFeatureFlags::default(),
+                    &policy
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
+    }
 
     const ENTRY_POINTS: &str = r"
 @vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {
@@ -3481,9 +4059,7 @@ fn tint(material: FretMaterialInstance) -> vec4f {{
             admit(&format!(
                 "@group(1) @binding(0) var<uniform> values: binding_array<vec4f, 8>; {ENTRY_POINTS}"
             )),
-            Err(MaterialAdmissionError::ComposeFailed(
-                ShaderComposeError::Syntax { .. }
-            ))
+            Err(MaterialAdmissionError::BindingArraysDisallowed)
         ));
 
         let source = format!(
@@ -3737,6 +4313,43 @@ fn tint(material: FretMaterialInstance) -> vec4f {{
             admit_material_wgsl(&heavy_single_stmt, "vs_main", "fs_main", &policy),
             Err(MaterialAdmissionError::ComplexityBudgetExceeded { score, limit: 32 }) if score > 32
         ));
+    }
+
+    #[test]
+    fn streaming_sha256_matches_known_answers_across_block_boundaries() {
+        let million = vec![b'a'; 1_000_000];
+        for (input, expected) in [
+            (
+                &b""[..],
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                b"abc",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            (
+                &[b'a'; 64],
+                "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+            ),
+            (
+                million.as_slice(),
+                "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+            ),
+        ] {
+            for chunk_size in [1, 7, 55, 63, 64, 65, 131, input.len().max(1)] {
+                let mut stream = Sha256::new();
+                for chunk in input.chunks(chunk_size) {
+                    stream.update(chunk);
+                    stream.update(&[]);
+                }
+                assert_eq!(
+                    MaterialShaderDigest(stream.finish()).to_hex(),
+                    expected,
+                    "length {}, chunk {chunk_size}",
+                    input.len()
+                );
+            }
+        }
     }
 
     #[test]

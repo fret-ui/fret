@@ -22,8 +22,9 @@ fn world_raster_scale_changes_atlas_sampling_without_resizing_the_panel() {
     let mut state = renderer.create_pass_state();
     let font = font_test_data::AHEM;
     let mut previous = None;
-    for raster_scale in [1, 2] {
-        let mut list = DrawList::new();
+    let mut list = DrawList::new();
+    for raster_scale in [1, 2, 4] {
+        list.clear();
         list.push_glyph_run(
             &[positioned_glyph(font, 'A', 16 * raster_scale, 12.0, 40.0)],
             Color::WHITE,
@@ -46,10 +47,15 @@ fn world_raster_scale_changes_atlas_sampling_without_resizing_the_panel() {
             )
             .unwrap();
         assert_eq!(stats.glyph_instances, 1);
-        if let Some(first) = previous {
-            assert!(stats.atlas_upload_bytes > first * 3);
+        match raster_scale {
+            1 => previous = Some(stats.atlas_upload_bytes),
+            2 => {
+                let first = previous.unwrap();
+                assert!(stats.atlas_upload_bytes > first && stats.atlas_upload_bytes < first * 2);
+            }
+            4 => assert_eq!(stats.atlas_upload_bytes, 0),
+            _ => unreachable!(),
         }
-        previous = Some(stats.atlas_upload_bytes);
         let pixels = render_pixels(
             &device,
             &queue,

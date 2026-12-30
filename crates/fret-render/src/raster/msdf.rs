@@ -4,11 +4,13 @@ use std::ops::{Add, Mul, Sub};
 
 use zeno::{Transform, Verb};
 
+use super::MtsdfFallbackReason as Reason;
 use super::{RasterContent, RasterImage, RasterPlacement, outline::OutlinePath};
 
 const MAX_SEGMENTS: usize = 1024;
+const _: () = assert!(MAX_SEGMENTS <= u16::MAX as usize);
 const MAX_CONTOURS: usize = 128;
-// Bounds the padded area times edge count, charging extra for quadratic solves.
+// Bounds texels and local edge work, charging extra for quadratic solves.
 const MAX_SAMPLE_WORK: usize = 1 << 20;
 // Bounds intersection, subdivision, visibility-probe, and re-chaining work before sampling.
 const MAX_PREP_WORK: usize = 262_144;
@@ -416,8 +418,147 @@ impl Distance {
     }
 }
 
+const ENDPOINT_TOL: f64 = 1e-4;
+const BUCKETS: usize = 32;
+const CELL: usize = 8;
+
+#[derive(Default)]
+struct YIndex {
+    base: f64,
+    scale: f64,
+    bands: [Vec<u16>; BUCKETS],
+    starts: [Vec<u16>; BUCKETS],
+}
+
+impl YIndex {
+    fn build(&mut self, edges: &[Edge]) {
+        debug_assert!(edges.len() <= usize::from(u16::MAX));
+        for band in self.bands.iter_mut().chain(&mut self.starts) {
+            band.clear();
+        }
+        self.base = edges
+            .iter()
+            .map(|e| e.hull_min.y)
+            .fold(f64::INFINITY, f64::min);
+        let end = edges
+            .iter()
+            .map(|e| e.hull_max.y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        self.scale = BUCKETS as f64 / (end - self.base).max(ENDPOINT_TOL);
+        for (i, edge) in edges.iter().enumerate() {
+            let range = self.range(edge);
+            self.starts[*range.start()].push(i as u16);
+            for band in range {
+                self.bands[band].push(i as u16);
+            }
+        }
+    }
+
+    fn band(&self, y: f64) -> usize {
+        (((y - self.base) * self.scale) as usize).min(BUCKETS - 1)
+    }
+
+    fn range(&self, edge: &Edge) -> std::ops::RangeInclusive<usize> {
+        self.band(edge.hull_min.y)..=self.band(edge.hull_max.y + ENDPOINT_TOL)
+    }
+
+    fn at(&self, y: f64) -> &[u16] {
+        &self.bands[self.band(y)]
+    }
+
+    // Visit a pair only in its first shared band, even for tall stems.
+    fn later_overlaps<'a>(
+        &'a self,
+        edges: &'a [Edge],
+        i: usize,
+    ) -> impl Iterator<Item = usize> + 'a {
+        let range = self.range(&edges[i]);
+        let first = *range.start();
+        range.flat_map(move |band| {
+            // Each list is sorted by edge index. Later bands only contribute
+            // intervals that were not active in any previous band.
+            let candidates = if band == first {
+                &self.bands[band]
+            } else {
+                &self.starts[band]
+            };
+            let start = candidates.partition_point(|&j| usize::from(j) <= i);
+            candidates[start..].iter().copied().map(usize::from)
+        })
+    }
+}
+
+/// Compressed rows of edge indices in original contour order, one row per cell.
+#[derive(Default)]
+struct SampleGrid {
+    cell_offsets: Vec<u32>,
+    cell_edges: Vec<u16>,
+    columns: usize,
+}
+
+impl SampleGrid {
+    fn build(&mut self, edges: &[Edge], placement: RasterPlacement, radius: f64) -> Option<()> {
+        debug_assert!(edges.len() <= usize::from(u16::MAX));
+        let RasterPlacement {
+            left,
+            top,
+            width,
+            height,
+        } = placement;
+        let (width, height) = (width as usize, height as usize);
+        let columns = width.div_ceil(CELL);
+        let rows = height.div_ceil(CELL);
+        self.columns = columns;
+        self.cell_offsets.clear();
+        self.cell_offsets.resize(columns * rows + 1, 0);
+        // Map padded hulls into image space. Image rows increase downwards.
+        let cells = |edge: &Edge| {
+            let cell = |v: f64| v as usize / CELL;
+            let x0 = cell(edge.hull_min.x - f64::from(left) - radius);
+            let x1 = cell(edge.hull_max.x - f64::from(left) + radius).min(columns - 1);
+            let y0 = cell(f64::from(top) - edge.hull_max.y - radius);
+            let y1 = cell(f64::from(top) - edge.hull_min.y + radius).min(rows - 1);
+            (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| (x, y)))
+        };
+        let mut remaining = MAX_SAMPLE_WORK;
+        for edge in edges {
+            let weight = match edge.curve {
+                Curve::Line(..) => 1,
+                Curve::Quad(..) => 3,
+            };
+            for (x, y) in cells(edge) {
+                let area = CELL.min(width - x * CELL) * CELL.min(height - y * CELL);
+                remaining = remaining.checked_sub(area * weight)?;
+                self.cell_offsets[y * columns + x] += 1;
+            }
+        }
+        // Convert counts to ends, then fill backwards to leave the starts in place.
+        let mut total = 0;
+        for offset in &mut self.cell_offsets {
+            total += *offset;
+            *offset = total;
+        }
+        self.cell_edges.resize(total as usize, 0);
+        for (i, edge) in edges.iter().enumerate().rev() {
+            for (x, y) in cells(edge) {
+                let start = &mut self.cell_offsets[y * columns + x];
+                *start -= 1;
+                self.cell_edges[*start as usize] = i as u16;
+            }
+        }
+        Some(())
+    }
+
+    fn cell(&self, column: usize, row: usize) -> &[u16] {
+        let cell = (row / CELL) * self.columns + column / CELL;
+        &self.cell_edges[self.cell_offsets[cell] as usize..self.cell_offsets[cell + 1] as usize]
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Rasterizer {
+    index: YIndex,
+    grid: SampleGrid,
     edges: Vec<Edge>,
     raw_edges: Vec<Edge>,
     contours: Vec<std::ops::Range<usize>>,
@@ -433,6 +574,7 @@ pub(super) struct Rasterizer {
 }
 
 struct PrepBudget {
+    exhausted: bool,
     remaining: usize,
     splits: usize,
 }
@@ -441,17 +583,23 @@ impl PrepBudget {
     fn new() -> Self {
         Self {
             remaining: MAX_PREP_WORK,
+            exhausted: false,
             splits: 0,
         }
     }
 
     fn charge(&mut self, units: usize) -> Option<()> {
-        self.remaining = self.remaining.checked_sub(units)?;
+        if units > self.remaining {
+            self.exhausted = true;
+            return None;
+        }
+        self.remaining -= units;
         Some(())
     }
 
     fn record_split(&mut self) -> Option<()> {
         if self.splits >= MAX_TOTAL_SPLITS {
+            self.exhausted = true;
             return None;
         }
         self.splits += 1;
@@ -464,16 +612,6 @@ enum EdgeVisibility {
     LeftInside,
     RightInside,
     Hidden,
-}
-
-fn edge_work(edges: &[Edge]) -> usize {
-    edges
-        .iter()
-        .map(|edge| match edge.curve {
-            Curve::Line(..) => 1,
-            Curve::Quad(..) => 3,
-        })
-        .sum()
 }
 
 fn is_degenerate_contour(edges: &[Edge]) -> bool {
@@ -561,28 +699,44 @@ impl Rasterizer {
         spread: u32,
         max_extent: u32,
         image: &mut RasterImage,
-    ) -> Option<()> {
-        let bounds = path.bounds(transform)?;
+    ) -> Result<(), Reason> {
+        image.clear();
+        let bounds = path.bounds(transform).ok_or(Reason::Geometry)?;
         if bounds.width() <= 0.0 || bounds.height() <= 0.0 || spread == 0 {
-            return None;
+            return Err(Reason::Geometry);
         }
-        let padding = i32::try_from(spread).ok()?;
+        let padding = i32::try_from(spread).map_err(|_| Reason::ExtentLimit)?;
         // Match Zeno's bottom-left mask placement, including the pen offset.
         let width = (bounds.max.x.ceil() - bounds.min.x.floor()) as u32;
         let height = (bounds.max.y.ceil() - bounds.min.y.floor()) as u32;
-        let width = width.checked_add(2 * spread)?;
-        let height = height.checked_add(2 * spread)?;
+        let width = width.checked_add(2 * spread).ok_or(Reason::ExtentLimit)?;
+        let height = height.checked_add(2 * spread).ok_or(Reason::ExtentLimit)?;
         if width.max(height) > max_extent {
-            return None;
+            return Err(Reason::ExtentLimit);
         }
-        let left = (bounds.min.x.floor() as i32).checked_sub(padding)?;
-        let top = (bounds.max.y.ceil() as i32).checked_add(padding)?;
-        let texels = (width as usize).checked_mul(height as usize)?;
-        self.build_edges(path, transform, Some(texels))?;
-        let final_edge_work = edge_work(&self.edges).max(edge_work(&self.raw_edges));
-        if final_edge_work == 0 || texels > MAX_SAMPLE_WORK / final_edge_work {
-            return None;
+        let left = (bounds.min.x.floor() as i32)
+            .checked_sub(padding)
+            .ok_or(Reason::ExtentLimit)?;
+        let top = (bounds.max.y.ceil() as i32)
+            .checked_add(padding)
+            .ok_or(Reason::ExtentLimit)?;
+        let texels = (width as usize)
+            .checked_mul(height as usize)
+            .ok_or(Reason::ExtentLimit)?;
+        if texels > MAX_SAMPLE_WORK {
+            return Err(Reason::SampleBudget);
         }
+        let placement = RasterPlacement {
+            left,
+            top,
+            width,
+            height,
+        };
+        self.prepare(path, transform)?;
+        let radius = f64::from(spread) + 2.0;
+        self.grid
+            .build(&self.edges, placement, radius)
+            .ok_or(Reason::SampleBudget)?;
 
         let encode = |distance: f64| {
             (128.0_f64 + distance * (127.0 / f64::from(spread)))
@@ -597,30 +751,45 @@ impl Rasterizer {
             // Skrifa's Y axis is up, while image rows start at the top.
             let y = f64::from(top) - row as f64 - 0.5;
             self.crossings.clear();
-            for edge in &self.raw_edges {
-                edge.crossings(y, &mut self.crossings);
+            for &idx in self.index.at(y) {
+                self.raw_edges[usize::from(idx)].crossings(y, &mut self.crossings);
             }
             self.crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
             let mut crossings = self.crossings.iter().peekable();
             let mut winding = 0;
             let row_start = row * row_stride;
-            for column in 0..row_stride {
-                let x = f64::from(left) + column as f64 + 0.5;
-                while let Some(&&(cross_x, change)) = crossings.peek() {
-                    if cross_x > x {
-                        break;
+            for column in (0..row_stride).step_by(CELL) {
+                let indices = self.grid.cell(column, row);
+                let end = (column + CELL).min(row_stride);
+                for column in column..end {
+                    let x = f64::from(left) + column as f64 + 0.5;
+                    while let Some(&&(cross_x, change)) = crossings.peek() {
+                        if cross_x > x {
+                            break;
+                        }
+                        winding += change;
+                        crossings.next();
                     }
-                    winding += change;
-                    crossings.next();
+                    let inside = winding != 0;
+                    has_ink |= inside;
+                    if indices.is_empty() {
+                        // Hidden or sub-probe-width raw edges can still change winding.
+                        let far = [if inside { radius } else { -radius }; 4];
+                        let cell_end_x = f64::from(left) + (end - 1) as f64 + 0.5;
+                        if crossings.peek().is_none_or(|&&(cx, _)| cx > cell_end_x) {
+                            self.samples[row_start + column..row_start + end].fill(far);
+                            break;
+                        }
+                        self.samples[row_start + column] = far;
+                        continue;
+                    }
+                    self.samples[row_start + column] =
+                        sample(&self.edges, indices, Point { x, y }, inside, radius);
                 }
-                let inside = winding != 0;
-                has_ink |= inside;
-                self.samples[row_start + column] = sample(&self.edges, Point { x, y }, inside);
             }
         }
         if !has_ink {
-            image.clear();
-            return None;
+            return Err(Reason::Geometry);
         }
         error_correction(
             &mut self.samples,
@@ -639,21 +808,23 @@ impl Rasterizer {
             *pixel = values.map(encode);
         }
         image.content = RasterContent::Color;
-        image.placement = RasterPlacement {
-            left,
-            top,
-            width,
-            height,
-        };
-        Some(())
+        image.placement = placement;
+        Ok(())
     }
 
-    fn build_edges(
-        &mut self,
-        path: &OutlinePath,
-        transform: Transform,
-        texels: Option<usize>,
-    ) -> Option<()> {
+    fn prepare(&mut self, path: &OutlinePath, transform: Transform) -> Result<(), Reason> {
+        self.build_edges(path, transform).ok_or(Reason::Geometry)?;
+        self.index.build(&self.raw_edges);
+        let mut budget = PrepBudget::new();
+        self.resolve_and_color(&mut budget)
+            .ok_or(if budget.exhausted {
+                Reason::PrepBudget
+            } else {
+                Reason::Geometry
+            })
+    }
+
+    fn build_edges(&mut self, path: &OutlinePath, transform: Transform) -> Option<()> {
         self.edges.clear();
         self.raw_edges.clear();
         self.contours.clear();
@@ -718,13 +889,7 @@ impl Rasterizer {
         if contour.is_some() || self.raw_edges.is_empty() {
             return None;
         }
-        let raw_edge_work = edge_work(&self.raw_edges);
-        if let Some(texels) = texels
-            && (raw_edge_work == 0 || texels > MAX_SAMPLE_WORK / raw_edge_work)
-        {
-            return None;
-        }
-        self.resolve_and_color()
+        Some(())
     }
 
     fn push_raw(&mut self, curve: Curve) -> Option<()> {
@@ -762,11 +927,9 @@ impl Rasterizer {
         Some(())
     }
 
-    fn resolve_and_color(&mut self) -> Option<()> {
-        const ENDPOINT_TOL: f64 = 1e-4;
+    fn resolve_and_color(&mut self, budget: &mut PrepBudget) -> Option<()> {
         const SPLIT_EPS: f64 = 1e-5;
         let raw_len = self.raw_edges.len();
-        let mut budget = PrepBudget::new();
         if self.splits.len() < raw_len {
             self.splits.resize_with(raw_len, Vec::new);
         }
@@ -793,7 +956,7 @@ impl Rasterizer {
         };
 
         for i in 0..raw_len {
-            for j in (i + 1)..raw_len {
+            for j in self.index.later_overlaps(&self.raw_edges, i) {
                 let a = &self.raw_edges[i];
                 let b = &self.raw_edges[j];
                 if !a.aabb_overlaps(b, ENDPOINT_TOL) {
@@ -811,7 +974,7 @@ impl Rasterizer {
                     SPLIT_EPS,
                     (splits_i, splits_j),
                     &mut self.quad_stack,
-                    &mut budget,
+                    budget,
                 ) {
                     // Unresolvable crossing or preprocessing budget exhausted: fall back cleanly to EDT.
                     return None;
@@ -830,10 +993,11 @@ impl Rasterizer {
             for range in &self.contours {
                 let first = range.start;
                 let side = classify_edge_visibility(
+                    &self.index,
                     &self.raw_edges,
                     &self.raw_edges[first],
                     &mut self.crossings,
-                    &mut budget,
+                    budget,
                 )?;
                 let left_inside = match side {
                     EdgeVisibility::LeftInside => true,
@@ -846,10 +1010,11 @@ impl Rasterizer {
                 // Also verify no other edge in the contour is hidden inside another solid.
                 for idx in range.clone().skip(1) {
                     let next_side = classify_edge_visibility(
+                        &self.index,
                         &self.raw_edges,
                         &self.raw_edges[idx],
                         &mut self.crossings,
-                        &mut budget,
+                        budget,
                     )?;
                     if next_side != side {
                         all_visible = false;
@@ -911,10 +1076,11 @@ impl Rasterizer {
                     continue;
                 };
                 let left_inside = match classify_edge_visibility(
+                    &self.index,
                     &self.raw_edges,
                     &sub_edge,
                     &mut self.crossings,
-                    &mut budget,
+                    budget,
                 )? {
                     EdgeVisibility::LeftInside => true,
                     EdgeVisibility::RightInside => false,
@@ -1072,15 +1238,17 @@ fn points_close(a: Point, b: Point, tol: f64) -> bool {
 }
 
 fn winding_at(
+    index: &YIndex,
     edges: &[Edge],
     point: Point,
     crossings: &mut Vec<(f64, i32)>,
     budget: &mut PrepBudget,
 ) -> Option<i32> {
-    budget.charge(edges.len().max(1))?;
+    let band = index.at(point.y);
+    budget.charge(band.len().max(1))?;
     crossings.clear();
-    for edge in edges {
-        edge.crossings(point.y, crossings);
+    for &idx in band {
+        edges[usize::from(idx)].crossings(point.y, crossings);
     }
     Some(
         crossings
@@ -1096,6 +1264,7 @@ fn winding_at(
 /// the same non-zero winding (hidden internal overlap edge or seam), and `None` if
 /// the preprocessing work budget is exhausted.
 fn classify_edge_visibility(
+    index: &YIndex,
     raw_edges: &[Edge],
     edge: &Edge,
     crossings: &mut Vec<(f64, i32)>,
@@ -1112,10 +1281,20 @@ fn classify_edge_visibility(
             x: -tan.y,
             y: tan.x,
         };
-        let left_inside =
-            winding_at(raw_edges, mid + left_normal * NORMAL_EPS, crossings, budget)? != 0;
-        let right_inside =
-            winding_at(raw_edges, mid - left_normal * NORMAL_EPS, crossings, budget)? != 0;
+        let left_inside = winding_at(
+            index,
+            raw_edges,
+            mid + left_normal * NORMAL_EPS,
+            crossings,
+            budget,
+        )? != 0;
+        let right_inside = winding_at(
+            index,
+            raw_edges,
+            mid - left_normal * NORMAL_EPS,
+            crossings,
+            budget,
+        )? != 0;
         match (left_inside, right_inside) {
             (true, false) => votes_left += 1,
             (false, true) => votes_right += 1,
@@ -1404,33 +1583,45 @@ fn median3(r: f64, g: f64, b: f64) -> f64 {
     r.min(g).max(r.max(g).min(b))
 }
 
-fn sample(edges: &[Edge], point: Point, inside: bool) -> [f64; 4] {
+fn sample(edges: &[Edge], indices: &[u16], point: Point, inside: bool, radius: f64) -> [f64; 4] {
     let mut nearest = [Distance::FAR; 3];
-    for edge in edges {
-        if matches!(edge.curve, Curve::Quad(..)) {
-            let bound = edge.lower_bound_squared(point);
-            if nearest
+    let limit = radius * radius;
+    for &idx in indices {
+        let edge = &edges[usize::from(idx)];
+        let bound = edge.lower_bound_squared(point);
+        if bound > limit + 1e-12
+            || nearest
                 .iter()
                 .zip(CHANNELS)
                 .all(|(best, channel)| edge.color & channel == 0 || best.squared + 1e-12 < bound)
-            {
-                continue;
-            }
+        {
+            continue;
         }
         let candidate = edge.nearest(point);
-        for (best, channel) in nearest.iter_mut().zip(CHANNELS) {
-            if edge.color & channel != 0 {
-                best.take_closer(candidate);
+        if candidate.squared <= limit {
+            for (best, channel) in nearest.iter_mut().zip(CHANNELS) {
+                if edge.color & channel != 0 {
+                    best.take_closer(candidate);
+                }
             }
         }
     }
+    // Every visible edge covers at least two channels. A missing channel is
+    // saturated on the winding side, never extrapolated from a distant tangent.
+    let far = if inside { radius } else { -radius };
     let alpha = nearest
         .iter()
-        .map(|edge| edge.squared)
-        .fold(f64::INFINITY, f64::min)
+        .map(|d| d.squared)
+        .fold(limit, f64::min)
         .sqrt();
-    let [r, g, b] = nearest.map(Distance::pseudo_signed);
-    [r, g, b, if inside { alpha } else { -alpha }]
+    let [r, g, b] = nearest.map(|d| {
+        if d.squared.is_finite() {
+            d.pseudo_signed()
+        } else {
+            far
+        }
+    });
+    [r, g, b, alpha.copysign(far)]
 }
 
 /// Eliminates MSDF bilinear channel-clash artifacts without dulling sharp corners.
@@ -1618,6 +1809,8 @@ mod tests {
     };
     use skrifa::{FontRef, MetadataProvider, outline::OutlinePen};
 
+    mod acceleration;
+
     const SPREAD: u32 = 6;
     const FONT: &[u8] = font_test_data::TINOS_SUBSET;
 
@@ -1750,9 +1943,7 @@ mod tests {
         smooth.quad_to(0.0, 0.0, 4.0, 0.0);
         smooth.close();
         let mut rasterizer = Rasterizer::default();
-        rasterizer
-            .build_edges(&smooth, Transform::IDENTITY, None)
-            .unwrap();
+        rasterizer.prepare(&smooth, Transform::IDENTITY).unwrap();
         assert!(rasterizer.edges.iter().all(|edge| edge.color == WHITE));
 
         let mut teardrop = OutlinePath::default();
@@ -1760,9 +1951,7 @@ mod tests {
         teardrop.quad_to(6.0, 3.0, 0.0, 8.0);
         teardrop.quad_to(-6.0, 13.0, 0.0, 0.0);
         teardrop.close();
-        rasterizer
-            .build_edges(&teardrop, Transform::IDENTITY, None)
-            .unwrap();
+        rasterizer.prepare(&teardrop, Transform::IDENTITY).unwrap();
         let colors: Vec<_> = rasterizer.edges.iter().map(|edge| edge.color).collect();
         assert_eq!(colors, [MAGENTA, WHITE, CYAN]);
     }
@@ -1977,7 +2166,7 @@ mod tests {
         assert!(
             mtsdf
                 .render(&path, Transform::IDENTITY, SPREAD, 512, &mut image)
-                .is_none()
+                .is_err()
         );
 
         let mut path = OutlinePath::default();
@@ -1987,7 +2176,7 @@ mod tests {
         assert!(
             mtsdf
                 .render(&path, Transform::IDENTITY, SPREAD, 512, &mut image)
-                .is_none()
+                .is_err()
         );
 
         let mut path = OutlinePath::default();
@@ -1996,18 +2185,36 @@ mod tests {
             &[(0.0, 0.0), (450.0, 1.0), (440.0, 450.0), (2.0, 440.0)],
         );
         contour(&mut path, &[(1.0, 1.0), (4.0, 1.0), (4.0, 4.0), (1.0, 4.0)]);
-        assert!(
-            mtsdf
-                .render(&path, Transform::IDENTITY, SPREAD, 512, &mut image)
-                .is_none()
+        // Most of this large tile is empty. Charging all eight edges per pixel used
+        // to exhaust the budget even though the local candidate lists are small.
+        mtsdf
+            .render(&path, Transform::IDENTITY, SPREAD, 512, &mut image)
+            .unwrap();
+        let mut dense = OutlinePath::default();
+        for k in 0..4 {
+            let y = 10.0 * k as f32;
+            contour(
+                &mut dense,
+                &[
+                    (0.0, y),
+                    (450.0, 450.0 + y),
+                    (450.0, 454.0 + y),
+                    (0.0, y + 4.0),
+                ],
+            );
+        }
+        assert_eq!(
+            mtsdf.render(&dense, Transform::IDENTITY, SPREAD, 512, &mut image),
+            Err(Reason::SampleBudget)
         );
+        assert!(image.data.is_empty());
 
         let mut path = OutlinePath::default();
         contour(&mut path, &[(0.0, 0.0), (4.0, 4.0), (8.0, 8.0)]);
         assert!(
             mtsdf
                 .render(&path, Transform::IDENTITY, SPREAD, 512, &mut image)
-                .is_none()
+                .is_err()
         );
     }
 
@@ -2016,8 +2223,8 @@ mod tests {
         let mut image = RasterImage::new();
         let mut mtsdf = Rasterizer::default();
 
-        // 14x14 woven bars stay below MAX_SEGMENTS, MAX_CONTOURS, MAX_SAMPLE_WORK, and
-        // MAX_TOTAL_SPLITS, then exhaust MAX_PREP_WORK during visibility probes.
+        // Woven bars stay below the raw path and split limits, but exhaust
+        // preparation work while resolving the large set of visible fragments.
         let mut prep_heavy = OutlinePath::default();
         for index in 0..14 {
             let offset = 1.0 + index as f32 * 2.0;
@@ -2040,10 +2247,9 @@ mod tests {
                 ],
             );
         }
-        assert!(
-            mtsdf
-                .render(&prep_heavy, Transform::IDENTITY, SPREAD, 512, &mut image)
-                .is_none()
+        assert_eq!(
+            mtsdf.render(&prep_heavy, Transform::IDENTITY, SPREAD, 512, &mut image),
+            Err(Reason::PrepBudget)
         );
         assert!(image.data.is_empty());
 
@@ -2073,9 +2279,23 @@ mod tests {
         assert!(
             mtsdf
                 .render(&split_heavy, Transform::IDENTITY, SPREAD, 512, &mut image)
-                .is_none()
+                .is_err()
         );
         assert!(image.data.is_empty());
+    }
+
+    fn overlapping_lenses() -> OutlinePath {
+        let mut curved = OutlinePath::default();
+        curved.move_to(2.0, 10.0);
+        curved.quad_to(12.0, 0.0, 22.0, 10.0);
+        curved.quad_to(12.0, 20.0, 2.0, 10.0);
+        curved.close();
+        curved.move_to(12.3, 10.0);
+        curved.quad_to(22.3, 0.0, 32.3, 10.0);
+        curved.quad_to(22.3, 20.0, 12.3, 10.0);
+        curved.close();
+
+        curved
     }
 
     #[test]
@@ -2095,9 +2315,7 @@ mod tests {
         quad_square(&mut squares, 0.5, 20.5);
         quad_square(&mut squares, 16.5, 36.5);
         let mut rasterizer = Rasterizer::default();
-        rasterizer
-            .build_edges(&squares, Transform::IDENTITY, None)
-            .unwrap();
+        rasterizer.prepare(&squares, Transform::IDENTITY).unwrap();
         assert!(
             rasterizer
                 .raw_edges
@@ -2120,19 +2338,8 @@ mod tests {
         assert!(outside[3] < 128.0 && median(outside) < 128.0, "{outside:?}");
 
         // Genuine non-collinear curved overlapping quadratic lenses with non-dyadic crossings.
-        let mut curved = OutlinePath::default();
-        curved.move_to(2.0, 10.0);
-        curved.quad_to(12.0, 0.0, 22.0, 10.0);
-        curved.quad_to(12.0, 20.0, 2.0, 10.0);
-        curved.close();
-        curved.move_to(12.3, 10.0);
-        curved.quad_to(22.3, 0.0, 32.3, 10.0);
-        curved.quad_to(22.3, 20.0, 12.3, 10.0);
-        curved.close();
-
-        rasterizer
-            .build_edges(&curved, Transform::IDENTITY, None)
-            .unwrap();
+        let curved = overlapping_lenses();
+        rasterizer.prepare(&curved, Transform::IDENTITY).unwrap();
         assert!(
             rasterizer
                 .raw_edges

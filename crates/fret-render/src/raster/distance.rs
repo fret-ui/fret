@@ -26,7 +26,18 @@ impl GlyphDistanceField {
         extent: u32,
         multi_channel: bool,
     ) -> Option<Rect> {
-        let usable = extent.checked_sub(2 * GLYPH_DISTANCE_SPREAD)?;
+        self.encode_with_spread(image, bounds, extent, multi_channel, GLYPH_DISTANCE_SPREAD)
+    }
+
+    pub(super) fn encode_with_spread(
+        &mut self,
+        image: &mut RasterImage,
+        bounds: Rect,
+        extent: u32,
+        multi_channel: bool,
+        spread: u32,
+    ) -> Option<Rect> {
+        let usable = extent.checked_sub(2 * spread)?;
         let width = image.placement.width as usize;
         let height = image.placement.height as usize;
         if usable == 0
@@ -38,9 +49,9 @@ impl GlyphDistanceField {
             return None;
         }
         fit_image(image, usable);
-        let pad_x = GLYPH_DISTANCE_SPREAD as f32 * bounds.width / image.placement.width as f32;
-        let pad_y = GLYPH_DISTANCE_SPREAD as f32 * bounds.height / image.placement.height as f32;
-        self.encode_pixels(image, multi_channel);
+        let pad_x = spread as f32 * bounds.width / image.placement.width as f32;
+        let pad_y = spread as f32 * bounds.height / image.placement.height as f32;
+        self.encode_pixels(image, multi_channel, spread);
         Some(Rect::new(
             bounds.x - pad_x,
             bounds.y - pad_y,
@@ -49,8 +60,8 @@ impl GlyphDistanceField {
         ))
     }
 
-    fn encode_pixels(&mut self, image: &mut RasterImage, multi_channel: bool) {
-        let padding = GLYPH_DISTANCE_SPREAD as usize;
+    fn encode_pixels(&mut self, image: &mut RasterImage, multi_channel: bool, spread: u32) {
+        let padding = spread as usize;
         let old_width = image.placement.width as usize;
         let old_height = image.placement.height as usize;
         let width = old_width + 2 * padding;
@@ -114,7 +125,7 @@ impl GlyphDistanceField {
             .zip(&self.outside)
         {
             let signed = outside.sqrt() - inside.sqrt();
-            pixel.fill((128.0 + signed * (127.0 / f64::from(GLYPH_DISTANCE_SPREAD))).round() as u8);
+            pixel.fill((128.0 + signed * (127.0 / f64::from(spread))).round() as u8);
         }
         if multi_channel {
             image.content = RasterContent::Color;
@@ -179,8 +190,8 @@ mod tests {
         let mut sdf = coverage();
         let mut rgba = coverage();
         let mut field = GlyphDistanceField::default();
-        field.encode_pixels(&mut sdf, false);
-        field.encode_pixels(&mut rgba, true);
+        field.encode_pixels(&mut sdf, false, GLYPH_DISTANCE_SPREAD);
+        field.encode_pixels(&mut rgba, true, GLYPH_DISTANCE_SPREAD);
         assert_eq!(sdf.placement, rgba.placement);
         assert_eq!(rgba.content, RasterContent::Color);
         assert_eq!(rgba.data.as_chunks::<4>().0.len(), sdf.data.len());

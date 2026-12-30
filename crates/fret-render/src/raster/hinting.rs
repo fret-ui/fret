@@ -14,8 +14,14 @@ const VERTICAL_HINTS: HintingMode = HintingMode::Smooth {
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HintFont {
+    Local(u64, u32),
+    Instance(crate::FontInstanceKey),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct HintKey {
-    font: [u64; 2],
+    font: HintFont,
     size: u32,
 }
 
@@ -30,7 +36,7 @@ impl VerticalHinter {
         &mut self,
         outlines: &OutlineGlyphCollection<'_>,
         coords: LocationRef<'_>,
-        font_id: [u64; 2],
+        font_id: HintFont,
         size: f32,
         glyph: GlyphId,
     ) -> bool {

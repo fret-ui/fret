@@ -1071,6 +1071,17 @@ impl DrawList {
         Ok(())
     }
 
+    /// Stores up to 64 bytes for a glyph paint record in this frame. Rejection
+    /// leaves the list and its revision intact. The handle expires on clear.
+    pub fn try_store_glyph_material_payload(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<MaterialPayload, MaterialPayloadError> {
+        let payload = self.store_material_payload(bytes)?;
+        self.bump_revision();
+        Ok(payload)
+    }
+
     fn store_material_payload(
         &mut self,
         bytes: &[u8],

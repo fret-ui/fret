@@ -1,5 +1,6 @@
 //! Shared glyph and SVG icon rasterization for rendering backends.
 
+mod bake;
 mod bitmap;
 mod colr;
 mod distance;
@@ -12,11 +13,15 @@ mod outline;
 mod scaler;
 mod svg;
 
+pub use bake::{
+    BakedGlyph, BakedGlyphRepresentation, BakedPixelEncoding, GLYPH_BAKE_RECIPE_VERSION,
+    GlyphBakeRecipe, MtsdfFallbackCounts, MtsdfFallbackReason,
+};
 pub use distance::{GLYPH_DISTANCE_SPREAD, GlyphDistanceField};
 pub use glyph::{GlyphDistance, GlyphPlacement, GlyphRaster, GlyphVariant, MAX_MASK_EXTENT};
 pub use icon::{IconRasterSize, IconRasterizer};
 pub use image::{RasterContent, RasterImage, RasterPlacement, fit_image};
-pub use scaler::{GlyphBitmap, GlyphRasterizer, ScaledGlyph};
+pub use scaler::{GlyphBitmap, GlyphRasterizer, InvalidFontError, ScaledGlyph};
 
 // Maximum working extent before fitting the image to its destination page.
 const MAX_RASTER_EXTENT: u32 = 2048;
