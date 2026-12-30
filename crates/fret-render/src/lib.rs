@@ -46,7 +46,9 @@ pub use draw_list::{
     MaterialPayloadError, QuadDecorationId, QuadPaint, QuadPaintId, ResolvedDrawCmd, SnapMode,
     TexturePaint, TexturePaintId, TransformId, next_font_namespace,
 };
-pub use font::{FontInstanceKey, FontResolver, FontSource, font_resolver};
+pub use font::{
+    FontInstanceKey, FontResolver, FontSource, TtcError, extract_ttc_face, font_resolver,
+};
 pub use glyph::{
     GammaParams, GlyphMaskMeta, GlyphPaintId, GlyphPaintRecord, GlyphRunFlags, TextRenderMode,
 };

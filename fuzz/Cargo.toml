@@ -140,8 +140,10 @@ fret-test = { path = "../kits/fret-test", default-features = false, features = [
 fret-tooling = { path = "../kits/fret-tooling" }
 libfuzzer-sys = { version = "0.4", optional = true }
 serde_json.workspace = true
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+font-test-data = "0.10"
 fret-canvas = { path = "../crates/fret-canvas" }
 fret-datetime = { path = "../kits/fret-datetime", default-features = false }
 fret-dockspace = { path = "../kits/fret-dockspace" }
@@ -274,6 +276,14 @@ bench = false
 [[bin]]
 name = "compile_invariants"
 path = "fuzz_targets/compile_invariants.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ttc_extract"
+path = "fuzz_targets/ttc_extract.rs"
 required-features = ["fuzzing"]
 test = false
 doc = false

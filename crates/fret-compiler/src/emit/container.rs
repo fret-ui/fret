@@ -423,8 +423,28 @@ skin Flash { @animation(frames: fade, duration: 50ms, track: "skin") }
             "mod/assets/tile.png",
             b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x02".to_vec(),
         );
-        let mut font = b"\0\x01\0\0\0\x02\0\0\0\0\0\0head\0\0\0\0\0\0\0\x2c\0\0\0\x14hhea\0\0\0\0\0\0\0\x40\0\0\0\x0a".to_vec();
-        font.resize(74, 0);
+        let mut font = vec![0u8; 136];
+        font.get_mut(..12)
+            .ok_or(InvalidHeaderOrDigest)?
+            .copy_from_slice(b"\0\x01\0\0\0\x02\0\x20\0\x01\0\0");
+        font.get_mut(12..16)
+            .ok_or(InvalidHeaderOrDigest)?
+            .copy_from_slice(b"head");
+        font.get_mut(20..24)
+            .ok_or(InvalidHeaderOrDigest)?
+            .copy_from_slice(&44u32.to_be_bytes());
+        font.get_mut(24..28)
+            .ok_or(InvalidHeaderOrDigest)?
+            .copy_from_slice(&54u32.to_be_bytes());
+        font.get_mut(28..32)
+            .ok_or(InvalidHeaderOrDigest)?
+            .copy_from_slice(b"hhea");
+        font.get_mut(36..40)
+            .ok_or(InvalidHeaderOrDigest)?
+            .copy_from_slice(&100u32.to_be_bytes());
+        font.get_mut(40..44)
+            .ok_or(InvalidHeaderOrDigest)?
+            .copy_from_slice(&36u32.to_be_bytes());
         font.get_mut(62..64)
             .ok_or(InvalidHeaderOrDigest)?
             .copy_from_slice(&1000u16.to_be_bytes());
@@ -466,7 +486,7 @@ skin Flash { @animation(frames: fade, duration: 50ms, track: "skin") }
         assert_eq!(declared.dynamic_clamp_calc_slots, 1);
         assert_eq!(declared.concurrent_anim_tracks, 2);
         assert_eq!(declared.max_blur_radius_dp, 18.0);
-        assert_eq!(declared.font_atlas_bytes, 74);
+        assert_eq!(declared.font_atlas_bytes, 136);
         assert_eq!(declared.texture_atlas_bytes, 16);
         for (name, undercount) in [
             (

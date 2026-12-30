@@ -7,7 +7,7 @@ use fret_data::asset::{
     AssetBytes, AssetProvider, AssetRef, AssetStatus, AssetUri, CompositeAssetProvider,
     LoadOutcome, MemoryAssetProvider, load_blueprint_with_policy, poll_asset,
 };
-use fret_data::runtime::{BundleMountOptions, FretBundle};
+use fret_data::runtime::{BundleMountOptions, FontAssetRef, FretBundle};
 use fret_data::{DataStore, MountProfile, ResourceStatus, SandboxPolicy, TextureResolution};
 use fret_loader::blake3_128;
 use fret_render::{Color, DrawCmd, DrawList, TextureId, UvRect};
@@ -585,4 +585,212 @@ fn render_target_resolution_accepts_only_render_target_schemes() {
     );
     assert!(store.set_texture_resolution(&image, TextureResolution::Ready(TextureId(11))));
     assert!(!store.set_texture_resolution(&image, TextureResolution::Ready(TextureId(11))));
+}
+
+#[test]
+fn runtime_exports_font_asset_ref_and_matches_extract_ttc_face_validation_parity() {
+    let make_sfnt = |units: u16, ascender: i16| -> Vec<u8> {
+        let mut bytes = vec![0u8; 136];
+        bytes[..12].copy_from_slice(b"\0\x01\0\0\0\x02\0\x20\0\x01\0\0");
+        bytes[12..16].copy_from_slice(b"head");
+        bytes[20..24].copy_from_slice(&44u32.to_be_bytes());
+        bytes[24..28].copy_from_slice(&54u32.to_be_bytes());
+        bytes[28..32].copy_from_slice(b"hhea");
+        bytes[36..40].copy_from_slice(&100u32.to_be_bytes());
+        bytes[40..44].copy_from_slice(&36u32.to_be_bytes());
+        bytes[44..52].copy_from_slice(b"\0\x01\0\0\0\x01\0\0");
+        bytes[56..60].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+        bytes[62..64].copy_from_slice(&units.to_be_bytes());
+        bytes[100..104].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        bytes[104..106].copy_from_slice(&ascender.to_be_bytes());
+        bytes[106..108].copy_from_slice(&(-200i16).to_be_bytes());
+        bytes[108..110].copy_from_slice(&100i16.to_be_bytes());
+        bytes[134..136].copy_from_slice(&1u16.to_be_bytes());
+        bytes
+    };
+    let pack_ttc = |faces: &[&[u8]], version: u32| -> Vec<u8> {
+        let header_len = 12 + faces.len() * 4 + if version == 0x0002_0000 { 12 } else { 0 };
+        let mut dir_cursor = header_len;
+        let mut dir_offsets = Vec::with_capacity(faces.len());
+        for face in faces {
+            let n = u16::from_be_bytes([face[4], face[5]]) as usize;
+            dir_offsets.push(dir_cursor as u32);
+            dir_cursor += 12 + n * 16;
+        }
+        let payload_base = (dir_cursor + 3) & !3;
+        let mut dirs = Vec::new();
+        let mut payloads = Vec::new();
+        for face in faces {
+            let n = u16::from_be_bytes([face[4], face[5]]) as usize;
+            dirs.extend_from_slice(&face[..12]);
+            for i in 0..n {
+                let rec = &face[12 + i * 16..12 + (i + 1) * 16];
+                let off = u32::from_be_bytes(rec[8..12].try_into().unwrap()) as usize;
+                let len = u32::from_be_bytes(rec[12..16].try_into().unwrap()) as usize;
+                let abs_off = (payload_base + payloads.len()) as u32;
+                dirs.extend_from_slice(&rec[..8]);
+                dirs.extend_from_slice(&abs_off.to_be_bytes());
+                dirs.extend_from_slice(&(len as u32).to_be_bytes());
+                payloads.extend_from_slice(&face[off..off + len]);
+                let pad = (4 - (len & 3)) & 3;
+                payloads.resize(payloads.len() + pad, 0);
+            }
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"ttcf");
+        out.extend_from_slice(&version.to_be_bytes());
+        out.extend_from_slice(&(faces.len() as u32).to_be_bytes());
+        for off in dir_offsets {
+            out.extend_from_slice(&off.to_be_bytes());
+        }
+        if version == 0x0002_0000 {
+            out.extend_from_slice(&[0u8; 12]);
+        }
+        out.extend_from_slice(&dirs);
+        out.resize(payload_base, 0);
+        out.extend_from_slice(&payloads);
+        out
+    };
+
+    // P2-7: External caller names `fret_data::runtime::FontAssetRef` directly.
+    let f0 = make_sfnt(1_000, 800);
+    let f1 = make_sfnt(2_048, 1_800);
+    let valid_ttc = pack_ttc(&[&f0, &f1], 0x0002_0000);
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "fret.toml",
+        r#"
+[package]
+name = "ttc_app"
+version = "1.0.0"
+role = "app"
+entry = "src/main.fret"
+
+[fonts.families]
+"SC" = { files = [{ path = "fonts/cjk.ttc", face_index = 0 }], fallback = ["TC"] }
+"TC" = { files = [{ path = "fonts/cjk.ttc", face_index = 1 }], fallback = ["SC"] }
+"#,
+    );
+    fs.insert_text(
+        "src/main.fret",
+        "@fret(1)\nexport component Main() { col { text(\"a\", font_family: \"SC\"); text(\"b\", font_family: \"TC\") } }\n",
+    );
+    fs.insert_bytes("fonts/cjk.ttc", valid_ttc.clone());
+    let bundle = FretBundle::compile_package(&fs, "", None, &CompileOptions::default()).unwrap();
+    let sc_faces: Vec<FontAssetRef> = bundle.font_asset_faces(0).unwrap();
+    let tc_faces: Vec<FontAssetRef> = bundle.font_asset_faces(1).unwrap();
+    assert_eq!(sc_faces, vec![FontAssetRef::new(0, 0)]);
+    assert_eq!(tc_faces, vec![FontAssetRef::new(0, 1)]);
+
+    // P1-2: Cross-module parity — compiler and `fret_render::extract_ttc_face` agree on every
+    // malformed and valid TTC/SFNT boundary case.
+    let compile_single_face = |font_bytes: Vec<u8>, face_index: u32| -> bool {
+        let mut pfs = MemoryPackageFs::new();
+        pfs.insert_text(
+            "fret.toml",
+            format!(
+                "[package]\nname = 'p'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[fonts.families]\n\"F\" = {{ files = [{{ path = 'fonts/f.ttc', face_index = {face_index} }}], fallback = ['F'] }}\n"
+            ),
+        );
+        pfs.insert_text(
+            "src/main.fret",
+            "@fret(1)\nexport component Main() { text(\"x\", font_family: \"F\") }\n",
+        );
+        pfs.insert_bytes("fonts/f.ttc", font_bytes);
+        FretBundle::compile_package(&pfs, "", None, &CompileOptions::default()).is_ok()
+    };
+
+    // Case 1: valid v2 TTC face 0 and face 1 -> both accept.
+    for idx in [0u32, 1] {
+        assert!(fret_render::extract_ttc_face(&valid_ttc, idx).is_ok());
+        assert!(compile_single_face(valid_ttc.clone(), idx));
+    }
+
+    // Case 2: duplicate table tags (head + hhea + dup name) -> both reject.
+    let mut dup_tags = f0.clone();
+    dup_tags.resize(200, 0);
+    // Rebuild 4-table standalone: head, hhea, name, name.
+    let mut dup_sfnt = vec![0u8; 200];
+    dup_sfnt[..12].copy_from_slice(b"\0\x01\0\0\0\x04\0\x40\0\x02\0\0");
+    let head_off = 12 + 4 * 16;
+    let hhea_off = head_off + 56;
+    let name_off = hhea_off + 36;
+    dup_sfnt[12..16].copy_from_slice(b"head");
+    dup_sfnt[20..24].copy_from_slice(&(head_off as u32).to_be_bytes());
+    dup_sfnt[24..28].copy_from_slice(&54u32.to_be_bytes());
+    dup_sfnt[28..32].copy_from_slice(b"hhea");
+    dup_sfnt[36..40].copy_from_slice(&(hhea_off as u32).to_be_bytes());
+    dup_sfnt[40..44].copy_from_slice(&36u32.to_be_bytes());
+    for i in 2..4 {
+        let r = 12 + i * 16;
+        dup_sfnt[r..r + 4].copy_from_slice(b"name");
+        dup_sfnt[r + 8..r + 12].copy_from_slice(&(name_off as u32).to_be_bytes());
+        dup_sfnt[r + 12..r + 16].copy_from_slice(&4u32.to_be_bytes());
+    }
+    dup_sfnt[head_off + 18..head_off + 20].copy_from_slice(&1000u16.to_be_bytes());
+
+    // Case 3: OOB sibling table alongside valid head+hhea -> both reject.
+    let mut oob_sibling = dup_sfnt.clone();
+    oob_sibling[12 + 3 * 16..12 + 3 * 16 + 4].copy_from_slice(b"post");
+    oob_sibling[12 + 3 * 16 + 8..12 + 3 * 16 + 12].copy_from_slice(&500u32.to_be_bytes());
+
+    // Case 4: short head (< 54 B) -> both reject.
+    let mut short_head = f0.clone();
+    short_head[24..28].copy_from_slice(&53u32.to_be_bytes());
+
+    // Case 5: invalid DSIG v2 (non-zero dsigLength with dsigTag == 0) -> both reject.
+    let mut bad_dsig = valid_ttc.clone();
+    bad_dsig[24..28].copy_from_slice(&16u32.to_be_bytes());
+
+    // Case 6: overlapping face directory (table_directory_offset < ttc_header_end) -> both reject.
+    let mut overlap_dir = valid_ttc.clone();
+    overlap_dir[12..16].copy_from_slice(&16u32.to_be_bytes());
+
+    // Case 7: `typ1` magic rejected everywhere -> both reject.
+    let mut typ1 = f0.clone();
+    typ1[..4].copy_from_slice(b"typ1");
+
+    // Case 8: amplification bomb (200 aliasing tables including valid head + hhea) -> both reject.
+    let num_tables = 200u16;
+    let mut bomb = Vec::new();
+    bomb.extend_from_slice(b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10");
+    bomb.extend_from_slice(b"\0\x01\0\0");
+    bomb.extend_from_slice(&num_tables.to_be_bytes());
+    bomb.extend_from_slice(&[0u8; 6]);
+    let shared_off = (16 + 12 + usize::from(num_tables) * 16) as u32;
+    for i in 0..num_tables {
+        let tag = match i {
+            0 => *b"head",
+            1 => *b"hhea",
+            _ => [b'A', b'B', b'A' + (i / 26) as u8, b'A' + (i % 26) as u8],
+        };
+        bomb.extend_from_slice(&tag);
+        bomb.extend_from_slice(&0u32.to_be_bytes());
+        bomb.extend_from_slice(&shared_off.to_be_bytes());
+        bomb.extend_from_slice(&1000u32.to_be_bytes());
+    }
+    bomb.resize(shared_off as usize + 1000, 0);
+    bomb[shared_off as usize + 18..shared_off as usize + 20]
+        .copy_from_slice(&1000u16.to_be_bytes());
+
+    for (label, bad_bytes) in [
+        ("dup_tags", dup_sfnt),
+        ("oob_sibling", oob_sibling),
+        ("short_head", short_head),
+        ("bad_dsig", bad_dsig),
+        ("overlap_dir", overlap_dir),
+        ("typ1", typ1),
+        ("amplification_bomb", bomb),
+    ] {
+        assert_eq!(
+            fret_render::extract_ttc_face(&bad_bytes, 0).is_ok(),
+            false,
+            "{label}: extractor must reject"
+        );
+        assert_eq!(
+            compile_single_face(bad_bytes, 0),
+            false,
+            "{label}: compiler must reject in parity with extractor"
+        );
+    }
 }

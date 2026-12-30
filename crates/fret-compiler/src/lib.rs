@@ -36,10 +36,10 @@ pub use library_api::{
     ParameterDirection, diff_library_api,
 };
 pub use manifest::{
-    ControlsSpec, CursorAssetSpec, DependencySpec, FontFamilySpec, I18nSpec, LOCKFILE_FILENAME,
-    MANIFEST_FILENAME, ManifestUsageReport, MemoryPackageFs, ModTargetSpec, PackageFs,
-    PackageManifest, PackageRole, RecordingPackageFs, SemVer, SemVerRange, WorkspaceManifest,
-    discover_package_root, lint_manifest, lint_workspace_unused_dependencies,
+    ControlsSpec, CursorAssetSpec, DependencySpec, FontFamilySpec, FontFileSpec, I18nSpec,
+    LOCKFILE_FILENAME, MANIFEST_FILENAME, ManifestUsageReport, MemoryPackageFs, ModTargetSpec,
+    PackageFs, PackageManifest, PackageRole, RecordingPackageFs, SemVer, SemVerRange,
+    WorkspaceManifest, discover_package_root, lint_manifest, lint_workspace_unused_dependencies,
     normalize_contained_path, parse_manifest, parse_manifest_with_options, parse_semver,
     parse_target_version_range,
 };
@@ -669,7 +669,140 @@ fn manifest_path(package: &str) -> String {
 }
 
 #[cfg(test)]
-thread_local! { static MAX_PROOF_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! {
+    static MAX_PROOF_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static RESOURCE_ASSET_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn shared_ttc_path_hashes_payload_only_once_while_preserving_content_dedup() {
+    let minimal_sfnt = |units: u16, ascender: i16| -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(136);
+        bytes.extend_from_slice(b"\0\x01\0\0\0\x02\0\x20\0\x01\0\0");
+        bytes.extend_from_slice(b"head");
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(&44u32.to_be_bytes());
+        bytes.extend_from_slice(&54u32.to_be_bytes());
+        bytes.extend_from_slice(b"hhea");
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(&100u32.to_be_bytes());
+        bytes.extend_from_slice(&36u32.to_be_bytes());
+        bytes.extend_from_slice(&[0u8; 18]);
+        bytes.extend_from_slice(&units.to_be_bytes());
+        bytes.extend_from_slice(&[0u8; 36]);
+        bytes.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        bytes.extend_from_slice(&ascender.to_be_bytes());
+        bytes.extend_from_slice(&(-200i16).to_be_bytes());
+        bytes.extend_from_slice(&[0u8; 28]);
+        bytes
+    };
+    let faces = [(1_000u16, 800i16), (1_000, 850), (1_000, 900), (1_000, 950)];
+    let header_len = 12 + faces.len() * 4;
+    let payload_base = (header_len + faces.len() * (12 + 32) + 3) & !3;
+    let mut ttc = Vec::new();
+    ttc.extend_from_slice(b"ttcf");
+    ttc.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    ttc.extend_from_slice(&(faces.len() as u32).to_be_bytes());
+    for i in 0..faces.len() {
+        ttc.extend_from_slice(&((header_len + i * (12 + 32)) as u32).to_be_bytes());
+    }
+    let mut payloads = Vec::new();
+    for (units, ascender) in faces {
+        let sfnt = minimal_sfnt(units, ascender);
+        let head_off = (payload_base + payloads.len()) as u32;
+        payloads.extend_from_slice(&sfnt[44..100]);
+        let hhea_off = (payload_base + payloads.len()) as u32;
+        payloads.extend_from_slice(&sfnt[100..136]);
+        ttc.extend_from_slice(b"\0\x01\0\0\0\x02\0\x20\0\x01\0\0");
+        ttc.extend_from_slice(b"head");
+        ttc.extend_from_slice(&0u32.to_be_bytes());
+        ttc.extend_from_slice(&head_off.to_be_bytes());
+        ttc.extend_from_slice(&54u32.to_be_bytes());
+        ttc.extend_from_slice(b"hhea");
+        ttc.extend_from_slice(&0u32.to_be_bytes());
+        ttc.extend_from_slice(&hhea_off.to_be_bytes());
+        ttc.extend_from_slice(&36u32.to_be_bytes());
+    }
+    ttc.resize(payload_base, 0);
+    ttc.extend_from_slice(&payloads);
+
+    // Referencing the same `.ttc` path across 4 families / 5 face entries hashes bytes ONCE.
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "app/fret.toml",
+        r#"
+[package]
+name = "app"
+version = "1.0.0"
+role = "app"
+entry = "main.fret"
+
+[fonts.families]
+"F0" = { files = [{ path = "fonts/cjk.ttc", face_index = 0 }], fallback = ["F1"] }
+"F1" = { files = [{ path = "fonts/cjk.ttc", face_index = 1 }], fallback = ["F2"] }
+"F2" = { files = [{ path = "fonts/cjk.ttc", face_index = 2 }], fallback = ["F3"] }
+"F3" = { files = [{ path = "fonts/cjk.ttc", face_index = 3 }, { path = "fonts/cjk.ttc", face_index = 0 }], fallback = ["F0"] }
+"#,
+    );
+    fs.insert_text(
+        "app/main.fret",
+        "@fret(1)\nexport component App() { col { text(\"0\", font_family: \"F0\"); text(\"1\", font_family: \"F1\"); text(\"2\", font_family: \"F2\"); text(\"3\", font_family: \"F3\") } }\n",
+    );
+    fs.insert_bytes("app/fonts/cjk.ttc", ttc.clone());
+
+    RESOURCE_ASSET_HASHES.with(|c| c.set(0));
+    let out = compile_package(&fs, "app", None, &CompileOptions::default());
+    assert!(out.fretb.is_some(), "{:#?}", out.diagnostics);
+    assert_eq!(
+        RESOURCE_ASSET_HASHES.with(|c| c.get()),
+        1,
+        "shared .ttc path must be hashed exactly once across all face references"
+    );
+
+    // Two distinct paths with identical `.ttc` bytes still deduplicate to 1 Asset via digest.
+    fs.insert_text(
+        "app/fret.toml",
+        r#"
+[package]
+name = "app"
+version = "1.0.0"
+role = "app"
+entry = "main.fret"
+
+[fonts.families]
+"F0" = { files = [{ path = "fonts/cjk-a.ttc", face_index = 0 }], fallback = ["F1"] }
+"F1" = { files = [{ path = "fonts/cjk-b.ttc", face_index = 1 }], fallback = ["F0"] }
+"#,
+    );
+    fs.insert_text(
+        "app/main.fret",
+        "@fret(1)\nexport component App() { col { text(\"0\", font_family: \"F0\"); text(\"1\", font_family: \"F1\") } }\n",
+    );
+    fs.insert_bytes("app/fonts/cjk-a.ttc", ttc.clone());
+    fs.insert_bytes("app/fonts/cjk-b.ttc", ttc);
+
+    RESOURCE_ASSET_HASHES.with(|c| c.set(0));
+    let dup_out = compile_package(&fs, "app", None, &CompileOptions::default());
+    let bytes = dup_out.fretb.expect("compiled bundle");
+    assert_eq!(RESOURCE_ASSET_HASHES.with(|c| c.get()), 2);
+    let (_, entries) = fret_loader::verify_fretb_envelope(
+        &bytes,
+        None,
+        &fret_loader::MountProfile::default(),
+        crate::blake3_128_domain,
+        |_, _| false,
+    )
+    .expect("verified bundle");
+    let asset_entry = entries
+        .into_iter()
+        .flatten()
+        .find(|e| e.kind == fret_loader::SectionKind::AssetAndFontTable)
+        .expect("AssetAndFontTable present");
+    assert_eq!(
+        asset_entry.elem_count, 1,
+        "identical bytes across distinct paths must still deduplicate to 1 asset"
+    );
+}
 
 #[test]
 fn diamond_function_proof_visits_each_substitution_once() {

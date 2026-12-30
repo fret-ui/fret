@@ -238,6 +238,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "font-test-data"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5506e662553754eb20bc3c31674d11e8999cf6216d12340c8ca7bf4fdde61689"
+dependencies = [
+ "font-types",
+]
+
+[[package]]
 name = "font-types"
 version = "0.12.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -408,6 +417,7 @@ dependencies = [
 name = "fret-fuzz"
 version = "0.0.0"
 dependencies = [
+ "font-test-data",
  "fret-a11y",
  "fret-canvas",
  "fret-compiler",
@@ -430,6 +440,7 @@ dependencies = [
  "fret-tooling",
  "libfuzzer-sys",
  "serde_json",
+ "skrifa",
 ]
 
 [[package]]

@@ -9,6 +9,7 @@ mod editor_engine;
 mod lsp_incremental;
 mod stateful_ui;
 mod streaming_prefix;
+mod ttc_extract;
 
 use std::{collections::BTreeMap, sync::OnceLock};
 
@@ -25,6 +26,7 @@ pub use stateful_ui::{
     InvariantOp, StatefulInvariantsReport, audit_draw_list_geometry, stateful_ui_invariants,
 };
 pub use streaming_prefix::streaming_prefix;
+pub use ttc_extract::{ttc_extract, ttc_extract_direct};
 
 use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package};
 use fret_core::{

@@ -1000,10 +1000,23 @@ pub(crate) fn resources(
     resources: &Resources,
     strings: &mut Strings,
 ) -> Result<Section, LoadError> {
+    let has_face_indices = resources
+        .fonts
+        .iter()
+        .any(|font| font.faces.iter().any(|&(_, face_index)| face_index != 0));
+    let flags = if has_face_indices {
+        ASSET_TABLE_FLAG_FACE_INDICES
+    } else {
+        0
+    };
     let mut bytes = Vec::new();
+    // 16-byte header: [asset_count, font_count, flags, reserved(0)].
+    // When all font entries use face_index == 0, flags stays 0 and the wire layout
+    // omits per-face indices for 100% byte-identical non-TTC output.
     bytes.extend_from_slice(&count(resources.assets.len())?.to_le_bytes());
     bytes.extend_from_slice(&count(resources.fonts.len())?.to_le_bytes());
-    bytes.extend_from_slice(&[0; 8]);
+    bytes.extend_from_slice(&flags.to_le_bytes());
+    bytes.extend_from_slice(&[0; 4]);
     // Write in canonical allocation order. DAG constants and font references
     // already address these slots, so serialization must preserve their indices.
     for asset in &resources.assets {
@@ -1022,12 +1035,20 @@ pub(crate) fn resources(
             bytes.extend_from_slice(&lane.to_le_bytes());
         }
     }
+    // Font records: [family_id, file_count, fallback_count], file_ids[file_count],
+    // optional face_indices[file_count] (when flags & ASSET_TABLE_FLAG_FACE_INDICES != 0),
+    // fallback_ids[fallback_count].
     for font in &resources.fonts {
         bytes.extend_from_slice(&strings.id(&font.family)?.to_le_bytes());
-        bytes.extend_from_slice(&count(font.assets.len())?.to_le_bytes());
+        bytes.extend_from_slice(&count(font.faces.len())?.to_le_bytes());
         bytes.extend_from_slice(&count(font.fallbacks.len())?.to_le_bytes());
-        for id in &font.assets {
+        for &(id, _) in &font.faces {
             bytes.extend_from_slice(&id.to_le_bytes());
+        }
+        if has_face_indices {
+            for &(_, face_index) in &font.faces {
+                bytes.extend_from_slice(&face_index.to_le_bytes());
+            }
         }
         for name in &font.fallbacks {
             bytes.extend_from_slice(&strings.id(name)?.to_le_bytes());

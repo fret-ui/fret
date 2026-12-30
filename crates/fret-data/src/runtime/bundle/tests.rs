@@ -410,3 +410,253 @@ fn rechecks_hdr_colors_and_environment_reads_even_without_the_header_hint()
     }
     Ok(())
 }
+
+fn synth_sfnt(units: u16, ascender: i16, descender: i16, line_gap: i16) -> Vec<u8> {
+    let mut bytes = vec![0u8; 136];
+    bytes[..12].copy_from_slice(b"\0\x01\0\0\0\x02\0\x20\0\x01\0\0");
+    bytes[12..16].copy_from_slice(b"head");
+    bytes[20..24].copy_from_slice(&44u32.to_be_bytes());
+    bytes[24..28].copy_from_slice(&54u32.to_be_bytes());
+    bytes[28..32].copy_from_slice(b"hhea");
+    bytes[36..40].copy_from_slice(&100u32.to_be_bytes());
+    bytes[40..44].copy_from_slice(&36u32.to_be_bytes());
+    bytes[44..52].copy_from_slice(b"\0\x01\0\0\0\x01\0\0");
+    bytes[56..60].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+    bytes[62..64].copy_from_slice(&units.to_be_bytes());
+    bytes[100..104].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    bytes[104..106].copy_from_slice(&ascender.to_be_bytes());
+    bytes[106..108].copy_from_slice(&descender.to_be_bytes());
+    bytes[108..110].copy_from_slice(&line_gap.to_be_bytes());
+    bytes[134..136].copy_from_slice(&1u16.to_be_bytes());
+    bytes
+}
+
+fn synth_ttc(faces: &[&[u8]]) -> Vec<u8> {
+    let num_fonts = faces.len() as u32;
+    let header_len = 12 + faces.len() * 4;
+    let mut dir_cursor = header_len;
+    let mut dir_offsets = Vec::with_capacity(faces.len());
+    for face in faces {
+        let num_tables = u16::from_be_bytes([face[4], face[5]]) as usize;
+        dir_offsets.push(dir_cursor as u32);
+        dir_cursor += 12 + num_tables * 16;
+    }
+    let payload_base = (dir_cursor + 3) & !3;
+    let mut dirs = Vec::new();
+    let mut payloads = Vec::new();
+    for face in faces {
+        let num_tables = u16::from_be_bytes([face[4], face[5]]) as usize;
+        dirs.extend_from_slice(&face[..12]);
+        for i in 0..num_tables {
+            let rec = &face[12 + i * 16..12 + (i + 1) * 16];
+            let src_off = u32::from_be_bytes(rec[8..12].try_into().unwrap()) as usize;
+            let len = u32::from_be_bytes(rec[12..16].try_into().unwrap()) as usize;
+            let abs_off = (payload_base + payloads.len()) as u32;
+            dirs.extend_from_slice(&rec[0..8]);
+            dirs.extend_from_slice(&abs_off.to_be_bytes());
+            dirs.extend_from_slice(&(len as u32).to_be_bytes());
+            payloads.extend_from_slice(&face[src_off..src_off + len]);
+            let pad = (4 - (len & 3)) & 3;
+            payloads.resize(payloads.len() + pad, 0);
+        }
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"ttcf");
+    out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    out.extend_from_slice(&num_fonts.to_be_bytes());
+    for off in dir_offsets {
+        out.extend_from_slice(&off.to_be_bytes());
+    }
+    out.extend_from_slice(&dirs);
+    out.resize(payload_base, 0);
+    out.extend_from_slice(&payloads);
+    out
+}
+
+#[test]
+fn ttc_bundle_round_trips_shared_asset_families_metrics_and_face_indices() -> Result<(), BundleError>
+{
+    let face0 = synth_sfnt(1_000, 800, -200, 100);
+    let face1 = synth_sfnt(2_048, 1_800, -400, 200);
+    let latin = synth_sfnt(1_000, 750, -250, 50);
+    let ttc = synth_ttc(&[&face0, &face1]);
+
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "fret.toml",
+        format!(
+            "{APP}\n[fonts.families]\n\"Alpha\" = {{ files = [{{ path = \"fonts/cjk.ttc\", face_index = 0 }}], fallback = [\"Beta\"] }}\n\"Beta\" = {{ files = [{{ path = \"fonts/cjk.ttc\", face_index = 1 }}], fallback = [\"Gamma\"] }}\n\"Gamma\" = {{ files = [\"fonts/latin.ttf\", {{ path = \"fonts/cjk.ttc\", face_index = 1 }}], fallback = [\"Alpha\"] }}\n"
+        ),
+    );
+    fs.insert_text(
+        "src/main.fret",
+        "@fret(1)\nexport component App() {\n    col {\n        text(\"a\", font_family: \"Alpha\")\n        text(\"b\", font_family: \"Beta\")\n        text(\"c\", font_family: \"Gamma\")\n    }\n}\n",
+    );
+    fs.insert_bytes("fonts/cjk.ttc", ttc);
+    fs.insert_bytes("fonts/latin.ttf", latin.clone());
+
+    let compiled = fret_compiler::compile_package(&fs, "", None, &CompileOptions::default());
+    let bytes = compiled
+        .fretb
+        .ok_or(BundleError::Compile(compiled.diagnostics))?;
+    let loaded = FretBundle::from_fretb(&bytes, &MountProfile::default())?;
+
+    assert_eq!(loaded.asset_count(), 2, "cjk.ttc deduplicated + latin.ttf");
+    assert_eq!(loaded.font_count(), 3);
+    assert_eq!(loaded.font_family(0), Some("Alpha"));
+    assert_eq!(loaded.font_family(1), Some("Beta"));
+    assert_eq!(loaded.font_family(2), Some("Gamma"));
+    assert_eq!(loaded.font_family(3), None);
+
+    let alpha_faces = loaded.font_asset_faces(0).ok_or(INVALID)?;
+    let beta_faces = loaded.font_asset_faces(1).ok_or(INVALID)?;
+    let gamma_faces = loaded.font_asset_faces(2).ok_or(INVALID)?;
+    assert_eq!(alpha_faces, vec![FontAssetRef::new(0, 0)]);
+    assert_eq!(beta_faces, vec![FontAssetRef::new(0, 1)]);
+    assert_eq!(
+        gamma_faces,
+        vec![FontAssetRef::new(1, 0), FontAssetRef::new(0, 1)]
+    );
+    assert!(loaded.font_asset_faces(3).is_none());
+
+    assert_eq!(loaded.font_metrics(0), Some([0.8, 0.2, 0.1, 1_000.0]));
+    assert_eq!(
+        loaded.font_metrics(1),
+        Some([1_800.0 / 2_048.0, 400.0 / 2_048.0, 200.0 / 2_048.0, 2_048.0])
+    );
+    assert_eq!(loaded.font_metrics(2), Some([0.75, 0.25, 0.05, 1_000.0]));
+
+    // Non-TTC bundle keeps flags == 0 and still returns face_index == 0 via font_asset_faces.
+    let mut non_ttc_fs = MemoryPackageFs::new();
+    non_ttc_fs.insert_text(
+        "fret.toml",
+        format!("{APP}\n[fonts.families]\n\"UI\" = {{ files = [\"fonts/latin.ttf\"], fallback = [\"UI\"] }}\n"),
+    );
+    non_ttc_fs.insert_text(
+        "src/main.fret",
+        "@fret(1)\nexport component App() { text(\"hi\", font_family: \"UI\") }\n",
+    );
+    non_ttc_fs.insert_bytes("fonts/latin.ttf", latin);
+    let non_ttc = FretBundle::compile_package(&non_ttc_fs, "", None, &CompileOptions::default())?;
+    let raw_non_ttc = non_ttc
+        .section(SectionKind::AssetAndFontTable)
+        .ok_or(INVALID)?;
+    assert_eq!(SafeBytes(raw_non_ttc).u32_le(8), Some(0));
+    assert_eq!(non_ttc.font_family(0), Some("UI"));
+    assert_eq!(
+        non_ttc.font_asset_faces(0),
+        Some(vec![FontAssetRef::new(0, 0)])
+    );
+    Ok(())
+}
+
+#[test]
+fn asset_and_font_table_rejects_unknown_flags_reserved_and_truncated_face_indices()
+-> Result<(), BundleError> {
+    let face0 = synth_sfnt(1_000, 800, -200, 100);
+    let face1 = synth_sfnt(2_048, 1_800, -400, 200);
+    let ttc = synth_ttc(&[&face0, &face1]);
+
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "fret.toml",
+        format!(
+            "{APP}\n[fonts.families]\n\"SC\" = {{ files = [{{ path = \"fonts/cjk.ttc\", face_index = 0 }}], fallback = [\"TC\"] }}\n\"TC\" = {{ files = [{{ path = \"fonts/cjk.ttc\", face_index = 1 }}], fallback = [\"SC\"] }}\n"
+        ),
+    );
+    fs.insert_text(
+        "src/main.fret",
+        "@fret(1)\nexport component App() { col { text(\"a\", font_family: \"SC\"); text(\"b\", font_family: \"TC\") } }\n",
+    );
+    fs.insert_bytes("fonts/cjk.ttc", ttc);
+
+    let bundle = FretBundle::compile_package(&fs, "", None, &CompileOptions::default())?;
+    let raw_section = bundle
+        .section(SectionKind::AssetAndFontTable)
+        .ok_or(INVALID)?;
+    let raw_symbols = bundle
+        .section(SectionKind::StringAndSymPool)
+        .ok_or(INVALID)?;
+    let symbols = &bundle.0.verified.symbols;
+    let strings = |id| symbols.string(raw_symbols, id);
+    let asset_count = bundle.asset_count();
+
+    assert!(pools::AssetPool::decode(Some((raw_section, asset_count)), strings).is_ok());
+
+    // Unknown flag bits in bytes 8..12 must be rejected.
+    for bad_flags in [2u32, 3, 1 << 31] {
+        let mut mutated = raw_section.to_vec();
+        mutated[8..12].copy_from_slice(&bad_flags.to_le_bytes());
+        assert_eq!(
+            pools::AssetPool::decode(Some((&mutated, asset_count)), strings).err(),
+            Some(LoadError::InvalidHeaderOrDigest)
+        );
+    }
+
+    // Non-zero reserved bytes 12..16 must be rejected.
+    let mut bad_reserved = raw_section.to_vec();
+    bad_reserved[12] = 1;
+    assert_eq!(
+        pools::AssetPool::decode(Some((&bad_reserved, asset_count)), strings).err(),
+        Some(LoadError::InvalidHeaderOrDigest)
+    );
+
+    // Clearing flags without removing face_indices leaves trailing bytes -> rejected.
+    let mut cleared_flags = raw_section.to_vec();
+    cleared_flags[8..12].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(
+        pools::AssetPool::decode(Some((&cleared_flags, asset_count)), strings).err(),
+        Some(LoadError::InvalidHeaderOrDigest)
+    );
+
+    // Truncating face_indices bytes must be rejected.
+    for trim in [1usize, 4, 8] {
+        let truncated = &raw_section[..raw_section.len() - trim];
+        assert_eq!(
+            pools::AssetPool::decode(Some((truncated, asset_count)), strings).err(),
+            Some(LoadError::InvalidHeaderOrDigest)
+        );
+    }
+
+    // End-to-end resealed .fretb with unknown flag bit in AssetAndFontTable fails FretBundle::from_fretb.
+    let mut fretb = bundle.as_fretb().ok_or(INVALID)?.to_vec();
+    let entry = bundle
+        .section_entry(SectionKind::AssetAndFontTable)
+        .ok_or(INVALID)?;
+    let flag_off = entry.byte_offset as usize + 8;
+    fretb[flag_off..flag_off + 4].copy_from_slice(&3u32.to_le_bytes());
+    reseal(&mut fretb)?;
+    assert!(matches!(
+        FretBundle::from_fretb(&fretb, &MountProfile::default()),
+        Err(BundleError::Load(LoadError::InvalidHeaderOrDigest))
+    ));
+
+    // P2-5: AssetPool::decode enforces `face_index < MAX_TTC_FONTS` (1024).
+    // Locate family 0's face_index word inside AssetAndFontTable:
+    // header(16) + 1*asset(32) + 2*metrics(32) + font_hdr(12) + 1*file_id(4) = offset 96.
+    let face_idx_off = 16 + 32 + 32 + 12 + 4;
+    let mut max_valid = raw_section.to_vec();
+    max_valid[face_idx_off..face_idx_off + 4]
+        .copy_from_slice(&(fret_loader::MAX_TTC_FONTS - 1).to_le_bytes());
+    assert!(pools::AssetPool::decode(Some((&max_valid, asset_count)), strings).is_ok());
+    for bad_face_index in [fret_loader::MAX_TTC_FONTS, u32::MAX] {
+        let mut oob_face = raw_section.to_vec();
+        oob_face[face_idx_off..face_idx_off + 4].copy_from_slice(&bad_face_index.to_le_bytes());
+        assert_eq!(
+            pools::AssetPool::decode(Some((&oob_face, asset_count)), strings).err(),
+            Some(LoadError::ModPolicyOrBoundsViolation)
+        );
+    }
+
+    // P1-1: Stale/old ABI fingerprint triggers IncompatibleAbiFingerprint (`E609`) for PsoCache recompile.
+    let mut stale_fp = bundle.as_fretb().ok_or(INVALID)?.to_vec();
+    stale_fp[fret_loader::FRETB_ABI_FINGERPRINT_OFFSET] ^= 0x01;
+    reseal(&mut stale_fp)?;
+    let err = FretBundle::from_fretb(&stale_fp, &MountProfile::default()).unwrap_err();
+    assert!(matches!(
+        err,
+        BundleError::Load(LoadError::IncompatibleAbiFingerprint)
+    ));
+    assert_eq!(err.diagnostic_code(), "E609");
+    Ok(())
+}

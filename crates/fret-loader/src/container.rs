@@ -22,6 +22,11 @@ pub const FRETB_FLAG_SIGNATURE: u8 = 1;
 pub const FRETB_FLAG_HDR: u8 = 1 << 1;
 pub const FRETB_SIGNATURE_LEN: usize = 64;
 pub const CALC_POOL_INDEX_MASK: u32 = 0x07FF_FFFF;
+/// Header flag (`bytes[8..12]`) in `0x03 AssetAndFontTable` indicating that each font record
+/// stores a `face_indices: [u32; file_count]` table immediately after `file_ids`.
+pub const ASSET_TABLE_FLAG_FACE_INDICES: u32 = 1 << 0;
+/// Maximum number of faces permitted inside a `.ttc`/`.otc` OpenType Font Collection.
+pub const MAX_TTC_FONTS: u32 = 1024;
 
 #[inline]
 pub fn align16(v: usize) -> Option<usize> {

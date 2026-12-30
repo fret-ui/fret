@@ -2,8 +2,17 @@
 use super::*;
 use crate::model::{
     i18n::{MessageGroup, parse_catalog},
-    resources::{Asset, AssetData, Font, Resources, asset_kind, asset_size, font_metrics},
+    resources::{
+        Asset, AssetData, Font, Resources, asset_kind, asset_size, font_asset_size_at,
+        font_metrics_at,
+    },
 };
+
+fn hash_resource_asset(bytes: &[u8]) -> [u8; 16] {
+    #[cfg(test)]
+    crate::RESOURCE_ASSET_HASHES.with(|count| count.set(count.get() + 1));
+    crate::blake3_128(bytes)
+}
 
 fn asset_constant_id(expr: &Expr) -> Option<u32> {
     if !matches!(
@@ -36,15 +45,25 @@ impl Image {
         for &pkg in i.package_order.iter().filter(|pkg| packages.contains(pkg)) {
             let spec = i.specs.get(&pkg).ok_or(INVALID)?;
             let m = spec.manifest.as_ref().ok_or(INVALID)?;
-            let mut insert = |path: &str, kind: u8| -> Result<u32> {
+            let mut insert = |path: &str, kind: u8, face_index: Option<u32>| -> Result<u32> {
+                if let Some(&existing_id) = self.asset_entries.get(&(pkg, path.to_owned(), kind)) {
+                    if let Some(idx) = face_index {
+                        let bytes = spec.resources.get(path).ok_or(INVALID)?;
+                        font_metrics_at(bytes, idx).ok_or(INVALID)?;
+                    }
+                    self.assets.entry((pkg, path.into())).or_insert(existing_id);
+                    return Ok(existing_id);
+                }
                 let bytes = spec.resources.get(path).ok_or(INVALID)?;
-                let digest = crate::blake3_128(bytes);
+                let digest = hash_resource_asset(bytes);
                 let next = count(out.assets.len())?;
                 let id = *digests.entry((kind, digest)).or_insert(next);
                 if id == next {
-                    let decoded_bytes =
-                        asset_size(path, kind, bytes, profile.max_texture_dimension)
-                            .ok_or(INVALID)?;
+                    let decoded_bytes = match face_index {
+                        Some(idx) if kind == 4 => font_asset_size_at(bytes, idx).ok_or(INVALID)?,
+                        _ => asset_size(path, kind, bytes, profile.max_texture_dimension)
+                            .ok_or(INVALID)?,
+                    };
                     out.assets.push(Asset {
                         kind,
                         path: path.to_owned(),
@@ -52,6 +71,8 @@ impl Image {
                         digest,
                         decoded_bytes,
                     });
+                } else if let Some(idx) = face_index {
+                    font_metrics_at(bytes, idx).ok_or(INVALID)?;
                 }
                 self.assets.insert((pkg, path.into()), id);
                 self.asset_entries.insert((pkg, path.into(), kind), id);
@@ -60,32 +81,31 @@ impl Image {
             // `spec.resources` already holds all glob-expanded asset_includes, fonts, cursors, and i18n.
             for path in spec.resources.keys() {
                 if let Some(kind) = asset_kind(path)
-                    && !m.font_families.values().any(|f| f.files.contains(path))
+                    && !m.font_families.values().any(|f| f.contains_file(path))
                     && !m.cursors.values().any(|c| c.file == *path)
                 {
-                    insert(path, kind)?;
+                    insert(path, kind, None)?;
                 }
             }
             for c in m.cursors.values() {
-                insert(&c.file, 5)?;
+                insert(&c.file, 5, None)?;
             }
             for (family, f) in &m.font_families {
-                let assets = f
-                    .files
-                    .iter()
-                    .map(|p| insert(p, 4))
+                let faces = f
+                    .file_entries()
+                    .map(|(p, face_index)| Ok((insert(p, 4, Some(face_index))?, face_index)))
                     .collect::<Result<Vec<_>>>()?;
                 let metrics = f
-                    .files
-                    .first()
-                    .and_then(|p| font_metrics(spec.resources.get(p)?))
+                    .file_entries()
+                    .next()
+                    .and_then(|(p, face_index)| font_metrics_at(spec.resources.get(p)?, face_index))
                     .ok_or(INVALID)?;
                 self.fonts
                     .insert((pkg, family.clone()), count(out.fonts.len())?);
                 out.fonts.push(Font {
                     family: family.clone(),
-                    assets,
-                    fallbacks: f.fallback.clone(),
+                    faces,
+                    fallbacks: f.fallback().to_vec(),
                     metrics,
                 });
             }
@@ -180,7 +200,7 @@ impl Image {
             resources
                 .fonts
                 .iter()
-                .flat_map(|f| f.assets.iter().copied()),
+                .flat_map(|f| f.faces.iter().map(|&(id, _)| id)),
         );
         retained.extend(token_assets.iter().copied());
         self.attachments.patch_assets(|id| {
@@ -221,7 +241,7 @@ impl Image {
             }
         });
         for font in &mut resources.fonts {
-            font.assets.retain_mut(|id| {
+            font.faces.retain_mut(|(id, _)| {
                 if let Some(&new) = relocated.get(id) {
                     *id = new;
                     true
@@ -270,19 +290,33 @@ pub(crate) fn source_assets(
         let mut references = Vec::new();
         let mut seen = BTreeSet::new();
         let mut catalogs = BTreeMap::new();
-        let fonts: BTreeSet<_> = m.font_families.values().flat_map(|f| &f.files).collect();
-        for &path in &fonts {
+        let fonts: BTreeSet<&str> = m
+            .font_families
+            .values()
+            .flat_map(crate::FontFamilySpec::file_paths)
+            .collect();
+        let font_faces: BTreeSet<_> = m
+            .font_families
+            .values()
+            .flat_map(crate::FontFamilySpec::file_entries)
+            .collect();
+        for (path, face_index) in font_faces {
             if spec
                 .resources
                 .get(path)
-                .and_then(|bytes| font_metrics(bytes))
+                .and_then(|bytes| font_metrics_at(bytes, face_index))
                 .is_none()
             {
+                let message = if face_index == 0 {
+                    format!("missing or invalid font file `{path}`")
+                } else {
+                    format!("missing or invalid font face index {face_index} in font file `{path}`")
+                };
                 diagnostics.push(CompilerDiagnostic::error(
                     "E606",
                     join_path(&spec.root, path),
                     None,
-                    format!("missing or invalid font file `{path}`"),
+                    message,
                 ));
             }
         }
@@ -338,7 +372,7 @@ pub(crate) fn source_assets(
             }
         }
         for (path, bytes) in &spec.resources {
-            if !fonts.contains(path)
+            if !fonts.contains(path.as_str())
                 && let Some(kind) = asset_kind(path)
                 && asset_size(
                     path,

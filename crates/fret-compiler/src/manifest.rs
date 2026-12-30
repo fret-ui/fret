@@ -512,9 +512,24 @@ struct RawFonts {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawFontFileTable {
+    path: String,
+    #[serde(default)]
+    face_index: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum RawFontFile {
+    Path(String),
+    Detailed(RawFontFileTable),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawFontFamily {
     #[serde(default)]
-    files: Vec<String>,
+    files: Vec<RawFontFile>,
     #[serde(default)]
     fallback: Vec<String>,
 }
@@ -603,13 +618,65 @@ pub struct DependencySpec {
     pub workspace: bool,
 }
 
+/// One validated font file entry in `[fonts.families]`, atomically pairing path and face index.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FontFileSpec {
+    /// Contained font file path inside package root.
+    pub path: String,
+    /// Zero-based face index inside a `.ttc`/`.otc` collection (`0` for standalone fonts).
+    pub face_index: u32,
+}
+
+impl FontFileSpec {
+    /// Creates a font file entry targeting `face_index` within `path`.
+    pub fn new(path: impl Into<String>, face_index: u32) -> Self {
+        Self {
+            path: path.into(),
+            face_index,
+        }
+    }
+}
+
 /// Validated `[fonts.families]` entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FontFamilySpec {
-    /// Contained font file paths inside package root.
-    pub files: Vec<String>,
+    entries: Vec<FontFileSpec>,
+    fallback: Vec<String>,
+}
+
+impl FontFamilySpec {
+    /// Creates a validated font family specification from paired font file entries and fallbacks.
+    pub fn new(entries: Vec<FontFileSpec>, fallback: Vec<String>) -> Self {
+        Self { entries, fallback }
+    }
+
+    /// Paired `(path, face_index)` font file entries in declaration order.
+    pub fn entries(&self) -> &[FontFileSpec] {
+        &self.entries
+    }
+
+    /// Iterates `(path, face_index)` pairs in declaration order.
+    pub fn file_entries(&self) -> impl Iterator<Item = (&str, u32)> {
+        self.entries
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.face_index))
+    }
+
+    /// Iterates contained font file paths in declaration order.
+    pub fn file_paths(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|entry| entry.path.as_str())
+    }
+
+    /// Returns `true` if any entry references `path`.
+    pub fn contains_file(&self, path: &str) -> bool {
+        self.entries.iter().any(|entry| entry.path == path)
+    }
+
     /// Ordered fallback logical family names.
-    pub fallback: Vec<String>,
+    pub fn fallback(&self) -> &[String] {
+        &self.fallback
+    }
 }
 
 /// Validated `[assets.cursors.<name>]` entry.
@@ -1020,20 +1087,18 @@ pub(crate) fn parse_manifest_tracked(
 
     let mut font_families = BTreeMap::new();
     for (family, spec) in raw.fonts.families {
-        let mut files = Vec::new();
+        let mut entries = Vec::new();
         for f in spec.files {
-            match normalize_contained_path(fs, package_root, "", &f) {
-                Ok(norm) => files.push(norm),
+            let (raw_path, face_index) = match f {
+                RawFontFile::Path(path) => (path, 0),
+                RawFontFile::Detailed(entry) => (entry.path, entry.face_index),
+            };
+            match normalize_contained_path(fs, package_root, "", &raw_path) {
+                Ok(norm) => entries.push(FontFileSpec::new(norm, face_index)),
                 Err(diag) => diagnostics.push(diag),
             }
         }
-        font_families.insert(
-            family,
-            FontFamilySpec {
-                files,
-                fallback: spec.fallback,
-            },
-        );
+        font_families.insert(family, FontFamilySpec::new(entries, spec.fallback));
     }
 
     let mut cursors = BTreeMap::new();
@@ -1192,7 +1257,7 @@ pub fn lint_manifest(
         {
             out.push(d);
         }
-        if spec.fallback.is_empty()
+        if spec.fallback().is_empty()
             && let Some(d) = CompilerDiagnostic::from_lint(
                 cfg,
                 "missing_font_fallback",

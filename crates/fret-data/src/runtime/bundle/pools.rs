@@ -1,8 +1,8 @@
 use fret_loader::{
-    BG_IMAGE_TEMPLATE_LEN, BgImageTemplateDesc, BundleRole, CALC_POOL_INDEX_MASK,
-    GRADIENT_TEMPLATE_LEN, GradientTemplateDesc, LEN_TAG_DP, LEN_TAG_PX, LEN_TAG_REM,
-    LEN_TAG_STATIC_CALC, LEN_TAG_VMAX, LEN_TAG_VW, LoadError, MountProfile, PoolRelocationBase,
-    SafeBytes, StaticAdmissionSummary, TextStyleTokenSlots,
+    ASSET_TABLE_FLAG_FACE_INDICES, BG_IMAGE_TEMPLATE_LEN, BgImageTemplateDesc, BundleRole,
+    CALC_POOL_INDEX_MASK, GRADIENT_TEMPLATE_LEN, GradientTemplateDesc, LEN_TAG_DP, LEN_TAG_PX,
+    LEN_TAG_REM, LEN_TAG_STATIC_CALC, LEN_TAG_VMAX, LEN_TAG_VW, LoadError, MAX_TTC_FONTS,
+    MountProfile, PoolRelocationBase, SafeBytes, StaticAdmissionSummary, TextStyleTokenSlots,
 };
 
 use super::{BOUNDS, CAPACITY, INVALID, symbols::verify_literal_length, take, verify_rgba};
@@ -45,10 +45,31 @@ impl AssetDescriptor {
     }
 }
 
+/// Reference to one font face declared inside `0x03 AssetAndFontTable`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct FontAssetRef {
+    /// Bundle-local asset ID (always `kind == 4`).
+    pub asset_id: u32,
+    /// Zero-based face index inside a `.ttc`/`.otc` collection (`0` for standalone fonts).
+    pub face_index: u32,
+}
+
+impl FontAssetRef {
+    /// Constructs a font face reference for `asset_id` and `face_index`.
+    pub const fn new(asset_id: u32, face_index: u32) -> Self {
+        Self {
+            asset_id,
+            face_index,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct AssetPool {
     pub(super) asset_count: u32,
     pub(super) font_count: u32,
+    pub(super) has_face_indices: bool,
 }
 
 impl AssetPool {
@@ -61,9 +82,14 @@ impl AssetPool {
             return Ok((Self::default(), minimum));
         };
         let header = SafeBytes(take(&mut remaining, 1, 16).ok_or(INVALID)?);
-        if header.u32_le(0) != Some(count) || !header.is_all_zero(8, 16) {
+        let flags = header.u32_le(8).ok_or(INVALID)?;
+        if header.u32_le(0) != Some(count)
+            || (flags & !ASSET_TABLE_FLAG_FACE_INDICES) != 0
+            || !header.is_all_zero(12, 16)
+        {
             return Err(INVALID);
         }
+        let has_face_indices = (flags & ASSET_TABLE_FLAG_FACE_INDICES) != 0;
         let font_count = header.u32_le(4).ok_or(INVALID)?;
         let assets = take(&mut remaining, count as usize, ASSET_WIDTH).ok_or(INVALID)?;
         let metrics = take(&mut remaining, font_count as usize, 16).ok_or(INVALID)?;
@@ -100,6 +126,15 @@ impl AssetPool {
             let files = font.u32_le(4).ok_or(INVALID)? as usize;
             let fallbacks = font.u32_le(8).ok_or(INVALID)? as usize;
             let file_ids = take(&mut remaining, files, 4).ok_or(INVALID)?;
+            if has_face_indices {
+                // Optional per-face index table immediately follows `file_ids` before `fallback_ids`.
+                let face_indices = take(&mut remaining, files, 4).ok_or(INVALID)?;
+                for &raw in face_indices.as_chunks::<4>().0 {
+                    if u32::from_le_bytes(raw) >= MAX_TTC_FONTS {
+                        return Err(BOUNDS);
+                    }
+                }
+            }
             let fallback_ids = take(&mut remaining, fallbacks, 4).ok_or(INVALID)?;
             if files == 0 || string(font.u32_le(0).ok_or(INVALID)?).is_none() {
                 return Err(INVALID);
@@ -124,6 +159,7 @@ impl AssetPool {
             Self {
                 asset_count: count,
                 font_count,
+                has_face_indices,
             },
             minimum,
         ))

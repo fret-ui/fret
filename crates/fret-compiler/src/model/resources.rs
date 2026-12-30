@@ -34,7 +34,7 @@ pub(crate) enum AssetData {
 #[derive(Debug)]
 pub(crate) struct Font {
     pub(crate) family: String,
-    pub(crate) assets: Vec<u32>,
+    pub(crate) faces: Vec<(u32, u32)>,
     pub(crate) fallbacks: Vec<String>,
     pub(crate) metrics: [f32; 4],
 }
@@ -390,14 +390,29 @@ pub(crate) fn asset_kind(path: &str) -> Option<u8> {
         "svg" => 1,
         ext if image_extension(ext) => 2,
         "wav" | "ogg" | "opus" => 3,
-        "ttf" | "otf" => 4,
+        ext if font_extension(ext) => 4,
         "cur" => 5,
         _ => return None,
     })
 }
 
+fn font_extension(ext: &str) -> bool {
+    ext.eq_ignore_ascii_case("ttf")
+        || ext.eq_ignore_ascii_case("otf")
+        || ext.eq_ignore_ascii_case("ttc")
+        || ext.eq_ignore_ascii_case("otc")
+}
+
 fn image_extension(ext: &str) -> bool {
     matches!(ext, "png" | "ktx2" | "webp" | "jpg" | "jpeg")
+}
+
+pub(crate) fn font_asset_size_at(bytes: &[u8], face_index: u32) -> Option<u32> {
+    if bytes.is_empty() {
+        return None;
+    }
+    font_metrics_at(bytes, face_index)?;
+    u32::try_from(bytes.len()).ok()
 }
 
 pub(crate) fn asset_size(path: &str, kind: u8, bytes: &[u8], max_dimension: u32) -> Option<u32> {
@@ -406,8 +421,7 @@ pub(crate) fn asset_size(path: &str, kind: u8, bytes: &[u8], max_dimension: u32)
     }
     let ext = path.rsplit_once('.').map(|(_, e)| e).unwrap_or_default();
     if kind == 4 {
-        font_metrics(bytes)?;
-        return u32::try_from(bytes.len()).ok();
+        return font_asset_size_at(bytes, 0);
     }
     if kind == 3 {
         if (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(&b"WAVE"[..]))
@@ -528,32 +542,306 @@ fn big_u32(bytes: &[u8], offset: usize) -> Option<u32> {
     ))
 }
 
-pub(crate) fn font_metrics(bytes: &[u8]) -> Option<[f32; 4]> {
-    if !matches!(bytes.get(..4)?, b"\0\x01\0\0" | b"OTTO" | b"true") {
+fn big_i16(bytes: &[u8], offset: usize) -> Option<i16> {
+    Some(big_u16(bytes, offset)? as i16)
+}
+
+const TTC_VERSION_1: u32 = 0x0001_0000;
+const TTC_VERSION_2: u32 = 0x0002_0000;
+const MAX_SFNT_TABLES: usize = 256;
+const SFNT_HEADER_LEN: usize = 12;
+const SFNT_TABLE_RECORD_LEN: usize = 16;
+const SFNT_HEAD_MIN_LEN: usize = 54;
+const SFNT_HHEA_MIN_LEN: usize = 36;
+const SFNT_OS2_MIN_LEN: usize = 78;
+const OS2_USE_TYPO_METRICS: u16 = 1 << 7;
+const TTC_MIN_OUTPUT_CAP: usize = 64 * 1024;
+const TTC_HARD_OUTPUT_CAP: usize = 128 * 1024 * 1024;
+
+/// Validates a standalone `.ttf`/`.otf` or `.ttc`/`.otc` face at `face_index` with zero heap
+/// allocation using the exact same SFNT/TTC structural, DSIG v2, duplicate-tag, bounds, and
+/// amplification-cap rules as `fret_render::extract_ttc_face`, then extracts normalized horizontal
+/// metrics `[ascender / units, -descender / units, line_gap / units, units]` matching `skrifa`.
+pub(crate) fn font_metrics_at(bytes: &[u8], face_index: u32) -> Option<[f32; 4]> {
+    let sfnt_offset = if bytes.starts_with(b"ttcf") {
+        let version = big_u32(bytes, 4)?;
+        if version != TTC_VERSION_1 && version != TTC_VERSION_2 {
+            return None;
+        }
+        let num_fonts = big_u32(bytes, 8)?;
+        if num_fonts == 0 || num_fonts > MAX_TTC_FONTS || face_index >= num_fonts {
+            return None;
+        }
+        let offsets_end =
+            SFNT_HEADER_LEN.checked_add(usize::try_from(num_fonts).ok()?.checked_mul(4)?)?;
+        let header_end = if version == TTC_VERSION_2 {
+            let end = offsets_end.checked_add(12)?;
+            if end > bytes.len() {
+                return None;
+            }
+            let dsig_tag = bytes.get(offsets_end..offsets_end.checked_add(4)?)?;
+            let dsig_len = big_u32(bytes, offsets_end.checked_add(4)?)?;
+            let dsig_off = big_u32(bytes, offsets_end.checked_add(8)?)?;
+            if dsig_tag == [0, 0, 0, 0] {
+                if dsig_len != 0 || dsig_off != 0 {
+                    return None;
+                }
+            } else if dsig_tag == b"DSIG" {
+                let dsig_start = usize::try_from(dsig_off).ok()?;
+                let dsig_size = usize::try_from(dsig_len).ok()?;
+                let dsig_end = dsig_start.checked_add(dsig_size)?;
+                if dsig_end > bytes.len() || (dsig_size > 0 && dsig_start < end) {
+                    return None;
+                }
+            } else {
+                return None;
+            }
+            end
+        } else {
+            if offsets_end > bytes.len() {
+                return None;
+            }
+            offsets_end
+        };
+        let entry =
+            SFNT_HEADER_LEN.checked_add(usize::try_from(face_index).ok()?.checked_mul(4)?)?;
+        let dir_offset = usize::try_from(big_u32(bytes, entry)?).ok()?;
+        if dir_offset < header_end {
+            return None;
+        }
+        dir_offset
+    } else {
+        if face_index != 0 {
+            return None;
+        }
+        0
+    };
+
+    let sfnt_magic = bytes.get(sfnt_offset..sfnt_offset.checked_add(4)?)?;
+    if !matches!(sfnt_magic, b"\0\x01\0\0" | b"OTTO" | b"true") {
         return None;
     }
-    let count = usize::from(big_u16(bytes, 4)?);
-    let table = |tag: &[u8; 4]| {
-        for i in 0..count {
-            let off = 12 + i * 16;
-            if bytes.get(off..off + 4)? == tag {
-                return SafeBytes(bytes).slice(
-                    big_u32(bytes, off + 8)? as usize,
-                    big_u32(bytes, off + 12)? as usize,
-                );
+    let count = usize::from(big_u16(bytes, sfnt_offset.checked_add(4)?)?);
+    if count == 0 || count > MAX_SFNT_TABLES {
+        return None;
+    }
+    let records_start = sfnt_offset.checked_add(SFNT_HEADER_LEN)?;
+    let records_len = count.checked_mul(SFNT_TABLE_RECORD_LEN)?;
+    let records_end = records_start.checked_add(records_len)?;
+    let records_bytes = bytes.get(records_start..records_end)?;
+
+    let mut records = [([0u8; 4], 0u32, 0u32); MAX_SFNT_TABLES];
+    let mut head_slice: Option<&[u8]> = None;
+    let mut hhea_slice: Option<&[u8]> = None;
+    let mut os2_slice: Option<&[u8]> = None;
+
+    for (slot, raw) in records
+        .iter_mut()
+        .zip(records_bytes.as_chunks::<SFNT_TABLE_RECORD_LEN>().0)
+    {
+        let tag = [raw[0], raw[1], raw[2], raw[3]];
+        let offset = u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]);
+        let length = u32::from_be_bytes([raw[12], raw[13], raw[14], raw[15]]);
+        let slice =
+            SafeBytes(bytes).slice(usize::try_from(offset).ok()?, usize::try_from(length).ok()?)?;
+        match &tag {
+            b"head" => {
+                if slice.len() < SFNT_HEAD_MIN_LEN {
+                    return None;
+                }
+                head_slice = Some(slice);
+            }
+            b"hhea" => {
+                if slice.len() < SFNT_HHEA_MIN_LEN {
+                    return None;
+                }
+                hhea_slice = Some(slice);
+            }
+            b"OS/2" if slice.len() >= SFNT_OS2_MIN_LEN => {
+                os2_slice = Some(slice);
+            }
+            _ => {}
+        }
+        *slot = (tag, offset, length);
+    }
+
+    let head = head_slice?;
+    let hhea = hhea_slice?;
+
+    let active = records.get_mut(..count)?;
+    active.sort_unstable_by_key(|&(tag, _, _)| tag);
+    if active
+        .windows(2)
+        .any(|pair| pair.first().map(|r| r.0) == pair.get(1).map(|r| r.0))
+    {
+        return None;
+    }
+
+    let max_output = bytes
+        .len()
+        .saturating_mul(2)
+        .clamp(TTC_MIN_OUTPUT_CAP, TTC_HARD_OUTPUT_CAP);
+    let mut total_len = SFNT_HEADER_LEN.checked_add(records_len)?;
+    if total_len > max_output {
+        return None;
+    }
+    for &(_, _, length) in active.iter() {
+        let padded = usize::try_from(length).ok()?.checked_add(3)? & !3;
+        total_len = total_len.checked_add(padded)?;
+        if total_len > max_output {
+            return None;
+        }
+    }
+
+    let units_per_em = big_u16(head, 18)?;
+    if !(16..=16384).contains(&units_per_em) {
+        return None;
+    }
+
+    // Match `skrifa 0.50.0` (`Metrics::new`) default-instance line-metric resolution:
+    // 1. OS/2 typographic metrics when OS/2 is present and USE_TYPO_METRICS (bit 7) is set.
+    // 2. Otherwise hhea metrics.
+    // 3. If hhea ascender and descender are both zero and OS/2 is present, fall back to
+    //    non-zero OS/2 typo metrics, else OS/2 Windows metrics (preserving hhea line_gap).
+    let mut used_typo_metrics = false;
+    let (mut ascent, mut descent, mut leading) = (0.0f32, 0.0f32, 0.0f32);
+    if let Some(os2) = os2_slice
+        && (big_u16(os2, 62)? & OS2_USE_TYPO_METRICS) != 0
+    {
+        ascent = f32::from(big_i16(os2, 68)?);
+        descent = f32::from(big_i16(os2, 70)?);
+        leading = f32::from(big_i16(os2, 72)?);
+        used_typo_metrics = true;
+    }
+    if !used_typo_metrics {
+        ascent = f32::from(big_i16(hhea, 4)?);
+        descent = f32::from(big_i16(hhea, 6)?);
+        leading = f32::from(big_i16(hhea, 8)?);
+        if ascent == 0.0
+            && descent == 0.0
+            && let Some(os2) = os2_slice
+        {
+            let typo_asc = big_i16(os2, 68)?;
+            let typo_desc = big_i16(os2, 70)?;
+            if typo_asc != 0 || typo_desc != 0 {
+                ascent = f32::from(typo_asc);
+                descent = f32::from(typo_desc);
+                leading = f32::from(big_i16(os2, 72)?);
+            } else {
+                ascent = f32::from(big_u16(os2, 74)?);
+                descent = -f32::from(big_u16(os2, 76)?);
             }
         }
-        None
-    };
-    let units = f32::from(big_u16(table(b"head")?, 18)?);
-    if !((16.0..=16384.0).contains(&units)) {
-        return None;
     }
-    let hhea = table(b"hhea")?;
+
+    let units = f32::from(units_per_em);
     Some([
-        f32::from(big_u16(hhea, 4)? as i16) / units,
-        -f32::from(big_u16(hhea, 6)? as i16) / units,
-        f32::from(big_u16(hhea, 8)? as i16) / units,
+        ascent.abs() / units,
+        descent.abs() / units,
+        leading / units,
         units,
     ])
+}
+
+#[cfg(test)]
+mod font_metrics_tests {
+    use super::*;
+
+    fn build_sfnt(
+        units: u16,
+        hhea_metrics: (i16, i16, i16),
+        os2: Option<(u16, i16, i16, i16, u16, u16)>,
+    ) -> Vec<u8> {
+        let num_tables: u16 = if os2.is_some() { 3 } else { 2 };
+        let dir_end = 12 + usize::from(num_tables) * 16;
+        let head_off = dir_end;
+        let hhea_off = head_off + 56;
+        let os2_off = hhea_off + 36;
+        let total = if os2.is_some() { os2_off + 80 } else { os2_off };
+        let mut buf = vec![0u8; total];
+        if let Some(hdr) = buf.get_mut(..12) {
+            hdr[..4].copy_from_slice(b"\0\x01\0\0");
+            hdr[4..6].copy_from_slice(&num_tables.to_be_bytes());
+        }
+        let write_rec = |buf: &mut [u8], idx: usize, tag: &[u8; 4], off: usize, len: usize| {
+            let rec_off = 12 + idx * 16;
+            if let Some(rec) = buf.get_mut(rec_off..rec_off + 16) {
+                rec[..4].copy_from_slice(tag);
+                rec[8..12].copy_from_slice(&(off as u32).to_be_bytes());
+                rec[12..16].copy_from_slice(&(len as u32).to_be_bytes());
+            }
+        };
+        let mut idx = 0;
+        if let Some((fs_sel, typo_asc, typo_desc, typo_gap, win_asc, win_desc)) = os2 {
+            write_rec(&mut buf, idx, b"OS/2", os2_off, 78);
+            idx += 1;
+            if let Some(tbl) = buf.get_mut(os2_off..os2_off + 78) {
+                tbl[62..64].copy_from_slice(&fs_sel.to_be_bytes());
+                tbl[68..70].copy_from_slice(&typo_asc.to_be_bytes());
+                tbl[70..72].copy_from_slice(&typo_desc.to_be_bytes());
+                tbl[72..74].copy_from_slice(&typo_gap.to_be_bytes());
+                tbl[74..76].copy_from_slice(&win_asc.to_be_bytes());
+                tbl[76..78].copy_from_slice(&win_desc.to_be_bytes());
+            }
+        }
+        write_rec(&mut buf, idx, b"head", head_off, 54);
+        idx += 1;
+        if let Some(tbl) = buf.get_mut(head_off..head_off + 54) {
+            tbl[18..20].copy_from_slice(&units.to_be_bytes());
+        }
+        write_rec(&mut buf, idx, b"hhea", hhea_off, 36);
+        if let Some(tbl) = buf.get_mut(hhea_off..hhea_off + 36) {
+            tbl[4..6].copy_from_slice(&hhea_metrics.0.to_be_bytes());
+            tbl[6..8].copy_from_slice(&hhea_metrics.1.to_be_bytes());
+            tbl[8..10].copy_from_slice(&hhea_metrics.2.to_be_bytes());
+        }
+        buf
+    }
+
+    #[test]
+    fn os2_use_typo_metrics_and_zero_hhea_fallbacks_match_skrifa() {
+        // USE_TYPO_METRICS set (0x00C0): prefers OS/2 typo metrics over hhea.
+        let use_typo = build_sfnt(
+            1_000,
+            (1069, -293, 0),
+            Some((0x00C0, 950, -250, 40, 1100, 300)),
+        );
+        assert_eq!(
+            font_metrics_at(&use_typo, 0),
+            Some([0.95, 0.25, 0.04, 1_000.0])
+        );
+
+        // USE_TYPO_METRICS clear (0x0040): uses non-zero hhea metrics.
+        let use_hhea = build_sfnt(
+            1_000,
+            (1069, -293, 50),
+            Some((0x0040, 950, -250, 40, 1100, 300)),
+        );
+        assert_eq!(
+            font_metrics_at(&use_hhea, 0),
+            Some([1.069, 0.293, 0.05, 1_000.0])
+        );
+
+        // Zero hhea asc/desc with non-zero OS/2 typo -> falls back to OS/2 typo.
+        let zero_hhea_typo =
+            build_sfnt(1_000, (0, 0, 20), Some((0x0040, 900, -200, 30, 1100, 300)));
+        assert_eq!(
+            font_metrics_at(&zero_hhea_typo, 0),
+            Some([0.9, 0.2, 0.03, 1_000.0])
+        );
+
+        // Zero hhea asc/desc and zero OS/2 typo -> falls back to OS/2 win metrics (retaining hhea gap).
+        let zero_hhea_win = build_sfnt(1_000, (0, 0, 20), Some((0x0040, 0, 0, 0, 980, 220)));
+        assert_eq!(
+            font_metrics_at(&zero_hhea_win, 0),
+            Some([0.98, 0.22, 0.02, 1_000.0])
+        );
+
+        // Positive descender stored in hhea still normalizes to positive magnitude below baseline.
+        let flipped_desc = build_sfnt(1_000, (800, 200, 100), None);
+        assert_eq!(
+            font_metrics_at(&flipped_desc, 0),
+            Some([0.8, 0.2, 0.1, 1_000.0])
+        );
+    }
 }

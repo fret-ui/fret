@@ -194,6 +194,8 @@ fn container_digest() -> Digest {
             STATIC_ADMISSION_LEN as u32,
             MAX_SECTIONS as u32,
             CALC_POOL_INDEX_MASK,
+            ASSET_TABLE_FLAG_FACE_INDICES,
+            MAX_TTC_FONTS,
             REQUIRED_APP_SECTIONS,
             REQUIRED_MOD_SECTIONS,
         ],

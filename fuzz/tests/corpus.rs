@@ -4,7 +4,7 @@ use fret_fuzz::{
     audit_draw_list_geometry, blueprint, compile_invariants, cpu_raster, data_patch, decode_fretb,
     editor_engine, expression, layout_bidi, lsp_incremental, patch_batch, sample_fretb,
     sample_fretb_layer_mutations, sample_fretpak, stateful_ui, stateful_ui_invariants,
-    streaming_prefix,
+    streaming_prefix, ttc_extract, ttc_extract_direct,
 };
 use fret_loader::LoadError;
 
@@ -1286,4 +1286,431 @@ fn stateful_ui_universal_invariants_corpus_and_sweep() {
         (1u16 << 12) - 1,
         "PRNG sweep must cover all 12 (device x control x interrupt) combinations: mask={prng_interrupt_matrix:#06x}"
     );
+}
+
+#[test]
+fn ttc_extract_corpus_and_adversarial_sweep() {
+    use fret_compiler::{CompileOptions, MemoryPackageFs};
+    use fret_data::runtime::FretBundle;
+    use fret_render::TtcError;
+    use skrifa::{
+        FontRef, MetadataProvider,
+        instance::{LocationRef, Size},
+    };
+
+    let make_sfnt_with_tables = |units: u16, ascender: i16, table_count: usize| -> Vec<u8> {
+        assert!((1..=256).contains(&table_count));
+        let dir_end = 12 + table_count * 16;
+        let head_off = dir_end;
+        let hhea_off = head_off + 56;
+        let mut out = vec![0u8; dir_end];
+        let n = table_count as u16;
+        let entry_selector = n.ilog2() as u16;
+        let search_range = (1u16 << entry_selector) * 16;
+        let range_shift = n * 16 - search_range;
+        out[..4].copy_from_slice(b"\0\x01\0\0");
+        out[4..6].copy_from_slice(&n.to_be_bytes());
+        out[6..8].copy_from_slice(&search_range.to_be_bytes());
+        out[8..10].copy_from_slice(&entry_selector.to_be_bytes());
+        out[10..12].copy_from_slice(&range_shift.to_be_bytes());
+
+        // Table 0: mandatory 54-byte `head` (padded to 56).
+        out[12..16].copy_from_slice(b"head");
+        out[20..24].copy_from_slice(&(head_off as u32).to_be_bytes());
+        out[24..28].copy_from_slice(&54u32.to_be_bytes());
+        let mut head = [0u8; 56];
+        head[..8].copy_from_slice(b"\0\x01\0\0\0\x01\0\0");
+        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+        head[18..20].copy_from_slice(&units.to_be_bytes());
+        out.extend_from_slice(&head);
+
+        if table_count >= 2 {
+            out[28..32].copy_from_slice(b"hhea");
+            out[36..40].copy_from_slice(&(hhea_off as u32).to_be_bytes());
+            out[40..44].copy_from_slice(&36u32.to_be_bytes());
+            let mut hhea = [0u8; 36];
+            hhea[..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+            hhea[4..6].copy_from_slice(&ascender.to_be_bytes());
+            hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes());
+            hhea[8..10].copy_from_slice(&100i16.to_be_bytes());
+            hhea[34..36].copy_from_slice(&1u16.to_be_bytes());
+            out.extend_from_slice(&hhea);
+        }
+
+        // Extra distinct-tag tables with odd lengths (1..=3 bytes) to exercise zero-padding checks.
+        for i in 2..table_count {
+            let rec_off = 12 + i * 16;
+            let tag = [b'z', b't', b'A' + ((i / 26) as u8), b'A' + ((i % 26) as u8)];
+            let tbl_off = out.len() as u32;
+            let len = (i % 3) + 1;
+            out[rec_off..rec_off + 4].copy_from_slice(&tag);
+            out[rec_off + 8..rec_off + 12].copy_from_slice(&tbl_off.to_be_bytes());
+            out[rec_off + 12..rec_off + 16].copy_from_slice(&(len as u32).to_be_bytes());
+            for b in 0..len {
+                out.push((i.wrapping_add(b) & 0xff) as u8);
+            }
+            let pad = (4 - (len & 3)) & 3;
+            out.resize(out.len() + pad, 0);
+        }
+        out
+    };
+
+    let make_ttc = |faces: &[&[u8]], version: u32| -> Vec<u8> {
+        let header_len = 12 + faces.len() * 4 + if version == 0x0002_0000 { 12 } else { 0 };
+        let mut dir_cursor = header_len;
+        let mut dir_offsets = Vec::with_capacity(faces.len());
+        for face in faces {
+            let n = u16::from_be_bytes([face[4], face[5]]) as usize;
+            dir_offsets.push(dir_cursor as u32);
+            dir_cursor += 12 + n * 16;
+        }
+        let payload_base = (dir_cursor + 3) & !3;
+        let mut dirs = Vec::new();
+        let mut payloads = Vec::new();
+        for face in faces {
+            let n = u16::from_be_bytes([face[4], face[5]]) as usize;
+            dirs.extend_from_slice(&face[..12]);
+            for i in 0..n {
+                let rec = &face[12 + i * 16..12 + (i + 1) * 16];
+                let off = u32::from_be_bytes(rec[8..12].try_into().unwrap()) as usize;
+                let len = u32::from_be_bytes(rec[12..16].try_into().unwrap()) as usize;
+                let abs_off = (payload_base + payloads.len()) as u32;
+                dirs.extend_from_slice(&rec[0..8]);
+                dirs.extend_from_slice(&abs_off.to_be_bytes());
+                dirs.extend_from_slice(&(len as u32).to_be_bytes());
+                payloads.extend_from_slice(&face[off..off + len]);
+                let pad = (4 - (len & 3)) & 3;
+                payloads.resize(payloads.len() + pad, 0);
+            }
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"ttcf");
+        out.extend_from_slice(&version.to_be_bytes());
+        out.extend_from_slice(&(faces.len() as u32).to_be_bytes());
+        for off in dir_offsets {
+            out.extend_from_slice(&off.to_be_bytes());
+        }
+        if version == 0x0002_0000 {
+            out.extend_from_slice(&[0u8; 12]);
+        }
+        out.extend_from_slice(&dirs);
+        out.resize(payload_base, 0);
+        out.extend_from_slice(&payloads);
+        out
+    };
+
+    // Short selector (< 2 bytes) returns None.
+    assert!(ttc_extract(&[]).is_none());
+    assert!(ttc_extract(&[0]).is_none());
+
+    // 1. Valid standalone .ttf (face 0 succeeds zero-copy, face 1 rejected).
+    let sfnt0 = make_sfnt_with_tables(1_000, 800, 2);
+    let sfnt1 = make_sfnt_with_tables(2_048, 1_800, 2);
+    assert_eq!(ttc_extract_direct(&sfnt0, 0), Ok(sfnt0.len()));
+    assert_eq!(
+        ttc_extract_direct(&sfnt0, 1),
+        Err(TtcError::FaceIndexOutOfRange)
+    );
+    // Malformed standalone SFNT rejected before borrowing.
+    assert_eq!(
+        ttc_extract_direct(&[0, 1, 0, 0, 0, 1, 0, 16, 0, 0, 0, 0], 0),
+        Err(TtcError::OutOfBounds)
+    );
+    let mut typ1 = sfnt0.clone();
+    typ1[..4].copy_from_slice(b"typ1");
+    assert_eq!(ttc_extract_direct(&typ1, 0), Err(TtcError::InvalidMagic));
+
+    // 2. Valid 2-face .ttc (v1.0 and v2.0) + 2-byte selector harness checks.
+    for version in [0x0001_0000u32, 0x0002_0000u32] {
+        let ttc = make_ttc(&[&sfnt0, &sfnt1], version);
+        assert!(ttc_extract_direct(&ttc, 0).is_ok());
+        assert!(ttc_extract_direct(&ttc, 1).is_ok());
+        assert_eq!(
+            ttc_extract_direct(&ttc, 2),
+            Err(TtcError::FaceIndexOutOfRange)
+        );
+        assert_eq!(
+            ttc_extract_direct(&ttc, u32::MAX),
+            Err(TtcError::FaceIndexOutOfRange)
+        );
+
+        let mut wrapped0 = 0u16.to_le_bytes().to_vec();
+        wrapped0.extend_from_slice(&ttc);
+        assert!(matches!(ttc_extract(&wrapped0), Some(Ok(_))));
+        let mut wrapped1 = 1u16.to_le_bytes().to_vec();
+        wrapped1.extend_from_slice(&ttc);
+        assert!(matches!(ttc_extract(&wrapped1), Some(Ok(_))));
+        let mut wrapped_oob = 0xffffu16.to_le_bytes().to_vec();
+        wrapped_oob.extend_from_slice(&ttc);
+        assert_eq!(
+            ttc_extract(&wrapped_oob),
+            Some(Err(TtcError::FaceIndexOutOfRange))
+        );
+    }
+
+    // 3. Table-count boundaries: 1, 3, 255, and 256 tables (searchRange/entrySelector/rangeShift + padding).
+    for table_count in [1usize, 3, 255, 256] {
+        let face = make_sfnt_with_tables(1_000, 800, table_count);
+        let ttc = make_ttc(&[&face], 0x0001_0000);
+        assert!(
+            ttc_extract_direct(&ttc, 0).is_ok(),
+            "table_count={table_count} must extract cleanly"
+        );
+    }
+
+    // 4. 1024-face TTC boundary: face_index 1023 succeeds via 2-byte selector, 1024 fails OOB.
+    {
+        let num_fonts = 1024usize;
+        let dir_offset = (12 + num_fonts * 4) as u32;
+        let payload_off = dir_offset + 12 + 16;
+        let mut ttc1024 = Vec::with_capacity(payload_off as usize + 56);
+        ttc1024.extend_from_slice(b"ttcf");
+        ttc1024.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        ttc1024.extend_from_slice(&(num_fonts as u32).to_be_bytes());
+        for _ in 0..num_fonts {
+            ttc1024.extend_from_slice(&dir_offset.to_be_bytes());
+        }
+        ttc1024.extend_from_slice(b"\0\x01\0\0\0\x01\0\x10\0\0\0\0");
+        ttc1024.extend_from_slice(b"head\0\0\0\0");
+        ttc1024.extend_from_slice(&payload_off.to_be_bytes());
+        ttc1024.extend_from_slice(&54u32.to_be_bytes());
+        let mut head = [0u8; 56];
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+        ttc1024.extend_from_slice(&head);
+
+        let mut wrapped_1023 = 1023u16.to_le_bytes().to_vec();
+        wrapped_1023.extend_from_slice(&ttc1024);
+        assert!(matches!(ttc_extract(&wrapped_1023), Some(Ok(_))));
+
+        let mut wrapped_1024 = 1024u16.to_le_bytes().to_vec();
+        wrapped_1024.extend_from_slice(&ttc1024);
+        assert_eq!(
+            ttc_extract(&wrapped_1024),
+            Some(Err(TtcError::FaceIndexOutOfRange))
+        );
+    }
+
+    // 5. Real shared-payload multi-face TTC: two faces sharing identical table payload offsets.
+    {
+        let header_len = 12 + 2 * 4; // 20
+        let face0_dir = header_len; // 20 (12 + 2*16 = 44 bytes)
+        let face1_dir = face0_dir + 44; // 64 (12 + 2*16 = 44 bytes)
+        let shared_head_off = (face1_dir + 44) as u32; // 108
+        let shared_hhea_off = shared_head_off + 56; // 164
+        let mut shared_ttc = Vec::new();
+        shared_ttc.extend_from_slice(b"ttcf\0\x01\0\0\0\0\0\x02");
+        shared_ttc.extend_from_slice(&(face0_dir as u32).to_be_bytes());
+        shared_ttc.extend_from_slice(&(face1_dir as u32).to_be_bytes());
+        for _ in 0..2 {
+            shared_ttc.extend_from_slice(b"\0\x01\0\0\0\x02\0\x20\0\x01\0\0");
+            shared_ttc.extend_from_slice(b"head\0\0\0\0");
+            shared_ttc.extend_from_slice(&shared_head_off.to_be_bytes());
+            shared_ttc.extend_from_slice(&54u32.to_be_bytes());
+            shared_ttc.extend_from_slice(b"hhea\0\0\0\0");
+            shared_ttc.extend_from_slice(&shared_hhea_off.to_be_bytes());
+            shared_ttc.extend_from_slice(&36u32.to_be_bytes());
+        }
+        shared_ttc.extend_from_slice(&sfnt0[44..100]);
+        shared_ttc.extend_from_slice(&sfnt0[100..136]);
+        assert!(ttc_extract_direct(&shared_ttc, 0).is_ok());
+        assert!(ttc_extract_direct(&shared_ttc, 1).is_ok());
+    }
+
+    // 6. Valid & invalid v2.0 DSIG descriptors and overlapping face directory.
+    let valid_ttc = make_ttc(&[&sfnt0, &sfnt1], 0x0002_0000);
+    {
+        let mut valid_dsig = valid_ttc.clone();
+        let dsig_off = valid_dsig.len() as u32;
+        valid_dsig.extend_from_slice(&[0u8; 24]);
+        valid_dsig[20..24].copy_from_slice(b"DSIG");
+        valid_dsig[24..28].copy_from_slice(&24u32.to_be_bytes());
+        valid_dsig[28..32].copy_from_slice(&dsig_off.to_be_bytes());
+        assert!(ttc_extract_direct(&valid_dsig, 0).is_ok());
+        assert!(ttc_extract_direct(&valid_dsig, 1).is_ok());
+
+        let mut bad_dsig_len = valid_ttc.clone();
+        bad_dsig_len[24..28].copy_from_slice(&8u32.to_be_bytes());
+        assert_eq!(
+            ttc_extract_direct(&bad_dsig_len, 0),
+            Err(TtcError::InvalidDsig)
+        );
+
+        let mut bad_dsig_tag = valid_ttc.clone();
+        bad_dsig_tag[20..24].copy_from_slice(b"XXXX");
+        assert_eq!(
+            ttc_extract_direct(&bad_dsig_tag, 0),
+            Err(TtcError::InvalidDsig)
+        );
+
+        let mut oob_dsig = valid_dsig.clone();
+        oob_dsig[24..28].copy_from_slice(&100u32.to_be_bytes());
+        assert_eq!(ttc_extract_direct(&oob_dsig, 0), Err(TtcError::InvalidDsig));
+
+        let mut overlap_dir = valid_ttc.clone();
+        overlap_dir[12..16].copy_from_slice(&20u32.to_be_bytes());
+        assert_eq!(
+            ttc_extract_direct(&overlap_dir, 0),
+            Err(TtcError::OutOfBounds)
+        );
+    }
+
+    // 7. Truncated `ttcf` headers across every cut length.
+    for cut in 0..32 {
+        assert!(
+            ttc_extract_direct(&valid_ttc[..cut], 0).is_err(),
+            "cut {cut} must fail"
+        );
+    }
+
+    // 8. Duplicate table tags (with valid `head`) -> DuplicateTableTag.
+    let mut dup = Vec::new();
+    dup.extend_from_slice(b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10");
+    dup.extend_from_slice(b"\0\x01\0\0\0\x03\0\x20\0\x01\0\x10");
+    let head_off = (16 + 12 + 3 * 16) as u32;
+    let data_off = head_off + 56;
+    dup.extend_from_slice(b"head\0\0\0\0");
+    dup.extend_from_slice(&head_off.to_be_bytes());
+    dup.extend_from_slice(&54u32.to_be_bytes());
+    for _ in 0..2 {
+        dup.extend_from_slice(b"name\0\0\0\0");
+        dup.extend_from_slice(&data_off.to_be_bytes());
+        dup.extend_from_slice(&4u32.to_be_bytes());
+    }
+    dup.resize(data_off as usize, 0);
+    dup.extend_from_slice(&[1, 2, 3, 4]);
+    assert_eq!(
+        ttc_extract_direct(&dup, 0),
+        Err(TtcError::DuplicateTableTag)
+    );
+
+    // 9. Amplification bomb: 200 distinct tables (including `head`) aliasing a 1000-byte slice (> 64 KiB cap).
+    let mut bomb = Vec::new();
+    let num_tables = 200u16;
+    bomb.extend_from_slice(b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10");
+    bomb.extend_from_slice(b"\0\x01\0\0");
+    bomb.extend_from_slice(&num_tables.to_be_bytes());
+    bomb.extend_from_slice(&[0u8; 6]);
+    let shared_off = (16 + 12 + usize::from(num_tables) * 16) as u32;
+    for i in 0..num_tables {
+        let tag = if i == 0 {
+            *b"head"
+        } else {
+            [b'X', b'Y', b'A' + (i / 26) as u8, b'A' + (i % 26) as u8]
+        };
+        bomb.extend_from_slice(&tag);
+        bomb.extend_from_slice(&0u32.to_be_bytes());
+        bomb.extend_from_slice(&shared_off.to_be_bytes());
+        bomb.extend_from_slice(&1000u32.to_be_bytes());
+    }
+    bomb.resize(shared_off as usize + 1000, 0x55);
+    assert_eq!(
+        ttc_extract_direct(&bomb, 0),
+        Err(TtcError::SizeLimitExceeded)
+    );
+
+    // 10. Zero tables -> InvalidTableCount; short or missing `head` -> InvalidHeadTable.
+    let mut zero_tables = Vec::new();
+    zero_tables.extend_from_slice(b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10");
+    zero_tables.extend_from_slice(b"\0\x01\0\0\0\0\0\0\0\0\0\0");
+    assert_eq!(
+        ttc_extract_direct(&zero_tables, 0),
+        Err(TtcError::InvalidTableCount)
+    );
+
+    let mut short_head = Vec::new();
+    short_head.extend_from_slice(b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10");
+    short_head.extend_from_slice(b"\0\x01\0\0\0\x01\0\x10\0\0\0\0");
+    short_head.extend_from_slice(b"head\0\0\0\0");
+    short_head.extend_from_slice(&44u32.to_be_bytes());
+    short_head.extend_from_slice(&53u32.to_be_bytes());
+    short_head.resize(44 + 53, 0);
+    assert_eq!(
+        ttc_extract_direct(&short_head, 0),
+        Err(TtcError::InvalidHeadTable)
+    );
+
+    // 11. P1-3 differential test: `fret-compiler` baked font metrics match `skrifa 0.50.0`
+    // (`Metrics::new`) across CUBIC_GLYF (`OS/2 USE_TYPO_METRICS` bit 7 set), TINOS_SUBSET,
+    // AHEM, VAZIRMATN_VAR (missing `OS/2`), and a multi-face TTC packing real fonts!
+    let expected_skrifa_metrics = |bytes: &[u8], face_index: u32| -> [f32; 4] {
+        let font = FontRef::from_index(bytes, face_index).expect("skrifa parses test font");
+        let m = font.metrics(Size::unscaled(), LocationRef::default());
+        let units = f32::from(m.units_per_em);
+        [
+            m.ascent / units,
+            -m.descent / units,
+            m.leading / units,
+            units,
+        ]
+    };
+
+    let real_ttc = make_ttc(
+        &[
+            font_test_data::CUBIC_GLYF,
+            font_test_data::TINOS_SUBSET,
+            font_test_data::AHEM,
+            font_test_data::VAZIRMATN_VAR,
+        ],
+        0x0002_0000,
+    );
+    for idx in 0..4u32 {
+        assert!(ttc_extract_direct(&real_ttc, idx).is_ok());
+    }
+
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "fret.toml",
+        r#"
+[package]
+name = "metrics_diff"
+version = "1.0.0"
+role = "app"
+entry = "src/main.fret"
+
+[fonts.families]
+"Cubic" = { files = [{ path = "fonts/suite.ttc", face_index = 0 }], fallback = ["Tinos"] }
+"Tinos" = { files = [{ path = "fonts/suite.ttc", face_index = 1 }], fallback = ["Ahem"] }
+"Ahem" = { files = [{ path = "fonts/suite.ttc", face_index = 2 }], fallback = ["Vazir"] }
+"Vazir" = { files = [{ path = "fonts/suite.ttc", face_index = 3 }], fallback = ["Cubic"] }
+"#,
+    );
+    fs.insert_text(
+        "src/main.fret",
+        "@fret(1)\nexport component Main() { col { text(\"0\", font_family: \"Cubic\"); text(\"1\", font_family: \"Tinos\"); text(\"2\", font_family: \"Ahem\"); text(\"3\", font_family: \"Vazir\") } }\n",
+    );
+    fs.insert_bytes("fonts/suite.ttc", real_ttc.clone());
+    let bundle = FretBundle::compile_package(&fs, "", None, &CompileOptions::default()).unwrap();
+    // Families are ordered alphabetically by BTreeMap key: Ahem(2), Cubic(0), Tinos(1), Vazir(3).
+    for (bundle_id, name, face_idx) in [
+        (0u32, "Ahem", 2u32),
+        (1, "Cubic", 0),
+        (2, "Tinos", 1),
+        (3, "Vazir", 3),
+    ] {
+        assert_eq!(bundle.font_family(bundle_id), Some(name));
+        assert_eq!(
+            bundle.font_metrics(bundle_id),
+            Some(expected_skrifa_metrics(&real_ttc, face_idx)),
+            "baked metrics for {name} (face {face_idx}) must match skrifa 0.50.0 exactly"
+        );
+    }
+
+    // 12. Systematic byte-flip and PRNG mutation sweep on a valid 2-face TTC (must never panic).
+    let mut state = 0x77c0_face_1234_5678u64;
+    for byte_idx in 0..valid_ttc.len() {
+        let mut flipped = valid_ttc.clone();
+        flipped[byte_idx] ^= 0x5a;
+        let _ = ttc_extract_direct(&flipped, (byte_idx as u32) % 3);
+    }
+    for _ in 0..128 {
+        let len = ((state >> 48) as usize % 256) + 2;
+        let mut buf = Vec::with_capacity(len);
+        for _ in 0..len {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            buf.push((state >> 56) as u8);
+        }
+        let _ = ttc_extract(&buf);
+    }
 }

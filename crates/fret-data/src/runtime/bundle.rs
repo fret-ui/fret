@@ -29,7 +29,7 @@ use fret_loader::{
 
 pub use archive::ModArchive;
 pub use dag::Dag;
-pub use pools::AssetDescriptor;
+pub use pools::{AssetDescriptor, FontAssetRef};
 pub use symbols::{Constant, ConstantValue};
 
 const INVALID: LoadError = LoadError::InvalidHeaderOrDigest;
@@ -311,6 +311,12 @@ impl FretBundle {
     }
 }
 
+struct FontRecordSlices<'a> {
+    family_str_id: u32,
+    file_ids: &'a [u8],
+    face_indices: Option<&'a [u8]>,
+}
+
 struct VerifiedBundle {
     attachments: attachments::Tables,
     header: FretbHeader,
@@ -576,23 +582,86 @@ impl FretBundle {
         self.0.verified.assets.font_count
     }
 
-    pub(super) fn font_family(&self, id: u32) -> Option<&str> {
+    fn font_record_slices(&self, id: u32) -> Option<FontRecordSlices<'_>> {
         let assets = self.0.verified.assets;
         if id >= assets.font_count {
             return None;
         }
         let mut bytes = self.section(SectionKind::AssetAndFontTable)?;
-        take(&mut bytes, 1 + assets.font_count as usize, 16)?;
+        take(&mut bytes, 1, 16)?;
         take(&mut bytes, assets.asset_count as usize, 32)?;
+        take(&mut bytes, assets.font_count as usize, 16)?;
         for index in 0..=id {
             let header = SafeBytes(take(&mut bytes, 1, 12)?);
+            let family_str_id = header.u32_le(0)?;
+            let files = header.u32_le(4)? as usize;
+            let fallbacks = header.u32_le(8)? as usize;
+            let file_ids = take(&mut bytes, files, 4)?;
+            let face_indices = if assets.has_face_indices {
+                Some(take(&mut bytes, files, 4)?)
+            } else {
+                None
+            };
+            take(&mut bytes, fallbacks, 4)?;
             if index == id {
-                return self.string(header.u32_le(0)?);
+                return Some(FontRecordSlices {
+                    family_str_id,
+                    file_ids,
+                    face_indices,
+                });
             }
-            take(&mut bytes, header.u32_le(4)? as usize, 4)?;
-            take(&mut bytes, header.u32_le(8)? as usize, 4)?;
         }
         None
+    }
+
+    /// Returns the logical family name for a bundle-local font family ID.
+    pub fn font_family(&self, id: u32) -> Option<&str> {
+        let record = self.font_record_slices(id)?;
+        self.string(record.family_str_id)
+    }
+
+    /// Returns the ordered `(asset_id, face_index)` font faces bound to a bundle-local font family.
+    pub fn font_asset_faces(&self, id: u32) -> Option<Vec<FontAssetRef>> {
+        let record = self.font_record_slices(id)?;
+        let ids = record.file_ids.as_chunks::<4>().0;
+        let mut out = Vec::with_capacity(ids.len());
+        match record.face_indices {
+            Some(raw_indices) => {
+                for (&asset_raw, &face_raw) in ids.iter().zip(raw_indices.as_chunks::<4>().0) {
+                    out.push(FontAssetRef::new(
+                        u32::from_le_bytes(asset_raw),
+                        u32::from_le_bytes(face_raw),
+                    ));
+                }
+            }
+            None => {
+                for &asset_raw in ids {
+                    out.push(FontAssetRef::new(u32::from_le_bytes(asset_raw), 0));
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// Returns the baked horizontal metrics `[ascender, descender, line_gap, units_per_em]`
+    /// for a bundle-local font family ID.
+    pub fn font_metrics(&self, id: u32) -> Option<[f32; 4]> {
+        let assets = self.0.verified.assets;
+        if id >= assets.font_count {
+            return None;
+        }
+        let mut bytes = self.section(SectionKind::AssetAndFontTable)?;
+        take(&mut bytes, 1, 16)?;
+        take(&mut bytes, assets.asset_count as usize, 32)?;
+        let table = take(&mut bytes, assets.font_count as usize, 16)?;
+        let offset = (id as usize).checked_mul(16)?;
+        let row = SafeBytes(table.get(offset..offset.checked_add(16)?)?);
+        Some([
+            row.f32_le(0)?,
+            row.f32_le(4)?,
+            row.f32_le(8)?,
+            row.f32_le(12)?,
+        ])
     }
 
     /// Returns `(has_percent, has_viewport_unit)` for a verified static calculation.

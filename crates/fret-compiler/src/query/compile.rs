@@ -788,6 +788,7 @@ fn check_library_resources(
     profile: &fret_loader::MountProfile,
 ) -> Option<BTreeMap<String, BTreeSet<String>>> {
     let mut asset_paths: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut seen_paths: BTreeSet<(PackageId, String, u8)> = BTreeSet::new();
     let mut seen_digests: BTreeSet<(u8, [u8; 16])> = BTreeSet::new();
     let mut font_bytes = 0u32;
     let mut texture_bytes = 0u32;
@@ -801,16 +802,29 @@ fn check_library_resources(
         let Some(manifest) = spec.manifest.as_ref() else {
             continue;
         };
-        let mut record_asset = |path: &str, kind: u8| -> Option<()> {
+        let mut record_asset = |path: &str, kind: u8, face_index: Option<u32>| -> Option<()> {
             let bytes = spec.resources.get(path)?;
+            if !seen_paths.insert((pkg, path.to_owned(), kind)) {
+                if let Some(idx) = face_index {
+                    crate::model::resources::font_metrics_at(bytes, idx)?;
+                }
+                return Some(());
+            }
             let digest = crate::blake3_128(bytes);
             if seen_digests.insert((kind, digest)) {
-                let decoded = asset_size(path, kind, bytes, profile.max_texture_dimension)?;
+                let decoded = match face_index {
+                    Some(idx) if kind == 4 => {
+                        crate::model::resources::font_asset_size_at(bytes, idx)?
+                    }
+                    _ => asset_size(path, kind, bytes, profile.max_texture_dimension)?,
+                };
                 if kind == 4 {
                     font_bytes = font_bytes.checked_add(decoded)?;
                 } else {
                     texture_bytes = texture_bytes.checked_add(decoded)?;
                 }
+            } else if let Some(idx) = face_index {
+                crate::model::resources::font_metrics_at(bytes, idx)?;
             }
             asset_paths
                 .entry(spec.root.clone())
@@ -824,18 +838,18 @@ fn check_library_resources(
                 && !manifest
                     .font_families
                     .values()
-                    .any(|f| f.files.contains(path))
+                    .any(|f| f.contains_file(path))
                 && !manifest.cursors.values().any(|c| c.file == *path)
             {
-                record_asset(path, kind)?;
+                record_asset(path, kind, None)?;
             }
         }
         for cursor in manifest.cursors.values() {
-            record_asset(&cursor.file, 5)?;
+            record_asset(&cursor.file, 5, None)?;
         }
         for font in manifest.font_families.values() {
-            for file in &font.files {
-                record_asset(file, 4)?;
+            for (file, face_index) in font.file_entries() {
+                record_asset(file, 4, Some(face_index))?;
             }
         }
     }

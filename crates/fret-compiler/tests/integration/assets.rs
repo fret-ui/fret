@@ -4,7 +4,10 @@ use fret_compiler::{
     CompileOptions, CompileOutput, MemoryPackageFs, PackageFs, Severity, blake3_128,
     compile_package,
 };
-use fret_loader::{BundleRole, MountProfile, SafeBytes, SectionKind, StaticAdmissionSummary};
+use fret_loader::{
+    ASSET_TABLE_FLAG_FACE_INDICES, BundleRole, MountProfile, SafeBytes, SectionKind,
+    StaticAdmissionSummary,
+};
 
 use crate::support::Bundle;
 
@@ -722,4 +725,334 @@ fn atlas_rejects_accumulated_decoded_byte_overflow() {
             "decoded assets exceed the ABI atlas byte limit",
         );
     }
+}
+
+fn metrics_font_with(units: u16, ascender: i16, descender: i16, line_gap: i16) -> Vec<u8> {
+    let mut bytes = vec![0u8; 136];
+    bytes[..12].copy_from_slice(b"\0\x01\0\0\0\x02\0\x20\0\x01\0\0");
+    bytes[12..16].copy_from_slice(b"head");
+    bytes[20..24].copy_from_slice(&44u32.to_be_bytes());
+    bytes[24..28].copy_from_slice(&54u32.to_be_bytes());
+    bytes[28..32].copy_from_slice(b"hhea");
+    bytes[36..40].copy_from_slice(&100u32.to_be_bytes());
+    bytes[40..44].copy_from_slice(&36u32.to_be_bytes());
+    bytes[44..52].copy_from_slice(b"\0\x01\0\0\0\x01\0\0");
+    bytes[56..60].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+    bytes[62..64].copy_from_slice(&units.to_be_bytes());
+    bytes[100..104].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    bytes[104..106].copy_from_slice(&ascender.to_be_bytes());
+    bytes[106..108].copy_from_slice(&descender.to_be_bytes());
+    bytes[108..110].copy_from_slice(&line_gap.to_be_bytes());
+    bytes[134..136].copy_from_slice(&1u16.to_be_bytes());
+    bytes
+}
+
+fn pack_ttc(faces: &[&[u8]], version: u32) -> Vec<u8> {
+    let num_fonts = faces.len() as u32;
+    let header_len = 12 + faces.len() * 4 + if version == 0x0002_0000 { 12 } else { 0 };
+    let mut dirs = Vec::new();
+    let mut payloads = Vec::new();
+    let mut dir_offsets = Vec::with_capacity(faces.len());
+
+    let mut dir_cursor = header_len;
+    for face in faces {
+        let num_tables = u16::from_be_bytes([face[4], face[5]]) as usize;
+        dir_offsets.push(dir_cursor as u32);
+        dir_cursor += 12 + num_tables * 16;
+    }
+    let payload_base = (dir_cursor + 3) & !3;
+
+    for face in faces {
+        let num_tables = u16::from_be_bytes([face[4], face[5]]) as usize;
+        dirs.extend_from_slice(&face[..12]);
+        for i in 0..num_tables {
+            let rec = &face[12 + i * 16..12 + (i + 1) * 16];
+            let src_off = u32::from_be_bytes(rec[8..12].try_into().unwrap()) as usize;
+            let len = u32::from_be_bytes(rec[12..16].try_into().unwrap()) as usize;
+            let abs_off = (payload_base + payloads.len()) as u32;
+            dirs.extend_from_slice(&rec[0..8]);
+            dirs.extend_from_slice(&abs_off.to_be_bytes());
+            dirs.extend_from_slice(&(len as u32).to_be_bytes());
+            payloads.extend_from_slice(&face[src_off..src_off + len]);
+            let pad = (4 - (len & 3)) & 3;
+            payloads.resize(payloads.len() + pad, 0);
+        }
+    }
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"ttcf");
+    out.extend_from_slice(&version.to_be_bytes());
+    out.extend_from_slice(&num_fonts.to_be_bytes());
+    for off in dir_offsets {
+        out.extend_from_slice(&off.to_be_bytes());
+    }
+    if version == 0x0002_0000 {
+        out.extend_from_slice(&[0u8; 12]);
+    }
+    out.extend_from_slice(&dirs);
+    out.resize(payload_base, 0);
+    out.extend_from_slice(&payloads);
+    out
+}
+
+#[test]
+fn ttc_shared_asset_deduplicates_bytes_and_emits_face_indices_flag() {
+    let face0 = metrics_font_with(1_000, 800, -200, 100);
+    let face1 = metrics_font_with(2_048, 1_800, -400, 200);
+    let ttc = pack_ttc(&[&face0, &face1], 0x0002_0000);
+
+    let mut fs = app_files(
+        r#"
+export component App() {
+    col {
+        text("SC", font_family: "CJK-SC")
+        text("TC", font_family: "CJK-TC")
+    }
+}
+"#,
+        r#"
+[fonts.families]
+"CJK-SC" = { files = [{ path = "fonts/cjk.ttc", face_index = 0 }], fallback = ["CJK-TC"] }
+"CJK-TC" = { files = [{ path = "fonts/cjk.ttc", face_index = 1 }], fallback = ["CJK-SC"] }
+"#,
+    );
+    fs.insert_bytes("app/fonts/cjk.ttc", ttc.clone());
+
+    let output = app(&fs);
+    clean(&output);
+    assert_eq!(
+        output.asset_paths,
+        BTreeMap::from([("app".into(), paths(["fonts/cjk.ttc"]))])
+    );
+
+    let b = bundle(&output, BundleRole::App);
+    let section = SafeBytes(b.require_section(SectionKind::AssetAndFontTable));
+    assert_eq!(
+        section.u32_le(0),
+        Some(1),
+        "shared .ttc must deduplicate to 1 asset"
+    );
+    assert_eq!(section.u32_le(4), Some(2), "two distinct font families");
+    assert_eq!(section.u32_le(8), Some(ASSET_TABLE_FLAG_FACE_INDICES));
+    assert_eq!(section.u32_le(12), Some(0));
+
+    // Asset 0 descriptor carries the .ttc digest, length, and kind == 4.
+    assert_eq!(section.bytes16(16), Some(blake3_128(&ttc)));
+    assert_eq!(section.u32_le(16 + 20), Some(ttc.len() as u32));
+    assert_eq!(section.u8_at(16 + 28), Some(4));
+
+    // Metrics table at offset 16 + 32 = 48 holds distinct per-face BakedFontMetrics.
+    let m0 = [
+        section.f32_le(48).unwrap(),
+        section.f32_le(52).unwrap(),
+        section.f32_le(56).unwrap(),
+        section.f32_le(60).unwrap(),
+    ];
+    let m1 = [
+        section.f32_le(64).unwrap(),
+        section.f32_le(68).unwrap(),
+        section.f32_le(72).unwrap(),
+        section.f32_le(76).unwrap(),
+    ];
+    assert_eq!(m0, [0.8, 0.2, 0.1, 1_000.0]);
+    assert_eq!(
+        m1,
+        [1_800.0 / 2_048.0, 400.0 / 2_048.0, 200.0 / 2_048.0, 2_048.0]
+    );
+
+    // Font records start at 48 + 32 = 80.
+    // Family 0 ("CJK-SC"): files=1, fallbacks=1, file_ids=[0], face_indices=[0], fallback_ids=[..]
+    assert_eq!(section.u32_le(84), Some(1));
+    assert_eq!(section.u32_le(88), Some(1));
+    assert_eq!(section.u32_le(92), Some(0));
+    assert_eq!(section.u32_le(96), Some(0));
+    // Family 1 ("CJK-TC") starts at 80 + 12 + 4 + 4 + 4 = 104:
+    assert_eq!(section.u32_le(108), Some(1));
+    assert_eq!(section.u32_le(112), Some(1));
+    assert_eq!(section.u32_le(116), Some(0));
+    assert_eq!(section.u32_le(120), Some(1));
+
+    // When all face_index values are 0 (even for .otc / .ttc), flags stays 0 for wire parity.
+    let mut zero_fs = app_files(
+        r#"export component App() { text("SC", font_family: "CJK") }"#,
+        r#"
+[fonts.families]
+"CJK" = { files = ["fonts/cjk.OTC"], fallback = ["CJK"] }
+"#,
+    );
+    zero_fs.insert_bytes("app/fonts/cjk.OTC", ttc);
+    let zero_out = app(&zero_fs);
+    clean(&zero_out);
+    let zero_sec = SafeBytes(
+        bundle(&zero_out, BundleRole::App).require_section(SectionKind::AssetAndFontTable),
+    );
+    assert_eq!(zero_sec.u32_le(0), Some(1));
+    assert_eq!(zero_sec.u32_le(4), Some(1));
+    assert_eq!(zero_sec.u32_le(8), Some(0));
+    assert_eq!(zero_sec.u32_le(12), Some(0));
+}
+
+#[test]
+fn ttc_oob_and_invalid_manifest_face_index_fail_cleanly() {
+    let face0 = metrics_font_with(1_000, 800, -200, 100);
+    let face1 = metrics_font_with(2_048, 1_800, -400, 200);
+    let ttc = pack_ttc(&[&face0, &face1], 0x0001_0000);
+
+    // Out-of-range face_index in .ttc fails cleanly with E606.
+    let mut oob_fs = app_files(
+        r#"export component App() { text("Hi", font_family: "CJK") }"#,
+        r#"
+[fonts.families]
+"CJK" = { files = [{ path = "fonts/cjk.ttc", face_index = 2 }], fallback = ["CJK"] }
+"#,
+    );
+    oob_fs.insert_bytes("app/fonts/cjk.ttc", ttc);
+    reject(&app(&oob_fs), "E606", "face index 2");
+
+    // Non-zero face_index on a standalone .ttf fails cleanly with E606.
+    let mut ttf_fs = app_files(
+        r#"export component App() { text("Hi", font_family: "UI") }"#,
+        r#"
+[fonts.families]
+"UI" = { files = [{ path = "fonts/ui.ttf", face_index = 1 }], fallback = ["UI"] }
+"#,
+    );
+    ttf_fs.insert_bytes("app/fonts/ui.ttf", face0);
+    reject(&app(&ttf_fs), "E606", "face index 1");
+
+    // Negative, float, string, and unknown-field entries in fret.toml fail cleanly with E608.
+    for bad_entry in [
+        r#"{ path = "fonts/cjk.ttc", face_index = -1 }"#,
+        r#"{ path = "fonts/cjk.ttc", face_index = 1.5 }"#,
+        r#"{ path = "fonts/cjk.ttc", face_index = "1" }"#,
+        r#"{ path = "fonts/cjk.ttc", face_index = 0, bogus = true }"#,
+    ] {
+        let fs = app_files(
+            "export component App() { row }",
+            &format!("[fonts.families]\n\"CJK\" = {{ files = [{bad_entry}] }}\n"),
+        );
+        reject(&app(&fs), "E608", "invalid fret.toml syntax");
+    }
+}
+
+#[test]
+fn ttc_unselected_invalid_face_zero_does_not_fail_app_or_library_selecting_face_one() {
+    // Construct a 2-face TTC where face 0 has an invalid table count (0 tables) while face 1
+    // is a completely valid SFNT face.
+    let valid_face1 = metrics_font_with(2_048, 1_800, -400, 200);
+    let mut ttc = Vec::new();
+    ttc.extend_from_slice(b"ttcf");
+    ttc.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    ttc.extend_from_slice(&2u32.to_be_bytes());
+    // Header ends at 20. Face 0 dir at 20 (12 bytes, num_tables = 0). Face 1 dir at 32.
+    ttc.extend_from_slice(&20u32.to_be_bytes());
+    ttc.extend_from_slice(&32u32.to_be_bytes());
+    // Face 0: broken (0 tables).
+    ttc.extend_from_slice(b"\0\x01\0\0\0\0\0\0\0\0\0\0");
+    // Face 1: valid 2-table SFNT (`head` + `hhea`) with payloads starting at 32 + 12 + 32 = 76.
+    let payload_base = 32 + 12 + 32;
+    ttc.extend_from_slice(&valid_face1[..12]);
+    let mut payloads = Vec::new();
+    for i in 0..2 {
+        let rec = &valid_face1[12 + i * 16..12 + (i + 1) * 16];
+        let src_off = u32::from_be_bytes(rec[8..12].try_into().unwrap()) as usize;
+        let len = u32::from_be_bytes(rec[12..16].try_into().unwrap()) as usize;
+        let abs_off = (payload_base + payloads.len()) as u32;
+        ttc.extend_from_slice(&rec[..8]);
+        ttc.extend_from_slice(&abs_off.to_be_bytes());
+        ttc.extend_from_slice(&(len as u32).to_be_bytes());
+        payloads.extend_from_slice(&valid_face1[src_off..src_off + len]);
+        let pad = (4 - (len & 3)) & 3;
+        payloads.resize(payloads.len() + pad, 0);
+    }
+    ttc.extend_from_slice(&payloads);
+
+    // 1. App selecting only face 1 succeeds cleanly without force-validating face 0.
+    let mut app_fs = app_files(
+        r#"export component App() { text("TC", font_family: "CJK-TC") }"#,
+        r#"
+[fonts.families]
+"CJK-TC" = { files = [{ path = "fonts/partial.ttc", face_index = 1 }], fallback = ["CJK-TC"] }
+"#,
+    );
+    app_fs.insert_bytes("app/fonts/partial.ttc", ttc.clone());
+    let app_out = app(&app_fs);
+    clean(&app_out);
+    assert!(app_out.fretb.is_some());
+
+    // 2. Library selecting only face 1 succeeds cleanly in `check_library_resources`.
+    let mut lib_fs = MemoryPackageFs::new();
+    package(
+        &mut lib_fs,
+        "libpkg",
+        r#"role = 'library'
+[exports]
+'.' = 'main.fret'
+[fonts.families]
+"CJK-TC" = { files = [{ path = "fonts/partial.ttc", face_index = 1 }], fallback = ["CJK-TC"] }
+"#,
+        r#"export component Label() { text("TC", font_family: "CJK-TC") }"#,
+    );
+    lib_fs.insert_bytes("libpkg/fonts/partial.ttc", ttc.clone());
+    let lib_out = compile_package(&lib_fs, "libpkg", None, &CompileOptions::default());
+    clean(&lib_out);
+    assert_eq!(
+        lib_out.asset_paths,
+        BTreeMap::from([("libpkg".into(), paths(["fonts/partial.ttc"]))])
+    );
+
+    // 3. Selecting the broken face 0 is still rejected with E606.
+    let mut bad_app_fs = app_files(
+        r#"export component App() { text("SC", font_family: "CJK-SC") }"#,
+        r#"
+[fonts.families]
+"CJK-SC" = { files = [{ path = "fonts/partial.ttc", face_index = 0 }], fallback = ["CJK-SC"] }
+"#,
+    );
+    bad_app_fs.insert_bytes("app/fonts/partial.ttc", ttc);
+    reject(&app(&bad_app_fs), "E606", "fonts/partial.ttc");
+}
+
+#[test]
+fn font_family_spec_pairs_paths_and_face_indices_atomically() {
+    use fret_compiler::{FontFamilySpec, FontFileSpec, parse_manifest};
+
+    let spec = FontFamilySpec::new(
+        vec![
+            FontFileSpec::new("fonts/latin.ttf", 0),
+            FontFileSpec::new("fonts/cjk.ttc", 2),
+        ],
+        vec!["Fallback".into()],
+    );
+    assert_eq!(spec.entries().len(), 2);
+    assert_eq!(
+        spec.file_entries().collect::<Vec<_>>(),
+        vec![("fonts/latin.ttf", 0), ("fonts/cjk.ttc", 2)]
+    );
+    assert_eq!(
+        spec.file_paths().collect::<Vec<_>>(),
+        vec!["fonts/latin.ttf", "fonts/cjk.ttc"]
+    );
+    assert!(spec.contains_file("fonts/cjk.ttc"));
+    assert!(!spec.contains_file("fonts/other.ttc"));
+    assert_eq!(spec.fallback(), &["Fallback".to_owned()]);
+
+    let fs = MemoryPackageFs::new();
+    let (manifest, _, diags) = parse_manifest(
+        &fs,
+        "",
+        r#"
+[package]
+name = "demo"
+version = "1.0.0"
+role = "app"
+entry = "main.fret"
+
+[fonts.families]
+"Mixed" = { files = ["fonts/latin.ttf", { path = "fonts/cjk.ttc", face_index = 2 }], fallback = ["Fallback"] }
+"#,
+        None,
+    );
+    assert!(diags.is_empty(), "{diags:#?}");
+    assert_eq!(manifest.unwrap().font_families["Mixed"], spec);
 }

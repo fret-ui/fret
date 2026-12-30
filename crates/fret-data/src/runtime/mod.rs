@@ -4,7 +4,7 @@ mod bundle;
 pub(crate) mod mount;
 mod vm;
 
-pub use bundle::{BundleError, EntryParameterError, FretBundle, ModArchive};
+pub use bundle::{BundleError, EntryParameterError, FontAssetRef, FretBundle, ModArchive};
 pub use fret_core::behaviors::PortalSpec;
 
 /// Binary envelope contract for hosts that cache images before mounting.

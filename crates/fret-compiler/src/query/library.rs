@@ -2743,7 +2743,7 @@ fn resource_inputs(
     paths.extend(
         m.font_families
             .values()
-            .flat_map(|f| f.files.iter().cloned()),
+            .flat_map(|f| f.file_paths().map(str::to_owned)),
     );
     paths.extend(m.cursors.values().map(|c| c.file.clone()));
     if let Some(spec) = &m.i18n {
