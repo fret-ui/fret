@@ -815,6 +815,47 @@ class RegistrySSOTBoundaryTests(unittest.TestCase):
 
 
 class LegacyRustSymbolBoundaryTests(unittest.TestCase):
+    def test_bare_legacy_declarations_include_raw_identifiers_and_private_items(self):
+        for directory in ("crates/a/src", "kits/b/src", "platform/c/src", "fuzz/src"):
+            with self.subTest(directory=directory):
+                src = check_boundaries.ROOT / directory
+                errors = []
+                check_boundaries.check_legacy_rust_symbols({
+                    src / "lib.rs": "pub async fn /* gap */ r#legacy() {}\n#[cfg(test)] mod fixture;",
+                    src / "constants.rs": "impl Sample { const LEGACY: bool = true; }",
+                    src / "fixture.rs": "fn legacy() {} const LEGACY: u8 = 0;",
+                    src / "other.rs": '''
+// fn legacy() {}
+const LABEL: &str = "const LEGACY";
+#[cfg(test)] mod tests { fn legacy() {} const LEGACY: u8 = 0; }
+fn legacyless() { let legacy = 1; }
+const LEGACYLESS: u8 = 1;
+''',
+                }, errors)
+                self.assertEqual([e.split("symbol ")[-1] for e in errors], ["const LEGACY", "fn legacy"])
+
+    def test_bare_legacy_exports_and_statics(self):
+        path = check_boundaries.ROOT / "crates/sample/src/lib.rs"
+        for name in ("legacy", "LEGACY", "r#legacy", "r#LEGACY"):
+            with self.subTest(name=name):
+                errors = []
+                check_boundaries.check_legacy_rust_symbols({path: f"""
+pub use api::call as {name};
+static {name}: usize = 0;
+pub static mut {name}: usize = 0;
+#[macro_export] macro_rules! {name} {{ () => {{}} }}
+use api::call as {name};
+pub use api::{name} as current;
+macro_rules! {name} {{ () => {{}} }}
+static {name}LESS: usize = 0;
+#[cfg(test)] static {name}: usize = 0;
+"""}, errors)
+                plain = name.removeprefix("r#")
+                self.assertEqual([e.split("symbol ")[-1] for e in errors], [
+                    f"public re-export {plain}", f"static {plain}", f"static {plain}",
+                    f"exported macro {plain}",
+                ])
+
     def test_private_declarations_and_public_symbol_names_in_both_workspaces(self):
         root = check_boundaries.ROOT
         errors = []
@@ -847,6 +888,21 @@ pub use external::{item as legacy_alias, legacy_unchanged, legacy_call as curren
             ["kits/sample/src/shape.rs:2", "public static legacy_state"],
             ["kits/sample/src/shape.rs:3", "public field legacy_len"],
             ["kits/sample/src/shape.rs:4", "public re-export legacy_alias, legacy_unchanged"],
+        ])
+
+    def test_nested_self_reexports_check_the_exposed_binding(self):
+        errors = []
+        path = "crates/sample/src/lib.rs"
+        check_boundaries.check_legacy_rust_symbols({check_boundaries.ROOT / path: """\
+pub use api::legacy::{self};
+pub(crate) use api::{outer::{r#legacy_old::{self, item}, current::{self as r#legacy_alias}}};
+pub use api::legacy::{self as current, legacy_hidden as visible};
+pub use api::{legacy::{item}, current::{self}, legacy_old as _};
+use api::legacy::{self};
+"""}, errors)
+        self.assertEqual(errors, [
+            f"{path}:1: pre-release legacy Rust symbol public re-export legacy",
+            f"{path}:2: pre-release legacy Rust symbol public re-export legacy_old, legacy_alias",
         ])
 
     def test_literals_comments_external_names_and_non_production_roots_pass(self):
@@ -911,6 +967,20 @@ fn live() { #[cfg(test)] { fn legacy_probe() {} } }
         check_boundaries.check_legacy_rust_symbols({src / "font_proof.rs": f"pub(crate) {kerning}"}, errors)
         self.assertEqual(len(errors), 1, errors)
 
+    def test_type_qualifiers_are_not_legacy_declarations(self):
+        errors = []
+        path = "crates/sample/src/lib.rs"
+        check_boundaries.check_legacy_rust_symbols({check_boundaries.ROOT / path: """\
+type Borrow = &'static legacy_api::Handle;
+type Raw = *const legacy_api::Handle;
+mod a { static LEGACY: u8 = 0; }
+mod b { const LEGACY: u8 = 0; }
+"""}, errors)
+        self.assertEqual(errors, [
+            f"{path}:3: pre-release legacy Rust symbol static LEGACY",
+            f"{path}:4: pre-release legacy Rust symbol const LEGACY",
+        ])
+
     def test_exported_legacy_macro_rules_respect_attributes_comments_and_cfg_test(self):
         root = check_boundaries.ROOT
         errors = []
@@ -946,6 +1016,154 @@ macro_rules! legacy_private { () => {}; }
             ["crates/sample/src/lib.rs:8", "exported macro legacy_ordered"],
             ["crates/sample/src/lib.rs:11", "exported macro legacy_cfg_exported"],
         ])
+
+
+class HostImeBoundaryTests(unittest.TestCase):
+    shell = check_boundaries.ROOT / "crates/fret-host/src/shell"
+
+    def test_dual_track_names_in_production_only(self):
+        for name in ("SessionDocRevision", "CustomImeSnapshot", "take_custom_ime_discard",
+                     "custom_tsf_input", "reconcile_custom", "commit_custom_imm32",
+                     "WindowsImeInput", "WindowsEdit", "TsfDocument", "TsfEdit"):
+            with self.subTest(name=name):
+                errors = []
+                check_boundaries.check_host_ime_sources({
+                    self.shell / "window/ime.rs": f"type Removed = r#{name};",
+                    self.shell / "window/ime_testbed/nested.rs": f"pub(crate) mod {name} {{}}",
+                    self.shell / "window/ime/windows.rs": f"fn route() {{ adapter.{name}(); }}",
+                    self.shell / "driver/mod.rs": "#[cfg(test)] mod fixture;",
+                    self.shell / "driver/fixture.rs": f"struct {name};",
+                    self.shell / "driver/input/mod.rs": f'''// {name}
+const S: &str = r#"{name}"#;
+#[cfg(all(test, unix))] mod tests {{ fn {name}() {{}} }}
+fn {name}_other() {{}}
+#[cfg(any(test, windows))] fn {name}() {{}}
+''',
+                    self.shell / "input.rs": f"fn {name}() {{}}",
+                }, errors)
+                self.assertEqual(errors, [
+                    f"crates/fret-host/src/shell/{location}: dual-track IME identifier {name}" for location in
+                    ("driver/input/mod.rs:5", "window/ime/windows.rs:1", "window/ime.rs:1",
+                     "window/ime_testbed/nested.rs:1")
+                ])
+
+    def test_removed_ime_identifiers_are_banned_in_each_adapter_and_text_contract(self):
+        paths = (
+            "crates/fret-core/src/text/target.rs",
+            "crates/fret-host/src/shell/driver/input/surface_dispatch.rs",
+            "crates/fret-host/src/shell/mod.rs",
+            "crates/fret-host/src/shell/window/ime/macos.rs",
+            "crates/fret-host/src/shell/window/ime.rs",
+            "crates/fret-host/src/text_surface.rs",
+            "kits/fret-editor/src/target.rs",
+            "platform/fret-platform-linux/src/lib.rs",
+            "platform/fret-platform-macos/src/store.rs",
+            "platform/fret-platform-windows/src/ime/mod.rs",
+        )
+        for name in ("TextInputCommitReceipt", "ExpectedCommit", "ExpectedDelete", "WindowsEdit",
+                     "TsfDocument", "Reconciliation", "restored_tsf_baseline", "EditReceipt",
+                     "ITextStoreACP", "rebase_typing", "has_linked_targets"):
+            with self.subTest(name=name):
+                errors = []
+                check_boundaries.check_host_ime_sources({
+                    check_boundaries.ROOT / path: f"// {name}\ntype Removed = r#{name};"
+                    for path in paths
+                }, errors)
+                self.assertEqual(errors, [
+                    f"{path}:2: dual-track IME identifier {name}" for path in paths
+                ])
+
+    def test_windows_platform_bans_dual_track_names_across_module_layouts(self):
+        for module in ("lib.rs", "windows.rs", "ime.rs", "ime/mod.rs", "fs.rs"):
+            path = f"platform/fret-platform-windows/src/{module}"
+            for name in ("EditReceipt", "Reconciliation", "ITextStoreACP"):
+                with self.subTest(module=module, name=name):
+                    errors = []
+                    check_boundaries.check_host_ime_sources({
+                        check_boundaries.ROOT / path: f"type Removed = {name};",
+                    }, errors)
+                    exempt = module == "fs.rs" and name != "ITextStoreACP"
+                    self.assertEqual(errors, [] if exempt else [
+                        f"{path}:1: dual-track IME identifier {name}"
+                    ])
+
+    def test_edit_receipt_is_legal_outside_ime_and_only_exact_identifiers_match(self):
+        root = check_boundaries.ROOT
+        errors = []
+        check_boundaries.check_host_ime_sources({
+            root / "crates/fret-inspector/src/transaction.rs": "pub struct EditReceipt;",
+            root / "crates/fret-core/src/input/edits.rs": "type Receipt = EditReceipt;",
+            root / "crates/fret-core/src/textual/mod.rs": "struct EditReceipt;",
+            root / "platform/other/src/lib.rs": "struct EditReceipt;",
+            root / "platform/fret-platform-windows/src/fs.rs": "struct EditReceipt; enum Reconciliation {}",
+            self.shell / "window/mod.rs": "struct EditReceipt;",
+            self.shell / "driver_extra/mod.rs": "struct EditReceipt;",
+            self.shell / "window/ime.rs": 'type Ok = TextEditReceipt; const S: &str = "EditReceipt";',
+            root / "platform/fret-platform-macos/src/lib.rs": "#[cfg(test)] mod fixture;",
+            root / "platform/fret-platform-macos/src/fixture.rs": "struct EditReceipt;",
+        }, errors)
+        self.assertEqual(errors, [])
+
+    def test_grouped_ime_calls_after_comparison_and_raw_macros(self):
+        errors = []
+        check_boundaries.check_host_ime_sources({self.shell / "window/ime.rs": """\
+fn run() {
+    let _ = n > (UiTree::text_edit)(&tree, id);
+    let _ = n > (((UiTree::r#text_edit)))(&tree, id);
+    wrap::<Vec<T>>(((UiTree::text_edit)))();
+    r#match!((UiTree::text_edit))();
+    r#return(UiTree::text_edit)();
+    if !((UiTree::text_edit))(&tree, id) {}
+}
+"""}, errors)
+        self.assertEqual(errors, [
+            f"crates/fret-host/src/shell/window/ime.rs:{line}: "
+            "route text_edit through the builtin text target in builtin.rs"
+            for line in (2, 3, 7)
+        ])
+
+    def test_grouped_calls_after_arm_and_negation(self):
+        errors = []
+        check_boundaries.check_host_ime_sources({self.shell / "window/ime.rs": """\
+fn run() {
+    match mode { _ => (UiTree::commit_ime_text)(&mut tree) }
+    if !(UiTree::commit_ime_text)(&mut tree) {}
+    wrap!(UiTree::commit_ime_text)();
+    wrap::<Vec<T>>(UiTree::commit_ime_text)();
+    if !wrap!(UiTree::commit_ime_text)() {}
+}
+"""}, errors)
+        self.assertEqual(errors, [
+            f"crates/fret-host/src/shell/window/ime.rs:{line}: "
+            "route commit_ime_text through the builtin text target in builtin.rs"
+            for line in (2, 3)
+        ])
+
+    def test_builtin_methods_and_qualified_calls_only_in_adapter(self):
+        ime = self.shell / "window/ime"
+        for api in ("text_edit", "replace_text_in_range_utf16", "replace_and_select_utf16", "discard_text_preedit",
+                    "set_marked_text_utf16", "replace_and_select_ime_utf16", "set_text_selection_utf16",
+                    "resume_text_ime", "delete_surrounding_ime", "finish_ime_key_sequence", "commit_ime_text"):
+            with self.subTest(api=api):
+                errors = []
+                source = f'''fn run() {{ tree. /* gap */ r#{api}(); UiTree::{api}(&tree); tree.{api}::<T>(); }}
+fn grouped() {{ (UiTree::{api})(&tree); ((crate::UiTree::r#{api}))(&tree); }}
+fn values() {{ let _ = (UiTree::{api}); let _ = UiTree::{api}::<T>; wrap(UiTree::{api})(); wrap::<T>(UiTree::{api})(); }}
+fn fields() {{ let _ = flags.{api}; let _ = flags.r#{api}.is_some(); let _ = UiTree::{api}; }}
+#[cfg(test)] mod tests {{ fn read() {{ tree.{api}(); }} }}
+#[test] fn example() {{ tree.{api}(); }}
+fn {api}_helper() {{ let label = "tree.{api}()"; /* tree.{api}() */ }}
+'''
+                paths = [ime / f"{name}.rs" for name in
+                         ("desktop", "macos", "windows", "linux", "builtin", "windows/helper", "new")]
+                paths.append(ime.with_suffix(".rs"))
+                check_boundaries.check_host_ime_sources({path: source for path in paths}, errors)
+                self.assertEqual(errors, [
+                    f"{path.relative_to(check_boundaries.ROOT).as_posix()}:{line}: "
+                    f"route {api} through the builtin text target in builtin.rs"
+                    for path in sorted(paths) if path != ime / "builtin.rs"
+                    for line in (1, 1, 1, 2, 2)
+                ])
 
 
 class HostConcurrencyBoundaryTests(unittest.TestCase):
@@ -1097,6 +1315,23 @@ mod inherited {
 ''')
         self.assertEqual([error.split(": ")[0] for error in errors], ["5", "8", "11", "24"])
         self.assertTrue(all("blocking join() in Drop" in error for error in errors))
+
+    def test_lock_grouping_after_comparison_and_raw_macros(self):
+        errors = self.diagnostics("""\
+fn run() {
+    let _ = n > ((m.lock())).ok();
+    r#match!(m.lock()).ok();
+    r#return!(((m.lock()))).ok();
+    wrap::<Vec<T>>((m.lock())).ok();
+    wrap::<fn() -> Vec<T>>((m.lock())).ok();
+    if !((m.lock())).ok().is_some() {}
+    match n { _ => ((m.lock())).ok() }
+}
+""")
+        self.assertEqual(errors, [
+            f"{line}: .lock().ok() discards lock poison; handle PoisonError explicitly or propagate it"
+            for line in (2, 7, 8)
+        ])
 
     def test_parenthesized_lock_ok_chains_are_rejected_without_flagging_calls_or_tuples(self):
         errors = self.diagnostics('''\
@@ -2138,6 +2373,7 @@ class BoundaryReportTests(unittest.TestCase):
         sources = check_boundaries.collect_legacy_sources(files)
         check_boundaries.check_official_registry_sources(sources, errors)
         check_boundaries.check_legacy_rust_symbols(sources, errors)
+        check_boundaries.check_host_ime_sources(sources, errors)
         self.assertEqual(errors, [])
 
         root = check_boundaries.ROOT

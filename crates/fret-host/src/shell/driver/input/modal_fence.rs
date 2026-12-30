@@ -49,12 +49,9 @@ impl InputStamp<'_> {
     }
 
     pub(super) fn modal_cleanup(self, event: &mut InputEvent) -> bool {
-        #[cfg(target_os = "windows")]
-        if matches!(self, Self::WindowsIme(..)) {
-            return false;
-        }
-        #[cfg(target_os = "macos")]
-        if matches!(self, Self::AppKit(..)) {
+        // A stamped empty mark is an editor request too. Cleanup must never
+        // replay one directly through the retained input dispatcher.
+        if self.ime().is_some() {
             return false;
         }
         self.cancel_release(event) || modal_cleanup(event)
@@ -261,7 +258,7 @@ impl<A: HostApp> Driver<A> {
                 | WindowEvent::PanGesture { .. }
         ) {
             let blocked = if matches!(event, WindowEvent::Ime(_)) {
-                self.session.modal_blocks_target(id, None)
+                self.session.ime_blocked(id)
             } else {
                 self.session.modal_blocks_window(id)
             };
@@ -275,7 +272,7 @@ impl<A: HostApp> Driver<A> {
                         let ui = window.active.and_then(|surface| {
                             host.surfaces.get_mut(&surface).map(|(ui, _)| ui.as_mut())
                         });
-                        window.retire_ime_session(ui);
+                        window.cancel_ime_session(ui);
                     }
                 }
                 if let WindowEvent::MouseWheel {

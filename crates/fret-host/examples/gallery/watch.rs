@@ -292,7 +292,7 @@ impl GalleryApp {
             }
         }
         if editor_removed && !self.editors.contains_key(&id) {
-            ui.set_custom_ime(None);
+            ui.clear_custom_ime();
             set_bool(&mut ui.store, code_inspector::MODIFIED, false);
         }
         ui.root = mount.root();

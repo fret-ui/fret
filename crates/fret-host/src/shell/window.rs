@@ -83,12 +83,13 @@ pub(super) use accessibility::{AccessibilityScroll, sample_accessibility_scroll}
 pub use continuous_grab::{ContinuousGrab, ContinuousGrabMode};
 #[cfg(target_os = "macos")]
 pub(super) use ime::AppKitInput;
+pub use ime::BuiltinTextTarget;
 use ime::ImeCache;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "macos")]
 pub(crate) use ime::ImeSegment;
-pub(super) use ime::{ImeSessionStamp, NativePreedit};
 #[cfg(target_os = "windows")]
-pub(super) use ime::{WindowsImeInput, windows_clauses};
+pub(super) use ime::windows_clauses;
+pub(super) use ime::{ImeSessionStamp, NativeInputResult, NativePreedit};
 pub(super) use lifecycle::window_attributes;
 use native_drop::FileDrag;
 pub(super) use native_drop::{native_drop_target, supports_desktop_hit};
@@ -166,9 +167,11 @@ records! {
         #[cfg(target_os="macos")]
         macos_ime:Option<fret_platform_macos::MacOsIme>,
         pub(super) accesskit: Adapter,
-        // The adapter detaches its document and subclass while the HWND is still alive.
-        #[cfg(target_os = "windows")]
+        // The adapter detaches its input context and subclass while the HWND is still alive.
+        #[cfg(all(target_os = "windows", not(test)))]
         windows_ime: Option<fret_platform_windows::WindowsIme>,
+        #[cfg(all(target_os = "windows", test))]
+        windows_ime: Option<Box<dyn ime::WindowsImeSeam>>,
         #[cfg(all(test, target_os = "windows"))]
         #[allow(dead_code)]
         fake_winit_ime: bool,
@@ -213,6 +216,8 @@ records! {
         pub(super) fractional_wheel: super::input::FractionalWheelTail,
         pub(super) caret_clock: CaretClock,
         ime: ImeCache,
+        #[cfg(all(test, feature = "backend-cpu"))]
+        pub(super) redraw_requests: std::cell::Cell<usize>,
         pub(super) pane_placement: Option<fret_dockspace::PanePlacement>,
         pub(super) dock_mapping: Option<SurfaceMapping>,
         pub(super) dock_escape: bool,
@@ -228,6 +233,40 @@ records! {
         pub(super) in_tree_popups: InTreePopups,
         pub(super) extracted: Option<SurfacePaintIdentity>, pub(super) retiring: bool, pub(super) active: Option<SurfaceId>,
         pub(super) pending: Option<SurfaceId>,
+    }
+}
+
+impl super::HostSession {
+    /// Finish conversion while the old pane still owns focus and its selection.
+    #[cfg(target_os = "windows")]
+    pub(super) fn complete_before_transfer(&mut self, id: HostWindowId, app: &mut impl HostApp) {
+        if !self.ime_blocked(id)
+            && let Some((window, _, ui, text)) = self.active_mut(id)
+        {
+            window.complete_imm32(ui, app, text);
+        }
+    }
+
+    pub(super) fn show_surface(
+        &mut self,
+        id: HostWindowId,
+        next: Option<SurfaceId>,
+        _app: &mut impl HostApp,
+    ) -> Option<SurfaceId> {
+        #[cfg(target_os = "windows")]
+        if self
+            .windows
+            .get(&id)
+            .is_some_and(|window| window.active != next)
+        {
+            self.complete_before_transfer(id, _app);
+        }
+        live_window(&mut self.windows, id)?.show(
+            next,
+            &mut self.surfaces,
+            (&mut self.pointer_lock, id),
+            Instant::now(),
+        )
     }
 }
 
@@ -255,6 +294,8 @@ impl NativeWindow {
             #[cfg(target_os = "windows")]
             let windows_ime = window_seam::win32_handle(window.as_ref())
                 .and_then(fret_platform_windows::WindowsIme::new);
+            #[cfg(all(target_os = "windows", test))]
+            let windows_ime = windows_ime.map(|ime| Box::new(ime) as Box<dyn ime::WindowsImeSeam>);
             Self {
                 environment, options,
                 environment_sync: EnvironmentSync::default(),
@@ -297,6 +338,8 @@ impl NativeWindow {
                 #[cfg(target_os = "windows")]
                 fractional_wheel: super::input::FractionalWheelTail::default(),
                 caret_clock: CaretClock::new(Instant::now()), ime: ImeCache::default(),
+                #[cfg(all(test, feature = "backend-cpu"))]
+                redraw_requests: Default::default(),
                 pane_placement: None, dock_mapping: None, dock_escape: false,
                 ui_cursor: CursorIcon::Default,
                 dock_cursor: None,
@@ -316,7 +359,8 @@ impl NativeWindow {
         };
     }
 
-    pub(super) fn show(
+    // Destruction skips completion. Live transfers go through HostSession::show_surface.
+    fn show(
         &mut self,
         surface: Option<SurfaceId>,
         surfaces: &mut Surfaces,
@@ -331,13 +375,12 @@ impl NativeWindow {
         }
         let mut previous_ui = self.active_surface(surfaces).map(|(_, ui)| ui);
         self.in_tree_popups.close_all(previous_ui.as_deref_mut());
+        self.cancel_ime_session(previous_ui.as_deref_mut());
         if let Some(ui) = previous_ui {
-            self.ime.discard_retired_preedit(ui);
             self.caret_clock.tick(ui, now);
         } else {
             self.caret_clock = CaretClock::new(now);
         }
-        self.invalidate_ime_session();
         self.a11y.reset();
         self.a11y_sampled_at = None;
         if self.dock_mapping.is_none() {
@@ -558,6 +601,8 @@ impl NativeWindow {
     }
 
     pub(super) fn request_redraw(&self) {
+        #[cfg(all(test, feature = "backend-cpu"))]
+        self.redraw_requests.set(self.redraw_requests.get() + 1);
         #[cfg(feature = "backend-wgpu")]
         if !self.has_cpu_presenter() {
             if !self.retiring
@@ -833,11 +878,11 @@ impl NativeWindow {
         self.publish_compositor_layers(id, app);
     }
 
-    pub(super) fn release_on_blur(&mut self, now: Instant) {
+    pub(super) fn release_on_blur(&mut self, now: Instant, ui: Option<&mut super::HostedSurface>) {
+        self.cancel_ime_session(ui);
         self.touches.clear();
         let _ = self.trackpad.retire(now);
         self.files.leave();
-        self.invalidate_ime_session();
     }
 
     fn set_capture_cursor(&mut self, visible: bool) {

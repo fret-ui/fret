@@ -1526,12 +1526,8 @@ impl<A: HostApp> Driver<A> {
             .take_if(|pending| *pending == surface)
             .is_some()
         {
-            let previous = window.show(
-                Some(surface),
-                &mut host.surfaces,
-                (&mut host.pointer_lock, id),
-                Instant::now(),
-            );
+            let previous = host.show_surface(id, Some(surface), &mut self.app);
+            let window = host.windows.get_mut(&id).expect("presenting window");
             window.reveal();
             if activate {
                 window.activate();
@@ -1647,9 +1643,7 @@ impl<A: HostApp> Driver<A> {
             ui.inspector.abandon_frame();
         }
         self.commands(event_loop, commands);
-        let blocked = self.session.modal_blocks_target(id, None);
-        #[cfg(target_os = "windows")]
-        let blocked = blocked || self.session.windows_ime_input_denied(id);
+        let blocked = self.session.ime_blocked(id);
         let host = &mut self.session;
         if let Some(window) = live_window(&mut host.windows, id) {
             let mut ui = window
@@ -1666,7 +1660,7 @@ impl<A: HostApp> Driver<A> {
                 });
             }
             if blocked {
-                window.retire_ime_session(ui);
+                window.cancel_ime_session(ui);
             } else if result.is_ok() {
                 if let (Some(surface), Some(ui)) = (window.active, ui.as_deref_mut()) {
                     self.app.sync_custom_ime(surface, ui, &mut host.text);
@@ -2865,12 +2859,8 @@ impl<A: HostApp> Driver<A> {
             }
             return;
         }
-        let previous = window.show(
-            target,
-            &mut host.surfaces,
-            (&mut host.pointer_lock, id),
-            Instant::now(),
-        );
+        let previous = host.show_surface(id, target, &mut self.app);
+        let window = host.windows.get_mut(&id).expect("dock window");
         window.pane_placement = placement;
         update_overlay_modal_return_surface(
             &mut host.overlay_modal_return_surface,
@@ -3203,8 +3193,6 @@ impl<A: HostApp> Driver<A> {
     }
 
     pub(super) fn wait(&mut self, event_loop: &dyn ActiveEventLoop) {
-        #[cfg(target_os = "windows")]
-        let ime_busy = fret_platform_windows::defer_ime_locks();
         self.resolve_exit(event_loop);
         self.flush_mouse_motion(event_loop);
         self.flush_dock_desktop_motion(event_loop);
@@ -3247,10 +3235,8 @@ impl<A: HostApp> Driver<A> {
         let modal = self.session.modal_input_lock();
         let mut blocked_ime = std::mem::take(&mut self.window_ids);
         blocked_ime.extend(self.session.windows.iter().filter_map(|(&id, window)| {
-            let blocked = !self.session.popup_route_is_live(id)
+            let blocked = self.session.ime_input_denied(id)
                 || modal.is_some_and(|lock| lock.blocks_target(&self.session, id, window.active));
-            #[cfg(target_os = "windows")]
-            let blocked = blocked || self.session.windows_ime_input_denied(id);
             blocked.then_some(id)
         }));
         if dock_semantics_changed
@@ -3278,15 +3264,15 @@ impl<A: HostApp> Driver<A> {
                 let next = window.publish_accessibility(active, &mut self.app, &mut host.text, now);
                 a11y_deadline = a11y_deadline.into_iter().chain(next).min();
             }
-            let ui = window
+            let mut ui = window
                 .active
                 .and_then(|surface| host.surfaces.get_mut(&surface).map(|(ui, _)| ui.as_mut()));
             if blocked_ime.contains(&id) {
-                window.retire_ime_session(ui);
+                window.cancel_ime_session(ui.as_deref_mut());
             } else {
-                window.validate_ime_session(ui);
+                window.validate_ime_session(ui.as_deref_mut());
             }
-            window.finish_ime_event_batch();
+            window.finish_ime_event_batch(ui, &mut self.app, &mut host.text);
             if !window.retiring {
                 retry_platform_release |= window.ime_disable_pending();
             }
@@ -3489,8 +3475,6 @@ impl<A: HostApp> Driver<A> {
                 deadline = deadline.into_iter().chain(ui.shortcut_deadline()).min();
             }
         }
-        #[cfg(target_os = "windows")]
-        drop(ime_busy);
         #[cfg(feature = "backend-wgpu")]
         if self.drain_timer_frames(|driver, native| {
             driver.route_window_event(

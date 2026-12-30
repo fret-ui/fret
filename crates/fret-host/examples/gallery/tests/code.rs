@@ -1458,7 +1458,7 @@ fn code_native_ime_projection_cjk_composition_commit_cancel_and_key_suppression(
 
     let snap = ui
         .custom_ime()
-        .ok_or("focused code editor must publish CustomImeSnapshot")?;
+        .ok_or("focused code editor must publish ImePublication")?;
     assert_eq!(snap.node(), editor_node);
     assert!(!snap.is_composing());
     assert!(snap.cursor_area().height > 0.0);

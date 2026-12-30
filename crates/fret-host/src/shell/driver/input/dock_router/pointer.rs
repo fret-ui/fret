@@ -23,7 +23,8 @@ pub(in crate::session::driver::input) enum TitlebarRoute {
 }
 
 fn blocks_titlebar(ui: &HostedSurface) -> bool {
-    ui.tree.pointer_captures().next().is_some()
+    ui.has_active_ime()
+        || ui.tree.pointer_captures().next().is_some()
         || ui.tree.layers().top_overlay(ui.root).is_some()
         || ui.tree.has_interactive_modal(ui.root)
         || ui.tree.drag_session().is_some()
@@ -259,10 +260,7 @@ impl HostSession {
             if down {
                 ui.pane.input();
             }
-            if blocks_titlebar(ui)
-                || interactive_hit(ui, local)
-                || ui.tree.ime_owns_input(ui.root, &event)
-            {
+            if blocks_titlebar(ui) || interactive_hit(ui, local) {
                 return Ok(Pass);
             }
             if app.pointer_clearance(surface, ui, local) == PointerClearance::Blocked

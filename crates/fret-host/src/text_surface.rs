@@ -1,5 +1,5 @@
 //! Native services for a retained custom text leaf. Editors own layout, selection and history.
-use crate::{ClipboardService, CustomImeSnapshot, session::HostedSurface};
+use crate::{ClipboardService, ImePublication, session::HostedSurface};
 use fret_a11y::Accessibility;
 use fret_core::{
     DirtyFlags, InputEvent, InputResponse, KeyCode, KeyStroke, NavDirection, NodeId, PhysicalKey,
@@ -453,6 +453,9 @@ impl TextSurfaceHostBridge {
     ) -> Result<TextInputOutcome, TextInputError> {
         use TextInputError::*;
         use TextInputRequest::*;
+        if target.has_pending_input() {
+            return Err(Rejected);
+        }
         let meta = target.a11y_meta();
         if meta.is_protected() {
             return Err(Protected);
@@ -488,12 +491,11 @@ impl TextSurfaceHostBridge {
             }
             TextA11yAction::SetValue { text, .. }
                 if meta.allows_set_value()
-                    && p.window_origin_byte() == 0
-                    && p.window_origin_utf16() == 0
-                    && !p.clipped()
+                    && p.covers_document()
                     && text.as_str().len() <= self.limit =>
             {
                 ReplaceRange {
+                    selection_after_utf16: None,
                     expected_target: expected.target,
                     expected_content: expected.content,
                     range_utf16: Utf16Range::new(0, p.text().encode_utf16().count()),
@@ -510,6 +512,13 @@ impl TextSurfaceHostBridge {
         target: &mut dyn TextInputTarget,
         request: TextInputRequest,
     ) -> Result<TextInputOutcome, TextInputError> {
+        // A queued request can still match the old stamp while the host decides.
+        if target.has_pending_input()
+            && !(matches!(request, TextInputRequest::CancelComposition { .. })
+                && target.has_composition())
+        {
+            return Err(TextInputError::Rejected);
+        }
         let status = target.input_status();
         if status.is_readonly() && !matches!(request, TextInputRequest::CancelComposition { .. }) {
             return Err(TextInputError::ReadOnly);
@@ -523,6 +532,9 @@ impl TextSurfaceHostBridge {
         target.apply_input(request)
     }
     fn cancel(target: &mut dyn TextInputTarget) -> Result<TextInputOutcome, TextInputError> {
+        if !target.has_composition() {
+            return Ok(TextInputOutcome::Unchanged);
+        }
         let expected = target.input_status().stamp();
         target.apply_input(TextInputRequest::CancelComposition { expected })
     }
@@ -532,7 +544,11 @@ impl TextSurfaceHostBridge {
         target: &mut (impl TextInputTarget + TextA11ySource),
         scroll: (f64, f64),
     ) {
-        let mut meta = target.a11y_meta();
+        let Some(mut meta) = target.try_a11y_meta() else {
+            ui.withdraw_custom_ime(self.node);
+            self.invalidate_geometry();
+            return;
+        };
         let attachment = meta.target_stamp();
         if self
             .attachment
@@ -542,12 +558,26 @@ impl TextSurfaceHostBridge {
             self.epoch = self.epoch.wrapping_add(1);
             self.invalidate_geometry();
         }
-        if ui.discard_requested(self.node, attachment, self.epoch) {
-            let _ = Self::cancel(target);
-            self.epoch = self.epoch.wrapping_add(1);
-            self.invalidate_geometry();
-            ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
-            meta = target.a11y_meta();
+        if let Some(admitted) = ui.discard_requested(self.node, attachment, self.epoch) {
+            let expected = target.input_status().stamp();
+            if expected.validate_selection(admitted).is_ok() && target.has_composition() {
+                // Leave the stale native publication withdrawn. Retry only on a
+                // normal sync, never by requesting another redraw here.
+                if target.has_pending_input()
+                    || !matches!(
+                        target.apply_input(TextInputRequest::CancelComposition { expected }),
+                        Ok(TextInputOutcome::Applied | TextInputOutcome::Unchanged)
+                    )
+                    || target.has_composition()
+                {
+                    return;
+                }
+                self.epoch = self.epoch.wrapping_add(1);
+                self.invalidate_geometry();
+                ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
+                meta = target.a11y_meta();
+            }
+            ui.finish_custom_ime_discard(self.node);
         }
         let rights = ui
             .tree
@@ -561,13 +591,13 @@ impl TextSurfaceHostBridge {
         let status = admitted.then(|| target.input_status()).filter(|status| {
             !status.is_protected() && !status.is_readonly() && status.stamp().target == attachment
         });
+        let pending = target.has_pending_input();
         if let Some(status) = status
             && self.ime == Some((meta, scroll))
             && ui.custom_ime().is_some_and(|s| {
                 s.node() == self.node
-                    && s.stamp == Some(status.stamp())
-                    && s.expects_receipt == target.supports_commit_receipts()
-                    && s.last_receipt.is_some() == target.has_commit_receipt()
+                    && s.input_stamp() == status.stamp()
+                    && s.pending == pending
                     && s.ime_epoch() == self.epoch
             })
         {
@@ -580,6 +610,7 @@ impl TextSurfaceHostBridge {
         }) else {
             if let Some(expected) = ui.revoke_custom_ime(self.node, self.epoch)
                 && expected.target == attachment
+                && target.has_composition()
             {
                 let _ = target.apply_input(TextInputRequest::CancelComposition { expected });
                 self.epoch = self.epoch.wrapping_add(1);
@@ -587,38 +618,24 @@ impl TextSurfaceHostBridge {
             self.ime = None;
             return;
         };
-        let [anchor, cursor] = p.selection_bytes().map(|b| b - p.window_origin_byte());
         let area = p.composition_rect().unwrap_or_else(|| p.caret_rect());
         let bounds = meta.bounds();
         let clipped =
             p.clipped() || area.y + area.height < bounds.y || area.y > bounds.y + bounds.height;
-        let mut snapshot = CustomImeSnapshot::new(
-            self.node,
-            p.stamp().content.doc_rev,
-            self.epoch,
-            p.caret_rect(),
-        )
-        .with_composition(p.marked().is_some(), p.composition_rect())
-        .with_clipped(clipped)
-        .with_surrounding(p.text(), anchor, cursor);
-        snapshot.stamp = Some(p.stamp());
-        snapshot.multi_cursor = self.multi_cursor;
-        snapshot.linked_targets = p.has_linked_targets();
-        snapshot.committed_target = Some(p.committed_target());
-        snapshot.expects_receipt = target.supports_commit_receipts();
-        snapshot.last_receipt = target.last_commit_receipt();
-        snapshot.origin_utf16 = p.window_origin_utf16();
-        snapshot.marked_utf16 = p.marked().map(|m| {
-            let r = m.range();
-            r.start - snapshot.origin_utf16..r.end - snapshot.origin_utf16
-        });
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let caret = p.caret_rect();
+        let composition = p.composition_rect();
+        let mut snapshot = ImePublication::new(
+            crate::ImeOwner::custom(self.node, self.epoch, attachment),
+            p.with_geometry(caret, composition, clipped),
+        );
+        snapshot.pending = pending;
+        #[cfg(target_os = "macos")]
         if ui.tree.has_settled_surface_layout(ui.root) {
-            snapshot.capture_geometry(target, p.marked());
+            snapshot.capture_geometry(target);
         }
         ui.set_custom_ime(Some(snapshot));
-        let needs_geometry = cfg!(any(target_os = "macos", target_os = "windows"))
-            && !ui.tree.has_settled_surface_layout(ui.root);
+        let needs_geometry =
+            cfg!(target_os = "macos") && !ui.tree.has_settled_surface_layout(ui.root);
         self.ime = (!needs_geometry).then_some((meta, scroll));
     }
     pub fn paste(&self, clipboard: &mut impl ClipboardPort) -> ClipboardRead {
@@ -667,9 +684,9 @@ impl TextSurfaceHostBridge {
         ) && ui.custom_ime().is_some_and(|p| {
             p.node() == self.node
                 && p.is_composing()
-                && p.input_stamp()
-                    .is_some_and(|s| s.target == target.a11y_meta().target_stamp())
+                && p.input_stamp().target == target.a11y_meta().target_stamp()
         });
+        let pending = target.has_pending_input();
         let tree = &mut ui.tree;
         let route = PointerRoute::from_response(ui.root, event, response);
         let hit = route.target() == Some(self.node) && !route.is_cleanup_only();
@@ -687,7 +704,7 @@ impl TextSurfaceHostBridge {
                 id,
                 point,
                 button: PointerButton::Primary,
-            } if hit && self.capture.is_none() => {
+            } if hit && self.capture.is_none() && !pending => {
                 let mut lease = PointerLease::new_pointer_with_button(
                     tree,
                     route,
@@ -729,7 +746,7 @@ impl TextSurfaceHostBridge {
             _ if route.is_cleanup_only() && !matches!(event, InputEvent::ImePreedit { .. }) => {
                 return None;
             }
-            InputEvent::PointerMove { point, .. } if captured => {
+            InputEvent::PointerMove { point, .. } if captured && !pending => {
                 if let Some((origin, _)) = self.alt {
                     let dx = origin[0] - point[0];
                     let dy = origin[1] - point[1];
@@ -782,6 +799,11 @@ impl TextSurfaceHostBridge {
                 {
                     response.consumed = true;
                     response.accepts_text = false;
+                    return None;
+                }
+                if pending && !(composing && stroke.key == KeyCode::Escape) {
+                    response.accepts_text = false;
+                    response.consumed = true;
                     return None;
                 }
                 if stroke.key == KeyCode::Tab && self.escape {
@@ -841,6 +863,11 @@ impl TextSurfaceHostBridge {
                 }
                 gesture
             }
+            InputEvent::TextCommit(_) | InputEvent::ImePreedit { .. } if pending => {
+                response.consumed = true;
+                response.accepts_text = false;
+                return None;
+            }
             InputEvent::TextCommit(ref text) if !response.ime_owned && !composing => {
                 let (expected, rights) =
                     keyboard_rights(tree, ui.root, self.node, response.seat, target)?;
@@ -861,9 +888,9 @@ impl TextSurfaceHostBridge {
                 if !rights.can_edit_public() {
                     return None;
                 }
-                let snapshot = ui.custom_ime().filter(|p| {
-                    p.node() == self.node && p.stamp.is_some_and(|s| s.target == stamp.target)
-                })?;
+                let snapshot = ui
+                    .custom_ime()
+                    .filter(|p| p.node() == self.node && p.input_stamp().target == stamp.target)?;
                 let request = ime_request(snapshot, event)?;
                 response.consumed = true;
                 self.apply_input(target, request).ok()?;
@@ -894,16 +921,39 @@ fn keyboard_rights(
         .then_some((stamp, rights))
 }
 pub(crate) fn ime_request(
-    snapshot: &CustomImeSnapshot,
+    snapshot: &ImePublication,
     event: &InputEvent,
 ) -> Option<TextInputRequest> {
+    native_ime_request(snapshot, event, None, &[])
+}
+
+pub(crate) fn native_ime_request(
+    snapshot: &ImePublication,
+    event: &InputEvent,
+    replacement: Option<Utf16Range>,
+    clauses: &[fret_core::text::PreeditClause],
+) -> Option<TextInputRequest> {
+    if snapshot.pending {
+        return None;
+    }
+    let range = replacement
+        .map(|r| snapshot.projection.absolute_range_utf16(r))
+        .transpose()
+        .ok()?;
     use TextInputRequest::*;
-    let expected = snapshot.stamp?;
+    let expected = snapshot.input_stamp();
     Some(match event {
-        InputEvent::TextCommit(text)
-            if text.is_empty() && !snapshot.is_composing() && !snapshot.linked_targets =>
-        {
-            return None;
+        InputEvent::TextCommit(text) if range.is_some() => ReplaceRange {
+            selection_after_utf16: None,
+            expected_target: expected.target,
+            expected_content: expected.content,
+            range_utf16: range?,
+            text: text.as_str().into(),
+        },
+        InputEvent::TextCommit(text) if text.is_empty() => {
+            return snapshot
+                .is_composing()
+                .then_some(CancelComposition { expected });
         }
         InputEvent::TextCommit(text) if snapshot.is_composing() => CommitComposition {
             expected,
@@ -913,7 +963,9 @@ pub(crate) fn ime_request(
             expected,
             text: normalize_lf(text.as_str()).as_ref().into(),
         },
-        InputEvent::ImePreedit { text, .. } if text.is_empty() => CancelComposition { expected },
+        InputEvent::ImePreedit { text, .. } if text.is_empty() && range.is_none() => {
+            ClearMarkedText { expected }
+        }
         InputEvent::ImePreedit {
             text,
             selection_utf16,
@@ -923,10 +975,10 @@ pub(crate) fn ime_request(
                 expected_target: expected.target,
                 expected_content: expected.content,
                 expected_composition: expected.composition,
-                replace_range_utf16: None,
+                replace_range_utf16: range,
                 text: text.as_str().into(),
                 relative_selection_utf16: selection_utf16.map_or([end, end], |r| [r.start, r.end]),
-                clauses: Vec::new(),
+                clauses: clauses.to_vec(),
             }
         }
         _ => return None,

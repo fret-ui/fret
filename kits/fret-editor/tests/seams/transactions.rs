@@ -353,6 +353,53 @@ fn host(text: &str) -> (SharedEditorStore, EditorView) {
     (store, v)
 }
 #[test]
+fn approval_after_a_frame_immediately_publishes_the_new_input_stamp() {
+    use fret_core::text::{TextInputOutcome, TextInputRequest, TextInputTarget};
+    let (_, mut v) = host("");
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for (revision, value) in [(0, "a"), (1, "b")] {
+        let expected = v.input_status().stamp();
+        assert_eq!(expected.content.doc_rev, revision);
+        assert_eq!(
+            v.apply_input(TextInputRequest::InsertText {
+                expected,
+                text: value.into(),
+            }),
+            Ok(TextInputOutcome::Pending)
+        );
+        let p = proposed(&v);
+        v.prepare_frame(bounds(), &mut cache);
+        v.settle_host_proposal(p.proposal_id(), approve(&p))
+            .unwrap();
+    }
+    assert_eq!(v.rope(), "ab");
+}
+
+#[test]
+fn ordinary_proposal_blocks_input_during_store_contention_until_detach() {
+    use fret_core::text::TextInputTarget;
+    let (store, mut v) = host("");
+    assert!(matches!(
+        v.paste_with_outcome("edit", 1),
+        Ok(TransactionOutcome::Proposed(_))
+    ));
+    let p = proposed(&v);
+    let exclusive = store.borrow_mut();
+    assert!(v.has_pending_input());
+    drop(exclusive);
+    v.settle_host_proposal(p.proposal_id(), HostSettlementDecision::Rejected)
+        .unwrap();
+    assert!(!v.has_pending_input());
+    let mut exclusive = store.borrow_mut();
+    assert!(v.has_pending_input());
+    exclusive.close_view(v.view_key());
+    drop(exclusive);
+    v.synchronize();
+    let _exclusive = store.borrow_mut();
+    assert!(!v.has_pending_input());
+}
+
+#[test]
 fn deferred_completion_only_installs_for_exact_owner_and_receipt() {
     for external in [false, true] {
         let (s, mut v) = host("");
@@ -1080,4 +1127,251 @@ fn settlement_rejects_reentrant_store_borrows_before_inspecting_handles() {
         Ok(TransactionOutcome::Committed(_))
     ));
     assert_eq!(v.revision(), 1);
+}
+
+#[test]
+fn superseded_proposal_fences_input_until_the_new_revision_is_imported() {
+    use fret_core::text::{TextInputOutcome, TextInputRequest, TextInputTarget};
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for sibling in [false, true] {
+        let (store, mut a) = host("");
+        let doc = a.document_key();
+        a.paste_with_outcome("old", 0).unwrap();
+        let old = proposed(&a);
+        a.prepare_frame(bounds(), &mut cache);
+        if sibling {
+            let key = store.borrow_mut().open_view(doc).unwrap();
+            let mut b = EditorView::from_store(store.clone(), key).unwrap();
+            b.paste_with_outcome("!", 0).unwrap();
+            let p = proposed(&b);
+            b.settle_host_proposal(p.proposal_id(), approve(&p))
+                .unwrap();
+        } else {
+            store
+                .borrow_mut()
+                .sync_host_authoritative(doc, change(0), 1)
+                .unwrap();
+        }
+        assert!(matches!(
+            old.settlement(),
+            Some(TransactionOutcome::Superseded)
+        ));
+        assert!(a.has_pending_host_proposals());
+        a.synchronize();
+        assert!(!a.has_pending_host_proposals());
+        assert_eq!(a.rope(), "!");
+        let expected = a.input_status().stamp();
+        assert_eq!(expected.content.doc_rev, 1);
+        assert_eq!(
+            a.apply_input(TextInputRequest::InsertText {
+                expected,
+                text: "new".into()
+            }),
+            Ok(TextInputOutcome::Pending)
+        );
+    }
+}
+
+#[test]
+fn same_revision_rejection_releases_input_before_synchronization() {
+    let (store, mut v) = host("");
+    v.paste_with_outcome("edit", 0).unwrap();
+    let p = proposed(&v);
+    store
+        .borrow_mut()
+        .settle_host_proposal(p.proposal_id(), HostSettlementDecision::Rejected)
+        .unwrap();
+    assert!(!v.has_pending_host_proposals());
+}
+
+#[test]
+fn withdrawal_and_retirement_defer_cleanup_under_either_store_guard() {
+    use fret_core::text::TextInputTarget;
+    for exclusive in [false, true] {
+        for retire in [false, true] {
+            let (store, mut v) = host("");
+            v.paste_with_outcome("edit", 0).unwrap();
+            let p = proposed(&v);
+            v.ime_set_preedit(Some(ActivePreedit::new(0, "ni", 2..2)))
+                .unwrap();
+            assert!(v.has_composition());
+            let mut withdraw = || {
+                if retire {
+                    v.retire_surface();
+                    assert!(!v.has_composition());
+                } else {
+                    v.cancel_pending_host_proposals();
+                }
+                assert!(v.has_pending_host_proposals());
+                assert!(p.settlement().is_none());
+            };
+            if exclusive {
+                let _guard = store.borrow_mut();
+                withdraw();
+            } else {
+                let _guard = store.borrow();
+                withdraw();
+            }
+            v.synchronize();
+            assert!(!v.has_pending_host_proposals());
+            assert!(matches!(
+                p.settlement(),
+                Some(TransactionOutcome::Superseded)
+            ));
+            assert_eq!(v.has_composition(), !retire);
+            assert_eq!(
+                store
+                    .borrow()
+                    .view(v.view_key())
+                    .unwrap()
+                    .composition()
+                    .is_some(),
+                !retire
+            );
+        }
+    }
+}
+
+#[test]
+fn deferred_withdrawal_beats_late_settlement_and_preserves_newer_generations() {
+    use fret_core::text::TextInputTarget;
+    let (store, mut v) = host("base");
+    v.paste_with_outcome("old", 0).unwrap();
+    let old_p = proposed(&v);
+    v.ime_set_preedit(Some(ActivePreedit::new(0, "ni", 2..2)))
+        .unwrap();
+    {
+        let _guard = store.borrow();
+        v.retire_surface();
+    }
+    // Late settlement through EditorView must flush deferred withdrawal first.
+    assert!(matches!(
+        v.settle_host_proposal(old_p.proposal_id(), approve(&old_p)),
+        Err(TransactionError::InvalidHandle)
+    ));
+    assert!(matches!(
+        old_p.settlement(),
+        Some(TransactionOutcome::Superseded)
+    ));
+    assert_eq!(v.rope(), "base");
+    assert_eq!(v.revision(), 0);
+
+    // Generation & proposal-id scoping: deferred cleanup on an old view must not
+    // cancel a newer composition or proposal opened on the same ViewKey.
+    let (store, mut old_view) = host("base");
+    let key = old_view.view_key();
+    let doc = old_view.document_key();
+    old_view.paste_with_outcome("old", 0).unwrap();
+    let old_p = proposed(&old_view);
+    old_view
+        .ime_set_preedit(Some(ActivePreedit::new(0, "old", 3..3)))
+        .unwrap();
+    {
+        let _guard = store.borrow_mut();
+        old_view.retire_surface();
+    }
+    let (new_gen, new_p) = {
+        let mut s = store.borrow_mut();
+        let old_gen = s.view(key).unwrap().composition().unwrap().generation();
+        assert!(s.cancel_composition(key, old_gen));
+        let new_gen = s.start_composition(key, None, vec![]).unwrap();
+        let outcome = s
+            .dispatch_transaction(
+                doc,
+                Some(key),
+                Transaction::new(change(4), EditOrigin::UserInput, 1).at_revision(0),
+            )
+            .unwrap();
+        let TransactionOutcome::Proposed(new_p) = outcome else {
+            panic!("expected proposal");
+        };
+        (new_gen, new_p)
+    };
+    old_view.synchronize();
+    assert!(matches!(
+        old_p.settlement(),
+        Some(TransactionOutcome::Superseded)
+    ));
+    assert!(new_p.settlement().is_none());
+    assert_eq!(
+        store
+            .borrow()
+            .view(key)
+            .unwrap()
+            .composition()
+            .map(ActiveComposition::generation),
+        Some(new_gen)
+    );
+}
+
+#[test]
+fn superseded_undo_redo_and_reattached_ide_proposals_fence_input_until_sync() {
+    use fret_core::text::{TextInputOutcome, TextInputRequest, TextInputTarget, TextTargetStamp};
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for mode in 0..3 {
+        let (store, mut a) = host("seed");
+        let doc = a.document_key();
+        // Seed one history step so undo/redo have work in HostSettled mode.
+        store
+            .borrow_mut()
+            .sync_host_authoritative(doc, change(4), 1)
+            .unwrap();
+        a.synchronize();
+        let old = match mode {
+            0 => {
+                // Undo proposal
+                a.paste_with_outcome("x", 0).unwrap();
+                let p = proposed(&a);
+                a.settle_host_proposal(p.proposal_id(), approve(&p))
+                    .unwrap();
+                a.undo_with_outcome().unwrap();
+                proposed(&a)
+            }
+            1 => {
+                // Redo proposal
+                a.paste_with_outcome("x", 0).unwrap();
+                let p = proposed(&a);
+                a.settle_host_proposal(p.proposal_id(), approve(&p))
+                    .unwrap();
+                a.undo_with_outcome().unwrap();
+                let u = proposed(&a);
+                a.settle_host_proposal(u.proposal_id(), approve(&u))
+                    .unwrap();
+                a.redo_with_outcome().unwrap();
+                proposed(&a)
+            }
+            _ => {
+                // IDE proposal followed by attach_input clearing ide.pending
+                a.start_completion(snippet());
+                a.commit_completion_with_outcome(0).unwrap();
+                let p = proposed(&a);
+                let seat = a.input_status().stamp().target.seat;
+                a.attach_input(TextTargetStamp::new(99, 1, seat));
+                p
+            }
+        };
+        let rev_before = a.revision();
+        let len_before = a.rope().len_bytes();
+        a.prepare_frame(bounds(), &mut cache);
+        store
+            .borrow_mut()
+            .sync_host_authoritative(doc, change(len_before), rev_before + 1)
+            .unwrap();
+        assert!(matches!(
+            old.settlement(),
+            Some(TransactionOutcome::Superseded)
+        ));
+        assert!(a.has_pending_host_proposals());
+        a.synchronize();
+        assert!(!a.has_pending_host_proposals());
+        let expected = a.input_status().stamp();
+        assert_eq!(expected.content.doc_rev, rev_before + 1);
+        assert_eq!(
+            a.apply_input(TextInputRequest::InsertText {
+                expected,
+                text: "ok".into(),
+            }),
+            Ok(TextInputOutcome::Pending)
+        );
+    }
 }

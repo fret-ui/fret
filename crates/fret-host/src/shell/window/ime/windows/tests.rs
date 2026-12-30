@@ -1,7 +1,12 @@
+use std::cell::Cell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
-use fret_core::{KeyCode, KeyStroke};
+use super::super::ime_input;
+use crate::session::input::dispatch_surface_input_at;
+use fret_core::{ChangeSource, KeyCode, KeyStroke, NodeId};
 use fret_render::Rect;
+use winit::event::Ime;
 
 use super::super::ime_session_tests::editors_with_text;
 use super::*;
@@ -10,58 +15,53 @@ const SURFACE: SurfaceId = SurfaceId::ROOT;
 
 #[derive(Debug, PartialEq)]
 enum Update {
-    Surrounding(String, [usize; 2]),
     Enable(Option<PhysicalRect>),
     Area(Option<PhysicalRect>),
     Disable,
 }
 
+#[derive(Default)]
 struct FakeIme {
-    tsf: bool,
-    fallback_on_enable: bool,
+    calls: Rc<Cell<usize>>,
+    disabled: Rc<Cell<bool>>,
+    stamp: [u64; 4],
     on_complete: Option<String>,
+    cancel_on_complete: bool,
     updates: Vec<Update>,
-    events: VecDeque<Win32ImeEvent>,
+    events: VecDeque<([u64; 4], Win32ImeEvent)>,
 }
 
-impl Default for FakeIme {
-    fn default() -> Self {
-        Self {
-            tsf: true,
-            fallback_on_enable: false,
-            on_complete: None,
-            updates: Vec::new(),
-            events: VecDeque::new(),
-        }
-    }
-}
-
-impl Imm32Completion for FakeIme {
-    fn complete_imm32(&mut self) {
-        assert!(!self.tsf);
-        if let Some(text) = self.on_complete.take() {
-            self.events.push_back(Win32ImeEvent::Commit(text));
-        }
-    }
-    fn pop_event(&mut self) -> Option<Win32ImeEvent> {
-        self.events.pop_front()
+impl FakeIme {
+    fn queue(&mut self, event: Win32ImeEvent) {
+        self.events.push_back((self.stamp, event));
     }
 }
 
 impl WindowsImeSeam for FakeIme {
-    fn set_stamp(&mut self, _: [u64; 4]) {}
-    fn supports_surrounding_text(&self) -> bool {
-        self.tsf
+    fn complete_imm32(&mut self) {
+        self.calls.set(self.calls.get() + 1);
+        if let Some(text) = self.on_complete.take() {
+            self.queue(Win32ImeEvent::Commit(text));
+        }
+        if std::mem::take(&mut self.cancel_on_complete) {
+            self.queue(Win32ImeEvent::Cancel);
+        }
     }
-
+    fn pop_stamped(&mut self) -> Option<([u64; 4], Win32ImeEvent)> {
+        self.events.pop_front()
+    }
+    fn set_stamp(&mut self, stamp: [u64; 4]) {
+        self.stamp = stamp;
+    }
     fn enable(&mut self, area: Option<PhysicalRect>) -> bool {
         self.updates.push(Update::Enable(area));
-        self.tsf &= !self.fallback_on_enable;
-        self.events.push_back(Win32ImeEvent::Enabled);
+        self.queue(Win32ImeEvent::Enabled);
         true
     }
 
     fn disable(&mut self) -> bool {
+        self.disabled.set(true);
+        self.events.clear();
         self.updates.push(Update::Disable);
         true
     }
@@ -70,217 +70,31 @@ impl WindowsImeSeam for FakeIme {
         self.updates.push(Update::Area(area));
         true
     }
-
-    fn set_surrounding(&mut self, draft: &str, selection_utf16: [usize; 2]) -> bool {
-        self.updates
-            .push(Update::Surrounding(draft.into(), selection_utf16));
-        true
-    }
 }
 
 fn open(ui: &HostedSurface) -> (ImeCache, FakeIme) {
     let mut cache = ImeCache::default();
     let mut platform = FakeIme::default();
     assert!(cache.settle_windows_target((SURFACE, ui), None, &mut platform));
-    assert_eq!(platform.pop_event(), Some(Win32ImeEvent::Enabled));
+    assert_eq!(
+        platform.pop_stamped().map(|(_, e)| e),
+        Some(Win32ImeEvent::Enabled)
+    );
     assert!(cache.accepts_phase(ImeWindowEvent::Enabled));
     (cache, platform)
 }
 
-fn preedit(text: &str) -> Win32ImeEvent {
-    Win32ImeEvent::Preedit {
-        clauses: vec![],
-        text: text.into(),
-        selection_utf8: Some((text.len(), text.len())),
-        replacement_utf16: Some(1..3),
-    }
-}
-
-fn dispatch(cache: &mut ImeCache, ui: &mut HostedSurface, event: Win32ImeEvent, now: Instant) {
-    let stamp = cache.stamp(SURFACE, ui).unwrap();
-    let (event, input) = cache.admit_tsf_input(stamp, event).unwrap();
-    assert!(cache.apply_tsf_input(ui, &input, &event, now).consumed);
-    assert_eq!(
-        cache.tsf_document.unwrap().stamp,
-        cache.stamp(SURFACE, ui).unwrap()
-    );
+fn draft_and_selection(ui: &HostedSurface, node: NodeId) -> Option<(&str, [usize; 2])> {
+    let edit = ui.tree.text_edit(node)?;
+    let [a, b] = edit.selection_bytes();
+    Some((
+        edit.draft(),
+        [edit.utf16_at_byte(a)?, edit.utf16_at_byte(b)?],
+    ))
 }
 
 #[test]
-fn tsf_stages_the_full_public_draft_and_directed_selection_before_enable_without_layout() {
-    let draft = "a🐱".repeat(super::super::super::window_seam::IME_SURROUNDING_MAX_BYTES);
-    let (mut ui, _, [first, next]) = editors_with_text(&draft);
-    assert!(ui.tree.set_text_selection_utf16(first, [3, 1]));
-    let (mut cache, mut platform) = open(&ui);
-    assert_eq!(
-        platform.updates,
-        [Update::Surrounding(draft, [3, 1]), Update::Enable(None)]
-    );
-    let area = PhysicalRect {
-        left: 4,
-        top: 8,
-        right: 6,
-        bottom: 19,
-    };
-    assert!(cache.settle_windows_target((SURFACE, &ui), Some(area), &mut platform));
-    assert!(cache.settle_windows_target((SURFACE, &ui), None, &mut platform));
-    assert!(cache.settle_windows_target((SURFACE, &ui), None, &mut platform));
-    assert!(cache.settle_windows_target((SURFACE, &ui), Some(area), &mut platform));
-    assert_eq!(
-        &platform.updates[2..],
-        [
-            Update::Area(Some(area)),
-            Update::Area(None),
-            Update::Area(Some(area))
-        ]
-    );
-
-    ui.tree.set_text_input(
-        next,
-        Some(fret_core::text::TextEditConfig::default().with(|config| {
-            config.ime_purpose = fret_core::ImePurpose::Password;
-        })),
-    );
-    assert!(ui.tree.set_focus_in(ui.root, next));
-    assert!(cache.validate_target(Some((SURFACE, &mut ui)), |_| platform.disable()));
-    assert!(cache.finish_event_batch());
-    assert!(cache.settle_windows_target((SURFACE, &ui), None, &mut platform));
-    assert_eq!(&platform.updates[5..], [Update::Disable]);
-    assert!(cache.tsf_document.is_none());
-}
-
-#[test]
-fn tsf_enable_failure_falls_back_without_retaining_a_document_receipt() {
-    let (ui, _, _) = editors_with_text("public");
-    let mut cache = ImeCache::default();
-    let mut platform = FakeIme {
-        fallback_on_enable: true,
-        ..FakeIme::default()
-    };
-    assert!(cache.settle_windows_target((SURFACE, &ui), None, &mut platform));
-    assert!(!platform.supports_surrounding_text());
-    assert!(cache.tsf_document.is_none());
-    assert!(matches!(
-        platform.updates.as_slice(),
-        [Update::Surrounding(..), Update::Enable(None)]
-    ));
-    assert_eq!(platform.pop_event(), Some(Win32ImeEvent::Enabled));
-    assert!(cache.admit_event(SURFACE, &ui, &Ime::Enabled).is_some());
-    assert!(
-        cache
-            .admit_event(SURFACE, &ui, &Ime::Commit("fallback".into()))
-            .is_some()
-    );
-}
-
-#[test]
-fn tsf_preedit_keeps_its_baseline_range_and_commit_renews_the_stamp_for_queued_edits() {
-    let (mut ui, _, [editor, _]) = editors_with_text("a🐱bc");
-    assert!(ui.tree.set_text_selection_utf16(editor, [5, 5]));
-    let (mut cache, mut platform) = open(&ui);
-    let now = Instant::now();
-    let initial = cache.tsf_document.unwrap().stamp;
-    dispatch(&mut cache, &mut ui, preedit("中"), now);
-    assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "a中bc");
-    assert_ne!(
-        cache.tsf_document.unwrap().stamp.doc_revision,
-        initial.doc_revision
-    );
-    assert!(cache.settle_windows_target((SURFACE, &ui), None, &mut platform));
-    assert_eq!(platform.updates.len(), 2);
-    dispatch(&mut cache, &mut ui, preedit("日本語"), now);
-    let composing = cache.tsf_document.unwrap().stamp;
-    dispatch(&mut cache, &mut ui, Win32ImeEvent::Commit("日".into()), now);
-    assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "a日bc");
-    assert_ne!(
-        cache.tsf_document.unwrap().stamp.doc_revision,
-        composing.doc_revision
-    );
-    assert_eq!(
-        cache.tsf_document.unwrap().stamp.ime_session_epoch,
-        initial.ime_session_epoch
-    );
-    assert!(!ui.tree.text_commit_is_ime(editor));
-    dispatch(
-        &mut cache,
-        &mut ui,
-        Win32ImeEvent::ReplaceRange {
-            range: 2..3,
-            text: "🐈".into(),
-            selection: [4, 2],
-        },
-        now,
-    );
-    assert_eq!(draft_and_selection(&ui, editor), Some(("a日🐈c", [4, 2])));
-    dispatch(
-        &mut cache,
-        &mut ui,
-        Win32ImeEvent::SetSelection([5, 5]),
-        now,
-    );
-    assert_eq!(draft_and_selection(&ui, editor), Some(("a日🐈c", [5, 5])));
-}
-
-#[test]
-fn tsf_cancel_restores_selection_and_escape_handoff_without_retiring_the_document() {
-    let (mut ui, _, [editor, _]) = editors_with_text("a🐱bc");
-    assert!(ui.tree.set_text_selection_utf16(editor, [5, 4]));
-    let (mut cache, mut platform) = open(&ui);
-    let now = Instant::now();
-    let epoch = ui.tree.text_ime_epoch(editor);
-    dispatch(&mut cache, &mut ui, preedit("中"), now);
-    dispatch(&mut cache, &mut ui, Win32ImeEvent::Cancel, now);
-    assert_eq!(draft_and_selection(&ui, editor), Some(("a🐱bc", [5, 4])));
-    assert_ne!(ui.tree.text_ime_epoch(editor), epoch);
-    assert!(cache.handoff.is_active());
-    assert!(cache.settle_windows_target((SURFACE, &ui), None, &mut platform));
-    assert_eq!(platform.updates.len(), 2);
-    let stroke = KeyStroke::logical(KeyCode::Escape, Default::default());
-    let down = InputEvent::KeyDown {
-        stroke: stroke.clone(),
-        repeat: false,
-    };
-    assert!(cache.owns_key(SURFACE, &mut ui, &down, now));
-    assert!(cache.owns_key(SURFACE, &mut ui, &InputEvent::KeyUp { stroke }, now));
-    assert!(!cache.owns_key(SURFACE, &mut ui, &down, now));
-    dispatch(&mut cache, &mut ui, preedit("新"), now);
-}
-
-#[test]
-fn tsf_drops_old_publication_events_and_rejects_document_changes_after_admission() {
-    let (mut ui, _, [editor, _]) = editors_with_text("a🐱bc");
-    let (mut cache, mut platform) = open(&ui);
-    let stamp = cache.stamp(SURFACE, &ui).unwrap();
-    let (event, input) = cache.admit_tsf_input(stamp, preedit("stale")).unwrap();
-    assert!(ui.tree.set_text_selection_utf16(editor, [4, 4]));
-    assert!(
-        cache
-            .apply_tsf_input(&mut ui, &input, &event, Instant::now())
-            .suppressed
-    );
-    assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "a🐱bc");
-
-    let (mut cache, _) = open(&ui);
-    let stamp = cache.stamp(SURFACE, &ui).unwrap();
-    assert!(ui.tree.set_text_selection_utf16(editor, [3, 3]));
-    assert!(
-        cache
-            .admit_tsf_input(cache.stamp(SURFACE, &ui).unwrap(), preedit("old"))
-            .is_none()
-    );
-    platform.events.push_back(Win32ImeEvent::RequestLayout);
-    platform.events.push_back(Win32ImeEvent::ReplaceRange {
-        range: 0..1,
-        text: "old".into(),
-        selection: [3, 3],
-    });
-    assert!(!cache.settle_windows_target((SURFACE, &ui), None, &mut platform));
-    assert_eq!(cache.tsf_document.unwrap().stamp, stamp);
-    assert_eq!(draft_and_selection(&ui, editor), Some(("a🐱bc", [3, 3])));
-}
-
-#[test]
-fn tsf_candidate_area_uses_fractional_client_mapping_and_the_presented_pane_clip() {
+fn imm32_candidate_area_uses_fractional_client_mapping_and_the_presented_pane_clip() {
     let mapping = SurfaceMapping::new(
         [230.0, 160.0],
         Rect::new(12.0, 19.0, 200.0, 120.0),
@@ -320,15 +134,15 @@ fn tsf_candidate_area_uses_fractional_client_mapping_and_the_presented_pane_clip
 #[test]
 fn ime_imm32_reentrant_completion_and_queued_blur_commit_only_reach_the_owner() {
     for queued in [false, true] {
-        let (mut ui, _, [old, next]) = editors_with_text("old");
+        let (mut ui, mut text, [old, next]) = editors_with_text("old");
         assert!(ui.tree.set_text_selection_utf16(old, [0, 3]));
         let mut cache = ImeCache::default();
-        let mut platform = FakeIme {
-            tsf: false,
-            ..Default::default()
-        };
+        let mut platform = FakeIme::default();
         assert!(cache.settle_windows_target((SURFACE, &ui), None, &mut platform));
-        assert_eq!(platform.pop_event(), Some(Win32ImeEvent::Enabled));
+        assert_eq!(
+            platform.pop_stamped().map(|(_, e)| e),
+            Some(Win32ImeEvent::Enabled)
+        );
         assert!(cache.accepts_phase(ImeWindowEvent::Enabled));
         let preedit = Ime::Preedit("draft".into(), Some((5, 5)));
         assert!(cache.admit_event(SURFACE, &ui, &preedit).is_some());
@@ -344,15 +158,19 @@ fn ime_imm32_reentrant_completion_and_queued_blur_commit_only_reach_the_owner() 
         assert!(response.consumed && ui.tree.text_commit_is_ime(old));
         cache.imm_document = cache.stamp(SURFACE, &ui);
         if queued {
-            platform
-                .events
-                .push_back(Win32ImeEvent::Commit("finished".into()));
+            platform.queue(Win32ImeEvent::Commit("finished".into()));
         } else {
             platform.on_complete = Some("finished".into());
         }
-        cache.complete_imm32(&mut ui, &mut platform);
+        platform
+            .events
+            .push_front(([0; 4], Win32ImeEvent::Commit("wrong token".into())));
+        assert!(cache.drain_imm32_completion(&mut ui, &mut platform, &mut (), &mut text));
         assert_eq!(ui.tree.text_edit(old).unwrap().draft(), "finished");
+        cache.retire(|_| platform.disable());
         if queued {
+            assert!(cache.imm_document.is_none());
+            assert_eq!(platform.updates.last(), Some(&Update::Disable));
             dispatch_surface_input_at(
                 &mut ui,
                 &InputEvent::WindowFocus(false),
@@ -363,7 +181,6 @@ fn ime_imm32_reentrant_completion_and_queued_blur_commit_only_reach_the_owner() 
                 |_| None,
             );
         } else {
-            cache.retire(|_| platform.disable());
             assert!(ui.tree.set_focus_in(ui.root, next));
         }
         assert_eq!(ui.tree.text_edit(old).unwrap().draft(), "finished");
@@ -373,102 +190,182 @@ fn ime_imm32_reentrant_completion_and_queued_blur_commit_only_reach_the_owner() 
 }
 
 #[test]
+fn synchronous_cancel_before_blur_preserves_only_a_preceding_result() {
+    for result in [None, Some("finished")] {
+        let (mut ui, mut text, [old, next]) = editors_with_text("old");
+        assert!(ui.tree.set_text_selection_utf16(old, [0, 3]));
+        let (mut cache, mut platform) = open(&ui);
+        let stamp = cache.imm_document.unwrap();
+        let event = ime_input(Ime::Preedit("draft".into(), None)).unwrap();
+        let applied = stamp
+            .apply_ime_input_with_target(&mut ui, &mut (), &mut text, &event, &[])
+            .unwrap();
+        assert!(
+            cache
+                .record_imm32_input(&ui, stamp, &event, applied)
+                .shadow_valid
+        );
+        assert!(ui.tree.text_commit_is_ime(old));
+        platform.on_complete = result.map(str::to_owned);
+        platform.cancel_on_complete = true;
+        assert!(cache.drain_imm32_completion(&mut ui, &mut platform, &mut (), &mut text));
+        assert!(!ui.tree.text_commit_is_ime(old));
+        assert!(platform.events.is_empty());
+        assert!(ui.tree.set_focus_in(ui.root, next));
+        assert_eq!(
+            ui.tree.text_edit(old).unwrap().draft(),
+            result.unwrap_or("old")
+        );
+        assert_eq!(ui.tree.text_edit(next).unwrap().draft(), "second");
+    }
+}
+
+#[test]
+fn empty_preedit_requires_a_reserved_target_only_when_already_composing() {
+    use fret_editor::{SelectionRange, SelectionSet};
+    for (composing, reset) in [
+        (false, None),
+        (true, None),
+        (true, Some(SelectionRange::caret(3))),
+        (true, Some(SelectionRange::new(0, 1))),
+    ] {
+        let (mut ui, mut text, mut app, _) = super::super::ime_session_tests::linked_editor(0);
+        let (mut cache, mut platform) = open(&ui);
+        if composing {
+            let stamp = cache.imm_document.unwrap();
+            let event = ime_input(Ime::Preedit("ni".into(), None)).unwrap();
+            let applied = stamp
+                .apply_ime_input_with_target(&mut ui, &mut app, &mut text, &event, &[])
+                .unwrap();
+            assert!(
+                cache
+                    .record_imm32_input(&ui, stamp, &event, applied)
+                    .shadow_valid
+            );
+        }
+        let stamp = cache.imm_document.unwrap();
+        let clear = ime_input(Ime::Preedit(String::new(), None)).unwrap();
+        let applied = stamp
+            .apply_ime_input_with_target(&mut ui, &mut app, &mut text, &clear, &[])
+            .unwrap();
+        if let Some(selection) = reset {
+            // The custom target clears the mark but also releases its reservation.
+            app.0.set_selection(SelectionSet::single(selection));
+            app.sync_custom_ime(SURFACE, &mut ui, &mut text);
+            assert!(!ui.custom_ime().unwrap().is_composing());
+        }
+        let result = cache.record_imm32_input(&ui, stamp, &clear, applied);
+        assert_eq!(result.shadow_valid, reset.is_none());
+        if reset.is_some() {
+            platform.queue(Win32ImeEvent::Commit("late".into()));
+            assert!(!cache.drain_imm32_completion(&mut ui, &mut platform, &mut app, &mut text));
+            cache.retire(|_| platform.disable());
+            assert!(cache.pop_current(&mut platform).is_none());
+            assert!(
+                cache
+                    .admit_event(SURFACE, &ui, &Ime::Commit("late".into()))
+                    .is_none()
+            );
+            assert_eq!(app.0.rope(), "x|x");
+        }
+    }
+}
+
+#[test]
+fn imm32_queued_completion_does_not_own_an_updated_mark() {
+    let (mut ui, mut text, [node, _]) = editors_with_text("");
+    let mut cache = ImeCache::default();
+    let mut platform = FakeIme::default();
+    assert!(cache.settle_windows_target((SURFACE, &ui), None, &mut platform));
+    assert!(cache.accepts_phase(ImeWindowEvent::Enabled));
+    assert!(
+        ui.tree
+            .set_marked_text_utf16(ui.root, node, None, "A", [1; 2])
+    );
+    cache.imm_document = cache.stamp(SURFACE, &ui);
+    platform.queue(Win32ImeEvent::Commit("late".into()));
+    assert!(
+        ui.tree
+            .set_marked_text_utf16(ui.root, node, None, "B", [1; 2])
+    );
+    assert!(cache.matches_owner(cache.imm_document.unwrap(), &ui));
+    assert!(!cache.drain_imm32_completion(&mut ui, &mut platform, &mut (), &mut text));
+    assert_eq!(platform.calls.get(), 0);
+    assert_eq!(draft_and_selection(&ui, node), Some(("B", [1; 2])));
+    assert!(ui.tree.text_commit_is_ime(node));
+}
+
+#[test]
 fn ime_imm32_stale_revision_does_not_request_completion() {
-    let (mut ui, _, [old, next]) = editors_with_text("old");
+    let (mut ui, mut text, [old, next]) = editors_with_text("old");
     let mut cache = ImeCache::default();
     let mut platform = FakeIme {
-        tsf: false,
         on_complete: Some("late".into()),
         ..Default::default()
     };
     assert!(cache.settle_windows_target((SURFACE, &ui), None, &mut platform));
     assert!(cache.accepts_phase(ImeWindowEvent::Enabled));
     assert!(ui.tree.set_text_selection_utf16(old, [0, 1]));
-    cache.complete_imm32(&mut ui, &mut platform);
-    platform
-        .events
-        .push_back(Win32ImeEvent::Commit("stale".into()));
+    assert!(!cache.drain_imm32_completion(&mut ui, &mut platform, &mut (), &mut text));
+    platform.queue(Win32ImeEvent::Commit("stale".into()));
     assert!(!cache.settle_windows_target((SURFACE, &ui), None, &mut platform));
     assert!(ui.tree.set_focus_in(ui.root, next));
-    cache.complete_imm32(&mut ui, &mut platform);
+    assert!(!cache.drain_imm32_completion(&mut ui, &mut platform, &mut (), &mut text));
     assert!(platform.on_complete.is_some());
     assert_eq!(ui.tree.text_edit(next).unwrap().draft(), "second");
 }
 
 #[test]
-fn ime_tsf_eaten_termination_leaves_immediate_enter_and_escape_available() {
-    for terminal in [Win32ImeEvent::Commit("done".into()), Win32ImeEvent::Cancel] {
-        let (mut ui, _, _) = editors_with_text("abcd");
+fn imm32_confirm_handoff_is_identical_for_builtin_and_editor_view() {
+    fn exercise(
+        mut ui: HostedSurface,
+        mut text: TextLayoutCache,
+        mut app: impl HostApp,
+        key: KeyCode,
+    ) {
         let (mut cache, _) = open(&ui);
         let now = Instant::now();
-        dispatch(&mut cache, &mut ui, preedit("x"), now);
-        dispatch(
-            &mut cache,
-            &mut ui,
-            Win32ImeEvent::ConsumedKey(Box::new(terminal)),
-            now,
-        );
-        assert!(cache.escape.ending.is_none());
-        for key in [KeyCode::Escape, KeyCode::Enter] {
-            let down = InputEvent::KeyDown {
-                stroke: KeyStroke::logical(key, Default::default()),
-                repeat: false,
-            };
-            assert!(!cache.owns_key(SURFACE, &mut ui, &down, now));
-            assert!(!ui.tree.ime_owns_input(ui.root, &down));
+        let terminal = if key == KeyCode::Escape { "" } else { "文" };
+        for packet in [
+            Ime::Preedit("拼".into(), None),
+            Ime::Commit(terminal.into()),
+        ] {
+            let stamp = cache.admit_event(SURFACE, &ui, &packet).unwrap();
+            let target = cache.target.unwrap();
+            cache.confirm_keys.observe(
+                target,
+                &packet,
+                target.owner.composing(&ui),
+                now,
+                "windows",
+            );
+            let event = ime_input(packet).unwrap();
+            let applied = stamp
+                .apply_ime_input_with_target(&mut ui, &mut app, &mut text, &event, &[])
+                .unwrap();
+            let result = cache.record_imm32_input(&ui, stamp, &event, applied);
+            assert!(result.shadow_valid);
         }
+        let stroke = KeyStroke::logical(key, Default::default());
+        let down = InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: false,
+        };
+        assert!(cache.owns_key(SURFACE, &mut ui, &down, now));
+        let repeat = InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: true,
+        };
+        assert!(cache.owns_key(SURFACE, &mut ui, &repeat, now));
+        assert!(cache.owns_key(SURFACE, &mut ui, &InputEvent::KeyUp { stroke }, now));
+        assert!(!cache.owns_key(SURFACE, &mut ui, &down, now));
+        assert!(!ui.ime_owns_input(&down));
     }
-}
-
-#[test]
-fn ime_tsf_cluster_contract_is_atomic_for_accents_and_zwj() {
-    use fret_platform_windows::store::{LockAccess, LockRequest, StoreError, TextStore};
-    for (cluster, split) in [("a\u{301}", 1), ("\u{1f469}\u{200d}\u{1f4bb}", 2)] {
-        let end = cluster.encode_utf16().count();
-        let mut store = TextStore::default();
-        store
-            .set_grapheme_validator(fret_core::text::TextEditState::valid_grapheme_selection_utf16);
-        store.publish(cluster, [0, 0]).unwrap();
-        store.enable();
-        assert_eq!(store.pop_event(), Some(Win32ImeEvent::Enabled));
-        assert_eq!(
-            store.request_lock(LockAccess::ReadWrite, true, false),
-            LockRequest::Granted
-        );
-        assert_eq!(
-            store.set_selection([0, split]),
-            Err(StoreError::InvalidPosition)
-        );
-        assert_eq!(
-            store.replace(split..end, &[]),
-            Err(StoreError::InvalidPosition)
-        );
-        assert_eq!(store.selection(), Ok([0, 0]));
-        assert_eq!(String::from_utf16(store.text().unwrap()).unwrap(), cluster);
-        let (mut ui, _, [node, _]) = editors_with_text(cluster);
-        assert!(ui.tree.set_text_selection_utf16(node, [0, 0]));
-        let (mut cache, _) = open(&ui);
-        assert!(!ui.tree.replace_and_select_utf16(
-            ui.root,
-            node,
-            Utf16Range::new(0, end),
-            &format!("{cluster}x"),
-            [0, split]
-        ));
-        assert_eq!(draft_and_selection(&ui, node), Some((cluster, [0, 0])));
-        store.replace(end..end, &[120]).unwrap();
-        store.set_selection([end, 0]).unwrap();
-        store.finish_lock();
-        dispatch(
-            &mut cache,
-            &mut ui,
-            store.pop_event().unwrap(),
-            Instant::now(),
-        );
-        assert_eq!(
-            draft_and_selection(&ui, node),
-            Some((format!("{cluster}x").as_str(), [end, 0]))
-        );
+    for key in [KeyCode::Escape, KeyCode::Enter, KeyCode::NumpadEnter] {
+        let (ui, text, _) = editors_with_text("x|x");
+        exercise(ui, text, (), key.clone());
+        let (ui, text, app, _) = super::super::ime_session_tests::linked_editor(0);
+        exercise(ui, text, app, key);
     }
 }
 
@@ -481,7 +378,7 @@ fn ime_real_windows_adapter_publishes_and_releases_a_hidden_hwnd() {
         platform::windows::EventLoopBuilderExtWindows,
         window::{WindowAttributes, WindowId},
     };
-    struct Probe(bool);
+    struct Probe(bool, crate::session::HostEventProxy);
     impl ApplicationHandler for Probe {
         fn can_create_surfaces(&mut self, events: &dyn ActiveEventLoop) {
             let window = events
@@ -497,13 +394,17 @@ fn ime_real_windows_adapter_publishes_and_releases_a_hidden_hwnd() {
             cache.retire(|_| platform.disable());
             drop(platform);
             assert!(WindowsIme::new(hwnd).is_some());
+            blur_completes_before_release(events, self.1.clone(), window.into());
+            #[cfg(feature = "backend-cpu")]
+            crate::session::Driver::<()>::windows_ime_delivery(events, &self.1);
             self.0 = true;
             events.exit();
         }
         fn window_event(&mut self, _: &dyn ActiveEventLoop, _: WindowId, _: WindowEvent) {}
     }
     let mut events = EventLoop::builder().with_any_thread(true).build().unwrap();
-    let mut probe = Probe(false);
+    let (proxy, _receiver) = crate::session::HostEventProxy::channel(events.create_proxy());
+    let mut probe = Probe(false, proxy);
     events
         .run_on_demand_ext()
         .unwrap()
@@ -512,57 +413,231 @@ fn ime_real_windows_adapter_publishes_and_releases_a_hidden_hwnd() {
     assert!(probe.0);
 }
 
+// Run the real Focused(false) handler on the hidden HWND. Only the synchronous
+// completion callback is simulated, so the initial queue drain sees no result.
+fn blur_completes_before_release(
+    events: &dyn winit::event_loop::ActiveEventLoop,
+    proxy: crate::session::HostEventProxy,
+    window: std::sync::Arc<dyn winit::window::Window>,
+) {
+    use crate::HostWindowId;
+    use crate::session::{Driver, HostConfig, HostSession};
+    use winit::application::ApplicationHandler;
+    let (mut ui, _, [old, next]) = editors_with_text("old");
+    assert!(ui.tree.set_text_selection_utf16(old, [0, 3]));
+    let config = HostConfig::new("IME blur", 240, 80);
+    let access =
+        super::super::super::accessibility::attach(events, window.as_ref(), proxy).unwrap();
+    let native = window.id();
+    let mut host = NativeWindow::new(window, access, (&config).into());
+    host.active = Some(SURFACE);
+    let mut platform = FakeIme {
+        on_complete: Some("final".into()),
+        ..Default::default()
+    };
+    assert!(
+        host.ime
+            .settle_windows_target((SURFACE, &ui), None, &mut platform)
+    );
+    host.windows_ime = Some(Box::new(platform));
+    let mut session = HostSession::new(config, ui);
+    let id = HostWindowId::PRIMARY;
+    session.native.insert(native, id);
+    session.windows.insert(id, host);
+    let mut driver = Driver::new(session, ());
+    driver.window_event(events, native, winit::event::WindowEvent::Focused(false));
+    assert!(driver.session.windows[&id].ime.imm_document.is_none());
+    let ui = driver.session.surface_mut(SURFACE).unwrap();
+    assert!(!ui.tree.window_has_focus(ui.root));
+    assert_eq!(ui.tree.text_edit(old).unwrap().draft(), "final");
+    assert_eq!(ui.tree.text_edit(next).unwrap().draft(), "second");
+}
+
 #[test]
-fn ime_tsf_multiline_geometry_hit_testing_and_clipping_follow_layout() {
-    use fret_platform_windows::store::{LayoutQuery, Measurement};
-    let (mut ui, mut text, [node, _]) = editors_with_text("ab");
+fn linked_imm32_completion_advances_the_same_document() {
+    let id = SurfaceId::ROOT;
+    for primary in [Some(0), Some(1), None] {
+        let (mut ui, mut text, mut app, node) = primary.map_or_else(
+            super::super::ime_session_tests::hosted_linked_editor,
+            super::super::ime_session_tests::linked_editor,
+        );
+        let event = InputEvent::ImePreedit {
+            text: "拼".into(),
+            selection_utf16: None,
+        };
+        let req = crate::text_surface::ime_request(ui.custom_ime().unwrap(), &event).unwrap();
+        app.custom_text_input(id, &mut ui, node, req).unwrap();
+        app.sync_custom_ime(id, &mut ui, &mut text);
+        let mut cache = ImeCache {
+            target: ImeTarget::current(id, &ui),
+            occupant: ui.tree.occupant_id(node),
+            ..Default::default()
+        };
+        cache.handoff.enabled_for(cache.target);
+        let stamp = cache.admit_event(id, &ui, &Ime::Enabled).unwrap();
+        cache.imm_document = Some(stamp);
+        cache.windows_stamp = Some(stamp.token());
+        let mut platform = FakeIme {
+            stamp: stamp.token(),
+            on_complete: Some("值🚀".into()),
+            ..Default::default()
+        };
+        assert!(cache.drain_imm32_completion(&mut ui, &mut platform, &mut app, &mut text));
+        let next = cache.imm_document.unwrap();
+        assert_ne!(stamp.doc_revision, next.doc_revision);
+        assert_eq!(cache.stamp(id, &ui), Some(next));
+        assert_eq!(next.ime_session_epoch, stamp.ime_session_epoch);
+        assert_eq!(app.0.rope(), "值🚀|值🚀");
+    }
+}
+
+#[test]
+fn pending_imm32_completion_drops_queued_ranges_without_cancelling_proposal() {
+    let (mut ui, mut text, mut app, _) = super::super::ime_session_tests::hosted_linked_editor();
+    app.defer_settlement();
+    let mut platform = FakeIme {
+        on_complete: Some("stale".into()),
+        ..Default::default()
+    };
+    let mut cache = ImeCache::default();
+    assert!(cache.settle_windows_target((SURFACE, &ui), None, &mut platform));
+    platform.queue(Win32ImeEvent::Commit("q".into()));
+    assert!(cache.drain_imm32_completion(&mut ui, &mut platform, &mut app, &mut text));
+    assert!(cache.imm_document.is_none());
+    assert!(cache.pop_current(&mut platform).is_none());
+    assert!(ui.custom_ime().unwrap().pending);
+    assert!(app.0.has_pending_host_proposals());
+}
+
+#[cfg(feature = "backend-cpu")]
+impl NativeWindow {
+    pub(in crate::session) fn arm_imm32(
+        &mut self,
+        ui: &HostedSurface,
+        queued: impl IntoIterator<Item = Win32ImeEvent>,
+    ) -> (Rc<Cell<usize>>, Rc<Cell<bool>>) {
+        self.invalidate_ime_session();
+        self.ime.finish_event_batch();
+        let mut ime = FakeIme {
+            on_complete: Some("final".into()),
+            ..Default::default()
+        };
+        let calls = (ime.calls.clone(), ime.disabled.clone());
+        assert!(
+            self.ime
+                .settle_windows_target((SURFACE, ui), None, &mut ime)
+        );
+        for event in queued {
+            ime.queue(event);
+        }
+        self.windows_ime = Some(Box::new(ime));
+        calls
+    }
+}
+
+#[test]
+fn imm32_clamped_mark_releases_typing_and_next_composition() {
+    let (mut ui, mut text, [node, _]) = editors_with_text("");
     ui.tree.set_text_input(
         node,
-        Some(fret_core::text::TextEditConfig::default().with(|c| c.multiline = true)),
+        Some(fret_core::text::TextEditConfig::default().with(|c| c.max_length = Some(1))),
     );
-    assert!(ui.tree.replace_text_in_range_utf16(
-        ui.root,
-        node,
-        Utf16Range::new(2, 2),
-        "\ncd",
-        ChangeSource::Keyboard
-    ));
-    let coordinates = super::super::SurfaceCoordinates::new([240, 80], 1.0, 1.0);
-    ui.layout(coordinates.surface(), &mut text).unwrap();
-    let mapping = SurfaceMapping::new([240., 80.], Rect::new(0., 0., 240., 80.), 1., 1., [0.; 4]);
-    let range = |text: &mut fret_core::text::TextLayoutCache, indices| {
-        let Some(Measurement::Bounds(rect, _)) =
-            measure_query(&ui, node, text, mapping, None, LayoutQuery::Range(indices))
-        else {
-            panic!("missing layout");
-        };
-        rect
-    };
-    let first = range(&mut text, [0, 2]);
-    let second = range(&mut text, [3, 5]);
-    let both = range(&mut text, [0, 5]);
-    assert!(first.top < second.top);
-    assert!(both.top <= first.top && both.bottom >= second.bottom);
-    let hit = measure_query(
-        &ui,
-        node,
-        &mut text,
-        mapping,
-        None,
-        LayoutQuery::Point {
-            client: [second.left, second.top.midpoint(second.bottom)],
-            nearest: true,
-        },
-    );
-    assert_eq!(hit, Some(Measurement::Index(Some(3))));
-    let clipped = SurfaceMapping::new(
-        [240., 80.],
-        Rect::new(0., 0., 240., first.bottom as f32),
-        1.,
-        1.,
-        [0.; 4],
-    );
+    let mut cache = ImeCache::default();
+    let mut platform = FakeIme::default();
+    assert!(cache.settle_windows_target((SURFACE, &ui), None, &mut platform));
+    assert!(cache.accepts_phase(ImeWindowEvent::Enabled));
+    let stamp = cache.stamp(SURFACE, &ui).unwrap();
+    let packet = ime_input(Ime::Preedit("ab".into(), None)).unwrap();
+    let outcome = stamp
+        .apply_ime_input_with_target(&mut ui, &mut (), &mut text, &packet, &[])
+        .unwrap();
+    let mut result = cache.record_imm32_input(&ui, stamp, &packet, outcome);
+    result.capture(&ui);
+    assert!(!result.shadow_valid);
+    assert_eq!(ui.tree.text_edit(node).unwrap().draft(), "a");
+    result.written.unwrap().discard_mark(&mut ui);
+    assert!(!ui.tree.text_commit_is_ime(node));
     assert!(
-        matches!(measure_query(&ui,node,&mut text,clipped,None,LayoutQuery::Range([0,5])),Some(Measurement::Bounds(rect,true)) if rect.bottom == first.bottom)
+        ui.tree
+            .insert_text(ui.root, node, "x", ChangeSource::Keyboard)
+    );
+    assert_eq!(ui.tree.text_edit(node).unwrap().draft(), "x");
+    assert!(ui.tree.set_text_selection_utf16(node, [0, 1]));
+    let (mut cache, _) = open(&ui);
+    for packet in [Ime::Preedit("n".into(), None), Ime::Commit("你".into())] {
+        let stamp = cache.admit_event(SURFACE, &ui, &packet).unwrap();
+        let event = ime_input(packet).unwrap();
+        let applied = stamp
+            .apply_ime_input_with_target(&mut ui, &mut (), &mut text, &event, &[])
+            .unwrap();
+        let result = cache.record_imm32_input(&ui, stamp, &event, applied);
+        assert!(result.shadow_valid);
+    }
+    assert_eq!(ui.tree.text_edit(node).unwrap().draft(), "你");
+}
+
+#[test]
+fn imm32_completion_trailing_cancel_does_not_cancel_new_composition_started_in_commit() {
+    use fret_core::text::{TextInputError, TextInputRequest};
+    struct RecomposeOnCommit(super::super::ime_session_tests::LinkedApp);
+    impl HostApp for RecomposeOnCommit {
+        fn sync_custom_ime(
+            &mut self,
+            surface: SurfaceId,
+            ui: &mut HostedSurface,
+            text: &mut TextLayoutCache,
+        ) {
+            self.0.sync_custom_ime(surface, ui, text);
+        }
+        fn custom_text_input(
+            &mut self,
+            surface: SurfaceId,
+            ui: &mut HostedSurface,
+            node: NodeId,
+            request: TextInputRequest,
+        ) -> Result<TextInputOutcome, TextInputError> {
+            let outcome = self.0.custom_text_input(surface, ui, node, request)?;
+            if matches!(outcome, TextInputOutcome::Applied) {
+                let caret = self.0.0.selection().primary().head;
+                self.0
+                    .0
+                    .ime_set_preedit(Some(fret_editor::ActivePreedit::new(caret, "新", 3..3)))
+                    .unwrap();
+            }
+            Ok(outcome)
+        }
+    }
+    let id = SurfaceId::ROOT;
+    let (mut ui, mut text, mut app, node) = super::super::ime_session_tests::linked_editor(0);
+    let event = InputEvent::ImePreedit {
+        text: "旧".into(),
+        selection_utf16: None,
+    };
+    let req = crate::text_surface::ime_request(ui.custom_ime().unwrap(), &event).unwrap();
+    app.custom_text_input(id, &mut ui, node, req).unwrap();
+    app.sync_custom_ime(id, &mut ui, &mut text);
+    let mut cache = ImeCache {
+        target: ImeTarget::current(id, &ui),
+        occupant: ui.tree.occupant_id(node),
+        ..Default::default()
+    };
+    cache.handoff.enabled_for(cache.target);
+    let stamp = cache.admit_event(id, &ui, &Ime::Enabled).unwrap();
+    cache.imm_document = Some(stamp);
+    cache.windows_stamp = Some(stamp.token());
+    let mut platform = FakeIme {
+        stamp: stamp.token(),
+        on_complete: Some("完".into()),
+        cancel_on_complete: true,
+        ..Default::default()
+    };
+    let mut wrapped = RecomposeOnCommit(app);
+    assert!(cache.drain_imm32_completion(&mut ui, &mut platform, &mut wrapped, &mut text));
+    assert!(cache.imm_document.is_none());
+    assert!(platform.disabled.get());
+    assert!(ui.custom_ime().unwrap().is_composing());
+    assert_eq!(
+        ui.custom_ime().unwrap().projection.marked_text(),
+        Some("新")
     );
 }

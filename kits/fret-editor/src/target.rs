@@ -8,9 +8,6 @@ pub(super) struct PendingInput {
     clauses: Vec<ValidatedClause>,
 }
 pub(super) struct InputSession {
-    pub(super) receipt: Option<TextInputCommitReceipt>,
-    pub(super) write: Option<InputWrite>,
-    pub(super) recording: Option<TextInputStamp>,
     pub(super) ime_preedit: Option<ActivePreedit>,
     pub(super) ime_saved_folds: Option<(FoldTree, Option<usize>)>,
     pub(super) generation: Option<CompositionGeneration>,
@@ -21,6 +18,12 @@ pub(super) struct InputSession {
     pub(super) composition_gen: u64,
     pub(super) clauses: Vec<ValidatedClause>,
     pub(super) protected: bool,
+}
+impl InputSession {
+    // A cleared mark still owns a committed range, but no longer splices the display.
+    pub(super) fn visible_preedit(&self) -> Option<&ActivePreedit> {
+        self.ime_preedit.as_ref().filter(|pre| !pre.awaiting_commit)
+    }
 }
 use TextInputError as Error;
 use fret_core::text::{Affinity, SemanticTextRun, Utf16Range, target::*};
@@ -195,7 +198,7 @@ impl EditorView {
             WindowedImeSnapshot::project(
                 WindowedImeRequest::new(&self.rope, self.revision, self.selection.primary())
                     .with_visible_bytes(self.frame.window.clone())
-                    .with_preedit(self.input.ime_preedit.as_ref(), None)
+                    .with_preedit(self.input.visible_preedit(), None)
                     .with_config(config),
             )
         });
@@ -241,11 +244,23 @@ impl EditorView {
             range.end.checked_sub(base).ok_or(Error::OutOfWindow)?,
         ))
     }
+    fn validate_boundaries(rope: &Rope, range: &Range<usize>) -> Result<(), Error> {
+        if [range.start, range.end]
+            .into_iter()
+            .any(|i| !rope.is_valid_cursor_boundary(i) || rope.snap_grapheme_floor(i) != i)
+        {
+            return Err(Error::InvalidBoundary);
+        }
+        Ok(())
+    }
     fn original(&self, range: Utf16Range) -> Result<Range<usize>, Error> {
         let r = self.live_range(range)?;
-        self.live_ime()
+        let range = self
+            .live_ime()
             .window_utf16_to_rope_range(r)
-            .ok_or(Error::InvalidBoundary)
+            .ok_or(Error::InvalidBoundary)?;
+        Self::validate_boundaries(&self.rope, &range)?;
+        Ok(range)
     }
     pub(super) fn initialize_target(&mut self) {
         self.input.session = TextTargetStamp::new(next_incarnation(), 1, Default::default());
@@ -253,7 +268,7 @@ impl EditorView {
         self.frame.revision = self.revision;
         self.frame.primary = self.selection.primary();
         self.frame.projection = self.config.projection;
-        self.frame.preedit.clone_from(&self.input.ime_preedit);
+        self.frame.preedit = self.input.visible_preedit().cloned();
         self.freeze_target();
     }
     /// Attach a host-issued target and seat identity.
@@ -269,7 +284,6 @@ impl EditorView {
         self.rotate_input_session(target);
     }
     fn rotate_input_session(&mut self, target: TextTargetStamp) {
-        self.input.receipt = None;
         self.ide.pending.clear();
         self.target_life = Rc::new(());
         self.input.session = target;
@@ -356,11 +370,72 @@ impl EditorView {
         self.ensure_frame(cache);
         self.frame.ime()
     }
+    fn replacement_selection(
+        &self,
+        range: &Range<usize>,
+        raw: &str,
+        effective: &str,
+        next: &Rope,
+        selection: [usize; 2],
+    ) -> Result<SelectionRange, Error> {
+        let start = self
+            .rope
+            .byte_to_utf16(range.start)
+            .map_err(|_| Error::InvalidBoundary)?;
+        let raw_end = start
+            .checked_add(raw.encode_utf16().count())
+            .ok_or(Error::InvalidBoundary)?;
+        let len = effective.encode_utf16().count();
+        // A policy rewrite must not turn an invalid stop in the requested splice
+        // into a valid one. Include both joins when segmenting the raw edit.
+        let requested = if raw == effective {
+            None
+        } else {
+            let changes = ChangeSet::from_edits(
+                self.rope.len_bytes(),
+                [TextEdit::replace(range.start, range.end, raw)],
+            )
+            .map_err(|_| Error::InvalidBoundary)?;
+            Some(self.after(&changes).map_err(|_| Error::InvalidBoundary)?)
+        };
+        let endpoint = |rope: &Rope, at| {
+            let byte = rope.utf16_to_byte(at).map_err(|_| Error::InvalidBoundary)?;
+            Self::validate_boundaries(rope, &(byte..byte))?;
+            Ok::<_, Error>(byte)
+        };
+        let map = |i: usize| -> Result<usize, Error> {
+            if let Some(requested) = &requested {
+                endpoint(requested, i)?;
+            }
+            let pos = if i <= start || raw == effective {
+                i
+            } else if i >= raw_end {
+                (start + len)
+                    .checked_add(i - raw_end)
+                    .ok_or(Error::InvalidBoundary)?
+            } else {
+                let rel = i - start;
+                start
+                    + self
+                        .before_input_policy
+                        .map_strip_utf16_offset(
+                            &super::editing::RopeInput(&self.rope),
+                            range,
+                            raw,
+                            rel,
+                            len,
+                        )
+                        .unwrap_or(rel.min(len))
+            };
+            endpoint(next, pos)
+        };
+        Ok(SelectionRange::new(map(selection[0])?, map(selection[1])?))
+    }
     fn replace_absolute(
         &mut self,
         r: Range<usize>,
         text: &str,
-        preserve: Option<bool>,
+        selection_after: Option<[usize; 2]>,
     ) -> Result<bool, Error> {
         if text.len() > self.config.max_paste_expanded_bytes {
             return Err(Error::Rejected);
@@ -389,25 +464,23 @@ impl EditorView {
             .enforce_policy_on_edits(BeforeInputKind::InsertReplacement, &ranges, vec![value])
             .ok_or(Error::Rejected)?;
         let value = &values[0];
-        if preserve.is_some() && value != text {
-            return Err(Error::Rejected);
-        }
         let cs = ChangeSet::from_edits(
             self.rope.len_bytes(),
             [TextEdit::replace(r.start, r.end, value)],
         )
         .map_err(|_| Error::InvalidBoundary)?;
         let next = self.after(&cs).map_err(|_| Error::InvalidBoundary)?;
+        let directed = selection_after
+            .map(|positions| self.replacement_selection(&r, text, value, &next, positions))
+            .transpose()?;
         let primary = self.selection.primary_index();
         let selection = SelectionSet::from_ranges(
             self.selection.iter().enumerate().map(|(i, s)| {
                 if i == primary {
-                    let end = next.snap_boundary_ceil(r.start + value.len());
-                    match preserve {
-                        None => SelectionRange::caret(end),
-                        Some(false) => SelectionRange::new(r.start, end),
-                        Some(true) => SelectionRange::new(end, r.start),
+                    if let Some(selection) = directed {
+                        return selection;
                     }
+                    SelectionRange::caret(next.snap_grapheme_ceil(r.start + value.len()))
                 } else {
                     SelectionRange::new(
                         cs.desc().map_pos(s.anchor, MapAssoc::After),
@@ -418,7 +491,6 @@ impl EditorView {
             primary,
             &next,
         );
-        self.input.write = self.plan_input(&ranges, &values, 0);
         let handled = self
             .submit(
                 &cs,
@@ -523,21 +595,194 @@ fn validate_clauses(
     }
     Ok(validated)
 }
-impl TextInputTarget for EditorView {
-    fn retire_surface(&mut self) {
-        self.retire_band_layers();
-        self.cancel_pending_host_proposals();
-        {
-            let mut store = self.store.borrow_mut();
-            if let Some(g) = store
-                .view(self.key)
-                .and_then(|v| v.composition())
-                .map(ActiveComposition::generation)
+impl EditorView {
+    fn native_bounds(&self, range: Utf16Range, union: bool) -> Result<TextRangeBounds, Error> {
+        self.check_public()?;
+        if self.input.pending.is_some() {
+            return Err(Error::PendingLayout);
+        }
+        let f = &self.frame;
+        let local = f.local_range(range)?;
+        let ime = f.ime();
+        let text = ime.window_text();
+        let mut a = utf16_to_utf8(text, WindowUtf16(local.start))?;
+        let b = utf16_to_utf8(text, WindowUtf16(local.end))?;
+        if !union || a == b {
+            return f.first_native_bounds(&ime, range, a, b);
+        }
+        // Consume the actual coverage of each shaped line. A missing row must
+        // fail the entire extent, even if earlier rows were already resident.
+        let mut start = range.start;
+        let mut bounds: Option<Rect> = None;
+        let mut precision = TextGeometryPrecision::Exact;
+        while a < b {
+            let rest = &text[a..b];
+            let newline = if rest.starts_with("\r\n") {
+                2
+            } else {
+                usize::from(rest.starts_with(['\r', '\n']))
+            };
+            if newline != 0
+                && bounds.is_some()
+                && a + newline < b
+                && !rest[newline..].starts_with(['\r', '\n'])
             {
-                store.cancel_composition(self.key, g);
+                a += newline;
+                start += newline;
+                continue;
+            }
+            let end = if newline == 0 { range.end } else { start };
+            let line = f.first_native_bounds(
+                &ime,
+                Utf16Range::new(start, end),
+                a,
+                if newline == 0 { b } else { a },
+            )?;
+            if line.precision() == TextGeometryPrecision::Clipped {
+                precision = TextGeometryPrecision::Clipped;
+            }
+            bounds = Some(match bounds {
+                Some(previous) => previous
+                    .bounding_union(line.rect())
+                    .ok_or(Error::PendingLayout)?,
+                None => line.rect(),
+            });
+            let next = line.actual().end + newline;
+            if next <= start || next > range.end {
+                return Err(Error::PendingLayout);
+            }
+            a += utf16_to_utf8(rest, WindowUtf16(next - start))?;
+            start = next;
+        }
+        Ok(TextRangeBounds::new(
+            bounds.ok_or(Error::PendingLayout)?,
+            range,
+            precision,
+        ))
+    }
+}
+
+impl PreparedViewportSnapshot {
+    fn first_native_bounds(
+        &self,
+        ime: &WindowedImeSnapshot,
+        range: Utf16Range,
+        a: usize,
+        b: usize,
+    ) -> Result<TextRangeBounds, Error> {
+        let f = self;
+        let text = ime.window_text();
+        let start = ime
+            .window_byte_to_rope_byte(a)
+            .ok_or(Error::InvalidBoundary)?;
+        ime.window_byte_to_rope_byte(b)
+            .ok_or(Error::InvalidBoundary)?;
+        let precision = |rect: Rect| {
+            if rect.y < f.regions.code_rect.y + f.top_occlusion_px() {
+                TextGeometryPrecision::Clipped
+            } else {
+                TextGeometryPrecision::Exact
+            }
+        };
+        if a == b && f.preedit.is_none() {
+            let affinity = if start == f.primary.head {
+                f.primary.affinity
+            } else {
+                VisualAffinity::Downstream
+            };
+            let caret = f
+                .byte_rect(f.visible_endpoint(start), affinity)
+                .ok_or(Error::PendingLayout)?;
+            return Ok(TextRangeBounds::new(caret, range, precision(caret)));
+        }
+        let joined = ime.joined_break_affinity(a);
+        let affinity = joined.unwrap_or(VisualAffinity::Downstream);
+        let edge = if a == b {
+            RangeEdge::Caret
+        } else {
+            RangeEdge::Start
+        };
+        let marked = joined.is_none()
+            && ime
+                .preedit_window_bytes()
+                .is_some_and(|m| edge.belongs_to(&m, a));
+        let owner = if marked {
+            f.preedit.as_ref().map_or(start, |p| p.anchor_byte)
+        } else {
+            start
+        };
+        let candidates = f
+            .map
+            .rows()
+            .filter(|s| !marked || s.map.runs.iter().any(|r| r.kind == TransformKind::Preedit));
+        if a == b {
+            let s = resolve_seam(candidates, owner, affinity, |s| s.source.clone())
+                .ok_or(Error::PendingLayout)?;
+            let from = f
+                .display_edge(ime, s, a, edge)
+                .ok_or(Error::InvalidBoundary)?;
+            let caret = s
+                .display_caret(from, affinity)
+                .ok_or(Error::PendingLayout)?;
+            return Ok(TextRangeBounds::new(caret, range, precision(caret)));
+        }
+        for s in candidates.filter(|s| s.source.start <= owner && owner <= s.source.end) {
+            let Some(from) = f.display_edge(ime, s, a, edge) else {
+                continue;
+            };
+            let Some(to) = f.display_edge(ime, s, b, RangeEdge::End) else {
+                continue;
+            };
+            let Some(caret) = s.display_caret(from, affinity) else {
+                continue;
+            };
+            if joined == Some(VisualAffinity::Upstream) {
+                let actual = Utf16Range::new(range.start, range.end.min(range.start + 2));
+                return Ok(TextRangeBounds::new(caret, actual, precision(caret)));
+            }
+            let Some(line) = s
+                .paragraph
+                .visual_lines()
+                .iter()
+                .find(|l| l.bytes.contains(&from))
+            else {
+                continue;
+            };
+            let end = to.min(line.bytes.end);
+            if end <= from {
+                continue;
+            }
+            if let Some(bounds) = s.paragraph.selection_bounds(s.map.preedit_ink(from..end)) {
+                let edge = f.window_edge(ime, s, end, true).clamp(a, b);
+                let covered = text
+                    .get(a..edge)
+                    .ok_or(Error::InvalidBoundary)?
+                    .encode_utf16()
+                    .count();
+                return Ok(TextRangeBounds::new(
+                    bounds.translated(s.origin),
+                    Utf16Range::new(range.start, range.start + covered),
+                    precision(bounds.translated(s.origin)),
+                ));
             }
         }
-        self.cancel_preedit();
+        Err(Error::PendingLayout)
+    }
+}
+impl TextInputTarget for EditorView {
+    fn has_composition(&self) -> bool {
+        self.input.ime_preedit.is_some()
+    }
+    fn has_pending_input(&self) -> bool {
+        self.has_pending_host_proposals()
+    }
+
+    fn retire_surface(&mut self) {
+        self.retire_band_layers();
+        self.retire_store_state();
+        if self.input.ime_preedit.is_some() {
+            self.restore_preedit();
+        }
         self.life = Rc::new(());
         self.ide.transition = None;
         self.ide.completion = None;
@@ -552,30 +797,6 @@ impl TextInputTarget for EditorView {
         self.freeze_target();
     }
 
-    fn supports_commit_receipts(&self) -> bool {
-        true
-    }
-    fn last_commit_receipt(&self) -> Option<TextInputCommitReceipt> {
-        self.input
-            .receipt
-            .as_ref()
-            .filter(|_| self.has_commit_receipt())
-            .cloned()
-    }
-    fn has_commit_receipt(&self) -> bool {
-        self.input.receipt.as_ref().is_some_and(|r| {
-            !self.input.protected
-                && r.source_stamp().target == self.input.session
-                && self.store.try_borrow().is_ok_and(|store| {
-                    store
-                        .document(self.doc)
-                        .is_some_and(|doc| doc.revision() == r.result_revision())
-                        && store.view(self.key).is_some_and(|view| {
-                            view.selection() == &self.selection && view.composition().is_none()
-                        })
-                })
-        })
-    }
     fn input_status(&self) -> TextInputStatus {
         if !self.is_attached() {
             return TextInputStatus::new(Default::default(), true, true);
@@ -630,15 +851,11 @@ impl TextInputTarget for EditorView {
         )
         .expect("bounded UTF-8 window")
         .with_capabilities(true, false)
+        .with_document_end(ime.covers_document_end(&self.rope))
         .with_committed_target(Utf16Range::new(
             self.rope.byte_to_utf16(target.start).unwrap(),
             self.rope.byte_to_utf16(target.end).unwrap(),
         ))
-        .with_linked_targets(
-            !self.input.linked.is_empty()
-                || target == self.selection.primary().range()
-                    && self.ide.snippet.linked(&self.selection),
-        )
         .with_geometry(
             caret,
             ime.composition_rect(),
@@ -647,12 +864,20 @@ impl TextInputTarget for EditorView {
                 || f.caret.is_none()
                 || caret.y < f.regions.code_rect.y + f.top_occlusion_px(),
         );
-        if let Some(r) = ime.marked_range_utf16() {
+        if self
+            .input
+            .ime_preedit
+            .as_ref()
+            .is_some_and(|pre| pre.awaiting_commit)
+        {
+            p = p.awaiting_commit();
+        } else if let Some(r) = ime.marked_range_utf16() {
             let mut clauses = vec![];
-            if !ime.is_preedit_clipped()
-                && let Some(raw) = ime.preedit_window_bytes()
-            {
-                let delta = ime.window_text()[..raw.start].encode_utf16().count() - r.start;
+            let raw = ime.preedit_window_bytes().expect("marked splice");
+            let leading_cr = crate::projection::is_crlf_interior(ime.window_text(), raw.start);
+            let trailing_lf = crate::projection::is_crlf_interior(ime.window_text(), raw.end);
+            if !ime.is_preedit_clipped() {
+                let delta = usize::from(leading_cr);
                 let source = self
                     .input
                     .pending
@@ -667,7 +892,11 @@ impl TextInputTarget for EditorView {
                     )
                 }));
             }
-            let mark = MarkedRange::new(Utf16Range::new(r.start + base, r.end + base), clauses);
+            let mut mark = MarkedRange::new(Utf16Range::new(r.start + base, r.end + base), clauses)
+                .with_crlf_seam(leading_cr, trailing_lf);
+            if ime.is_preedit_clipped() {
+                mark = mark.with_clipped_start_byte(ime.preedit_clip_start());
+            }
             p = p
                 .with_marked(mark)
                 .expect("validated clauses relative to the projected mark");
@@ -689,111 +918,19 @@ impl TextInputTarget for EditorView {
         Ok(TextInputWindowSlice::new(t[a..b].to_owned(), range))
     }
     fn bounds_for_range(&self, range: Utf16Range) -> Result<TextRangeBounds, Error> {
-        let f = &self.frame;
-        self.check_public()?;
-        if self.input.pending.is_some() {
-            return Err(Error::PendingLayout);
+        self.native_bounds(range, false)
+    }
+    fn union_bounds_for_range(&self, range: Utf16Range) -> Result<TextRangeBounds, Error> {
+        self.native_bounds(range, true)
+    }
+    fn nearest_position_at_point(&self, [x, y]: [f32; 2]) -> Result<TextHitPosition, Error> {
+        let rect = self.frame.regions.code_rect;
+        let right = (rect.x + rect.width).next_down();
+        let bottom = (rect.y + rect.height).next_down();
+        if self.input.pending.is_some() || right < rect.x || bottom < rect.y {
+            return self.position_at_point([x, y]);
         }
-        let local = f.local_range(range)?;
-        let ime = f.ime();
-        let text = ime.window_text();
-        let a = utf16_to_utf8(text, WindowUtf16(local.start))?;
-        let b = utf16_to_utf8(text, WindowUtf16(local.end))?;
-        let start = ime
-            .window_byte_to_rope_byte(a)
-            .ok_or(Error::InvalidBoundary)?;
-        ime.window_byte_to_rope_byte(b)
-            .ok_or(Error::InvalidBoundary)?;
-        let precision = |rect: Rect| {
-            if rect.y < f.regions.code_rect.y + f.top_occlusion_px() {
-                TextGeometryPrecision::Clipped
-            } else {
-                TextGeometryPrecision::Exact
-            }
-        };
-        if a == b && f.preedit.is_none() {
-            let affinity = if start == f.primary.head {
-                f.primary.affinity
-            } else {
-                VisualAffinity::Downstream
-            };
-            let caret = f
-                .byte_rect(f.visible_endpoint(start), affinity)
-                .ok_or(Error::PendingLayout)?;
-            return Ok(TextRangeBounds::new(caret, range, precision(caret)));
-        }
-        let joined = ime.joined_break_affinity(a);
-        let affinity = joined.unwrap_or(VisualAffinity::Downstream);
-        let edge = if a == b {
-            RangeEdge::Caret
-        } else {
-            RangeEdge::Start
-        };
-        let marked = joined.is_none()
-            && ime
-                .preedit_window_bytes()
-                .is_some_and(|m| edge.belongs_to(&m, a));
-        let owner = if marked {
-            f.preedit.as_ref().map_or(start, |p| p.anchor_byte)
-        } else {
-            start
-        };
-        let candidates = f
-            .map
-            .rows()
-            .filter(|s| !marked || s.map.runs.iter().any(|r| r.kind == TransformKind::Preedit));
-        if a == b {
-            let s = resolve_seam(candidates, owner, affinity, |s| s.source.clone())
-                .ok_or(Error::PendingLayout)?;
-            let from = f
-                .display_edge(&ime, s, a, edge)
-                .ok_or(Error::InvalidBoundary)?;
-            let caret = s
-                .display_caret(from, affinity)
-                .ok_or(Error::PendingLayout)?;
-            return Ok(TextRangeBounds::new(caret, range, precision(caret)));
-        }
-        for s in candidates.filter(|s| s.source.start <= owner && owner <= s.source.end) {
-            let Some(from) = f.display_edge(&ime, s, a, edge) else {
-                continue;
-            };
-            let Some(to) = f.display_edge(&ime, s, b, RangeEdge::End) else {
-                continue;
-            };
-            let Some(caret) = s.display_caret(from, affinity) else {
-                continue;
-            };
-            if joined == Some(VisualAffinity::Upstream) {
-                let actual = Utf16Range::new(range.start, range.end.min(range.start + 2));
-                return Ok(TextRangeBounds::new(caret, actual, precision(caret)));
-            }
-            let Some(line) = s
-                .paragraph
-                .visual_lines()
-                .iter()
-                .find(|l| l.bytes.contains(&from))
-            else {
-                continue;
-            };
-            let end = to.min(line.bytes.end);
-            if end <= from {
-                continue;
-            }
-            if let Some(bounds) = s.paragraph.selection_bounds(s.map.preedit_ink(from..end)) {
-                let edge = f.window_edge(&ime, s, end, true).clamp(a, b);
-                let covered = text
-                    .get(a..edge)
-                    .ok_or(Error::InvalidBoundary)?
-                    .encode_utf16()
-                    .count();
-                return Ok(TextRangeBounds::new(
-                    bounds.translated(s.origin),
-                    Utf16Range::new(range.start, range.start + covered),
-                    precision(bounds.translated(s.origin)),
-                ));
-            }
-        }
-        Err(Error::PendingLayout)
+        self.position_at_point([x.clamp(rect.x, right), y.clamp(rect.y, bottom)])
     }
     fn position_at_point(&self, pos: [f32; 2]) -> Result<TextHitPosition, Error> {
         let f = &self.frame;
@@ -847,34 +984,37 @@ impl TextInputTarget for EditorView {
             TextGeometryPrecision::Exact,
         ))
     }
-    fn type_text(
-        &mut self,
-        expected: TextInputStamp,
-        text: &str,
-        time_ns: u64,
-    ) -> Result<TextInputOutcome, Error> {
-        self.input.receipt = None;
-        self.last_commit_result = None;
-        self.check_current()?;
-        self.live_stamp().validate_selection(expected)?;
-        if self.input.ime_preedit.is_some() {
-            return Err(Error::StaleComposition);
-        }
-        self.stamped_write(expected, |view| {
-            view.insert_text(text, BeforeInputKind::InsertText, time_ns / 1_000_000)
-                .map_err(|_| Error::Rejected)
-        })
-    }
     fn apply_input(&mut self, request: TextInputRequest) -> Result<TextInputOutcome, Error> {
-        self.input.receipt = None;
-        self.last_commit_result = None;
         use TextInputRequest::*;
+        // All stamped writes need exclusive access, even those that only change
+        // the mark. Release the guard before entering the store transaction.
+        drop(
+            self.store
+                .try_borrow_mut()
+                .map_err(|_| Error::Unavailable)?,
+        );
+        if self.has_pending_input() && !matches!(request, CancelComposition { .. }) {
+            return Err(Error::Rejected);
+        }
         // Absolute ranges survive selection motion, but still name the published preedit window.
         self.check_input_state(!matches!(request, ReplaceRange { .. }))?;
-        request.validate_stamp(self.live_stamp())?;
+        let resolved = request.resolve_for_input(self.live_stamp(), self.has_composition());
+        let Some(request) = resolved? else {
+            return Ok(TextInputOutcome::Unchanged);
+        };
         match request {
-            InsertText { expected, text } => {
-                return self.stamped_write(expected, |view| {
+            TypeText { text, time_ns, .. } => {
+                return self.stamped_write(|view| {
+                    view.insert_text(
+                        text.as_str(),
+                        BeforeInputKind::InsertText,
+                        time_ns / 1_000_000,
+                    )
+                    .map_err(|_| Error::Rejected)
+                });
+            }
+            InsertText { text, .. } => {
+                return self.stamped_write(|view| {
                     if view.input.ime_preedit.is_some() {
                         view.ime_commit(text.as_str(), 0)
                             .map_err(|_| Error::Rejected)
@@ -887,11 +1027,15 @@ impl TextInputTarget for EditorView {
                 });
             }
             ReplaceRange {
-                range_utf16, text, ..
+                range_utf16,
+                text,
+                selection_after_utf16,
+                ..
             } => {
                 let range = self.original(range_utf16)?;
-                return self.stamped_write(self.live_stamp(), |view| {
-                    view.replace_absolute(range, text.as_str(), None)
+                self.synchronize();
+                return self.stamped_write(|view| {
+                    view.replace_absolute(range, text.as_str(), selection_after_utf16)
                 });
             }
             SetSelection {
@@ -932,11 +1076,11 @@ impl TextInputTarget for EditorView {
                 self.ime_begin_or_update(pre).map_err(|_| Error::Rejected)?;
                 self.input.clauses = validated;
             }
-            CommitComposition { expected, text } => {
+            CommitComposition { text, .. } => {
                 if self.input.ime_preedit.is_none() {
                     return Err(Error::StaleComposition);
                 }
-                return self.stamped_write(expected, |v| {
+                return self.stamped_write(|v| {
                     v.ime_commit(text.as_str(), 0).map_err(|_| Error::Rejected)
                 });
             }
@@ -945,12 +1089,25 @@ impl TextInputTarget for EditorView {
                     .input
                     .ime_preedit
                     .as_ref()
+                    .filter(|pre| !pre.awaiting_commit)
                     .ok_or(Error::StaleComposition)?
                     .text
                     .clone();
-                return self.stamped_write(expected, |v| {
-                    v.ime_commit(&text, 0).map_err(|_| Error::Rejected)
-                });
+                if text.is_empty() {
+                    return self.apply_input(CancelComposition { expected });
+                }
+                return self.stamped_write(|v| v.ime_commit(&text, 0).map_err(|_| Error::Rejected));
+            }
+            ClearMarkedText { .. } => {
+                let Some(pre) = self.input.visible_preedit() else {
+                    return Ok(TextInputOutcome::Unchanged);
+                };
+                let range = pre.replace_range();
+                let mut pending =
+                    ActivePreedit::new(range.start, "", 0..0).with_replace_range(range);
+                pending.awaiting_commit = true;
+                self.ime_begin_or_update(pending)
+                    .map_err(|_| Error::StaleComposition)?;
             }
             CancelComposition { .. } => {
                 if self.input.ime_preedit.is_none() {
@@ -980,20 +1137,57 @@ impl TextInputTarget for EditorView {
                     .max(focus)
                     .checked_add(after_bytes)
                     .ok_or(Error::InvalidBoundary)?;
-                let range = ime
-                    .translate_window_edit(a..b)
-                    .ok_or(Error::InvalidBoundary)?;
-                let selected = ime
-                    .window_text()
-                    .get(anchor.min(focus)..anchor.max(focus))
-                    .ok_or(Error::InvalidBoundary)?
-                    .to_owned();
-                drop(ime);
-                if before_bytes == 0 && after_bytes == 0 {
+                let (lo, hi) = (anchor.min(focus), anchor.max(focus));
+                let mut spans = Vec::with_capacity(2);
+                for span in [a..lo, hi..b] {
+                    if !span.is_empty() {
+                        let range = ime
+                            .translate_window_edit(span)
+                            .ok_or(Error::InvalidBoundary)?;
+                        Self::validate_boundaries(&self.rope, &range)?;
+                        spans.push(range);
+                    }
+                }
+                if spans.is_empty() {
                     return Ok(TextInputOutcome::Unchanged);
                 }
-                return self.stamped_write(self.live_stamp(), |v| {
-                    v.replace_absolute(range, &selected, Some(anchor > focus))
+                drop(ime);
+                let cs = ChangeSet::from_edits(
+                    self.rope.len_bytes(),
+                    spans.iter().map(|r| TextEdit::delete(r.start, r.end)),
+                )
+                .map_err(|_| Error::InvalidBoundary)?;
+                let next = self.after(&cs).map_err(|_| Error::InvalidBoundary)?;
+                // SelectionSet::map snaps endpoints. Reject a seam that would move
+                // either directed endpoint before consulting policy or publishing.
+                let primary = self.selection.primary();
+                let mapped = |pos| cs.desc().map_pos(pos, MapAssoc::After);
+                Self::validate_boundaries(&next, &(mapped(primary.anchor)..mapped(primary.head)))?;
+                return self.stamped_write(|v| {
+                    let kind = if before_bytes > 0 {
+                        BeforeInputKind::DeleteContentBackward
+                    } else {
+                        BeforeInputKind::DeleteContentForward
+                    };
+                    let empty = vec![String::new(); spans.len()];
+                    if !matches!(
+                        v.evaluate_hook_decision(kind, "", &spans, &empty),
+                        BeforeInputDecision::Accept
+                    ) || !v
+                        .enforce_policy_on_edits(kind, &spans, empty)
+                        .is_some_and(|texts| texts.iter().all(String::is_empty))
+                    {
+                        return Err(Error::Rejected);
+                    }
+                    let selection = v.selection.map(cs.desc(), MapAssoc::After, &next);
+                    v.submit(
+                        &cs,
+                        selection,
+                        0,
+                        HistoryGroupKind::Isolated,
+                        ide::EditMapping::Ordinary,
+                    )
+                    .map_err(|_| Error::Rejected)
                 });
             }
             _ => return Err(Error::Rejected),
@@ -1002,26 +1196,13 @@ impl TextInputTarget for EditorView {
         Ok(TextInputOutcome::Applied)
     }
 }
-// Preserve the logical replacement before ChangeSet coalesces adjacent sites.
-// Publish only after verifying the complete submitted edit against the store.
-pub(super) struct InputWrite {
-    source: TextInputStamp,
-    range: Utf16Range,
-    inserted: String,
-    prefix: isize,
-    parallel: bool,
-}
 impl EditorView {
     fn stamped_write(
         &mut self,
-        source: TextInputStamp,
         op: impl FnOnce(&mut Self) -> Result<bool, Error>,
     ) -> Result<TextInputOutcome, Error> {
-        self.input.recording = (!self.input.protected).then_some(source);
-        let result = op(self);
-        self.input.recording = None;
-        self.input.write = None;
-        let handled = result?;
+        self.last_commit_result = None;
+        let handled = op(self)?;
         if !handled
             && matches!(
                 self.last_commit_result,
@@ -1031,77 +1212,12 @@ impl EditorView {
             return Err(Error::Rejected);
         }
         self.refresh_input();
-        Ok(
-            if handled
-                && !matches!(
-                    self.last_commit_result,
-                    Some(Ok(
-                        TransactionOutcome::Proposed(_) | TransactionOutcome::Unchanged
-                    ))
-                )
-            {
-                TextInputOutcome::Applied
-            } else {
-                TextInputOutcome::Unchanged
-            },
-        )
-    }
-    pub(super) fn plan_input(
-        &self,
-        sites: &[Range<usize>],
-        texts: &[String],
-        primary: usize,
-    ) -> Option<InputWrite> {
-        let source = self.input.recording?;
-        let mut prefix = 0isize;
-        let mut parallel = false;
-        for (i, (r, value)) in sites.iter().zip(texts).enumerate() {
-            if i != primary && (!r.is_empty() || !value.is_empty()) {
-                parallel = true;
-            }
-            if i < primary {
-                let removed =
-                    self.rope.byte_to_utf16(r.end).ok()? - self.rope.byte_to_utf16(r.start).ok()?;
-                prefix = prefix
-                    .checked_sub(removed as isize)?
-                    .checked_add(value.encode_utf16().count() as isize)?;
-            }
-        }
-        let r = sites.get(primary)?;
-        let range = Utf16Range::new(
-            self.rope.byte_to_utf16(r.start).ok()?,
-            self.rope.byte_to_utf16(r.end).ok()?,
-        );
-        Some(InputWrite {
-            source,
-            range,
-            inserted: texts.get(primary)?.clone(),
-            prefix,
-            parallel,
+        Ok(match self.last_commit_result {
+            Some(Ok(TransactionOutcome::Proposed(_))) => TextInputOutcome::Pending,
+            Some(Ok(TransactionOutcome::Unchanged)) => TextInputOutcome::Unchanged,
+            _ if handled => TextInputOutcome::Applied,
+            _ => TextInputOutcome::Unchanged,
         })
-    }
-    pub(super) fn publish_input(&mut self, w: InputWrite) {
-        if self.input.protected
-            || self.input.session != w.source.target
-            || self.revision == w.source.content.doc_rev
-        {
-            return;
-        }
-        let post = self.selection.primary();
-        let selection = [post.anchor, post.head].map(|p| {
-            self.rope
-                .byte_to_utf16(p)
-                .expect("valid committed selection")
-        });
-        self.input.receipt = Some(TextInputCommitReceipt::new(
-            w.source,
-            self.revision,
-            w.range,
-            w.inserted,
-            selection,
-            w.prefix,
-            w.parallel,
-        ));
     }
 }
 struct AccessibleRun {
@@ -1503,18 +1619,24 @@ impl EditorView {
         WindowedA11yProjection::new(p.ime, runs)
     }
 }
+fn withdrawn_meta() -> TextA11yProjectionMeta {
+    TextA11yProjectionMeta::new(Default::default(), 0, Rect::default()).with_protected(true)
+}
 impl TextA11ySource for EditorView {
-    fn a11y_meta(&self) -> TextA11yProjectionMeta {
+    fn try_a11y_meta(&self) -> Option<TextA11yProjectionMeta> {
         let f = &self.frame;
-        if !self.is_attached() {
-            return TextA11yProjectionMeta::new(Default::default(), 0, Rect::default())
-                .with_protected(true);
-        }
-        TextA11yProjectionMeta::new(f.stamp, f.incarnation, f.regions.code_rect)
-            .with_windowed(true)
-            .with_multiline(true)
-            .with_set_value(false)
-            .with_protected(f.protected)
+        Some(if self.read_attachment().ok()?.is_none() {
+            withdrawn_meta()
+        } else {
+            TextA11yProjectionMeta::new(f.stamp, f.incarnation, f.regions.code_rect)
+                .with_windowed(true)
+                .with_multiline(true)
+                .with_set_value(false)
+                .with_protected(f.protected)
+        })
+    }
+    fn a11y_meta(&self) -> TextA11yProjectionMeta {
+        self.try_a11y_meta().unwrap_or_else(withdrawn_meta)
     }
     fn visit_a11y_runs(&self, visit: &mut dyn FnMut(TextA11yRunRef<'_>)) {
         if self.frame.protected || self.input.pending.is_some() || !self.is_attached() {
@@ -1545,7 +1667,9 @@ impl TextA11ySource for EditorView {
         Some(TextA11ySelection::new(anchor.or(focus)?, focus.or(anchor)?))
     }
     fn apply_a11y_action(&mut self, action: TextA11yAction) -> Result<TextInputOutcome, Error> {
-        self.last_commit_result = None;
+        if self.has_pending_input() {
+            return Err(Error::Rejected);
+        }
         if self.input.pending.is_some() {
             return Err(Error::PendingLayout);
         }
@@ -1560,7 +1684,9 @@ impl TextA11ySource for EditorView {
                 self.select_primary(p.byte(selection.anchor)?, p.byte(selection.focus)?)?;
             }
             TextA11yAction::ReplaceSelectedText { text, .. } => {
-                self.replace_absolute(self.selection.primary().range(), text.as_str(), None)?;
+                return self.stamped_write(|v| {
+                    v.replace_absolute(v.selection.primary().range(), text.as_str(), None)
+                });
             }
             _ => return Err(Error::Rejected),
         }

@@ -27,16 +27,16 @@ pub use settlement::{
     PendingTextEdit, TextEditReceipt, TextEditSeq, TextReadSource, TextSettlementStatus,
     TextValueOrigin,
 };
-pub use target::{TextInputCommitReceipt, TextInputStamp};
+pub use target::TextInputStamp;
 mod style;
 pub mod target;
 pub use target::{
     MarkedRange, PreeditClause, PreeditClauseStyle, ProtectedTextInputProjection,
     ProtectedTextPurpose, PublicTextInputProjection, TextA11yAction, TextA11yProjectionMeta,
-    TextA11yRunRef, TextA11ySelection, TextA11ySource, TextCompositionStamp, TextContentStamp,
-    TextGeometryPrecision, TextGeometryStamp, TextHitPosition, TextInputError, TextInputOutcome,
-    TextInputProjection, TextInputRequest, TextInputStatus, TextInputTarget, TextInputWindowSlice,
-    TextRangeBounds, TextRedactionPolicy, TextTargetStamp,
+    TextA11yRunRef, TextA11ySelection, TextA11ySource, TextCompositionStamp, TextCompositionState,
+    TextContentStamp, TextGeometryPrecision, TextGeometryStamp, TextHitPosition, TextInputError,
+    TextInputOutcome, TextInputProjection, TextInputRequest, TextInputStatus, TextInputTarget,
+    TextInputWindowSlice, TextRangeBounds, TextRedactionPolicy, TextTargetStamp,
 };
 mod typography;
 mod whitespace;
@@ -54,7 +54,7 @@ pub use filter::{
     BeforeInputText, FilterMode, InputCharset, InputEdit, InputRejection, InputRewrite,
     InputRewriter, InputTextContext, InputTransformation, InputValidator,
 };
-pub use geometry::Caret;
+pub use geometry::{Caret, PreparedTextGeometry};
 pub use ime::{EnterKeyHint, ImeCommitStamp, ImePurpose, ImeQuery, InputMode, Utf16Range};
 pub use reveal::{
     RevealLimit, VisibleCharsMode, next_reveal_grapheme, reveal_grapheme_at, reveal_grapheme_count,
@@ -519,6 +519,8 @@ struct TextDocument {
     selection: history::EditSelection,
     revision: DocRevision,
     content_revision: u64,
+    committed_revision: u64,
+    composition_generation: u64,
     composition: Option<Composition>,
     history: history::EditHistory,
     share_source: bool,
@@ -560,6 +562,7 @@ redacted_debug!(
     TextDocument,
     TextEditState,
     session::EditorSession,
+    geometry::PreparedTextGeometry,
     geometry::EditGeometry
 );
 

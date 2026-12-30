@@ -635,9 +635,24 @@ canonical values, or returns a `WriteRejection` that preserves the draft.
   effect only after successful surface publication.
 - One snapped text origin drives glyphs, caret, selection, hits, baseline, and
   IME positioning. `ime_query` supplies current geometry. The Wayland surrounding
-  text bridge uses a bounded UTF-8 excerpt and checks editor identity, session,
-  document revision, and edit boundaries before applying deletion. The editor
-  owns preedit. For sensitive input, use `commit_secret_editor` with a host
+  text bridge publishes at most 3,999 UTF-8 bytes. It checks the session,
+  document revision, excerpt origin, directed selection, and byte boundaries
+  before deleting around the selection. A dependent commit requires both
+  directed endpoints and the surviving excerpt bytes to match the requested
+  deletion. IMM32 can continue a nonempty preedit only while the editor still
+  marks the same committed target and the visible text matches the preedit.
+  AppKit callbacks share a working UTF-16 window for synchronous reads. After
+  delivery and application callbacks, the editor owns the authoritative text,
+  selection, and preedit. The host drops dependent ranges after clipping,
+  explicit replacements, or unexpected changes and republishes the editor
+  window. An implicit finalizer uses the complete editor mark even when no
+  grapheme fits the window. Independent typing uses fresh edit credentials. Geometry
+  changes alone do not retire an edit. Each native edit reaches the admitted
+  `TextInputTarget` once.
+  A `Pending` result fences dependent native ranges until the target publishes
+  its host decision, including a veto at the same revision. The app retains the
+  proposal while the host drops the remaining native queue.
+- For sensitive input, use `commit_secret_editor` with a host
   `SubmitGrant`. A one-shot `SubmitReceipt` revalidates the current draft
   and privacy generation before consumption. The receipt allows the authorized
   host to retrieve the value after the submit intent arrives.
@@ -763,8 +778,9 @@ routing preserves keyboard focus. [Scoped commands ADR](adr/0019-scoped-commands
 - A same-item layout change retains the tree, scroll, drafts, and preedit and
   translates the IME caret into window coordinates. Changing the editing target
   ends the old session first. `active_document_context` follows committed focus
-  and Document/Utility roles. Escape cancels a captured dock drag and consumes
-  its matching release. `FloatPane` requests a contained float and `CloseTab`
+  and Document/Utility roles. A focused composition owns keyboard input before
+  dock chrome and drag cancellation. Otherwise Escape cancels a captured dock
+  drag and consumes its matching release. `FloatPane` requests a contained float and `CloseTab`
   requests an app-approved close. Persist dockspace documents with stable
   external item keys.
 - `DragPayload` carries item handles and `Move`, `Copy`, or `Link` effects. For a

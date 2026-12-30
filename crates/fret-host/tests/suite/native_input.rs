@@ -207,6 +207,7 @@ fn ime_chaos_replay_rebases_native_marks_on_full_editor_windows() {
         view.prepare_frame(bounds, &mut text);
         let initial = projection(&view);
         let stamp = initial.stamp();
+        #[cfg(target_os = "macos")]
         let pos = at - initial.window_origin_utf16();
         view.apply_input(TextInputRequest::SetMarkedText {
             expected_target: stamp.target,
@@ -235,54 +236,19 @@ fn ime_chaos_replay_rebases_native_marks_on_full_editor_windows() {
             assert!(native.publish([1; 4], initial.text(), [pos; 2]));
             assert!(native.set_marked_text("ni".into(), 2..2, None, vec![]));
             native.pop_event().unwrap();
-            assert_eq!(
-                native.reconcile(
-                    [1; 4],
-                    next.text(),
-                    selection,
-                    Some(mark.clone()),
-                    [initial.window_origin_utf16(), origin]
-                ),
-                Some([1; 4])
-            );
+            native.accept_popped_event();
+            assert!(native.publish_authoritative(
+                [1; 4],
+                next.text(),
+                selection,
+                Some(mark.clone()),
+                [initial.window_origin_utf16(), origin],
+                (false, [false; 2]),
+            ));
             assert_eq!(native.marked_range(), Some(mark.clone()));
             assert_eq!(native.substring(mark).as_deref(), Some("ni"));
             assert!(native.insert_text("你".into(), None));
             assert_eq!(native.substring(start..start + 1).as_deref(), Some("你"));
-        }
-        #[cfg(target_os = "windows")]
-        {
-            use fret_platform_windows::{
-                Win32ImeEvent,
-                store::{LockAccess, LockRequest, TextStore},
-            };
-            let mut native = TextStore::default();
-            native.publish(initial.text(), [pos; 2]).unwrap();
-            native.enable();
-            assert_eq!(native.pop_event(), Some(Win32ImeEvent::Enabled));
-            assert_eq!(
-                native.request_lock(LockAccess::ReadWrite, true, false),
-                LockRequest::Granted
-            );
-            assert!(native.start_composition(pos..pos));
-            native.replace(pos..pos, &[110, 105]).unwrap();
-            native.finish_lock();
-            assert!(matches!(
-                native.pop_event(),
-                Some(Win32ImeEvent::Preedit { .. })
-            ));
-            native
-                .reconcile(next.text(), selection, Some(mark.clone()))
-                .unwrap();
-            assert_eq!(
-                native.request_lock(LockAccess::ReadWrite, true, false),
-                LockRequest::Granted
-            );
-            assert_eq!(native.selection().unwrap(), selection);
-            native.replace(mark, &[0x4f60]).unwrap();
-            native.end_composition();
-            native.finish_lock();
-            assert_eq!(native.pop_event(), Some(Win32ImeEvent::Commit("你".into())));
         }
         view.apply_input(TextInputRequest::CommitComposition {
             expected: next.stamp(),

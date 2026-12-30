@@ -910,3 +910,6 @@ fn modal_pane_under_overlay_bypasses_non_modal_overlay_for_pointer_and_scroll() 
         Some(OVERLAY)
     );
 }
+
+#[cfg(test)]
+mod composition_tests;

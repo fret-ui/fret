@@ -43,6 +43,9 @@ impl EditorView {
         }
         self.retire_band_layers();
         self.detached = true;
+        self.tracked_proposals.clear();
+        self.pending_cancel_proposals.clear();
+        self.pending_cancel_composition = None;
         self.advance_input_session();
         self.pointer.drag_mode = DragMode::None;
         self.pointer.drag_rehit_pending = false;
@@ -107,7 +110,6 @@ impl EditorView {
         }
         let anchor = self.reading_anchor();
         let old = std::mem::replace(&mut self.rope, rope);
-        self.input.receipt = None;
         self.revision = revision;
         self.ide.completion.take_if(|s| s.snapshot.is_some());
         self.invalidate_overview_cache();
@@ -147,6 +149,9 @@ impl EditorView {
     }
     /// Refresh the retained document and selection before attaching revision-bound extensions.
     pub fn synchronize(&mut self) {
+        if !self.flush_cancellations() {
+            return;
+        }
         let shared = Rc::clone(&self.store);
         let Ok(store) = shared.try_borrow() else {
             return;
@@ -160,7 +165,6 @@ impl EditorView {
             self.detach();
             return;
         };
-        let mut approved_write = None;
         let changed = self.revision != d.revision();
         if self.pending_selection.is_some() && !self.pending_matches(d.revision(), view) {
             self.pending_selection = None;
@@ -177,7 +181,6 @@ impl EditorView {
         self.store_selection_gen = view.selection_generation();
         if self.pending_selection.is_none() && self.selection != *view.selection() {
             self.cancel_selection_drag();
-            self.input.receipt = None;
             if !changed {
                 self.ide.snippet.move_selection(view.selection());
             }
@@ -186,8 +189,9 @@ impl EditorView {
             self.input.selection_gen += 1;
             self.needs_layout = true;
         }
+        let had_view_proposal = self.tracks_host_proposal();
+        let settled = view.settled_proposal(d.revision());
         if changed {
-            let settled = view.settled_proposal(d.revision());
             let pending = settled
                 .and_then(|id| self.ide.pending.remove(&id))
                 .filter(|p| p.attachment == self.input.session);
@@ -199,10 +203,7 @@ impl EditorView {
                 view.approved_proposal(d.revision()) == settled && self.selection == p.selection
             });
             let (mapping, transition) = match approved {
-                Some(p) => {
-                    approved_write = p.write;
-                    (p.mapping, p.transition.map(|t| (t, p.generations)))
-                }
+                Some(p) => (p.mapping, p.transition.map(|t| (t, p.generations))),
                 None => (EditMapping::Ordinary, None),
             };
             // Composition can erase a deletion followed by an undo or reinsertion.
@@ -229,16 +230,15 @@ impl EditorView {
                 self.schedule_background_work();
             }
         }
+        self.tracked_proposals
+            .retain(|id| d.proposal(*id).is_some());
         self.ide.pending.retain(|id, _| {
             d.proposal(*id)
                 .is_some_and(|p| p.base_revision() == d.revision())
         });
         let composition = view.composition();
         let import = changed || !self.matches_composition(composition);
-        if import {
-            self.input.receipt = None;
-        }
-        let clauses = if import
+        let same_mark = import
             && composition.is_some_and(|c| {
                 self.input.generation == Some(c.generation())
                     && self
@@ -246,7 +246,14 @@ impl EditorView {
                         .ime_preedit
                         .as_ref()
                         .is_some_and(|pre| pre.text == c.text())
-            }) {
+            });
+        let awaiting_commit = same_mark
+            && self
+                .input
+                .ime_preedit
+                .as_ref()
+                .is_some_and(|p| p.awaiting_commit);
+        let clauses = if same_mark {
             std::mem::take(&mut self.input.clauses)
         } else {
             Vec::new()
@@ -274,13 +281,12 @@ impl EditorView {
                 .map_or(c.text().len()..c.text().len(), |r| r.start.0..r.end.0);
             let mut pre = ActivePreedit::new(r.start, c.text(), cursor).with_replace_range(r);
             pre.reversed = c.reversed();
+            pre.awaiting_commit = awaiting_commit;
             self.install_preedit(pre, c.generation(), c.linked().to_vec());
             self.input.clauses = clauses;
         }
-        if let Some(write) = approved_write
-            && composition.is_none()
-        {
-            self.publish_input(write);
+        // A frame may have frozen the pre-approval projection while the host decided.
+        if changed && (settled.is_some() || had_view_proposal || self.input.pending.is_some()) {
             self.refresh_input();
         }
         drop(store);
@@ -313,6 +319,9 @@ impl EditorView {
     // A read borrow may span several drag updates. Compare the original base
     // under the same exclusive borrow that publishes the final selection.
     pub(super) fn try_flush_selection(&mut self) -> Result<bool, TransactionError> {
+        if !self.flush_cancellations() {
+            return Ok(false);
+        }
         self.require_attachment()?;
         if self.pending_selection.is_none() {
             return Ok(true);
@@ -384,7 +393,6 @@ impl EditorView {
     }
     fn invalidate_selection(&mut self) {
         self.sync_ghost_anchor(false);
-        self.input.receipt = None;
         self.ide.snippet.move_selection(&self.selection);
         self.input.selection_gen += 1;
         self.needs_layout = true;
@@ -417,7 +425,6 @@ impl EditorView {
         &mut self,
         op: impl FnOnce(&mut Self) -> Result<bool, TransactionError>,
     ) -> Result<bool, TransactionError> {
-        self.input.receipt = None;
         self.last_commit_result = None;
         let result = if self.synchronize_edit() {
             op(self)
@@ -517,6 +524,11 @@ impl EditorView {
         let delta = match outcome {
             TransactionOutcome::Committed(delta)
             | TransactionOutcome::CommittedWithFollowUpError { delta, .. } => delta,
+            TransactionOutcome::Proposed(p) => {
+                self.track_proposal(p.proposal_id());
+                self.synchronize();
+                return Ok(());
+            }
             _ => {
                 self.synchronize();
                 return Ok(());
@@ -592,7 +604,7 @@ impl EditorView {
         })
     }
     /// Submit an edit with an explicit origin and undo policy, retaining the
-    /// proposal (including its ID) or the full primary commit receipt.
+    /// proposal (including its ID) or the committed transaction outcome.
     pub fn apply_change_set_with_outcome(
         &mut self,
         changes: &ChangeSet,
@@ -601,7 +613,6 @@ impl EditorView {
         origin: EditOrigin,
         policy: HistoryPolicy,
     ) -> EditorCommitResult {
-        self.input.receipt = None;
         self.last_commit_result = None;
         let planned = (self.revision, self.input.selection_gen);
         if !self.synchronize_edit() || planned != (self.revision, self.input.selection_gen) {
@@ -644,8 +655,10 @@ impl EditorView {
         id: ProposalId,
         decision: HostSettlementDecision,
     ) -> EditorCommitResult {
-        self.input.receipt = None;
         self.last_commit_result = None;
+        if !self.flush_cancellations() {
+            return self.record(Err(TransactionError::InvalidHandle));
+        }
         let shared = Rc::clone(&self.store);
         let Ok(mut store) = shared.try_borrow_mut() else {
             return self.record(Err(TransactionError::InvalidHandle));
@@ -673,11 +686,11 @@ impl EditorView {
         }
         let expected = tx.changes().clone();
         let selection = tx.selection().cloned();
-        let result = self.store.borrow_mut().dispatch_transaction(
-            self.doc,
-            Some(self.key),
-            tx.at_revision(self.revision),
-        );
+        let result = self
+            .store
+            .try_borrow_mut()
+            .map_err(|_| TransactionError::InvalidHandle)?
+            .dispatch_transaction(self.doc, Some(self.key), tx.at_revision(self.revision));
         if let Ok(outcome) = &result {
             self.reflect_submission(outcome, &expected, selection, mapping)?;
         }
@@ -730,10 +743,6 @@ impl EditorView {
             TransactionOutcome::Unchanged => expected.is_empty(),
             _ => false,
         };
-        // The store binds approval to this immutable proposal's canonical
-        // changes, selection generation and base revision. Retain evidence
-        // only if those proposed changes and selection equal our own plan.
-        let write = self.input.write.take().filter(|_| exact);
         let mapping = if exact {
             mapping
         } else {
@@ -747,9 +756,10 @@ impl EditorView {
                 _ => true,
             };
         if let TransactionOutcome::Proposed(p) = outcome {
+            self.track_proposal(p.proposal_id());
             self.synchronize();
             let transition = self.ide.transition.take();
-            if write.is_none() && transition.is_none() && matches!(mapping, EditMapping::Ordinary) {
+            if transition.is_none() && matches!(mapping, EditMapping::Ordinary) {
                 return Ok(());
             }
             // Bound both halves of the continuation. Supersede the oldest live proposal.
@@ -764,7 +774,6 @@ impl EditorView {
             self.ide.pending.insert(
                 p.proposal_id(),
                 Pending {
-                    write,
                     attachment: self.input.session,
                     transition: transition.filter(|_| compatible),
                     generations,
@@ -774,15 +783,6 @@ impl EditorView {
             );
         } else {
             self.reflect_outcome(outcome, mapping)?;
-            if let Some(write) = write
-                && matches!(
-                    outcome,
-                    TransactionOutcome::Committed(_)
-                        | TransactionOutcome::CommittedWithFollowUpError { .. }
-                )
-            {
-                self.publish_input(write);
-            }
             if let Some(t) = self.ide.transition.take()
                 && compatible
                 && selection.as_ref() == Some(&self.selection)
@@ -800,7 +800,9 @@ impl EditorView {
         group: HistoryGroupKind,
         mapping: EditMapping,
     ) -> Result<bool, TransactionError> {
-        self.cancel_preedit();
+        if self.input.ime_preedit.is_some() {
+            self.ime_set_preedit(None)?;
+        }
         self.flush_selection()?;
         if changes.is_empty() {
             let changed = self.selection != selection;
@@ -882,8 +884,14 @@ impl EditorView {
                 .store
                 .borrow_mut()
                 .execute_command(view.key, command, time_ms)?;
-            Ok(view.finish(outcome, EditMapping::History)?
-                || view.input.selection_gen != previous_generation)
+            let changed = view.finish(outcome, EditMapping::History)?
+                || view.input.selection_gen != previous_generation;
+            // A history command can supersede a native write before the next frame.
+            // Keep its already-published input window in step with the store.
+            if changed && view.input.pending.is_some() {
+                view.refresh_input();
+            }
+            Ok(changed)
         })
     }
     /// Undo the latest history group.
@@ -1151,7 +1159,9 @@ impl EditorView {
         time: u64,
     ) -> Result<bool, TransactionError> {
         let count = self.selection.len();
-        if self.input.recording.is_none()
+        // Keep logical sites separate until policy has seen each selection.
+        // Adjacent replacements can coalesce in the canonical change set.
+        if count == 1
             && self.before_input_hook.is_none()
             && self.within_expanded_byte_budget(count.checked_mul(text.len()))
             && !self.ide.snippet.active()
@@ -1232,7 +1242,6 @@ impl EditorView {
                 .unwrap_or(0)
         };
         let selection = SelectionSet::from_ranges(carets, primary, &next);
-        self.input.write = self.plan_input(ranges, texts, primary);
         let handled = self.submit(
             &changes,
             selection,
@@ -1258,7 +1267,7 @@ impl EditorView {
             self.restore_preedit();
         }
     }
-    fn restore_preedit(&mut self) {
+    pub(super) fn restore_preedit(&mut self) {
         self.input.linked.clear();
         if let Some(pre) = self.input.ime_preedit.take() {
             let line = self.rope.byte_to_line(pre.anchor_byte);
@@ -1279,8 +1288,6 @@ impl EditorView {
         &mut self,
         preedit: Option<ActivePreedit>,
     ) -> Result<(), TransactionError> {
-        self.input.receipt = None;
-        self.last_commit_result = None;
         self.require_attachment()?;
         let Some(pre) = preedit else {
             if self.input.ime_preedit.is_some() {
@@ -1288,7 +1295,10 @@ impl EditorView {
                     .input
                     .generation
                     .ok_or(TransactionError::InvalidComposition)?;
-                let mut store = self.store.borrow_mut();
+                let mut store = self
+                    .store
+                    .try_borrow_mut()
+                    .map_err(|_| TransactionError::InvalidHandle)?;
                 if !store.cancel_composition(self.key, g) {
                     drop(store);
                     self.synchronize();
@@ -1312,7 +1322,6 @@ impl EditorView {
     /// Starts or updates a composition, returning the token for its asynchronous commit.
     /// Empty preedit text keeps the composition live. Use `ime_set_preedit(None)` to cancel.
     pub fn ime_begin_or_update(&mut self, mut pre: ActivePreedit) -> Result<u64, TransactionError> {
-        self.input.receipt = None;
         self.last_commit_result = None;
         self.synchronize();
         self.flush_selection()?;
@@ -1325,12 +1334,9 @@ impl EditorView {
             pre.snapped_range(self.rope(), self.selection().primary())
         };
         pre = pre.with_replace_range(range.clone());
-        let cur_s =
-            fret_core::text::grapheme_floor(&pre.text, pre.cursor_utf8.start.min(pre.text.len()));
-        let cur_e =
-            fret_core::text::grapheme_ceil(&pre.text, pre.cursor_utf8.end.min(pre.text.len()))
-                .max(cur_s);
-        pre.cursor_utf8 = cur_s..cur_e;
+        pre.cursor_utf8 = pre.snapped_cursor();
+        let cur_s = pre.cursor_utf8.start;
+        let cur_e = pre.cursor_utf8.end;
 
         let linked: Vec<_> = if self
             .input
@@ -1352,7 +1358,9 @@ impl EditorView {
             vec![]
         };
         let shared = self.store.clone();
-        let mut store = shared.borrow_mut();
+        let mut store = shared
+            .try_borrow_mut()
+            .map_err(|_| TransactionError::InvalidHandle)?;
         let active = store
             .view(self.key)
             .ok_or(TransactionError::InvalidHandle)?
@@ -1400,12 +1408,10 @@ impl EditorView {
         linked: Vec<Range<DocByte>>,
     ) {
         self.cancel_selection_drag();
-        if self
-            .input
-            .ime_preedit
-            .as_ref()
-            .is_none_or(|old| old.joins_base_break(&self.rope) != pre.joins_base_break(&self.rope))
-        {
+        if self.input.ime_preedit.as_ref().is_none_or(|old| {
+            old.awaiting_commit != pre.awaiting_commit
+                || old.joins_base_break(&self.rope) != pre.joins_base_break(&self.rope)
+        }) {
             if let Some((folds, _)) = self.input.ime_saved_folds.take() {
                 self.work.folds_dirty = true;
                 self.change_folds(|f| *f = folds);
@@ -1414,7 +1420,8 @@ impl EditorView {
             let start =
                 self.rope.byte_to_line(range.start) - usize::from(pre.joins_base_break(&self.rope));
             let end = self.rope.byte_to_line(range.end);
-            if start < end || self.viewport.folds().is_line_hidden(start) {
+            if !pre.awaiting_commit && (start < end || self.viewport.folds().is_line_hidden(start))
+            {
                 let original = self.viewport.folds().clone();
                 self.work.folds_dirty = true;
                 self.change_folds(|folds| {
@@ -1431,12 +1438,11 @@ impl EditorView {
 
         self.input.generation = Some(g);
         self.input.linked = linked;
-        if self
-            .input
-            .ime_preedit
-            .as_ref()
-            .is_none_or(|old| old.replace_range() != pre.replace_range() || old.text != pre.text)
-        {
+        if self.input.ime_preedit.as_ref().is_none_or(|old| {
+            old.replace_range() != pre.replace_range()
+                || old.text != pre.text
+                || old.awaiting_commit != pre.awaiting_commit
+        }) {
             let line = self.rope.byte_to_line(pre.anchor_byte);
             self.work.invalidate_lines(line..=line);
         }
@@ -1463,13 +1469,25 @@ impl EditorView {
         text: &str,
         time_ms: u64,
     ) -> Result<bool, TransactionError> {
-        self.edit_operation(|view| {
-            view.require_attachment()?;
-            if view.input.ime_preedit.is_none() || view.composition_generation() != generation {
-                return Ok(false);
-            }
-            view.ime_commit(text, time_ms)
-        })
+        self.require_attachment()?;
+        if self.has_pending_host_proposals()
+            || self.input.ime_preedit.is_none()
+            || self.composition_generation() != generation
+            || !self
+                .store
+                .borrow()
+                .view(self.key)
+                .is_some_and(|view| self.matches_composition(view.composition()))
+        {
+            return Ok(false);
+        }
+        // Admission must precede synchronization and policy callbacks.
+        drop(
+            self.store
+                .try_borrow_mut()
+                .map_err(|_| TransactionError::InvalidHandle)?,
+        );
+        self.ime_commit(text, time_ms)
     }
 
     /// Commits finalized IME text at the verified preedit replacement anchor (never duplicating
@@ -1542,12 +1560,10 @@ impl EditorView {
             ) else {
                 return view.reject_edit();
             };
-            let primary = ranges
-                .iter()
-                .position(|r| r == &target)
-                .ok_or(TransactionError::InvalidComposition)?;
-            view.input.write = view.plan_input(&ranges, &final_texts, primary);
-            let mut store = view.store.borrow_mut();
+            let mut store = view
+                .store
+                .try_borrow_mut()
+                .map_err(|_| TransactionError::InvalidHandle)?;
             if !view.matches_composition(
                 store
                     .view(view.key)
@@ -1717,7 +1733,7 @@ impl EditorView {
     }
 }
 
-struct RopeInput<'a>(&'a Rope);
+pub(super) struct RopeInput<'a>(pub(super) &'a Rope);
 impl fret_core::text::InputTextContext for RopeInput<'_> {
     fn len_bytes(&self) -> usize {
         self.0.len_bytes()

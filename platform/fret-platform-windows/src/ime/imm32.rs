@@ -6,11 +6,11 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::Ime::{
-    ATTR_TARGET_CONVERTED, ATTR_TARGET_NOTCONVERTED, CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT,
-    COMPOSITIONFORM, CPS_CANCEL, CPS_COMPLETE, GCS_COMPATTR, GCS_COMPSTR, GCS_CURSORPOS,
-    GCS_RESULTSTR, HIMC, IACE_DEFAULT, IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW,
-    ImmAssociateContextEx, ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME,
-    ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow, NI_COMPOSITIONSTR,
+    CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM, CPS_CANCEL, CPS_COMPLETE,
+    GCS_COMPATTR, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC, IACE_DEFAULT,
+    IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW, ImmAssociateContextEx,
+    ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME, ImmReleaseContext,
+    ImmSetCandidateWindow, ImmSetCompositionWindow, NI_COMPOSITIONSTR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -57,8 +57,8 @@ struct WindowState {
     composition_revision: Cell<u64>,
     caret: Cell<Option<POINT>>,
     positioning: Cell<bool>,
-    stamp: Cell<super::store::Stamp>,
-    events: RefCell<VecDeque<(super::store::Stamp, Win32ImeEvent)>>,
+    stamp: Cell<super::Stamp>,
+    events: RefCell<VecDeque<(super::Stamp, Win32ImeEvent)>>,
 }
 
 impl Imm32 {
@@ -191,13 +191,14 @@ impl Imm32 {
         self.state.position_caret()
     }
 
-    pub(super) fn set_stamp(&self, stamp: super::store::Stamp) {
+    pub(super) fn set_stamp(&self, stamp: super::Stamp) {
         self.state.stamp.set(stamp);
     }
-    pub(super) fn pop_event(&self) -> Option<Win32ImeEvent> {
+    #[cfg(test)]
+    fn pop_event(&self) -> Option<Win32ImeEvent> {
         self.pop_stamped().map(|(_, event)| event)
     }
-    pub(super) fn pop_stamped(&self) -> Option<(super::store::Stamp, Win32ImeEvent)> {
+    pub(super) fn pop_stamped(&self) -> Option<(super::Stamp, Win32ImeEvent)> {
         self.state.events.borrow_mut().pop_front()
     }
 }
@@ -325,8 +326,7 @@ impl WindowState {
         if flags == 0 {
             self.enqueue([Win32ImeEvent::Preedit {
                 text: String::new(),
-                selection_utf8: None,
-                replacement_utf16: None,
+                selection_utf16: None,
                 clauses: Vec::new(),
             }]);
             return;
@@ -409,7 +409,7 @@ unsafe extern "system" fn subclass_proc(
             state.remove_subclass();
         } else if state.activation.get() != Activation::Inactive {
             // winit gates IME events on capabilities set via its own IME request API.
-            // The fallback owns composition and leaves the native candidate UI available.
+            // IMM32 owns composition and leaves the native candidate UI available.
             match message {
                 WM_IME_STARTCOMPOSITION => state.start_composition(),
                 WM_IME_COMPOSITION => {
@@ -484,22 +484,15 @@ impl Context<'_> {
     fn preedit(&self) -> Option<Win32ImeEvent> {
         let text = self.text(GCS_COMPSTR)?;
         let attributes = self.attributes();
-        let selection_utf8 = attributes
-            .as_deref()
-            .and_then(|attributes| targeted_range(&text, attributes))
-            .or_else(|| {
-                let cursor = self.query(GCS_CURSORPOS, &mut [])?;
-                let byte = utf16_to_utf8_offset(&text, cursor);
-                Some((byte, byte))
-            });
+        let clauses = super::attribute_clauses(&text, attributes.as_deref().unwrap_or_default());
+        let selection_utf16 = targeted_range(&clauses).or_else(|| {
+            let cursor = self.query(GCS_CURSORPOS, &mut [])?;
+            Some([cursor_utf16(&text, cursor); 2])
+        });
         Some(Win32ImeEvent::Preedit {
-            clauses: super::store::attribute_clauses(
-                &text,
-                attributes.as_deref().unwrap_or_default(),
-            ),
+            clauses,
             text,
-            selection_utf8,
-            replacement_utf16: None,
+            selection_utf16,
         })
     }
 
@@ -559,41 +552,30 @@ impl Drop for Context<'_> {
     }
 }
 
-fn targeted_range(text: &str, attributes: &[u8]) -> Option<(usize, usize)> {
-    let mut start = None;
-    let mut unit = 0;
-    for (byte, character) in text.char_indices() {
-        let Some(&attribute) = attributes.get(unit) else {
-            break;
-        };
-        let targeted = matches!(
-            u32::from(attribute),
-            ATTR_TARGET_CONVERTED | ATTR_TARGET_NOTCONVERTED
-        );
-        match (start, targeted) {
-            (None, true) => start = Some(byte),
-            (Some(start), false) => return Some((start, byte)),
-            _ => {}
-        }
-        unit += character.len_utf16();
-    }
-    start.map(|start| (start, text.len()))
+fn targeted_range(clauses: &[super::Clause]) -> Option<[usize; 2]> {
+    clauses.iter().find_map(|(range, style)| {
+        (*style == super::PreeditClauseStyle::TargetSelected).then_some([range.start, range.end])
+    })
 }
 
-fn utf16_to_utf8_offset(text: &str, mut units: usize) -> usize {
-    for (byte, character) in text.char_indices() {
-        if units < character.len_utf16() {
-            return byte;
+fn cursor_utf16(text: &str, cursor: usize) -> usize {
+    let mut offset = 0;
+    for ch in text.chars() {
+        if offset + ch.len_utf16() > cursor {
+            break;
         }
-        units -= character.len_utf16();
+        offset += ch.len_utf16();
     }
-    text.len()
+    offset
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::Input::Ime::{ImmGetCandidateWindow, ImmGetCompositionWindow};
+    use windows::Win32::UI::Input::Ime::{
+        ATTR_TARGET_CONVERTED, ATTR_TARGET_NOTCONVERTED, ImmGetCandidateWindow,
+        ImmGetCompositionWindow,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, IsWindow, SendMessageW, WS_POPUP,
     };
@@ -611,21 +593,23 @@ mod tests {
     #[test]
     fn preedit_offsets_respect_surrogate_pairs() {
         let preedit = "a😀界";
+        let target =
+            |attrs: &[u8]| targeted_range(&super::super::attribute_clauses(preedit, attrs));
         let attrs = [
             0,
             ATTR_TARGET_CONVERTED as u8,
             ATTR_TARGET_CONVERTED as u8,
             0,
         ];
-        assert_eq!(targeted_range(preedit, &attrs), Some((1, 5)));
+        assert_eq!(target(&attrs), Some([1, 3]));
         assert_eq!(
-            targeted_range(preedit, &[0, 0, 0, ATTR_TARGET_NOTCONVERTED as u8]),
-            Some((5, 8))
+            target(&[0, 0, 0, ATTR_TARGET_NOTCONVERTED as u8]),
+            Some([3, 4])
         );
-        assert_eq!(targeted_range(preedit, &[0; 4]), None);
-        assert_eq!(utf16_to_utf8_offset(preedit, 2), 1);
-        assert_eq!(utf16_to_utf8_offset(preedit, 3), 5);
-        assert_eq!(utf16_to_utf8_offset(preedit, 30), 8);
+        assert_eq!(target(&[0; 4]), None);
+        assert_eq!(cursor_utf16(preedit, 2), 1);
+        assert_eq!(cursor_utf16(preedit, 3), 3);
+        assert_eq!(cursor_utf16(preedit, 30), 4);
     }
 
     #[test]
@@ -637,11 +621,10 @@ mod tests {
         assert_eq!(ime.pop_event(), Some(Win32ImeEvent::Enabled));
         let event = |selection| Win32ImeEvent::Preedit {
             text: "abc".into(),
-            selection_utf8: Some(selection),
-            replacement_utf16: None,
+            selection_utf16: Some(selection),
             clauses: Vec::new(),
         };
-        for (flags, selection) in [(GCS_CURSORPOS.0, (1, 1)), (GCS_COMPATTR.0, (1, 3))] {
+        for (flags, selection) in [(GCS_CURSORPOS.0, [1, 1]), (GCS_COMPATTR.0, [1, 3])] {
             ime.state.read_composition(flags, |_, refresh| {
                 Some((None, refresh.then(|| event(selection))))
             });
@@ -649,7 +632,7 @@ mod tests {
         }
         ime.state.read_composition(GCS_CURSORPOS.0, |_, refresh| {
             ime.state.advance_composition();
-            Some((None, refresh.then(|| event((0, 0)))))
+            Some((None, refresh.then(|| event([0, 0]))))
         });
         assert_eq!(ime.pop_event(), None);
     }
@@ -716,8 +699,7 @@ mod tests {
             ime.pop_event(),
             Some(Win32ImeEvent::Preedit {
                 text: String::new(),
-                selection_utf8: None,
-                replacement_utf16: None,
+                selection_utf16: None,
                 clauses: Vec::new(),
             })
         );

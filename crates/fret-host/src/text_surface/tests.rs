@@ -7,11 +7,19 @@ struct Target {
     protected: bool,
     projection_readonly: bool,
     meta_readonly: bool,
+    defer_cancel: bool,
     windowed: bool,
     requests: Vec<TextInputRequest>,
     selection: Option<TextA11ySelection>,
 }
 impl TextInputTarget for Target {
+    fn has_composition(&self) -> bool {
+        matches!(
+            self.requests.last(),
+            Some(TextInputRequest::SetMarkedText { .. } | TextInputRequest::ClearMarkedText { .. })
+        )
+    }
+
     fn input_projection(&self) -> TextInputProjection {
         let caret = Rect::new(10., 8., 1., 16.);
         if self.protected {
@@ -31,6 +39,7 @@ impl TextInputTarget for Target {
                 8,
             )
             .unwrap()
+            .with_document_coverage(!self.windowed)
             .with_capabilities(true, self.projection_readonly)
             .with_geometry(caret, None, false),
         )
@@ -49,6 +58,9 @@ impl TextInputTarget for Target {
         request: TextInputRequest,
     ) -> Result<TextInputOutcome, TextInputError> {
         request.validate_stamp(self.stamp)?;
+        if self.defer_cancel && matches!(request, TextInputRequest::CancelComposition { .. }) {
+            return Ok(TextInputOutcome::Unchanged);
+        }
         self.requests.push(request);
         Ok(TextInputOutcome::Applied)
     }
@@ -125,13 +137,27 @@ fn directed_window_ime_discard_and_seat_retirement() {
             ..
         })
     ));
+    let clear = InputEvent::ImePreedit {
+        text: Default::default(),
+        selection_utf16: None,
+    };
+    bridge.route(&mut ui, &clear, &mut response, &mut target);
+    assert!(
+        matches!(target.requests.last(),Some(TextInputRequest::ClearMarkedText{expected:s}) if *s==expected)
+    );
     ui.request_custom_ime_discard(bridge.node());
     ui.request_custom_ime_discard(bridge.node());
+    target.defer_cancel = true;
+    bridge.sync_ime(&mut ui, &mut target, scroll);
+    assert!(target.has_composition());
+    assert!(ui.custom_ime().is_none());
+    target.defer_cancel = false;
     bridge.sync_ime(&mut ui, &mut target, scroll);
     assert!(matches!(
         target.requests.last(),
         Some(TextInputRequest::CancelComposition { .. })
     ));
+    ui.tree.sample_frame_time(42);
     let plain = InputEvent::TextCommit("a\r\n🚀".into());
     assert!(matches!(
         bridge.route(&mut ui, &plain, &mut response, &mut target),
@@ -139,7 +165,7 @@ fn directed_window_ime_discard_and_seat_retirement() {
     ));
     assert!(matches!(
         target.requests.last(),
-        Some(TextInputRequest::InsertText { expected: stamp, text })
+        Some(TextInputRequest::TypeText { expected: stamp, text, time_ns: 42 })
             if *stamp == expected && text.as_str() == "a\n🚀"
     ));
     let delete = TextInputRequest::DeleteSurrounding {
@@ -332,10 +358,31 @@ fn nested_wheel_bubbles_clamped_axes_and_teardown_retires_publications() {
     );
     assert!(ui.custom_ime().is_none());
     assert!(!accessibility.retain_custom_text(&ui.tree, node, &target));
-    assert!(matches!(
-        target.requests.last(),
-        Some(TextInputRequest::CancelComposition { .. })
-    ));
+    assert!(target.requests.is_empty());
+}
+
+#[test]
+fn blur_and_detach_only_cancel_a_live_mark_once() {
+    for blur in [true, false] {
+        let (mut ui, mut bridge, mut target) = setup();
+        let expected = target.stamp;
+        let mark = InputEvent::ImePreedit {
+            text: "ni".into(),
+            selection_utf16: None,
+        };
+        bridge.sync_ime(&mut ui, &mut target, (0., 0.));
+        bridge.route(&mut ui, &mark, &mut InputResponse::default(), &mut target);
+        assert!(target.has_composition());
+        if blur {
+            ui.tree.set_focus(None);
+            bridge.sync_focus(&mut ui.tree, ui.root, &mut target);
+            assert!(!target.has_composition());
+        }
+        bridge.detach(&mut ui.tree, &mut target);
+        assert!(
+            matches!(target.requests.as_slice(), [TextInputRequest::SetMarkedText { .. }, TextInputRequest::CancelComposition {expected:s}] if *s == expected)
+        );
+    }
 }
 
 #[test]
@@ -712,9 +759,7 @@ fn snippet_projection_tracks_preedit_unmark_cancel_and_direct_insert() {
         v.prepare_frame(Rect::new(0., 0., 380., 100.), &mut cache);
         b.sync_ime(ui, v, (0., 0.));
         let s = ui.custom_ime().unwrap();
-        assert_eq!(s.linked_targets, v.snippet_active());
-        assert!(!s.multi_cursor);
-        s.input_stamp().unwrap()
+        s.input_stamp()
     };
     for cancel in [true, false] {
         sync(&mut ui, &mut bridge, &mut v);
@@ -816,16 +861,13 @@ fn linked_editor_bridge_replays_primary_on_either_side_and_host_decisions() {
         settle(&mut v, true);
         bridge.sync_focus(&mut ui.tree, root, &mut v);
         let mut cache = TextLayoutCache::default();
-        let mut sync = |ui: &mut HostedSurface,
-                        b: &mut TextSurfaceHostBridge,
-                        v: &mut EditorView| {
-            v.prepare_frame(Rect::new(0., 0., 380., 100.), &mut cache);
-            b.sync_ime(ui, v, (0., 0.));
-            assert!(
-                matches!(v.input_projection(), TextInputProjection::Public(p) if p.has_linked_targets())
-            );
-            assert!(ui.custom_ime().is_some());
-        };
+        let mut sync =
+            |ui: &mut HostedSurface, b: &mut TextSurfaceHostBridge, v: &mut EditorView| {
+                v.prepare_frame(Rect::new(0., 0., 380., 100.), &mut cache);
+                b.sync_ime(ui, v, (0., 0.));
+                assert!(v.snippet_active());
+                assert!(ui.custom_ime().is_some());
+            };
         sync(&mut ui, &mut bridge, &mut v);
         for mode in 0..3 {
             for event in [
@@ -902,8 +944,7 @@ fn multi_cursor_mode_does_not_grant_linked_commit_authority() {
     v.prepare_frame(Rect::new(0., 0., 380., 100.), &mut cache);
     bridge.sync_ime(&mut ui, &mut v, (0., 0.));
     let s = ui.custom_ime().unwrap();
-    assert!(s.multi_cursor && !s.linked_targets);
-    let expected = s.input_stamp().unwrap();
+    let expected = s.input_stamp();
     v.apply_input(TextInputRequest::InsertText {
         expected,
         text: "ab".into(),
@@ -912,11 +953,11 @@ fn multi_cursor_mode_does_not_grant_linked_commit_authority() {
     v.prepare_frame(Rect::new(0., 0., 380., 100.), &mut cache);
     bridge.sync_ime(&mut ui, &mut v, (0., 0.));
     let s = ui.custom_ime().unwrap();
-    assert!(!s.last_receipt.as_ref().unwrap().linked_mirrors());
-    let current = s.input_stamp().unwrap();
+    assert_eq!(s.surrounding_text(), "abx");
+    let current = s.input_stamp();
     assert!(v.type_text(expected, "stale", 0).is_err());
     bridge.sync_ime(&mut ui, &mut v, (0., 0.));
-    assert!(ui.custom_ime().unwrap().last_receipt.is_none());
+    assert_eq!(ui.custom_ime().unwrap().input_stamp(), current);
     v.apply_input(TextInputRequest::SetSelection {
         expected_target: current.target,
         expected_content: current.content,
@@ -924,7 +965,6 @@ fn multi_cursor_mode_does_not_grant_linked_commit_authority() {
     })
     .unwrap();
     assert_eq!(v.selection().primary(), SelectionRange::new(0, 2));
-    assert!(v.last_commit_receipt().is_none());
     v.set_selection(SelectionSet::from_ranges(
         [SelectionRange::caret(0), SelectionRange::caret(3)],
         1,
@@ -932,14 +972,12 @@ fn multi_cursor_mode_does_not_grant_linked_commit_authority() {
     ));
     v.prepare_frame(Rect::new(0., 0., 380., 100.), &mut cache);
     v.type_text(v.input_status().stamp(), "🚀", 1).unwrap();
-    let r = v.last_commit_receipt().unwrap();
-    assert!(r.linked_mirrors());
-    assert_eq!(r.prefix_delta_utf16(), 2);
-    assert_eq!(r.post_primary_selection_utf16(), [7, 7]);
+    assert_eq!(v.rope(), "🚀abx🚀");
+    assert_eq!(v.selection().primary().head, v.rope().len_bytes());
 }
 
 #[test]
-fn continuous_scroll_shares_large_commit_text_without_allocating_receipt_copies() {
+fn continuous_scroll_limits_publications_to_a_bounded_window() {
     let (mut ui, mut bridge, _) = setup();
     let mut view = fret_editor::EditorView::default();
     view.attach_input(TextTargetStamp::new(
@@ -953,8 +991,7 @@ fn continuous_scroll_shares_large_commit_text_without_allocating_receipt_copies(
     let value = "a".repeat(1 << 20);
     view.type_text(view.input_status().stamp(), &value, 0)
         .unwrap();
-    let receipt = view.last_commit_receipt().unwrap();
-    assert_eq!(receipt.inserted_text(), value);
+    assert_eq!(view.rope().len_bytes(), value.len());
     for step in 1..=12 {
         let scroll = (step as f64 * 8., 0.);
         view.set_scroll(scroll.0, scroll.1);
@@ -962,18 +999,227 @@ fn continuous_scroll_shares_large_commit_text_without_allocating_receipt_copies(
         let work = allocation_counter::measure(|| bridge.sync_ime(&mut ui, &mut view, scroll));
         // Projection and geometry may allocate bounded windows, independently of the commit.
         assert!(work.bytes_total < 256 * 1024, "{work:?}");
-        let published = ui.custom_ime().unwrap().last_receipt.as_ref().unwrap();
-        assert!(std::ptr::eq(
-            receipt.inserted_text(),
-            published.inserted_text()
-        ));
-        assert_eq!(
-            allocation_counter::measure(|| {
-                std::hint::black_box(view.last_commit_receipt().unwrap());
-                std::hint::black_box(published.clone());
+        let published = ui.custom_ime().unwrap();
+        assert!(published.surrounding_text().len() < value.len());
+        assert_eq!(published.projection.selection_bytes(), [value.len(); 2]);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn unavailable_discard_retries_only_for_the_same_attachment() {
+    use fret_editor::{EditorView, SettlementMode, SharedEditorStore};
+    for migrate in [false, true] {
+        let (mut ui, mut bridge, target) = setup();
+        let store = SharedEditorStore::default();
+        let doc = store
+            .borrow_mut()
+            .open_document("abc", SettlementMode::Standalone);
+        let key = store.borrow_mut().open_view(doc).unwrap();
+        let mut v = EditorView::from_store(store.clone(), key).unwrap();
+        let mut attachment = target.stamp.target;
+        v.attach_input(attachment);
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(ttf_noto_sans::REGULAR);
+        let bounds = Rect::new(0., 0., 240., 80.);
+        v.ime_begin_or_update(fret_editor::ActivePreedit::new(0, "A", 1..1))
+            .unwrap();
+        v.prepare_frame(bounds, &mut cache);
+        v.apply_input(TextInputRequest::ClearMarkedText {
+            expected: v.input_status().stamp(),
+        })
+        .unwrap();
+        bridge.sync_ime(&mut ui, &mut v, (0., 0.));
+        let epoch = bridge.epoch;
+        let stamp = ui.custom_ime().unwrap().input_stamp();
+        let write = store.borrow_mut();
+        bridge.sync_ime(&mut ui, &mut v, (0., 0.));
+        assert!(ui.custom_ime().is_none());
+        drop(write);
+        bridge.sync_ime(&mut ui, &mut v, (0., 0.));
+        assert_eq!(ui.custom_ime().unwrap().input_stamp(), stamp);
+        assert_eq!(bridge.epoch, epoch);
+        ui.request_custom_ime_discard(bridge.node());
+        let write = store.borrow_mut();
+        bridge.sync_ime(&mut ui, &mut v, (0., 0.));
+        assert_eq!(bridge.epoch, epoch);
+        assert!(ui.custom_ime().is_none());
+        assert!(v.has_composition());
+        drop(write);
+        let read = store.borrow();
+        for _ in 0..3 {
+            bridge.sync_ime(&mut ui, &mut v, (0., 0.));
+            assert!(v.has_composition());
+            assert!(ui.custom_ime().is_none());
+        }
+        drop(read);
+        if migrate {
+            attachment.session_gen += 1;
+            v.attach_input(attachment);
+            v.ime_begin_or_update(fret_editor::ActivePreedit::new(0, "B", 1..1))
+                .unwrap();
+            v.prepare_frame(bounds, &mut cache);
+        }
+        bridge.sync_ime(&mut ui, &mut v, (0., 0.));
+        assert_eq!(v.has_composition(), migrate);
+        assert_eq!(ui.custom_ime().unwrap().is_composing(), migrate);
+        assert_eq!(v.rope(), "abc");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn deferred_discard_never_retargets_a_new_mark_on_the_same_attachment() {
+    let (mut ui, mut bridge, target) = setup();
+    let mut v = fret_editor::EditorView::from_text("x");
+    v.attach_input(target.stamp.target);
+    for text in ["A", "B"] {
+        let s = v.input_status().stamp();
+        v.apply_input(TextInputRequest::SetMarkedText {
+            expected_target: s.target,
+            expected_content: s.content,
+            expected_composition: s.composition,
+            replace_range_utf16: None,
+            text: text.into(),
+            relative_selection_utf16: [1, 1],
+            clauses: vec![],
+        })
+        .unwrap();
+        bridge.sync_ime(&mut ui, &mut v, (0., 0.));
+        if text == "A" {
+            ui.request_custom_ime_discard(bridge.node());
+            v.apply_input(TextInputRequest::CancelComposition {
+                expected: v.input_status().stamp(),
             })
-            .bytes_total,
-            0
+            .unwrap();
+        }
+    }
+    assert_eq!(v.active_preedit().unwrap().text, "B");
+    assert!(ui.custom_ime().unwrap().is_composing());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn proposal_survives_competing_writes_and_blur_until_store_veto() {
+    use fret_editor::{
+        EditorStore, EditorView, HostSettlementDecision, SettlementMode, TransactionOutcome,
+    };
+    use std::{cell::RefCell, rc::Rc};
+    for multi in [false, true] {
+        let (mut ui, mut bridge, target) = setup();
+        bridge.set_multi_cursor(multi);
+        let mut store = EditorStore::new();
+        let doc = store.open_document("base", SettlementMode::HostSettled);
+        let key = store.open_view(doc).unwrap();
+        let store = Rc::new(RefCell::new(store));
+        let mut v = EditorView::from_store(store.clone(), key).unwrap();
+        v.attach_input(target.stamp.target);
+        let s = v.input_status().stamp();
+        bridge
+            .apply_input(
+                &mut v,
+                TextInputRequest::SetMarkedText {
+                    expected_target: s.target,
+                    expected_content: s.content,
+                    expected_composition: s.composition,
+                    replace_range_utf16: None,
+                    text: "ni".into(),
+                    relative_selection_utf16: [2, 2],
+                    clauses: vec![],
+                },
+            )
+            .unwrap();
+        let expected = v.input_status().stamp();
+        assert_eq!(
+            bridge.apply_input(
+                &mut v,
+                TextInputRequest::CommitComposition {
+                    expected,
+                    text: "你".into()
+                }
+            ),
+            Ok(TextInputOutcome::Pending)
         );
+        bridge.sync_ime(&mut ui, &mut v, (0., 0.));
+        assert!(ui.custom_ime().unwrap().pending);
+        let stamp = v.input_status().stamp();
+        for event in [
+            InputEvent::TextCommit("q".into()),
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Character("q".into()), Default::default()),
+                repeat: false,
+            },
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(
+                    KeyCode::Character("v".into()),
+                    fret_core::Modifiers {
+                        ctrl: true,
+                        ..Default::default()
+                    },
+                ),
+                repeat: false,
+            },
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Backspace, Default::default()),
+                repeat: false,
+            },
+        ] {
+            bridge.observe_pre_dispatch(&ui.tree, &event);
+            let mut response = InputResponse::default();
+            assert!(
+                bridge
+                    .route(&mut ui, &event, &mut response, &mut v)
+                    .is_none()
+            );
+            assert!(!response.accepts_text);
+        }
+        let expected_action_incarnation = v.a11y_meta().action_incarnation();
+        for action in [
+            TextA11yAction::ReplaceSelectedText {
+                expected_action_incarnation,
+                text: "x".into(),
+            },
+            TextA11yAction::SetValue {
+                expected_action_incarnation,
+                text: "x".into(),
+            },
+            TextA11yAction::SetSelection {
+                expected_action_incarnation,
+                selection: TextA11ySelection::new((1, 0), (1, 1)),
+            },
+        ] {
+            assert_eq!(
+                bridge.accessibility(&mut v, action.clone()),
+                Err(TextInputError::Rejected)
+            );
+            assert_eq!(v.apply_a11y_action(action), Err(TextInputError::Rejected));
+        }
+        assert!(v.type_text(stamp, "x", 1).is_err());
+        assert!(v.type_text(expected, "stale", 1).is_err());
+        assert_eq!(
+            v.apply_input(TextInputRequest::CancelComposition { expected: stamp }),
+            Ok(TextInputOutcome::Unchanged)
+        );
+        assert_eq!(v.input_status().stamp(), stamp);
+        assert_eq!(v.document().unwrap().proposals().count(), 1);
+        ui.tree.set_focus(None);
+        bridge.sync_focus(&mut ui.tree, ui.root, &mut v);
+        bridge.sync_ime(&mut ui, &mut v, (0., 0.));
+        let Some(Ok(TransactionOutcome::Proposed(p))) = v.take_last_commit_result() else {
+            panic!("lost proposal on blur")
+        };
+        ui.tree.set_focus(Some(bridge.node()));
+        bridge.sync_focus(&mut ui.tree, ui.root, &mut v);
+        bridge.sync_ime(&mut ui, &mut v, (0., 0.));
+        assert!(ui.custom_ime().unwrap().pending);
+        store
+            .borrow_mut()
+            .settle_host_proposal(p.proposal_id(), HostSettlementDecision::Rejected)
+            .unwrap();
+        assert!(!v.has_pending_input());
+        bridge.sync_ime(&mut ui, &mut v, (0., 0.));
+        assert!(!ui.custom_ime().unwrap().pending);
+        assert_eq!(v.revision(), stamp.content.doc_rev);
+        assert_eq!(v.type_text(stamp, "q", 2), Ok(TextInputOutcome::Pending));
     }
 }

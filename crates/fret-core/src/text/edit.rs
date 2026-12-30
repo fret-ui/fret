@@ -39,6 +39,7 @@ impl TextDocument {
                 "content revision exhausted"
             );
             self.content_revision += 1;
+            self.committed_revision = self.content_revision;
         }
         self.selection = selection;
     }
@@ -79,6 +80,8 @@ impl TextEditState {
                 draft,
                 revision: DocRevision(identity),
                 content_revision: 0,
+                committed_revision: 0,
+                composition_generation: 0,
                 composition: None,
                 history: Default::default(),
                 share_source,
@@ -192,6 +195,14 @@ impl TextEditState {
         pub(super) fn reset_reveal(&mut self) -> () = { self.viewport.last_reveal = None; };
         /// Increases when the draft's bytes change.
         pub fn content_revision(&self) -> u64 = self.document.content_revision;
+        /// Revision of the committed source, excluding provisional mark updates.
+        pub fn committed_revision(&self) -> u64 = self.document.committed_revision;
+        /// Identity of the current editing session.
+        pub fn session_incarnation(&self) -> u64 = self.session_incarnation;
+        /// Last change to composition ownership or marked text.
+        pub fn composition_generation(&self) -> u64 = self.document.composition_generation;
+        /// Directed UTF-8 anchor and focus in the draft.
+        pub fn selection_bytes(&self) -> [usize; 2] = self.document.selection.bytes;
         /// Identifies the current document transaction, including selection and composition changes.
         pub fn doc_revision(&self) -> DocRevision = self.document.revision;
         /// Identifies the current editor within the retained node slot.
@@ -1364,14 +1375,10 @@ impl UiTree {
             };
             changed
         } else {
-            if reason == ChangeReason::ImeCommit
-                && edit.pending_ime_range().as_ref() != Some(&range)
-            {
-                return false;
-            }
             edit.replace_recorded(range, text, kind, time_ns, selection)
         };
         if reason == ChangeReason::ImeCommit {
+            edit.document.composition_generation = edit.doc_revision().0;
             edit.ime_commit = ImeCommitState::Idle;
         } else {
             edit.retire_pending_ime();

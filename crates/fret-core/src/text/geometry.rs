@@ -464,7 +464,12 @@ pub(super) struct EditGeometry {
     pub(super) editor_vertical: Option<[f32; 2]>,
 }
 
-pub(super) struct EditorView {
+/// Immutable shaped editor layout captured at the host layout boundary.
+/// Queries revalidate the editor and transform without borrowing the shaping cache.
+pub struct PreparedTextGeometry {
+    pub(super) node: NodeId,
+    pub(super) revision: super::DocRevision,
+    pub(super) stamp: super::TextGeometryStamp,
     pub(super) geometry: EditGeometry,
     pub(super) content: Rect,
     pub(super) origin: [f32; 2],

@@ -465,6 +465,22 @@ impl HostSession {
         }
     }
 
+    pub(in crate::session) fn ime_input_denied(&self, id: HostWindowId) -> bool {
+        #[cfg(feature = "external-driver")]
+        if self.driver_denies_input(id) {
+            return true;
+        }
+        !self.popup_route_is_live(id)
+            || id == HostWindowId::PRIMARY
+                && self
+                    .dock
+                    .as_ref()
+                    .is_some_and(|dock| dock.input.focused_splitter().is_some())
+    }
+    pub(in crate::session) fn ime_blocked(&mut self, id: HostWindowId) -> bool {
+        self.ime_input_denied(id) || self.modal_blocks_target(id, None)
+    }
+
     pub(super) fn modal_blocks_target(
         &mut self,
         id: HostWindowId,
@@ -1744,7 +1760,7 @@ impl<A: HostApp> Driver<A> {
                     .and_then(|window| window.active)
                     .unwrap_or(SurfaceId::ROOT);
                 if self.session.surfaces.get(&active).is_some_and(|(ui, _)| {
-                    ui.tree.active_ime_editors().next().is_some()
+                    ui.has_active_ime()
                         || ui.tree.layers().paint_order().any(|layer| {
                             matches!(
                                 layer.kind,
@@ -1855,8 +1871,6 @@ impl<A: HostApp> Driver<A> {
     }
 
     pub(super) fn handle_host_event(&mut self, event_loop: &dyn ActiveEventLoop, event: HostEvent) {
-        #[cfg(target_os = "windows")]
-        let _ime_busy = fret_platform_windows::defer_ime_locks();
         self.flush_mouse_motion(event_loop);
         match event {
             // Activation is synchronous. Refresh app-owned chrome after the notification
@@ -2138,8 +2152,6 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
     ) {
         #[cfg(target_os = "windows")]
         self.drain_all_windows_ime(event_loop);
-        #[cfg(target_os = "windows")]
-        let _ime_busy = fret_platform_windows::defer_ime_locks();
         self.route_device_event(event_loop, device, event);
     }
 
@@ -2155,8 +2167,6 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
         }
         #[cfg(target_os = "windows")]
         self.drain_all_windows_ime(event_loop);
-        #[cfg(target_os = "windows")]
-        let ime_busy = fret_platform_windows::defer_ime_locks();
         self.refresh_popup_work_areas(event_loop, Instant::now());
         let gamepad_poll = self.poll_gamepads(event_loop);
         // Native viewport placement can change without invalidating the presented frame.
@@ -2168,8 +2178,6 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
                 Err(error) => self.app.on_error(HostWindowId::PRIMARY, &error.to_string()),
             }
         }
-        #[cfg(target_os = "windows")]
-        drop(ime_busy);
         self.wait(event_loop);
         if self
             .session

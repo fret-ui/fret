@@ -1506,3 +1506,293 @@ fn late_foreground_occlusion_is_a_contract_violation() {
     v.add_layer(Late(0.));
     v.prepare_frame(bounds(), &mut TextLayoutCache::with_bundled_fonts());
 }
+
+#[test]
+fn generation_commit_admits_the_store_before_running_policy() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let (store, mut v) = shared_drag_view();
+    let generation = v
+        .ime_begin_or_update(ActivePreedit::new(0, "ab", 1..1))
+        .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    v.set_before_input_hook(move |_| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        fret_core::text::BeforeInputDecision::Accept
+    });
+    let before = stamp(&v);
+    let doc = v.rope().to_string();
+    let read = store.borrow();
+    assert!(matches!(
+        v.ime_commit_for_generation(generation, "z", 1),
+        Err(TransactionError::InvalidHandle)
+    ));
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert!(v.last_commit_result().is_none());
+    assert_eq!(stamp(&v), before);
+    assert_eq!(v.active_preedit().unwrap().text, "ab");
+    assert_eq!(v.rope(), doc.as_str());
+    drop(read);
+    assert!(v.ime_commit_for_generation(generation, "z", 2).unwrap());
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn surrounding_delete_rejects_merged_graphemes_before_snapping() {
+    for (text, anchor, head, before_bytes, after_bytes) in [
+        ("🇦X🇧", 5, 5, 1, 0),
+        ("\rX\n", 1, 1, 0, 1),
+        ("🇦XY🇧", 5, 5, 1, 1),
+        ("🇦X🇧Y", 9, 5, 1, 1),
+        ("X\rY\n", 2, 1, 1, 1),
+    ] {
+        let mut v = EditorView::from_text(text);
+        v.set_selection(SelectionSet::single(SelectionRange::new(anchor, head)));
+        v.prepare_frame(bounds(), &mut TextLayoutCache::with_bundled_fonts());
+        let s = stamp(&v);
+        let selection = v.selection().clone();
+        v.set_before_input_hook(|_| panic!("invalid seam reached policy"));
+        assert_eq!(
+            v.apply_input(TextInputRequest::DeleteSurrounding {
+                expected_target: s.target,
+                expected_content: s.content,
+                expected_composition: s.composition,
+                before_bytes,
+                after_bytes,
+            }),
+            Err(TextInputError::InvalidBoundary),
+            "{text:?}"
+        );
+        assert_eq!(stamp(&v), s);
+        assert_eq!(v.selection(), &selection);
+        assert_eq!(v.rope(), text);
+    }
+}
+
+#[test]
+fn stamped_writes_require_exclusive_store_before_touching_local_state() {
+    use TextInputRequest::*;
+    let (store, mut v) = shared_drag_view();
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    v.type_text(stamp(&v), "q", 0).unwrap();
+    for marked in [false, true] {
+        if marked {
+            v.ime_begin_or_update(ActivePreedit::new(0, "ab", 1..1))
+                .unwrap();
+        }
+        v.prepare_frame(bounds(), &mut cache);
+        let expected = stamp(&v);
+        let expected_target = expected.target;
+        let expected_content = expected.content;
+        let expected_composition = expected.composition;
+        let selection = v.selection().clone();
+        let read = store.borrow();
+        for request in [
+            SetMarkedText {
+                expected_target,
+                expected_content,
+                expected_composition,
+                replace_range_utf16: None,
+                text: "x".into(),
+                relative_selection_utf16: [1; 2],
+                clauses: vec![],
+            },
+            ClearMarkedText { expected },
+            CancelComposition { expected },
+            UnmarkText { expected },
+            CommitComposition {
+                expected,
+                text: "x".into(),
+            },
+            InsertText {
+                expected,
+                text: "x".into(),
+            },
+            TypeText {
+                expected,
+                text: "x".into(),
+                time_ns: 0,
+            },
+            ReplaceRange {
+                expected_target,
+                expected_content,
+                range_utf16: Utf16Range::new(0, 1),
+                selection_after_utf16: None,
+                text: "x".into(),
+            },
+            DeleteSurrounding {
+                expected_target,
+                expected_content,
+                expected_composition,
+                before_bytes: 0,
+                after_bytes: 1,
+            },
+        ] {
+            assert_eq!(v.apply_input(request), Err(TextInputError::Unavailable));
+            assert_eq!(stamp(&v), expected);
+            assert_eq!(v.selection(), &selection);
+            assert_eq!(v.active_preedit().is_some(), marked);
+            assert_eq!(
+                read.view(v.view_key()).unwrap().composition().is_some(),
+                marked
+            );
+        }
+    }
+}
+
+#[test]
+fn absolute_replacement_maps_current_store_cursors() {
+    let (store, mut v) = shared_drag_view();
+    let s = stamp(&v);
+    let live = SelectionSet::from_ranges(
+        [SelectionRange::caret(1), SelectionRange::caret(8)],
+        0,
+        v.rope(),
+    );
+    store
+        .borrow_mut()
+        .set_selection(v.view_key(), live)
+        .unwrap();
+    v.apply_input(TextInputRequest::ReplaceRange {
+        expected_target: s.target,
+        expected_content: s.content,
+        range_utf16: Utf16Range::new(0, 1),
+        text: "XY".into(),
+        selection_after_utf16: None,
+    })
+    .unwrap();
+    assert_eq!(
+        v.selection().ranges(),
+        [SelectionRange::caret(2), SelectionRange::caret(9)]
+    );
+}
+
+#[test]
+fn native_edits_and_directed_endpoints_reject_partial_clusters() {
+    for (cluster, units, bytes) in [
+        ("a\u{301}", 1, 1),
+        ("👩‍💻", 2, 4),
+        ("🚀", 1, 1),
+        ("\r\n", 1, 1),
+    ] {
+        let mut v = EditorView::from_text(cluster);
+        let s = stamp(&v);
+        for (end, value, directed) in [(units, "", None), (0, cluster, Some([units, 0]))] {
+            assert_eq!(
+                v.apply_input(TextInputRequest::ReplaceRange {
+                    expected_target: s.target,
+                    expected_content: s.content,
+                    range_utf16: Utf16Range::new(0, end),
+                    text: value.into(),
+                    selection_after_utf16: directed
+                }),
+                Err(TextInputError::InvalidBoundary)
+            );
+        }
+        assert_eq!(
+            v.apply_input(TextInputRequest::DeleteSurrounding {
+                expected_target: s.target,
+                expected_content: s.content,
+                expected_composition: s.composition,
+                before_bytes: 0,
+                after_bytes: bytes
+            }),
+            Err(TextInputError::InvalidBoundary)
+        );
+        assert_eq!(v.rope(), cluster);
+    }
+}
+
+#[test]
+fn surrounding_delete_only_filters_deleted_spans() {
+    let mut v = EditorView::from_text("xabcdy");
+    v.set_before_input_policy(fret_core::text::BeforeInputPolicy::charset(
+        fret_core::text::InputCharset::AsciiDigits,
+        fret_core::text::FilterMode::Reject,
+    ));
+    v.set_config(v.config().clone().with(|c| c.max_paste_expanded_bytes = 1));
+    v.set_selection(SelectionSet::single(SelectionRange::new(5, 1)));
+    v.set_before_input_hook(|event| {
+        assert_eq!(event.kind(), BeforeInputKind::DeleteContentBackward);
+        assert_eq!((event.replaced_scalars(), event.data()), (2, ""));
+        fret_core::text::BeforeInputDecision::Accept
+    });
+    v.prepare_frame(bounds(), &mut TextLayoutCache::with_bundled_fonts());
+    let s = stamp(&v);
+    assert_eq!(
+        v.apply_input(TextInputRequest::DeleteSurrounding {
+            expected_target: s.target,
+            expected_content: s.content,
+            expected_composition: s.composition,
+            before_bytes: 1,
+            after_bytes: 1
+        }),
+        Ok(TextInputOutcome::Applied)
+    );
+    assert_eq!(v.rope(), "abcd");
+    assert_eq!(v.selection().primary(), SelectionRange::new(4, 0));
+    assert!(v.undo().unwrap());
+    assert_eq!(v.rope(), "xabcdy");
+}
+
+#[test]
+fn text_coverage_tracks_budget_independently_of_layout() {
+    let v = EditorView::from_text(&"a".repeat(16 * 1024 + 10));
+    assert_eq!(public(&v).window_origin_utf16(), 0);
+    assert!(!public(&v).covers_document());
+    let mut v = EditorView::from_text("abc");
+    assert!(public(&v).clipped());
+    assert!(public(&v).covers_document());
+    v.set_config(
+        v.config()
+            .clone()
+            .with(|c| c.projection.max_window_bytes = 4),
+    );
+    v.apply_input(TextInputRequest::InsertText {
+        expected: stamp(&v),
+        text: "xy".into(),
+    })
+    .unwrap();
+    assert!(!public(&v).covers_document());
+}
+
+#[test]
+fn offscreen_caret_and_truncated_mark_report_independent_coverage() {
+    let mut v = EditorView::from_text(&"line\n".repeat(80));
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    v.prepare_frame(bounds(), &mut cache);
+    v.scroll_by(0., 900.);
+    v.prepare_frame(bounds(), &mut cache);
+    let p = public(&v);
+    assert!(p.clipped() && p.covers_document());
+    let mut v = EditorView::from_text("");
+    v.set_config(
+        v.config()
+            .clone()
+            .with(|c| c.projection.max_window_bytes = 4),
+    );
+    v.apply_input(marked(stamp(&v), "abcdef", [3, 3], None))
+        .unwrap();
+    let p = public(&v);
+    assert_eq!(p.window_origin_utf16(), 0);
+    assert!(!p.covers_document());
+}
+
+#[test]
+fn nearest_text_hit_snaps_a_gutter_point_to_the_first_column() {
+    let mut v = EditorView::from_text("ab\ncd");
+    v.prepare_frame(bounds(), &mut TextLayoutCache::with_bundled_fonts());
+    let first = v.bounds_for_range(Utf16Range::new(0, 1)).unwrap().rect();
+    let gutter = [0., first.y + first.height / 2.];
+    assert_eq!(
+        v.position_at_point(gutter),
+        Err(TextInputError::OutOfWindow)
+    );
+    assert_eq!(
+        v.nearest_position_at_point(gutter).unwrap().offset_utf16(),
+        0
+    );
+}

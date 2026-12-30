@@ -1,5 +1,5 @@
 //! All ranges are local UTF-16 offsets. The host maps the publication to the document.
-use std::{collections::VecDeque, fmt, ops::Range};
+use std::{collections::VecDeque, fmt, ops::Range, sync::Arc};
 
 /// Surface, occupant, session and publication revision.
 pub type Stamp = [u64; 4];
@@ -47,9 +47,6 @@ pub enum MacOsImeEvent {
     CancelComposition {
         consumed_key: bool,
     },
-    DoCommandBySelector(String),
-    KeyDownFallback(u16),
-    KeyUpFallback(u16),
 }
 impl fmt::Debug for MacOsImeEvent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -58,46 +55,32 @@ impl fmt::Debug for MacOsImeEvent {
             Self::SetMarkedText { .. } => "SetMarkedText",
             Self::UnmarkText { .. } => "UnmarkText",
             Self::CancelComposition { .. } => "CancelComposition",
-            Self::DoCommandBySelector(_) => "DoCommandBySelector",
-            Self::KeyDownFallback(_) => "KeyDownFallback",
-            Self::KeyUpFallback(_) => "KeyUpFallback",
         })
     }
 }
 
+#[derive(Clone)]
 struct Mark {
     range: Range<usize>,
-    original: Vec<u16>,
+    explicit_empty: bool,
+    seam: [bool; 2],
+    original: Arc<[u16]>,
     selection: [usize; 2],
     clauses: Vec<Clause>,
 }
 
-/// Immutable postcondition for one callback, even while AppKit is ahead.
-pub struct EditReceipt {
-    text: Vec<u16>,
-    selection: [usize; 2],
-    mark: Option<Range<usize>>,
-}
-impl fmt::Debug for EditReceipt {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EditReceipt").finish_non_exhaustive()
+impl Mark {
+    fn inner_range(&self) -> Range<usize> {
+        let start = self.range.start + usize::from(self.seam[0]);
+        let end = self.range.end.saturating_sub(usize::from(self.seam[1]));
+        start.min(end)..end
     }
 }
-impl EditReceipt {
-    pub fn units(&self) -> &[u16] {
-        &self.text
-    }
-    pub fn selection(&self) -> [usize; 2] {
-        self.selection
-    }
-    pub fn mark(&self) -> Option<Range<usize>> {
-        self.mark.clone()
-    }
-}
+
 struct Packet {
     stamp: Stamp,
     event: MacOsImeEvent,
-    receipt: Option<EditReceipt>,
+    mark_before: Option<Mark>,
 }
 
 #[derive(Default)]
@@ -107,11 +90,12 @@ pub struct MacOsShadowState {
     text: Vec<u16>,
     selection: [usize; 2],
     marked: Option<Mark>,
+    needs_discard: Option<Stamp>,
     caret: Option<LogicalRect>,
     geometry: Option<[u64; 2]>,
     rects: Vec<(Range<usize>, LogicalRect, [Option<usize>; 2])>,
     events: VecDeque<Packet>,
-    pending: Option<EditReceipt>,
+    last_popped_mark: Option<Option<Mark>>,
 }
 impl fmt::Debug for MacOsShadowState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -147,88 +131,85 @@ impl MacOsShadowState {
     ) {
         (self.stamp, self.caret, self.selection, self.geometry)
     }
-    /// The synchronous shadow can be several callbacks ahead of the host. Keep
-    /// the transaction token until the last dependent edit has been applied.
-    pub fn acknowledge(
-        &mut self,
-        next: Stamp,
-        draft: &str,
-        selection: [usize; 2],
-    ) -> Option<Stamp> {
-        let matches = self.pending.as_ref().map_or_else(
-            || self.selection == selection && self.text.iter().copied().eq(draft.encode_utf16()),
-            |r| r.selection == selection && r.units().iter().copied().eq(draft.encode_utf16()),
-        );
-        if !matches || self.protected || self.stamp?[..3] != next[..3] {
-            self.events.clear();
-            return None;
-        }
-        self.pending = None;
-        if !self.has_events() {
-            self.stamp = Some(next);
-        }
-        self.stamp
-    }
-    pub fn receipt(&self) -> Option<&EditReceipt> {
-        self.pending.as_ref()
-    }
-    /// After the host verified the absolute overlap, move the final shadow to
-    /// the settled window. Dependent callbacks still use the original ACP base.
-    pub fn reconcile(
-        &mut self,
-        next: Stamp,
-        draft: &str,
-        selection: [usize; 2],
-        mark: Option<Range<usize>>,
-        origins: [usize; 2],
-    ) -> Option<Stamp> {
-        let current = self.stamp?;
-        if self.protected || current[..3] != next[..3] {
-            return None;
-        }
-        self.pending.take()?;
-        if self.has_edits() {
-            return Some(current);
-        }
-        let units: Vec<_> = draft.encode_utf16().collect();
-        if !valid(&units, &sorted(selection)) {
-            return None;
-        }
-        match (&mut self.marked, mark) {
-            (Some(m), Some(range)) if valid(&units, &range) => {
-                let [old, new] = origins;
-                let restored_len = units.len() - range.len() + m.original.len();
-                m.selection = m.selection.map(|i| {
-                    old.checked_add(i)
-                        .and_then(|i| i.checked_sub(new))
-                        .filter(|&i| i <= restored_len)
-                        .unwrap_or(range.start)
-                });
-                m.range = range;
-            }
-            (None, None) => (),
-            _ => return None,
-        }
-        self.stamp = Some(next);
-        self.text = units;
-        self.selection = selection;
-        self.set_caret(None);
-        self.stamp
-    }
+    /// Start a new, idle document without overwriting undelivered callbacks.
     pub fn publish(&mut self, stamp: Stamp, text: &str, selection: [usize; 2]) -> bool {
-        if !self.events.is_empty() || self.marked.is_some() {
+        if self.has_events() || self.marked.is_some() {
             return false;
         }
-        let units: Vec<_> = text.encode_utf16().collect();
-        if !valid(&units, &sorted(selection)) {
+        self.publish_authoritative(stamp, text, selection, None, [0; 2], (false, [false; 2]))
+    }
+
+    /// Finish a drain, including any abandoned tail. Preserve the original
+    /// committed span across updates and shifts of the UTF-16 window.
+    pub fn publish_authoritative(
+        &mut self,
+        stamp: Stamp,
+        text: &str,
+        selection: [usize; 2],
+        marked: Option<Range<usize>>,
+        [old_origin, origin]: [usize; 2],
+        (explicit_empty, seam): (bool, [bool; 2]),
+    ) -> bool {
+        self.set_caret(None);
+        self.text.clear();
+        self.text.extend(text.encode_utf16());
+        let seam_len = usize::from(seam[0]) + usize::from(seam[1]);
+        if !valid(&self.text, &sorted(selection))
+            || marked
+                .as_ref()
+                .is_some_and(|r| !valid(&self.text, r) || r.len() < seam_len)
+        {
+            self.disable();
             return false;
         }
-        *self = Self {
-            stamp: Some(stamp),
-            text: units,
-            selection,
-            ..Self::default()
+        // A rejected popped edit predates any queued tail; otherwise the first
+        // abandoned tail packet holds the mark immediately before that tail.
+        let prior = if let Some(mark) = self.last_popped_mark.take() {
+            mark
+        } else if let Some(front) = self.events.pop_front() {
+            front.mark_before
+        } else {
+            self.marked.take()
         };
+        self.events.clear();
+        self.marked = marked.map(|range| {
+            let inner = range.start + usize::from(seam[0])..range.end - usize::from(seam[1]);
+            if let Some(mut mark) = prior
+                && self.stamp.is_some_and(|old| old[..3] == stamp[..3])
+            {
+                let restored_len = self.text.len() - inner.len() + mark.original.len();
+                mark.selection = mark.selection.map(|i| {
+                    old_origin
+                        .checked_add(i)
+                        .and_then(|i| i.checked_sub(origin))
+                        .filter(|&i| i <= restored_len)
+                        .unwrap_or(inner.start)
+                });
+                if mark.range.len() != range.len() {
+                    mark.clauses.clear();
+                }
+                mark.explicit_empty = explicit_empty;
+                mark.seam = seam;
+                mark.range = range;
+                mark
+            } else {
+                // A host-owned mark has no earlier AppKit splice to undo.
+                Mark {
+                    explicit_empty,
+                    seam,
+                    original: Arc::from(&self.text[inner]),
+                    range,
+                    selection,
+                    clauses: Vec::new(),
+                }
+            }
+        });
+        if self.marked.is_some() || self.needs_discard.is_some_and(|old| old[..3] != stamp[..3]) {
+            self.needs_discard = None;
+        }
+        self.stamp = Some(stamp);
+        self.protected = false;
+        self.selection = selection;
         true
     }
     pub fn protect(&mut self, stamp: Stamp) {
@@ -238,8 +219,24 @@ impl MacOsShadowState {
             ..Self::default()
         };
     }
+    /// Invalidate the native composition even if a speculative commit already
+    /// removed the visible mark. The adapter discards it outside the shadow borrow.
+    pub fn abandon_composition(&mut self) {
+        self.needs_discard = self.stamp.or(self.needs_discard);
+        self.disable();
+    }
     pub fn disable(&mut self) {
-        *self = Self::default();
+        let needs_discard = self.marked.as_ref().and(self.stamp).or(self.needs_discard);
+        *self = Self {
+            needs_discard,
+            ..Self::default()
+        };
+    }
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn take_discard(&mut self) -> bool {
+        self.needs_discard.take().is_some_and(|old| {
+            self.marked.is_none() && self.stamp.is_none_or(|now| old[..3] == now[..3])
+        })
     }
     pub fn selection(&self) -> Option<[usize; 2]> {
         (self.stamp.is_some() && !self.protected).then_some(self.selection)
@@ -271,10 +268,6 @@ impl MacOsShadowState {
     pub fn set_caret(&mut self, rect: Option<LogicalRect>) {
         self.caret = rect;
         self.rects.clear();
-    }
-    pub fn cache_rect(&mut self, range: Range<usize>, rect: LogicalRect) {
-        let start = range.start;
-        self.cache_segment(range, rect, [Some(start); 2]);
     }
     pub fn cache_segment(
         &mut self,
@@ -314,43 +307,44 @@ impl MacOsShadowState {
             .find(|(_, r, _)| hit(r))
             .and_then(|(_, r, h)| h[usize::from(x >= r.x + r.width * 0.5)])
     }
-    pub fn has_edits(&self) -> bool {
-        self.events.iter().any(|p| p.receipt.is_some())
-    }
     pub fn has_events(&self) -> bool {
         !self.events.is_empty()
     }
+    pub fn front_event(&self) -> Option<&MacOsImeEvent> {
+        self.events.front().map(|p| &p.event)
+    }
     pub fn pop_event(&mut self) -> Option<(Stamp, MacOsImeEvent)> {
         let p = self.events.pop_front()?;
-        self.pending = p.receipt;
+        self.last_popped_mark = Some(p.mark_before);
         Some((p.stamp, p.event))
     }
-    fn push(&mut self, event: MacOsImeEvent) -> bool {
+    /// The host accepted the popped edit, so only queued edits remain speculative.
+    pub fn accept_popped_event(&mut self) {
+        self.last_popped_mark = None;
+    }
+    fn push(&mut self, event: MacOsImeEvent, mark_before: Option<Mark>) -> bool {
         let Some(stamp) = self.stamp else {
             return false;
         };
         // Do not evict a predecessor and then apply edits relative to a missing splice.
         if self.events.len() >= 256 {
-            self.disable();
+            // A finalizer may already have taken the working mark.
+            if self.marked.is_some()
+                || self
+                    .events
+                    .iter()
+                    .any(|p| matches!(p.event, MacOsImeEvent::SetMarkedText { .. }))
+            {
+                self.abandon_composition();
+            } else {
+                self.disable();
+            }
             return false;
         }
-        let receipt = (!self.protected
-            && matches!(
-                event,
-                MacOsImeEvent::InsertText { .. }
-                    | MacOsImeEvent::SetMarkedText { .. }
-                    | MacOsImeEvent::CancelComposition { .. }
-                    | MacOsImeEvent::UnmarkText { .. }
-            ))
-        .then(|| EditReceipt {
-            text: self.text.clone(),
-            selection: self.selection,
-            mark: self.marked_range(),
-        });
         self.events.push_back(Packet {
             stamp,
             event,
-            receipt,
+            mark_before,
         });
         true
     }
@@ -369,16 +363,6 @@ impl MacOsShadowState {
             *consumed_key = true;
         }
     }
-    pub fn command(&mut self, selector: String) -> bool {
-        self.push(MacOsImeEvent::DoCommandBySelector(selector))
-    }
-    pub fn key_fallback(&mut self, code: u16, down: bool) -> bool {
-        self.push(if down {
-            MacOsImeEvent::KeyDownFallback(code)
-        } else {
-            MacOsImeEvent::KeyUpFallback(code)
-        })
-    }
     fn replacement(&self, r: &Option<Range<usize>>) -> Option<Range<usize>> {
         self.stamp?;
         if self.protected {
@@ -386,7 +370,7 @@ impl MacOsShadowState {
         }
         let range = r
             .clone()
-            .or_else(|| self.marked_range())
+            .or_else(|| self.marked.as_ref().map(Mark::inner_range))
             .unwrap_or_else(|| sorted(self.selection));
         valid(&self.text, &range).then_some(range)
     }
@@ -400,29 +384,38 @@ impl MacOsShadowState {
         let Some(range) = self.replacement(&replacement_range) else {
             return false;
         };
-        if text.is_empty() {
-            return self.cancel();
-        }
         let units: Vec<_> = text.encode_utf16().collect();
         if !valid(&units, &selected_range) || clauses.iter().any(|(r, _)| !valid(&units, r)) {
             return false;
         }
-        let replacement_range = replacement_range.filter(|_| self.marked.is_none());
+        if text.is_empty() && replacement_range.is_none() {
+            return self.cancel();
+        }
+        let mark_before = self.marked.clone();
         if !self.protected {
             let end = range.start + units.len();
             let mut mark = match self.marked.take() {
-                Some(mark) if mark.range == range => mark,
+                Some(mark)
+                    if mark.inner_range() == range
+                        || (replacement_range.is_some() && mark.range == range) =>
+                {
+                    mark
+                }
                 Some(mark) => {
                     self.marked = Some(mark);
                     return false;
                 }
                 None => Mark {
                     range: range.clone(),
-                    original: self.text[range.clone()].to_vec(),
+                    explicit_empty: false,
+                    seam: [false; 2],
+                    original: Arc::from(&self.text[range.clone()]),
                     selection: self.selection,
                     clauses: vec![],
                 },
             };
+            mark.explicit_empty = text.is_empty();
+            mark.seam = [false; 2];
             mark.range = range.start..end;
             mark.clauses.clone_from(&clauses);
             self.selection = [
@@ -431,15 +424,18 @@ impl MacOsShadowState {
             ];
             self.text.splice(range, units);
             self.marked = Some(mark);
-            self.rects.clear();
+            self.set_caret(None);
         }
-        self.push(MacOsImeEvent::SetMarkedText {
-            consumed_key: false,
-            text,
-            selected_range,
-            replacement_range,
-            clauses,
-        })
+        self.push(
+            MacOsImeEvent::SetMarkedText {
+                consumed_key: false,
+                text,
+                selected_range,
+                replacement_range,
+                clauses,
+            },
+            mark_before,
+        )
     }
     pub fn insert_text(&mut self, text: String, replacement_range: Option<Range<usize>>) -> bool {
         let Some(range) = self.replacement(&replacement_range) else {
@@ -452,44 +448,63 @@ impl MacOsShadowState {
         } else {
             InsertKind::DirectTyping
         };
-        let replacement_range =
-            replacement_range.filter(|r| Some(r) != self.marked_range().as_ref());
+        if text.is_empty() && replacement_range.is_none() {
+            // AppKit deletion carries an explicit range. An empty implicit
+            // commit restores the pre-mark document, including its selection.
+            return self.marked.is_some() && self.cancel();
+        }
+        let mark_before = self.marked.take();
         if !self.protected {
             let end = range.start + text.encode_utf16().count();
             self.text.splice(range, text.encode_utf16());
             self.selection = [end; 2];
-            self.marked = None;
-            self.rects.clear();
+            self.set_caret(None);
         }
-        self.push(MacOsImeEvent::InsertText {
-            kind,
-            consumed_key: false,
-            text,
-            replacement_range,
-        })
+        self.push(
+            MacOsImeEvent::InsertText {
+                kind,
+                consumed_key: false,
+                text,
+                replacement_range,
+            },
+            mark_before,
+        )
     }
     pub fn unmark(&mut self) -> bool {
-        if let Some(mark) = self.marked.take() {
+        // A nonempty grapheme may have no visible bytes in the bounded window.
+        if self.marked.as_ref().is_some_and(|mark| mark.explicit_empty) {
+            return self.cancel();
+        }
+        let mark_before = self.marked.take();
+        if let Some(mark) = &mark_before {
             self.selection = [mark.range.end; 2];
-            self.rects.clear();
+            self.set_caret(None);
         } else if !self.protected {
             return false;
         }
-        self.push(MacOsImeEvent::UnmarkText {
-            consumed_key: false,
-        })
+        self.push(
+            MacOsImeEvent::UnmarkText {
+                consumed_key: false,
+            },
+            mark_before,
+        )
     }
     pub fn cancel(&mut self) -> bool {
-        if let Some(mark) = self.marked.take() {
-            self.text.splice(mark.range, mark.original);
+        let mark_before = self.marked.take();
+        if let Some(mark) = &mark_before {
+            self.text
+                .splice(mark.inner_range(), mark.original.iter().copied());
             self.selection = mark.selection;
-            self.rects.clear();
+            self.set_caret(None);
         } else if !self.protected {
             return false;
         }
-        self.push(MacOsImeEvent::CancelComposition {
-            consumed_key: false,
-        })
+        self.push(
+            MacOsImeEvent::CancelComposition {
+                consumed_key: false,
+            },
+            mark_before,
+        )
     }
 }
 #[cfg(test)]
@@ -530,28 +545,28 @@ mod tests {
         assert!(!s.unmark());
     }
     #[test]
-    fn receipts_keep_the_original_token_until_the_batch_settles() {
+    fn queued_callbacks_keep_the_original_token_until_publication() {
         let mut s = MacOsShadowState::default();
         let first = [1, 2, 3, 4];
         let next = [1, 2, 3, 5];
         assert!(s.publish(first, "ab", [1, 1]));
         assert!(s.set_marked_text("ni".into(), 2..2, None, vec![]));
         assert!(s.insert_text("你".into(), Some(1..3)));
-        s.pop_event();
-        assert_eq!(s.acknowledge(next, "anib", [3, 3]), Some(first));
+        assert_eq!(s.pop_event().unwrap().0, first);
+        assert_eq!(s.stamp(), Some(first));
         assert!(matches!(
             s.pop_event(),
             Some((
                 _,
                 MacOsImeEvent::InsertText {
-                    replacement_range: None,
+                    kind: InsertKind::ExplicitReplacement,
+                    replacement_range: Some(r),
                     ..
                 }
-            ))
+            )) if r == (1..3)
         ));
-        assert_eq!(s.acknowledge(next, "other", [2, 2]), None);
-        assert_eq!(s.acknowledge(next, "a你b", [2, 2]), Some(next));
-        assert_eq!(s.acknowledge([2; 4], "a你b", [2, 2]), None);
+        assert!(s.publish(next, "a你b", [2, 2]));
+        assert_eq!(s.stamp(), Some(next));
     }
     #[test]
     fn geometry_queries_reject_split_pairs_and_clear_on_redaction() {
@@ -568,10 +583,11 @@ mod tests {
             ..caret
         };
         s.set_caret(Some(caret));
-        s.cache_rect(1..3, span);
+        s.cache_segment(1..3, span, [Some(1), Some(3)]);
         assert_eq!(s.first_rect(1..1), Some((1..1, caret)));
         assert_eq!(s.first_rect(1..3), Some((1..3, span)));
         assert_eq!(s.index_at([20., 18.]), Some(1));
+        assert_eq!(s.index_at([28., 18.]), Some(3));
         assert_eq!(s.first_rect(1..2), None);
         assert_eq!(s.substring(2..3), None);
         s.protect([2; 4]);
@@ -592,28 +608,87 @@ mod tests {
     }
 
     #[test]
-    fn rewrite_or_denial_aborts_the_dependent_batch() {
-        for (draft, sel) in [("aXXb", 3), ("ab", 1), ("aYb", 2)] {
+    fn overflow_keeps_one_discard_for_the_retired_composition_only() {
+        let overflow = || {
             let mut s = MacOsShadowState::default();
-            s.publish([1; 4], "ab", [1; 2]);
-            assert!(s.insert_text("X".into(), None));
-            assert!(s.insert_text("Z".into(), Some(1..2)));
-            assert!(matches!(
-                s.pop_event(),
-                Some((
-                    _,
-                    MacOsImeEvent::InsertText {
-                        kind: InsertKind::DirectTyping,
-                        ..
-                    }
-                ))
-            ));
-            assert_eq!(s.acknowledge([1; 4], draft, [sel; 2]), None);
-            assert_eq!(s.pop_event(), None);
-            assert!(s.publish([1; 4], draft, [sel; 2]));
-            assert_eq!(s.substring(0..draft.len()).as_deref(), Some(draft));
+            assert!(s.publish([1; 4], "", [0; 2]));
+            for _ in 0..256 {
+                assert!(s.set_marked_text("a".into(), 1..1, None, vec![]));
+            }
+            assert!(!s.set_marked_text("b".into(), 1..1, None, vec![]));
+            assert!(s.stamp().is_none() && !s.has_events() && s.marked_range().is_none());
+            s
+        };
+        let mut s = overflow();
+        s.disable();
+        assert!(s.take_discard());
+        assert!(!s.take_discard());
+        let mut s = overflow();
+        assert!(s.publish([1, 1, 2, 1], "", [0; 2]));
+        assert!(!s.take_discard());
+        assert!(s.set_marked_text("new".into(), 3..3, None, vec![]));
+        assert!(!s.take_discard());
+    }
+
+    #[test]
+    fn explicit_empty_mark_is_reversible_until_an_explicit_deletion() {
+        let mut s = MacOsShadowState::default();
+        assert!(s.publish([1; 4], "abc", [2, 1]));
+        assert!(s.set_marked_text(String::new(), 0..0, Some(0..2), vec![]));
+        assert_eq!(s.marked_range(), Some(0..0));
+        assert_eq!(s.substring(0..1).as_deref(), Some("c"));
+        assert!(s.unmark());
+        assert_eq!(s.substring(0..3).as_deref(), Some("abc"));
+        assert_eq!(s.selection(), Some([2, 1]));
+        assert!(s.insert_text(String::new(), Some(0..2)));
+        assert_eq!(s.substring(0..1).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn every_splice_invalidates_caret_and_segments() {
+        let mut s = MacOsShadowState::default();
+        assert!(s.publish([1; 4], "ab", [1; 2]));
+        for step in 0..5 {
+            let rect = LogicalRect::default();
+            s.set_caret(Some(rect));
+            s.cache_segment(0..1, rect, [Some(0), Some(1)]);
+            assert!(match step {
+                0 | 2 => s.set_marked_text("x".into(), 1..1, None, vec![]),
+                1 => s.cancel(),
+                3 => s.unmark(),
+                _ => s.insert_text("z".into(), None),
+            });
+            assert!(s.first_rect(0..1).is_none());
+            let caret = s.selection().unwrap()[1];
+            assert!(s.first_rect(caret..caret).is_none());
+            assert!(s.index_at([0., 0.]).is_none());
         }
     }
+
+    #[test]
+    fn authoritative_window_preserves_cancellation_and_drops_dependent_ranges() {
+        let mut s = MacOsShadowState::default();
+        assert!(s.publish([1; 4], "ab😀", [4, 2]));
+        assert!(s.set_marked_text("ni".into(), 2..2, None, vec![]));
+        s.pop_event().unwrap();
+        s.accept_popped_event();
+        let next = [1, 1, 1, 2];
+        assert!(s.publish_authoritative(
+            next,
+            "bni",
+            [3; 2],
+            Some(1..3),
+            [0, 1],
+            (false, [false; 2]),
+        ));
+        assert!(s.cancel());
+        assert_eq!(s.selection(), Some([3, 1]));
+        assert_eq!(s.substring(0..3).as_deref(), Some("b😀"));
+        assert!(s.insert_text("z".into(), Some(0..1)));
+        assert!(s.publish_authoritative(next, "b😀", [3, 1], None, [1; 2], (false, [false; 2]),));
+        assert!(!s.has_events());
+    }
+
     #[test]
     fn direct_commit_and_explicit_replacement_are_distinct() {
         let mut s = MacOsShadowState::default();
@@ -630,5 +705,30 @@ mod tests {
                 matches!(s.pop_event(),Some((_,MacOsImeEvent::InsertText{kind,consumed_key:false,..})) if kind==expected)
             );
         }
+    }
+
+    #[test]
+    fn rejected_popped_edit_predates_queued_tail_mark_metadata() {
+        let mut s = MacOsShadowState::default();
+        assert!(s.publish([1; 4], "ab", [1, 1]));
+        // Event 1 creates a speculative mark from idle (mark_before = None).
+        assert!(s.set_marked_text("x".into(), 1..1, None, vec![]));
+        // Event 2 queues behind it with mark_before = Some(mark from Event 1).
+        assert!(s.set_marked_text("xy".into(), 2..2, None, vec![]));
+        s.pop_event().unwrap();
+        // Host rejects Event 1 (no accept_popped_event) and republishes a host-owned mark.
+        let next = [1, 1, 1, 2];
+        assert!(s.publish_authoritative(
+            next,
+            "azb",
+            [2, 2],
+            Some(1..2),
+            [0, 0],
+            (false, [false; 2]),
+        ));
+        // Must NOT inherit Event 1's speculative original ("") or selection ([1, 1]) from Event 2.
+        assert!(s.cancel());
+        assert_eq!(s.substring(0..3).as_deref(), Some("azb"));
+        assert_eq!(s.selection(), Some([2, 2]));
     }
 }

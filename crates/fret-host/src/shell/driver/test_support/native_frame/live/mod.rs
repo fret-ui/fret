@@ -35,11 +35,9 @@ use crate::session::HostEventProxy;
 mod admission;
 mod dock;
 mod helpers;
-#[cfg(any(
-    target_os = "macos",
-    all(target_os = "windows", feature = "native-ime-replay")
-))]
+#[cfg(target_os = "macos")]
 mod ime_chaos_replay;
+mod ime_delivery;
 mod modal;
 mod pointer;
 
@@ -60,14 +58,12 @@ fn native_window_driver_regressions() {
             let Some(proxy) = self.proxy.take() else {
                 return;
             };
+            ime_delivery::run(events, &proxy);
             #[cfg(feature = "backend-wgpu")]
             unacquired_gpu_redraw_skips_admission_until_texture_is_ready(events, &proxy);
             #[cfg(all(feature = "backend-wgpu", feature = "external-driver"))]
             admission::external_driver_captures_occluded_and_minimized_windows(events, &proxy);
-            #[cfg(any(
-                target_os = "macos",
-                all(target_os = "windows", feature = "native-ime-replay")
-            ))]
+            #[cfg(target_os = "macos")]
             ime_chaos_replay::native_edit_fences(events, &proxy);
             same_window_modal_revokes_engine_pointer_lock(events, &proxy);
             ending_touch_retires_after_intercept_rebinds_its_device(events, &proxy);

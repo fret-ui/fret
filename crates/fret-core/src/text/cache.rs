@@ -57,7 +57,7 @@ use super::{
     TextDecorationLine, TextDirection, TextLayout, TextModifierUnit, TextOverflow,
     TextPresentation, TextStyle, TextVerticalAlign, VisibleCharsMode,
     bidi::BidiMap,
-    geometry::{DisplayMap, EditGeometry, EditorView, MaskMap},
+    geometry::{DisplayMap, EditGeometry, MaskMap, PreparedTextGeometry},
     logical_rect, positive_or,
     rich::LayoutSpan,
     semantics::shape_runs,
@@ -2213,12 +2213,22 @@ impl TextLayoutCache {
         Some((self.entries.finish(key), bounds))
     }
 
+    /// Freeze shared shaped geometry for read-only native queries.
+    pub fn prepare_text_geometry(
+        &mut self,
+        tree: &UiTree,
+        root: NodeId,
+        id: NodeId,
+    ) -> Option<PreparedTextGeometry> {
+        self.editor_view(tree, root, id)
+    }
+
     pub(super) fn editor_view(
         &mut self,
         tree: &UiTree,
         root: NodeId,
         id: NodeId,
-    ) -> Option<EditorView> {
+    ) -> Option<PreparedTextGeometry> {
         let edit = tree.text_edit(id)?;
         let (entry, content) =
             self.presented_geometry(tree, id, tree.display_presentation(id), false)?;
@@ -2231,7 +2241,10 @@ impl TextLayoutCache {
             entry.origin(align, bounds, scroll, snap, true)
         });
         self.entries.discard_transient();
-        Some(EditorView {
+        Some(PreparedTextGeometry {
+            node: id,
+            revision: edit.doc_revision(),
+            stamp: tree.text_geometry_stamp(id),
             geometry,
             content: sample.map_or(visible, |sample| {
                 tree.content_in_box(id, sample.draw_bounds())
@@ -2246,7 +2259,7 @@ impl TextLayoutCache {
     /// Native text layout already does this. Drawing, IME queries, and semantic reads
     /// project current geometry without installing it.
     pub fn refresh_editor(&mut self, tree: &mut UiTree, root: NodeId, id: NodeId) -> Option<()> {
-        let EditorView {
+        let PreparedTextGeometry {
             geometry, scroll, ..
         } = self.editor_view(tree, root, id)?;
         if tree.text_edits.get_mut(id)?.set_geometry(geometry, scroll) {
@@ -2259,7 +2272,7 @@ impl TextLayoutCache {
         if !tree.is_text_selection_visible(root, id) {
             return;
         }
-        let Some(EditorView {
+        let Some(PreparedTextGeometry {
             geometry,
             origin,
             scroll,

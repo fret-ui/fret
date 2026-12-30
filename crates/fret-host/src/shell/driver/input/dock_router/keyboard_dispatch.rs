@@ -1,11 +1,19 @@
 use super::*;
 
 impl<A: HostApp> Driver<A> {
+    fn ime_blocks_dock_key(&self, event: &InputEvent) -> bool {
+        self.keyboard_surface(HostWindowId::PRIMARY)
+            .is_some_and(|ui| ui.ime_owns_input(event) || ui.has_active_ime())
+    }
+
     pub(super) fn handle_dock_popup_key_impl(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         event: &InputEvent,
     ) -> bool {
+        if matches!(event, InputEvent::KeyDown { .. }) && self.ime_blocks_dock_key(event) {
+            return false;
+        }
         self.validate_presented_splitter();
         let identity =
             |stroke: &fret_core::KeyStroke| stroke.physical_key.ok_or_else(|| stroke.key.clone());
@@ -50,15 +58,13 @@ impl<A: HostApp> Driver<A> {
                 .and_then(|w| w.active)
                 .unwrap_or(SurfaceId::ROOT);
             if self.session.surfaces.get(&active).is_some_and(|(ui, _)| {
-                ui.tree.ime_owns_input(ui.root, event)
-                    || ui.tree.active_ime_editors().next().is_some()
-                    || ui.tree.layers().paint_order().any(|layer| {
-                        matches!(
-                            layer.kind,
-                            fret_core::behaviors::LayerKind::Menu
-                                | fret_core::behaviors::LayerKind::Modal
-                        )
-                    })
+                ui.tree.layers().paint_order().any(|layer| {
+                    matches!(
+                        layer.kind,
+                        fret_core::behaviors::LayerKind::Menu
+                            | fret_core::behaviors::LayerKind::Modal
+                    )
+                })
             }) {
                 return false;
             }
@@ -165,7 +171,7 @@ impl<A: HostApp> Driver<A> {
             return false;
         };
         let mods = stroke.modifiers;
-        if !mods.ctrl || mods.alt || mods.meta {
+        if !mods.ctrl || mods.alt || mods.meta || self.ime_blocks_dock_key(event) {
             return false;
         }
         let step: isize = match stroke.key {

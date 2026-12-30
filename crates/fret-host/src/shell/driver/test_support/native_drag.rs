@@ -967,7 +967,9 @@ impl crate::session::driver::Driver<()> {
             ])))
             .unwrap();
         let mut driver = Driver::open_native_test_window(session, App::default(), events, proxy);
+        driver.session.windows.get_mut(&PRIMARY).unwrap().revealed = true;
         driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+        driver.native_test_event(events, PRIMARY, WindowEvent::Focused(true));
         let tab = driver.app.tab_point.expect("presented tab");
         let pane = driver
             .session
@@ -1004,11 +1006,52 @@ impl crate::session::driver::Driver<()> {
             right_alt: false,
             is_synthetic: false,
         };
+        // The first physical Escape belongs to the composition, including
+        // repeats and release. Only the next press may cancel the dock drag.
+        assert_eq!(driver.session.windows[&PRIMARY].active, Some(ORIGIN));
+        let ui = driver.session.surface_mut(ORIGIN).unwrap();
+        assert!(ui.tree.window_has_focus(ui.root));
+        let editor = ui
+            .tree
+            .spawn_child(
+                ui.root,
+                NodeKind::Text("draft".into()),
+                NodeStyle::default().with(|s| s.focus_mode = fret_core::FocusMode::All),
+            )
+            .unwrap();
+        ui.tree.set_text_input(editor, Some(Default::default()));
+        assert!(ui.tree.set_focus_in(ui.root, editor));
+        assert!(
+            ui.tree
+                .set_marked_text_utf16(ui.root, editor, None, "文", [1; 2])
+        );
+        assert!(ui.tree.text_commit_is_ime(editor));
+        driver.route_key(events, PRIMARY, escape(ElementState::Pressed, false));
+        assert!(
+            !driver
+                .session
+                .surface(ORIGIN)
+                .unwrap()
+                .tree
+                .text_commit_is_ime(editor)
+        );
+        driver.route_key(events, PRIMARY, escape(ElementState::Pressed, true));
+        driver.route_key(events, PRIMARY, escape(ElementState::Released, false));
+        assert!(dragging(&driver));
+        assert!(driver.app.keys.is_empty());
         driver.route_key(events, PRIMARY, escape(ElementState::Pressed, false));
         assert!(!dragging(&driver));
         driver.route_key(events, PRIMARY, escape(ElementState::Pressed, true));
         driver.route_key(events, PRIMARY, escape(ElementState::Released, false));
         assert!(driver.app.keys.is_empty());
+        assert!(
+            driver
+                .session
+                .surface_mut(ORIGIN)
+                .unwrap()
+                .tree
+                .remove_subtree(editor)
+        );
         driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
 
         driver.native_test_button(events, ElementState::Released);

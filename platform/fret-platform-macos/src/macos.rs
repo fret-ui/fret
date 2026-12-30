@@ -22,7 +22,7 @@ use objc2_foundation::{
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     ffi::CString,
     fmt,
     ops::Range,
@@ -41,32 +41,58 @@ struct Key {
     edited: bool,
     forward: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyOwner {
+    Forwarded,
+    Consumed,
+}
+
 struct Binding {
     shadow: RefCell<MacOsShadowState>,
     keys: RefCell<Vec<Key>>,
-    consumed: RefCell<BTreeSet<u16>>,
+    owners: RefCell<BTreeMap<u16, KeyOwner>>,
     attached: Cell<bool>,
     wake: Box<dyn Fn()>,
 }
 impl Binding {
-    fn begin_key(&self, code: u16, repeat: bool) {
+    // Return, keypad Enter and Escape belong to the physical press even if
+    // publication refreshes the shadow between keyDown and keyUp.
+    fn confirm(code: u16) -> bool {
+        matches!(code, 36 | 76 | 53)
+    }
+    fn consume_down(&self, code: u16, repeat: bool, route: impl FnOnce() -> bool) -> bool {
         if !repeat {
-            self.consumed.borrow_mut().remove(&code);
+            self.owners.borrow_mut().remove(&code);
+        } else if Self::confirm(code)
+            && let Some(owner) = self.owners.borrow().get(&code)
+        {
+            return *owner == KeyOwner::Consumed;
         }
+        let consumed = route();
+        // Ordinary repeats are routed dynamically, but keyUp follows the initial down.
+        if !repeat {
+            let owner = if consumed {
+                KeyOwner::Consumed
+            } else {
+                KeyOwner::Forwarded
+            };
+            self.owners.borrow_mut().insert(code, owner);
+        }
+        consumed
+    }
+    fn end_key(&self, code: u16) -> bool {
+        self.owners.borrow_mut().remove(&code) == Some(KeyOwner::Consumed)
     }
     fn enabled(&self) -> bool {
         self.attached.get() && self.shadow.borrow().stamp().is_some()
     }
-    fn route_command(&self, selector: Sel) -> bool {
+    fn route_command(&self) -> bool {
         let mut keys = self.keys.borrow_mut();
         let Some(k) = keys.last_mut() else {
             return false;
         };
         if !k.edited {
             k.forward = true;
-            self.shadow
-                .borrow_mut()
-                .command(selector.name().to_string_lossy().into_owned());
         }
         true
     }
@@ -332,7 +358,7 @@ unsafe extern "C-unwind" fn index(view: &AnyObject, _: Sel, point: NSPoint) -> u
 }
 unsafe extern "C-unwind" fn command(view: &AnyObject, _: Sel, selector: Sel) {
     guarded((), || {
-        if binding(view).is_some_and(|b| b.route_command(selector)) {
+        if binding(view).is_some_and(|b| b.route_command()) {
             return;
         }
         if let Some((base, _)) = installed(view.class()) {
@@ -352,16 +378,15 @@ unsafe extern "C-unwind" fn key_down(view: &AnyObject, _: Sel, event: *const NSE
         let Some((base, _)) = installed(view.class()) else {
             return;
         };
-        let binding = binding(view);
-        let code = event.keyCode();
-        if let Some(b) = &binding {
-            b.begin_key(code, event.isARepeat());
-        }
-        if let Some(b) = binding.filter(|b| b.enabled()) {
-            if !event
-                .modifierFlags()
-                .intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control)
-            {
+        if let Some(b) = binding(view)
+            && b.consume_down(event.keyCode(), event.isARepeat(), || {
+                if !b.enabled()
+                    || event
+                        .modifierFlags()
+                        .intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control)
+                {
+                    return false;
+                }
                 b.keys.borrow_mut().push(Key::default());
                 let handled = guarded(false, || {
                     view.downcast_ref::<NSView>()
@@ -369,12 +394,10 @@ unsafe extern "C-unwind" fn key_down(view: &AnyObject, _: Sel, event: *const NSE
                         .is_some_and(|ctx| ctx.handleEvent(event))
                 });
                 let k = b.keys.borrow_mut().pop().unwrap_or_default();
-                if k.edited || (handled && !k.forward) {
-                    b.consumed.borrow_mut().insert(code);
-                    return;
-                }
-            }
-            b.shadow.borrow_mut().key_fallback(code, true);
+                k.edited || (handled && !k.forward)
+            })
+        {
+            return;
         }
         // SAFETY: Start at the recorded superclass even under KVO. No borrow spans winit dispatch.
         unsafe {
@@ -390,10 +413,9 @@ unsafe extern "C-unwind" fn key_up(view: &AnyObject, _: Sel, event: *const NSEve
         };
         if let Some(b) = binding(view) {
             let code = event.keyCode();
-            if b.consumed.borrow_mut().remove(&code) {
+            if b.end_key(code) {
                 return;
             }
-            b.shadow.borrow_mut().key_fallback(code, false);
         }
         if let Some((base, _)) = installed(view.class()) {
             // SAFETY: Matching unconsumed key release goes to the verified parent implementation.
@@ -506,7 +528,7 @@ impl MacOsIme {
         let binding = Rc::new(Binding {
             shadow: RefCell::default(),
             keys: RefCell::default(),
-            consumed: RefCell::default(),
+            owners: RefCell::default(),
             attached: Cell::new(true),
             wake,
         });
@@ -533,32 +555,42 @@ impl MacOsIme {
     pub fn is_enabled(&self) -> bool {
         self.binding.enabled()
     }
-    pub fn acknowledge(&self, stamp: Stamp, draft: &str, selection: [usize; 2]) -> Option<Stamp> {
-        self.binding
-            .shadow
-            .borrow_mut()
-            .acknowledge(stamp, draft, selection)
-    }
     pub fn sync(&self, f: impl FnOnce(&mut MacOsShadowState)) {
-        {
+        let (discard, moved) = {
             let mut shadow = self.binding.shadow.borrow_mut();
             let previous = shadow.coordinates();
+            let marked = shadow.marked_range().is_some();
             f(&mut shadow);
-            if previous == shadow.coordinates() {
-                return;
-            }
+            (
+                shadow.take_discard()
+                    || marked && shadow.marked_range().is_none() && !shadow.has_events(),
+                previous != shadow.coordinates(),
+            )
+        };
+        // Both calls can synchronously re-enter the text client.
+        if discard {
+            self.discard_marked_text();
         }
-        if let Some(context) = self
-            .view
-            .downcast_ref::<NSView>()
-            .and_then(NSView::inputContext)
+        if moved
+            && let Some(context) = self
+                .view
+                .downcast_ref::<NSView>()
+                .and_then(NSView::inputContext)
         {
             context.invalidateCharacterCoordinates();
         }
     }
     pub fn disable(&self) {
-        self.binding.consumed.borrow_mut().clear();
-        self.binding.shadow.borrow_mut().disable();
+        let discard = {
+            let mut shadow = self.binding.shadow.borrow_mut();
+            shadow.disable();
+            shadow.take_discard()
+        };
+        if discard {
+            self.discard_marked_text();
+        }
+    }
+    fn discard_marked_text(&self) {
         if let Some(context) = self
             .view
             .downcast_ref::<NSView>()
@@ -573,7 +605,7 @@ impl MacOsIme {
 }
 impl Drop for MacOsIme {
     fn drop(&mut self) {
-        self.binding.consumed.borrow_mut().clear();
+        self.binding.owners.borrow_mut().clear();
         self.binding.attached.set(false);
         VIEWS.with_borrow_mut(|m| m.remove(&key(&self.view)));
         if ptr::eq(self.view.class(), self.subclass) {
@@ -632,11 +664,18 @@ mod tests {
                 assert!(!marked);
             }
             let b = ime.binding.clone();
-            b.consumed.borrow_mut().insert(13);
-            b.begin_key(13, true);
-            assert!(b.consumed.borrow().contains(&13));
-            b.begin_key(13, false);
-            assert!(b.consumed.borrow().is_empty());
+            assert!(b.consume_down(13, false, || true));
+            assert!(!b.consume_down(13, true, || false));
+            assert!(b.owners.borrow().contains_key(&13));
+            assert!(!b.consume_down(13, false, || false));
+            assert!(!b.end_key(13));
+            assert!(b.owners.borrow().is_empty());
+            b.keys.borrow_mut().push(Key::default());
+            for _ in 0..300 {
+                assert!(b.route_command());
+            }
+            assert!(b.keys.borrow().last().unwrap().forward);
+            b.keys.borrow_mut().pop();
             b.keys.borrow_mut().push(Key::default());
             b.edit(|s| s.insert_text("x".into(), None));
             ime.pop_event();
@@ -651,12 +690,29 @@ mod tests {
                     }
                 ))
             ));
-            b.consumed.borrow_mut().insert(13);
-            ime.disable();
-            assert!(b.consumed.borrow().is_empty());
-            b.consumed.borrow_mut().insert(13);
+            for consumed in [true, false] {
+                assert_eq!(b.consume_down(13, false, || consumed), consumed);
+                assert_eq!(b.consume_down(13, true, || !consumed), !consumed);
+                ime.disable();
+                assert_eq!(b.end_key(13), consumed);
+                assert_eq!(b.consume_down(13, true, || !consumed), !consumed);
+                for code in [36, 76, 53] {
+                    assert_eq!(b.consume_down(code, false, || consumed), consumed);
+                    ime.disable();
+                    assert_eq!(b.consume_down(code, true, || unreachable!()), consumed);
+                    b.shadow.borrow_mut().publish([2; 4], "ab", [1, 1]);
+                    assert_eq!(b.consume_down(code, true, || unreachable!()), consumed);
+                    assert_eq!(b.end_key(code), consumed);
+                    assert_eq!(b.consume_down(code, true, || !consumed), !consumed);
+                    assert_eq!(b.consume_down(code, false, || consumed), consumed);
+                    assert_eq!(b.consume_down(code, false, || !consumed), !consumed);
+                    assert_eq!(b.end_key(code), !consumed);
+                }
+            }
+            assert!(b.owners.borrow().is_empty());
+            assert!(b.consume_down(13, false, || true));
             drop(ime);
-            assert!(b.consumed.borrow().is_empty());
+            assert!(b.owners.borrow().is_empty());
 
             assert!(binding(&view).is_none());
             assert!(ptr::eq(view.class(), base));

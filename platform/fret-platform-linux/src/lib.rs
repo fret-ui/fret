@@ -44,7 +44,7 @@ pub enum LinuxImeCommand {
         text: String,
         selection_utf16: Option<[usize; 2]>,
     },
-    CancelComposition,
+    ClearMarkedText,
     Commit(String),
     DeleteSurrounding {
         before_bytes: usize,
@@ -68,13 +68,21 @@ impl fmt::Debug for LinuxImeCommand {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum PreeditPhase {
+    #[default]
+    Idle,
+    Marked,
+    AwaitingCommit,
+}
+
 /// `S` is the host's complete, opaque publication stamp. The adapter never
 /// guesses a seat or compositor serial. Only acknowledged publications may delete.
 pub struct LinuxImeAdapter<S> {
     stamp: Option<S>,
     caps: LinuxImeCapabilities,
     invalid_batch: bool,
-    composing: bool,
+    phase: PreeditPhase,
     committed_surrounding: Option<(String, [usize; 2])>,
 }
 impl<S> fmt::Debug for LinuxImeAdapter<S> {
@@ -91,7 +99,7 @@ impl<S> Default for LinuxImeAdapter<S> {
             stamp: None,
             caps: LinuxImeCapabilities::default(),
             invalid_batch: false,
-            composing: false,
+            phase: PreeditPhase::Idle,
             committed_surrounding: None,
         }
     }
@@ -119,7 +127,7 @@ impl<S: Copy + Eq> LinuxImeAdapter<S> {
             return false;
         }
         if expected != next {
-            if !self.composing {
+            if !self.composing() {
                 self.committed_surrounding = None;
             }
             self.stamp = Some(next);
@@ -144,8 +152,24 @@ impl<S: Copy + Eq> LinuxImeAdapter<S> {
     pub fn reject_delete(&mut self) {
         self.invalid_batch = true;
     }
-    pub fn finish_batch(&mut self) {
+    /// Peek the cleared publication. It still owns the target until cancellation succeeds.
+    pub fn awaiting_commit(&self) -> Option<S> {
+        self.stamp
+            .filter(|_| self.phase == PreeditPhase::AwaitingCommit)
+    }
+    pub fn finish_batch(&mut self) -> Option<S> {
         self.invalid_batch = false;
+        self.awaiting_commit()
+    }
+    /// Acknowledge cancellation only for the same cleared publication.
+    pub fn confirm_batch_cancel(&mut self, expected: S, next: S) -> bool {
+        if self.awaiting_commit() != Some(expected) {
+            return false;
+        }
+        self.phase = PreeditPhase::Idle;
+        self.committed_surrounding = None;
+        self.stamp = Some(next);
+        true
     }
     pub fn committed_surrounding(&self) -> Option<(&str, [usize; 2])> {
         self.committed_surrounding
@@ -153,7 +177,7 @@ impl<S: Copy + Eq> LinuxImeAdapter<S> {
             .map(|(text, sel)| (text.as_str(), *sel))
     }
     pub fn composing(&self) -> bool {
-        self.composing
+        self.phase != PreeditPhase::Idle
     }
     pub fn handle(&mut self, stamp: S, event: LinuxImeEvent) -> Option<LinuxImeCommand> {
         use LinuxImeCommand as C;
@@ -163,19 +187,20 @@ impl<S: Copy + Eq> LinuxImeAdapter<S> {
         }
         Some(match event {
             E::Enabled => {
-                self.finish_batch();
+                self.invalid_batch = false;
                 C::Enabled
             }
             E::Disabled => {
-                self.composing = false;
+                self.phase = PreeditPhase::Idle;
                 self.committed_surrounding = None;
                 C::Disabled
             }
             E::Preedit(text, _) if text.is_empty() => {
-                if !std::mem::take(&mut self.composing) {
+                if self.phase != PreeditPhase::Marked {
                     return None;
                 }
-                C::CancelComposition
+                self.phase = PreeditPhase::AwaitingCommit;
+                C::ClearMarkedText
             }
             E::Preedit(text, range) => {
                 let selection_utf16 = if let Some((a, b)) = range {
@@ -186,8 +211,8 @@ impl<S: Copy + Eq> LinuxImeAdapter<S> {
                 } else {
                     None
                 };
-                self.finish_batch();
-                self.composing = true;
+                self.invalid_batch = false;
+                self.phase = PreeditPhase::Marked;
                 C::SetMarkedText {
                     text,
                     selection_utf16,
@@ -197,7 +222,7 @@ impl<S: Copy + Eq> LinuxImeAdapter<S> {
                 if std::mem::take(&mut self.invalid_batch) {
                     return None;
                 }
-                self.composing = false;
+                self.phase = PreeditPhase::Idle;
                 self.committed_surrounding = None;
                 C::Commit(text)
             }
@@ -213,8 +238,8 @@ impl<S: Copy + Eq> LinuxImeAdapter<S> {
                 let start = (*a.min(b)).checked_sub(before_bytes)?;
                 let end = (*a.max(b)).checked_add(after_bytes)?;
                 text.get(start..end)?;
-                self.finish_batch();
-                self.composing = false;
+                self.invalid_batch = false;
+                self.phase = PreeditPhase::Idle;
                 self.committed_surrounding = None;
                 C::DeleteSurrounding {
                     before_bytes,
@@ -280,6 +305,22 @@ mod tests {
         assert!(a.handle(new, E::Commit("late".into())).is_none());
     }
     #[test]
+    fn cleared_batch_waits_for_matching_cancel_acknowledgement() {
+        let mut a = LinuxImeAdapter::default();
+        a.enable(1, LinuxImeCapabilities::negotiate(true, false));
+        assert!(a.publish(1, "abc".into(), [1; 2]));
+        a.handle(1, E::Preedit("ni".into(), None));
+        a.handle(1, E::Preedit(String::new(), None));
+        assert_eq!(a.finish_batch(), Some(1));
+        assert!(!a.confirm_batch_cancel(0, 2));
+        assert_eq!(a.finish_batch(), Some(1));
+        assert_eq!(a.committed_surrounding(), Some(("abc", [1; 2])));
+        assert!(a.confirm_batch_cancel(1, 2));
+        assert!(!a.composing());
+        assert_eq!(a.stamp(), Some(2));
+        assert!(a.committed_surrounding().is_none());
+    }
+    #[test]
     fn phases_and_stale_stamps() {
         let mut a = LinuxImeAdapter::default();
         a.enable(1, LinuxImeCapabilities::default());
@@ -295,7 +336,7 @@ mod tests {
             })
         ));
         let clear = || E::Preedit(String::new(), None);
-        assert_eq!(a.handle(1, clear()), Some(C::CancelComposition));
+        assert_eq!(a.handle(1, clear()), Some(C::ClearMarkedText));
         assert_eq!(a.handle(1, clear()), None);
         assert!(a.advance(1, 2));
         assert!(a.handle(1, commit()).is_none());

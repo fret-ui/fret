@@ -24,6 +24,7 @@ struct Editor {
     view: EditorView,
     intercept: bool,
     seen: usize,
+    delivered: usize,
     clipboard_gestures: usize,
 }
 
@@ -86,10 +87,10 @@ impl HostApp for Editor {
         _: &mut HostedSurface,
         node: NodeId,
         request: TextInputRequest,
-    ) -> bool {
+    ) -> Result<fret_core::text::TextInputOutcome, fret_core::text::TextInputError> {
         assert_eq!((id, node), (SurfaceId::ROOT, self.bridge.node()));
-        self.bridge.apply_input(&mut self.view, request).unwrap();
-        true
+        self.delivered += 1;
+        self.bridge.apply_input(&mut self.view, request)
     }
 }
 
@@ -109,17 +110,13 @@ fn settle(driver: &mut Driver<Editor>, events: &dyn ActiveEventLoop) {
     driver.app.sync_custom_ime(surface, ui, text);
     assert!(ui.custom_ime().is_some());
     window.validate_ime_session(Some(ui));
-    window.finish_ime_event_batch();
+    window.finish_ime_event_batch(Some(ui), &mut driver.app, text);
     window.settle_ime(Some(ui), text);
-    // TSF enqueues Enabled when a document is associated with the window.
     drain(driver, events);
 }
 
 fn drain(driver: &mut Driver<Editor>, events: &dyn ActiveEventLoop) {
-    #[cfg(target_os = "macos")]
     driver.drain_appkit(events, PRIMARY);
-    #[cfg(target_os = "windows")]
-    driver.drain_all_windows_ime(events);
 }
 
 pub(super) fn native_edit_fences(events: &dyn ActiveEventLoop, proxy: &HostEventProxy) {
@@ -139,6 +136,7 @@ pub(super) fn native_edit_fences(events: &dyn ActiveEventLoop, proxy: &HostEvent
         view: editor(&tree, 1),
         intercept: true,
         seen: 0,
+        delivered: 0,
         clipboard_gestures: 0,
     };
     let ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
@@ -206,17 +204,18 @@ pub(super) fn native_edit_fences(events: &dyn ActiveEventLoop, proxy: &HostEvent
     assert_eq!(driver.app.view.rope().to_string(), "ab");
     driver.session.windows[&PRIMARY].replay_shadow("ab", true);
     drain(&mut driver, events);
-    assert_eq!(driver.app.seen, 3);
-    assert_eq!(driver.app.view.rope().to_string(), "aZb");
+    assert_eq!(driver.app.seen, 2);
+    assert_eq!(driver.app.delivered, 1);
+    assert_eq!(driver.app.view.rope().to_string(), "aXb");
     settle(&mut driver, events);
-    driver.session.windows[&PRIMARY].replay_shadow("aZb", false);
+    driver.session.windows[&PRIMARY].replay_shadow("aXb", false);
     live_permissions(&mut driver, events);
     local_typing(&mut driver, events);
 }
 
 fn live_permissions(driver: &mut Driver<Editor>, events: &dyn ActiveEventLoop) {
     for (flag, copies) in [(Flags::SECRET, 0), (Flags::READ_ONLY, 1)] {
-        driver.session.windows[&PRIMARY].replay_shadow("aZb", true);
+        driver.session.windows[&PRIMARY].replay_shadow("aXb", true);
         let ui = driver.session.surface_mut(SurfaceId::ROOT).unwrap();
         ui.tree
             .node_mut(ui.root)
@@ -226,7 +225,7 @@ fn live_permissions(driver: &mut Driver<Editor>, events: &dyn ActiveEventLoop) {
         assert!(ui.custom_ime().is_none());
         let modifiers = ui.tree.shortcut_platform().primary_modifiers();
         drain(driver, events);
-        assert_eq!(driver.app.seen, 3);
+        assert_eq!(driver.app.seen, 2);
         for key in ["c", "x"] {
             driver.dispatch(
                 events,
@@ -238,7 +237,7 @@ fn live_permissions(driver: &mut Driver<Editor>, events: &dyn ActiveEventLoop) {
             );
         }
         assert_eq!(driver.app.clipboard_gestures, copies);
-        assert_eq!(driver.app.view.rope().to_string(), "aZb");
+        assert_eq!(driver.app.view.rope().to_string(), "aXb");
         let ui = driver.session.surface_mut(SurfaceId::ROOT).unwrap();
         ui.tree
             .node_mut(ui.root)
@@ -246,7 +245,7 @@ fn live_permissions(driver: &mut Driver<Editor>, events: &dyn ActiveEventLoop) {
             .set_semantics(None)
             .unwrap();
         settle(driver, events);
-        driver.session.windows[&PRIMARY].replay_shadow("aZb", false);
+        driver.session.windows[&PRIMARY].replay_shadow("aXb", false);
     }
 }
 

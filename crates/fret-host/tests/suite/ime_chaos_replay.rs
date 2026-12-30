@@ -15,11 +15,7 @@ use fret_platform_linux::{
 };
 #[cfg(target_os = "macos")]
 use fret_platform_macos::{MacOsImeEvent as Apple, MacOsShadowState};
-#[cfg(target_os = "windows")]
-use fret_platform_windows::{
-    Win32ImeEvent as Windows,
-    store::{LockAccess, LockRequest, TextStore},
-};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const TOKEN: [u64; 4] = [1, 2, 3, 4];
 
 struct Fixture {
@@ -104,19 +100,6 @@ fn wayland() -> LinuxImeAdapter<[u64; 4]> {
     l.handle(TOKEN, Event::Enabled);
     l
 }
-#[cfg(target_os = "windows")]
-fn windows() -> TextStore {
-    let mut w = TextStore::default();
-    w.set_stamp(TOKEN);
-    w.publish("a😀b", [1, 1]).unwrap();
-    w.enable();
-    assert_eq!(w.pop_stamped(), Some((TOKEN, Windows::Enabled)));
-    assert_eq!(
-        w.request_lock(LockAccess::ReadWrite, true, false),
-        LockRequest::Granted
-    );
-    w
-}
 #[test]
 fn blur_and_late_commit() {
     let mut f = Fixture::new(1);
@@ -153,14 +136,6 @@ fn blur_and_late_commit() {
         assert!(!m.insert_text("你".into(), None));
         assert!(!m.has_events());
     }
-    #[cfg(target_os = "windows")]
-    {
-        let mut w = windows();
-        w.start_composition(1..1);
-        w.disable();
-        w.end_composition();
-        assert!(!w.has_events());
-    }
 }
 #[test]
 fn double_empty_followed_by_commit_is_one_primary_edit() {
@@ -189,6 +164,7 @@ fn window_document_and_surrogate_boundaries() {
     for end in [2, 5, usize::MAX] {
         let s = f.stamp();
         let request = ReplaceRange {
+            selection_after_utf16: None,
             expected_target: s.target,
             expected_content: s.content,
             range_utf16: fret_core::Utf16Range::new(1, end),
@@ -241,7 +217,7 @@ fn wayland_mark_clear_and_delete_trace() {
         let expected = f.stamp();
         match l.handle(TOKEN, event) {
             Some(Command::SetMarkedText { text, .. }) => f.mark(&text),
-            Some(Command::CancelComposition) => f.apply(CancelComposition { expected }),
+            Some(Command::ClearMarkedText) => f.apply(ClearMarkedText { expected }),
             Some(Command::Commit(t)) => f.apply(InsertText {
                 expected,
                 text: t.as_str().into(),
@@ -273,52 +249,6 @@ fn wayland_mark_clear_and_delete_trace() {
             }
         )
         .is_some()
-    );
-}
-#[cfg(target_os = "windows")]
-#[test]
-fn tsf_replace_and_select_trace() {
-    let mut w = windows();
-    let mut f = Fixture::new(1);
-    f.apply(InsertText {
-        expected: f.stamp(),
-        text: "😀".into(),
-    });
-    for end in [2, 5, usize::MAX] {
-        assert!(w.replace(1..end, &[]).is_err());
-    }
-    w.replace(1..3, &[0x4f60]).unwrap();
-    w.set_selection([2, 1]).unwrap();
-    w.finish_lock();
-    w.set_stamp([9; 4]);
-    let Some((
-        TOKEN,
-        Windows::ReplaceRange {
-            range,
-            text,
-            selection,
-        },
-    )) = w.pop_stamped()
-    else {
-        panic!("missing stamped replacement")
-    };
-    let s = f.stamp();
-    f.apply(ReplaceRange {
-        expected_target: s.target,
-        expected_content: s.content,
-        range_utf16: fret_core::Utf16Range::new(range.start, range.end),
-        text: text.as_str().into(),
-    });
-    let s = f.stamp();
-    f.apply(SetSelection {
-        expected_target: s.target,
-        expected_content: s.content,
-        selection_utf16: selection,
-    });
-    assert_eq!(f.view.rope().to_string(), "a你b");
-    assert_eq!(
-        f.ui.custom_ime().unwrap().surrounding_selection_utf16(),
-        [2, 1]
     );
 }
 #[test]
@@ -379,15 +309,6 @@ fn primary_only_and_secondary_restoration() {
 }
 #[test]
 fn protected_input_never_exports_document() {
-    #[cfg(target_os = "windows")]
-    {
-        let mut w = windows();
-        w.protect(TOKEN);
-        assert!(w.text().is_err());
-        assert!(w.text_extent(0..0).is_err());
-        assert!(w.protected_input(Windows::Commit("secret".into())));
-        assert!(!format!("{w:?}").contains("secret"));
-    }
     #[cfg(target_os = "macos")]
     {
         let mut m = MacOsShadowState::default();
@@ -495,11 +416,8 @@ fn conversion_segments_survive_the_projection_and_end_with_the_mark() {
 
 #[cfg(target_os = "windows")]
 #[test]
-fn imm32_attribute_runs_and_protected_terminal_packets() {
-    use fret_platform_windows::store::{PreeditClauseStyle::*, attribute_clauses};
-    let mut w = windows();
-    w.protect(TOKEN);
-    assert_eq!(w.pop_stamped(), Some((TOKEN, Windows::Enabled)));
+fn imm32_attribute_runs_and_redacted_terminal_packets() {
+    use fret_platform_windows::{PreeditClauseStyle::*, Win32ImeEvent, attribute_clauses};
     let runs = attribute_clauses("a😀文字", &[0, 1, 1, 2, 4]);
     assert_eq!(
         runs,
@@ -510,16 +428,14 @@ fn imm32_attribute_runs_and_protected_terminal_packets() {
             (4..5, Error)
         ]
     );
-    assert!(w.protected_input(Windows::Preedit {
+    let mark = Win32ImeEvent::Preedit {
         text: "a😀文字".into(),
-        selection_utf8: Some((1, 5)),
-        replacement_utf16: None,
-        clauses: runs
-    }));
-    assert!(w.protected_input(Windows::Commit("文".into())));
-    w.disable();
-    assert!(w.pop_stamped().is_none());
-    assert!(!w.protected_input(Windows::Commit("late".into())));
+        selection_utf16: Some([1, 3]),
+        clauses: runs,
+    };
+    assert_eq!(format!("{mark:?}"), "Preedit");
+    let commit = Win32ImeEvent::Commit("文".into());
+    assert_eq!(format!("{commit:?}"), "Commit");
 }
 
 #[cfg(target_os = "macos")]

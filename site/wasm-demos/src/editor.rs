@@ -1049,6 +1049,7 @@ impl PlaygroundEditor {
         let before = self.surface.revision();
         self.surface
             .apply_input(TextInputRequest::ReplaceRange {
+                selection_after_utf16: None,
                 expected_target: expected.target,
                 expected_content: expected.content,
                 range_utf16: Utf16Range::new(start, end),

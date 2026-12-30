@@ -259,6 +259,7 @@ fn ime_requests_and_privacy() {
     apply(
         &mut v,
         ReplaceRange {
+            selection_after_utf16: None,
             expected_target: s.target,
             expected_content: s.content,
             range_utf16: Utf16Range::new(1, 2),
@@ -445,6 +446,33 @@ fn transforms_spacers_and_width_reflow() {
         .stats();
     assert_eq!(before.misses, after.misses);
     assert!(after.reflows > before.reflows);
+}
+
+#[test]
+fn native_union_uses_all_shaped_rows_and_requires_current_layout() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for source in ["ab\ncd", "ab\r\ncd", "🚀\ncd"] {
+        let mut view = EditorView::from_text(source);
+        let end = source.encode_utf16().count();
+        let range = Utf16Range::new(0, end);
+        assert!(view.union_bounds_for_range(range).is_err());
+        view.prepare_frame(bounds(), &mut cache);
+        let first = view.bounds_for_range(Utf16Range::new(0, 2)).unwrap().rect();
+        let last = view
+            .bounds_for_range(Utf16Range::new(end - 2, end))
+            .unwrap()
+            .rect();
+        let extent = view.union_bounds_for_range(range).unwrap();
+        assert_eq!(extent.actual(), range);
+        assert_eq!(extent.rect(), first.bounding_union(last).unwrap());
+        assert!(extent.rect().height > first.height);
+        let expected = public(&view).stamp();
+        view.type_text(expected, "x", 0).unwrap();
+        assert_eq!(
+            view.union_bounds_for_range(range),
+            Err(TextInputError::PendingLayout)
+        );
+    }
 }
 
 #[test]
@@ -794,6 +822,7 @@ fn sequential_native_input_without_layout() {
             assert_eq!(public(&v).selection_utf16(), [1, 0]);
             let s = stamp(&v);
             v.apply_input(ReplaceRange {
+                selection_after_utf16: None,
                 expected_target: s.target,
                 expected_content: s.content,
                 range_utf16: Utf16Range::new(0, 2),
@@ -818,6 +847,7 @@ fn native_ranges_reject_partial_stale_and_out_of_window_edits() {
         after_bytes: 0,
     };
     let replace = |s: TextInputStamp, a, b| ReplaceRange {
+        selection_after_utf16: None,
         expected_target: s.target,
         expected_content: s.content,
         range_utf16: Utf16Range::new(a, b),
@@ -827,8 +857,11 @@ fn native_ranges_reject_partial_stale_and_out_of_window_edits() {
         .unwrap();
     let s = stamp(&v);
     assert_eq!(public(&v).text(), "abXYc");
+    assert_eq!(
+        v.apply_input(delete(s, 1)),
+        Err(TextInputError::StaleComposition)
+    );
     for r in [
-        delete(s, 1),
         replace(s, 2, 3),
         replace(s, 1, 3),
         marked(s, "Q", [1, 1], Some(Utf16Range::new(3, 4))),
@@ -1431,3 +1464,64 @@ fn input_layout_cannot_publish_a_replacement_menu() {
 
 #[path = "view_contracts/composition.rs"]
 mod composition;
+
+#[test]
+fn clearing_mark_reserves_explicit_replacement_until_cancel_or_commit() {
+    use TextInputRequest::*;
+    let mut v = EditorView::from_text("abcd");
+    let r = Utf16Range::new(1, 3);
+    for cancel in [true, false] {
+        v.apply_input(marked(stamp(&v), "值🚀", [3, 0], Some(r)))
+            .unwrap();
+        let p = public(&v);
+        assert_eq!(p.composition_state(), TextCompositionState::Marked);
+        assert_eq!(p.selection_utf16(), [4, 1]);
+        v.apply_input(ClearMarkedText {
+            expected: p.stamp(),
+        })
+        .unwrap();
+        let p = public(&v);
+        assert_eq!(p.composition_state(), TextCompositionState::AwaitingCommit);
+        assert_eq!(p.committed_target(), r);
+        assert!(p.marked().is_none());
+        assert_eq!(p.text(), "abcd");
+        v.prepare_frame(bounds(), &mut TextLayoutCache::with_bundled_fonts());
+        let p = public(&v);
+        assert_eq!(p.text(), "abcd");
+        assert_eq!(p.composition_state(), TextCompositionState::AwaitingCommit);
+        let expected = p.stamp();
+        v.apply_input(if cancel {
+            CancelComposition { expected }
+        } else {
+            CommitComposition {
+                expected,
+                text: "X".into(),
+            }
+        })
+        .unwrap();
+        assert_eq!(public(&v).composition_state(), TextCompositionState::Idle);
+        assert_eq!(v.rope(), if cancel { "abcd" } else { "aXd" });
+    }
+}
+
+#[test]
+fn directed_post_selection_is_validated_rewritten_and_undone_with_the_splice() {
+    use fret_core::text::{BeforeInputPolicy, FilterMode, InputCharset};
+    let mut v = EditorView::from_text("99");
+    let r = Utf16Range::new(0, 1);
+    let invalid = TextInputRequest::replace_range(stamp(&v), r, "🚀", Some([1, 0]));
+    assert_eq!(v.apply_input(invalid), Err(TextInputError::InvalidBoundary));
+    assert_eq!(v.rope(), "99");
+    v.set_before_input_policy(BeforeInputPolicy::charset(
+        InputCharset::AsciiDigits,
+        FilterMode::Strip,
+    ));
+    let replace = TextInputRequest::replace_range(stamp(&v), r, "a1b2", Some([5, 2]));
+    v.apply_input(replace).unwrap();
+    assert_eq!(v.rope(), "129");
+    assert_eq!(public(&v).selection_utf16(), [3, 1]);
+    assert!(v.undo().unwrap());
+    assert_eq!(v.rope(), "99");
+    assert!(v.redo().unwrap());
+    assert_eq!(v.selection().primary(), SelectionRange::new(3, 1));
+}

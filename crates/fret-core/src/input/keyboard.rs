@@ -35,6 +35,12 @@ pub(super) struct ImeOwnership {
 }
 
 impl ImeOwnership {
+    fn confirm(&mut self, session: (NodeId, SeatId)) {
+        if !self.confirmed.contains(&session) {
+            self.confirmed.push(session);
+        }
+    }
+
     pub(super) fn next_frame(&mut self, now: f64) {
         self.ending.retain_mut(|ending| {
             ending.allow_escape = false;
@@ -94,6 +100,33 @@ impl UiTree {
             .filter(|&(_, editor)| self.text_commit_is_ime(editor))
     }
 
+    pub(crate) fn begin_dispatched_preedit(
+        &mut self,
+        root: NodeId,
+        seat: SeatId,
+        continuing: bool,
+    ) {
+        let session = (root, seat);
+        self.input
+            .ime
+            .ending
+            .retain(|ending| ending.session != session);
+        if !continuing {
+            self.input.ime.confirmed.retain(|key| *key != session);
+        }
+    }
+
+    pub(crate) fn record_dispatched_preedit(&mut self, root: NodeId, seat: SeatId, id: NodeId) {
+        if let Some(stamp) = self.capture_ime_commit_for_seat(root, seat, id) {
+            self.input
+                .ime
+                .dispatched
+                .retain(|(_, previous)| previous.seat() != seat);
+            self.input.ime.dispatched.push((root, stamp));
+        }
+        self.cancel_key_chord_for_mount(root, seat, None);
+    }
+
     pub(crate) fn finish_dispatched_composition(&mut self, editor: NodeId) {
         self.clear_dispatched_composition_for_seat(self.event_seat(), editor);
     }
@@ -108,6 +141,16 @@ impl UiTree {
     /// Clears the pending confirm-key handoff after a native IME consumes its terminating key.
     /// Keys already held by an IME keep their repeat and release ownership.
     pub fn finish_ime_key_sequence(&mut self, root: NodeId) {
+        // The host may consume the press between a clear and a delayed commit.
+        // Remember it just as if the key had reached route_ime_ownership.
+        let session = (root, SeatId::PRIMARY);
+        if self
+            .focused_text_editor(root, session.1)
+            .is_some_and(|id| self.text_commit_is_ime(id))
+            && !self.ime_composing_for_seat(root, session.1)
+        {
+            self.input.ime.confirm(session);
+        }
         self.input
             .ime
             .ending
@@ -233,12 +276,6 @@ impl UiTree {
             });
         let ime = &mut self.input.ime;
         match event {
-            InputEvent::ImePreedit { text, .. } if !text.is_empty() => {
-                ime.ending.retain(|ending| ending.session != session);
-                if !composing {
-                    ime.confirmed.retain(|key| *key != session);
-                }
-            }
             InputEvent::TextCommit(_) | InputEvent::ImePreedit { .. } => {
                 if let Some(ending) = ending
                     && !ime.confirmed.contains(&session)
@@ -257,9 +294,7 @@ impl UiTree {
                 }
                 if owned && composition_key(stroke) && ime.held_key(root, seat, stroke).is_none() {
                     ime.held.push((root, seat, stroke.clone()));
-                    if !ime.confirmed.contains(&session) {
-                        ime.confirmed.push(session);
-                    }
+                    ime.confirm(session);
                 }
             }
             InputEvent::KeyUp { stroke } => {
@@ -733,14 +768,7 @@ impl UiTree {
             } if window_focused || text.is_empty() && composing => editing.is_some_and(|id| {
                 let changed = self.preedit_text(root, id, &text, selection_utf16);
                 if changed {
-                    if let Some(stamp) = self.capture_ime_commit_for_seat(root, seat, id) {
-                        self.input
-                            .ime
-                            .dispatched
-                            .retain(|(_, previous)| previous.seat() != seat);
-                        self.input.ime.dispatched.push((root, stamp));
-                    }
-                    self.cancel_key_chord_for_mount(root, seat, None);
+                    self.record_dispatched_preedit(root, seat, id);
                 }
                 changed
             }),

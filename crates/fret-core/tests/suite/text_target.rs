@@ -408,3 +408,28 @@ fn batch_insertions_use_the_retained_skeleton() {
         }
     }
 }
+
+#[test]
+fn projection_coordinates_preserve_direction_and_reject_split_scalars() {
+    let mut stamp = TextInputStamp::default();
+    stamp.content.window_origin_byte = 800;
+    let p = PublicTextInputProjection::new(stamp, "a🚀".into(), 400, [805, 801], 5)
+        .unwrap()
+        .with_marked(MarkedRange::new(Utf16Range::new(401, 403), vec![]))
+        .unwrap();
+    assert_eq!(p.local_selection_bytes(), [5, 1]);
+    assert_eq!(p.local_selection_utf16(), [3, 1]);
+    assert_eq!(p.local_marked_utf16(), Some(Utf16Range::new(1, 3)));
+    assert_eq!(
+        p.absolute_range_utf16(p.local_marked_utf16().unwrap()),
+        Ok(Utf16Range::new(401, 403))
+    );
+    assert_eq!(
+        p.absolute_range_utf16(Utf16Range::new(1, 2)),
+        Err(TextInputError::InvalidBoundary)
+    );
+    assert_eq!(
+        p.absolute_range_utf16(Utf16Range::new(0, usize::MAX)),
+        Err(TextInputError::OutOfWindow)
+    );
+}

@@ -416,7 +416,7 @@ fn sibling_ime_focus_geometry_escape_and_shared_history() {
             s.child.view.rope().byte_at(0),
             Some(if same { b'u' } else { b'i' })
         );
-        let stamp = s.ui.custom_ime().unwrap().input_stamp().unwrap();
+        let stamp = s.ui.custom_ime().unwrap().input_stamp();
         s.child
             .bridge
             .apply_input(
@@ -435,7 +435,7 @@ fn sibling_ime_focus_geometry_escape_and_shared_history() {
         s.sync();
         let before = s.ui.custom_ime().unwrap();
         assert!(before.is_composing());
-        let stamp = before.input_stamp().unwrap();
+        let stamp = before.input_stamp();
         let epoch = before.ime_epoch();
         let y = before.cursor_area().y;
         let rect = s.rect();
@@ -449,7 +449,7 @@ fn sibling_ime_focus_geometry_escape_and_shared_history() {
         assert!(after.is_composing());
         assert_eq!(after.ime_epoch(), epoch);
         assert_eq!(after.cursor_area().y, y - 19.);
-        let current = after.input_stamp().unwrap();
+        let current = after.input_stamp();
         assert_eq!(stamp.target, current.target);
         assert_eq!(stamp.composition, current.composition);
         assert_ne!(stamp.geometry, current.geometry);
@@ -526,6 +526,27 @@ fn residual_wheel_and_unsettled_teardown() {
     let key = s.child.view.document_key();
     s.close();
     assert_eq!(store.borrow().document(key).unwrap().proposals().len(), 0);
+}
+
+#[test]
+fn pending_paste_cannot_claim_a_pointer_press_while_store_is_borrowed() {
+    let mut s = Scene::new(false, false, SettlementMode::HostSettled);
+    let r = s.rect();
+    let press = InputEvent::PointerDown {
+        id: PointerId::Mouse,
+        point: [r.x + 80., r.y + 20.],
+        button: fret_core::PointerButton::Primary,
+    };
+    assert!(matches!(
+        s.child.view.paste_with_outcome("change", 2),
+        Ok(TransactionOutcome::Proposed(_))
+    ));
+    let _exclusive = s.store.borrow_mut();
+    let (response, gesture) = s.child.dispatch(&mut s.ui, &press);
+    assert_eq!(response.target, Some(s.child.bridge.node()));
+    assert!(gesture.is_none());
+    // Core owns an implicit press. The editor must not claim a drag lease.
+    assert!(s.child.bridge.drag_elapsed_ms(1).is_none());
 }
 
 #[test]
@@ -694,7 +715,7 @@ fn sync_suspends_folded_and_offscreen_children_and_recovers_focus() {
         s.child
             .bridge
             .sync_wake(&s.ui.tree, s.ui.root, WakeDemand::ContinuousFrame);
-        let stamp = s.ui.custom_ime().unwrap().input_stamp().unwrap();
+        let stamp = s.ui.custom_ime().unwrap().input_stamp();
         s.child
             .bridge
             .apply_input(

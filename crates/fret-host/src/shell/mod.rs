@@ -151,11 +151,13 @@ pub use popup_bridge::{
     MenuPopupPresentation,
 };
 pub use window::{
+    BuiltinTextTarget, ContinuousGrab, ContinuousGrabMode, CursorGrab, SurfaceCoordinates,
+};
+pub use window::{
     ClientTitlebarConfig, LivePopoutTitlebar, PopoutHitTestRegistration, PopoutTitlebar,
     PopoutWindowState, TitlebarHitZone, TitlebarPlatform, TitlebarSafeInsets, TitlebarState,
     frameless_resize_direction, resize_direction_cursor,
 };
-pub use window::{ContinuousGrab, ContinuousGrabMode, CursorGrab, SurfaceCoordinates};
 pub use winit::icon::Icon;
 pub use winit::monitor::Fullscreen;
 pub use winit::window::{ResizeDirection, UserAttentionType, WindowLevel};
@@ -353,195 +355,136 @@ impl From<crate::surface::GpuError> for HostError {
     }
 }
 
-/// Snapshot describing an application-owned custom text surface (such as `EditorViewportSurface`)
-/// participating in native OS IME composition, candidate-window placement, and focus lifecycle.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CustomImeSnapshot {
-    node: NodeId,
-    doc_revision: u64,
-    ime_epoch: u64,
-    composing: bool,
-    cursor_area: fret_render::Rect,
-    composition_area: Option<fret_render::Rect>,
-    clipped: bool,
-    pub(crate) stamp: Option<fret_core::TextInputStamp>,
-    pub(crate) origin_utf16: usize,
-    pub(crate) marked_utf16: Option<std::ops::Range<usize>>,
-    pub(crate) linked_targets: bool,
-    pub(crate) multi_cursor: bool,
-    pub(crate) expects_receipt: bool,
-    pub(crate) last_receipt: Option<fret_core::text::TextInputCommitReceipt>,
-    pub(crate) committed_target: Option<fret_core::Utf16Range>,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    pub(crate) geometry: Vec<window::ImeSegment>,
-    surrounding_text: String,
-    surrounding_anchor_utf8: usize,
-    surrounding_cursor_utf8: usize,
-    surrounding_anchor_utf16: usize,
-    surrounding_cursor_utf16: usize,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImeKind {
+    Builtin,
+    Custom,
 }
 
-impl CustomImeSnapshot {
-    /// Creates a native IME snapshot anchored at `cursor_area` (surface-local logical pixels).
-    #[must_use]
-    pub fn new(
+/// The focused editor and its native composition lifetime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImeOwner {
+    pub(crate) node: NodeId,
+    pub(crate) epoch: u64,
+    pub(crate) kind: ImeKind,
+    pub(crate) target: fret_core::text::TextTargetStamp,
+}
+impl ImeOwner {
+    pub(crate) fn custom(
         node: NodeId,
-        doc_revision: u64,
-        ime_epoch: u64,
-        cursor_area: fret_render::Rect,
+        epoch: u64,
+        target: fret_core::text::TextTargetStamp,
     ) -> Self {
         Self {
+            target,
             node,
-            doc_revision,
-            ime_epoch,
-            composing: false,
-            cursor_area,
-            composition_area: None,
-            clipped: false,
-            stamp: None,
-            origin_utf16: 0,
-            marked_utf16: None,
-            linked_targets: false,
-            multi_cursor: false,
-            expects_receipt: false,
-            last_receipt: None,
-            committed_target: None,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            geometry: Vec::new(),
-            surrounding_text: String::new(),
-            surrounding_anchor_utf8: 0,
-            surrounding_cursor_utf8: 0,
-            surrounding_anchor_utf16: 0,
-            surrounding_cursor_utf16: 0,
+            epoch,
+            kind: ImeKind::Custom,
         }
     }
-
-    /// Sets active composition state and optional composition anchor rectangle.
-    #[must_use]
-    pub const fn with_composition(
-        mut self,
-        composing: bool,
-        composition_area: Option<fret_render::Rect>,
-    ) -> Self {
-        self.composing = composing;
-        self.composition_area = composition_area;
-        self
+    /// Target and seat bound to this editor lifetime.
+    pub fn target(self) -> fret_core::text::TextTargetStamp {
+        self.target
     }
-
-    /// Marks whether the caret/composition anchor is clipped outside the visible viewport.
-    #[must_use]
-    pub const fn with_clipped(mut self, clipped: bool) -> Self {
-        self.clipped = clipped;
-        self
-    }
-
-    /// Attaches bounded UTF-8 surrounding text and directed `(anchor, cursor)` byte offsets.
-    #[must_use]
-    pub fn with_surrounding(
-        mut self,
-        text: impl Into<String>,
-        anchor_utf8: usize,
-        cursor_utf8: usize,
-    ) -> Self {
-        let text = text.into();
-        let anchor = text.floor_char_boundary(anchor_utf8.min(text.len()));
-        let cursor = text.floor_char_boundary(cursor_utf8.min(text.len()));
-        self.surrounding_anchor_utf16 = text[..anchor].encode_utf16().count();
-        self.surrounding_cursor_utf16 = text[..cursor].encode_utf16().count();
-        self.surrounding_anchor_utf8 = anchor;
-        self.surrounding_cursor_utf8 = cursor;
-        self.surrounding_text = text;
-        self
-    }
-
-    /// Focusable host `NodeId` owning this custom editor surface.
-    #[inline]
-    #[must_use]
-    pub const fn node(&self) -> NodeId {
+    /// Focusable editor node.
+    pub fn node(self) -> NodeId {
         self.node
     }
-
-    /// Credentials for requests against this exact native text window.
-    pub const fn input_stamp(&self) -> Option<fret_core::TextInputStamp> {
-        self.stamp
+    /// True for an application-provided text target.
+    pub fn is_custom(self) -> bool {
+        self.kind == ImeKind::Custom
     }
+}
 
-    /// Document content revision of the custom editor.
-    #[inline]
-    #[must_use]
-    pub const fn doc_revision(&self) -> u64 {
-        self.doc_revision
+/// One public native text window and its settlement state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImePublication {
+    pub(crate) owner: ImeOwner,
+    pub(crate) projection: fret_core::text::PublicTextInputProjection,
+    pub(crate) pending: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) geometry: Vec<window::ImeSegment>,
+}
+impl ImePublication {
+    pub(crate) fn new(
+        owner: ImeOwner,
+        projection: fret_core::text::PublicTextInputProjection,
+    ) -> Self {
+        debug_assert_eq!(owner.target, projection.stamp().target);
+        Self {
+            owner,
+            projection,
+            pending: false,
+            #[cfg(target_os = "macos")]
+            geometry: Vec::new(),
+        }
     }
-
-    /// Monotonic IME session epoch bumped when preedit is discarded externally.
-    #[inline]
-    #[must_use]
-    pub const fn ime_epoch(&self) -> u64 {
-        self.ime_epoch
+    /// Editor that supplied this window.
+    pub fn owner(&self) -> ImeOwner {
+        self.owner
     }
-
-    /// Whether an uncommitted IME composition is currently active.
-    #[inline]
-    #[must_use]
-    pub const fn is_composing(&self) -> bool {
-        self.composing
+    /// Validated excerpt in absolute document coordinates.
+    pub fn projection(&self) -> &fret_core::text::PublicTextInputProjection {
+        &self.projection
     }
-
-    /// Caret anchor rectangle in surface-local logical pixels.
-    #[inline]
-    #[must_use]
-    pub const fn cursor_area(&self) -> fret_render::Rect {
-        self.cursor_area
+    /// Focusable host node.
+    pub fn node(&self) -> NodeId {
+        self.owner.node
     }
-
-    /// Active composition rectangle in surface-local logical pixels, when composing.
-    #[inline]
-    #[must_use]
-    pub const fn composition_area(&self) -> Option<fret_render::Rect> {
-        self.composition_area
+    /// Full credentials including current geometry.
+    pub fn input_stamp(&self) -> fret_core::TextInputStamp {
+        self.projection.stamp()
     }
-
-    /// Whether the candidate anchor is clipped out of view.
-    #[inline]
-    #[must_use]
-    pub const fn is_clipped(&self) -> bool {
-        self.clipped
+    /// Committed source revision.
+    pub fn doc_revision(&self) -> u64 {
+        self.input_stamp().content.doc_rev
     }
-
-    /// Bounded UTF-8 surrounding text window around the active selection.
-    #[inline]
-    #[must_use]
+    /// Native composition epoch.
+    pub fn ime_epoch(&self) -> u64 {
+        self.owner.epoch
+    }
+    /// Includes the interval between an empty preedit and its commit.
+    pub fn is_composing(&self) -> bool {
+        self.projection.composition_state() != fret_core::text::TextCompositionState::Idle
+    }
+    /// Caret in surface coordinates.
+    pub fn cursor_area(&self) -> fret_render::Rect {
+        self.projection.caret_rect()
+    }
+    /// Candidate area for marked text.
+    pub fn composition_area(&self) -> Option<fret_render::Rect> {
+        self.projection.composition_rect()
+    }
+    /// Whether the candidate is clipped.
+    pub fn is_clipped(&self) -> bool {
+        self.projection.clipped()
+    }
+    /// Public UTF-8 window.
     pub fn surrounding_text(&self) -> &str {
-        &self.surrounding_text
+        self.projection.text()
     }
-
-    /// Directed selection anchor offset in UTF-8 bytes within [`Self::surrounding_text`].
-    #[inline]
-    #[must_use]
-    pub const fn surrounding_anchor_utf8(&self) -> usize {
-        self.surrounding_anchor_utf8
+    /// Local anchor byte.
+    pub fn surrounding_anchor_utf8(&self) -> usize {
+        self.projection.local_selection_bytes()[0]
     }
-
-    /// Directed selection cursor offset in UTF-8 bytes within [`Self::surrounding_text`].
-    #[inline]
-    #[must_use]
-    pub const fn surrounding_cursor_utf8(&self) -> usize {
-        self.surrounding_cursor_utf8
+    /// Local focus byte.
+    pub fn surrounding_cursor_utf8(&self) -> usize {
+        self.projection.local_selection_bytes()[1]
     }
-
-    /// Directed `[anchor, cursor]` selection offsets in UTF-16 code units within
-    /// [`Self::surrounding_text`].
-    #[inline]
-    #[must_use]
-    pub const fn surrounding_selection_utf16(&self) -> [usize; 2] {
-        [self.surrounding_anchor_utf16, self.surrounding_cursor_utf16]
+    /// Directed local UTF-16 endpoints.
+    pub fn surrounding_selection_utf16(&self) -> [usize; 2] {
+        self.projection.local_selection_utf16()
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn marked_utf16(&self) -> Option<std::ops::Range<usize>> {
+        self.projection.local_marked_utf16().map(|r| r.start..r.end)
     }
 }
 
 #[derive(Debug)]
 struct PendingDiscard {
     node: NodeId,
-    target: Option<fret_core::text::TextTargetStamp>,
+    expected: fret_core::TextInputStamp,
     epoch: u64,
 }
 
@@ -571,7 +514,7 @@ records! {
         event_proxy: Option<(HostEventProxy, SurfaceId)>,
         shared_store: Option<fret_data::SharedReadStore>,
         native_preedit: Option<window::NativePreedit>,
-        custom_ime: Option<CustomImeSnapshot>,
+        custom_ime: Option<ImePublication>,
         custom_ime_discard: Option<PendingDiscard>,
     }
 }
@@ -642,24 +585,46 @@ impl HostedSurface {
         node: NodeId,
         target: fret_core::text::TextTargetStamp,
         epoch: u64,
-    ) -> bool {
-        self.custom_ime_discard
-            .take_if(|d| d.node == node)
-            .is_some_and(|d| d.target == Some(target) && d.epoch == epoch)
+    ) -> Option<fret_core::TextInputStamp> {
+        let discard = self
+            .custom_ime_discard
+            .as_ref()
+            .filter(|d| d.node == node)?;
+        if discard.expected.target == target && discard.epoch == epoch {
+            return Some(discard.expected);
+        }
+        self.custom_ime_discard = None;
+        None
+    }
+
+    pub(crate) fn finish_custom_ime_discard(&mut self, node: NodeId) {
+        self.custom_ime_discard.take_if(|d| d.node == node);
+    }
+
+    pub(crate) fn withdraw_custom_ime(&mut self, node: NodeId) {
+        self.custom_ime.take_if(|s| s.node() == node);
+    }
+
+    /// Drop the published native window when its host is detached.
+    pub fn clear_custom_ime(&mut self) {
+        self.custom_ime = None;
     }
 
     /// Publishes or clears the active custom text surface's native IME snapshot.
-    pub fn set_custom_ime(&mut self, snapshot: Option<CustomImeSnapshot>) {
+    pub(crate) fn set_custom_ime(&mut self, snapshot: Option<ImePublication>) {
+        if snapshot.as_ref().is_some_and(ImePublication::is_composing) {
+            self.tree.cancel_gamepad_hold(fret_core::SeatId::PRIMARY);
+        }
         self.custom_ime = snapshot;
     }
 
     /// Borrows the current custom text surface IME snapshot, if any.
     #[inline]
     #[must_use]
-    pub fn custom_ime(&self) -> Option<&CustomImeSnapshot> {
+    pub fn custom_ime(&self) -> Option<&ImePublication> {
         self.custom_ime.as_ref().filter(|s| {
             self.tree
-                .text_capabilities(self.root, fret_core::SeatId::PRIMARY, s.node)
+                .text_capabilities(self.root, fret_core::SeatId::PRIMARY, s.node())
                 .can_edit_public()
         })
     }
@@ -672,41 +637,17 @@ impl HostedSurface {
         epoch: u64,
     ) -> Option<fret_core::TextInputStamp> {
         self.custom_ime_discard.take_if(|d| d.node == node);
-        let old = self.custom_ime.take_if(|s| s.node == node)?;
-        old.stamp.filter(|_| old.ime_epoch == epoch)
-    }
-
-    /// Consumes a host request to discard uncommitted preedit on a custom text surface.
-    pub fn take_custom_ime_discard(&mut self) -> Option<NodeId> {
-        self.custom_ime_discard.take().and_then(|d| {
-            (self.custom_ime.as_ref().is_some_and(|s| {
-                s.node == d.node
-                    && s.stamp.map(|s| s.target) == d.target
-                    && s.ime_epoch == d.epoch.saturating_add(1)
-            }))
-            .then_some(d.node)
-        })
+        let old = self.custom_ime.take_if(|s| s.node() == node)?;
+        (old.ime_epoch() == epoch).then(|| old.input_stamp())
     }
 
     pub(crate) fn request_custom_ime_discard(&mut self, node: NodeId) {
-        if let Some(snapshot) = self.custom_ime.as_mut().filter(|s| s.node == node) {
-            let target = snapshot.stamp.map(|s| s.target);
-            if self.custom_ime_discard.as_ref().is_some_and(|d| {
-                d.node == node
-                    && d.target == target
-                    && snapshot.ime_epoch == d.epoch.saturating_add(1)
-            }) {
-                return;
-            }
+        if let Some(snapshot) = self.custom_ime.take_if(|s| s.node() == node) {
             self.custom_ime_discard = Some(PendingDiscard {
                 node,
-                target,
-                epoch: snapshot.ime_epoch,
+                expected: snapshot.input_stamp(),
+                epoch: snapshot.ime_epoch(),
             });
-            snapshot.composing = false;
-            snapshot.marked_utf16 = None;
-            snapshot.composition_area = None;
-            snapshot.ime_epoch = snapshot.ime_epoch.saturating_add(1);
         }
     }
 
@@ -2139,7 +2080,7 @@ pub trait HostApp {
         false
     }
 
-    /// Synchronizes a custom text surface's [`CustomImeSnapshot`] on `ui` before the native
+    /// Synchronizes a custom text surface's [`ImePublication`] on `ui` before the native
     /// window settles OS IME state.
     fn sync_custom_ime(
         &mut self,
@@ -2180,15 +2121,17 @@ pub trait HostApp {
         false
     }
 
-    /// Apply an input request against the exact custom window observed by the platform.
+    /// Apply one stamped request through [`crate::TextSurfaceHostBridge::apply_input`].
+    /// Return the target's outcome. A pending proposal remains owned by the app.
+    /// Request redraw on settlement so `sync_custom_ime` publishes the decision.
     fn custom_text_input(
         &mut self,
         _id: SurfaceId,
         _ui: &mut HostedSurface,
         _node: NodeId,
         _request: fret_core::text::TextInputRequest,
-    ) -> bool {
-        false
+    ) -> Result<fret_core::text::TextInputOutcome, fret_core::text::TextInputError> {
+        Err(fret_core::text::TextInputError::Unavailable)
     }
 
     /// Returns the intrinsic content size of a non-text leaf in logical pixels.

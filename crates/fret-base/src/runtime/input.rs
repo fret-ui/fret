@@ -416,6 +416,14 @@ impl BaseRuntime {
         self.capture_input_with_origin(tree, event, InputOrigin::Real)
     }
 
+    /// Captures a native text event whose replacement is an IME transaction even when
+    /// the protocol supplies no visible preedit before the atomic splice.
+    pub fn capture_ime_input(&self, tree: &UiTree, event: &InputEvent) -> ControlInputSnapshot {
+        let mut snapshot = self.capture_input_with_origin(tree, event, InputOrigin::Real);
+        snapshot.ime_commit = true;
+        snapshot
+    }
+
     /// Captures the input origin for callers dispatching a classified sample through the tree.
     pub fn capture_input_with_origin(
         &self,

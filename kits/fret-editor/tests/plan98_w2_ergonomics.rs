@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use fret_core::text::{BeforeInputKind, TextInputProjection, TextInputTarget};
+use fret_core::text::{BeforeInputKind, TextInputTarget};
 use fret_editor::*;
 mod sticky;
 fn offer(v: &mut EditorView, template: &str) {
@@ -80,12 +80,6 @@ fn nested_multicursor_boundaries_and_parent_retirement() {
     key(&mut v, IdeKey::Tab);
     assert!(!v.snippet_active());
 }
-fn linked(v: &EditorView) -> bool {
-    let TextInputProjection::Public(p) = v.input_projection() else {
-        panic!()
-    };
-    p.has_linked_targets()
-}
 fn settle(v: &mut EditorView, mode: usize) {
     let Some(Ok(TransactionOutcome::Proposed(p))) = v.last_commit_result() else {
         panic!("{:?}", v.last_commit_result())
@@ -156,7 +150,7 @@ fn only_exact_settlement_installs_or_moves_mirrors() {
             if mode == 2 {
                 assert_eq!(v.rope(), "beta beta next");
             }
-            assert_eq!(linked(&v), mode != 3);
+            assert_eq!(v.active_snippet_choices().is_some(), mode != 3);
             if mode == 3 {
                 assert!(v.active_snippet_choices().is_none());
                 assert!(!v.select_snippet_choice(0, 5).unwrap());

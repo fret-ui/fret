@@ -118,6 +118,9 @@ pub struct EditorView {
     detached: bool,
     store_selection_gen: u64,
     pending_selection: Option<(u64, u64)>,
+    tracked_proposals: Vec<ProposalId>,
+    pending_cancel_proposals: Vec<ProposalId>,
+    pending_cancel_composition: Option<CompositionGeneration>,
     isolate: bool,
     store: SharedEditorStore,
     key: ViewKey,
@@ -163,6 +166,12 @@ impl Default for EditorView {
         Self::from_text("")
     }
 }
+impl Drop for EditorView {
+    fn drop(&mut self) {
+        self.flush_cancellations();
+    }
+}
+
 impl EditorView {
     /// Opens a standalone editable document with the default palette and metrics.
     pub fn from_text(text: &str) -> Self {
@@ -240,9 +249,6 @@ impl EditorView {
                 last_blink_ns: 0,
             },
             input: target::InputSession {
-                receipt: None,
-                recording: None,
-                write: None,
                 ime_preedit: None,
                 ime_saved_folds: None,
                 generation: None,
@@ -279,6 +285,9 @@ impl EditorView {
             detached: false,
             store_selection_gen,
             pending_selection: None,
+            tracked_proposals: Vec::new(),
+            pending_cancel_proposals: Vec::new(),
+            pending_cancel_composition: None,
             isolate: false,
             store,
             key,
@@ -339,17 +348,130 @@ impl EditorView {
     }
     /// Pending host decisions for this view, excluding sibling proposals.
     pub fn has_pending_host_proposals(&self) -> bool {
-        !self.ide.pending.is_empty()
-            || self
-                .document()
-                .is_some_and(|d| d.proposals().any(|p| p.source_view() == Some(self.key)))
-    }
-    /// Import completed decisions before withdrawing this view's remaining proposals.
-    pub fn cancel_pending_host_proposals(&mut self) {
-        self.synchronize();
-        if self.store.borrow_mut().cancel_view_proposals(self.key) != 0 {
-            self.synchronize();
+        match self.read_attachment() {
+            // Never admit a pointer press while the store cannot confirm settlement.
+            Err(_) => !self.detached,
+            Ok(None) => false,
+            Ok(Some(d)) => {
+                !self.pending_cancel_proposals.is_empty()
+                    || (d.revision() != self.revision && self.tracks_host_proposal())
+                    || self
+                        .tracked_proposals
+                        .iter()
+                        .any(|id| d.proposal(*id).is_some())
+                    || d.proposals().any(|p| p.source_view() == Some(self.key))
+            }
         }
+    }
+    pub(super) fn tracks_host_proposal(&self) -> bool {
+        !self.tracked_proposals.is_empty() || !self.ide.pending.is_empty()
+    }
+    pub(super) fn track_proposal(&mut self, id: ProposalId) {
+        if !self.tracked_proposals.contains(&id) {
+            if self.tracked_proposals.len() >= 64 {
+                self.tracked_proposals.remove(0);
+            }
+            self.tracked_proposals.push(id);
+        }
+    }
+    fn queue_proposal_cancellations(&mut self) {
+        let mut ids: Vec<ProposalId> = self
+            .tracked_proposals
+            .iter()
+            .copied()
+            .chain(self.ide.pending.keys().copied())
+            .collect();
+        if let Ok(Some(d)) = self.read_attachment() {
+            ids.extend(
+                d.proposals()
+                    .filter(|p| p.source_view() == Some(self.key))
+                    .map(|p| p.proposal_id()),
+            );
+        }
+        for id in ids {
+            if !self.pending_cancel_proposals.contains(&id) {
+                self.pending_cancel_proposals.push(id);
+            }
+        }
+    }
+    fn queue_composition_cancellation(&mut self) {
+        let generation = self.input.generation.or_else(|| {
+            self.store
+                .try_borrow()
+                .ok()?
+                .view(self.key)?
+                .composition()
+                .map(ActiveComposition::generation)
+        });
+        if let Some(g) = generation {
+            self.pending_cancel_composition = Some(g);
+        }
+    }
+    /// Withdraw this view's remaining proposals and import completed decisions.
+    ///
+    /// Release any caller-held [`SharedEditorStore`] borrow before calling (and before
+    /// dropping a retired view) so withdrawal takes effect immediately; while borrowed,
+    /// tracked proposal IDs are deferred without panicking until the next view sync/settle.
+    pub fn cancel_pending_host_proposals(&mut self) {
+        let shared = Rc::clone(&self.store);
+        let borrowed = match shared.try_borrow_mut() {
+            Ok(mut store) => {
+                self.apply_deferred_cancellations(&mut store);
+                store.cancel_view_proposals(self.key);
+                true
+            }
+            Err(_) => false,
+        };
+        if borrowed {
+            self.synchronize();
+        } else {
+            self.queue_proposal_cancellations();
+        }
+    }
+    pub(super) fn retire_store_state(&mut self) {
+        let shared = Rc::clone(&self.store);
+        let borrowed = match shared.try_borrow_mut() {
+            Ok(mut store) => {
+                self.apply_deferred_cancellations(&mut store);
+                store.cancel_view_proposals(self.key);
+                if let Some(g) = store
+                    .view(self.key)
+                    .and_then(|v| v.composition())
+                    .map(ActiveComposition::generation)
+                {
+                    store.cancel_composition(self.key, g);
+                }
+                true
+            }
+            Err(_) => false,
+        };
+        if borrowed {
+            self.synchronize();
+        } else {
+            self.queue_proposal_cancellations();
+            self.queue_composition_cancellation();
+        }
+    }
+    fn apply_deferred_cancellations(&mut self, store: &mut EditorStore) {
+        for id in std::mem::take(&mut self.pending_cancel_proposals) {
+            let _ = store.settle_host_proposal(id, HostSettlementDecision::Superseded);
+        }
+        if let Some(g) = self.pending_cancel_composition.take() {
+            store.cancel_composition(self.key, g);
+        }
+    }
+    // A host callback can retire the view while holding either store guard.
+    // Finish scoped withdrawal before importing state so a retired mark cannot reappear.
+    pub(super) fn flush_cancellations(&mut self) -> bool {
+        if self.pending_cancel_proposals.is_empty() && self.pending_cancel_composition.is_none() {
+            return true;
+        }
+        let shared = Rc::clone(&self.store);
+        let Ok(mut store) = shared.try_borrow_mut() else {
+            return false;
+        };
+        self.apply_deferred_cancellations(&mut store);
+        true
     }
     /// Install provider scopes for this exact snapshot, falling back to syntax after edits.
     pub fn set_scope_headers(&mut self, headers: Option<ScopeHeaderIndex>) {
@@ -366,12 +488,16 @@ impl EditorView {
     }
     /// Borrow the live document only while the view and document handles are valid.
     pub fn try_document(&self) -> Option<Ref<'_, Document>> {
-        Ref::filter_map(self.store.try_borrow().ok()?, |s| {
+        self.read_attachment().ok().flatten()
+    }
+    // Keep temporary store contention distinct from a closed or rebound view.
+    fn read_attachment(&self) -> Result<Option<Ref<'_, Document>>, std::cell::BorrowError> {
+        Ok(Ref::filter_map(self.store.try_borrow()?, |s| {
             (s.view(self.key)?.document() == self.doc)
                 .then(|| s.document(self.doc))
                 .flatten()
         })
-        .ok()
+        .ok())
     }
     /// Live document, or `None` after either handle has been closed.
     pub fn document(&self) -> Option<Ref<'_, Document>> {

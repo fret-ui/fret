@@ -1404,7 +1404,7 @@ impl HostApp for GalleryApp {
     fn on_surface_destroyed(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
         self.editors.remove(&id);
         self.parked_editors.remove(&id);
-        ui.set_custom_ime(None);
+        ui.clear_custom_ime();
     }
 
     fn sync_custom_ime(
@@ -1416,7 +1416,7 @@ impl HostApp for GalleryApp {
         if let Some(editor) = self.editors.get_mut(&id) {
             editor.sync_custom_ime(ui, text);
         } else if ui.custom_ime().is_some() {
-            ui.set_custom_ime(None);
+            ui.clear_custom_ime();
         }
     }
 
@@ -1467,17 +1467,16 @@ impl HostApp for GalleryApp {
         ui: &mut HostedSurface,
         node: NodeId,
         request: fret_core::text::TextInputRequest,
-    ) -> bool {
-        self.editors
+    ) -> std::result::Result<fret_core::text::TextInputOutcome, fret_core::text::TextInputError>
+    {
+        let editor = self
+            .editors
             .get_mut(&id)
             .filter(|e| e.node == node)
-            .is_some_and(|editor| {
-                editor
-                    .bridge
-                    .apply_input(&mut editor.surface, request)
-                    .is_ok()
-                    && editor.refresh(ui, true)
-            })
+            .ok_or(fret_core::text::TextInputError::Unavailable)?;
+        let outcome = editor.bridge.apply_input(&mut editor.surface, request)?;
+        editor.refresh(ui, true);
+        Ok(outcome)
     }
 
     fn flush_surface_mounts(

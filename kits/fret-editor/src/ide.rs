@@ -13,7 +13,6 @@ pub(super) struct Generations {
     pub eol_gen: u64,
 }
 pub(super) struct Pending {
-    pub write: Option<target::InputWrite>,
     pub mapping: EditMapping,
     pub generations: Generations,
     pub selection: SelectionSet,

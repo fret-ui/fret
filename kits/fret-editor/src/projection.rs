@@ -1,4 +1,4 @@
-//! Bounded windowed IME (`Windows TSF` / macOS `NSTextInputClient`) and AccessKit `TextRun`
+//! Bounded IME and AccessKit `TextRun`
 //! projection over large [`Rope`] documents.
 //!
 //! Projects ONLY a bounded UTF-8 byte window (default `16 KiB`) covering the visible viewport
@@ -63,6 +63,8 @@ pub struct ActivePreedit {
     /// Highlighted subrange within [`Self::text`] (UTF-8 byte offsets).
     pub cursor_utf8: Range<usize>,
     pub(crate) reversed: bool,
+    // An explicit empty splice is still visible. Only ClearMarkedText hides it.
+    pub(crate) awaiting_commit: bool,
 }
 
 impl ActivePreedit {
@@ -80,6 +82,7 @@ impl ActivePreedit {
             text,
             cursor_utf8: start..end,
             reversed: false,
+            awaiting_commit: false,
         }
     }
 
@@ -137,6 +140,19 @@ impl ActivePreedit {
         let left = self.text.starts_with('\n') && rope.char_before(range.start) == Some('\r');
         let right = self.text.ends_with('\r') && rope.char_at(range.end) == Some('\n');
         usize::from(left)..self.text.len() - usize::from(right)
+    }
+
+    pub(crate) fn snapped_cursor(&self) -> Range<usize> {
+        let start = fret_core::text::grapheme_floor(
+            &self.text,
+            self.cursor_utf8.start.min(self.text.len()),
+        );
+        if self.cursor_utf8.is_empty() {
+            return start..start;
+        }
+        start
+            ..fret_core::text::grapheme_ceil(&self.text, self.cursor_utf8.end.min(self.text.len()))
+                .max(start)
     }
 
     pub(crate) fn snapped_range(&self, rope: &Rope, primary: SelectionRange) -> Range<usize> {
@@ -295,20 +311,12 @@ impl<'a> WindowedImeRequest<'a> {
             preedit_clip_start,
         ) = if let Some(comp) = preedit {
             let range = comp.snapped_range(rope, primary_selection);
-            let cur_s = fret_core::text::grapheme_floor(
-                &comp.text,
-                comp.cursor_utf8.start.min(comp.text.len()),
-            );
-            let cur_e = fret_core::text::grapheme_ceil(
-                &comp.text,
-                comp.cursor_utf8.end.min(comp.text.len()),
-            )
-            .max(cur_s);
+            let cursor = comp.snapped_cursor();
             if comp.text.len() <= budget {
-                (Some(range), comp.text.as_str(), cur_s..cur_e, false, 0)
+                (Some(range), comp.text.as_str(), cursor, false, 0)
             } else {
                 let (clip_range, rel_cur) =
-                    clip_str_around_cursor(&comp.text, cur_s..cur_e, comp.reversed, budget);
+                    clip_str_around_cursor(&comp.text, cursor, comp.reversed, budget);
                 (
                     Some(range),
                     &comp.text[clip_range.clone()],
@@ -413,11 +421,24 @@ impl WindowedImeSnapshot {
         let (anchor_win, focus_win) = if let Some(ref p_range) = preedit_window_bytes {
             let a = p_range.start + clipped_cursor.start.min(p_range.end - p_range.start);
             let f = p_range.start + clipped_cursor.end.min(p_range.end - p_range.start);
-            let bias = |byte| splice_boundary(&window_text, byte, p_range);
-            if preedit.is_some_and(|p| p.reversed) {
-                (Some(bias(f)), Some(bias(a)))
+            // Segment the assembled window: the splice can join two clusters
+            // even when both endpoints were valid in their source strings.
+            let start = fret_core::text::grapheme_floor(
+                &window_text,
+                splice_boundary(&window_text, a, p_range),
+            );
+            let end = if a == f {
+                start
             } else {
-                (Some(bias(a)), Some(bias(f)))
+                fret_core::text::grapheme_ceil(
+                    &window_text,
+                    splice_boundary(&window_text, f, p_range),
+                )
+            };
+            if preedit.is_some_and(|p| p.reversed) {
+                (Some(end), Some(start))
+            } else {
+                (Some(start), Some(end))
             }
         } else {
             let map = |byte| {
@@ -490,6 +511,10 @@ impl WindowedImeSnapshot {
 
     pub(crate) fn preedit_clip_start(&self) -> usize {
         self.preedit_clip_start
+    }
+
+    pub(crate) fn covers_document_end(&self, rope: &Rope) -> bool {
+        self.window_rope_bytes.end == rope.len_bytes() && !self.preedit_clipped
     }
 
     /// Whether the active preedit text had to be clipped to fit within `max_window_bytes`.

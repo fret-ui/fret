@@ -71,13 +71,13 @@ pub use fret_a11y as a11y;
 pub use session::FontPolicy;
 #[cfg(not(target_arch = "wasm32"))]
 pub use session::{
-    ActiveDocumentPane, ActiveMenuBarPopup, AnchoredMenuPopup, ClipboardError, ClipboardImage,
-    ClipboardOffer, ClipboardPayload, ClipboardService, CloseDecision, ClosePlan, CloseReason,
-    ContinuousGrab, ContinuousGrabMode, CursorGrab, CustomImeSnapshot, FrameRequests, Fullscreen,
+    ActiveDocumentPane, ActiveMenuBarPopup, AnchoredMenuPopup, BuiltinTextTarget, ClipboardError,
+    ClipboardImage, ClipboardOffer, ClipboardPayload, ClipboardService, CloseDecision, ClosePlan,
+    CloseReason, ContinuousGrab, ContinuousGrabMode, CursorGrab, FrameRequests, Fullscreen,
     HostApp, HostCommand, HostConfig, HostEnvironment, HostError, HostEventProxy, HostSession,
-    Icon, LockOwner, MenuPopupBridge, MenuPopupFallback, MenuPopupPresentation, PaneScheduling,
-    ResizeDirection, SurfaceRole, UiSurfaceRuntime, UserAttentionType, WindowChromeSlots,
-    WindowLevel, gamepad_button_key,
+    Icon, ImeOwner, ImePublication, LockOwner, MenuPopupBridge, MenuPopupFallback,
+    MenuPopupPresentation, PaneScheduling, ResizeDirection, SurfaceRole, UiSurfaceRuntime,
+    UserAttentionType, WindowChromeSlots, WindowLevel, gamepad_button_key,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use session::{

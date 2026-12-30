@@ -70,7 +70,7 @@ fn coincident_empty_mirrors_retain_choices_and_exit() {
         if !v.rope().is_empty() {
             v.backspace(1).unwrap();
         }
-        assert!(linked(&v));
+        assert!(v.snippet_active());
         assert_eq!(v.selection().len(), 1);
         assert_eq!(v.active_snippet_choices().unwrap()[1], "x");
         v.insert_text("z", BeforeInputKind::InsertText, 2).unwrap();
@@ -83,7 +83,7 @@ fn coincident_empty_mirrors_retain_choices_and_exit() {
         assert_eq!(v.rope(), "xx");
         v.backspace(4).unwrap();
         assert_eq!(v.rope(), "");
-        assert!(linked(&v));
+        assert!(v.snippet_active());
         v.ime_commit("猫", 5).unwrap();
         assert_eq!(v.rope(), "猫猫");
         key(&mut v, IdeKey::Tab);
@@ -101,7 +101,7 @@ fn local_mirror_deletes_keep_nested_parent() {
         } else {
             v.delete_forward(2).unwrap();
         }
-        assert!(linked(&v));
+        assert!(v.snippet_active());
         v.ime_commit("字", 3).unwrap();
         key(&mut v, IdeKey::BackTab);
         selected(&v, if backwards { "a x字" } else { "a 字" });
@@ -171,6 +171,7 @@ fn absolute_range_never_fans_out_or_commits_an_unrelated_mark() {
         let s = v.input_status().stamp();
         let r = v.selection().primary().range();
         v.apply_input(TextInputRequest::ReplaceRange {
+            selection_after_utf16: None,
             expected_target: s.target,
             expected_content: s.content,
             range_utf16: Utf16Range::new(r.start, r.end),
@@ -178,7 +179,6 @@ fn absolute_range_never_fans_out_or_commits_an_unrelated_mark() {
         })
         .unwrap();
         assert_eq!(v.rope(), if r.start == 0 { "a|x" } else { "x|a" });
-        assert!(!v.last_commit_receipt().unwrap().linked_mirrors());
     }
 }
 #[test]
@@ -203,9 +203,33 @@ fn divergent_strip_is_atomic() {
             _ => assert!(!v.ime_commit("ab", 0).unwrap()),
         }
         assert_eq!(v.rope(), "x|x");
-        assert!(linked(&v));
+        assert!(v.snippet_active());
     }
 }
+#[test]
+fn adjacent_stamped_replacements_apply_policy_before_coalescing() {
+    for primary in [0, 1] {
+        let mut v = EditorView::from_text("ab");
+        v.set_selection(SelectionSet::from_ranges(
+            [SelectionRange::new(0, 1), SelectionRange::new(2, 1)],
+            primary,
+            v.rope(),
+        ));
+        v.set_before_input_policy(BeforeInputPolicy::charset(
+            InputCharset::AsciiDigits,
+            FilterMode::Strip,
+        ));
+        prepare(&mut v);
+        v.type_text(v.input_status().stamp(), "q1", 0).unwrap();
+        assert_eq!(v.rope(), "11");
+        assert_eq!(v.selection().primary_index(), primary);
+        assert_eq!(
+            v.selection().ranges(),
+            [SelectionRange::caret(1), SelectionRange::caret(2)]
+        );
+    }
+}
+
 #[test]
 fn wayland_deletion_waits_for_atomic_host_settlement() {
     for rev in [false, true] {
@@ -226,11 +250,10 @@ fn wayland_deletion_waits_for_atomic_host_settlement() {
                 before_bytes: 1,
                 after_bytes: 1
             }),
-            Ok(TextInputOutcome::Unchanged)
+            Ok(TextInputOutcome::Pending)
         );
         assert_eq!(v.selection(), &old);
         assert_eq!(v.rope(), "abcde");
-        assert!(v.last_commit_receipt().is_none());
         settle(&mut v, 2);
         assert_eq!(v.rope(), "bcd");
         assert_eq!(
@@ -245,10 +268,11 @@ fn wayland_deletion_waits_for_atomic_host_settlement() {
 }
 
 #[test]
-fn receipts_describe_actual_linked_writes_before_window_recentering() {
+fn linked_writes_preserve_primary_selection_across_window_recentering() {
     for primary in [0, 1] {
         for (typed, actual) in [
             ("".to_owned(), "".to_owned()),
+            ("delete".into(), "".into()),
             ("猫🚀".repeat(3500), "猫🚀".repeat(3500)),
             ("y".into(), "!y".into()),
         ] {
@@ -261,8 +285,9 @@ fn receipts_describe_actual_linked_writes_before_window_recentering() {
             offer(&mut v, "${1:x}$0");
             key(&mut v, IdeKey::Tab);
             if typed != actual {
-                v.set_before_input_hook(|_| {
-                    fret_core::text::BeforeInputDecision::Replace("!y".into())
+                let replacement = actual.clone();
+                v.set_before_input_hook(move |_| {
+                    fret_core::text::BeforeInputDecision::Replace(replacement.as_str().into())
                 });
             }
             prepare(&mut v);
@@ -285,27 +310,19 @@ fn receipts_describe_actual_linked_writes_before_window_recentering() {
                 }),
                 Ok(TextInputOutcome::Applied)
             );
-            let r = v.last_commit_receipt().unwrap();
-            assert_eq!(r.source_stamp(), expected);
-            assert_eq!(
-                r.result_revision(),
-                v.input_status().stamp().content.doc_rev
-            );
-            assert_eq!(
-                r.primary_replaced_utf16(),
-                Utf16Range::new(primary * 2, primary * 2 + 1)
-            );
-            assert!(r.linked_mirrors());
-            assert_eq!(r.inserted_text(), actual);
-            let n = actual.encode_utf16().count();
-            assert_eq!(r.prefix_delta_utf16(), primary as isize * (n as isize - 1));
-            assert_eq!(r.post_primary_selection_utf16(), [primary * (n + 1) + n; 2]);
+            if typed.is_empty() {
+                assert!(v.active_preedit().is_none());
+                assert_eq!(v.rope(), "x|x");
+                assert!(v.snippet_active());
+                continue;
+            }
+            let n = actual.len();
+            assert_eq!(v.selection().primary().head, primary * (n + 1) + n);
             assert_eq!(v.rope().to_string(), format!("{actual}|{actual}"));
             if actual.len() > 16384 {
                 assert!(v.input_status().stamp().content.window_origin_byte > 0);
             }
             assert!(v.type_text(expected, "stale", 0).is_err());
-            assert!(v.last_commit_receipt().is_none());
         }
     }
 }
@@ -321,7 +338,7 @@ fn symmetric_partial_selections_preserve_links_until_divergence() {
         1,
         v.rope(),
     ));
-    assert!(linked(&v));
+    assert!(v.snippet_active());
     v.delete_forward(2).unwrap();
     assert_eq!(v.rope(), "a xz|a xz");
     v.set_selection(SelectionSet::from_ranges(
@@ -329,7 +346,7 @@ fn symmetric_partial_selections_preserve_links_until_divergence() {
         1,
         v.rope(),
     ));
-    assert!(linked(&v));
+    assert!(v.snippet_active());
     v.ime_commit("字", 3).unwrap();
     key(&mut v, IdeKey::BackTab);
     selected(&v, "a x字");
@@ -338,7 +355,8 @@ fn symmetric_partial_selections_preserve_links_until_divergence() {
         1,
         v.rope(),
     ));
-    assert!(!linked(&v));
+    v.ime_commit("!", 4).unwrap();
+    assert_eq!(v.rope().to_string().matches('!').count(), 1);
 }
 
 #[test]
@@ -356,6 +374,7 @@ fn absolute_replacement_survives_unpublished_selection_movement() {
     );
     assert_eq!(
         v.apply_input(TextInputRequest::ReplaceRange {
+            selection_after_utf16: None,
             expected_target: expected.target,
             expected_content: expected.content,
             range_utf16: Utf16Range::new(0, 1),
@@ -364,10 +383,6 @@ fn absolute_replacement_survives_unpublished_selection_movement() {
         Ok(TextInputOutcome::Applied)
     );
     assert_eq!(v.rope(), "xbcd");
-    assert_eq!(
-        v.last_commit_receipt().unwrap().primary_replaced_utf16(),
-        Utf16Range::new(0, 1)
-    );
 }
 
 #[test]
@@ -388,12 +403,11 @@ fn remapped_mirror_seams_must_still_be_cursor_boundaries() {
             if host {
                 settle(&mut v, 2);
             }
-            assert!(linked(&v));
+            assert!(v.snippet_active());
             v.insert_text(text, BeforeInputKind::InsertText, 1).unwrap();
             if host {
                 settle(&mut v, 2);
             }
-            assert!(!linked(&v), "{template:?} {text:?}");
             assert!(v.active_snippet_choices().is_none());
             assert!(!v.select_snippet_choice(1, 2).unwrap());
             for r in v.selection().iter() {
@@ -409,7 +423,7 @@ fn overwrite_retires_both_empty_children_only() {
         v.insert_text("X", BeforeInputKind::InsertText, 1).unwrap();
         key(&mut v, IdeKey::Tab);
         if template.starts_with("${4") {
-            assert!(linked(&v));
+            assert!(v.snippet_active());
             v.insert_text("!", BeforeInputKind::InsertText, 2).unwrap();
             assert_eq!(v.rope(), "!X!");
             key(&mut v, IdeKey::Tab);
@@ -481,7 +495,7 @@ impl TransactionRewriter for MoveCaret {
     }
 }
 #[test]
-fn identical_text_with_rewritten_selection_is_not_certified() {
+fn stamped_input_respects_a_rewritten_selection() {
     for ime in [false, true] {
         let (mut v, store) = shared_view();
         store.borrow_mut().add_rewriter(MoveCaret);
@@ -498,11 +512,10 @@ fn identical_text_with_rewritten_selection_is_not_certified() {
         .unwrap();
         assert_eq!(v.rope(), "a");
         assert_eq!(v.selection(), &SelectionSet::caret(0));
-        assert!(v.last_commit_receipt().is_none());
     }
 }
 #[test]
-fn only_exact_approval_publishes_stamped_input() {
+fn linked_input_publishes_the_host_decision() {
     for mode in 0..4 {
         let mut v = hosted("");
         offer(&mut v, "${1:x}|$1$0");
@@ -517,28 +530,30 @@ fn only_exact_approval_publishes_stamped_input() {
             text: "q".into(),
         })
         .unwrap();
-        assert!(v.last_commit_receipt().is_none());
         settle(&mut v, mode);
-        let receipt = v.last_commit_receipt();
-        assert_eq!(receipt.is_some(), mode == 2);
-        if let Some(r) = receipt {
-            assert_eq!(r.source_stamp(), expected);
-            assert_eq!(r.inserted_text(), "q");
-            assert!(r.linked_mirrors());
-            assert_eq!(
-                r.result_revision(),
-                v.input_status().stamp().content.doc_rev
-            );
-            assert_eq!(v.rope(), "q|q");
-            v.set_selection(SelectionSet::caret(0));
-            prepare(&mut v);
-            assert!(v.last_commit_receipt().is_none());
-        }
+        assert!(!v.has_pending_input());
+        assert_eq!(v.rope(), ["x|x", "x|x", "q|q", "#x|x"][mode]);
     }
 }
 
 #[test]
-fn delayed_input_evidence_is_bounded_and_bound_to_the_original_attachment() {
+fn pending_linked_edit_continuations_remain_bounded() {
+    let mut v = hosted("");
+    offer(&mut v, "${1:x}|$1$0");
+    key(&mut v, IdeKey::Tab);
+    settle(&mut v, 2);
+    assert!(v.snippet_active());
+    for _ in 0..65 {
+        assert!(matches!(
+            v.insert_text_with_outcome("q", BeforeInputKind::InsertText, 0),
+            Ok(TransactionOutcome::Proposed(_))
+        ));
+    }
+    assert_eq!(v.document().unwrap().proposals().len(), 64);
+}
+
+#[test]
+fn pending_input_is_bounded_and_settles_across_reattachment() {
     for reattach in [false, true] {
         let mut store = EditorStore::new();
         let d = store.open_document("", SettlementMode::HostSettled);
@@ -546,15 +561,19 @@ fn delayed_input_evidence_is_bounded_and_bound_to_the_original_attachment() {
         let store = std::rc::Rc::new(std::cell::RefCell::new(store));
         let mut v = EditorView::from_store(store.clone(), k).unwrap();
         prepare(&mut v);
-        for _ in 0..65 {
-            let expected = v.input_status().stamp();
-            v.apply_input(TextInputRequest::InsertText {
-                expected,
-                text: "q".into(),
-            })
-            .unwrap();
+        let expected = v.input_status().stamp();
+        let input = || TextInputRequest::InsertText {
+            expected,
+            text: "q".into(),
+        };
+        assert_eq!(v.apply_input(input()), Ok(TextInputOutcome::Pending));
+        for _ in 0..64 {
+            assert_eq!(
+                v.apply_input(input()),
+                Err(fret_core::text::TextInputError::Rejected)
+            );
         }
-        assert_eq!(v.document().unwrap().proposals().len(), 64);
+        assert_eq!(v.document().unwrap().proposals().len(), 1);
         let p = v.document().unwrap().proposals().next().unwrap().clone();
         if reattach {
             let mut target = v.input_status().stamp().target;
@@ -573,13 +592,8 @@ fn delayed_input_evidence_is_bounded_and_bound_to_the_original_attachment() {
             .unwrap();
         prepare(&mut v);
         assert_eq!(v.rope(), "q");
-        assert_eq!(
-            v.last_commit_receipt().map(|r| r.result_revision()),
-            (!reattach).then_some(9)
-        );
-        v.set_selection(SelectionSet::caret(0));
-        prepare(&mut v);
-        assert!(v.last_commit_receipt().is_none());
+        assert_eq!(v.input_status().stamp().content.doc_rev, 9);
+        assert!(!v.has_pending_input());
     }
 }
 
@@ -603,6 +617,7 @@ fn absolute_replacement_rejects_unpublished_preedit_changes() {
         let generation = v.composition_generation();
         assert!(matches!(
             v.apply_input(TextInputRequest::ReplaceRange {
+                selection_after_utf16: None,
                 expected_target: s.target,
                 expected_content: s.content,
                 range_utf16: Utf16Range::new(2, 3),
@@ -632,6 +647,7 @@ fn absolute_replacement_checks_the_store_before_importing_a_mark() {
         .unwrap();
     assert_eq!(
         v.apply_input(TextInputRequest::ReplaceRange {
+            selection_after_utf16: None,
             expected_target: s.target,
             expected_content: s.content,
             range_utf16: Utf16Range::new(0, 0),
@@ -690,4 +706,23 @@ fn adjacent_mirrors_keep_distinct_generated_replacements() {
         assert!(v.insert_text("z", BeforeInputKind::InsertText, 2).unwrap());
         assert_eq!(v.rope(), "zzbody\n");
     }
+}
+
+#[test]
+fn late_generation_preserves_unsettled_proposal() {
+    let mut v = hosted("abc");
+    let g = v
+        .ime_begin_or_update(ActivePreedit::new(0, "a", 0..1))
+        .unwrap();
+    assert!(v.ime_commit_for_generation(g, "x", 1).unwrap());
+    for generation in [g, g + 1] {
+        assert!(!v.ime_commit_for_generation(generation, "late", 2).unwrap());
+        assert!(matches!(
+            v.last_commit_result(),
+            Some(Ok(TransactionOutcome::Proposed(_)))
+        ));
+        assert!(v.has_pending_host_proposals());
+    }
+    settle(&mut v, 2);
+    assert_eq!(v.rope(), "xabc");
 }

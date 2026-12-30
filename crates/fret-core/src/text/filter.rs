@@ -395,7 +395,7 @@ impl BeforeInputPolicy {
 
     /// Maps a UTF-16 offset relative to raw `text` to the corresponding UTF-16 offset inside the
     /// stripped output for [`FilterMode::Strip`] policies (zero heap allocation).
-    pub(super) fn map_strip_utf16_offset(
+    pub fn map_strip_utf16_offset(
         &self,
         draft: &dyn InputTextContext,
         range: &Range<usize>,

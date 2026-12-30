@@ -343,10 +343,14 @@ def source_tokens(
         yield source[match.start():position], match.start()
 
 
+class _RawIdentifier(str):
+    """Compare by canonical name while retaining whether a keyword was escaped."""
+
+
 def rust_tokens(source: str, *, include_docs: bool = False) -> Iterator[tuple[str, int]]:
     for token, offset in source_tokens(source, RUST_TOKEN, include_docs=include_docs):
         if token.startswith("r#") and token[2:].isidentifier():
-            token = token[2:]
+            token = _RawIdentifier(token[2:])
         yield token, offset
 
 
@@ -4872,18 +4876,49 @@ def in_drop_impl(tokens: list[str], groups: dict[int, int], index: int) -> bool:
     return False
 
 
+def _call_identifier(token: str) -> bool:
+    return isinstance(token, _RawIdentifier) or (
+        token.isidentifier() and token not in RUST_CALL_PRECEDING_KEYWORDS
+    )
+
+
+def _ends_turbofish(tokens: list[str], openings: dict[int, int], end: int) -> bool:
+    # In expression position generic arguments start with ::<. Skip nested
+    # argument lists, function types and grouped const expressions as units.
+    depth = 1
+    i = end - 1
+    while i >= 0:
+        if i in openings:
+            i = openings[i] - 1
+            continue
+        token = tokens[i]
+        if token in {";", "{", "(", "["}:
+            break
+        if token == ">" and tokens[i - 1:i] != ["-"]:
+            depth += 1
+        elif token == "<":
+            depth -= 1
+            if depth == 0:
+                return tokens[i - 1:i] == ["::"]
+        i -= 1
+    return False
+
+
 def _after_grouping_parens(tokens: list[str], groups: dict[int, int], expr_end: int) -> int:
     end = expr_end
     if end + 1 >= len(tokens) or tokens[end + 1] != ")":
         return end
-    paren_starts = {close: open_idx for open_idx, close in groups.items() if tokens[open_idx] == "("}
+    openings = {close: start for start, close in groups.items()}
     while end + 1 < len(tokens) and tokens[end + 1] == ")":
         close = end + 1
-        open_idx = paren_starts.get(close)
+        open_idx = openings.get(close)
         if open_idx is None:
             break
         prev = tokens[open_idx - 1] if open_idx > 0 else ""
-        if prev in {")", "]", ">", "!"} or (prev.isidentifier() and prev not in RUST_CALL_PRECEDING_KEYWORDS):
+        before = tokens[open_idx - 2] if open_idx >= 2 else ""
+        macro = prev == "!" and _call_identifier(before)
+        generic = prev == ">" and _ends_turbofish(tokens, openings, open_idx - 1)
+        if macro or generic or prev in {")", "]"} or _call_identifier(prev):
             break
         if any(tokens[i] in {",", ";"} for i in ungrouped_indices(groups, open_idx + 1, close)):
             break
@@ -6017,6 +6052,10 @@ def _has_macro_export_attr(tokens: list[str], groups: dict[int, int], index: int
     return False
 
 
+def _legacy_name(name: str) -> bool:
+    return name in {"legacy", "LEGACY"} or name.startswith(("legacy_", "LEGACY_"))
+
+
 def legacy_rust_symbol(path: Path, tokens: list[str], groups: dict[int, int], index: int) -> str | None:
     kind = tokens[index]
     name = tokens[index + 1] if index + 1 < len(tokens) else ""
@@ -6029,22 +6068,21 @@ def legacy_rust_symbol(path: Path, tokens: list[str], groups: dict[int, int], in
         kind = tokens[head]
         if kind == "use":
             end = rust_decl_end(tokens, groups, head + 1, {";"})
-            names = [tokens[i] for i in range(head + 1, end) if tokens[i].startswith("legacy_")
-                     and tokens[i + 1:i + 2] in ([","], ["}"], [";"])]
+            names = [alias for alias, _ in _collect_use_bindings(tokens, groups, head + 1, end)
+                     if _legacy_name(alias)]
             return f"public re-export {', '.join(names)}" if names else None
-        if kind.startswith("legacy_") and tokens[head + 1:head + 2] == [":"]:
+        if _legacy_name(kind) and tokens[head + 1:head + 2] == [":"]:
             return f"public field {kind}"
-        item = head + 2 if kind == "static" and tokens[head + 1:head + 2] == ["mut"] else head + 1
-        name = tokens[item] if item < len(tokens) else ""
-        if name.startswith("legacy_") and kind in {"const", "enum", "macro", "static", "struct", "trait", "type", "union"}:
-            if kind in {"static", "type"} and in_extern_block(tokens, groups, index):
+        name = tokens[head + 1] if head + 1 < len(tokens) else ""
+        if _legacy_name(name) and kind in {"enum", "macro", "struct", "trait", "type", "union"}:
+            if kind == "type" and in_extern_block(tokens, groups, index):
                 return None
             return f"public {kind} {name}"
     elif (kind == "macro_rules" and name == "!" and index + 2 < len(tokens)
-          and tokens[index + 2].startswith("legacy_")
+          and _legacy_name(tokens[index + 2])
           and _has_macro_export_attr(tokens, groups, index)):
         return f"exported macro {tokens[index + 2]}"
-    elif kind == "fn" and name.startswith("legacy_"):
+    elif kind == "fn" and _legacy_name(name):
         # OpenType's legacy 'kern' table is distinct from GPOS kerning.
         if (name == "legacy_kern_is_zero"
                 and path == ROOT / "crates/fret-core/src/text/cache/numeric/font_proof.rs"
@@ -6055,8 +6093,14 @@ def legacy_rust_symbol(path: Path, tokens: list[str], groups: dict[int, int], in
         return f"fn {name}"
     elif kind in {"struct", "enum"} and name.startswith("Legacy"):
         return f"{kind} {name}"
-    elif kind == "const" and name.startswith("LEGACY_"):
-        return f"const {name}"
+    elif kind in {"static", "const"}:
+        if (kind, tokens[index - 1] if index else "") in {("static", "'"), ("const", "*")}:
+            return None
+        if kind == "static" and name == "mut" and index + 2 < len(tokens):
+            name = tokens[index + 2]
+        if _legacy_name(name) and not in_extern_block(tokens, groups, index):
+            public = name.startswith("legacy_") and tokens[index - 1:index] in (["pub"], [")"])
+            return f"{'public ' if public else ''}{kind} {name}"
 
     if kind == "mod" and name.startswith("legacy"):
         return f"mod {name}"
@@ -6068,12 +6112,91 @@ def check_legacy_rust_symbols(sources: Mapping[Path, str], errors: list[str]) ->
     for path, source in sources.items():
         if path.suffix == ".rs" and path.is_relative_to(ROOT):
             parts = path.relative_to(ROOT).parts
-            if len(parts) >= 4 and parts[0] in {"crates", "kits"} and parts[2] == "src":
+            if ((len(parts) >= 4 and parts[0] in {"crates", "kits", "platform"} and parts[2] == "src")
+                    or parts[:2] == ("fuzz", "src")):
                 production_sources[path] = source
     for path, line, symbol in production_rust_violations(
-        production_sources, legacy_rust_symbol, markers=("legacy", "Legacy", "LEGACY_"),
+        production_sources, legacy_rust_symbol, markers=("legacy", "Legacy", "LEGACY"),
     ):
         errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: pre-release legacy Rust symbol {symbol}")
+
+
+DUAL_TRACK_IME_NAMES = frozenset({
+    "SessionDocRevision", "CustomImeSnapshot", "take_custom_ime_discard",
+    "custom_tsf_input", "reconcile_custom", "commit_custom_imm32",
+    "WindowsImeInput", "WindowsEdit", "TsfDocument", "TsfEdit",
+    "TextInputCommitReceipt", "ExpectedCommit", "ExpectedDelete", "Reconciliation",
+    "restored_tsf_baseline", "EditReceipt", "ITextStoreACP", "rebase_typing", "has_linked_targets",
+})
+BUILTIN_IME_APIS = frozenset({
+    "text_edit", "replace_text_in_range_utf16", "replace_and_select_utf16", "discard_text_preedit",
+    "set_marked_text_utf16", "replace_and_select_ime_utf16", "set_text_selection_utf16",
+    "resume_text_ime", "delete_surrounding_ime", "finish_ime_key_sequence", "commit_ime_text",
+})
+
+
+def _builtin_ime_call(tokens: list[str], groups: dict[int, int], index: int) -> bool:
+    if tokens[index - 1:index] not in (["."], ["::"]):
+        return False
+    end = index + 1
+    if tokens[end:end + 2] == ["::", "<"]:
+        end = rust_decl_end(tokens, groups, end + 2, {">"}) + 1
+    # Only unwrap grouping parentheses around a qualified function path.
+    # A method's name can also denote a field or a function value.
+    if tokens[index - 1] == "::":
+        end = _after_grouping_parens(tokens, groups, end - 1) + 1
+    return tokens[end:end + 1] == ["("]
+
+
+def check_host_ime_sources(sources: Mapping[Path, str], errors: list[str]) -> None:
+    shell = ROOT / "crates/fret-host/src/shell"
+    ime = shell / "window/ime"
+
+    def rule(path, tokens, groups, index):
+        name = tokens[index]
+        # The walker consumes module declarations as a unit, including visibility.
+        head = index
+        if name == "pub":
+            head += 1
+            if tokens[head:head + 1] == ["("]:
+                head = groups.get(head, head) + 1
+        if tokens[head:head + 1] == ["mod"] and head + 1 < len(tokens):
+            name = tokens[head + 1]
+        if name in DUAL_TRACK_IME_NAMES and (path in ime_files or (
+                path in other_platform_files and name not in {"EditReceipt", "Reconciliation"})):
+            return f"dual-track IME identifier {name}"
+        if (name in BUILTIN_IME_APIS and path != ime / "builtin.rs"
+                and (path == ime.with_suffix(".rs") or path.is_relative_to(ime))
+                and _builtin_ime_call(tokens, groups, index)):
+            return f"route {name} through the builtin text target in builtin.rs"
+        return None
+
+    files = _SourceTree()
+    ime_files = set()
+    other_platform_files = set()
+    for path, source in sources.items():
+        if path.suffix != ".rs" or not path.is_relative_to(ROOT):
+            continue
+        relative = path.relative_to(ROOT).as_posix()
+        # Retain parent modules so the walker can identify test-only children.
+        if relative.startswith(("crates/fret-host/src/", "crates/fret-core/src/",
+                                "kits/fret-editor/src/", "platform/fret-platform-")):
+            files[path] = source
+            if relative in {
+                "crates/fret-host/src/shell/mod.rs", "crates/fret-host/src/text_surface.rs",
+                "kits/fret-editor/src/target.rs",
+            } or relative.startswith((
+                "crates/fret-core/src/text/", "crates/fret-host/src/shell/driver/",
+                "crates/fret-host/src/shell/window/ime",
+                "platform/fret-platform-macos/src/", "platform/fret-platform-linux/src/",
+            )) or (relative.startswith("platform/fret-platform-windows/src/")
+                   and relative != "platform/fret-platform-windows/src/fs.rs"):
+                ime_files.add(path)
+            elif relative.startswith("platform/fret-platform-"):
+                other_platform_files.add(path)
+    markers = tuple(DUAL_TRACK_IME_NAMES | BUILTIN_IME_APIS)
+    for path, line, issue in production_rust_violations(files, rule, markers=markers):
+        errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {issue}")
 
 
 OPERATOR_MODE_PREFIXES = ("ARITH_", "COLOR_", "GRADIENT_", "SIZE_")
@@ -6538,6 +6661,7 @@ def main() -> int:
     check_public_structs(legacy_sources, errors)
     check_public_dependency_types(legacy_sources, errors)
     check_legacy_rust_symbols(legacy_sources, errors)
+    check_host_ime_sources(legacy_sources, errors)
     check_compiled_abi_sources(legacy_sources, errors)
 
     # Enforce explicit allowlisted built-in WGSL manifest in fret-wgpu (ADR-0002 / ADR-0022)

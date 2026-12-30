@@ -280,12 +280,14 @@ fn native_ime_fences_events_when_the_editor_changes_in_the_same_pane() {
             Some(ImeTarget {
                 surface: SurfaceId::ROOT,
                 tree: tree.id(),
-                node,
+                owner: crate::ImeOwner {
+                    node,
+                    epoch: 0,
+                    kind: crate::session::ImeKind::Builtin,
+                    target: Default::default(),
+                },
                 identity: tree.semantics_id(node),
                 focus_revision: 0,
-                epoch: 0,
-                custom: false,
-                attachment: None,
             }),
             Some(ImeQuery {
                 node,
@@ -478,7 +480,9 @@ fn native_escape_after_a_preedit_clear_and_redraw_retires_the_pending_commit() {
         |_| None,
     );
     assert!(cache.accepts_event(&clear));
-    cache.escape.observe(target, &clear, true, now, "windows");
+    cache
+        .confirm_keys
+        .observe(target, &clear, true, now, "windows");
     surface_input(&mut ui, &ime_input(clear).unwrap(), |_| None);
     assert_eq!(ui.tree.marked_range_utf16(node), None);
     assert!(ui.tree.text_commit_is_ime(node));
@@ -659,7 +663,8 @@ impl crate::session::driver::Driver<()> {
             cache.handoff.enabled_for(cache.target);
             assert!(cache.accepts_event(&Ime::Enabled));
             let stamp = cache.stamp(surface, ui).unwrap();
-            cache.surrounding = Some(SurroundingSnapshot::new(stamp, ui).unwrap());
+            let (snapshot, _) = SurroundingSnapshot::new(stamp, ui).unwrap();
+            cache.surrounding = Some(snapshot);
         };
         advertise(&mut driver);
         let ui = &mut driver.session.surfaces.get_mut(&surface).unwrap().0;
@@ -701,6 +706,13 @@ impl crate::session::driver::Driver<()> {
                 .draft(),
             "gamm delta"
         );
+        let window = driver.session.windows.get_mut(&id).unwrap();
+        super::ime_session_tests::exercise_public_deletes(|cache, ui, app, text, before| {
+            window.ime = cache;
+            window
+                .delete_ime_surrounding(surface, ui, app, text, before, 0)
+                .is_some()
+        });
     }
 
     pub(in crate::session) fn native_dock_ime(

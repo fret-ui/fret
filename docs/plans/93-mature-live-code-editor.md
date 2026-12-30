@@ -1,4 +1,4 @@
-# Plan 93 — Mature Live Code Editor (`EditorViewportSurface`, Multi-Language Grammars & IDE Loop)
+# Plan 93 — Mature Live Code Editor (`EditorView`, Multi-Language Grammars & IDE Loop)
 
 **Status:** Implemented and merged to `main`. Optional follow-ups are listed below.
 
@@ -30,7 +30,7 @@ The [live surface tests](../../kits/fret-editor/tests/live_editor_surface.rs) co
 
 The original targets below preserve the design and acceptance criteria. The status above distinguishes the merged work from optional extensions.
 
-### Wave 1 — Unified Live `EditorViewportSurface` (Host Extension Seam)
+### Wave 1 — Unified Live `EditorView` (Host Extension Seam)
 - Connect `kits/fret-editor` (`Rope`, `SelectionSet`, `ChangeDesc`, `RangeSet<Decoration>`, `UndoHistory`, `VirtualLineViewport`, `FoldState`, `SyntaxHighlighter`, `ergonomics`) to a single retained custom-paint/custom-input surface adapter emitting directly into `DrawList`.
 - Implement bounded shaped-line LRU caching (Parley -> `DrawList`) invalidated incrementally by `ChangeDesc` and dirty syntax ranges, plus horizontal viewport slicing for ultra-long single lines (`50,000+` chars).
 - Paint gutter line numbers, fold chevrons (mathematically centered on first-line Parley metrics), indent guides, active-line highlight, multi-range selections, matching brackets, multi-carets, and Plan 85 wavy/dotted/dashed diagnostic underlines in one pass.
@@ -45,12 +45,12 @@ The original targets below preserve the design and acceptance criteria. The stat
 - Replace the decorative `hit: .none` `CodeEditorMinimap` with a real GPU-painted interactive Minimap and Scrollbar Overview Ruler sourced from `Rope` + `RangeSet` (code density, error/warning ticks, search-hit ticks, git-diff gutter bars, smooth click/drag viewport scrubbing).
 
 ### Wave 4 — IDE Overlay Loop, Interactive Status Bar & Windowed IME / AccessKit
-- Project live cursor and hovered-token anchor rectangles from `EditorViewportSurface` into Fret's native `Layer`/`Portal` system without stealing focus or aborting active IME compositions:
+- Project live cursor and hovered-token anchor rectangles from `EditorView` into Fret's native `Layer`/`Portal` system without stealing focus or aborting active IME compositions:
   - **Completion Popover** (fuzzy ranking, kind icon, detail + documentation side panel, `Tab`/`Enter` commit, snippet tab-stops).
   - **Hover Card**, **Signature Help**, **Quick Fix Lightbulb**, **Inlay Hints** (participating in shaping and hit-testing), and **Inline Ghost Text**.
 - Upgrade `@fret_ui/studio` `CodeEditorStatusBar` segments (`⊗ 0 △ 1`, `Ln/Col`, `UTF-8`, `LF`, language mode) into interactive clickable triggers (`on open_problems`, `on goto_line`, `on select_encoding`, `on select_eol`, `on select_language`) with subtle hover feedback and full keyboard/screen-reader parity.
 - Implement windowed IME (`Windows TSF` / macOS `NSTextInputClient`) and `fret-a11y` AccessKit `TextRun` projection covering only the visible viewport plus active-selection neighborhood.
 
 ### Wave 5 — Live Dogfooding, Benchmarks & RTX 4090 Visual Proof
-- Migrate **Fret Web Playground** (`site/demos/playground`) and **Gallery Code Inspector / `studio.code-editor`** to the live `EditorViewportSurface`.
+- Migrate **Fret Web Playground** (`site/demos/playground`) and **Gallery Code Inspector / `studio.code-editor`** to the live `EditorView`.
 - Gate with automated 100k-line frame-time & `0 B` warmed-allocation benchmarks, CJK IME + AccessKit incremental tests, and RTX 4090 Vulkan visual goldens across Dark, Light, High Contrast, `2×` soft-wrap, RTL, active Completion/Hover overlays, and interactive Minimap.

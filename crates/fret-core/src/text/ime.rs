@@ -4,7 +4,8 @@ use fret_render::Rect;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
-    Composition, RevisionRange, TextEditState, TextLayoutCache,
+    Composition, PreparedTextGeometry, RevisionRange, TextEditState, TextGeometryPrecision,
+    TextGeometryStamp, TextHitPosition, TextInputError, TextLayoutCache, TextRangeBounds,
     edit::{
         LINE_BREAKS, grapheme_ceil, grapheme_floor, is_grapheme_boundary, replacement_caret,
         single_line_text,
@@ -56,6 +57,11 @@ impl ImeCommitStamp {
     pub(crate) fn seat(self) -> SeatId {
         self.input.seat.seat
     }
+}
+
+enum PreeditSource {
+    Native,
+    Marked(Option<Utf16Range>),
 }
 
 #[derive(Clone, Copy)]
@@ -186,6 +192,7 @@ impl TextEditState {
     pub(super) fn advance_ime_epoch(&mut self, state: ImeCommitState) {
         assert!(self.ime_epoch < u64::MAX, "IME epoch exhausted");
         self.ime_epoch += 1;
+        self.document.composition_generation = crate::tree::next_identity();
         self.ime_commit = state;
     }
 
@@ -253,7 +260,21 @@ impl TextEditState {
         })
     }
 
-    fn update_mark(&mut self, span: Range<usize>, text: &str, selected: Option<Range<usize>>) {
+    /// Original UTF-16 interval owned by a mark or an outstanding commit.
+    pub fn composition_target_utf16(&self) -> Option<Utf16Range> {
+        if let Some(mark) = &self.document.composition {
+            let start = self.utf16_offset(self.marked_range()?.start);
+            Some(Utf16Range::new(
+                start,
+                start + mark.replaced.encode_utf16().count(),
+            ))
+        } else {
+            Some(self.to_utf16(self.pending_ime_range()?))
+        }
+    }
+
+    fn update_mark(&mut self, span: Range<usize>, text: &str, selected: Option<[usize; 2]>) {
+        let committed = self.committed_revision();
         let marked = span.start..span.start + text.len();
         let mut composition = self.document.composition.take().unwrap_or_else(|| {
             self.document.history.stop_coalescing();
@@ -268,17 +289,22 @@ impl TextEditState {
         let content = self.draft();
         let selection = selected.map_or_else(
             || replacement_caret(content, marked.start, text),
-            |range| {
-                let start = marked.start + range.start.min(text.len());
-                let end = marked.start + range.end.min(text.len());
+            |[a, b]| {
+                let start = marked.start + a.min(b).min(text.len());
+                let end = marked.start + a.max(b).min(text.len());
                 let mut selection = EditSelection::at(grapheme_floor(content, start));
                 if start != end {
                     selection.bytes[1] = grapheme_ceil(content, end);
+                    if a > b {
+                        selection.bytes.swap(0, 1);
+                    }
                 }
                 selection
             },
         );
         self.apply_document(changed, selection);
+        self.document.committed_revision = committed;
+        self.document.composition_generation = self.doc_revision().0;
         composition.owned = self.stamp_ime_range(marked);
         self.document.composition = Some(composition);
         self.ime_commit = ImeCommitState::Idle;
@@ -291,8 +317,11 @@ impl TextEditState {
         let Some(mark) = self.document.composition.take() else {
             return false;
         };
+        let committed = self.committed_revision();
         let changed = self.document.replace(range, &mark.replaced);
         self.apply_document(changed, mark.selection);
+        self.document.committed_revision = committed;
+        self.document.composition_generation = self.doc_revision().0;
         self.flush_deferred(None);
         self.document.history.stop_coalescing();
         true
@@ -328,7 +357,8 @@ impl TextEditState {
         let text = &self.document.draft[start..start + len];
         let after =
             selection.unwrap_or_else(|| replacement_caret(&self.document.draft, start, text));
-        let changed = if mark.replaced.as_str() != text {
+        let mark_changed = mark.replaced.as_str() != text;
+        let changed = if mark_changed {
             self.document.share_source = false;
             self.document.history.record(
                 Edit::new(start, mark.replaced, text),
@@ -341,12 +371,213 @@ impl TextEditState {
             self.document.history.stop_coalescing();
             false
         };
+        let committed = self.committed_revision();
         self.apply_document(content_changed, after);
+        self.document.committed_revision = if mark_changed {
+            self.content_revision()
+        } else {
+            committed
+        };
+        self.document.composition_generation = self.doc_revision().0;
         Some(changed)
     }
 }
 
+impl PreparedTextGeometry {
+    fn editor<'a>(&self, tree: &'a UiTree) -> Option<&'a TextEditState> {
+        tree.text_edit(self.node).filter(|edit| {
+            edit.doc_revision() == self.revision
+                && tree.text_geometry_stamp(self.node) == self.stamp
+        })
+    }
+    /// Candidate area including content and surface clipping.
+    pub fn ime_query(&self, tree: &UiTree) -> Option<ImeQuery> {
+        let node = self.node;
+        let edit = self.editor(tree)?;
+        let view = self;
+        let marked = edit.marked_range();
+        let world = tree.content_to_surface(node)?;
+        let candidate = edit.ime_anchor_rect(&view.geometry).translated(view.origin);
+        let content_clip = if tree
+            .text_projection(node)
+            .is_some_and(|sample| sample.glide.is_some())
+        {
+            view.content
+        } else {
+            tree.text_snap(node)
+                .map_or(view.content, |snap| snap.rect(view.content))
+        };
+        // The candidate follows a single caret, including during preedit.
+        // A singular projection can leave a diagonal line with a nonempty AABB.
+        let collapsed_mark = marked.is_some()
+            && (candidate.width <= 0.0
+                || candidate.height <= 0.0
+                || world.homography().inverse().is_none());
+        let (area, clipped_content) =
+            clip_cursor_area(world.bounds(candidate)?, world.bounds(content_clip)?, true);
+        let (mut cursor_area, clipped_surface) = tree.clip_in_surface(node).map_or_else(
+            || (Rect::new(area.x, area.y, 0.0, 0.0), true),
+            |clip| clip_cursor_area(area, clip, true),
+        );
+        let clipped =
+            collapsed_mark || clipped_content || clipped_surface || cursor_area.height <= 0.0;
+        if clipped {
+            cursor_area.width = 0.0;
+            cursor_area.height = 0.0;
+        } else {
+            cursor_area.height = cursor_area.height.max(1.0);
+        }
+        let purpose = if tree.secret_text(node) {
+            ImePurpose::Password
+        } else {
+            edit.config()
+                .map_or(ImePurpose::Normal, |config| config.ime_purpose)
+        };
+        Some(ImeQuery {
+            node,
+            purpose,
+            cursor_area,
+            clipped,
+            marked_range_utf16: marked.map(|range| edit.to_utf16(range)),
+        })
+    }
+    fn public<'a>(&self, tree: &'a UiTree) -> Result<&'a TextEditState, TextInputError> {
+        let edit = self.editor(tree).ok_or(TextInputError::PendingLayout)?;
+        if tree.secret_text(self.node)
+            || self.geometry.masked()
+            || edit
+                .config()
+                .is_some_and(|c| c.ime_purpose == ImePurpose::Password)
+        {
+            return Err(TextInputError::Protected);
+        }
+        Ok(edit)
+    }
+    /// First visible visual line and the portion of the request on it.
+    pub fn bounds_for_range(
+        &self,
+        tree: &UiTree,
+        range: Utf16Range,
+    ) -> Result<TextRangeBounds, TextInputError> {
+        self.bounds(tree, range, false)
+    }
+    /// Union of all line rectangles, including offscreen continuation lines.
+    pub fn union_bounds_for_range(
+        &self,
+        tree: &UiTree,
+        range: Utf16Range,
+    ) -> Result<TextRangeBounds, TextInputError> {
+        self.bounds(tree, range, true)
+    }
+    fn bounds(
+        &self,
+        tree: &UiTree,
+        range: Utf16Range,
+        union: bool,
+    ) -> Result<TextRangeBounds, TextInputError> {
+        let edit = self.public(tree)?;
+        let bytes = edit
+            .utf16_byte_range(range)
+            .ok_or(TextInputError::InvalidBoundary)?;
+        let world = tree
+            .content_to_surface(self.node)
+            .ok_or(TextInputError::PendingLayout)?;
+        let rect = |r| world.bounds(edit.range_bounds(&self.geometry, r).translated(self.origin));
+        if union || bytes.is_empty() {
+            return Ok(TextRangeBounds::new(
+                rect(bytes).ok_or(TextInputError::PendingLayout)?,
+                range,
+                TextGeometryPrecision::Exact,
+            ));
+        }
+        let clip = world
+            .bounds(self.content)
+            .and_then(|c| c.intersection(tree.clip_in_surface(self.node)?))
+            .ok_or(TextInputError::OutOfWindow)?;
+        let logical = |i| {
+            self.geometry
+                .map
+                .as_ref()
+                .map_or(i, |map| map.source_byte(i))
+        };
+        for line in self.geometry.layout.lines() {
+            let span = line.text_range();
+            let part = logical(span.start).max(bytes.start)..logical(span.end).min(bytes.end);
+            if part.is_empty() {
+                continue;
+            }
+            let Some(area) = rect(part.clone()) else {
+                continue;
+            };
+            let Some(visible) = area.intersection(clip) else {
+                continue;
+            };
+            let precision = if visible == area {
+                TextGeometryPrecision::Exact
+            } else {
+                TextGeometryPrecision::Clipped
+            };
+            return Ok(TextRangeBounds::new(
+                visible,
+                edit.to_utf16(part),
+                precision,
+            ));
+        }
+        Err(TextInputError::OutOfWindow)
+    }
+    /// Resolve a surface point using the same shaped layout as range queries.
+    pub fn position_at_point(
+        &self,
+        tree: &UiTree,
+        point: [f32; 2],
+    ) -> Result<TextHitPosition, TextInputError> {
+        let edit = self.public(tree)?;
+        let point = tree
+            .parley_point(self.node, point, self.origin, self.geometry.layout.scale())
+            .ok_or(TextInputError::PendingLayout)?;
+        let caret = edit.caret_at(&self.geometry, point);
+        Ok(TextHitPosition::new(
+            edit.utf16_offset(caret.byte),
+            caret.affinity,
+            TextGeometryPrecision::Exact,
+        ))
+    }
+}
+
 impl UiTree {
+    /// Independent layout and presentation generations of the text surface.
+    pub fn text_geometry_stamp(&self, id: NodeId) -> TextGeometryStamp {
+        TextGeometryStamp::new(
+            self.surface_layout_revision(id),
+            self.surface_geometry_revision(id),
+        )
+    }
+
+    /// Atomically replace a projected interval with preedit, preserving the original
+    /// selection for cancellation. Selection endpoints are directed and relative.
+    #[must_use]
+    pub fn set_marked_text_utf16(
+        &mut self,
+        root: NodeId,
+        id: NodeId,
+        replacement: Option<Utf16Range>,
+        text: &str,
+        selection: [usize; 2],
+    ) -> bool {
+        let [a, b] = selection;
+        let changed = self.apply_preedit(
+            root,
+            id,
+            &text.into(),
+            Some(Utf16Range::new(a, b)),
+            PreeditSource::Marked(replacement),
+        );
+        if changed {
+            self.record_dispatched_preedit(root, self.event_seat(), id);
+        }
+        changed
+    }
+
     /// Sets or clears the composition. The cursor range is UTF-16 relative to `text`.
     pub(crate) fn preedit_text(
         &mut self,
@@ -355,10 +586,18 @@ impl UiTree {
         candidate: &smol_str::SmolStr,
         selected: Option<Utf16Range>,
     ) -> bool {
+        self.apply_preedit(root, id, candidate, selected, PreeditSource::Native)
+    }
+
+    fn apply_preedit(
+        &mut self,
+        root: NodeId,
+        id: NodeId,
+        candidate: &smol_str::SmolStr,
+        selected: Option<Utf16Range>,
+        source: PreeditSource,
+    ) -> bool {
         let text = candidate.as_str();
-        if text.is_empty() {
-            return self.clear_preedit(root, id, PreeditEnd::AwaitCommit);
-        }
         let seat = self.event_seat();
         if !self.owns_text_session(root, seat, id)
             || !self.can_interact_for_seat(root, seat, id, Interaction::Edit)
@@ -373,7 +612,11 @@ impl UiTree {
         let normalized = single_line_text(edit, text);
         let sanitized = normalized.as_deref().unwrap_or(text);
         let selected = if let Some(range) = selected {
-            let Some(range) = byte_range(text, range) else {
+            let reversed = range.start > range.end;
+            let Some(range) = byte_range(
+                text,
+                Utf16Range::new(range.start.min(range.end), range.start.max(range.end)),
+            ) else {
                 return false;
             };
             let offset = |byte| {
@@ -383,18 +626,85 @@ impl UiTree {
                     .map(char::len_utf8)
                     .sum::<usize>()
             };
-            Some(if sanitized.len() == text.len() {
-                range
-            } else {
-                offset(range.start)..offset(range.end)
-            })
+            let mut endpoints = [range.start, range.end];
+            if sanitized.len() != text.len() {
+                endpoints = endpoints.map(offset);
+            }
+            if reversed {
+                endpoints.swap(0, 1);
+            }
+            Some(endpoints)
         } else {
             None
         };
-        if sanitized.is_empty() {
-            return self.clear_preedit(root, id, PreeditEnd::AwaitCommit);
-        }
-        let span = if edit.composing() {
+        let replacement = match source {
+            PreeditSource::Native if sanitized.is_empty() => {
+                return self.clear_preedit(root, id, PreeditEnd::AwaitCommit);
+            }
+            PreeditSource::Native => None,
+            PreeditSource::Marked(range) => range,
+        };
+        let continuing = edit.composing();
+        let span = if let Some(explicit) = replacement {
+            let Some(mut bytes) = edit.utf16_byte_range(explicit) else {
+                return false;
+            };
+            if let Some(mark) = edit.marked_range()
+                && let Some(composition) = &edit.document.composition
+                && bytes != mark
+            {
+                // The interior of a projected mark has no committed coordinate.
+                if edit.has_deferred() {
+                    return false;
+                }
+                let original = composition.replaced.len();
+                // At a collapsed mark the two adjacent ranges share a displayed
+                // offset, but lie on opposite sides of the hidden selection.
+                let translate = |i, is_start: bool| {
+                    if i < mark.start || i == mark.start && (!mark.is_empty() || !is_start) {
+                        Some(i)
+                    } else if i >= mark.end {
+                        Some(i - mark.len() + original)
+                    } else {
+                        None
+                    }
+                };
+                let (Some(a), Some(b)) =
+                    (translate(bytes.start, true), translate(bytes.end, false))
+                else {
+                    return false;
+                };
+                bytes = a..b;
+                let mut base = super::buffer::EditBuffer::from(edit.draft());
+                base.replace(mark, &composition.replaced);
+                if ![a, b].into_iter().all(|i| is_grapheme_boundary(&base, i)) {
+                    return false;
+                }
+                if !sanitized.is_empty()
+                    && let Some(max) = edit.config().and_then(|c| c.max_length)
+                {
+                    let retained = base[..a].chars().count() + base[b..].chars().count();
+                    if super::edit::limit_to_scalar_budget(
+                        &base.as_str(),
+                        a,
+                        sanitized,
+                        max.saturating_sub(retained),
+                    )
+                    .is_empty()
+                    {
+                        return false;
+                    }
+                }
+                edit.clear_mark();
+            } else if !edit.composing()
+                && ![bytes.start, bytes.end]
+                    .into_iter()
+                    .all(|i| is_grapheme_boundary(edit.draft(), i))
+            {
+                return false;
+            }
+            bytes
+        } else if edit.composing() {
             let Some(span) = edit.marked_range() else {
                 return false;
             };
@@ -408,11 +718,12 @@ impl UiTree {
             edit.selection()
         };
         let text = edit.limit_replacement(&span, sanitized);
-        if text.is_empty() {
+        if text.is_empty() && !sanitized.is_empty() {
             self.clear_preedit(root, id, PreeditEnd::AwaitCommit);
             return true;
         }
         edit.update_mark(span, text, selected);
+        self.begin_dispatched_preedit(root, seat, continuing);
         self.sync_text_draft_from(id, Some(candidate));
         true
     }
@@ -444,6 +755,13 @@ impl UiTree {
         let Some(edit) = self.text_edit_mut(id).filter(|edit| edit.is_editing()) else {
             return false;
         };
+        let original = edit
+            .marked_range()
+            .zip(edit.document.composition.as_ref())
+            .map(|(r, m)| {
+                let range = r.start..r.start + m.replaced.len();
+                edit.replacement_base(&range).1.clone()
+            });
         if !edit.clear_mark() {
             if matches!(end, PreeditEnd::AwaitCommit) || edit.pending_ime_range().is_none() {
                 return false;
@@ -452,7 +770,8 @@ impl UiTree {
         }
         match end {
             PreeditEnd::AwaitCommit => {
-                edit.ime_commit = ImeCommitState::Pending(edit.stamp_ime_range(edit.selection()));
+                let target = original.unwrap_or_else(|| edit.selection());
+                edit.ime_commit = ImeCommitState::Pending(edit.stamp_ime_range(target));
             }
             PreeditEnd::Cancel => edit.advance_ime_epoch(ImeCommitState::Superseded),
             PreeditEnd::Settled => edit.advance_ime_epoch(ImeCommitState::Idle),
@@ -602,40 +921,8 @@ impl UiTree {
         /// Projects the named seat's caret and marked range using the current layout.
         pub fn ime_query_for_seat(&self, root: NodeId, seat: SeatId, text: &mut TextLayoutCache) -> Option<ImeQuery> = {
             let node = self.ime_target_for_seat(root, seat)?;
-            let edit = self.active_text_edit(node)?;
             let view = text.editor_view(self, root, node)?;
-            let marked = edit.marked_range();
-            let world = self.content_to_surface(node)?;
-            let candidate = edit.ime_anchor_rect(&view.geometry)
-                .translated(view.origin);
-            let content_clip = if self.text_projection(node).is_some_and(|sample| sample.glide.is_some()) {
-                view.content
-            } else {
-                self.text_snap(node).map_or(view.content, |snap| snap.rect(view.content))
-            };
-            // The candidate follows a single caret, including during preedit.
-            // A singular projection can leave a diagonal line with a nonempty AABB.
-            let collapsed_mark = marked.is_some() && (candidate.width <= 0.0 || candidate.height <= 0.0
-                || world.homography().inverse().is_none());
-            let (area, clipped_content) = clip_cursor_area(
-                world.bounds(candidate)?,
-                world.bounds(content_clip)?,
-                true,
-            );
-            let (mut cursor_area, clipped_surface) = self.clip_in_surface(node).map_or_else(
-                || (Rect::new(area.x, area.y, 0.0, 0.0), true),
-                |clip| clip_cursor_area(area, clip, true),
-            );
-            let clipped = collapsed_mark || clipped_content || clipped_surface || cursor_area.height <= 0.0;
-            if clipped {
-                cursor_area.width = 0.0;
-                cursor_area.height = 0.0;
-            } else {
-                cursor_area.height = cursor_area.height.max(1.0);
-            }
-            let purpose = if self.secret_text(node) { ImePurpose::Password }
-                else { edit.config().map_or(ImePurpose::Normal, |config| config.ime_purpose) };
-            Some(ImeQuery { node, purpose, cursor_area, clipped, marked_range_utf16: marked.map(|range| edit.to_utf16(range)) })
+            view.ime_query(self)
         };
         /// Reveals the focused editor after a viewport change. For a multiline editor, reveal
         /// the caret so a keyboard occlusion can leave part of the editor outside the viewport.
@@ -734,7 +1021,109 @@ impl UiTree {
         id: NodeId,
         range: Utf16Range,
         text: &str,
+        selection: [usize; 2],
+    ) -> bool {
+        self.replace_and_select_utf16_with_reason(root, id, range, text, selection, None)
+    }
+
+    /// Deletes the two sides of the primary selection as one undoable edit. Only
+    /// deleted spans enter before-input policy. The middle is committed data.
+    #[must_use]
+    pub fn delete_surrounding_ime(
+        &mut self,
+        root: NodeId,
+        id: NodeId,
+        before: usize,
+        after: usize,
+    ) -> bool {
+        let seat = self.event_seat();
+        if !self.owns_text_session(root, seat, id)
+            || !self.can_interact_for_seat(root, seat, id, Interaction::Edit)
+            || self.text_commit_is_ime(id)
+        {
+            return false;
+        }
+        let Some(edit) = self.active_text_edit(id) else {
+            return false;
+        };
+        if before == 0 && after == 0 {
+            return true;
+        }
+        let span = edit.selection();
+        let (Some(start), Some(end)) =
+            (span.start.checked_sub(before), span.end.checked_add(after))
+        else {
+            return false;
+        };
+        let draft = edit.draft();
+        if ![start, end]
+            .into_iter()
+            .all(|i| is_grapheme_boundary(draft, i))
+        {
+            return false;
+        }
+        for side in [start..span.start, span.end..end] {
+            if !side.is_empty()
+                && !matches!(
+                    self.evaluate_before_input(id, edit, &side, "", BeforeInputKind::DeleteContent),
+                    BeforeInputDecision::Accept
+                )
+            {
+                return false;
+            }
+        }
+        let retained = super::buffer::EditBuffer::from(&draft[span.clone()]);
+        let mut next = super::buffer::EditBuffer::from(draft);
+        next.replace(start..end, &retained);
+        let mut selection = edit.selection_state();
+        selection.bytes = selection.bytes.map(|i| i - before);
+        if !selection
+            .bytes
+            .into_iter()
+            .all(|i| is_grapheme_boundary(&next, i))
+        {
+            return false;
+        }
+        self.apply_validated_draft_with_selection(
+            id,
+            start..end,
+            &retained,
+            ChangeSource::Keyboard,
+            (EditKind::Isolated, ChangeReason::ImeCommit, Some(selection)),
+            self.frame_monotonic_ns(),
+        )
+    }
+
+    /// Applies a native IME replacement and directed selection in one history entry.
+    /// The explicit IME reason lets host controls preserve their composition channel
+    /// when the native protocol supplies a replacement without a visible preedit.
+    #[must_use]
+    pub fn replace_and_select_ime_utf16(
+        &mut self,
+        root: NodeId,
+        id: NodeId,
+        range: Utf16Range,
+        text: &str,
+        selection: [usize; 2],
+    ) -> bool {
+        self.replace_and_select_utf16_with_reason(
+            root,
+            id,
+            range,
+            text,
+            selection,
+            Some(ChangeReason::ImeCommit),
+        )
+    }
+
+    fn replace_and_select_utf16_with_reason(
+        &mut self,
+        root: NodeId,
+        id: NodeId,
+        range: Utf16Range,
+        text: &str,
         [anchor, caret]: [usize; 2],
+        forced_reason: Option<ChangeReason>,
     ) -> bool {
         let seat = self.event_seat();
         if !self.owns_text_session(root, seat, id)
@@ -763,9 +1152,24 @@ impl UiTree {
             {
                 return false;
             }
-            ChangeReason::Typing
+            forced_reason.unwrap_or(ChangeReason::Typing)
         };
         if single_line_text(edit, text).is_some() {
+            return false;
+        }
+        // Validate the proposed coordinates before a filter can erase an invalid stop.
+        let mut candidate = super::buffer::EditBuffer::from(edit.draft());
+        candidate.replace(bytes.clone(), text);
+        let Some(raw) = byte_range(
+            &candidate,
+            Utf16Range::new(anchor.min(caret), anchor.max(caret)),
+        ) else {
+            return false;
+        };
+        if [raw.start, raw.end]
+            .into_iter()
+            .any(|i| candidate[..i].ends_with('\r') && candidate[i..].starts_with('\n'))
+        {
             return false;
         }
         let input_kind = if reason == ChangeReason::ImeCommit {
@@ -799,16 +1203,10 @@ impl UiTree {
         };
         let effective_text = effective_buf.as_deref().unwrap_or(text);
         let prefix_u16 = edit.utf16_offset(bytes.start);
-        let replaced_u16 = edit.utf16_offset(bytes.end) - prefix_u16;
-        let draft_u16 = edit.utf16_offset(edit.draft().len());
-        let raw_len_u16 = text.encode_utf16().count();
         let eff_len_u16 = effective_text.encode_utf16().count();
-        let raw_total_u16 = draft_u16.saturating_sub(replaced_u16) + raw_len_u16;
-
         let [mapped_anchor, mapped_caret] = if rewritten {
-            if anchor > raw_total_u16 || caret > raw_total_u16 {
-                return false;
-            }
+            let raw_len_u16 = text.encode_utf16().count();
+            candidate.replace(bytes.start..bytes.start + text.len(), effective_text);
             let raw_end_u16 = prefix_u16 + raw_len_u16;
             let eff_end_u16 = prefix_u16 + eff_len_u16;
             let policy = edit.before_input.as_ref();
@@ -839,8 +1237,6 @@ impl UiTree {
             [anchor, caret]
         };
 
-        let mut candidate = super::buffer::EditBuffer::from(edit.draft());
-        candidate.replace(bytes.clone(), effective_text);
         let result = if rewritten {
             let lo_u16 = mapped_anchor.min(mapped_caret);
             let hi_u16 = mapped_anchor.max(mapped_caret);
@@ -853,15 +1249,7 @@ impl UiTree {
                 grapheme_floor(&candidate, start_raw)..grapheme_ceil(&candidate, end_raw)
             }
         } else {
-            let Some(result) = byte_range(
-                &candidate,
-                Utf16Range::new(
-                    mapped_anchor.min(mapped_caret),
-                    mapped_anchor.max(mapped_caret),
-                ),
-            ) else {
-                return false;
-            };
+            let result = raw;
             if ![result.start, result.end]
                 .into_iter()
                 .all(|i| is_grapheme_boundary(&candidate, i))
@@ -1045,6 +1433,29 @@ mod tests {
             Default::default(),
         )
         .consumed
+    }
+
+    #[test]
+    fn explicit_preedit_preserves_direction_cancel_selection_and_pending_range() {
+        let (mut tree, id) = editor("abcd");
+        assert!(tree.set_text_selection_utf16(id, [4, 3]));
+        let mark = Some(Utf16Range::new(1, 2));
+        assert!(tree.set_marked_text_utf16(id, id, mark, "🚀x", [3, 0]));
+        let edit = tree.text_edit(id).unwrap();
+        assert_eq!(edit.draft(), "a🚀xcd");
+        assert_eq!(edit.selection_bytes(), [6, 1]);
+        let revision = edit.doc_revision();
+        assert!(!tree.set_marked_text_utf16(id, id, Some(Utf16Range::new(1, 4)), "🚀", [2, 1]));
+        assert!(!tree.set_marked_text_utf16(id, id, Some(Utf16Range::new(1, 2)), "y", [1, 0]));
+        assert_eq!(tree.text_edit(id).unwrap().doc_revision(), revision);
+        assert!(tree.set_marked_text_utf16(id, id, Some(Utf16Range::new(1, 4)), "y", [1, 0]));
+        assert!(tree.discard_text_preedit(id, id));
+        assert_eq!(tree.text_edit(id).unwrap().selection_bytes(), [4, 3]);
+        assert!(tree.set_marked_text_utf16(id, id, mark, "z", [0, 1]));
+        assert!(preedit(&mut tree, id, "", None));
+        assert_eq!(tree.text_edit(id).unwrap().composition_target_utf16(), mark);
+        assert!(tree.commit_text(id, id, "文", ChangeSource::Keyboard));
+        assert_eq!(tree.text_edit(id).unwrap().draft(), "a文cd");
     }
 
     #[test]

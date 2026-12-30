@@ -550,7 +550,8 @@ impl UiTree {
         self.input.gamepads.states = states;
     }
 
-    pub(super) fn cancel_gamepad_hold(&mut self, seat: SeatId) {
+    /// Clear pending stick and directional repeats when an editor takes input ownership.
+    pub fn cancel_gamepad_hold(&mut self, seat: SeatId) {
         if let Some(state) = self.input.gamepads.states.get_mut(&seat) {
             state.reset();
         }

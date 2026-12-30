@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use fret_core::input::InputDeviceId;
+use fret_core::text::TextInputOutcome;
 use fret_core::{
     FrameStage, InputEvent, InputOrigin, InputResponse, InputSample, PointerId, UiTree,
 };
@@ -21,7 +22,7 @@ use crate::session::input::{
     prepare_native_input,
 };
 use crate::session::key::input_modifiers;
-use crate::session::window::{PointerCaptureFallback, live_window};
+use crate::session::window::{NativeInputResult, PointerCaptureFallback, live_window};
 use crate::session::{HostApp, HostSession, HostedSurface, NativeKey};
 use crate::{HostWindowId, SurfaceId};
 
@@ -34,18 +35,30 @@ use admission::dispatch_frame_input;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NativeEditSettlement {
     Accepted,
+    Pending,
     Rejected,
     Retired,
 }
 
 impl NativeEditSettlement {
-    fn resolve(owner_live: bool, dispatched: bool, response: &InputResponse) -> Self {
-        if !owner_live {
-            Self::Retired
-        } else if dispatched && response.consumed && !response.suppressed {
-            Self::Accepted
-        } else {
-            Self::Rejected
+    fn resolve(
+        credentials_live: bool,
+        delivered: Option<NativeInputResult>,
+        response: &InputResponse,
+    ) -> Self {
+        match delivered {
+            Some(result) if result.outcome == TextInputOutcome::Pending => Self::Pending,
+            Some(result)
+                if credentials_live
+                    && result.shadow_valid
+                    && response.consumed
+                    && !response.suppressed =>
+            {
+                Self::Accepted
+            }
+            // A late fence in on_actions cannot undo a delivered edit.
+            None if credentials_live => Self::Rejected,
+            _ => Self::Retired,
         }
     }
 }
@@ -406,60 +419,61 @@ impl<A: HostApp> Driver<A> {
         now: Instant,
     ) -> InputResponse {
         // A consumed response can also mean interception or a modal fence.
-        // Only an actual application can issue an acceptance receipt.
-        #[cfg(target_os = "windows")]
-        let imm_edit = if let InputStamp::Ime(owner, _) = stamp {
-            self.session
-                .active_mut(id)
-                .and_then(|(_, _, ui, _)| owner.expected_windows_edit(ui, &sample.event, None))
-        } else {
-            None
-        };
-        let mut applied = false;
+        // Only a delivered write can advance the native session.
+        let mut delivered = None;
         let response =
-            self.dispatch_admitted(event_loop, id, target, sample, (stamp, &mut applied), now);
+            self.dispatch_admitted(event_loop, id, target, sample, (stamp, &mut delivered), now);
         if let Some(owner) = stamp.ime() {
             #[cfg(all(
                 any(target_os = "windows", target_os = "macos"),
                 any(feature = "backend-cpu", feature = "backend-wgpu")
             ))]
-            let modal_blocked = self.session.modal_blocks_target(id, target);
+            let blocked = self.session.ime_blocked(id);
             let Some((window, surface, ui, text)) = self.session.active_mut(id) else {
                 if let Some(window) = live_window(&mut self.session.windows, id) {
                     window.validate_ime_session(None);
                 }
                 return response;
             };
-            let mut settlement = NativeEditSettlement::resolve(
-                window.matches_ime_owner(owner, ui),
-                applied,
-                &response,
-            );
+            // Action callbacks may have replaced or edited the target since delivery.
+            // Refresh its publication before admitting another native edit.
+            if matches!(
+                delivered.map(|result| result.outcome),
+                Some(TextInputOutcome::Applied | TextInputOutcome::Unchanged)
+            ) && window.matches_ime_owner(owner, ui)
+            {
+                self.app.sync_custom_ime(surface, ui, text);
+            }
+            // A delivered write may advance the revision itself. An undelivered
+            // packet may only reject the exact edit admitted before callbacks.
+            let credentials_live = if delivered.is_some() {
+                window.matches_ime_owner(owner, ui)
+            } else {
+                window.matches_ime_session(owner, ui)
+            };
+            #[cfg(target_os = "macos")]
+            if let InputStamp::AppKit(_, edit) = stamp
+                && credentials_live
+                && let Some(result) = &mut delivered
+                && result.outcome != TextInputOutcome::Pending
+                && response.consumed
+                && !response.suppressed
+            {
+                result.shadow_valid =
+                    window.finish_appkit_input(owner, edit, ui, *result, &mut self.app, text);
+            }
+            let mut settlement =
+                NativeEditSettlement::resolve(credentials_live, delivered, &response);
             if settlement == NativeEditSettlement::Accepted {
-                if owner.typed() {
-                    self.app.sync_custom_ime(surface, ui, text);
-                }
-                #[cfg(target_os = "macos")]
-                if let InputStamp::AppKit(_, edit) = stamp
-                    && !window.finish_appkit_input(owner, edit, ui)
-                {
-                    settlement = NativeEditSettlement::Rejected;
-                }
                 #[cfg(target_os = "windows")]
-                if let InputStamp::Ime(..) = stamp {
-                    if imm_edit.is_some_and(|edit| !edit.agrees(ui)) {
-                        settlement = NativeEditSettlement::Rejected;
-                    } else {
-                        window.accept_imm32_revision(ui, owner);
-                    }
+                if let InputStamp::Ime(..) = stamp
+                    && !window.imm32_current(ui)
+                {
+                    settlement = NativeEditSettlement::Retired;
                 }
                 #[cfg(target_os = "linux")]
-                window.accept_linux_revision(owner, ui);
-                #[cfg(target_os = "windows")]
-                if let InputStamp::WindowsIme(..) = stamp
-                    && !window.finish_windows_ime_input(owner, ui)
-                {
-                    settlement = NativeEditSettlement::Rejected;
+                if !delivered.is_some_and(|result| window.confirm_linux_write(owner, ui, result)) {
+                    settlement = NativeEditSettlement::Retired;
                 }
                 if !window.matches_ime_owner(owner, ui) {
                     settlement = NativeEditSettlement::Retired;
@@ -468,18 +482,22 @@ impl<A: HostApp> Driver<A> {
             match settlement {
                 NativeEditSettlement::Rejected => {
                     window.reject_native_edit(ui);
-                    if owner.typed() {
-                        self.app.sync_custom_ime(surface, ui, text);
-                    }
+                    self.app.sync_custom_ime(surface, ui, text);
                     #[cfg(all(
                         any(target_os = "windows", target_os = "macos"),
                         any(feature = "backend-cpu", feature = "backend-wgpu")
                     ))]
-                    if !modal_blocked {
+                    if !blocked {
                         window.settle_ime(Some(ui), text);
                     }
                 }
-                NativeEditSettlement::Retired => window.retire_native_receipt(owner, ui),
+                // Drop speculative native ranges without cancelling the app's proposal.
+                NativeEditSettlement::Pending | NativeEditSettlement::Retired => {
+                    window.retire_native_write(owner, delivered, ui);
+                    if settlement == NativeEditSettlement::Retired {
+                        self.app.sync_custom_ime(surface, ui, text);
+                    }
+                }
                 NativeEditSettlement::Accepted => (),
             }
         }
@@ -492,12 +510,11 @@ impl<A: HostApp> Driver<A> {
         id: HostWindowId,
         target: Option<SurfaceId>,
         InputSample { mut event, origin }: InputSample,
-        (stamp, applied): (InputStamp, &mut bool),
+        (stamp, delivered): (InputStamp, &mut Option<NativeInputResult>),
         now: Instant,
     ) -> InputResponse {
-        #[cfg(target_os = "windows")]
-        let _ime_busy = fret_platform_windows::defer_ime_locks();
-        let blocked = self.session.modal_blocks_target(id, target);
+        let blocked = self.session.modal_blocks_target(id, target)
+            || stamp.ime().is_some() && self.session.ime_input_denied(id);
         if blocked && !stamp.modal_cleanup(&mut event) {
             return InputResponse::default().with(|response| response.consumed = true);
         }
@@ -590,7 +607,9 @@ impl<A: HostApp> Driver<A> {
                 );
             }
         }
-        if self.session.modal_blocks_target(id, Some(surface)) {
+        if self.session.modal_blocks_target(id, Some(surface))
+            || stamp.ime().is_some() && self.session.ime_input_denied(id)
+        {
             if matches!(event, InputEvent::KeyUp { .. }) {
                 return self.cleanup_input_at(
                     id,
@@ -606,9 +625,11 @@ impl<A: HostApp> Driver<A> {
             }
         }
         if let Some(interrupt) = crate::driver_core::EditInterrupt::from_event(&event)
-            && self.session.surfaces.get(&surface).is_some_and(|(ui, _)| {
-                !ui.delivered_edits.is_empty() && !ui.tree.ime_owns_input(ui.root, &event)
-            })
+            && self
+                .session
+                .surfaces
+                .get(&surface)
+                .is_some_and(|(ui, _)| !ui.delivered_edits.is_empty() && !ui.ime_owns_input(&event))
         {
             let response = self.preempt_live_edits(event_loop, id, surface);
             if response.suppressed {
@@ -630,6 +651,8 @@ impl<A: HostApp> Driver<A> {
         {
             return InputResponse::default();
         }
+        #[cfg(target_os = "windows")]
+        let ime_allowed = !self.session.ime_blocked(id);
         let host = &mut self.session;
         let Some(window) = live_window(&mut host.windows, id) else {
             return InputResponse::default();
@@ -641,7 +664,7 @@ impl<A: HostApp> Driver<A> {
             return InputResponse::default();
         };
         if matches!(event, InputEvent::PointerDown { .. }) {
-            window.clear_ime_escape_handoff();
+            window.clear_ime_key_handoff();
         }
         let caret_changed = !window.occluded
             && window.window.is_minimized() != Some(true)
@@ -758,16 +781,24 @@ impl<A: HostApp> Driver<A> {
                 .flush_diagnostics(ui.next_native_frame_epoch(), FrameStage::InputArbitration);
             return InputResponse::default().with(|response| response.consumed = true);
         }
+        if window.active == Some(surface)
+            && let Some(response) =
+                window.consume_custom_gamepad(surface, ui, &event, &mut self.app, &mut host.text)
+        {
+            return response;
+        }
         // A press can blur and commit the editor inside Core. Ask IMM32 for the
         // final converted text while the old selection and revision still exist.
         #[cfg(target_os = "windows")]
-        if window.active == Some(surface)
+        if ime_allowed
+            && window.active == Some(surface)
+            && !ui.ime_owns_input(&event)
             && (matches!(
                 event,
                 InputEvent::PointerDown { .. } | InputEvent::WindowFocus(false)
             ) || matches!(&event,InputEvent::KeyDown {stroke,..} if stroke.key == fret_core::KeyCode::Tab))
         {
-            window.complete_imm32_before_input(ui, &mut self.app, &mut host.text);
+            window.complete_imm32(ui, &mut self.app, &mut host.text);
         }
         let mut clipboard_error = None;
         let mut dispatch = |ui: &mut HostedSurface| {
@@ -787,58 +818,55 @@ impl<A: HostApp> Driver<A> {
                 }
             })
         };
-        let mut response = match stamp {
-            #[cfg(target_os = "windows")]
-            InputStamp::WindowsIme(_, edit) => {
-                window.apply_windows_ime_input(ui, edit, &event, now, &mut self.app, &mut host.text)
+        let mut response = if let Some(owner) = stamp.ime() {
+            if window.matches_ime_session(owner, ui) {
+                *delivered = match stamp {
+                    #[cfg(target_os = "macos")]
+                    InputStamp::AppKit(_, edit) => window.apply_appkit_input(
+                        ui,
+                        (owner, edit),
+                        &event,
+                        &mut self.app,
+                        &mut host.text,
+                    ),
+                    InputStamp::DeleteSurrounding(_, before, after) => window
+                        .delete_ime_surrounding(
+                            surface,
+                            ui,
+                            &mut self.app,
+                            &mut host.text,
+                            before,
+                            after,
+                        ),
+                    #[cfg(target_os = "windows")]
+                    InputStamp::Ime(_, clauses) => owner
+                        .apply_ime_input_with_target(
+                            ui,
+                            &mut self.app,
+                            &mut host.text,
+                            &event,
+                            clauses,
+                        )
+                        .map(|applied| window.record_imm32_input(ui, owner, &event, applied)),
+                    #[cfg(not(target_os = "windows"))]
+                    InputStamp::Ime(_, clauses) => owner
+                        .apply_ime_input(ui, &mut self.app, &mut host.text, &event, clauses)
+                        .map(Into::into),
+                    _ => unreachable!("native input stamp"),
+                };
             }
-            #[cfg(target_os = "macos")]
-            InputStamp::AppKit(owner, edit) if owner.typed() && edit.direct => dispatch(ui),
-            #[cfg(target_os = "macos")]
-            InputStamp::AppKit(owner, edit) => window.apply_appkit_input(
-                ui,
-                (owner, edit),
-                &event,
-                now,
-                &mut self.app,
-                &mut host.text,
-            ),
-            InputStamp::Ime(owner, clauses) if owner.typed() => {
-                let changed = window.matches_ime_session(owner, ui)
-                    && ui
-                        .custom_ime()
-                        .and_then(|s| {
-                            let mut request = crate::text_surface::ime_request(s, &event)?;
-                            if let fret_core::text::TextInputRequest::SetMarkedText {
-                                clauses: runs,
-                                ..
-                            } = &mut request
-                            {
-                                runs.extend_from_slice(clauses);
-                            }
-                            Some((s.node(), request))
-                        })
-                        .is_some_and(|(node, req)| {
-                            self.app.custom_text_input(surface, ui, node, req)
-                        });
-                if changed {
-                    self.app.sync_custom_ime(surface, ui, &mut host.text);
-                    window.request_redraw();
-                }
-                InputResponse::default().with(|r| {
-                    r.consumed = changed;
-                    r.suppressed = !changed;
-                })
+            if let Some(result) = delivered {
+                window.capture_native_write(owner, ui, result);
+                window.request_redraw();
             }
-            _ => dispatch(ui),
+            InputResponse::default().with(|r| {
+                r.consumed = delivered.is_some();
+                r.suppressed = delivered.is_none();
+                r.target = delivered.map(|_| owner.node());
+            })
+        } else {
+            dispatch(ui)
         };
-        *applied = !response.suppressed;
-        if let InputStamp::Ime(owner, clauses) = stamp
-            && response.consumed
-            && !response.suppressed
-        {
-            ui.record_native_preedit(owner, clauses);
-        }
         if let Some(error) = clipboard_error {
             self.app.on_error(id, &error.to_string());
         }
@@ -880,7 +908,8 @@ impl<A: HostApp> Driver<A> {
         self.actions_for_surface_at(
             event_loop,
             (id, surface),
-            stamp.has_input_event().then_some(&event),
+            // The native target already received this edit, including no-ops and proposals.
+            delivered.is_none().then_some(&event),
             response,
             stamp.press(),
             now,
@@ -1006,6 +1035,9 @@ impl<A: HostApp> Driver<A> {
         self.check_popup_lifetimes = true;
         self.capture_popup_blurs(id, focused);
         if !focused {
+            // Check eligibility before cancelling a splitter gesture can release its input fence.
+            #[cfg(target_os = "windows")]
+            self.session.complete_before_transfer(id, &mut self.app);
             if id == HostWindowId::PRIMARY
                 && let Some(dock) = self.session.dock.as_mut()
             {
@@ -1052,7 +1084,10 @@ impl<A: HostApp> Driver<A> {
             window.set_dock_cursor(None);
             window.set_modifiers(NativeModifiers::default(), &mut self.session.surfaces);
             self.session.pointer_lock.release(id, window);
-            window.release_on_blur(Instant::now());
+            let ui = window
+                .active_surface(&mut self.session.surfaces)
+                .map(|(_, ui)| ui);
+            window.release_on_blur(Instant::now(), ui);
         } else {
             let surface = window.active;
             if !dragging && let Some((_, ui)) = window.active_surface(&mut self.session.surfaces) {
@@ -1096,15 +1131,7 @@ impl<A: HostApp> Driver<A> {
         id: HostWindowId,
     ) {
         loop {
-            let blocked = self.session.modal_blocks_target(id, None)
-                || (id == HostWindowId::PRIMARY
-                    && self
-                        .session
-                        .dock
-                        .as_ref()
-                        .is_some_and(|d| d.input.focused_splitter().is_some()));
-            #[cfg(feature = "external-driver")]
-            let blocked = blocked || self.session.driver_denies_input(id);
+            let blocked = self.session.ime_blocked(id);
             let Some((window, surface, ui, _)) = self.session.active_mut(id) else {
                 return;
             };
@@ -1131,7 +1158,7 @@ impl<A: HostApp> Driver<A> {
         id: HostWindowId,
         ime: Ime,
     ) {
-        self.route_ime_with_clauses(event_loop, id, ime, &[]);
+        self.route_ime_with_clauses(event_loop, id, ime, None, &[]);
     }
 
     pub(super) fn route_ime_with_clauses(
@@ -1139,17 +1166,9 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
         ime: Ime,
+        native_selection: Option<[usize; 2]>,
         clauses: &[fret_core::text::PreeditClause],
     ) {
-        #[cfg(target_os = "windows")]
-        if self
-            .session
-            .windows
-            .get(&id)
-            .is_some_and(|window| window.uses_tsf_ime())
-        {
-            return;
-        }
         if id == HostWindowId::PRIMARY
             && !matches!(ime, Ime::Disabled)
             && self
@@ -1174,8 +1193,17 @@ impl<A: HostApp> Driver<A> {
         let consumes_key = native_ime_consumes_terminating_key(std::env::consts::OS, &ime);
         if let Some(surface) = window.active
             && let Some((ui, _)) = self.session.surfaces.get_mut(&surface)
-            && let Some((event, stamp)) = window.ime_event(surface, ui, ime)
+            && let Some((mut event, stamp)) = window.ime_event(surface, ui, ime)
         {
+            if let (
+                Some([a, b]),
+                fret_core::InputEvent::ImePreedit {
+                    selection_utf16, ..
+                },
+            ) = (native_selection, &mut event)
+            {
+                *selection_utf16 = Some(fret_core::Utf16Range::new(a, b));
+            }
             let response = self.dispatch_to(
                 event_loop,
                 id,
@@ -1201,30 +1229,25 @@ impl<A: HostApp> Driver<A> {
         before_bytes: usize,
         after_bytes: usize,
     ) {
-        let Some(surface) = self
+        let stamp = self
             .session
             .windows
             .get(&id)
-            .and_then(|window| window.active)
-        else {
-            return;
-        };
-        let response =
-            self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
-        if !response.suppressed
-            && !self.session.modal_blocks_target(id, Some(surface))
-            && let Some((window, active, ui, text)) = self.session.active_mut(id)
-            && active == surface
-            && window.delete_ime_surrounding(
-                surface,
-                ui,
-                &mut self.app,
-                text,
-                before_bytes,
-                after_bytes,
-            )
-        {
-            self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
+            .and_then(|w| w.surrounding_stamp());
+        if let Some(owner) = stamp {
+            // Deletion has no public InputEvent. The stamp
+            // drives admission, preflush and delivery without forwarding a mark.
+            self.dispatch_to(
+                event_loop,
+                id,
+                None,
+                InputEvent::ImePreedit {
+                    text: Default::default(),
+                    selection_utf16: None,
+                }
+                .into(),
+                InputStamp::DeleteSurrounding(owner, before_bytes, after_bytes),
+            );
         } else {
             #[cfg(target_os = "linux")]
             if let Some(window) = live_window(&mut self.session.windows, id) {
@@ -1303,19 +1326,24 @@ impl<A: HostApp> Driver<A> {
                 }
             }
             let escape_pressed = cancels_drag && matches!(event, InputEvent::KeyDown { .. });
-            if self
-                .session
-                .active_mut(source)
-                .is_some_and(|(window, surface, ui, _)| window.ime_owns_key(surface, ui, &event))
-                || source != id
-                    && self
-                        .session
-                        .active_mut(id)
-                        .is_some_and(|(window, surface, ui, _)| {
-                            window.ime_owns_key(surface, ui, &event)
-                        })
-            {
-                return consumed.with(|response| response.ime_owned = true);
+            // Offer each window's composition the key before either kind of drag,
+            // popup dismissal or tab cycling. Source focus wins over a popup.
+            for owner in std::iter::once(source).chain((source != id).then_some(id)) {
+                if self
+                    .session
+                    .active_mut(owner)
+                    .is_some_and(|(window, surface, ui, text)| {
+                        window.ime_owns_key(surface, ui, &event, &mut self.app, text)
+                    })
+                {
+                    return consumed.with(|response| response.ime_owned = true);
+                }
+                if self
+                    .keyboard_surface(owner)
+                    .is_some_and(|ui| ui.ime_owns_input(&event))
+                {
+                    return self.dispatch(event_loop, owner, event);
+                }
             }
             if escape_pressed
                 && self
@@ -1330,12 +1358,7 @@ impl<A: HostApp> Driver<A> {
                 }
                 return consumed;
             }
-            if escape_pressed
-                && self
-                    .session
-                    .active_mut(id)
-                    .is_none_or(|(_, _, ui, _)| !ui.tree.ime_owns_input(ui.root, &event))
-            {
+            if escape_pressed {
                 self.cancel_window_drags(event_loop, id);
             }
             if id == HostWindowId::PRIMARY
@@ -1377,20 +1400,39 @@ impl<A: HostApp> Driver<A> {
 
 #[cfg(test)]
 mod native_settlement_tests {
-    use super::{InputResponse, NativeEditSettlement as Outcome};
+    use super::{InputResponse, NativeEditSettlement as Outcome, TextInputOutcome::*};
     #[test]
-    fn intercepted_or_fenced_appkit_edits_cannot_issue_a_receipt() {
+    fn intercepted_or_fenced_appkit_edits_cannot_advance_the_session() {
         let consumed = InputResponse::default().with(|r| r.consumed = true);
-        assert_eq!(Outcome::resolve(true, false, &consumed), Outcome::Rejected);
-        assert_eq!(Outcome::resolve(true, true, &consumed), Outcome::Accepted);
-        assert_eq!(Outcome::resolve(false, true, &consumed), Outcome::Retired);
         assert_eq!(
-            Outcome::resolve(true, true, &consumed.with(|r| r.suppressed = true)),
-            Outcome::Rejected
+            Outcome::resolve(true, Some(Pending.into()), &consumed),
+            Outcome::Pending
         );
         assert_eq!(
-            Outcome::resolve(true, true, &InputResponse::default()),
-            Outcome::Rejected
+            Outcome::resolve(true, Some(Unchanged.into()), &consumed),
+            Outcome::Accepted
+        );
+        assert_eq!(Outcome::resolve(true, None, &consumed), Outcome::Rejected);
+        assert_eq!(Outcome::resolve(false, None, &consumed), Outcome::Retired);
+        assert_eq!(
+            Outcome::resolve(true, Some(Applied.into()), &consumed),
+            Outcome::Accepted
+        );
+        assert_eq!(
+            Outcome::resolve(false, Some(Applied.into()), &consumed),
+            Outcome::Retired
+        );
+        assert_eq!(
+            Outcome::resolve(
+                true,
+                Some(Applied.into()),
+                &consumed.with(|r| r.suppressed = true)
+            ),
+            Outcome::Retired
+        );
+        assert_eq!(
+            Outcome::resolve(true, Some(Applied.into()), &InputResponse::default()),
+            Outcome::Retired
         );
     }
 }

@@ -1,8 +1,7 @@
 # fret-platform-windows
 
-Native Windows platform services for the Fret host (`fret-host`), isolating Win32 Text Services Framework (TSF) IME integration behind a dedicated platform crate while keeping the text store state model portable across platforms.
-
-## Responsibilities
-
-- **Portable TSF text store (`store`)**: Pure-Rust text store buffer, selection, composition range, and lock queue model usable in cross-platform tests.
-- **Win32 IME bridge (`WindowsIme`, `Win32ImeEvent`, `PhysicalRect`)**: Windows-only COM/TSF integration (`#[cfg(target_os = "windows")]`) translating native IME composition, candidate bounds, and deferred lock callbacks for `fret-host`.
+`WindowsIme` owns the IMM32 connection for one HWND on its UI thread. It queues
+stamped composition events for `fret-host` and positions the composition and
+candidate windows in physical client pixels. Native callbacks never borrow the
+editor. The host drains completion results before a focus transfer and cancels
+remaining input when disabling the connection.

@@ -19,8 +19,7 @@ workspace = true
 
 [features]
 gpu-tests = ["backend-wgpu", "fret-test/golden"]
-# Exercise the native TSF queue only in the opt-in desktop replay suite.
-native-ime-replay = ["backend-cpu", "fret-platform-windows/test-support"]
+native-ime-replay = ["backend-cpu"]
 default = ["backend-wgpu", "complex-scripts", "system-fonts", "hot-reload", "devtools"]
 backend-cpu = ["fret-driver/backend-cpu", "dep:fret-cpu", "dep:softbuffer", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
 backend-wgpu = ["fret-driver/backend-wgpu", "dep:fret-wgpu", "dep:wgpu", "dep:pollster", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]

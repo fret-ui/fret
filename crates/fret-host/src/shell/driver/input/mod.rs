@@ -91,43 +91,25 @@ pub(in crate::session) enum InputStamp<'a> {
     Pointer(InputDeviceId, Option<PhysicalPress>),
     Transfer(PhysicalPress),
     Scroll(NativeScroll),
+    DeleteSurrounding(ImeSessionStamp, usize, usize),
     Ime(ImeSessionStamp, &'a [fret_core::text::PreeditClause]),
     #[cfg(target_os = "macos")]
     AppKit(ImeSessionStamp, &'a crate::session::window::AppKitInput),
-    #[cfg(target_os = "windows")]
-    WindowsIme(ImeSessionStamp, &'a crate::session::window::WindowsImeInput),
     FileDrop(&'a FileDropTarget),
 }
 
 impl InputStamp<'_> {
     fn ime(self) -> Option<ImeSessionStamp> {
         match self {
-            Self::Ime(stamp, _) => Some(stamp),
+            Self::Ime(stamp, _) | Self::DeleteSurrounding(stamp, ..) => Some(stamp),
             #[cfg(target_os = "macos")]
             Self::AppKit(stamp, _) => Some(stamp),
-            #[cfg(target_os = "windows")]
-            Self::WindowsIme(stamp, _) => Some(stamp),
             _ => None,
         }
     }
 
     fn has_interceptable_event(self) -> bool {
-        #[cfg(target_os = "windows")]
-        if let Self::WindowsIme(_, edit) = self {
-            return edit.has_input_event();
-        }
-        true
-    }
-
-    // Typed edits already reached the target through HostApp::custom_text_input.
-    fn has_input_event(self) -> bool {
-        #[cfg(target_os = "macos")]
-        if let Self::AppKit(_, edit) = self
-            && edit.direct
-        {
-            return true;
-        }
-        self.has_interceptable_event() && !self.ime().is_some_and(|s| s.typed())
+        !matches!(self, Self::DeleteSurrounding(..))
     }
 
     fn for_press(press: Option<PhysicalPress>) -> Self {
@@ -162,6 +144,15 @@ impl InputStamp<'_> {
 }
 
 impl<A: HostApp> Driver<A> {
+    fn keyboard_surface(&self, id: HostWindowId) -> Option<&crate::session::HostedSurface> {
+        let surface = match self.session.windows.get(&id) {
+            Some(window) => window.active?,
+            None if id == HostWindowId::PRIMARY => crate::SurfaceId::ROOT,
+            None => return None,
+        };
+        self.session.surface(surface)
+    }
+
     pub(super) fn dispatch_native_sample(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -358,8 +349,6 @@ impl<A: HostApp> Driver<A> {
         self.drain_windows_ime(event_loop, id);
         #[cfg(target_os = "macos")]
         self.drain_appkit(event_loop, id);
-        #[cfg(target_os = "windows")]
-        let _ime_busy = fret_platform_windows::defer_ime_locks();
         let now = Instant::now();
         let Some(window) = self
             .session
@@ -534,8 +523,6 @@ impl<A: HostApp> Driver<A> {
                 }
             }
             WindowEvent::Moved(position) => {
-                #[cfg(target_os = "windows")]
-                window.notify_windows_ime_moved();
                 notify_window_moved(&mut self.app, id, position, window.coordinates);
                 let (timer_due, timer_deadline) = super::redraw::window_control_timer(
                     id,
@@ -655,6 +642,8 @@ impl<A: HostApp> Driver<A> {
                 let key = NativeKey::from_winit(&event, window.modifiers, is_synthetic);
                 self.route_key(event_loop, id, key);
             }
+            #[cfg(target_os = "windows")]
+            WindowEvent::Ime(_) if window.has_windows_ime() => {}
             WindowEvent::Ime(ime) => self.route_ime(event_loop, id, ime),
             _ => {}
         }
@@ -692,8 +681,7 @@ impl<A: HostApp> Driver<A> {
             host.pointer_lock.release(id, window);
             window.set_modifiers(winit::event::Modifiers::default(), &mut host.surfaces);
             let ui = window.active_surface(&mut host.surfaces).map(|(_, ui)| ui);
-            window.retire_ime_session(ui);
-            window.release_on_blur(Instant::now());
+            window.release_on_blur(Instant::now(), ui);
             window.request_redraw();
         }
     }

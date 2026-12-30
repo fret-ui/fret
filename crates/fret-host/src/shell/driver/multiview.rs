@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use dockspace::{
     DesktopDragInput, DockEffect, DockEvent, EdgeInsets, LogicalRect, LogicalSize, PhysicalRect,
     ScaleFactor, SurfaceId as DockSurfaceId, SurfaceKind, ViewportCoordinateSpace,
@@ -260,21 +258,18 @@ impl<A: HostApp> Driver<A> {
         }
         self.settle_surface_drag(event_loop, surface);
         let host = &mut self.session;
+        if host
+            .windows
+            .get(&id)
+            .is_some_and(|window| window.active == Some(surface))
+        {
+            host.show_surface(id, None, &mut self.app);
+        }
         if let Some((ui, _)) = host.surfaces.get_mut(&surface) {
             #[cfg(feature = "devtools")]
             ui.inspector.clear_batches(&mut ui.tree, ui.root);
             ui.tree.suspend_input_for_window_transfer(ui.root);
             ui.active_touches.clear();
-        }
-        if let Some(window) = live_window(&mut host.windows, id)
-            && window.active == Some(surface)
-        {
-            window.show(
-                None,
-                &mut host.surfaces,
-                (&mut host.pointer_lock, id),
-                Instant::now(),
-            );
         }
         self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
     }

@@ -501,8 +501,7 @@ pub(super) fn prepare_native_input<A: HostApp>(
         return Ok(None);
     }
     ui.pane.input();
-    if sample.origin == InputOrigin::TouchEmulated || ui.tree.ime_owns_input(ui.root, &sample.event)
-    {
+    if sample.origin == InputOrigin::TouchEmulated || ui.ime_owns_input(&sample.event) {
         return Ok(Some(false));
     }
     let intercepted = intercept(app, ui);

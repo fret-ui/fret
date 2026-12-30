@@ -9,13 +9,10 @@ repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
 documentation = "https://docs.rs/fret-platform-windows"
-keywords = ["ui", "windows", "ime", "tsf"]
+keywords = ["ui", "windows", "ime", "imm32"]
 categories = ["gui", "os::windows-apis"]
 description = "Windows platform services for the Fret native host."
 exclude = ["/tests/"]
-
-[features]
-test-support = []
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -30,16 +27,10 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
-    "Win32_System_Com",
-    "Win32_System_Ole",
     "Win32_System_Threading",
-    "Win32_System_Variant",
     "Win32_UI_Controls",
     "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
-    "Win32_UI_TextServices",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# windows-core 0.62 re-exports the implement macro unconditionally.
-windows-core = "0.62"

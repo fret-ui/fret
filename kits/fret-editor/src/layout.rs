@@ -664,8 +664,8 @@ impl EditorView {
         }
         self.frame.revision = self.revision;
         self.frame.projection = self.config.projection;
-        if self.frame.preedit != self.input.ime_preedit {
-            self.frame.preedit.clone_from(&self.input.ime_preedit);
+        if self.frame.preedit.as_ref() != self.input.visible_preedit() {
+            self.frame.preedit = self.input.visible_preedit().cloned();
         }
         self.frame.clauses.clone_from(&self.input.clauses);
         self.frame.protected = self.input.protected;
@@ -1121,8 +1121,7 @@ impl EditorView {
         };
         if let Some(pre) = self
             .input
-            .ime_preedit
-            .as_ref()
+            .visible_preedit()
             .filter(|pre| self.rope.byte_to_line(pre.anchor_byte) == line)
         {
             let replaced = pre.replace_range();
@@ -1141,8 +1140,7 @@ impl EditorView {
         let wrap = self.config.word_wrap;
         let composing = self
             .input
-            .ime_preedit
-            .as_ref()
+            .visible_preedit()
             .filter(|p| self.rope.byte_to_line(p.anchor_byte) == line);
         let size = if wrap { 4096 } else { 512 };
         if !self.work.chunks.contains_key(&line) {
@@ -1492,7 +1490,7 @@ impl EditorView {
             .chunks
             .get(&line)
             .is_none_or(|parts| chunk + 1 == parts.len());
-        let pre = self.input.ime_preedit.as_ref().filter(|p| {
+        let pre = self.input.visible_preedit().filter(|p| {
             self.work.chunks.get(&line).map_or_else(
                 || self.rope.byte_to_line(p.anchor_byte) == line,
                 |parts| parts[chunk].preedit_anchor == Some(p.anchor_byte),
