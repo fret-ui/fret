@@ -1828,6 +1828,13 @@ impl Solve<'_> {
                 padding,
                 border,
             };
+            // Cached children retain natural placements. Publish the clip offset
+            // even when no child needed another solve.
+            if self.nodes[node].direction.unwrap_or_default().is_rtl() && width < 1.0 {
+                for &child in solver_children(self.children, self.flattened, node) {
+                    self.nodes[child].queue_post(child, self.changed);
+                }
+            }
             if self.natural_boxes.get(node) != Some(&natural) {
                 self.natural_boxes.insert(node, natural);
                 self.nodes[node].queue_post(node, self.changed);
@@ -2323,6 +2330,9 @@ impl Solve<'_> {
                     && tree.natural_boxes.remove(node).is_some()
                 {
                     tree.nodes[node].queue_post(node, tree.changed);
+                    for &child in solver_children(tree.children, tree.flattened, node) {
+                        tree.nodes[child].queue_post(child, tree.changed);
+                    }
                 }
                 tree.layout_node(id, node, input)
             };
@@ -2466,4 +2476,79 @@ pub(super) fn has_enclosing_solve(
 ) -> bool {
     successors(nodes[id].parent, |&parent| nodes[parent].parent)
         .any(|parent| candidates.contains(&parent))
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use crate::{
+        HitMode, NodeKind, NodeStyle, UiTree,
+        layout::{Direction, LayoutPass, Length, ViewportMetrics},
+    };
+
+    #[test]
+    fn rtl_width_reveal_shifts_text_without_changing_shaping_width() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let label = tree
+            .spawn_child(
+                root,
+                NodeKind::Text("Project settings".into()),
+                NodeStyle {
+                    width: Length::Px(240.0),
+                    height: Length::Px(32.0),
+                    reveal_width: Some(0.0),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        tree.set_reveal_start_extent(label, 0, Some(48.0));
+        for direction in [Direction::Rtl, Direction::Ltr] {
+            tree.layout(
+                LayoutPass::new(ViewportMetrics::new([320., 32.])).with_direction(direction),
+            );
+            let outer = tree.bounds(label).unwrap();
+            let text = tree.text_content_bounds_in(label, outer);
+            assert_eq!(outer.width, 48.0);
+            assert_eq!(text.width, 240.0);
+            assert_eq!(
+                text.x,
+                outer.x + if direction.is_rtl() { -192.0 } else { 0.0 }
+            );
+        }
+    }
+
+    #[test]
+    fn rtl_width_reveal_keeps_start_child_under_pointer() {
+        let mut tree = UiTree::new();
+        let sized = |width| NodeStyle {
+            width: Length::Px(width),
+            height: Length::Px(32.0),
+            ..Default::default()
+        };
+        let root = tree.spawn(NodeKind::Box, sized(320.0));
+        let panel = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle {
+                    reveal_width: Some(0.0),
+                    ..sized(240.0)
+                },
+            )
+            .unwrap();
+        let icon = tree.spawn_child(panel, NodeKind::Box, sized(16.0)).unwrap();
+        tree.set_hit_mode(icon, HitMode::Bounds).unwrap();
+        for width in [240., 48., 96., 48.] {
+            tree.set_reveal_start_extent(panel, 0, Some(width));
+            tree.layout(
+                LayoutPass::new(ViewportMetrics::new([320., 32.])).with_direction(Direction::Rtl),
+            );
+            let clip = tree.bounds(panel).unwrap();
+            let bounds = tree.bounds(icon).unwrap();
+            assert_eq!(clip.width, width);
+            assert_eq!(bounds.x, clip.x + width - 16.);
+            assert_eq!(tree.paint_bounds(icon), Some(bounds));
+            assert_eq!(tree.hit_test(root, [bounds.x + 8., 16.]), Some(icon));
+        }
+    }
 }

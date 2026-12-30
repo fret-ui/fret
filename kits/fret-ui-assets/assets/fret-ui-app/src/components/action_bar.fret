@@ -3,11 +3,39 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
+keyframes bar_enter { from { opacity: 0.0; y: 12dp } to { opacity: 1.0; y: 0dp } }
+
+keyframes bar_exit { from { opacity: 1.0; y: 0dp } to { opacity: 0.0; y: 12dp } }
+
+skin BarMotion {
+    when !.high_contrast && !.reduced_motion {
+        @animation(
+            frames: bar_enter,
+            duration: $AppTokens.motion.normal,
+            track: "bar.enter",
+            curve: .ease_out,
+            phase: .enter,
+        )
+        @animation(
+            frames: bar_exit,
+            duration: $AppTokens.motion.normal,
+            track: "bar.exit",
+            curve: .ease_out,
+            phase: .exit,
+        )
+    }
+}
+
 /// Place the bar after a bounded scroll body to keep its actions visible.
-export component ActionBar(divider: Bool = true, ...root: Props<Layout, Paint, Typography, A11y>) {
+export component ActionBar(
+    divider: Bool = true,
+    transient: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
     flow(
         w: 100%,
         h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded),
+        skin: transient ? BarMotion : null,
         dir: .row,
         wrap: true,
         align_y: .center,

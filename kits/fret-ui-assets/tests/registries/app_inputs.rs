@@ -318,10 +318,12 @@ export component Fixture() {
         tester.tree.find_by_key(indicator, "checkbox_glyph"),
         Some(glyph)
     );
-    assert_eq!(tester.tree.style(glyph).unwrap().opacity, 0.0);
+    let opacity = tester.tree.style(glyph).unwrap().opacity;
+    assert!(opacity > 0.0 && opacity < 1.0, "mid-fade opacity {opacity}");
     let in_flight = tester.tree.visual_bounds(thumb).unwrap().x;
     assert!(in_flight > rest_x && in_flight < checked_x);
     tester.tree.set_reduced_motion(true);
+    assert_eq!(tester.tree.style(glyph).unwrap().opacity, 0.0);
     assert_eq!(tester.tree.visual_bounds(thumb).unwrap().x, rest_x);
     assert_ne!(
         tester.tree.style(indicator).unwrap().background,

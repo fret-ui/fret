@@ -635,9 +635,36 @@ impl UiTree {
         }))
     }
 
+    fn reveal_offset_x(&self, id: NodeId) -> f32 {
+        if let Some(natural) = self.layout.reveal_natural_boxes.get(id)
+            && self.layout.direction(id).is_rtl()
+        {
+            (self.layout.nodes[id].measured.size.width - natural.size.width).min(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    pub(crate) fn reveal_child_offset_x(&self, child: NodeId) -> f32 {
+        if self.layout.reveal_natural_boxes.is_empty() {
+            return 0.0;
+        }
+        self.layout
+            .box_parent(child)
+            .map_or(0.0, |parent| self.reveal_offset_x(parent))
+    }
+
     pub(crate) fn viewport_insets(&self, id: NodeId) -> Edges<f32> {
         let measured = self.layout.nodes[id].measured;
-        Edges::from_solver(measured.border) + self.scrollbar_insets(id)
+        let mut insets = Edges::from_solver(measured.border) + self.scrollbar_insets(id);
+        // Direct text has no child box. Shift the content origin while preserving
+        // the natural shaping width.
+        if !self.layout.reveal_natural_boxes.is_empty() && self.kinds[id].text_content().is_some() {
+            let dx = self.reveal_offset_x(id);
+            insets.left += dx;
+            insets.right -= dx;
+        }
+        insets
     }
 
     pub(crate) fn scrollbar_insets(&self, id: NodeId) -> Edges<f32> {

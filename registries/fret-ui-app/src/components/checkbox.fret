@@ -79,18 +79,33 @@ export(package) component CheckboxMark(invalid: Bool = false) {
     }
 }
 
-export(package) component CheckboxGlyph(mixed: Bool = false, ...root: Props<Paint>) {
+export(package) skin ChoiceGlyphMotion(mixed: Bool = false, animate: Bool = true) {
+    opacity: 0.0
+    transform: { scale: 0.72 }
+    when (!mixed && .checked) || (mixed && .indeterminate) {
+        opacity: 1.0
+        transform: { scale: 1.0 }
+    }
+    when animate && !.high_contrast && !.reduced_motion {
+        @transition(prop: .opacity, duration: $AppTokens.motion.normal, curve: .ease_out)
+        @transition(prop: .scale, duration: $AppTokens.motion.normal, curve: .ease_out)
+    }
+}
+
+export(package) component CheckboxGlyph(
+    mixed: Bool = false,
+    animate: Bool = false,
+    ...root: Props<Paint>,
+) {
     icon(
         mixed ? $Icons.minus : $Icons.check,
         size: 14dp,
         anchor: .center,
         color: brand::solid_selection_ink(),
-        opacity: 0.0,
+        skin: ChoiceGlyphMotion(mixed: mixed, animate: animate),
         a11y: .decorative,
         ...root,
-    ) as export part glyph: Skin<Paint> {
-        when (!mixed && .checked) || (mixed && .indeterminate) { opacity: 1.0 }
-    }
+    ) as export part glyph: Skin<Paint>
 }
 
 export component Checkbox(
@@ -121,11 +136,11 @@ export component Checkbox(
                 .pressed,
                 .disabled,
             ) {
-            CheckboxGlyph(key: "checkbox_glyph")
+            CheckboxGlyph(key: "checkbox_glyph", animate: true)
                 @wire(headless::Checkbox::Glyph)
                 as export part glyph = glyph: Skin<Paint>
                 @visual_from(&trigger, .checked)
-            CheckboxGlyph(mixed: true)
+            CheckboxGlyph(key: "checkbox_mixed_glyph", mixed: true, animate: true)
                 @wire(headless::Checkbox::Glyph)
                 as export part glyph = glyph: Skin<Paint>
                 @visual_from(&trigger, .indeterminate)

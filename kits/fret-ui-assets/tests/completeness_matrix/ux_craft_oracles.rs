@@ -455,9 +455,7 @@ export component Scene() {
 
 #[test]
 fn motion_restraint_and_settled_wake_quiescence_gate() {
-    // Part A: Static AST gate across ALL official registries — zero popup/menu/banner `@animation`
-    // exits may use sluggish `curve: .ease_in` (excluding documented edge slide-outs in
-    // `edge_overlays.fret` per `docs/component-craft-standards.md`).
+    // Only edge overlays accelerate on exit.
     let provider = BuiltinAssetProvider::new();
     let mut checked_exits = 0usize;
     let mut violations = Vec::new();

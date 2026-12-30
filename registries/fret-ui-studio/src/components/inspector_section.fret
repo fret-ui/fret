@@ -27,6 +27,12 @@ export(package) skin DisclosureSkin {
     }
 }
 
+export(package) skin InspectorChevronMotion(duration: Duration) {
+    when duration != 0ms && !.high_contrast && !.reduced_motion {
+        @transition(prop: .opacity, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    }
+}
+
 export component InspectorSection(
     label: String = t("fret-ui-studio-inspector"),
     icon: String = "",
@@ -40,6 +46,7 @@ export component InspectorSection(
     event toggle(expanded: Bool)
     event reset()
 
+    let duration = $env.prefers_reduced_motion || $env.prefers_high_contrast || $StudioTokens.high_contrast ? 0ms : reveal_duration
     col &section(
         w: 1fr,
         bg: $StudioTokens.surface.panel,
@@ -50,7 +57,7 @@ export component InspectorSection(
         open <=>? expanded,
         default_open: default_expanded,
         atomic_change: is_provided(expanded),
-        reveal_duration: $env.prefers_reduced_motion || $StudioTokens.high_contrast ? 0ms : reveal_duration,
+        reveal_duration: duration,
     ) as export part section: Skin<Paint> {
         on open_change(open) => emit self::toggle(open)
         row(
@@ -72,36 +79,20 @@ export component InspectorSection(
                     icon(
                         $Icons.chevron_right,
                         size: $StudioTokens.control.icon_size,
+                        skin: InspectorChevronMotion(duration: duration),
                         mirror_rtl: true,
                         a11y: .decorative,
-                    )
-                        @visual_from(&trigger, .open, .disabled)
-                        @transition(
-                            prop: .opacity,
-                            duration: reveal_duration == 0ms ? 0ms : $StudioTokens.motion.hover_duration,
-                            curve: .spring(
-                                $StudioTokens.motion.spring_snappy_response,
-                                $StudioTokens.motion.spring_snappy_damping,
-                            ),
-                        ) {
+                    ) @visual_from(&trigger, .open, .disabled) {
                         when .open { opacity: 0.0 }
                         when .disabled { color: $StudioTokens.text.disabled }
                     }
                     icon(
                         $Icons.chevron_down,
                         size: $StudioTokens.control.icon_size,
+                        skin: InspectorChevronMotion(duration: duration),
                         opacity: 0.0,
                         a11y: .decorative,
-                    )
-                        @visual_from(&trigger, .open, .disabled)
-                        @transition(
-                            prop: .opacity,
-                            duration: reveal_duration == 0ms ? 0ms : $StudioTokens.motion.hover_duration,
-                            curve: .spring(
-                                $StudioTokens.motion.spring_snappy_response,
-                                $StudioTokens.motion.spring_snappy_damping,
-                            ),
-                        ) {
+                    ) @visual_from(&trigger, .open, .disabled) {
                         when .open { opacity: 1.0 }
                         when .disabled { color: $StudioTokens.text.disabled }
                     }

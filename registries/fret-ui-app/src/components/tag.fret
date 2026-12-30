@@ -3,6 +3,8 @@ import "../themes/radius.fret" as radii
 
 import { AppTokens } from "../themes/light.fret"
 
+import { InlineExitMotion } from "./alert.fret"
+
 export(package) skin TagBorder {
     border: { width: 1px, color: $AppTokens.border.subtle }
     when .high_contrast { border_color: $AppTokens.border.strong }
@@ -19,7 +21,7 @@ export component Tag(
 ) {
     row(
         w: clamp(0dp, .fit, 100%),
-        skin: TagBorder,
+        skin: [TagBorder, InlineExitMotion],
         disabled: disabled,
         align_y: .center,
         gap: $AppTokens.space.xs,

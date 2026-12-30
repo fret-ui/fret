@@ -788,7 +788,7 @@ struct Drag {
     viewport: Option<(NodeId, u64)>,
     scroll_lease: Option<ScrollWriteLease>,
     track: NodeId,
-    slider_sample: Option<f64>,
+    pointer_sample: Option<f64>,
     slider_revalidate: bool,
     split_revision: Option<u32>,
 }
@@ -859,7 +859,7 @@ impl RangePress {
             viewport: self.viewport,
             scroll_lease: None,
             track: self.track,
-            slider_sample: None,
+            pointer_sample: None,
             slider_revalidate: false,
             split_revision: self.split_revision,
         }
@@ -937,6 +937,16 @@ impl Range {
         }
     }
 
+    pub(super) fn sync_reveal_contrast(&mut self, tree: &UiTree, store: &DataStore, root: NodeId) {
+        if let Model::Split(split) = &mut self.model {
+            split.env_high_contrast = crate::controls::surface_high_contrast(
+                tree,
+                store,
+                super::presenting_root(tree, root),
+            );
+        }
+    }
+
     pub fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
         let step = prop.positive("step");
         self.min_thumb = prop
@@ -992,7 +1002,7 @@ impl Range {
                 if let Some(drag) = &mut self.drag
                     && previous != (slider.domain, slider.gap_steps, slider.collision)
                 {
-                    drag.slider_sample = None;
+                    drag.pointer_sample = None;
                     drag.slider_revalidate = true;
                 }
                 step
@@ -1052,7 +1062,16 @@ impl Range {
                     absolute(tree, thumb);
                 }
             }
-            Model::Split(split) => split.sync(tree, root, self.axis, value, self.step),
+            Model::Split(split) => split.sync(
+                tree,
+                root,
+                self.axis,
+                value,
+                self.step,
+                self.drag
+                    .filter(|drag| matches!(drag.capture, RangeCapture::Editing))
+                    .map(|drag| (drag.base, drag.pointer_sample.unwrap_or(drag.base))),
+            ),
             Model::Bar(bar) => {
                 let viewport = part(VIEWPORT);
                 let track = part(TRACK);
@@ -1764,16 +1783,19 @@ impl Range {
                 });
                 let edit = SliderEdit::Pointer {
                     value,
-                    previous: drag.slider_sample,
+                    previous: drag.pointer_sample,
                 };
                 let (next, active) =
                     slider.adjust(control.displayed_value(), index, edit, editable)?;
-                drag.slider_sample = Some(value);
+                drag.pointer_sample = Some(value);
                 drag.slider_revalidate = false;
                 return Some((slider.thumbs[active], next));
             }
             Model::Split(split) => {
-                drag.base + fraction * f64::from(drag_sign(target.axis, split.backwards()))
+                let sample =
+                    drag.base + fraction * f64::from(drag_sign(target.axis, split.backwards()));
+                drag.pointer_sample = Some(sample);
+                sample
             }
             Model::Bar(bar) => bar.current.domain(self.step).at(fraction),
             Model::Area(axes) => axes[axis_index(target.axis)].domain(self.step).at(fraction),
@@ -2112,6 +2134,7 @@ impl BaseRuntime {
         tree: &mut UiTree,
         id: ControlId,
         mount: &fret_data::runtime::MountedBundle,
+        store: &DataStore,
     ) {
         let control = &mut self.controls[id];
         if let Some(empty) = control.part(PartId("empty"))
@@ -2148,7 +2171,9 @@ impl BaseRuntime {
         } else if let Model::Split(split) = &mut range.model
             && let Some(bindings) = bindings
         {
+            tree.watch_theme_contrast(control.root, false);
             split.bind(tree, bindings);
+            range.sync_reveal_contrast(tree, store, control.root);
         }
     }
 
@@ -2186,11 +2211,17 @@ impl BaseRuntime {
             .overlay
             .as_ref()
             .is_some_and(|overlay| overlay.fading(tree.reduced_motion()))
+            || matches!(&range.model, Model::Split(split) if split.moving())
         {
             if self.timed.insert(tree, id, control.root) {
                 tree.request_anim_frame(control.root);
-            } else if let Some(overlay) = &mut range.overlay {
-                overlay.idle.fill(SCROLL_HIDDEN);
+            } else {
+                if let Some(overlay) = &mut range.overlay {
+                    overlay.idle.fill(SCROLL_HIDDEN);
+                }
+                if let Model::Split(split) = &mut range.model {
+                    split.advance(Duration::MAX);
+                }
                 range.sync(tree, control.root, &control.parts, value);
             }
         } else {
@@ -2199,11 +2230,13 @@ impl BaseRuntime {
     }
 
     pub(super) fn advance_range(&mut self, tree: &mut UiTree, id: ControlId, elapsed: Duration) {
-        if let Behavior::Range(range) = &mut self.controls[id].behavior
-            && let Some(overlay) = &mut range.overlay
-        {
-            for idle in &mut overlay.idle {
-                *idle = idle.saturating_add(elapsed).min(SCROLL_HIDDEN);
+        if let Behavior::Range(range) = &mut self.controls[id].behavior {
+            if let Some(overlay) = &mut range.overlay {
+                for idle in &mut overlay.idle {
+                    *idle = idle.saturating_add(elapsed).min(SCROLL_HIDDEN);
+                }
+            } else if let Model::Split(split) = &mut range.model {
+                split.advance(elapsed);
             }
             self.project(tree, id);
         }
@@ -2615,6 +2648,15 @@ impl BaseRuntime {
                 .is_some()
             };
             if started {
+                // Pending presses leave the spring live. Adopt the visible position
+                // exactly once, in the same units as subsequent pointer deltas.
+                if let Behavior::Range(range) = &self.controls[id].behavior
+                    && let Model::Split(split) = &range.model
+                    && let Some(live) = split.live_first_extent()
+                    && let Some(extent) = split.extent().filter(|v| *v > 0.0)
+                {
+                    drag.base = live / split.drag_units(extent);
+                }
                 drag.capture = RangeCapture::Editing;
                 return true;
             }
@@ -3094,8 +3136,20 @@ impl BaseRuntime {
         else {
             return false;
         };
-        self.edit_range(input, id, target, next, value, input.source())
-            .is_some()
+        let set_toggle = |runtime: &mut Self, active| {
+            if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter)
+                && let Behavior::Range(range) = &mut runtime.controls[id].behavior
+                && let Model::Split(split) = &mut range.model
+            {
+                split.toggling = active;
+            }
+        };
+        set_toggle(self, true);
+        let edited = self
+            .edit_range(input, id, target, next, value, input.source())
+            .is_some();
+        set_toggle(self, false);
+        edited
     }
 
     fn defer_slider_focus(

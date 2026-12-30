@@ -71,6 +71,7 @@ export component ResizableHandle(
         w: vertical ? 1fr : 1px,
         h: vertical ? 1px : 1fr,
         ...root,
+        z_index: 1,
         skin: ResizableDividerSkin(quiet: quiet),
         hit_slop: 5dp,
         cursor: vertical ? .row_resize : .col_resize,

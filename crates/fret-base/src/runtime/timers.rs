@@ -242,6 +242,18 @@ impl Behavior {
         elapsed: Duration,
         reduced_motion: bool,
     ) {
+        let root = runtime.controls[id].root;
+        match &mut runtime.controls[id].behavior {
+            Behavior::Disclosure(disclosure) => {
+                disclosure.env_high_contrast = crate::controls::surface_high_contrast(
+                    tree,
+                    store,
+                    super::presenting_root(tree, root),
+                )
+            }
+            Behavior::Range(range) => range.sync_reveal_contrast(tree, store, root),
+            _ => {}
+        }
         match runtime.controls[id].behavior {
             Behavior::DragNumber(_) => runtime.advance_number_step_hold(tree, store, id),
             Behavior::Range(_) => runtime.advance_range(tree, id, elapsed),

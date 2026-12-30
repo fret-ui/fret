@@ -427,6 +427,7 @@ pub(crate) struct Choices {
     queued_activations: DeferredActivations,
     duplicates: FxHashSet<NodeId>,
     item_keys: Vec<RowKey>,
+    group_glyphs: Vec<(NodeId, NodeId)>,
     last_switch: bool,
     loading: bool,
     press_binding: PressBinding,
@@ -862,7 +863,47 @@ impl Hold {
     }
 }
 
+fn check_state(checked: Option<bool>) -> &'static str {
+    match checked {
+        Some(true) => "checked",
+        Some(false) => "unchecked",
+        None => "mixed",
+    }
+}
+
+// Mount and recycled rows must paint their accepted value on the first frame.
+// Arm implicit motion only when that projected value actually changes.
+fn sync_mark_motion(tree: &mut UiTree, node: NodeId, source: NodeId, state: &str) {
+    match tree.state_attr(source, "data-state") {
+        None => tree.set_transitions_suspended(node, true),
+        Some(previous) if previous != state => tree.set_transitions_suspended(node, false),
+        Some(_) => {}
+    }
+}
+
 impl Choices {
+    // Group marks are visual subscribers of Item / Trigger, not independent
+    // semantic parts. Resolve exported glyphs only while reconciling parts.
+    pub(in crate::runtime) fn sync_group_glyphs(
+        &mut self,
+        tree: &UiTree,
+        mount: &fret_data::runtime::MountedBundle,
+        parts: &[crate::PartBinding],
+    ) {
+        self.group_glyphs.clear();
+        for part in parts {
+            for &indicator in tree.children(part.node) {
+                if mount.part(indicator) == Some(INDICATOR.0) {
+                    for &glyph in tree.children(indicator) {
+                        if mount.part(glyph) == Some(GLYPH.0) {
+                            self.group_glyphs.push((part.node, glyph));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub(in crate::runtime) fn is_loading(&self) -> bool {
         self.loading
     }
@@ -929,6 +970,7 @@ impl Choices {
             queued_activations: DeferredActivations::default(),
             duplicates: FxHashSet::default(),
             item_keys: Vec::new(),
+            group_glyphs: Vec::new(),
             last_switch: false,
             loading: false,
             press_binding: PressBinding::default(),
@@ -1265,7 +1307,19 @@ impl Choices {
             }
             _ => Some(false),
         };
-        if self.kind != ControlKind::CheckboxGroup {
+        if self.kind == ControlKind::CheckboxGroup {
+            for &(source, glyph) in &self.group_glyphs {
+                let checked = if Some(source) == trigger {
+                    check
+                } else {
+                    Some(
+                        !self.duplicates.contains(&source)
+                            && control.keys.get(&source).is_some_and(is_selected),
+                    )
+                };
+                sync_mark_motion(tree, glyph, source, check_state(checked));
+            }
+        } else {
             self.project_state(&mut root, check);
         }
         if let Some(key) = items(self, tree, control)
@@ -1469,8 +1523,11 @@ impl Choices {
                         || !self.duplicates.is_empty()
                         || authored_invalid(control.root)
                         || enclosing_item.is_some_and(|(item, _)| authored_invalid(item));
+                    let state = if checked { "checked" } else { "unchecked" };
+                    // The indicator border and dot must agree on the first frame.
+                    sync_mark_motion(tree, node, node, state);
                     let mut projection = Projection {
-                        state: Some(if checked { "checked" } else { "unchecked" }),
+                        state: Some(state),
                         ..Default::default()
                     };
                     projection.pseudo.set(P::CHECKED, checked);
@@ -1506,14 +1563,8 @@ impl Choices {
                     }
                     _ => continue,
                 };
-                if part == THUMB {
-                    match tree.state_attr(node, "data-state") {
-                        None => tree.set_transitions_suspended(node, true),
-                        Some(previous) if previous != state => {
-                            tree.set_transitions_suspended(node, false);
-                        }
-                        Some(_) => {}
-                    }
+                if matches!(part, THUMB | GLYPH | DOT) {
+                    sync_mark_motion(tree, node, node, state);
                 }
                 projector.project(
                     tree,
@@ -1619,9 +1670,7 @@ impl Choices {
                 projection.state = Some(match (self.kind, check) {
                     (ControlKind::Switch, Some(true)) => "on",
                     (ControlKind::Switch, _) => "off",
-                    (_, Some(true)) => "checked",
-                    (_, Some(false)) => "unchecked",
-                    (_, None) => "mixed",
+                    (_, checked) => check_state(checked),
                 });
             }
             ControlKind::HoldButton => {

@@ -8,6 +8,7 @@ pub(crate) mod meter;
 pub(crate) mod pointer_lease;
 pub(crate) mod props;
 pub(crate) mod rating;
+pub(crate) mod reveal;
 pub(crate) mod split_pane;
 pub(crate) mod tabs;
 pub(crate) mod toggle;
@@ -25,6 +26,14 @@ use crate::{
         tree_view::TreeView,
     },
 };
+
+pub(crate) fn surface_high_contrast(tree: &UiTree, store: &DataStore, surface: NodeId) -> bool {
+    store
+        .surface_environment_path(tree.id(), surface, "$env.high-contrast")
+        .and_then(|path| store.get(path))
+        .and_then(UiValue::as_bool)
+        .unwrap_or(false)
+}
 
 /// Input dispatch is bound to the requesting seat. Shared semantic actions are
 /// projected once for the surface and checked against the requesting seat at dispatch.

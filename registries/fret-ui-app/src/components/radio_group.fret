@@ -15,7 +15,7 @@ import { AppTextSkin } from "./button.fret"
 
 import { ChoiceItem } from "./select.fret"
 
-import { ChoiceControlSkin } from "./checkbox.fret"
+import { ChoiceControlSkin, ChoiceGlyphMotion } from "./checkbox.fret"
 
 export(package) skin RadioIndicatorSkin(invalid: Bool = false) {
     size: 16dp
@@ -24,7 +24,9 @@ export(package) skin RadioIndicatorSkin(invalid: Bool = false) {
     bg: $AppTokens.surface.input
     a11y: .decorative
     hit: .none
-    @transition(prop: .border_color, duration: $AppTokens.motion.fast, curve: .ease_out)
+    when !.high_contrast && !.reduced_motion {
+        @transition(prop: .border_color, duration: $AppTokens.motion.fast, curve: .ease_out)
+    }
     when !.high_contrast && !.disabled {
         box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
     }
@@ -52,16 +54,15 @@ export(package) skin RadioIndicatorSkin(invalid: Bool = false) {
     when .disabled { border_color: $AppTokens.text.disabled }
 }
 
-export(package) skin RadioDotSkin {
+export(package) skin RadioDotSkin(animate: Bool = false) {
     size: 8dp
     anchor: .center
     radius: radii::radius_md() == 0dp ? 0dp : radii::radius_pill()
     bg: brand::solid_selection()
-    opacity: 0.0
+    ...ChoiceGlyphMotion(animate: animate)
     a11y: .decorative
     hit: .none
     when .checked {
-        opacity: 1.0
         when .invalid { bg: $AppTokens.status.danger }
         when .disabled { bg: $AppTokens.text.disabled }
     }
@@ -215,9 +216,7 @@ export component RadioGroupItem<K>(
                         @wire(headless::RadioGroup::RadioIndicator)
                         as export part radio_indicator: Skin<Paint>
                         @visual_from(&option, .hover, .pressed, .disabled, .invalid) {
-                        frame(key: "radio_dot", skin: RadioDotSkin)
-                            @wire(headless::RadioGroup::RadioDot)
-                            as export part radio_dot: Skin<Paint>
+                        RadioDot() as export part radio_dot = radio_dot
                     }
                 }
             }
@@ -235,16 +234,20 @@ export component RadioGroupItem<K>(
     }
 }
 
+component RadioDot() {
+    frame(key: "radio_dot", skin: RadioDotSkin(animate: true))
+        @wire(headless::RadioGroup::RadioDot)
+        as export part radio_dot: Skin<Paint>
+}
+
 export component RadioGroupIndicator(...root: Props<Layout, Paint, Motion, A11y>) wraps headless::RadioGroup::RadioIndicator {
     consume radio_group_invalid as invalid
-    frame &indicator(
+    frame(
         key: "radio_indicator",
         skin: RadioIndicatorSkin(invalid: invalid),
         anchor: .center,
         ...root,
     ) as export part radio_indicator: Skin<Paint> {
-        frame(key: "radio_dot", skin: RadioDotSkin)
-            as export part radio_dot: Skin<Paint>
-            @visual_from(&indicator, .checked, .invalid, .disabled)
+        RadioDot() as export part radio_dot = radio_dot
     }
 }

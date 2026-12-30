@@ -563,6 +563,7 @@ impl Controller {
             | (Sortable, "max_scroll_speed") => Scalar,
             (ScrollBar | ScrollArea, "min_thumb_length")
             | (ScrollBar, "content_size" | "viewport_size")
+            | (Collapsible, "collapsed_extent")
             | (SplitPane, "min_first" | "min_second" | "max_first" | "max_second" | "reset_size")
             | (Select | Combobox | Autocomplete | Overlay | EdgeOverlay | Menu, "placement_gap")
             | (CommandPalette, "placement_inset")
@@ -576,7 +577,7 @@ impl Controller {
             | (Overlay | EdgeOverlay, "scrim_blur")
             | (Sortable, "edge_zone") => ScalarOr(TY_LENGTH_ID),
             (RadialMenu, "start_angle") => ScalarOr(TY_ANGLE_ID),
-            (Collapsible | Accordion, "reveal_duration")
+            (Collapsible | Accordion | SplitPane, "reveal_duration")
             | (Tabs, "indicator_duration")
             | (Overlay | EdgeOverlay, "delay_ms" | "close_delay" | "spring_load_delay") => {
                 ScalarOr(TY_DURATION_ID)

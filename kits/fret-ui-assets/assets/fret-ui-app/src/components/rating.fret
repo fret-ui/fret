@@ -63,7 +63,7 @@ export component Rating(
 ) wraps headless::Rating {
     event change(Number)
     let extent = app_target($env.pointer_coarse, max(32dp, 2rem))
-    flow(
+    flow &rating(
         dir: .row,
         wrap: show_value,
         skin: RatingSkin(invalid: aria_invalid),
@@ -88,6 +88,18 @@ export component Rating(
                     hit: .none,
                     a11y: .decorative,
                 ) @wire(headless::Rating::Item) as export part item: Skin<Paint, Typography> {
+                    // The controller previews filled stars on non-hit-testable items.
+                    when .selected { transform: { scale: 1.08 } }
+                    when !.high_contrast && !.reduced_motion {
+                        @transition(
+                            prop: .scale,
+                            duration: $AppTokens.motion.border,
+                            curve: .ease_out,
+                        )
+                        when &rating.pressed {
+                            @transition(prop: .scale, duration: 0ms, curve: .linear)
+                        }
+                    }
                     // Keep the two half-star glyphs on disjoint paint clips.
                     stack(anchor: .end, w: 100%, h: extent, overflow: .clip, a11y: .decorative)
                         @visual_from(&star, .checked, .indeterminate, .disabled) {

@@ -55,8 +55,8 @@ export component CheckboxGroup(
                         .pressed,
                         .disabled,
                     ) {
-                    CheckboxGlyph() @visual_from(&all, .checked)
-                    CheckboxGlyph(mixed: true) @visual_from(&all, .indeterminate)
+                    CheckboxGlyph(animate: true) @visual_from(&all, .checked)
+                    CheckboxGlyph(mixed: true, animate: true) @visual_from(&all, .indeterminate)
                 }
                 text(select_all_label, w: 1fr, overflow_wrap: .anywhere)
             }
@@ -72,7 +72,7 @@ export component CheckboxGroup(
             ) @wire(headless::CheckboxGroup::Item) as export part item: Skin<Paint, Typography> {
                 CheckboxMark(invalid: aria_invalid)
                     @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
-                    CheckboxGlyph() @visual_from(&option, .checked)
+                    CheckboxGlyph(animate: true) @visual_from(&option, .checked)
                 }
                 text(item.label, w: 1fr, overflow_wrap: .anywhere)
             }
@@ -128,8 +128,8 @@ export component CheckboxGroupSelectAll(
         CheckboxMark(invalid: invalid)
             as export part indicator = indicator
             @visual_from(&all, .checked, .indeterminate, .invalid, .hover, .pressed, .disabled) {
-            CheckboxGlyph() as export part glyph = glyph @visual_from(&all, .checked)
-            CheckboxGlyph(mixed: true)
+            CheckboxGlyph(animate: true) as export part glyph = glyph @visual_from(&all, .checked)
+            CheckboxGlyph(mixed: true, animate: true)
                 as export part glyph = glyph
                 @visual_from(&all, .indeterminate)
         }
@@ -163,7 +163,9 @@ export component CheckboxGroupItem<K>(
         CheckboxMark(invalid: invalid)
             as export part indicator = indicator
             @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
-            CheckboxGlyph() as export part glyph = glyph @visual_from(&option, .checked)
+            CheckboxGlyph(animate: true)
+                as export part glyph = glyph
+                @visual_from(&option, .checked)
         }
         slot {
             if label != "" {

@@ -20,6 +20,9 @@ use crate::{
     fixtures::RegistryFixture,
 };
 
+#[path = "motion_craft.rs"]
+mod motion_craft;
+
 const FILMSTRIP_TIMES: [Duration; 6] = [
     Duration::from_millis(0),
     Duration::from_millis(16),
@@ -43,7 +46,7 @@ fn capture_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn save_p80_capture(image: &RgbaImage, name: &str) {
+fn save_motion_capture(image: &RgbaImage, name: &str) {
     let Some(dir) = capture_dir() else {
         return;
     };
@@ -240,7 +243,7 @@ fn capture_filmstrip_with_hooks(
     let frames: [FilmstripFrame; 6] = captured.try_into().ok().expect("6 frames");
     let images: [&RgbaImage; 6] = std::array::from_fn(|i| &frames[i].image);
     let sheet = stitch_filmstrip_6(&images);
-    save_p80_capture(&sheet, capture_name);
+    save_motion_capture(&sheet, capture_name);
     frames
 }
 
@@ -351,6 +354,21 @@ fn mount_registry_configured(
     mount_env: MountEnv,
     store_init: impl FnOnce(&mut DataStore),
 ) -> FretTester {
+    let mut tester =
+        mount_registry_at_zero(registry, file_name, source, size, mount_env, store_init);
+    pump_frame(&mut tester, Duration::from_millis(16));
+    assert_eq!(tester.store.evaluation_faults(), Default::default());
+    tester
+}
+
+fn mount_registry_at_zero(
+    registry: &'static str,
+    file_name: &str,
+    source: &str,
+    size: [u32; 2],
+    mount_env: MountEnv,
+    store_init: impl FnOnce(&mut DataStore),
+) -> FretTester {
     let mut pack = RegistryFixture::read(registry);
     pack.replace(file_name, source.to_owned());
     let mut store = DataStore::new();
@@ -379,7 +397,6 @@ fn mount_registry_configured(
     tester.set_environment(env);
     register_fonts(&mut tester, APP_FONTS);
     pump_frame(&mut tester, Duration::ZERO);
-    pump_frame(&mut tester, Duration::from_millis(16));
     assert_eq!(tester.store.evaluation_faults(), Default::default());
     tester
 }

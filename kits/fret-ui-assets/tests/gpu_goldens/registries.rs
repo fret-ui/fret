@@ -155,6 +155,8 @@ export component Fixture() {
     {
         assert!(tester.store.set(checked, state));
         tester.pump(Duration::ZERO).unwrap();
+        // Stroke probes need the final 14dp glyph, after its scale and opacity settle.
+        tester.pump(Duration::from_millis(120)).unwrap();
         let mark = tester
             .tree
             .children(checkbox_indicator)

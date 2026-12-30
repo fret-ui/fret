@@ -1,16 +1,15 @@
 use crate::controls::props::OPEN;
 use crate::controls::props::{TypedProps, value_props};
-use fret_core::behaviors::PanelPresence;
+use crate::controls::reveal::{DisclosurePanel, REVEAL, motion_suppressed};
 
 use std::{collections::hash_map::Entry, time::Duration};
 
 use fret_core::{
     ChangeReason, ChangeSource, CollectionTopology, EditPhase, FocusMode, ItemEligibility, NodeId,
-    NodeStyle, OccupantEpoch, OccupantId, PseudoState as P, SeatId, SelectionCore, SelectionDelta,
-    UiTree,
+    OccupantId, PseudoState as P, SeatId, SelectionCore, SelectionDelta, UiTree,
     behaviors::SelectionMode,
     input::ControlKeys,
-    layout::{Display, Length},
+    layout::Display,
     semantics::{Orientation, SemanticsActions as A, SemanticsFlags, SemanticsRole as R},
 };
 use fret_data::{
@@ -46,7 +45,7 @@ const AXIS: PropSpec = PropSpec::new(
     "orientation",
     PropType::Enum(fret_data::runtime::controller_keywords::ORIENTATION),
 );
-const REVEAL: PropSpec = PropSpec::new("reveal-duration", PropType::Scalar);
+
 const PROJECTIONS: [crate::ProjectionSpec; 3] = [
     project(None, R::Group, P::INVALID, ATTRS),
     project(Some(TRIGGER), R::Button, P::OPEN.union(P::INVALID), ATTRS),
@@ -82,6 +81,7 @@ pub(crate) const COLLAPSIBLE: ControlSpec = ControlSpec {
         value_props(OPEN)[1],
         AXIS,
         REVEAL,
+        PropSpec::new("collapsed-extent", PropType::Scalar),
         PropSpec::new("atomic-change", PropType::Bool),
     ],
     projections: &PROJECTIONS,
@@ -132,6 +132,8 @@ pub(crate) struct Disclosure {
     heading_level: usize,
     orientation: Orientation,
     duration: Duration,
+    collapsed_extent: f32,
+    pub(super) env_high_contrast: bool,
     parts_dirty: bool,
     triggers: FxHashMap<RowKey, NodeId>,
     counterparts: FxHashMap<NodeId, NodeId>,
@@ -139,336 +141,9 @@ pub(crate) struct Disclosure {
     selection: SelectionCore<RowKey>,
     selection_delta: SelectionDelta<RowKey>,
     last_accepted: Option<UiValue>,
-    panels: FxHashMap<NodeId, Reveal>,
+    panels: FxHashMap<NodeId, DisclosurePanel>,
     moving: FxHashSet<NodeId>,
     wrapped_triggers: SmallVec<[(NodeId, OccupantId); 4]>,
-}
-
-const REVEAL_POS_EPS: f32 = 1e-4;
-const REVEAL_VEL_EPS: f32 = 1e-3;
-
-#[derive(Debug)]
-struct Reveal {
-    occupant: OccupantEpoch,
-    spring: fret_core::behaviors::SpringState,
-    pixel: Option<(Orientation, fret_core::behaviors::SpringState, f32)>,
-    open: bool,
-    frozen: Option<FrozenSize>,
-}
-
-#[derive(Debug)]
-struct FrozenSize {
-    axis: Orientation,
-    size: Length,
-    original: [Length; 4],
-    grow: f32,
-    slot: Option<fret_core::layout::AxisSizing>,
-}
-
-impl FrozenSize {
-    fn slot(
-        axis: Orientation,
-        style: &mut NodeStyle,
-    ) -> &mut Option<fret_core::layout::AxisSizing> {
-        match axis {
-            Orientation::Horizontal => &mut style.w,
-            Orientation::Vertical => &mut style.h,
-        }
-    }
-
-    fn fields(axis: Orientation, style: &mut NodeStyle) -> [&mut Length; 4] {
-        if axis == Orientation::Vertical {
-            [
-                &mut style.height,
-                &mut style.min_height,
-                &mut style.max_height,
-                &mut style.flex_basis,
-            ]
-        } else {
-            [
-                &mut style.width,
-                &mut style.min_width,
-                &mut style.max_width,
-                &mut style.flex_basis,
-            ]
-        }
-    }
-
-    fn apply(&mut self, style: &mut NodeStyle, first: bool) {
-        let imposed = fret_core::layout::AxisSizing::Length(self.size);
-        let slot = Self::slot(self.axis, style);
-        if first || *slot != Some(imposed) {
-            self.slot = *slot;
-            if slot.is_some() {
-                *slot = Some(imposed);
-            }
-        }
-        for (index, field) in Self::fields(self.axis, style).into_iter().enumerate() {
-            let imposed = if index == 3 { Length::Auto } else { self.size };
-            if first || *field != imposed {
-                self.original[index] = *field;
-                *field = imposed;
-            }
-        }
-        if first || style.flex_grow != 0.0 {
-            self.grow = std::mem::replace(&mut style.flex_grow, 0.0);
-        }
-    }
-
-    fn restore(self, style: &mut NodeStyle) {
-        let slot = Self::slot(self.axis, style);
-        if *slot == Some(fret_core::layout::AxisSizing::Length(self.size)) {
-            *slot = self.slot;
-        }
-        for (index, field) in Self::fields(self.axis, style).into_iter().enumerate() {
-            let imposed = if index == 3 { Length::Auto } else { self.size };
-            if *field == imposed {
-                *field = self.original[index];
-            }
-        }
-        if style.flex_grow == 0.0 {
-            style.flex_grow = self.grow;
-        }
-    }
-}
-
-impl Reveal {
-    fn new(occupant: OccupantEpoch, open: bool) -> Self {
-        let rest = f32::from(open);
-        Self {
-            occupant,
-            spring: fret_core::behaviors::SpringState::new(rest, rest),
-            pixel: None,
-            open,
-            frozen: None,
-        }
-    }
-
-    fn factor(&self) -> f32 {
-        if !self.moving() {
-            f32::from(self.open)
-        } else {
-            self.spring.pos.clamp(0.0, 1.0)
-        }
-    }
-
-    fn natural_extent(&self, tree: &UiTree, node: NodeId, axis: Orientation) -> Option<f32> {
-        let axis_index = usize::from(axis == Orientation::Vertical);
-        tree.reveal_natural_extent(node, axis_index).or_else(|| {
-            (!self.moving() && self.open)
-                .then(|| Self::visible_extent(tree, node, axis))
-                .flatten()
-                .filter(|&v| v > 0.0 && v.is_finite())
-        })
-    }
-
-    fn sync_pixel_target(&mut self, tree: &UiTree, node: NodeId, axis: Orientation) {
-        if self.pixel.is_some_and(|(px_axis, _, _)| px_axis != axis) {
-            self.pixel = None;
-        }
-        let natural = self.natural_extent(tree, node, axis);
-        if let Some((_, px_spring, scale)) = &mut self.pixel {
-            if let Some(nat) = natural {
-                *scale = nat.max(1.0);
-                px_spring.target = if self.open { nat } else { 0.0 };
-            } else if !self.open {
-                px_spring.target = 0.0;
-            }
-        } else if self.moving()
-            && let Some(nat) = natural
-        {
-            let pos = (self.spring.pos.clamp(0.0, 1.0) * nat).max(0.0);
-            let vel = self.spring.vel * nat;
-            let target = if self.open { nat } else { 0.0 };
-            self.pixel = Some((
-                axis,
-                fret_core::behaviors::SpringState { pos, vel, target },
-                nat.max(1.0),
-            ));
-        }
-    }
-
-    fn set_open(&mut self, tree: &UiTree, node: NodeId, axis: Orientation, open: bool) {
-        if self.open != open {
-            let settled_extent = (!self.moving() && self.open)
-                .then(|| Self::visible_extent(tree, node, axis))
-                .flatten()
-                .filter(|&v| v > 0.0 && v.is_finite());
-            let axis_index = usize::from(axis == Orientation::Vertical);
-            let natural = tree
-                .reveal_natural_extent(node, axis_index)
-                .or(settled_extent);
-            self.open = open;
-            self.spring.target = f32::from(open);
-            if self.pixel.is_some_and(|(px_axis, _, _)| px_axis != axis) {
-                self.pixel = None;
-            }
-            if let Some((_, px_spring, scale)) = &mut self.pixel {
-                if let Some(nat) = natural {
-                    *scale = nat.max(1.0);
-                    px_spring.target = if open { nat } else { 0.0 };
-                } else {
-                    px_spring.target = if open { *scale } else { 0.0 };
-                }
-            } else if let Some(nat) = natural {
-                let pos = (self.spring.pos.clamp(0.0, 1.0) * nat).max(0.0);
-                let vel = self.spring.vel * nat;
-                let target = if open { nat } else { 0.0 };
-                self.pixel = Some((
-                    axis,
-                    fret_core::behaviors::SpringState { pos, vel, target },
-                    nat.max(1.0),
-                ));
-            }
-        }
-    }
-
-    fn snap_to(&mut self, open: bool) {
-        let rest = f32::from(open);
-        self.open = open;
-        self.spring = fret_core::behaviors::SpringState::new(rest, rest);
-        self.pixel = None;
-    }
-
-    fn moving(&self) -> bool {
-        if let Some((_, px_spring, scale)) = self.pixel {
-            let scale = scale.max(1.0);
-            (px_spring.pos - px_spring.target).abs() > REVEAL_POS_EPS * scale
-                || px_spring.vel.abs() > REVEAL_VEL_EPS * scale
-        } else {
-            (self.spring.pos - self.spring.target).abs() > REVEAL_POS_EPS
-                || self.spring.vel.abs() > REVEAL_VEL_EPS
-        }
-    }
-
-    fn advance(
-        &mut self,
-        tree: &UiTree,
-        node: NodeId,
-        axis: Orientation,
-        dt_seconds: f32,
-        duration: Duration,
-        reduced: bool,
-    ) {
-        if reduced || duration.is_zero() || !dt_seconds.is_finite() {
-            self.snap_to(self.open);
-            return;
-        }
-        self.sync_pixel_target(tree, node, axis);
-        // Critically damped (bounce = 0.0 -> damping = 1.0): zero overshoot into negative extent.
-        let (response, damping) =
-            fret_core::behaviors::SpringState::from_visual_duration(duration.as_secs_f32(), 0.0);
-        if let Some((_, px_spring, scale)) = &mut self.pixel {
-            px_spring.advance(dt_seconds, response, damping);
-            if px_spring.pos < 0.0 {
-                px_spring.pos = 0.0;
-                if px_spring.vel < 0.0 {
-                    px_spring.vel = 0.0;
-                }
-            }
-            let norm_scale = (*scale).max(1.0);
-            self.spring.pos = (px_spring.pos / norm_scale).clamp(0.0, 1.0);
-            self.spring.vel = px_spring.vel / norm_scale;
-            if !self.moving() {
-                self.snap_to(self.open);
-            }
-        } else {
-            self.spring.advance(dt_seconds, response, damping);
-            if !self.moving() {
-                self.snap_to(self.open);
-            }
-        }
-    }
-
-    fn visible_extent(tree: &UiTree, node: NodeId, axis: Orientation) -> Option<f32> {
-        let bounds = tree.local_bounds(node)?;
-        Some(if axis == Orientation::Vertical {
-            bounds.height
-        } else {
-            bounds.width
-        })
-    }
-
-    fn freeze(&mut self, tree: &mut UiTree, node: NodeId, axis: Orientation) {
-        let natural = self.natural_extent(tree, node, axis).or_else(|| {
-            let visible = Self::visible_extent(tree, node, axis)?;
-            let factor = self.factor();
-            (visible > 0.0 && factor > 0.0).then_some(visible / factor)
-        });
-        let Some(natural) = natural.filter(|&v| v > 0.0 && v.is_finite()) else {
-            return;
-        };
-        let mut frozen = FrozenSize {
-            axis,
-            size: Length::Px(natural),
-            original: [Length::Auto; 4],
-            grow: 0.0,
-            slot: None,
-        };
-        if let Ok(mut slot) = tree.node_mut(node) {
-            let _ = slot.edit_style(|style| frozen.apply(style, true));
-            self.frozen = Some(frozen);
-        }
-    }
-
-    fn update(&mut self, tree: &mut UiTree, node: NodeId, axis: Orientation) {
-        self.sync_pixel_target(tree, node, axis);
-        let moving = self.moving();
-        if !moving {
-            self.pixel = None;
-        }
-        let (start_extent, factor) = if moving {
-            if let Some((_, px_spring, _)) = self.pixel {
-                (Some(px_spring.pos.max(0.0)), 0.0)
-            } else {
-                (None, self.factor())
-            }
-        } else {
-            (None, f32::from(self.open))
-        };
-        let axis_index = usize::from(axis == Orientation::Vertical);
-        tree.set_reveal_start_extent(node, axis_index, start_extent);
-        tree.set_reveal_start_extent(node, 1 - axis_index, None);
-        if let Some(owner) = tree
-            .occupant_id(node)
-            .filter(|owner| owner.epoch == self.occupant)
-        {
-            tree.set_panel_presence(
-                owner,
-                if self.open || moving {
-                    PanelPresence::InFlowReveal
-                } else {
-                    PanelPresence::Park {
-                        reserve_layout: false,
-                    }
-                },
-            );
-        }
-        if let Ok(mut slot) = tree.node_mut(node) {
-            if self
-                .frozen
-                .as_ref()
-                .is_some_and(|freeze| self.open || !moving || freeze.axis != axis)
-                && let Some(frozen) = self.frozen.take()
-            {
-                let _ = slot.edit_style(|style| frozen.restore(style));
-            } else if let Some(frozen) = &mut self.frozen {
-                let _ = slot.edit_style(|style| frozen.apply(style, false));
-            }
-            let factor = if moving {
-                UiValue::F64(f64::from(factor.min(1.0 - f32::EPSILON)))
-            } else {
-                UiValue::Null
-            };
-            let (property, other) = if axis == Orientation::Vertical {
-                ("reveal-height", "reveal-width")
-            } else {
-                ("reveal-width", "reveal-height")
-            };
-            let _ = slot.apply_property(other, &UiValue::Null);
-            let _ = slot.apply_property(property, &factor);
-        }
-    }
 }
 
 impl Disclosure {
@@ -481,6 +156,8 @@ impl Disclosure {
             heading_level: 3,
             orientation: Orientation::Vertical,
             duration: Duration::from_millis(160),
+            collapsed_extent: 0.0,
+            env_high_contrast: false,
             parts_dirty: true,
             triggers: FxHashMap::default(),
             counterparts: FxHashMap::default(),
@@ -630,6 +307,7 @@ impl Disclosure {
             .finite_f64("heading-level")
             .filter(|level| (1.0..=6.0).contains(level) && level.fract() == 0.0)
             .map_or(3, |level| level as usize);
+        self.collapsed_extent = prop.nonnegative_pixels("collapsed-extent", 0.0);
         self.duration = prop.clamped_duration_ms("reveal-duration", 160, Duration::MAX);
         self.parts_dirty = true;
     }
@@ -938,7 +616,7 @@ impl Disclosure {
                         A::ACTIVATE | if open { A::COLLAPSE } else { A::EXPAND };
                 }
             } else {
-                projection.semantics.inert = !open;
+                projection.semantics.inert = !open && self.collapsed_extent == 0.0;
                 if self.accordion {
                     projection.semantics.labelled_by = self
                         .counterparts
@@ -1049,8 +727,9 @@ impl BaseRuntime {
         disclosure.last_accepted = (!control.value_state.secret).then_some(canonical);
         let mut recoveries = smallvec::SmallVec::<[_; 2]>::new();
         let mut updates = smallvec::SmallVec::<[_; 4]>::new();
-        let immediate = disclosure.duration.is_zero() || tree.reduced_motion();
         let root = control.root;
+        let immediate = disclosure.duration.is_zero()
+            || motion_suppressed(tree, root, disclosure.env_high_contrast);
         for part in &control.parts {
             if part.owner.part != CONTENT
                 || !disclosure.is_owned_part(&control.keys, tree, root, part, &control.parts)
@@ -1074,25 +753,25 @@ impl BaseRuntime {
                 Entry::Vacant(_) => true,
                 Entry::Occupied(entry) => entry.get().occupant != occupant,
             };
-            let reveal = entry.or_insert_with(|| Reveal::new(occupant, open));
+            let reveal = entry.or_insert_with(|| DisclosurePanel::new(occupant, open));
             if reveal.occupant != occupant {
-                if let Some(frozen) = reveal.frozen.take()
-                    && let Ok(mut slot) = tree.node_mut(node)
-                {
-                    let _ = slot.edit_style(|style| frozen.restore(style));
-                }
-                *reveal = Reveal::new(occupant, open);
+                reveal.restore(tree, node);
+                *reveal = DisclosurePanel::new(occupant, open);
             }
-            let changed = reveal.open != open;
+            let changed =
+                reveal.open != open || reveal.collapsed_extent != disclosure.collapsed_extent;
+            reveal.collapsed_extent = disclosure.collapsed_extent;
             if reveal.open && !open {
-                if let Some(focus_target) = focus_target {
+                if let Some(focus_target) =
+                    focus_target.filter(|_| disclosure.collapsed_extent == 0.0)
+                {
                     recoveries.extend(
                         tree.focused_seats()
                             .filter(|(_, focused)| within(tree, *focused, node))
                             .map(|(seat, _)| (seat, focus_target)),
                     );
                 }
-                if !immediate && reveal.frozen.is_none() {
+                if !immediate && !reveal.frozen() {
                     reveal.freeze(tree, node, disclosure.orientation);
                 }
             }
@@ -1100,7 +779,7 @@ impl BaseRuntime {
             if immediate {
                 reveal.snap_to(open);
             }
-            if added || changed || reveal.frozen.is_some() || disclosure.moving.contains(&node) {
+            if added || changed || reveal.frozen() || disclosure.moving.contains(&node) {
                 updates.push(node);
             }
         }
@@ -1456,12 +1135,10 @@ impl BaseRuntime {
         let Behavior::Disclosure(disclosure) = &mut control.behavior else {
             return;
         };
-        let reduced = tree.reduced_motion();
-        let snap_all = elapsed == Duration::MAX;
-        let dt_seconds = if snap_all {
-            f32::INFINITY
+        let duration = if motion_suppressed(tree, control.root, disclosure.env_high_contrast) {
+            Duration::ZERO
         } else {
-            elapsed.as_secs_f32()
+            disclosure.duration
         };
         let mut retired = false;
         disclosure.moving.retain(|node| {
@@ -1472,14 +1149,7 @@ impl BaseRuntime {
                 retired = true;
                 return false;
             }
-            reveal.advance(
-                tree,
-                *node,
-                disclosure.orientation,
-                dt_seconds,
-                disclosure.duration,
-                reduced || snap_all,
-            );
+            reveal.advance(tree, *node, disclosure.orientation, elapsed, duration);
             reveal.update(tree, *node, disclosure.orientation);
             reveal.moving()
         });

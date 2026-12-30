@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use super::reveal::{REVEAL, Reveal, motion_suppressed};
+use std::{sync::Arc, time::Duration};
 
 use fret_core::{
     CursorIcon, NodeId, NodeStyle, OccupantId, PseudoState as P, UiTree,
@@ -87,6 +88,7 @@ pub(crate) const SPLIT_PANE: ControlSpec = ControlSpec {
             PropType::Enum(fret_data::runtime::controller_keywords::VALUE_UNIT),
         ),
         PropSpec::new("collapse-when-empty", PropType::Bool),
+        REVEAL,
     ],
     projections: &[
         project(None, Role::Box, P::INVALID, ATTRS),
@@ -194,6 +196,7 @@ struct PairConfig {
     unit: Unit,
     reset: f64,
     collapse_when_empty: bool,
+    duration: Duration,
 }
 
 impl PairConfig {
@@ -217,6 +220,7 @@ impl PairConfig {
                     .unwrap_or(240.0)
                     .clamp(0.0, MAX_SIZE),
             },
+            duration: prop.duration_ms("reveal-duration").unwrap_or_default(),
             collapse_when_empty: prop.bool("collapse-when-empty", false),
         }
     }
@@ -472,6 +476,10 @@ pub(crate) struct SplitPane {
     observed: Option<(u32, f64)>,
     at_minimum: bool,
     last_expanded: Option<(u32, f64)>,
+    first_target: Option<(f32, bool)>,
+    pub(crate) env_high_contrast: bool,
+    pub(crate) toggling: bool,
+    reveal: Option<Reveal>,
 }
 
 impl SplitPane {
@@ -491,6 +499,10 @@ impl SplitPane {
             observed: None,
             at_minimum: false,
             last_expanded: None,
+            first_target: None,
+            env_high_contrast: false,
+            toggling: false,
+            reveal: None,
         }
     }
 
@@ -812,6 +824,35 @@ impl SplitPane {
         changed
     }
 
+    pub(crate) fn live_first_extent(&self) -> Option<f64> {
+        self.reveal
+            .as_ref()
+            .filter(|r| r.moving())
+            .map(|r| f64::from(r.position()))
+    }
+
+    pub(crate) fn moving(&self) -> bool {
+        self.reveal.is_some()
+    }
+
+    pub(crate) fn advance(&mut self, elapsed: Duration) {
+        if let (Some(reveal), Config::Pair(config)) = (&mut self.reveal, &self.config) {
+            reveal.advance(elapsed, config.duration);
+        }
+    }
+
+    fn clear_reveal(&mut self, tree: &mut UiTree) {
+        self.first_target = None;
+        if let Some(mut reveal) = self.reveal.take()
+            && let Some(axis) = self.layout.axis
+            && let Some(first) = self.bindings.first()
+            && first.node.is_live_in(tree)
+        {
+            reveal.advance(Duration::MAX, Duration::ZERO);
+            reveal.apply(tree, first.node.node, axis, true);
+        }
+    }
+
     pub(crate) fn sync(
         &mut self,
         tree: &mut UiTree,
@@ -819,8 +860,10 @@ impl SplitPane {
         axis: Orientation,
         value: &UiValue,
         step: f64,
+        drag: Option<(f64, f64)>,
     ) {
         if self.layout.axis != Some(axis) {
+            self.clear_reveal(tree);
             self.layout.clear_panes(tree);
             self.layout.axis = Some(axis);
             self.extent = None;
@@ -888,6 +931,63 @@ impl SplitPane {
                 }
             }
         }
+        // Only crossing the collapsed limit starts a reveal. Regular resize, initial
+        // measurement and direct manipulation must follow the accepted size immediately.
+        if let Config::Pair(config) = &self.config
+            && !config.duration.is_zero()
+            && drag.is_none()
+            && !motion_suppressed(tree, root, self.env_high_contrast)
+            && self.extent.is_some()
+            && let Some(first) = self.bindings.first()
+            && let [AxisSizing::Length(Length::Px(target)), _] = sizing.as_slice()
+        {
+            let target = *target;
+            // A pinned rail can be narrower than the minimum expanded size.
+            let pinned = config.limits[0].min == config.limits[0].max;
+            if let Some((previous, was_pinned)) = self.first_target.replace((target, pinned))
+                && previous != target
+            {
+                if let Some(reveal) = &mut self.reveal {
+                    if pinned && target < reveal.natural_extent() {
+                        reveal.close_to(target);
+                    } else {
+                        reveal.retarget(target);
+                    }
+                } else if was_pinned != pinned || self.toggling {
+                    self.reveal = Some(Reveal::between(previous, target));
+                }
+            }
+            if let Some(reveal) = &mut self.reveal {
+                let natural = reveal.natural_extent();
+                reveal.apply(tree, first.node.node, axis, true);
+                if reveal.moving() {
+                    // Keep the first subtree at its natural size. Only its clip and the
+                    // remaining space allocated to the second pane change each tick.
+                    sizing[0] = fixed(natural.into());
+                    sizing[1] = fractional(config.limits[1], 0.5);
+                } else {
+                    self.reveal = None;
+                }
+            }
+        } else {
+            self.clear_reveal(tree);
+            // A grab early in expansion may still be below the expanded minimum.
+            // Pin the divider to the pointer until it crosses that limit. Keep
+            // the submitted value constrained and reveal the remainder on release.
+            if let (Config::Pair(config), Some((base, sample)), Some(extent)) =
+                (&self.config, drag, self.extent)
+                && !config.duration.is_zero()
+                && let [AxisSizing::Length(_), _] = sizing.as_slice()
+            {
+                let min = config.numeric(Some(extent), base, step).min;
+                if base < min && sample < min {
+                    let live = config.pixels(sample, extent);
+                    sizing[0] = fixed(live);
+                    sizing[1] = fractional(config.limits[1], 0.5);
+                    self.first_target = Some((live as f32, true));
+                }
+            }
+        }
         self.layout.set_hidden(tree, &hidden);
         self.layout.panes.resize_with(self.bindings.len(), || None);
         for ((pane, active), sizing) in self.bindings.iter().zip(&mut self.layout.panes).zip(sizing)
@@ -903,6 +1003,7 @@ impl SplitPane {
     }
 
     pub(crate) fn clear_part_layout(&mut self, tree: &mut UiTree, part: PartId) {
+        self.clear_reveal(tree);
         match part {
             HANDLE => self.clear_cursors(tree),
             FIRST | SECOND if let Some(axis) = self.layout.axis => {
@@ -917,6 +1018,7 @@ impl SplitPane {
     }
 
     pub(crate) fn clear_layout(&mut self, tree: &mut UiTree) {
+        self.clear_reveal(tree);
         self.clear_cursors(tree);
         self.layout.clear_panes(tree);
         LayoutOverride::clear(&mut self.layout.topology, tree, |style| &mut style.topology);

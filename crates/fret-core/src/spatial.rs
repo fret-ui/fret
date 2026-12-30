@@ -1494,6 +1494,7 @@ impl UiTree {
         let Some(old) = self.local_bounds(id) else {
             return false;
         };
+        let local = local.translated([self.reveal_child_offset_x(id), 0.0]);
         if old != local {
             self.capture_collapsing_shared_element(id, local);
             if self.motion.flips.contains(id) {

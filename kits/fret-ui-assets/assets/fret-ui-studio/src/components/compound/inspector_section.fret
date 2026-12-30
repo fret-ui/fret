@@ -5,9 +5,11 @@ import { StudioTokens } from "../../themes/dark.fret"
 
 import { IconButton } from "../icon_button.fret"
 
-import { DisclosureSkin } from "../inspector_section.fret"
+import { DisclosureSkin, InspectorChevronMotion } from "../inspector_section.fret"
 
 context section_label: String = ""
+
+context section_motion: Duration = 0ms
 
 export component InspectorSectionRoot(
     label: String = t("fret-ui-studio-inspector"),
@@ -15,11 +17,12 @@ export component InspectorSectionRoot(
     inout? expanded: Bool,
     can_reset: Bool = false,
     disabled: Bool = false,
-    reveal_duration: Duration = $StudioTokens.motion.hover_duration,
+    reveal_duration: Duration = 0ms,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Collapsible {
     event toggle(expanded: Bool)
     event reset()
+    let duration = $env.prefers_reduced_motion || $env.prefers_high_contrast || $StudioTokens.high_contrast ? 0ms : reveal_duration
     col(
         w: 1fr,
         bg: $StudioTokens.surface.panel,
@@ -30,9 +33,10 @@ export component InspectorSectionRoot(
         open <=>? expanded,
         default_open: default_expanded,
         atomic_change: is_provided(expanded),
-        reveal_duration: $env.prefers_reduced_motion || $env.prefers_high_contrast || $StudioTokens.high_contrast ? 0ms : reveal_duration,
+        reveal_duration: duration,
     ) as export part studio_inspector_section_root: Skin<Paint> {
         provide section_label: label
+        provide section_motion: duration
         on open_change(open) => emit self::toggle(open)
         row(
             w: 1fr,
@@ -65,6 +69,7 @@ export component InspectorSectionTrigger(
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Collapsible::Trigger {
     consume section_label as label
+    consume section_motion as duration
     row &trigger(
         w: 1fr,
         display: as_child ? .contents : .auto,
@@ -77,10 +82,22 @@ export component InspectorSectionTrigger(
         if !as_child {
             stack(size: 16dp, hit: .none, a11y: .decorative)
                 as export part studio_inspector_section_trigger: Skin<Paint, Motion> {
-                icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, a11y: .decorative) {
+                icon(
+                    $Icons.chevron_right,
+                    size: 16dp,
+                    skin: InspectorChevronMotion(duration: duration),
+                    mirror_rtl: true,
+                    a11y: .decorative,
+                ) {
                     when &trigger.open { opacity: 0.0 }
                 }
-                icon($Icons.chevron_down, size: 16dp, a11y: .decorative, opacity: 0.0) {
+                icon(
+                    $Icons.chevron_down,
+                    size: 16dp,
+                    skin: InspectorChevronMotion(duration: duration),
+                    a11y: .decorative,
+                    opacity: 0.0,
+                ) {
                     when &trigger.open { opacity: 1.0 }
                 }
             }

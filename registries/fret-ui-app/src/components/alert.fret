@@ -5,6 +5,20 @@ import { AppTokens } from "../themes/light.fret"
 
 import { StatusTone, StatusIcon, status_ink, status_tint, status_border } from "./badge.fret"
 
+import { popup_exit } from "./overlay_motion.fret"
+
+export(package) skin InlineExitMotion {
+    when !.high_contrast && !.reduced_motion {
+        @animation(
+            frames: popup_exit,
+            duration: $AppTokens.motion.normal,
+            track: "inline.exit",
+            curve: .ease_out,
+            phase: .exit,
+        )
+    }
+}
+
 export component Alert(
     title: String = t("fret-ui-app-notice"),
     description: String = "",
@@ -22,6 +36,7 @@ export component Alert(
         border: { width: 1px, color: status_border(tone) },
         text_style: $AppTokens.font.body,
         color: tone == .Neutral ? $AppTokens.text.primary : status_ink(tone),
+        skin: InlineExitMotion,
         a11y_live: tone == .Danger ? .assertive : .polite,
         ...root,
         role: match tone { .Danger => .alert, _ => .status },
@@ -71,6 +86,7 @@ export component AlertRoot(
         border: { width: 1px, color: status_border(tone) },
         text_style: $AppTokens.font.body,
         color: tone == .Neutral ? $AppTokens.text.primary : status_ink(tone),
+        skin: InlineExitMotion,
         a11y_live: tone == .Danger ? .assertive : .polite,
         ...root,
         role: match tone { .Danger => .alert, _ => .status },

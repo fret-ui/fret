@@ -95,6 +95,15 @@ export component Main() {
                 matches!(ui.tree.text_content(heading), Some(fret_core::text::TextContent::Plain(value)) if value.contains('\u{202e}') && value.contains('~')),
                 "section {section} at {size:?}"
             );
+            // The departing section is retained for the inline alert's exit.
+            // Check live layout immediately and the entire tree after teardown.
+            for issue in ui.check_layout_anomalies() {
+                assert!(
+                    ui.tree.is_exiting_snapshot(issue.node) && !ui.tree.is_available(issue.node),
+                    "{section} at {size:?}: {issue:?}"
+                );
+            }
+            ui.pump(Duration::from_millis(120)).unwrap();
             let snapshot = ui.snapshot();
             let anomalies: Vec<_> = ui
                 .check_layout_anomalies()

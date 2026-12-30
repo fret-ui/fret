@@ -300,9 +300,7 @@ export component Orrery() wraps headless::SplitPane {
     assert!(ui.tree.is_available(handle));
 }
 
-#[test]
-fn split_pane_pixel_rail_fills_remaining_width_and_preserves_host_value() {
-    let source = r#"@fret(1)
+const PIXEL_RAIL: &str = r#"@fret(1)
 extern expanded_width: Number
 extern readonly collapsed: Bool
 export component Orrery() wraps headless::SplitPane {
@@ -316,8 +314,11 @@ export component Orrery() wraps headless::SplitPane {
     }
 }
 "#;
+
+#[test]
+fn split_pane_pixel_rail_fills_remaining_width_and_preserves_host_value() {
     let mut ui = Surface::tagged(
-        source,
+        PIXEL_RAIL,
         &[
             ("expanded_width", 150.0.into()),
             ("collapsed", false.into()),
@@ -361,6 +362,51 @@ export component Orrery() wraps headless::SplitPane {
         let _ = ui.pointer(PointerButton::Primary, center, false);
     }
     assert_eq!(ui.state("split").draft_value(), Some(&120.0.into()));
+}
+
+#[test]
+fn split_reveal_preserves_natural_size_and_velocity_even_at_the_expanded_minimum() {
+    let source = PIXEL_RAIL.replace("step: 8", "step: 8, reveal_duration: 180ms");
+    let mut ui = Surface::tagged(
+        &source,
+        &[("expanded_width", 90.0.into()), ("collapsed", false.into())],
+    );
+    let nav = ui.node("navigation");
+    let content = ui.node("content");
+    let width = |ui: &Surface| ui.tree.local_bounds(nav).unwrap().width;
+    let advance = |ui: &mut Surface, frame, ms| {
+        ui.runtime.advance(
+            &mut ui.tree,
+            &mut ui.store,
+            frame,
+            Duration::from_millis(ms),
+        );
+        ui.layout();
+        width(ui)
+    };
+    ui.update("collapsed", true);
+    assert_eq!(width(&ui), 90.0);
+    let first = advance(&mut ui, 1, 16);
+    assert!(first > 48.0 && first < 90.0);
+    let previous = advance(&mut ui, 2, 47);
+    let middle = advance(&mut ui, 3, 1);
+    assert_eq!(ui.tree.reveal_natural_extent(nav, 0), Some(90.0));
+    assert!((ui.tree.bounds(content).unwrap().x - middle - 6.0).abs() < 0.01);
+    ui.update("collapsed", false);
+    assert!((width(&ui) - middle).abs() < 0.01);
+    let next = advance(&mut ui, 4, 1);
+    assert!(next < middle && ((next - middle) - (middle - previous)).abs() < 0.025);
+    for frame in 5..15 {
+        ui.update("collapsed", frame % 2 == 1);
+        assert!((48.0..=90.0).contains(&advance(&mut ui, frame, 8)));
+        assert_eq!(ui.tree.reveal_natural_extent(nav, 0), Some(90.0));
+    }
+    assert_eq!(advance(&mut ui, 15, 1000), 90.0);
+    assert_eq!(ui.tree.reveal_natural_extent(nav, 0), None);
+    ui.update("collapsed", true);
+    ui.tree.set_reduced_motion(true);
+    assert_eq!(advance(&mut ui, 16, 0), 48.0);
+    assert_eq!(ui.state("split").accepted_value(), &90.0.into());
 }
 
 const RESIZABLE: &str = r#"@fret(1)
@@ -628,4 +674,173 @@ fn resizable_panel_group_collapses_and_resets_whole_vertical_layout() {
 #[test]
 fn continuous_split_drag_updates_the_controlled_pane_without_allocations() {
     assert_active_drag(SPLIT, "spindle", "hinge", [3., 0.], Some("bay-west"));
+}
+
+fn advance_reveal(ui: &mut Surface, frame: u64, millis: u64) {
+    ui.runtime.advance(
+        &mut ui.tree,
+        &mut ui.store,
+        frame,
+        Duration::from_millis(millis),
+    );
+    ui.layout();
+}
+
+#[test]
+fn split_drag_claims_the_live_extent_only_after_slop() {
+    let source = PIXEL_RAIL.replace("step: 8", "step: 8, reveal_duration: 180ms");
+    let mut ui = Surface::tagged(
+        &source,
+        &[("expanded_width", 170.0.into()), ("collapsed", true.into())],
+    );
+    let first = ui.node("navigation");
+    let width = |ui: &Surface| ui.tree.bounds(first).unwrap().width;
+    ui.update("collapsed", false);
+    advance_reveal(&mut ui, 1, 64);
+    let start = ui.center("handle");
+    let down = width(&ui);
+    assert!((90.0..160.0).contains(&down), "{down}");
+    assert!(ui.pointer(PointerButton::Primary, start, true));
+    ui.layout();
+    assert_eq!(width(&ui), down);
+    advance_reveal(&mut ui, 2, 8);
+    let live = width(&ui);
+    assert!(live > down && live < 170.0);
+    let point = [start[0] + 12.0, start[1]];
+    assert!(ui.motion(start, point));
+    ui.layout();
+    assert!(
+        (width(&ui) - live - 12.0).abs() < 0.01,
+        "{live} -> {}",
+        width(&ui)
+    );
+    let end = [point[0] - 4.0, point[1]];
+    assert!(ui.motion(point, end));
+    ui.layout();
+    assert!((width(&ui) - live - 8.0).abs() < 0.01);
+    assert!(ui.pointer(PointerButton::Primary, end, false));
+}
+
+#[test]
+fn split_early_ratio_drag_tracks_the_clip_before_the_expanded_minimum() {
+    let source = PIXEL_RAIL
+        .replace("step: 8", "step: 0.05, reveal_duration: 180ms")
+        .replace(".pixels", ".ratio")
+        .replace("reset_size: 120", "reset_ratio: 0.5");
+    let mut ui = Surface::tagged(
+        &source,
+        &[("expanded_width", 0.5.into()), ("collapsed", true.into())],
+    );
+    ui.update("collapsed", false);
+    advance_reveal(&mut ui, 1, 16);
+    let start = ui.center("handle");
+    let first = ui.node("navigation");
+    let live = ui.tree.bounds(first).unwrap().width;
+    assert!((48.0..78.0).contains(&live));
+    assert!(ui.pointer(PointerButton::Primary, start, true));
+    let mut prev = start;
+    for dx in [12., 20., 70.] {
+        let point = [start[0] + dx, start[1]];
+        assert!(ui.motion(prev, point));
+        ui.layout();
+        let width = ui.tree.bounds(first).unwrap().width;
+        assert!((width - live - dx).abs() < 0.01, "{width} vs {live} + {dx}");
+        prev = point;
+    }
+    assert!(ui.pointer(PointerButton::Primary, prev, false));
+}
+
+#[test]
+fn split_arrow_and_host_resizes_to_minimum_are_immediate() {
+    let source = PIXEL_RAIL.replace("step: 8", "step: 8, reveal_duration: 180ms");
+    let mut ui = Surface::tagged(
+        &source,
+        &[
+            ("expanded_width", 150.0.into()),
+            ("collapsed", false.into()),
+        ],
+    );
+    let first = ui.node("navigation");
+    ui.update("expanded_width", 90.0);
+    assert_eq!(ui.tree.bounds(first).unwrap().width, 90.0);
+    ui.update("expanded_width", 98.0);
+    assert_eq!(ui.tree.bounds(first).unwrap().width, 98.0);
+    ui.focus("handle");
+    assert!(ui.key(KeyCode::Arrow(NavDirection::Left), Modifiers::default()));
+    ui.layout();
+    assert_eq!(ui.tree.bounds(first).unwrap().width, 90.0);
+    assert_eq!(ui.tree.reveal_natural_extent(first, 0), None);
+}
+
+#[test]
+fn split_enter_reveals_but_arrow_steps_stay_immediate() {
+    let source = SPLIT.replace(
+        "default_value: 0.5",
+        "default_value: 0.5, reveal_duration: 180ms",
+    );
+    let mut ui = Surface::new(&source, &[]);
+    ui.focus("spindle");
+    let first = ui.node("bay-west");
+    let width = |ui: &Surface| ui.tree.bounds(first).unwrap().width;
+    assert!(ui.key(KeyCode::Enter, Modifiers::default()));
+    ui.layout();
+    assert_eq!(width(&ui), 150.0);
+    advance_reveal(&mut ui, 1, 48);
+    assert!((90.01..149.99).contains(&width(&ui)));
+    assert!(ui.tree.bounds(ui.node("bay-east")).unwrap().width <= 210.0);
+    advance_reveal(&mut ui, 2, 1000);
+    for (direction, expected) in [(NavDirection::Right, 105.), (NavDirection::Left, 90.)] {
+        assert!(ui.key(KeyCode::Arrow(direction), Modifiers::default()));
+        ui.layout();
+        assert_eq!(width(&ui), expected);
+        assert_eq!(ui.tree.reveal_natural_extent(first, 0), None);
+    }
+}
+
+#[test]
+fn horizontal_disclosure_interactive_rail_and_surface_contrast() {
+    let source = r#"@fret(1)
+extern readonly collapsed: Bool
+export component Orrery() {
+    row(w: 320px, h: 90px) {
+        collapsible(display: .contents, orientation: .horizontal, open: !collapsed, collapsed_extent: 48dp, reveal_duration: 180ms) {
+            frame(display: .none) @wire(headless::Collapsible::Trigger)
+            col(key: "navigation", w: collapsed ? 48dp : 240dp, h: 90px) @wire(headless::Collapsible::Content) {
+                row(key: "icon", w: 16dp, h: 16dp)
+            }
+        }
+    }
+}
+"#;
+    let mut ui = Surface::tagged(source, &[("collapsed", false.into())]);
+    let first = ui.node("navigation");
+    ui.update("collapsed", true);
+    advance_reveal(&mut ui, 1, 64);
+    assert_eq!(ui.tree.reveal_natural_extent(first, 0), Some(240.0));
+    advance_reveal(&mut ui, 2, 1000);
+    assert_eq!(ui.tree.bounds(first).unwrap().width, 48.0);
+    assert!(ui.tree.is_available(ui.node("icon")));
+    ui.update("collapsed", false);
+    assert_eq!(ui.tree.bounds(first).unwrap().width, 48.0);
+    advance_reveal(&mut ui, 3, 32);
+    assert!((48.01..239.99).contains(&ui.tree.bounds(first).unwrap().width));
+    let mut env =
+        fret_data::SurfaceEnvironment::new(ViewportMetrics::new([320.0, 220.0]), 1.0, 1.0);
+    env.high_contrast = true;
+    ui.store
+        .set_surface_environment(&ui.tree, ui.mount.root(), env);
+    advance_reveal(&mut ui, 4, 0);
+    assert_eq!(ui.tree.bounds(first).unwrap().width, 240.0);
+    let source = PIXEL_RAIL.replace("step: 8", "step: 8, reveal_duration: 180ms");
+    let mut ui = Surface::tagged(
+        &source,
+        &[
+            ("expanded_width", 150.0.into()),
+            ("collapsed", false.into()),
+        ],
+    );
+    ui.store
+        .set_surface_environment(&ui.tree, ui.mount.root(), env);
+    ui.update("collapsed", true);
+    assert_eq!(ui.tree.bounds(ui.node("navigation")).unwrap().width, 48.0);
 }

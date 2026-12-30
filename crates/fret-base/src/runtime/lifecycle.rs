@@ -31,7 +31,22 @@ impl Behavior {
                 }
                 let _ = runtime.configure_layer_parts(tree, store, mount, id);
             }
-            Behavior::Disclosure(_) if module_changed => runtime.retire_space_presses(tree, id),
+            Behavior::Choices(ref mut choices)
+                if control.spec.kind == crate::ControlKind::CheckboxGroup =>
+            {
+                choices.sync_group_glyphs(tree, mount, &control.parts);
+            }
+            Behavior::Disclosure(ref mut disclosure) => {
+                tree.watch_theme_contrast(root, false);
+                disclosure.env_high_contrast = crate::controls::surface_high_contrast(
+                    tree,
+                    store,
+                    presenting_root(tree, root),
+                );
+                if module_changed {
+                    runtime.retire_space_presses(tree, id);
+                }
+            }
             Behavior::Menus(ref mut menu) => {
                 // Delegated trigger children have no part binding to detach.
                 menu.trigger_keys
@@ -84,14 +99,13 @@ impl Behavior {
                 if let Err(index) = runtime.index.ranges.binary_search(&id) {
                     runtime.index.ranges.insert(index, id);
                 }
-                runtime.sync_range_parts(tree, id, mount);
+                runtime.sync_range_parts(tree, id, mount, store);
             }
             Behavior::SlotTransfer(_) => slot_transfer::SlotTransfer::reconcile(runtime, tree, id),
             Behavior::Sortable(_) => sortable::Sortable::reconcile(runtime, tree, id),
             Behavior::Collection(_) => runtime.configure_collection_parts(tree, store, mount, id),
             Behavior::TreeView(_) => runtime.reconcile_tree_view(tree, store, mount, id),
-            Behavior::Disclosure(_)
-            | Behavior::DragNumber(_)
+            Behavior::DragNumber(_)
             | Behavior::Choices(_)
             | Behavior::Form(_)
             | Behavior::Rating(_)

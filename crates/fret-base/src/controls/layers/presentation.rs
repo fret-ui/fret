@@ -1,3 +1,4 @@
+use crate::controls::surface_high_contrast;
 use fret_core::{
     CoreEditProposal, EditPhase, FocusMode,
     behaviors::{Layer, PlacementAdjustments, PlacementSize, PlacementTarget},
@@ -2051,14 +2052,6 @@ impl BaseRuntime {
             self.scratch.drawer_retreat = stack;
         }
     }
-}
-
-fn surface_high_contrast(tree: &UiTree, store: &DataStore, surface: NodeId) -> bool {
-    store
-        .surface_environment_path(tree.id(), surface, "$env.high-contrast")
-        .and_then(|path| store.get(path))
-        .and_then(UiValue::as_bool)
-        .unwrap_or(false)
 }
 
 fn apply_retreat_transform(
