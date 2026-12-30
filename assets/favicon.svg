@@ -1,11 +1,62 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <style>
-    path, rect { fill: #2563EB; }
-    @media (prefers-color-scheme: dark) {
-      path, rect { fill: #38BDF8; }
-    }
-  </style>
-  <path d="M27 18H98C102.2 18 104.8 22.6 102.5 26.2L95.2 38C93.8 40.2 91.4 41.5 88.8 41.5H24C21.8 41.5 20 39.7 20 37.5V25C20 21.1 23.1 18 27 18Z" />
-  <rect x="20" y="51" width="24" height="60" rx="5" />
-  <path d="M58 51H84C88.1 51 90.6 55.5 88.4 59L81.8 69.6C80.4 71.8 78 73 75.4 73H58C55.2 73 53 70.8 53 68V56C53 53.2 55.2 51 58 51Z" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <clipPath id="fret-fav-clip">
+      <path d="M28 46 A32 32 0 0 1 60 14 H90 A13 13 0 0 1 90 40 H54 V53 H73 A13 13 0 0 1 73 79 H54 V101 A13 13 0 0 1 28 101 Z" />
+    </clipPath>
+    <linearGradient id="fret-fav-spine" x1="41" y1="42" x2="41" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#316FF0" />
+      <stop offset="100%" stop-color="#2149B8" />
+    </linearGradient>
+    <linearGradient id="fret-fav-arch" x1="28" y1="44" x2="96" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#69F0EA" />
+      <stop offset="36%" stop-color="#4AD6F7" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="fret-fav-top-inner" x1="41" y1="46" x2="92" y2="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2C7ED6" />
+      <stop offset="46%" stop-color="#3EA8EE" />
+      <stop offset="100%" stop-color="#38B8F6" />
+    </linearGradient>
+    <linearGradient id="fret-fav-top-arm" x1="54" y1="14" x2="103" y2="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#46C7FB" />
+      <stop offset="100%" stop-color="#34B3F5" />
+    </linearGradient>
+    <linearGradient id="fret-fav-mid-fold" x1="28" y1="42" x2="54" y2="79" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1B48BA" />
+      <stop offset="100%" stop-color="#2760DA" />
+    </linearGradient>
+    <linearGradient id="fret-fav-mid-inner" x1="41" y1="40" x2="54" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#245FD0" />
+      <stop offset="100%" stop-color="#42AEF7" />
+    </linearGradient>
+    <linearGradient id="fret-fav-mid-arm" x1="54" y1="53" x2="84" y2="79" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#44C4FA" />
+      <stop offset="100%" stop-color="#286DF0" />
+    </linearGradient>
+    <linearGradient id="fret-fav-mid-sheen" x1="54" y1="54" x2="82" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6BDAFC" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#44C4FA" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="fret-fav-top-fade" x1="54" y1="40" x2="54" y2="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#143796" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#143796" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="fret-fav-vert-fold" x1="54" y1="27" x2="60" y2="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#143796" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#143796" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#fret-fav-clip)">
+    <rect x="26" y="38" width="32" height="78" fill="url(#fret-fav-spine)" />
+    <path d="M26 54 V12 H106 V42 H54 V54 Z" fill="url(#fret-fav-arch)" />
+    <path d="M41 53 V46 A19 19 0 0 1 60 27 H106 V41 H41 Z" fill="url(#fret-fav-top-inner)" />
+    <path d="M54 40 V26 A12 12 0 0 1 66 14 H106 V40 Z" fill="url(#fret-fav-top-arm)" />
+    <rect x="54" y="14" width="6" height="26" fill="url(#fret-fav-vert-fold)" />
+    <rect x="41" y="26" width="65" height="14" fill="url(#fret-fav-top-fade)" />
+    <path d="M28 53 A13 13 0 0 1 41 40 H54 V79 A26 26 0 0 1 28 53 Z" fill="url(#fret-fav-mid-fold)" />
+    <path d="M41 40 H54 V66 A13 13 0 0 1 41 53 Z" fill="url(#fret-fav-mid-inner)" />
+    <rect x="54" y="53" width="36" height="26" fill="url(#fret-fav-mid-arm)" />
+    <rect x="54" y="53" width="32" height="13" fill="url(#fret-fav-mid-sheen)" />
+  </g>
 </svg>
