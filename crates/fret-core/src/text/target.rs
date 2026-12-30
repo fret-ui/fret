@@ -333,7 +333,7 @@ impl PreeditClause {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MarkedRange {
     range: Utf16Range,
-    clauses: Vec<PreeditClause>,
+    clauses: std::sync::Arc<[PreeditClause]>,
     clipped_start_byte: Option<usize>,
     leading_cr: bool,
     trailing_lf: bool,
@@ -344,7 +344,7 @@ impl MarkedRange {
     pub fn new(range: Utf16Range, clauses: Vec<PreeditClause>) -> Self {
         Self {
             range,
-            clauses,
+            clauses: clauses.into(),
             clipped_start_byte: None,
             leading_cr: false,
             trailing_lf: false,
@@ -398,7 +398,7 @@ pub enum TextCompositionState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PublicTextInputProjection {
     stamp: TextInputStamp,
-    text: String,
+    text: std::sync::Arc<str>,
     window_origin_utf16: usize,
     selection_bytes: [usize; 2],
     selection_utf16: [usize; 2],
@@ -477,7 +477,7 @@ impl PublicTextInputProjection {
         });
         Ok(Self {
             stamp,
-            text,
+            text: text.into(),
             window_origin_utf16,
             selection_bytes,
             selection_utf16: [a?, b?],
@@ -559,6 +559,13 @@ impl PublicTextInputProjection {
             self.window_origin_utf16 + local.start,
             self.window_origin_utf16 + local.end,
         ))
+    }
+
+    /// Restamp prepared geometry without replacing the validated text window.
+    #[must_use]
+    pub fn with_geometry_stamp(mut self, geometry: TextGeometryStamp) -> Self {
+        self.stamp.geometry = geometry;
+        self
     }
 
     /// Sets surface rectangles and clipping status.
@@ -983,6 +990,8 @@ impl TextInputStatus {
 
 /// Editor-owned bidirectional input. Protected targets must refuse text queries.
 pub trait TextInputTarget {
+    /// Settle deferred changes after all dependent native requests have run.
+    fn finish_input_batch(&mut self) {}
     /// Targets returning `Pending` keep this true until they publish the host decision,
     /// including rejection with an unchanged document revision.
     fn has_pending_input(&self) -> bool {

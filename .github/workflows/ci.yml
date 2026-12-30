@@ -199,7 +199,7 @@ jobs:
           cargo check --locked --target wasm32-unknown-unknown -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-wgpu -p fret-a11y -p fret-driver
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --features vello
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --example embedded_3d_sandbox
-          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-datetime -p fret-dockspace -p fret-dopesheet -p fret-editor -p fret-editor-core -p fret-rich-doc -p fret-editor-ai -p fret-editor-diff -p fret-editor-lsp -p fret-game -p fret-graph -p fret-table -p fret-timeline -p fret-grid -p fret-fluent -p fret-tooling -p fret-ui-assets
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-datetime -p fret-dockspace -p fret-dopesheet -p fret-editor -p fret-editor-core -p fret-rich-doc -p fret-rich-editor -p fret-editor-ai -p fret-editor-diff -p fret-editor-lsp -p fret-game -p fret-graph -p fret-table -p fret-timeline -p fret-grid -p fret-fluent -p fret-tooling -p fret-ui-assets
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-diff --features editor-view
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-rich-doc --no-default-features
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-ai --no-default-features
@@ -310,6 +310,7 @@ jobs:
           args=(--locked --config "$config" --target-dir "$RUNNER_TEMP/stack-target")
           cargo test "${args[@]}" --manifest-path kits/Cargo.toml -p fret-editor-core --lib traversal_stack_and_allocations
           cargo test "${args[@]}" --manifest-path kits/Cargo.toml -p fret-rich-doc traversal_and_mutation_fit_one_mib_stack
+          cargo test "${args[@]}" --manifest-path kits/Cargo.toml -p fret-rich-editor --test virtual_scroll_and_alloc rich_editor_fits_one_mib_stack
           cargo test "${args[@]}" --manifest-path kits/Cargo.toml -p fret-editor --test live_editor_surface editor_fits_one_mib_stack
           cargo test "${args[@]}" -p fret-compiler --test integration compiler_ratchets::adversarial_nesting_fits_one_mib_stack
           cargo test "${args[@]}" -p fret-compiler --test integration compiler_ratchets::compiler_does_not_depend_on_stack_outlining
@@ -500,6 +501,11 @@ jobs:
           FRET_PEEK_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
           FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
         run: cargo test --locked -p fret-host --features gpu-tests --test inline_peek
+
+      - name: Compare rich editing on CPU and GPU
+        env:
+          FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
+        run: cargo test --locked --manifest-path kits/Cargo.toml -p fret-rich-editor --features gpu-tests --test extensions_and_visuals gpu_rich_editor_parity
 
       - name: Compare sticky scroll scenes on CPU and GPU
         env:

@@ -86,6 +86,13 @@ impl ActivePreedit {
         }
     }
 
+    /// Keep the anchor at the high end and the focus at the low end.
+    #[must_use]
+    pub fn with_reversed_selection(mut self, reversed: bool) -> Self {
+        self.reversed = reversed;
+        self
+    }
+
     /// Binds this composition to a half-open range in the original document.
     #[must_use]
     pub fn with_replace_range(mut self, range: Range<usize>) -> Self {
@@ -118,12 +125,19 @@ impl ActivePreedit {
     // A synthesized hard break has two visual stops. The neighboring paragraph
     // owns the stop outside the shaped splice, even when the splice is empty.
     pub(crate) fn adjacent_stop(&self, rope: &Rope) -> Option<(usize, crate::VisualAffinity)> {
-        let raw = self.display_range(rope);
         let focus = if self.reversed {
             self.cursor_utf8.start
         } else {
             self.cursor_utf8.end
         };
+        self.adjacent_stop_at(rope, focus)
+    }
+    pub(crate) fn adjacent_stop_at(
+        &self,
+        rope: &Rope,
+        focus: usize,
+    ) -> Option<(usize, crate::VisualAffinity)> {
+        let raw = self.display_range(rope);
         let range = self.replace_range();
         if focus < raw.start {
             Some((range.start - 1, crate::VisualAffinity::Upstream))
@@ -315,8 +329,15 @@ impl<'a> WindowedImeRequest<'a> {
             if comp.text.len() <= budget {
                 (Some(range), comp.text.as_str(), cursor, false, 0)
             } else {
-                let (clip_range, rel_cur) =
-                    clip_str_around_cursor(&comp.text, cursor, comp.reversed, budget);
+                let directed = if comp.reversed {
+                    [cursor.end, cursor.start]
+                } else {
+                    [cursor.start, cursor.end]
+                };
+                let clip_range = clipped_preedit_range(&comp.text, directed, budget);
+                let local =
+                    |at: usize| at.clamp(clip_range.start, clip_range.end) - clip_range.start;
+                let rel_cur = local(cursor.start)..local(cursor.end);
                 (
                     Some(range),
                     &comp.text[clip_range.clone()],
@@ -334,7 +355,16 @@ impl<'a> WindowedImeRequest<'a> {
         // Budget only visible bytes. A large hidden selection must not consume the
         // surrounding-text allowance or force a proportional String allocation.
 
-        let window_rope_bytes = if let Some(r) = &replacement
+        // Only a true edge of the mark is contiguous with committed text.
+        let window_rope_bytes = if preedit_clipped {
+            let mut r = replacement.clone().unwrap();
+            if preedit_clip_start == 0 {
+                r.start = rope.snap_grapheme_ceil(r.start.saturating_sub(rope_budget));
+            } else if preedit_clip_start + preedit_len == preedit.unwrap().text.len() {
+                r.end = rope.snap_grapheme_floor(doc_len.min(r.end.saturating_add(rope_budget)));
+            }
+            r
+        } else if let Some(r) = &replacement
             && !r.is_empty()
         {
             let after = doc_len - r.end;
@@ -421,25 +451,16 @@ impl WindowedImeSnapshot {
         let (anchor_win, focus_win) = if let Some(ref p_range) = preedit_window_bytes {
             let a = p_range.start + clipped_cursor.start.min(p_range.end - p_range.start);
             let f = p_range.start + clipped_cursor.end.min(p_range.end - p_range.start);
-            // Segment the assembled window: the splice can join two clusters
-            // even when both endpoints were valid in their source strings.
-            let start = fret_core::text::grapheme_floor(
+            let [anchor, focus] = normalize_splice_selection(
                 &window_text,
-                splice_boundary(&window_text, a, p_range),
+                p_range.clone(),
+                if preedit.is_some_and(|p| p.reversed) {
+                    [f, a]
+                } else {
+                    [a, f]
+                },
             );
-            let end = if a == f {
-                start
-            } else {
-                fret_core::text::grapheme_ceil(
-                    &window_text,
-                    splice_boundary(&window_text, f, p_range),
-                )
-            };
-            if preedit.is_some_and(|p| p.reversed) {
-                (Some(end), Some(start))
-            } else {
-                (Some(start), Some(end))
-            }
+            (Some(anchor), Some(focus))
         } else {
             let map = |byte| {
                 (window_rope_bytes.start..=window_rope_bytes.end)
@@ -509,7 +530,20 @@ impl WindowedImeSnapshot {
         self.preedit_replace_rope_bytes.clone()
     }
 
-    pub(crate) fn preedit_clip_start(&self) -> usize {
+    /// Map a window byte to the full display, accounting for omitted mark bytes.
+    pub fn window_to_display_byte(&self, byte: usize) -> Option<usize> {
+        if !self.window_text.is_char_boundary(byte) {
+            return None;
+        }
+        Some(self.window_rope_bytes.start + self.preedit_clip_start + byte)
+    }
+    /// Inverse for represented display stops. Omitted preedit bytes have no coordinate.
+    pub fn display_to_window_byte(&self, byte: usize) -> Option<usize> {
+        let local = byte.checked_sub(self.window_rope_bytes.start + self.preedit_clip_start)?;
+        self.window_text.is_char_boundary(local).then_some(local)
+    }
+    /// Byte offset of the retained fragment in the full preedit.
+    pub fn preedit_clip_start(&self) -> usize {
         self.preedit_clip_start
     }
 
@@ -928,18 +962,22 @@ fn append_rope_slice_safe(rope: &Rope, range: Range<usize>, out: &mut String) {
     }
 }
 
-fn clip_str_around_cursor(
+/// Contiguous grapheme-aligned fragment around the directed focus, in bytes.
+pub fn clipped_preedit_range(
     text: &str,
-    cursor: Range<usize>,
-    reversed: bool,
+    [anchor, focus]: [usize; 2],
     budget: usize,
-) -> (Range<usize>, Range<usize>) {
+) -> Range<usize> {
+    let focus = fret_core::text::grapheme_floor(text, focus.min(text.len()));
+    let anchor = anchor.min(text.len());
     if budget == 0 || text.is_empty() {
-        return (0..0, 0..0);
+        return focus..focus;
     }
-    let focus = if reversed { cursor.start } else { cursor.end }.min(text.len());
     let half = budget / 2;
-    let raw_start = focus.saturating_sub(half);
+    let mut raw_start = focus.saturating_sub(half);
+    if anchor.abs_diff(focus) <= budget {
+        raw_start = raw_start.clamp(anchor.max(focus).saturating_sub(budget), anchor.min(focus));
+    }
     let raw_end = raw_start.saturating_add(budget).min(text.len());
     let raw_start = raw_end.saturating_sub(budget);
     let mut start = fret_core::text::grapheme_ceil(text, raw_start);
@@ -951,12 +989,10 @@ fn clip_str_around_cursor(
             start = g_start;
             end = g_end;
         } else {
-            return (0..0, 0..0);
+            return g_start..g_start;
         }
     }
-    let rel_s = cursor.start.clamp(start, end) - start;
-    let rel_e = cursor.end.clamp(start, end) - start;
-    (start..end, rel_s..rel_e.max(rel_s))
+    start..end
 }
 
 /// Computes a bounded `Rope` byte range `<= budget` that prioritizes covering `primary_selection`
@@ -1020,6 +1056,22 @@ pub(crate) fn compute_bounded_window_bytes(
     }
     debug_assert!(end - start <= budget);
     start..end
+}
+
+/// Snap directed UTF-8 endpoints on the assembled display text. A synthesized
+/// CRLF belongs to the outside edge of the splice, including an empty splice.
+pub fn normalize_splice_selection(
+    text: &str,
+    splice: Range<usize>,
+    [a, b]: [usize; 2],
+) -> [usize; 2] {
+    let start = fret_core::text::grapheme_floor(text, splice_boundary(text, a.min(b), &splice));
+    let end = if a == b {
+        start
+    } else {
+        fret_core::text::grapheme_ceil(text, splice_boundary(text, a.max(b), &splice))
+    };
+    if a > b { [end, start] } else { [start, end] }
 }
 
 fn splice_boundary(text: &str, byte: usize, splice: &Range<usize>) -> usize {

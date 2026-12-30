@@ -548,6 +548,17 @@ impl DocState {
             _ => VisibleRowLoc::VirtualRow(row),
         })
     }
+    /// Contiguous virtual rows occupied by a subtree, excluding folded descendants.
+    pub fn visible_subtree_rows(&self, id: RichBlockId) -> Result<Range<usize>> {
+        let (before, hidden) = self.preceding(id)?;
+        let start = before.visible_rows as usize;
+        let len = if hidden {
+            0
+        } else {
+            self.block_by_id(id)?.summary()?.visible_rows as usize
+        };
+        Ok(start..start + len)
+    }
     /// Native projection bound to this exact snapshot.
     pub fn native_text(&self) -> NativeTextProjection<'_> {
         NativeTextProjection(self)

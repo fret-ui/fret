@@ -27,7 +27,7 @@ WASM_CHECKS = (
     (*CHECK, *WASM, "-p", "fret-wgpu", "--features", "vello"),
     (*CHECK, *WASM, "-p", "fret-wgpu", "--example", "embedded_3d_sandbox"),
     (*CHECK, *KITS, *WASM, "-p", "fret-datetime", "-p", "fret-dockspace", "-p", "fret-dopesheet", "-p", "fret-editor",
-     "-p", "fret-editor-core", "-p", "fret-rich-doc", "-p", "fret-editor-ai", "-p", "fret-editor-diff", "-p", "fret-editor-lsp",
+     "-p", "fret-editor-core", "-p", "fret-rich-doc", "-p", "fret-rich-editor", "-p", "fret-editor-ai", "-p", "fret-editor-diff", "-p", "fret-editor-lsp",
      "-p", "fret-game", "-p", "fret-graph",
      "-p", "fret-table", "-p", "fret-timeline", "-p", "fret-grid", "-p", "fret-fluent", "-p", "fret-tooling",
      "-p", "fret-ui-assets"),
@@ -55,6 +55,8 @@ LINT_CHECKS = (
 )
 
 GPU_CHECKS = (
+    (*TEST, *KITS, "-p", "fret-rich-editor", "--features", "gpu-tests",
+     "--test", "extensions_and_visuals", "gpu_rich_editor_parity"),
     (*TEST, "-p", "fret-wgpu", "--test", "pixel_tests"),
     (*TEST, "-p", "fret-wgpu", "--features", "vello", "--test", "vello_layer"),
     (*TEST, "-p", "fret-driver", "--lib"),

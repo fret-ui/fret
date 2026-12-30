@@ -986,6 +986,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-rich-editor"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "fret-a11y",
+ "fret-core",
+ "fret-cpu",
+ "fret-editor",
+ "fret-render",
+ "fret-rich-doc",
+ "fret-test",
+ "png",
+]
+
+[[package]]
 name = "fret-syntax"
 version = "0.1.0"
 

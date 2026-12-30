@@ -708,6 +708,23 @@ mod tests {
     }
 
     #[test]
+    fn rich_editor_dependent_explicit_range_is_dropped_and_implicit_finalizer_commits() {
+        for explicit in [true, false] {
+            let (mut ui, mut text, mut app) = super::super::ime_session_tests::rich_editor();
+            let count = round_trip(&mut ui, &mut app, &mut text, |shadow| {
+                assert!(shadow.set_marked_text("ni".into(), 2..2, Some(0..2), vec![]));
+                assert!(shadow.insert_text("你".into(), explicit.then_some(0..2)));
+            });
+            assert_eq!(count, if explicit { 1 } else { 2 });
+            assert_eq!(app.0.is_composing(), explicit);
+            assert_eq!(
+                app.0.state().editable_at(0).unwrap().text(),
+                if explicit { "abtail" } else { "你tail" }
+            );
+        }
+    }
+
+    #[test]
     fn clipped_mark_never_projects_an_explicit_range_onto_adjacent_text() {
         for cursor in [0, 2] {
             let (mut ui, mut text, mut app, _) = super::super::ime_session_tests::linked_editor(0);
@@ -717,16 +734,13 @@ mod tests {
             app.sync_custom_ime(SurfaceId::ROOT, &mut ui, &mut text);
             let count = round_trip(&mut ui, &mut app, &mut text, |s| {
                 assert!(s.set_marked_text("你好".into(), cursor..cursor, None, vec![]));
-                // The second native unit names a character in the preedit. In the
-                // four-byte projection it names the adjacent committed separator.
+                // A clipped projection must never alias the second native unit
+                // to the adjacent committed separator.
                 assert!(s.insert_text("Z".into(), Some(1..2)));
             });
             assert_eq!(count, 1);
             let p = ui.custom_ime().unwrap();
-            assert_eq!(
-                p.surrounding_text(),
-                if cursor == 0 { "你|" } else { "好|" }
-            );
+            assert_eq!(p.surrounding_text(), if cursor == 0 { "你" } else { "好|" });
             assert!(p.is_composing());
             assert_eq!(app.0.rope(), "x|x");
         }
@@ -765,11 +779,18 @@ mod tests {
                 assert!(matches!(shadow.front_event(), Some(E::UnmarkText { .. })));
             } else {
                 assert!(shadow.cancel());
-                assert_eq!(shadow.substring(0..2).as_deref(), Some("x|"));
+                // The shadow can undo only the contiguous excerpt. The editor
+                // restores the adjacent separator on authoritative republication.
+                assert_eq!(shadow.substring(0..1).as_deref(), Some("x"));
+                assert!(shadow.substring(0..2).is_none());
                 assert_eq!(shadow.selection(), Some([0, 1]));
             }
             assert_eq!(drain(&mut ui, &mut app, &mut text, &mut p, &mut shadow), 1);
             assert_eq!(app.0.rope(), if empty_mark { "你好|你好" } else { "x|x" });
+            if !empty_mark {
+                assert_eq!(ui.custom_ime().unwrap().surrounding_text(), "x|x");
+                assert_eq!(shadow.substring(0..2).as_deref(), Some("x|"));
+            }
         }
     }
 

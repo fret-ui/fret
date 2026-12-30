@@ -70,7 +70,8 @@ impl EditorView {
     }
     pub(super) fn refresh_language(&mut self) {
         self.start_syntax();
-        if self.rope.line_count() <= 4096
+        if !self.config.deferred_syntax
+            && self.rope.line_count() <= 4096
             && self.rope.len_bytes() <= 256 * 1024
             && self.rope.max_line_bytes() <= EXACT_WRAP_CEILING_BYTES
         {

@@ -34,46 +34,99 @@ impl DocSlice {
         }
     }
 }
-// A splice can form a new grapheme spanning the original insertion gap.
-fn snap_valid_boundary_floor(node: &BlockNode, offset: usize) -> usize {
-    let offset = offset.min(node.end());
-    if node.boundary(offset) {
-        return offset;
-    }
-    let content = match &node.body {
-        Body::Code(rope) => return rope.snap_grapheme_floor(offset),
-        Body::Inline(content) => content,
-    };
-    // UAX #29 can group a sentinel with adjacent combining marks. Its
-    // trailing edge remains a legal stop inside that cluster.
-    match content.storage() {
-        BlockText::Compact(text) => {
-            let end = text.floor_char_boundary(offset);
-            let floor = text
-                .grapheme_indices(true)
-                .take_while(|(i, _)| *i <= end)
-                .last()
-                .map_or(0, |(i, _)| i);
-            text[floor..end]
-                .rfind(OBJECT)
-                .map_or(floor, |i| floor + i + OBJECT.len_utf8())
+impl BlockNode {
+    /// Nearest editable stop at or before a byte offset. Both object edges
+    /// are hard stops even when UAX #29 groups the sentinel with its neighbors.
+    pub fn snap_editable_offset(&self, offset: usize) -> usize {
+        let at = offset.min(self.end());
+        if self.kind.atomic() {
+            return at;
         }
-        BlockText::Rope(rope) => {
-            let floor = rope.snap_grapheme_floor(offset);
-            let mut stop = floor;
-            if !content.objects().is_empty()
-                && let Ok(chunks) = rope.chunks_in(floor..rope.snap_boundary_floor(offset))
-            {
+        let content = match &self.body {
+            Body::Code(r) => return r.snap_grapheme_floor(at),
+            Body::Inline(c) => c,
+        };
+        match content.storage() {
+            BlockText::Compact(t) => {
+                let end = t.floor_char_boundary(at);
+                if end == t.len() {
+                    return end;
+                }
+                let start = t[..end].rfind(OBJECT).map_or(0, |i| i + OBJECT.len_utf8());
+                let segment = t[start..].split(OBJECT).next().unwrap();
+                if start + segment.len() == end {
+                    return end;
+                }
+                start
+                    + segment
+                        .grapheme_indices(true)
+                        .take_while(|(i, _)| start + i <= end)
+                        .last()
+                        .map_or(0, |(i, _)| i)
+            }
+            BlockText::Rope(r) => {
+                let end = r.snap_boundary_floor(at);
+                if r.char_at(end) == Some(OBJECT) {
+                    return end;
+                }
+                let floor = r.snap_grapheme_floor(end);
+                if content.objects().is_empty() {
+                    return floor;
+                }
                 let mut base = floor;
-                for chunk in chunks {
-                    if let Some(i) = chunk.rfind(OBJECT) {
-                        stop = base + i + OBJECT.len_utf8();
+                for chunk in r.chunks_in(floor..end).unwrap() {
+                    if let Some(i) = chunk.find(OBJECT) {
+                        return base + i + OBJECT.len_utf8();
                     }
                     base += chunk.len();
                 }
+                floor
             }
-            stop
         }
+    }
+    /// Previous editable stop, saturating at the beginning of the block.
+    pub fn prev_editable_offset(&self, offset: usize) -> usize {
+        self.snap_editable_offset(offset.saturating_sub(1))
+    }
+    /// Next editable stop, saturating at the end of the block.
+    pub fn next_editable_offset(&self, offset: usize) -> usize {
+        if offset >= self.end() || self.kind.atomic() {
+            return self.end();
+        }
+        let at = self.snap_editable_offset(offset);
+        let r = match &self.body {
+            Body::Code(r) => return r.snap_grapheme_ceil(at + 1),
+            Body::Inline(c) => match c.storage() {
+                BlockText::Compact(t) => {
+                    let suffix = &t[at..];
+                    if suffix.starts_with(OBJECT) {
+                        return at + OBJECT.len_utf8();
+                    }
+                    return at
+                        + suffix
+                            .split(OBJECT)
+                            .next()
+                            .unwrap()
+                            .graphemes(true)
+                            .next()
+                            .unwrap()
+                            .len();
+                }
+                BlockText::Rope(r) => r,
+            },
+        };
+        if r.char_at(at) == Some(OBJECT) {
+            return at + OBJECT.len_utf8();
+        }
+        let end = r.snap_grapheme_ceil(at + 1);
+        let mut base = at;
+        for chunk in r.chunks_in(at..end).unwrap() {
+            if let Some(i) = chunk.find(OBJECT) {
+                return base + i;
+            }
+            base += chunk.len();
+        }
+        end
     }
 }
 impl DocState {
@@ -84,10 +137,7 @@ impl DocState {
         {
             return self.editable_gap(ParentId::Block(p.block), 0);
         }
-        Ok(DocPoint::new(
-            p.block,
-            snap_valid_boundary_floor(node, p.offset),
-        ))
+        Ok(DocPoint::new(p.block, node.snap_editable_offset(p.offset)))
     }
 }
 impl Candidate {
@@ -284,7 +334,11 @@ impl Candidate {
         }
         Ok(caret)
     }
-    fn replace(&mut self, selection: &DocSelection, slice: DocSlice) -> Result<DocPoint> {
+    pub(crate) fn replace(
+        &mut self,
+        selection: &DocSelection,
+        slice: DocSlice,
+    ) -> Result<DocPoint> {
         let slice = match slice {
             DocSlice::Blocks(b) if b.is_empty() => DocSlice::Inline(Arc::default()),
             other => other,

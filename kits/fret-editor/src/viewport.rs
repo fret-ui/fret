@@ -434,6 +434,21 @@ impl LineExtentIndex {
     pub fn measured(&self, line: usize) -> bool {
         self.rows.get(line).is_some_and(|e| e.measured)
     }
+    /// Visit only measured lines in a range, skipping uniform estimated gaps.
+    pub fn visit_measured(&self, range: Range<usize>, mut visit: impl FnMut(usize)) {
+        self.rows.visit(
+            |i, _| i < range.start,
+            |i, extent, _| {
+                if i >= range.end {
+                    return false;
+                }
+                if extent.measured {
+                    visit(i)
+                }
+                true
+            },
+        );
+    }
     pub(crate) fn set_exact(&mut self, line: usize, h: f64, measured: bool) -> f64 {
         if !(0.0 < h && h <= f64::from(f32::MAX)) {
             return 0.;

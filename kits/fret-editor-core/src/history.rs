@@ -152,7 +152,7 @@ fn estimate_entry_bytes(
     before_selection: &SelectionSet,
     after_selection: &SelectionSet,
 ) -> usize {
-    let change_bytes = changes.estimated_heap_bytes();
+    let change_bytes = changes.retained_bytes();
     let sel_bytes = (before_selection.len() + after_selection.len())
         * std::mem::size_of::<crate::selection::SelectionRange>();
     change_bytes + sel_bytes

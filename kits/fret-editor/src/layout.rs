@@ -52,13 +52,91 @@ pub(super) struct LayoutWork {
     pub standalone: Vec<(Rect, fret_render::Color)>,
     pub minimap: MinimapRenderer,
     paint: transform::PaintScratch,
-    clause_edges: Vec<(usize, usize, usize)>,
-    clause_spans: Vec<(Range<usize>, fret_core::text::TextDecorationStyle, f32)>,
+    underlines: ClauseResolver,
     #[cfg(test)]
     cluster_visits: usize,
     #[cfg(test)]
     chunk_builds: usize,
+}
+/// A disjoint UTF-8 span, underline style and logical stroke thickness.
+pub type PreeditUnderline = (Range<usize>, fret_core::text::TextDecorationStyle, f32);
+
+/// Resolve a complete marked string once for reuse during paint. Selected
+/// targets take priority, followed by the last supplied clause at each byte.
+pub fn preedit_underlines(
+    text: &str,
+    clauses: &[fret_core::text::PreeditClause],
+) -> Result<Vec<PreeditUnderline>, fret_core::text::TextInputError> {
+    let validated = target::validate_clauses(text, clauses)?;
+    let mut resolver = ClauseResolver::default();
+    resolver.resolve(0..text.len(), &validated, std::convert::identity);
+    Ok(resolver.clause_spans)
+}
+#[derive(Default)]
+struct ClauseResolver {
+    clause_edges: Vec<(usize, usize, usize)>,
+    clause_spans: Vec<PreeditUnderline>,
     active_clauses: std::collections::BinaryHeap<(bool, usize, usize)>,
+}
+impl ClauseResolver {
+    fn resolve(
+        &mut self,
+        whole: Range<usize>,
+        clauses: &[ValidatedClause],
+        project: impl Fn(Range<usize>) -> Range<usize>,
+    ) {
+        // Endpoints partition the mark. Selected targets win, then
+        // the last supplied clause. Uncovered ink stays solid.
+        let edges = &mut self.clause_edges;
+        let active = &mut self.active_clauses;
+        edges.clear();
+        active.clear();
+        self.clause_spans.clear();
+        edges.extend([(whole.start, 0, 0), (whole.end, 0, 0)]);
+        for (i, clause) in clauses.iter().enumerate() {
+            let r = project(clause.bytes.clone());
+            if !r.is_empty() {
+                edges.extend([(r.start, r.end, i), (r.end, 0, 0)]);
+            }
+        }
+        edges.sort_unstable();
+        for pair in edges.windows(2) {
+            let (start, end, i) = pair[0];
+            if end > start {
+                active.push((
+                    clauses[i].clause.style()
+                        == fret_core::text::PreeditClauseStyle::TargetSelected,
+                    i,
+                    end,
+                ));
+            }
+            let stop = pair[1].0;
+            if start == stop {
+                continue;
+            }
+            while active.peek().is_some_and(|c| c.2 <= start) {
+                active.pop();
+            }
+            let (style, thickness) = active.peek().map_or(
+                (fret_core::text::TextDecorationStyle::Solid, 1.),
+                |&(selected, i, _)| {
+                    (
+                        clauses[i].clause.underline(),
+                        if selected { 2. } else { 1. },
+                    )
+                },
+            );
+            if let Some((span, prev, weight)) = self.clause_spans.last_mut()
+                && *prev == style
+                && *weight == thickness
+                && span.end == start
+            {
+                span.end = stop;
+            } else {
+                self.clause_spans.push((start..stop, style, thickness));
+            }
+        }
+    }
 }
 // The last complete width remains authoritative until every intersecting slice is ready.
 struct WidthProgress {
@@ -121,61 +199,12 @@ impl LayoutWork {
         clauses: &[ValidatedClause],
     ) {
         let whole = map.preedit_ink(run.display.clone());
-        // Endpoints partition the mark. Selected targets win, then
-        // the last supplied clause. Uncovered ink stays solid.
-        let edges = &mut self.clause_edges;
-        let active = &mut self.active_clauses;
-        edges.clear();
-        active.clear();
-        self.clause_spans.clear();
-        edges.extend([(whole.start, 0, 0), (whole.end, 0, 0)]);
         let display =
             |byte: usize| map.preedit_display(run, byte.clamp(raw.start, raw.end) - raw.start);
-        for (i, clause) in clauses.iter().enumerate() {
-            let a = display(clause.bytes.start);
-            let b = display(clause.bytes.end);
-            if a < b {
-                let r = map.preedit_ink(a..b);
-                edges.extend([(r.start, r.end, i), (r.end, 0, 0)]);
-            }
-        }
-        edges.sort_unstable();
-        for pair in edges.windows(2) {
-            let (start, end, i) = pair[0];
-            if end > start {
-                active.push((
-                    clauses[i].clause.style()
-                        == fret_core::text::PreeditClauseStyle::TargetSelected,
-                    i,
-                    end,
-                ));
-            }
-            let stop = pair[1].0;
-            if start == stop {
-                continue;
-            }
-            while active.peek().is_some_and(|c| c.2 <= start) {
-                active.pop();
-            }
-            let (style, thickness) = active.peek().map_or(
-                (fret_core::text::TextDecorationStyle::Solid, 1.),
-                |&(selected, i, _)| {
-                    (
-                        clauses[i].clause.underline(),
-                        if selected { 2. } else { 1. },
-                    )
-                },
-            );
-            if let Some((span, prev, weight)) = self.clause_spans.last_mut()
-                && *prev == style
-                && *weight == thickness
-                && span.end == start
-            {
-                span.end = stop;
-            } else {
-                self.clause_spans.push((start..stop, style, thickness));
-            }
-        }
+        self.underlines.resolve(whole, clauses, |bytes| {
+            let (a, b) = (display(bytes.start), display(bytes.end));
+            if a < b { map.preedit_ink(a..b) } else { a..a }
+        });
     }
 
     // Both input streams are in logical order. Merge touching visual ink in
@@ -186,7 +215,7 @@ impl LayoutWork {
         color: fret_render::Color,
         out: &mut Vec<PreparedUnderline>,
     ) {
-        let mut spans = self.clause_spans.iter();
+        let mut spans = self.underlines.clause_spans.iter();
         let Some(mut span) = spans.next() else { return };
         let mut first = out.len();
         for run in &slot.mark_runs {

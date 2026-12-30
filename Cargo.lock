@@ -1464,6 +1464,8 @@ dependencies = [
  "fret-platform-macos",
  "fret-platform-windows",
  "fret-render",
+ "fret-rich-doc",
+ "fret-rich-editor",
  "fret-syntax",
  "fret-table",
  "fret-test",
@@ -1551,6 +1553,27 @@ dependencies = [
  "skrifa",
  "smallvec",
  "zeno",
+]
+
+[[package]]
+name = "fret-rich-doc"
+version = "0.1.0"
+dependencies = [
+ "fret-editor-core",
+ "smallvec",
+ "smol_str",
+ "thiserror 2.0.24",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "fret-rich-editor"
+version = "0.1.0"
+dependencies = [
+ "fret-core",
+ "fret-editor",
+ "fret-render",
+ "fret-rich-doc",
 ]
 
 [[package]]

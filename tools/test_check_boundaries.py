@@ -2499,6 +2499,23 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertIn("forbidden headless dependency: parley", stderr)
         self.assertEqual({"--no-default-features" in c for c in commands if root in c}, {True, False})
 
+    def test_rich_editor_isolation(self):
+        root = "fret-rich-editor"
+        self.assertEqual(check_boundaries.KIT_DEPS[root], {"fret-rich-doc", "fret-editor", "fret-core", "fret-render"})
+        for name in ("fret-editor", "fret-rich-doc", "fret-render", "fret-core", "fret-base", "fret-data",
+                     "fret-loader", "fret-compiler", "fret-host", "fret-wgpu", "fret-cpu", "fret-editor-treesitter",
+                     "fret-platform-linux", "winit"):
+            with self.subTest(name=name):
+                tree = f"0 {root} v1\n1 helper v1\n2 {name} v1\n"
+                status, _, stderr, _ = self.report(trees={(root, "all", "normal,build"): tree})
+                self.assertEqual(status, int(name not in check_boundaries.KIT_DEPS[root]), stderr)
+        path = check_boundaries.ROOT / "kits/fret-rich-editor/src/lib.rs"
+        for code, count in (("fn paint() {}", 0), ("fn paint() { UiTree::new(); }", 1), ("struct TsfEdit;", 1)):
+            errors = []
+            check_boundaries.check_runtime_sources({path: code}, errors)
+            check_boundaries.check_host_ime_sources({path: code}, errors)
+            self.assertEqual(len(errors), count, errors)
+
     def test_rich_document_headless_features(self):
         root = "fret-rich-doc"
         self.assertEqual(check_boundaries.KIT_DEPS[root], {"fret-editor-core"})
@@ -3086,7 +3103,7 @@ class BoundaryReportTests(unittest.TestCase):
         }, {
             *(('Cargo.toml', root) for root in ('fret-data', 'fret-base', 'fret-driver', 'fret-devtools', 'fret-inspector')),
             *(('kits/Cargo.toml', root) for root in ('fret-fluent', 'fret-dockspace', 'fret-dopesheet', 'fret-grid', 'fret-table',
-                                                  'fret-datetime', 'fret-editor', 'fret-game', 'fret-graph', 'fret-timeline',
+                                                  'fret-datetime', 'fret-editor', 'fret-rich-editor', 'fret-game', 'fret-graph', 'fret-timeline',
                                                   'fret-ui-assets')),
             ("ffi/fret-ffi/Cargo.toml", "fret-ffi"),
         })
@@ -3598,6 +3615,15 @@ class BoundaryReportTests(unittest.TestCase):
         for expected in expected_substrings:
             self.assertTrue(any(expected in err for err in bad), f"missing {expected!r} in:\n" + "\n".join(bad))
         self.assertEqual(len(bad), len(expected_substrings), "\n".join(bad))
+
+    def test_rich_editor_gpu_check_matches_ci(self):
+        import shlex
+        import verify
+        workflow = (check_boundaries.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        commands = [tuple(shlex.split(line.split("run:", 1)[1])) for line in workflow.splitlines()
+                    if "run: cargo test" in line and "gpu_rich_editor_parity" in line]
+        self.assertEqual(len(commands), 1)
+        self.assertEqual([cmd for cmd in verify.GPU_CHECKS if "fret-rich-editor" in cmd], commands)
 
     def test_verify_wasm_kits_matches_ci_workflow(self):
         import verify as verify_tool

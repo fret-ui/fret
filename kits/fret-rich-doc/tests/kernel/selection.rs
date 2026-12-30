@@ -388,3 +388,33 @@ fn combined_object_cluster_keeps_its_hard_edge() {
         check_landing(d, a, b, "", prefix.len() + 3);
     }
 }
+
+#[test]
+fn editable_stops_match_across_inline_storage_and_native_validation() {
+    for prefix in [String::new(), "x".repeat(17000)] {
+        let mut rich = para("");
+        let base = prefix.len();
+        let tail = "\u{600}\u{fffc}\u{301}\r\n👩‍🚀";
+        rich.content = InlineContent::from_parts(
+            &format!("{prefix}{tail}"),
+            vec![(base + 2, InlineObject::default())],
+            vec![],
+        )
+        .unwrap();
+        let d = doc(vec![rich]);
+        let node = d.state().editable_at(0).unwrap();
+        let stops = [0, 2, 5, 7, 9, tail.len()];
+        for pair in stops.windows(2) {
+            let (a, b) = (base + pair[0], base + pair[1]);
+            assert_eq!(node.next_editable_offset(a), b);
+            assert_eq!(node.prev_editable_offset(b), a);
+            for i in a..b {
+                assert_eq!(node.snap_editable_offset(i), a);
+                assert_eq!(
+                    d.state().native_text().offsets(point(node.id(), i)).is_ok(),
+                    i == a
+                );
+            }
+        }
+    }
+}

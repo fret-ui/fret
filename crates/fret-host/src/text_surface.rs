@@ -47,6 +47,12 @@ impl ClipboardPort for ClipboardService {
     }
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) enum InputBatch {
+    Pending(TextTargetStamp),
+    Finishing(TextTargetStamp),
+}
+
 fn editor_control_keys(claim_tab: bool) -> ControlKeys {
     let base = ControlKeys::FOCUSED_KEYS_ONLY
         | ControlKeys::WHEEL
@@ -536,7 +542,11 @@ impl TextSurfaceHostBridge {
             return Ok(TextInputOutcome::Unchanged);
         }
         let expected = target.input_status().stamp();
-        target.apply_input(TextInputRequest::CancelComposition { expected })
+        let outcome = target.apply_input(TextInputRequest::CancelComposition { expected })?;
+        if !target.has_composition() {
+            target.finish_input_batch();
+        }
+        Ok(outcome)
     }
     pub fn sync_ime(
         &mut self,
@@ -544,6 +554,19 @@ impl TextSurfaceHostBridge {
         target: &mut (impl TextInputTarget + TextA11ySource),
         scroll: (f64, f64),
     ) {
+        let mut flushed_batch = false;
+        if let Some(InputBatch::Finishing(owner)) = ui.input_batch
+            && target.input_status().stamp().target == owner
+        {
+            ui.input_batch = None;
+            let before = target.input_status().stamp();
+            target.finish_input_batch();
+            if target.input_status().stamp() != before {
+                flushed_batch = true;
+                self.invalidate_geometry();
+                ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
+            }
+        }
         let Some(mut meta) = target.try_a11y_meta() else {
             ui.withdraw_custom_ime(self.node);
             self.invalidate_geometry();
@@ -572,6 +595,10 @@ impl TextSurfaceHostBridge {
                 {
                     return;
                 }
+                target.finish_input_batch();
+                // CancelComposition ran after the app's `prepare_frame`, so
+                // mark geometry stale unconditionally until the redraw settles.
+                flushed_batch = true;
                 self.epoch = self.epoch.wrapping_add(1);
                 self.invalidate_geometry();
                 ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
@@ -613,6 +640,8 @@ impl TextSurfaceHostBridge {
                 && target.has_composition()
             {
                 let _ = target.apply_input(TextInputRequest::CancelComposition { expected });
+                target.finish_input_batch();
+                ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
                 self.epoch = self.epoch.wrapping_add(1);
             }
             self.ime = None;
@@ -634,8 +663,8 @@ impl TextSurfaceHostBridge {
             snapshot.capture_geometry(target);
         }
         ui.set_custom_ime(Some(snapshot));
-        let needs_geometry =
-            cfg!(target_os = "macos") && !ui.tree.has_settled_surface_layout(ui.root);
+        let needs_geometry = flushed_batch
+            || (cfg!(target_os = "macos") && !ui.tree.has_settled_surface_layout(ui.root));
         self.ime = (!needs_geometry).then_some((meta, scroll));
     }
     pub fn paste(&self, clipboard: &mut impl ClipboardPort) -> ClipboardRead {
@@ -892,8 +921,12 @@ impl TextSurfaceHostBridge {
                     .custom_ime()
                     .filter(|p| p.node() == self.node && p.input_stamp().target == stamp.target)?;
                 let request = ime_request(snapshot, event)?;
+                let is_cancel = matches!(request, TextInputRequest::CancelComposition { .. });
                 response.consumed = true;
                 self.apply_input(target, request).ok()?;
+                if is_cancel && !target.has_composition() {
+                    target.finish_input_batch();
+                }
                 InputApplied
             }
             _ => return None,

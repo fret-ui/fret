@@ -1,5 +1,7 @@
 use super::*;
+mod rows;
 mod table;
+pub(crate) use rows::{compose_rows, row_delta};
 pub use table::TableMutation;
 
 /// Atomic document operation. All byte ranges refer to the current step's input.
@@ -140,8 +142,20 @@ pub struct Commit {
     pub(crate) inverse: InversePatch,
     pub(crate) mapping: Mapping,
     pub(crate) caret: Option<DocPoint>,
+    pub(crate) rows: Option<ChangeDesc>,
 }
 impl Commit {
+    /// Sparse replacements of visible rows in base and final coordinates.
+    /// Undo exchanges the two ranges. Unaffected rows preserve their identity.
+    pub fn row_changes(&self) -> Option<&ChangeDesc> {
+        self.rows.as_ref()
+    }
+
+    /// Distinct records created, edited or detached by this transition.
+    /// Surviving descendants of an intact move are excluded.
+    pub fn touched_blocks(&self) -> &[RichBlockId] {
+        &self.forward.touched
+    }
     /// Published state.
     pub fn state(&self) -> &Arc<DocState> {
         self.forward.target()
@@ -166,6 +180,7 @@ impl Commit {
 pub(crate) struct Candidate {
     pub state: DocState,
     pub mapping: Mapping,
+    rows: Option<ChangeDesc>,
     joins: Vec<JoinBoundary>,
     pub(crate) touched: Vec<RichBlockId>,
 }
@@ -177,6 +192,7 @@ impl Candidate {
         Self {
             state,
             mapping: Mapping::default(),
+            rows: None,
             joins: vec![],
             touched: vec![],
         }
@@ -205,6 +221,7 @@ impl Candidate {
                 joins: self.joins,
             },
             mapping: self.mapping,
+            rows: self.rows,
             caret,
         }
     }
@@ -291,7 +308,23 @@ impl Candidate {
         self.run(step, true)
     }
     pub(crate) fn run(&mut self, step: Step, public: bool) -> Result<()> {
-        self.execute(|candidate| candidate.apply_step(step, public))
+        let before = (!matches!(
+            step,
+            Step::ReplaceText(..)
+                | Step::ReplaceCodeText(..)
+                | Step::AddMark(..)
+                | Step::RemoveMark(..)
+        ))
+        .then(|| self.state.clone());
+        let start = self.mapping.steps.len();
+        self.execute(|candidate| candidate.apply_step(step, public))?;
+        if let Some(before) = before {
+            compose_rows(
+                &mut self.rows,
+                row_delta(&before, &self.state, &self.mapping.steps[start..])?,
+            )?;
+        }
+        Ok(())
     }
     fn execute(&mut self, apply: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         let first = self.mapping.steps.is_empty();
@@ -338,6 +371,34 @@ impl Candidate {
         self.state.revision = add(self.state.revision, 1)?;
         Ok(())
     }
+    // Native offsets were validated against the same snapshot. A temporary
+    // seam between the two deletions need not survive as a grapheme stop.
+    pub(crate) fn delete_inline_ranges(
+        &mut self,
+        id: RichBlockId,
+        changes: &ChangeSet,
+    ) -> Result<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.execute(|candidate| {
+            let mut n = candidate.state.block_by_id(id)?.clone();
+            let Body::Inline(c) = &mut n.body else {
+                return Err(Schema);
+            };
+            let ranges: SmallVec<[Range<usize>; 2]> =
+                changes.edits().map(|e| e.from..e.to).collect();
+            let content = Arc::make_mut(c);
+            for range in ranges.into_iter().rev() {
+                content.splice(range, &InlineContent::default(), false)?;
+            }
+            candidate.change(n)?;
+            candidate
+                .mapping
+                .push(StepMap::Text(id, changes.desc().clone()));
+            Ok(())
+        })
+    }
     pub(crate) fn run_code(&mut self, id: RichBlockId, c: &ChangeSet, public: bool) -> Result<()> {
         self.execute(|candidate| candidate.code_edit(id, c, public))
     }
@@ -349,12 +410,11 @@ impl Candidate {
         let Body::Code(rope) = &mut n.body else {
             return Err(Schema);
         };
-        if c.is_empty() {
-            return (c.length() == rope.len_bytes())
-                .then_some(())
-                .ok_or(InvalidBoundary);
-        }
+        // A normalized no-op can still carry scalar validation points.
         rope.apply_change_set(c).map_err(|_| InvalidBoundary)?;
+        if c.is_empty() {
+            return Ok(());
+        }
         self.change(n)?;
         self.mapping.push(StepMap::Text(id, c.desc().clone()));
         Ok(())
@@ -398,8 +458,9 @@ impl Candidate {
                     return Err(Schema);
                 };
                 Arc::make_mut(c).paint(span.clone(), matches!(step, AddMark(..)))?;
+                let len = n.end();
                 self.change(n)?;
-                StepMap::Identity
+                StepMap::Mark(id, span.range.clone(), len)
             }
             InsertBlock(parent, i, b) => {
                 b.validate(self.state.depth(parent)? + 1, self.state.schema.max_depth)?;

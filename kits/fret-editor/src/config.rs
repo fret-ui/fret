@@ -9,6 +9,8 @@ const DEFAULT_MAX_PASTE_EXPANDED_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct EditorViewConfig {
+    /// Leave all syntax scanning to caller-budgeted background work.
+    pub deferred_syntax: bool,
     /// CSS font family list. Prefers JetBrains Mono, then platform monospace faces.
     pub font_family: String,
     /// Base font size in logical pixels before [`Self::text_scale`] (defaults to `14.0`).
@@ -68,6 +70,7 @@ pub struct EditorViewConfig {
 impl Default for EditorViewConfig {
     fn default() -> Self {
         Self {
+            deferred_syntax: false,
             font_family: String::from(
                 "JetBrains Mono, SF Mono, Cascadia Mono, Menlo, Consolas, monospace",
             ),

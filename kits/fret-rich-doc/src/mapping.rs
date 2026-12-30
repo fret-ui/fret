@@ -42,8 +42,8 @@ pub enum StepMap {
     Unwrap(RichBlockId, Arc<OrderPage>, DocPoint),
     /// Converted identity and local coordinate transform.
     Convert(RichBlockId, ChangeDesc),
-    /// No logical displacement.
-    Identity,
+    /// Mark coverage and input length. Points do not move.
+    Mark(RichBlockId, Range<usize>, usize),
 }
 /// Relative coordinate in a removed segment.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -252,7 +252,7 @@ impl Mapping {
                         | StepMap::Convert(id, _)
                         | StepMap::Move(id)
                         | StepMap::Text(id, _) => overlaps(id),
-                        StepMap::Identity => false,
+                        StepMap::Mark(id, ..) => overlaps(id),
                     };
                     if conflict {
                         return false;
@@ -302,7 +302,7 @@ impl Mapping {
                         }
                     }
                     StepMap::Text(..)
-                    | StepMap::Identity
+                    | StepMap::Mark(..)
                     | StepMap::Move(..)
                     | StepMap::InsertSubtree(..) => {}
                     _ => {

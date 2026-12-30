@@ -1,0 +1,31 @@
+[package]
+name = "fret-rich-editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Virtualized rich text and block editor for Fret"
+readme = "README.md"
+exclude = ["/tests/"]
+
+[features]
+gpu-tests = ["fret-test/golden"]
+
+[dependencies]
+fret-rich-doc.workspace = true
+fret-editor.workspace = true
+fret-core.workspace = true
+fret-render.workspace = true
+
+[dev-dependencies]
+fret-test.workspace = true
+fret-a11y.workspace = true
+fret-cpu.workspace = true
+png.workspace = true
+allocation-counter.workspace = true
+fret-core = { workspace = true, features = ["bundled-fonts"] }
+
+[lints]
+workspace = true

@@ -747,3 +747,379 @@ fn failed_mirror_rebinding_keeps_prior_recovery() {
     assert!(!m.link_mirror(0, 2));
     assert_eq!(m.map(p, MapAssoc::After).point(), p);
 }
+
+#[test]
+fn prepared_commit_discard_and_exact_scalar_history() {
+    let mut d = doc(vec![code("aaaa")]);
+    let id = root(&d, 0);
+    let before = DocSelection::Text(point(id, 4), point(id, 2));
+    let after = DocSelection::Text(point(id, 2), point(id, 0));
+    let initial = d.snapshot();
+    for publish in [false, true] {
+        let plan = d
+            .prepare_transact_with_selection(
+                [Step::ReplaceCodeText(id, changes(4, &[(0, 1, "")]))],
+                HistoryPolicy::Record,
+                Some(before.clone()),
+                |_| Ok(Some(after.clone())),
+            )
+            .unwrap();
+        assert_eq!(plan.before(), Some(&before));
+        assert_eq!(plan.after(), Some(&after));
+        assert_eq!(plan.commit().state().block_by_id(id).unwrap().text(), "aaa");
+        if publish {
+            plan.publish();
+        } else {
+            drop(plan);
+            assert!(Arc::ptr_eq(&initial, &d.snapshot()));
+            assert_eq!(d.history().undo_len(), 0);
+            assert_eq!(d.selection(), None);
+        }
+    }
+    let undo = d
+        .undo_commit()
+        .unwrap()
+        .unwrap()
+        .text_changes(id)
+        .unwrap()
+        .invert();
+    let e = undo.iter_changed_ranges().next().unwrap();
+    assert_eq!((e.old_from, e.old_to, e.new_from, e.new_to), (0, 0, 0, 1));
+    assert_eq!(d.selection(), Some(&before));
+    let redo = d.redo_commit().unwrap().unwrap().text_changes(id).unwrap();
+    let e = redo.iter_changed_ranges().next().unwrap();
+    assert_eq!((e.old_from, e.old_to, e.new_from, e.new_to), (0, 1, 0, 0));
+    assert_eq!(d.selection(), Some(&after));
+    let old = d.snapshot();
+    let result = d.prepare_replace_selection_with_selection(
+        after.clone(),
+        DocSlice::text(""),
+        Some(after.clone()),
+        |_| Ok(Some(before)),
+    );
+    assert!(result.is_err());
+    assert!(Arc::ptr_eq(&old, &d.snapshot()));
+    assert_eq!(d.selection(), Some(&after));
+}
+
+#[test]
+fn skipped_batch_snaps_once_at_each_history_boundary() {
+    for (source, suffix) in [("e", "\u{301}"), ("\r", "\n")] {
+        for reverse in [false, true] {
+            for redo in [false, true] {
+                let mut d = doc(vec![para(source), para("other")]);
+                let id = root(&d, 0);
+                let other = root(&d, 1);
+                let selection = DocSelection::Text(point(id, 1), point(id, usize::from(!reverse)));
+                d.transact_with_selection(
+                    [Step::text(other, 0..0, "x")],
+                    HistoryPolicy::Record,
+                    Some(selection.clone()),
+                    |_| Ok(Some(selection.clone())),
+                )
+                .unwrap();
+                if redo {
+                    d.undo_commit().unwrap().unwrap();
+                }
+                d.apply_external_steps(
+                    [Step::text(id, 1..1, suffix), Step::text(id, 0..0, "!")],
+                    Some(selection.clone()),
+                    MapAssoc::Before,
+                )
+                .unwrap();
+                assert_eq!(d.selection(), Some(&selection));
+                if redo {
+                    d.redo_commit().unwrap().unwrap();
+                }
+                assert_eq!(d.selection(), Some(&selection));
+                d.undo_commit().unwrap().unwrap();
+                assert_eq!(d.selection(), Some(&selection));
+                d.redo_commit().unwrap().unwrap();
+                assert_eq!(d.selection(), Some(&selection));
+                assert_eq!(txt(&d), format!("!{source}{suffix}\nxother"));
+            }
+        }
+    }
+}
+
+#[test]
+fn skipped_text_commutes_with_unrelated_mark_in_mixed_record() {
+    let mut d = doc(vec![para("a"), para("bb")]);
+    let (a, b) = (root(&d, 0), root(&d, 1));
+    d.transact(
+        [
+            Step::text(a, 0..0, "X"),
+            Step::AddMark(b, MarkSpan::new(0..1, MarkKind::Bold)),
+        ],
+        HistoryPolicy::Record,
+    )
+    .unwrap();
+    d.transact(
+        [Step::text(a, 2..2, "!"), Step::text(b, 2..2, "?")],
+        HistoryPolicy::Skip,
+    )
+    .unwrap();
+    assert!(d.undo().unwrap());
+    assert_eq!(txt(&d), "a!\nbb?");
+    assert!(d.redo().unwrap());
+    assert_eq!(txt(&d), "Xa!\nbb?");
+    assert_eq!(
+        d.state()
+            .block_by_id(b)
+            .unwrap()
+            .inline()
+            .unwrap()
+            .marks()
+            .spans()
+            .len(),
+        1
+    );
+    d.transact([Step::text(b, 0..1, "x")], HistoryPolicy::Skip)
+        .unwrap();
+    assert!(!d.undo().unwrap());
+}
+#[test]
+fn skip_transports_commit_landing_and_structural_fallback() {
+    for redo in [false, true] {
+        let mut d = doc(vec![para("abc")]);
+        let id = root(&d, 0);
+        let p = point(id, 1);
+        d.replace_selection(DocSelection::Text(p, p), DocSlice::text("z"))
+            .unwrap();
+        if redo {
+            d.undo().unwrap();
+        }
+        d.transact(
+            [Step::text(id, 0..0, "!"), Step::text(id, 0..0, "?")],
+            HistoryPolicy::Skip,
+        )
+        .unwrap();
+        let landing = Some(point(id, 4));
+        if redo {
+            assert_eq!(d.redo_commit().unwrap().unwrap().caret(), landing);
+        }
+        assert_eq!(d.undo_commit().unwrap().unwrap().caret(), landing);
+        assert_eq!(d.redo_commit().unwrap().unwrap().caret(), landing);
+    }
+    for unwrap in [false, true] {
+        let mut d = doc(vec![
+            if unwrap {
+                quote("a", vec![para("b")])
+            } else {
+                para("a")
+            },
+            para("tail"),
+        ]);
+        let id = root(&d, 0);
+        let commit = d
+            .apply(if unwrap {
+                Step::UnwrapContainer(id)
+            } else {
+                Step::DeleteBlock(id)
+            })
+            .unwrap();
+        let fallback = |c: &Commit| c.mapping().map(point(id, 0), MapAssoc::After).point();
+        let old = fallback(&commit);
+        d.transact([Step::text(old.block(), 0..0, "!")], HistoryPolicy::Skip)
+            .unwrap();
+        let expected = point(old.block(), old.offset() + 1);
+        assert_eq!(fallback(d.undo_commit().unwrap().unwrap()), expected);
+        assert_eq!(fallback(d.redo_commit().unwrap().unwrap()), expected);
+    }
+}
+
+#[test]
+fn skipped_edit_keeps_step_local_gaps_until_their_successor_absorbs_them() {
+    let mut d = doc(vec![para("ab"), para("removed"), para("cd"), para("tail")]);
+    let [a, removed, b, tail] = [0, 1, 2, 3].map(|i| root(&d, i));
+    let change = d
+        .replace_selection(
+            DocSelection::Text(point(a, 1), point(b, 1)),
+            DocSlice::text("X"),
+        )
+        .unwrap();
+    let expected = change
+        .mapping()
+        .map(point(removed, 0), MapAssoc::After)
+        .point();
+    d.transact([Step::text(tail, 4..4, "!")], HistoryPolicy::Skip)
+        .unwrap();
+    assert!(d.undo().unwrap());
+    assert_eq!(txt(&d), "ab\nremoved\ncd\ntail!");
+    let change = d.redo_commit().unwrap().unwrap();
+    assert_eq!(
+        change
+            .mapping()
+            .map(point(removed, 0), MapAssoc::After)
+            .point(),
+        expected
+    );
+    assert_eq!(txt(&d), "aXd\ntail!");
+}
+
+#[test]
+fn skip_preserves_intermediate_delete_fallback_before_split_and_utf8_edit() {
+    // Split case: Step 0 deletes Divider with fallback at A:5, Step 1 splits A at 2.
+    {
+        let mut d = doc(vec![
+            para("z"),
+            para("abcde"),
+            Block::new(BlockKind::Divider, ""),
+        ]);
+        let [z, a, div] = [0, 1, 2].map(|i| root(&d, i));
+        let commit = d
+            .transact(
+                [Step::DeleteBlock(div), Step::SplitBlock(a, 2, 0)],
+                HistoryPolicy::Record,
+            )
+            .unwrap();
+        let before_after = commit.mapping().map(point(div, 0), MapAssoc::After).point();
+        let before_before = commit
+            .mapping()
+            .map(point(div, 0), MapAssoc::Before)
+            .point();
+        assert_eq!(before_after, before_before);
+        assert_eq!(before_after.offset(), 3);
+
+        d.transact([Step::text(z, 0..0, "!")], HistoryPolicy::Skip)
+            .unwrap();
+        assert!(d.undo().unwrap());
+        let replayed = d.redo_commit().unwrap().unwrap();
+        assert_eq!(
+            replayed
+                .mapping()
+                .map(point(div, 0), MapAssoc::After)
+                .point(),
+            before_after
+        );
+        assert_eq!(
+            replayed
+                .mapping()
+                .map(point(div, 0), MapAssoc::Before)
+                .point(),
+            before_before
+        );
+    }
+
+    // Multi-byte UTF-8 case: Step 0 deletes Divider with fallback at A:2, Step 1 writes "世" at 0..1.
+    {
+        let mut d = doc(vec![
+            para("z"),
+            para("ab"),
+            Block::new(BlockKind::Divider, ""),
+        ]);
+        let [z, a, div] = [0, 1, 2].map(|i| root(&d, i));
+        let commit = d
+            .transact(
+                [Step::DeleteBlock(div), Step::text(a, 0..1, "世")],
+                HistoryPolicy::Record,
+            )
+            .unwrap();
+        let expected = point(a, 4);
+        assert_eq!(
+            commit.mapping().map(point(div, 0), MapAssoc::After).point(),
+            expected
+        );
+        assert_eq!(
+            commit
+                .mapping()
+                .map(point(div, 0), MapAssoc::Before)
+                .point(),
+            expected
+        );
+
+        d.transact([Step::text(z, 0..0, "!")], HistoryPolicy::Skip)
+            .unwrap();
+        assert!(d.undo().unwrap());
+        let replayed = d.redo_commit().unwrap().unwrap();
+        assert_eq!(
+            replayed
+                .mapping()
+                .map(point(div, 0), MapAssoc::After)
+                .point(),
+            expected
+        );
+        assert_eq!(
+            replayed
+                .mapping()
+                .map(point(div, 0), MapAssoc::Before)
+                .point(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn skip_insert_into_empty_collapsed_toggle_updates_row_changes() {
+    let mut d = doc(vec![
+        Block::new(BlockKind::Toggle { collapsed: false }, "t"),
+        para("tail"),
+    ]);
+    let toggle = root(&d, 0);
+    let collapse = d
+        .apply(Step::ConvertBlock(
+            toggle,
+            BlockKind::Toggle { collapsed: true },
+        ))
+        .unwrap();
+    assert!(collapse.row_changes().is_none());
+    assert_eq!(d.state().visible_row_count(), 2);
+
+    d.transact(
+        [Step::InsertBlock(
+            ParentId::Block(toggle),
+            0,
+            Box::new(para("child")),
+        )],
+        HistoryPolicy::Skip,
+    )
+    .unwrap();
+    assert_eq!(d.state().visible_row_count(), 2);
+
+    let undone = d.undo_commit().unwrap().unwrap();
+    let rows = undone
+        .row_changes()
+        .expect("undoing collapse after skipped child insert must report 2 -> 3 row delta");
+    assert_eq!(rows.length(), 3);
+    assert_eq!(rows.new_length(), 2);
+    assert_eq!(d.state().visible_row_count(), 3);
+}
+
+#[test]
+fn skip_child_insert_into_split_owner_is_history_barrier() {
+    let mut d = doc(vec![
+        Block::new(BlockKind::Toggle { collapsed: false }, "ab")
+            .with_children(vec![para("c0"), para("c1")]),
+    ]);
+    let toggle = root(&d, 0);
+    d.apply(Step::SplitBlock(toggle, 1, 1)).unwrap();
+    d.transact(
+        [Step::InsertBlock(
+            ParentId::Block(toggle),
+            0,
+            Box::new(para("x")),
+        )],
+        HistoryPolicy::Skip,
+    )
+    .unwrap();
+    assert!(!d.undo().unwrap());
+}
+
+#[test]
+fn skip_insert_preserves_none_row_changes_on_pure_text_frames() {
+    let mut d = doc(vec![para("a")]);
+    let a = root(&d, 0);
+    let edit = d.apply(Step::text(a, 0..0, "x")).unwrap();
+    assert!(edit.row_changes().is_none());
+
+    d.transact(
+        [Step::InsertBlock(ParentId::Root, 1, Box::new(para("b")))],
+        HistoryPolicy::Skip,
+    )
+    .unwrap();
+    let undone = d.undo_commit().unwrap().unwrap();
+    assert!(
+        undone.row_changes().is_none(),
+        "pure text frame must keep row_changes() == None across identical skip row deltas"
+    );
+}

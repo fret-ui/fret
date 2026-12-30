@@ -60,6 +60,9 @@ impl Frame {
                 .saturating_add(join.target().subtree_bytes())
                 .saturating_add(join.absorbed().subtree_bytes());
         }
+        if let Some(d) = self.commit.row_changes() {
+            cost = cost.saturating_add(d.retained_bytes());
+        }
         let steps = &self.commit.mapping.steps;
         cost = cost.saturating_add(steps.capacity() * size_of::<StepMap>());
         for step in steps {
@@ -125,6 +128,90 @@ pub struct RichDocument {
     history: RichHistory,
     selection: Option<DocSelection>,
 }
+/// An exclusively borrowed, fully validated transaction. Dropping it aborts it.
+#[must_use = "publish the prepared transaction or drop it to abort"]
+#[derive(Debug)]
+pub struct PreparedCommit<'a> {
+    document: &'a mut RichDocument,
+    frame: Frame,
+    rebased: Option<RichHistory>,
+}
+impl PreparedCommit<'_> {
+    /// Planned transition, including the immutable candidate root.
+    pub fn commit(&self) -> &Commit {
+        &self.frame.commit
+    }
+    /// Directed selection restored on undo.
+    pub fn before(&self) -> Option<&DocSelection> {
+        self.frame.before.as_ref()
+    }
+    /// Directed selection installed on publication and redo.
+    pub fn after(&self) -> Option<&DocSelection> {
+        self.frame.after.as_ref()
+    }
+    /// Install the validated root, selection and history together.
+    pub fn publish(self) -> Commit {
+        let Self {
+            document,
+            frame,
+            rebased,
+        } = self;
+        document.selection = frame.after.clone();
+        document.state = frame.commit.state().clone();
+        if let Some(history) = rebased {
+            document.history = history;
+        } else if !frame.commit.mapping.steps.is_empty() {
+            let commit = frame.commit.clone();
+            document.history.redo.clear();
+            document.history.undo.push_back(frame);
+            document.history.trim();
+            return commit;
+        }
+        frame.commit
+    }
+}
+impl Commit {
+    /// Map a directed selection onto visible stops in the candidate.
+    pub fn map_selection(&self, before: &Option<DocSelection>) -> Option<DocSelection> {
+        map_selection(before, &self.mapping, self.state(), MapAssoc::After)
+    }
+    /// Exact scalar-aligned UTF-8 edits in base and target coordinates, composed
+    /// across sequential text steps. Invert the descriptor for undo.
+    pub fn text_changes(&self, id: RichBlockId) -> Option<ChangeDesc> {
+        use fret_editor_core::ChangeSpec;
+        let mut changes = None::<ChangeDesc>;
+        let mut joins = self.inverse.joins.iter();
+        for step in self.mapping.steps() {
+            let d = match step {
+                StepMap::Text(block, d) if *block == id => d.clone(),
+                StepMap::Join(block, _, cut, _) => {
+                    let join = joins.next()?;
+                    if *block != id {
+                        continue;
+                    }
+                    ChangeDesc::from_edits(
+                        *cut,
+                        [ChangeSpec::replace(*cut, *cut, join.absorbed().end())],
+                    )
+                    .ok()?
+                }
+                StepMap::Split(block, cut, ..) if *block == id => {
+                    let len = match &changes {
+                        Some(prev) => prev.new_length(),
+                        None => self.forward.base.block_by_id(id).ok()?.end(),
+                    };
+                    ChangeDesc::from_edits(len, [ChangeSpec::replace(*cut, len, 0)]).ok()?
+                }
+                _ => continue,
+            };
+            changes = Some(match changes {
+                None => d,
+                Some(prev) => prev.compose(&d).ok()?,
+            });
+        }
+        changes
+    }
+}
 impl RichDocument {
     /// Start a new document with default history limits.
     pub fn new(id: DocumentId, schema: DocumentSchema, blocks: Vec<Block>) -> Result<Self> {
@@ -165,6 +252,55 @@ impl RichDocument {
         steps: impl IntoIterator<Item = Step>,
         policy: HistoryPolicy,
     ) -> Result<Commit> {
+        let before = self.selection.clone();
+        self.transact_with_selection(steps, policy, before.clone(), |c| {
+            Ok(c.map_selection(&before))
+        })
+    }
+    /// Record explicit directed endpoints, resolving the final selection against the planned root.
+    pub fn transact_with_selection(
+        &mut self,
+        steps: impl IntoIterator<Item = Step>,
+        policy: HistoryPolicy,
+        before: Option<DocSelection>,
+        after: impl FnOnce(&Commit) -> Result<Option<DocSelection>>,
+    ) -> Result<Commit> {
+        Ok(self
+            .prepare_transact_with_selection(steps, policy, before, after)?
+            .publish())
+    }
+    /// Prepare steps and all history rebases without publishing any state.
+    pub fn prepare_transact_with_selection(
+        &mut self,
+        steps: impl IntoIterator<Item = Step>,
+        policy: HistoryPolicy,
+        before: Option<DocSelection>,
+        after: impl FnOnce(&Commit) -> Result<Option<DocSelection>>,
+    ) -> Result<PreparedCommit<'_>> {
+        self.prepare_steps(steps, policy, MapAssoc::After, before, after)
+    }
+    /// Apply an external batch with the same endpoint association for the
+    /// visible selection and every transported undo and redo frame.
+    pub fn apply_external_steps(
+        &mut self,
+        steps: impl IntoIterator<Item = Step>,
+        before: Option<DocSelection>,
+        assoc: MapAssoc,
+    ) -> Result<Commit> {
+        Ok(self
+            .prepare_steps(steps, HistoryPolicy::Skip, assoc, before.clone(), |c| {
+                Ok(map_selection(&before, c.mapping(), c.state(), assoc))
+            })?
+            .publish())
+    }
+    fn prepare_steps(
+        &mut self,
+        steps: impl IntoIterator<Item = Step>,
+        policy: HistoryPolicy,
+        assoc: MapAssoc,
+        before: Option<DocSelection>,
+        after: impl FnOnce(&Commit) -> Result<Option<DocSelection>>,
+    ) -> Result<PreparedCommit<'_>> {
         let mut c = Candidate::new(&self.state);
         let mut skipped = vec![];
         for step in steps {
@@ -192,52 +328,120 @@ impl RichDocument {
             });
         }
         let mut commit = c.finish(self.snapshot(), None);
-        if commit.mapping.steps.is_empty() {
-            return Ok(commit);
-        }
-        let before = self.selection.clone();
-        let after = map_selection(&before, &commit.mapping, commit.state());
-        match policy {
-            HistoryPolicy::Record => self.record(&commit, before, after.clone()),
-            HistoryPolicy::Skip => {
-                let mut history = self.history.clone();
-                // Reserve the entire validated transaction's IDs before replaying
-                // any prefix. Reused subtrees retain their original page IDs.
-                let mut high = commit.state().counters;
+        let rebased = if policy == HistoryPolicy::Skip && !commit.mapping.steps.is_empty() {
+            let mut history = self.history.clone();
+            // Reserve the entire validated transaction's IDs before replaying
+            // any prefix. Reused subtrees retain their original page IDs.
+            let mut high = commit.state().counters;
+            for (stack, undo) in [(&mut history.undo, true), (&mut history.redo, false)] {
+                // Adjacent frames share a boundary. Accumulate each transported
+                // batch by distance from the live state, even if a conflict
+                // removes the far end of the stack. Snap only in final roots.
+                let mut boundaries = vec![Mapping::default(); stack.len()];
                 for skip in &skipped {
-                    for (stack, undo) in [(&mut history.undo, true), (&mut history.redo, false)] {
-                        if rebase_one_step(stack, undo, skip, &mut high)? {
-                            history.barriers = history.barriers.saturating_add(1);
-                        }
+                    if rebase_one_step(stack, undo, skip, &mut boundaries, &mut high)? {
+                        history.barriers = history.barriers.saturating_add(1);
                     }
                 }
-                Arc::make_mut(&mut commit.forward.target).counters = high;
-                commit.inverse.patch.base = commit.forward.target.clone();
-                self.history = history;
-                self.history.trim();
+                let mut near = commit.mapping();
+                for (frame, far) in stack.iter_mut().rev().zip(&boundaries) {
+                    let (pre, post) = if undo { (far, near) } else { (near, far) };
+                    let patch = &frame.commit.forward;
+                    frame.before = map_selection(&frame.before, pre, &patch.base, assoc);
+                    frame.after = map_selection(&frame.after, post, &patch.target, assoc);
+                    let landing = |p| patch.target.visible_point(post.map(p, assoc).point);
+                    frame.commit.caret = frame.commit.caret.map(landing).transpose()?;
+                    let step_count = frame.commit.mapping.steps.len();
+                    for idx in 0..step_count {
+                        let gap_block = match &frame.commit.mapping.steps[idx] {
+                            StepMap::DeleteSubtree(_, _, gap) | StepMap::Unwrap(_, _, gap) => {
+                                Some(gap.block)
+                            }
+                            _ => None,
+                        };
+                        let Some(block) = gap_block else {
+                            continue;
+                        };
+                        // If a later step in this frame modifies the fallback block,
+                        // keep the fallback in intermediate coordinates so the frame
+                        // suffix continues mapping it onward accurately.
+                        let altered_later =
+                            frame.commit.mapping.steps[idx + 1..]
+                                .iter()
+                                .any(|later| match later {
+                                    StepMap::Text(id, _)
+                                    | StepMap::Convert(id, _)
+                                    | StepMap::Split(id, _, _, _)
+                                    | StepMap::Unwrap(id, _, _) => *id == block,
+                                    StepMap::DeleteSubtree(id, removed, _) => {
+                                        *id == block || removed.contains(&block)
+                                    }
+                                    StepMap::Join(a, b, _, _) => *a == block || *b == block,
+                                    _ => false,
+                                });
+                        if altered_later {
+                            continue;
+                        }
+                        if let StepMap::DeleteSubtree(_, _, gap) | StepMap::Unwrap(_, _, gap) =
+                            &mut frame.commit.mapping.steps[idx]
+                        {
+                            let mapped = post.map(*gap, assoc).point;
+                            if patch.target.blocks.get(mapped.block).is_some() {
+                                *gap = patch.target.visible_point(mapped)?;
+                            }
+                        }
+                    }
+                    frame.charge = frame.bytes();
+                    near = far;
+                }
+            }
+            Arc::make_mut(&mut commit.forward.target).counters = high;
+            commit.inverse.patch.base = commit.forward.target.clone();
+            history.trim();
+            Some(history)
+        } else {
+            None
+        };
+        self.prepare(commit, before, after, rebased)
+    }
+    fn prepare(
+        &mut self,
+        commit: Commit,
+        before: Option<DocSelection>,
+        resolve: impl FnOnce(&Commit) -> Result<Option<DocSelection>>,
+        rebased: Option<RichHistory>,
+    ) -> Result<PreparedCommit<'_>> {
+        let after = resolve(&commit)?;
+        for (state, selection) in [(&self.state, &before), (commit.state(), &after)] {
+            match selection {
+                Some(DocSelection::Text(a, b)) => {
+                    for p in [a, b] {
+                        state.native_text().offsets(*p)?;
+                    }
+                }
+                Some(DocSelection::Blocks(ids)) => {
+                    for id in ids {
+                        state.block_by_id(*id)?;
+                    }
+                }
+                None => {}
             }
         }
-        self.selection = after;
-        self.state = commit.state().clone();
-        Ok(commit)
-    }
-    fn record(
-        &mut self,
-        commit: &Commit,
-        before: Option<DocSelection>,
-        after: Option<DocSelection>,
-    ) {
-        self.history.redo.clear();
         let mut frame = Frame {
-            commit: commit.clone(),
+            commit,
             before,
             after,
-            charged: Vec::new(),
+            charged: vec![],
             charge: 0,
         };
-        frame.charge = frame.bytes();
-        self.history.undo.push_back(frame);
-        self.history.trim()
+        if rebased.is_none() {
+            frame.charge = frame.bytes();
+        }
+        Ok(PreparedCommit {
+            document: self,
+            frame,
+            rebased,
+        })
     }
     /// Replace a selection as a single undo unit, preserving drag direction.
     pub fn replace_selection(
@@ -245,31 +449,107 @@ impl RichDocument {
         selection: DocSelection,
         slice: DocSlice,
     ) -> Result<Commit> {
-        let commit = replace_selection(&self.state, &selection, slice)?;
-        let after = commit.caret.map(|p| DocSelection::Text(p, p));
-        if !commit.mapping.steps.is_empty() {
-            self.record(&commit, Some(selection), after.clone());
+        self.replace_selection_with_selection(selection.clone(), slice, Some(selection), |c| {
+            Ok(c.caret.map(|p| DocSelection::Text(p, p)))
+        })
+    }
+    /// Replace a target independent of the actual directed selection.
+    pub fn replace_selection_with_selection(
+        &mut self,
+        target: DocSelection,
+        slice: DocSlice,
+        before: Option<DocSelection>,
+        after: impl FnOnce(&Commit) -> Result<Option<DocSelection>>,
+    ) -> Result<Commit> {
+        Ok(self
+            .prepare_replace_selection_with_selection(target, slice, before, after)?
+            .publish())
+    }
+    /// Prepare one replacement and its exact undo and redo selections.
+    pub fn prepare_replace_selection_with_selection(
+        &mut self,
+        target: DocSelection,
+        slice: DocSlice,
+        before: Option<DocSelection>,
+        after: impl FnOnce(&Commit) -> Result<Option<DocSelection>>,
+    ) -> Result<PreparedCommit<'_>> {
+        let commit = replace_selection(&self.state, &target, slice)?;
+        self.prepare(commit, before, after, None)
+    }
+    /// Delete both sides of a directed selection in one unpublished candidate.
+    /// The surviving endpoints must remain legal stops without snapping.
+    pub fn prepare_delete_surrounding(
+        &mut self,
+        [a, b]: [DocPoint; 2],
+        left: DocPoint,
+        right: DocPoint,
+    ) -> Result<PreparedCommit<'_>> {
+        let native = self.state.native_text();
+        let (lo, hi) = if native.offsets(a)? <= native.offsets(b)? {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        if native.offsets(left)? > native.offsets(lo)?
+            || native.offsets(right)? < native.offsets(hi)?
+        {
+            return Err(InvalidBoundary);
         }
-        self.selection = after;
-        self.state = commit.state().clone();
-        Ok(commit)
+        let mut candidate = Candidate::new(&self.state);
+        if left.block == right.block && !self.state.block_by_id(left.block)?.kind().atomic() {
+            let node = self.state.block_by_id(left.block)?;
+            let edits = [(left, lo), (hi, right)]
+                .into_iter()
+                .filter(|(l, r)| l != r)
+                .map(|(l, r)| TextEdit::replace(l.offset, r.offset, ""));
+            let changes = ChangeSet::from_edits(node.end(), edits).map_err(|_| InvalidBoundary)?;
+            if node.code().is_some() {
+                candidate.step(Step::ReplaceCodeText(left.block, changes))?;
+            } else {
+                candidate.delete_inline_ranges(left.block, &changes)?;
+            }
+        } else {
+            for (start, end) in [(hi, right), (left, lo)] {
+                if start != end {
+                    candidate.replace(&DocSelection::Text(start, end), DocSlice::text(""))?;
+                }
+            }
+        }
+        let commit = candidate.finish(self.snapshot(), None);
+        self.prepare(
+            commit,
+            Some(DocSelection::Text(a, b)),
+            |c| {
+                let map = |p| c.mapping.map(p, MapAssoc::Before).point;
+                Ok(Some(DocSelection::Text(map(a), map(b))))
+            },
+            None,
+        )
     }
     /// Restore one frame. Returns false at a barrier or empty stack.
     pub fn undo(&mut self) -> Result<bool> {
-        self.travel(true)
+        self.undo_commit().map(|c| c.is_some())
     }
     /// Replay exact allocated identities.
     pub fn redo(&mut self) -> Result<bool> {
+        self.redo_commit().map(|c| c.is_some())
+    }
+    /// Undo and borrow the original forward transition for inverse synchronization.
+    pub fn undo_commit(&mut self) -> Result<Option<&Commit>> {
+        self.travel(true)
+    }
+    /// Redo and borrow the replayed forward transition.
+    pub fn redo_commit(&mut self) -> Result<Option<&Commit>> {
         self.travel(false)
     }
-    fn travel(&mut self, undo: bool) -> Result<bool> {
+    fn travel(&mut self, undo: bool) -> Result<Option<&Commit>> {
         let (src, dst) = if undo {
             (&mut self.history.undo, &mut self.history.redo)
         } else {
             (&mut self.history.redo, &mut self.history.undo)
         };
         let Some(frame) = src.back() else {
-            return Ok(false);
+            return Ok(None);
         };
         let patch = if undo {
             &frame.commit.inverse.patch
@@ -284,13 +564,18 @@ impl RichDocument {
         };
         self.state = next;
         dst.push_back(src.pop_back().unwrap());
-        Ok(true)
+        Ok(dst.back().map(|f| &f.commit))
     }
 }
-fn map_selection(s: &Option<DocSelection>, m: &Mapping, target: &DocState) -> Option<DocSelection> {
+fn map_selection(
+    s: &Option<DocSelection>,
+    m: &Mapping,
+    target: &DocState,
+    assoc: MapAssoc,
+) -> Option<DocSelection> {
     match s.as_ref()? {
         DocSelection::Text(a, b) => {
-            let map = |p| target.visible_point(m.map(p, MapAssoc::After).point).ok();
+            let map = |p| target.visible_point(m.map(p, assoc).point).ok();
             Some(DocSelection::Text(map(*a)?, map(*b)?))
         }
         DocSelection::Blocks(ids) => {
@@ -319,44 +604,37 @@ fn map_selection(s: &Option<DocSelection>, m: &Mapping, target: &DocState) -> Op
     }
 }
 
-// Commute two edits expressed on the same base. At shared endpoints, keep
-// insertions outside the other replacement. Interior intersections conflict.
-fn through(range: Range<usize>, d: &ChangeDesc) -> Result<Range<usize>> {
-    let mut side = MapAssoc::After;
-    for r in d.iter_changed_ranges() {
-        if range.is_empty() && range.start == r.old_from {
-            side = MapAssoc::Before;
-        }
-        if range.start < r.old_to && range.end > r.old_from
-            || range.is_empty() && r.old_from == r.old_to && range.start == r.old_from
-        {
-            return Err(DocError::StalePatch);
-        }
-    }
-    let start = d.map_pos(range.start, side);
-    Ok(start..if range.is_empty() {
-        start
-    } else {
-        d.map_pos(range.end, MapAssoc::Before)
-    })
+fn through(
+    range: Range<usize>,
+    d: &ChangeDesc,
+    shared_gap: Option<MapAssoc>,
+) -> Result<Range<usize>> {
+    d.map_disjoint(range, shared_gap)
+        .map_err(|_| DocError::StalePatch)
 }
-fn commute(step: &Step, d: &ChangeDesc) -> Result<Step> {
+impl Step {
+    /// Rebase one queued text step over a committed edit on the same block.
+    /// Returns the step and the corresponding descriptor for the next step's
+    /// input. At a shared gap, committed insertions precede queued insertions.
+    pub fn rebase_text(&self, d: &ChangeDesc) -> Result<(Self, ChangeDesc)> {
+        commute(self, d, true)
+    }
+}
+fn commute(step: &Step, d: &ChangeDesc, ordered: bool) -> Result<(Step, ChangeDesc)> {
+    let original = text_desc(step, d.length())?;
+    if original.length() != d.length() {
+        return Err(DocError::StalePatch);
+    }
+    let shifted = transform_desc(d, &original, ordered.then_some(MapAssoc::Before))?;
+    let gap = ordered.then_some(MapAssoc::After);
     match step {
-        Step::ReplaceText(id, r, text) => {
-            Ok(Step::ReplaceText(*id, through(r.clone(), d)?, text.clone()))
-        }
+        Step::ReplaceText(id, r, text) => Ok((
+            Step::ReplaceText(*id, through(r.clone(), d, gap)?, text.clone()),
+            shifted,
+        )),
         Step::ReplaceCodeText(id, c) => {
-            let edits = c
-                .edits()
-                .map(|e| {
-                    let r = through(e.from..e.to, d)?;
-                    Ok(TextEdit::replace(r.start, r.end, e.insert))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            Ok(Step::ReplaceCodeText(
-                *id,
-                ChangeSet::from_edits(d.new_length(), edits).map_err(|_| InvalidBoundary)?,
-            ))
+            let changes = c.remap_over(d, gap).map_err(|_| DocError::StalePatch)?;
+            Ok((Step::ReplaceCodeText(*id, changes), shifted))
         }
         _ => Err(DocError::StalePatch),
     }
@@ -376,11 +654,15 @@ fn text_desc(step: &Step, len: usize) -> Result<ChangeDesc> {
         _ => Err(Schema),
     }
 }
-fn transform_desc(d: &ChangeDesc, skip: &ChangeDesc) -> Result<ChangeDesc> {
+fn transform_desc(
+    d: &ChangeDesc,
+    skip: &ChangeDesc,
+    shared_gap: Option<MapAssoc>,
+) -> Result<ChangeDesc> {
     let specs = d
         .iter_changed_ranges()
         .map(|e| {
-            let r = through(e.old_from..e.old_to, skip)?;
+            let r = through(e.old_from..e.old_to, skip, shared_gap)?;
             Ok(fret_editor_core::ChangeSpec::replace(
                 r.start,
                 r.end,
@@ -427,12 +709,23 @@ fn transport(
     } else {
         (&patch.base, &patch.target)
     };
-    if let Step::MoveSubtree(_, parent, index) = step
-        && (near.child_count(*parent)? != far.child_count(*parent)?
+    if let Step::MoveSubtree(_, parent, index) = step {
+        if near.child_count(*parent)? != far.child_count(*parent)?
             || near.child(*parent, *index) != far.child(*parent, *index)
-            || *index > 0 && near.child(*parent, *index - 1) != far.child(*parent, *index - 1))
-    {
-        return Err(Schema);
+            || *index > 0 && near.child(*parent, *index - 1) != far.child(*parent, *index - 1)
+        {
+            return Err(Schema);
+        }
+        if let ParentId::Block(owner) = *parent
+            && mapping.steps.iter().any(|s| match s {
+                StepMap::Split(a, _, b, _) | StepMap::Join(a, b, _, _) => {
+                    *a == owner || *b == owner
+                }
+                _ => false,
+            })
+        {
+            return Err(Schema);
+        }
     }
     let id = match step {
         Step::InsertBlock(..)
@@ -514,12 +807,17 @@ fn transport(
             StepMap::Text(block, desc) if *block == id => {
                 found = true;
                 let d = if undo { desc.invert() } else { desc.clone() };
-                let skip = text_desc(step, d.length())?;
-                let shifted = transform_desc(&d, &skip)?;
-                *step = commute(step, &d)?;
+                let shifted;
+                (*step, shifted) = commute(step, &d, false)?;
                 *desc = if undo { shifted.invert() } else { shifted };
             }
-            StepMap::Text(..) => {}
+            StepMap::Mark(block, range, length) if *block == id => {
+                let edit = text_desc(step, *length)?;
+                *range = through(range.clone(), &edit, None)?;
+                *length = edit.new_length();
+                found = true;
+            }
+            StepMap::Text(..) | StepMap::Mark(..) => {}
             _ => return Err(Schema),
         }
     }
@@ -569,6 +867,16 @@ impl Replay {
                 let [StepMap::InsertSubtree(id, parent, index)] = skip_map.steps() else {
                     return Err(Schema);
                 };
+                if let ParentId::Block(owner) = *parent
+                    && frame.mapping.steps.iter().any(|step| match step {
+                        StepMap::Split(a, _, b, _) | StepMap::Join(a, b, _, _) => {
+                            *a == owner || *b == owner
+                        }
+                        _ => false,
+                    })
+                {
+                    return Err(Schema);
+                }
                 let slot = transport_gap(original, &candidate.state, *parent, *index)?;
                 return candidate.replay_insert(shared(*id)?, *parent, slot);
             }
@@ -605,6 +913,7 @@ fn rebase_one_step(
     stack: &mut VecDeque<Frame>,
     undo: bool,
     skip: &SkippedStep,
+    boundaries: &mut [Mapping],
     high: &mut Counters,
 ) -> Result<bool> {
     let mut incoming = skip.replay.clone();
@@ -612,7 +921,7 @@ fn rebase_one_step(
     let mut skip_map = skip.mapping.clone();
     let mut before = skip.before.clone();
     let mut inherited = std::collections::BTreeSet::new();
-    for i in (0..stack.len()).rev() {
+    for (i, boundary) in (0..stack.len()).rev().zip(boundaries) {
         let f = &mut stack[i];
         let patch = &f.commit.forward;
         let (old_near, far) = if undo {
@@ -669,20 +978,49 @@ fn rebase_one_step(
                 candidate.state.update(node)?;
             }
         }
+        // Rebase the sparse row transform along the same two boundaries even
+        // when `f.commit.rows` started as `None` (e.g. toggling an empty
+        // `Toggle` that later receives a skipped child insertion).
+        let structural = |steps: &[StepMap]| {
+            steps
+                .iter()
+                .any(|s| !matches!(s, StepMap::Text(..) | StepMap::Mark(..)))
+        };
+        if f.commit.rows.is_some()
+            || structural(skip_map.steps())
+            || structural(candidate.mapping.steps())
+        {
+            let near_delta = row_delta(&before, &near, skip_map.steps())?;
+            let far_delta = row_delta(&far, &candidate.state, candidate.mapping.steps())?;
+            if f.commit.rows.is_some() || near_delta != far_delta {
+                let (base, target) = if undo {
+                    (far_delta, near_delta)
+                } else {
+                    (near_delta, far_delta)
+                };
+                if let Some(d) = base {
+                    let mut rows = Some(d.invert());
+                    compose_rows(&mut rows, f.commit.rows.take())?;
+                    f.commit.rows = rows;
+                }
+                compose_rows(&mut f.commit.rows, target)?;
+                if f.commit.rows.as_ref().is_some_and(ChangeDesc::is_empty) {
+                    f.commit.rows = None;
+                }
+            }
+        }
         before = far;
         let next = Arc::new(candidate.state);
-        let (base, target, pre, post) = if undo {
-            (next.clone(), near, &candidate.mapping, &skip_map)
+        boundary.steps.extend_from_slice(candidate.mapping.steps());
+        let (base, target) = if undo {
+            (next.clone(), near)
         } else {
-            (near, next.clone(), &skip_map, &candidate.mapping)
+            (near, next.clone())
         };
-        f.before = map_selection(&f.before, pre, &base);
-        f.after = map_selection(&f.after, post, &target);
         f.commit.forward.base = base.clone();
         f.commit.forward.target = target.clone();
         f.commit.inverse.patch.base = target;
         f.commit.inverse.patch.target = base;
-        f.charge = f.bytes();
         near = next;
         skip_map = candidate.mapping;
     }
