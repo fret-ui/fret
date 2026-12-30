@@ -279,3 +279,66 @@ fn timeline_requires_sorted_unique_finite_offsets() {
     }
     assert_eq!(track([0.0, 1.0]).unwrap().frames().len(), 2);
 }
+
+#[test]
+fn set_bounds_round_trip_from_bounds_is_idempotent_under_fractional_ancestors() {
+    use fret_render::Rect;
+
+    // These three f32 offsets witness the exact f64-vs-f32 rounding split where
+    // `(a + b + c) as f32 != ((a + b) as f32) + c`: if `bounds()` and `relative_bounds()`
+    // disagree on parent origin accumulation, writing `tree.bounds(child)` back via
+    // `set_bounds()` drifts by 1 ULP on every layout feedback pass forever.
+    let (a, b, c) = (10.1_f32, 10.2_f32, 10.1_f32);
+    assert_ne!(
+        (f64::from(a) + f64::from(b) + f64::from(c)) as f32,
+        ((f64::from(a) + f64::from(b)) as f32) + c,
+    );
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let l1 = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let l2 = tree
+        .spawn_child(l1, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let l3 = tree
+        .spawn_child(l2, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let child = tree
+        .spawn_child(l3, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+
+    tree.node_mut(root)
+        .unwrap()
+        .set_bounds(Rect::new(0.0, 0.0, 400.0, 400.0))
+        .unwrap();
+    tree.node_mut(l1)
+        .unwrap()
+        .set_bounds(Rect::new(0.0, a, 300.0, 300.0))
+        .unwrap();
+    let l1_y = tree.bounds(l1).unwrap().y;
+    tree.node_mut(l2)
+        .unwrap()
+        .set_bounds(Rect::new(0.0, l1_y + b, 200.0, 200.0))
+        .unwrap();
+    let l2_y = tree.bounds(l2).unwrap().y;
+    tree.node_mut(l3)
+        .unwrap()
+        .set_bounds(Rect::new(0.0, l2_y + c, 100.0, 20.0))
+        .unwrap();
+    let l3_y = tree.bounds(l3).unwrap().y;
+    tree.node_mut(child)
+        .unwrap()
+        .set_bounds(Rect::new(0.0, l3_y, 80.0, 6.0))
+        .unwrap();
+
+    let settled_local = tree.local_bounds(child).unwrap();
+    let settled_surface = tree.bounds(child).unwrap();
+    for _ in 0..16 {
+        let current = tree.bounds(child).unwrap();
+        tree.node_mut(child).unwrap().set_bounds(current).unwrap();
+        assert_eq!(tree.local_bounds(child), Some(settled_local));
+        assert_eq!(tree.bounds(child), Some(settled_surface));
+    }
+}

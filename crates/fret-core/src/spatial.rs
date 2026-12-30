@@ -1451,29 +1451,29 @@ impl UiTree {
             return Some(bounds);
         }
         let local = self.local_bounds(id)?;
+        Some(local.translated(self.layout_parent_origin(id)))
+    }
+
+    fn layout_parent_origin(&self, id: NodeId) -> [f32; 2] {
         let mut parent = self.layout.parent(id);
         let mut sum = [0.0_f64; 2];
-        while let Some(id) = parent {
-            if let Some(bounds) = self.exit_snapshot_bounds(id) {
+        while let Some(node) = parent {
+            if let Some(bounds) = self.exit_snapshot_bounds(node) {
                 sum[0] += f64::from(bounds.x);
                 sum[1] += f64::from(bounds.y);
                 break;
             }
-            let rect = self.spatial.bounds[id];
+            let rect = self.spatial.bounds[node];
             sum[0] += f64::from(rect.x);
             sum[1] += f64::from(rect.y);
-            parent = self.layout.parent(id);
+            parent = self.layout.parent(node);
         }
-        let origin = sum.map(|origin| origin as f32);
-        Some(local.translated(origin))
+        sum.map(|origin| origin as f32)
     }
 
     pub(crate) fn relative_bounds(&self, id: NodeId, bounds: Rect) -> Rect {
-        let parent = self
-            .layout
-            .parent(id)
-            .and_then(|parent| self.bounds(parent));
-        parent.map_or(bounds, |parent| bounds.translated([-parent.x, -parent.y]))
+        let origin = self.layout_parent_origin(id);
+        bounds.translated([-origin[0], -origin[1]])
     }
 
     pub(crate) fn write_local_bounds(&mut self, id: NodeId, local: Rect) -> bool {
