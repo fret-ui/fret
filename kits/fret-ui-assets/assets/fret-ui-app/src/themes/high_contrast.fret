@@ -69,6 +69,7 @@ export theme high_contrast for AppTokens @high_contrast {
         selection_subtle = #10243A
         selection_mark = $AppTokens.accent.selection
         selection_on_solid = #416FAC
+        solid_selected = #DCEEFF
     }
     border {
         subtle = #8C8C8C

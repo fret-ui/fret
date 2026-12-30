@@ -879,12 +879,17 @@ skin DropdownMenuTriggerSkin(variant: ButtonVariant = .Outline) {
                 border_color: brand::solid_active()
                 when .high_contrast { border_color: $AppTokens.border.focus }
             },
-            .Destructive | .DestructiveSolid => {
+            .Destructive => {
+                bg: $AppTokens.status.danger_tint_active
+                border_color: $AppTokens.status.danger_border
+                when .high_contrast { border_color: $AppTokens.border.focus }
+            },
+            .DestructiveSolid => {
                 bg: $AppTokens.status.danger_solid_selected
                 border_color: $AppTokens.status.danger_solid_selected
                 when .high_contrast { border_color: $AppTokens.border.focus }
             },
-            .Outline | .Secondary | .Ghost => {
+            .Outline | .Secondary | .Ghost | .Link => {
                 bg: $AppTokens.accent.subtle
                 when .high_contrast { border_color: $AppTokens.border.strong }
             },

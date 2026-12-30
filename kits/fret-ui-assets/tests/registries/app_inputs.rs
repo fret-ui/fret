@@ -815,8 +815,8 @@ export component Fixture() {
     );
     let icon_rect = ui.tree.bounds(icon_trigger).unwrap();
     assert!(
-        (icon_rect.width - icon_rect.height).abs() < 0.01 && (icon_rect.width - 36.0).abs() < 0.01,
-        "Regular ButtonSize::Icon must be a 36dp square, got {icon_rect:?}"
+        (icon_rect.width - icon_rect.height).abs() < 0.01 && (icon_rect.width - 32.0).abs() < 0.01,
+        "Regular ButtonSize::Icon must be a 32dp square, got {icon_rect:?}"
     );
 
     // Clickable left edge (x + 4) and right edge (x + w - 4) on PressButton.

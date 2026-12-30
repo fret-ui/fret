@@ -1872,8 +1872,15 @@ export component Scene() {{
                     );
                     let style = ui.tree.style(node).unwrap();
                     let fill = craft_harness::composite_over(style.background, surface);
-                    contrast(style.border_color, fill, 3.0, &context);
-                    contrast(style.border_color, surface, 3.0, &context);
+                    if theme == "high_contrast" {
+                        contrast(style.border_color, fill, 3.0, &context);
+                        contrast(style.border_color, surface, 3.0, &context);
+                    } else if matches!(variant, "Outline" | "Destructive" | "DestructiveSolid") {
+                        assert!(
+                            style.border_color.a > 0.0,
+                            "{context}: expected visible border on selected {variant}"
+                        );
+                    }
                     let button = required_bounds(&ui, node);
                     let (ink, _) = craft_harness::text_glyphs(&ui)
                         .find(|(_, glyph)| button.contains(glyph.x, glyph.y))

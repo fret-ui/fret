@@ -1160,7 +1160,11 @@ import "@fret_ui/app/core"
         if theme == "dark" {
             assert_ne!(outline_style.background, palette("$surface.raised"));
         }
-        assert_eq!(secondary_style.border_color, palette("$border.subtle"));
+        if theme == "high-contrast" {
+            assert_eq!(secondary_style.border_color, palette("$border.subtle"));
+        } else {
+            assert_eq!(secondary_style.border_color.a, 0.0);
+        }
         assert_ne!(secondary_style.background, outline_style.background);
 
         for (which, label) in [
@@ -1187,8 +1191,23 @@ import "@fret_ui/app/core"
                     tester.tree.pseudo_state(id)
                 );
                 match which {
-                    "ghost" => assert_eq!(style.border_color.a, 0.0),
-                    "danger" | "danger_solid" => {
+                    "ghost" => {
+                        if theme != "high-contrast" {
+                            assert_eq!(style.border_color.a, 0.0);
+                        }
+                    }
+                    "danger" => {
+                        assert_eq!(style.border_width, 1.0);
+                        if theme == "high-contrast" {
+                            assert!(
+                                contrast_over(style.border_color, raised) >= 3.0,
+                                "{theme}/{which}"
+                            );
+                        } else {
+                            assert_eq!(style.border_color.a, 0.0, "{theme}/{which}");
+                        }
+                    }
+                    "danger_solid" => {
                         assert_eq!(style.border_width, 1.0);
                         assert!(
                             contrast_over(style.border_color, raised) >= 3.0,
@@ -1206,12 +1225,19 @@ import "@fret_ui/app/core"
                 }
             };
             assert_paint(&tester);
-            if matches!(which, "danger" | "danger_solid") {
+            if which == "danger_solid" {
                 let style = tester.tree.style(id).unwrap();
                 assert_eq!(style.background, palette("$status.danger-solid"));
                 assert_eq!(
                     tester.tree.style(caption).unwrap().text_color,
                     palette("$status.danger-on-solid")
+                );
+            } else if which == "danger" {
+                let style = tester.tree.style(id).unwrap();
+                assert_eq!(style.background, palette("$status.danger-tint"));
+                assert_eq!(
+                    tester.tree.style(caption).unwrap().text_color,
+                    palette("$status.danger-ink")
                 );
             }
             tester.hover(&finder, true).unwrap();

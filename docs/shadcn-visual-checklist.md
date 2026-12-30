@@ -36,9 +36,9 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 
 ## Pilot Wave — Aesthetic & Exemplar Calibration (3 Components)
 
-- [ ] **`Button` / `IconButton` / `HoldButton` (`button.fret`)** — Nova variants (`Solid`, `Secondary`, `Outline`, `Ghost`, soft `Destructive`, `DestructiveSolid`, `Link`), icon-tier sizes, zero resting Outline shadow, clean press detent, eliminate duplicated `joined` block.
-- [ ] **`Card` / `CardRoot`..`CardFooter` / `Frame` / `FramePanel` (`card.fret`)** — Nova `16dp`/`12dp` spacing, `ring-1` border (zero resting drop shadow), `font_weight: 500` title, flush `bg-muted/50` `border-t` `CardFooter`.
-- [ ] **`Dialog` / `DialogRoot`..`DialogClose` (`dialog.fret`)** — Fix `T1` (`inout? open`), Nova `p-4 gap-4 ring-1` panel, `font_weight: 500` title, flush `bg-muted/50` footer, top-end ghost close button, `T20` scroll-shell padding partition.
+- [x] **`Button` / `IconButton` / `HoldButton` (`button.fret`)** — Nova variants (`Solid`, `Secondary`, `Outline`, `Ghost`, soft `Destructive`, `DestructiveSolid`, `Link` with native `text_decoration: .underline` + `3dp` offset), icon-tier sizes, zero resting Outline shadow, clean press detent, `rem` `pad_y` for 2× scale, loading focus retention (`focus_when_disabled = true`), verified 101/101 tests + real-GPU Light/Dark/HC/2× PNGs.
+- [x] **`Card` / `CardRoot`..`CardFooter` / `Frame` / `FramePanel` (`card.fret`)** — Nova `16dp`/`12dp` spacing, `ring-1` border (zero resting drop shadow), `font_weight: 500` title, `@item_group` + automatic `.concentric` `corner_smoothing` flush `bg-muted/50` `border-t` `CardFooter`, `has_slot(footer)` collapsing empty footers to zero height/gap, verified real-GPU PNGs.
+- [x] **`Dialog` / `DialogRoot`..`DialogClose` (`dialog.fret`)** — Fixed `T1` (`inout? open` + `default_open`), `T2` (`event open_change`), Nova `p-4 gap-4 ring-1` panel, `font_weight: 500` title, automatic `.concentric` flush `bg-muted/50` footer gated by `has_slot(footer)`, top-end ghost close button, `T20` scroll-shell padding partition + direct `scroll_view` body, verified 101/101 tests + real-GPU PNGs.
 
 ---
 

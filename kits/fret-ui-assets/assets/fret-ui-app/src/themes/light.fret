@@ -88,7 +88,7 @@ export tokens AppTokens as app {
         selection_subtle: Color = $app.accent.subtle
         selection_mark: Color = $app.accent.primary
         selection_on_solid: Color = #8A8A8A
-        solid_selected: Color = $app.accent.primary
+        solid_selected: Color = #2B2B2B
     }
     border {
         subtle: Color = #E5E5E5

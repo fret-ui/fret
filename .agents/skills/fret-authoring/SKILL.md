@@ -13,6 +13,7 @@ Start every module with `@fret(1)` as its first non-trivia line, rooted by an ex
 - **[Frozen `@fret(1)` EBNF & manifest quick reference](references/ebnf-quickref.md)** — closed reserved words, 16 numeric units, built-in `@` directives, Prelude headless enums, built-in types, and `fret.toml` `[lints]`.
 - **[Complete App, Studio & Game HUD recipes](references/recipes.md)** — end-to-end runnable Freeze B `@fret(1)` modules.
 - **[Visual comparison workflow](references/figma-mcp-workflow.md)** — comparing design references with `fret preview --check` and `fret mcp`.
+- **Component craft, infra capabilities & shadcn-style DSL patterns** — pair with `.agents/skills/fret-component-craft/SKILL.md` (`references/infra-capabilities.md`, `references/dsl-patterns.md`, `references/app-nova-polish.md`).
 
 ## Modern `@fret(1)` Idiomatic Exemplar
 

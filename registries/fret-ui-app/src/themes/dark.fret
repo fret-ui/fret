@@ -36,6 +36,7 @@ export theme dark for AppTokens {
         subtle = #262626
         selection_subtle = #262626
         selection_on_solid = #737373
+        solid_selected = #D1D1D1
     }
     border {
         subtle = #262626

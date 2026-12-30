@@ -61,6 +61,36 @@ Choose the lowest motion tier that expresses the transition without triggering p
 
 Render resting, hover, pressed, focused, open, selected, invalid, and disabled states as applicable. Visually inspect real **GPU Vulkan/Metal** PNGs via `read_file` across Light, Dark, High Contrast, RTL, 2× scale, and coarse pointer. For official App, Studio, Game, and icon registries, mirror `registries/` byte-for-byte into `kits/fret-ui-assets/assets/` via `python3 tools/sync_registries.py` and pass `parity`, `fret api-check`, `craft_oracle`, and affected `gpu_goldens`.
 
+### Zero-Recompile Real-GPU Single-Component Preview Recipe
+
+When polishing a `.fret` component in `registries/fret-ui-app`, mount a minimal scratch preview app package (outside the repository) with versioned dependencies and redirect `--package` to your live workspace checkout — no Rust recompilation required:
+
+```toml
+# <scratch>/fret.toml
+[package]
+name = "component_preview"
+version = "0.1.0"
+role = "app"
+entry = "preview.fret"
+
+[dependencies]
+"@fret_ui/app" = "1.0.0"
+"@fret_ui/icons" = "1.0.0"
+```
+
+Define explicit `@theme(apply: light)`, `@theme(apply: dark)`, and `@theme(apply: high_contrast)` entrypoints (`PreviewLight`, `PreviewDark`, `PreviewHighContrast`) in `preview.fret` (note `--theme dark` sets `$env.color_scheme` and does not implicitly override an un-themed root!), then invoke:
+
+```sh
+fret preview <scratch>/preview.fret \
+  --entry PreviewDark \
+  --package "@fret_ui/app=<repo>/registries/fret-ui-app" \
+  --package "@fret_ui/icons=<repo>/registries/fret-ui-icons" \
+  --backend gpu --theme dark --size 820x560 --check --oracle \
+  --out <scratch>/preview-dark.png
+```
+
+Repeat with `--entry PreviewLight --theme light`, `--entry PreviewHighContrast --theme high-contrast`, `--rtl`, `--text-scale 2.0`, and `--focus <key>`, and inspect every PNG with `read_file`.
+
 ## Turn Repeat Defects into Ratchets
 
 1. Reproduce the minimal failing case and confirm ownership across skin, headless controller, and host. Record systemic traps in `docs/component-craft-standards.md` Section 5 and `compound-design-traps.md`.
