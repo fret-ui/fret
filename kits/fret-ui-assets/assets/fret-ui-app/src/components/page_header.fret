@@ -1,6 +1,18 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+export skin PageHeaderSkin(divider: Bool = true) {
+    gap: $AppTokens.space.lg
+    pad_y: $AppTokens.space.lg
+    color: $AppTokens.text.primary
+    text_style: $AppTokens.font.body
+    text_align: .start
+    when divider {
+        border_bottom: { width: $AppTokens.space.hairline, color: $AppTokens.border.subtle }
+        when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+    }
+}
+
 export component PageHeader(
     title: String,
     divider: Bool = true,
@@ -13,16 +25,13 @@ export component PageHeader(
         wrap: true,
         align_y: .center,
         distribute: .space_between,
-        gap: 16dp,
-        pad_y: 16dp,
-        border_bottom: { width: divider ? 1px : 0px, color: $AppTokens.border.subtle },
-        color: $AppTokens.text.primary,
-        text_style: $AppTokens.font.body,
-        text_align: .start,
+        skin: PageHeaderSkin(divider: divider),
         ...root,
     ) as export part root: Skin<Layout, Paint, Typography> {
         col(w: clamp(0dp, .fit, 100%), gap: $AppTokens.space.xs) {
-            slot leading
+            if has_slot(leading) {
+                slot leading
+            }
             flow(w: 100%, dir: .row, wrap: true, gap: $AppTokens.space.sm, align_y: .center) {
                 text(
                     title,
@@ -30,9 +39,12 @@ export component PageHeader(
                     role: .heading,
                     font_size: $AppTokens.font.size_3xl,
                     font_weight: 600,
+                    line_height: 1.25x,
                     overflow_wrap: .anywhere,
                 ) as export part title: Skin<Paint, Typography>
-                slot status
+                if has_slot(status) {
+                    slot status
+                }
             }
             if description != "" {
                 text(
@@ -44,9 +56,16 @@ export component PageHeader(
                 ) as export part description: Skin<Paint, Typography>
             }
         }
-        flow(w: clamp(0dp, .fit, 100%), dir: .row, wrap: true, gap: $AppTokens.space.sm)
-            as export part actions: Skin<Layout, Paint> {
-            slot actions
+        if has_slot(actions) {
+            flow(
+                w: clamp(0dp, .fit, 100%),
+                dir: .row,
+                wrap: true,
+                gap: $AppTokens.space.sm,
+                align_y: .center,
+            ) as export part actions: Skin<Layout, Paint> {
+                slot actions
+            }
         }
     }
 }

@@ -316,7 +316,7 @@ fn composition_geometry_wraps_and_mirrors_at_every_scale() {
         for direction in DIRECTIONS {
             let mut narrow_heights = None;
             for width in [380, 1440] {
-                let size = [width, 1920];
+                let size = [width, 2048];
                 let mut ui = SceneBuilder::from_compiled(module.clone(), size)
                     .store(pattern_store())
                     .font_scale(scale)

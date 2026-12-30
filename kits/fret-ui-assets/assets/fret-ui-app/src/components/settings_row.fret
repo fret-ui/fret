@@ -3,6 +3,19 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
+export skin SettingsRowSkin(divider: Bool = false) {
+    h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
+    gap: $AppTokens.space.sm
+    pad_y: $AppTokens.space.sm
+    text_style: $AppTokens.font.body
+    color: $AppTokens.text.primary
+    text_align: .start
+    when divider {
+        border_bottom: { width: $AppTokens.space.hairline, color: $AppTokens.border.default }
+        when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+    }
+}
+
 export component SettingsRow(
     label: String,
     description: String = "",
@@ -13,20 +26,11 @@ export component SettingsRow(
 ) {
     flow(
         w: 100%,
-        h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded),
+        skin: SettingsRowSkin(divider: divider),
         dir: stacked ? .col : .row,
         wrap: !stacked,
         align_x: stacked ? .stretch : .end,
         align_y: stacked ? .start : .center,
-        gap: $AppDensityTokens.control.pad_x,
-        pad_y: $AppDensityTokens.control.pad_y,
-        border_bottom: {
-            width: divider ? $AppTokens.space.hairline : 0px,
-            color: $AppTokens.border.default,
-        },
-        text_style: $AppTokens.font.body,
-        color: $AppTokens.text.primary,
-        text_align: .start,
         ...root,
     ) as export part root: Skin<Layout, Paint, Typography> {
         row(
@@ -35,14 +39,15 @@ export component SettingsRow(
             align_y: .center,
         ) {
             slot leading
-            col(w: clamp(0dp, 1fr, .unbounded), gap: $AppTokens.space.xs) {
-                text(label, w: 100%, font_weight: 550, overflow_wrap: .anywhere)
+            col(w: clamp(0dp, 1fr, .unbounded), gap: 2dp) {
+                text(label, w: 100%, font_weight: 500, overflow_wrap: .anywhere)
                     as export part caption: Skin<Paint, Typography>
                 if description != "" {
                     text(
                         description,
                         w: 100%,
                         font_size: $AppTokens.font.size_sm,
+                        line_height: 1.5x,
                         color: $AppTokens.text.secondary,
                         overflow_wrap: .anywhere,
                         selectable: true,
@@ -54,14 +59,17 @@ export component SettingsRow(
                     unit,
                     w: clamp(0dp, .fit, 30%),
                     font_size: $AppTokens.font.size_sm,
+                    font_numeric: .tabular,
                     color: $AppTokens.text.secondary,
                     overflow_wrap: .anywhere,
                 ) as export part unit: Skin<Paint, Typography>
             }
         }
-        row(w: clamp(0dp, .fit, 100%), wrap: true, align_y: .center) {
-            slot trailing {
-                slot
+        if has_slot(trailing) || has_slot() {
+            row(w: stacked ? 100% : clamp(0dp, .fit, 100%), wrap: true, align_y: .center) {
+                slot trailing {
+                    slot
+                }
             }
         }
     }

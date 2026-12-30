@@ -21,40 +21,31 @@ export struct ResizablePanelSize {
     size: Number
 }
 
-skin ResizableDividerSkin(quiet: Bool) {
-    bg: $AppTokens.border.default
-    when .high_contrast { bg: $AppTokens.text.secondary }
-    when quiet { bg: #00000000 }
-    when .hover {
-        bg: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.65)
-        when .high_contrast { bg: $AppTokens.text.primary }
-    }
-    when .active { bg: brand::solid_primary() }
-    when .focus_visible {
-        bg: $AppTokens.border.focus
-        outline: { width: 1px, color: $AppTokens.border.focus }
+skin ResizableInkSkin(quiet: Bool = false) {
+    bg: quiet ? .transparent : $AppTokens.border.default
+    when .active { bg: brand::slider_fill() }
+    else when .hover { bg: $AppTokens.border.choice }
+    when .high_contrast && !.focus_visible {
+        bg: $AppTokens.text.muted
+        when .active { bg: $AppTokens.accent.selection_mark }
+        else when .hover { bg: $AppTokens.text.primary }
     }
 }
 
-skin ResizableGripSkin {
-    radius: radii::radius_pill()
-    bg: $AppTokens.surface.raised
-    border: { width: 1px, color: $AppTokens.border.default }
-    box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key }
-    when .hover { bg: $AppTokens.surface.hover; border_color: $AppTokens.border.strong }
-    when .high_contrast {
-        border_color: $AppTokens.text.secondary
-        box_shadow: null
-    }
-    when .active {
-        bg: $AppTokens.surface.pressed;
-        border_color: brand::solid_primary();
-        box_shadow: null
-    }
+export skin ResizableDividerSkin(quiet: Bool = false) {
+    ...ResizableInkSkin(quiet: quiet)
     when .focus_visible {
-        box_shadow: null
-        border_color: $AppTokens.border.focus
+        // Let the outline paint the hairline even when an ancestor clips it inward.
+        bg: .transparent
+        outline: { width: 2px, offset: -1px, color: $AppTokens.border.focus }
     }
+}
+
+export skin ResizableGripSkin {
+    ...ResizableInkSkin
+    radius: radii::radius_pill()
+    corner_smoothing: 0.0
+    when .focus_visible { bg: $AppTokens.border.focus }
 }
 
 /// Paints a splitter's 1px divider and grip. The enclosing group owns interaction.
@@ -77,26 +68,17 @@ export component ResizableHandle(
         cursor: vertical ? .row_resize : .col_resize,
         a11y_label: label,
     ) as export part root: Skin<Paint> {
-        stack(
+        frame(
             display: with_handle ? .auto : .none,
-            w: vertical ? 24dp : 9dp,
-            h: vertical ? 9dp : 24dp,
+            w: vertical ? 24dp : 4dp,
+            h: vertical ? 4dp : 24dp,
             anchor: .center,
             skin: ResizableGripSkin,
             a11y: .decorative,
             hit: .none,
         )
             @visual_from(&divider, .hover, .active, .focus_visible, .disabled)
-            as export part grip: Skin<Paint> {
-            frame(
-                w: vertical ? 10dp : 1px,
-                h: vertical ? 1px : 10dp,
-                anchor: .center,
-                bg: $AppTokens.border.strong,
-                hit: .none,
-                a11y: .decorative,
-            )
-        }
+            as export part grip: Skin<Paint>
     }
 }
 
@@ -112,7 +94,7 @@ export component ResizablePanel(id: String, ...root: Props<Layout, Paint, Typogr
 /// Supply at least one panel. Bind sizes to persist one keyed layout per edit.
 export component ResizablePanelGroup(
     panels: List<ResizablePanelSpec>,
-    inout sizes: List<ResizablePanelSize> = state([]),
+    inout? sizes: List<ResizablePanelSize>,
     orientation: ResizableOrientation = .Horizontal,
     step: Number = 10.0,
     with_handle: Bool = true,

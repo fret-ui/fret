@@ -83,7 +83,14 @@ fn inset() {
                 let canvas = keyed(&ui, "app_sidebar_canvas");
                 let style = ui.tree.style(canvas).unwrap();
                 let layers = style.decoration.map_or(0, |paint| paint.shadows.len());
-                assert_eq!(layers, if high_contrast { 0 } else { 3 }, "{name}");
+                assert_eq!(
+                    layers, 0,
+                    "{name}: Nova inset canvas uses ring-1 without resting shadows"
+                );
+                assert!(
+                    style.border_width >= 1.0 && style.border_color.a > 0.0,
+                    "{name}"
+                );
                 assert_eq!(required_bounds(&ui, canvas).y, 8.0, "{name}");
             }
             assert_drawlist_text_contrast_with_required(

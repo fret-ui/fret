@@ -3,47 +3,71 @@ import { AppTokens } from "../themes/light.fret"
 
 import { PanelSkin } from "./card.fret"
 
-/// A labeled value with optional supporting text. Values may be bound to live calculations.
+export skin MetricTileSkin {
+    ...PanelSkin
+    gap: $AppTokens.space.sm
+}
+
+skin MetricCaptionSkin {
+    color: $AppTokens.text.secondary
+    font_size: $AppTokens.font.size_sm
+    line_height: 1.5x
+    text_align: .start
+    overflow_wrap: .anywhere
+}
+
+// Let the parent place each number on its logical edge while keeping signs and units in order.
+skin SummaryValueSkin {
+    w: clamp(0dp, .fit, 100%)
+    direction: .ltr
+    font_numeric: .tabular
+    overflow_wrap: .anywhere
+}
+
+/// A labeled value with an optional trailing action and a footer below the detail.
 export component MetricTile(
     label: String,
     value: String,
     detail: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    col(w: 100%, skin: PanelSkin, gap: $AppTokens.space.sm, ...root)
-        as export part root: Skin<Paint, Typography> {
-        text(
-            label,
-            w: 100%,
-            color: $AppTokens.text.secondary,
-            font_weight: 550,
-            text_align: .start,
-            overflow_wrap: .anywhere,
-        ) as export part label: Skin<Paint, Typography>
+    col(w: 100%, skin: MetricTileSkin, ...root) as export part root: Skin<Paint, Typography> {
+        if has_slot(action) {
+            row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
+                text(label, w: 1fr, skin: MetricCaptionSkin, font_weight: 500)
+                    as export part label: Skin<Paint, Typography>
+                slot action
+            }
+        } else {
+            text(label, w: 100%, skin: MetricCaptionSkin, font_weight: 500)
+                as export part label: Skin<Paint, Typography>
+        }
         text(
             value,
-            w: 100%,
+            skin: SummaryValueSkin,
             font_size: $AppTokens.font.size_3xl,
-            font_weight: 650,
-            font_numeric: .tabular,
+            font_weight: 600,
             text_align: .start,
-            overflow_wrap: .anywhere,
             selectable: true,
         ) as export part value: Skin<Paint, Typography>
         if detail != "" {
-            text(
-                detail,
-                w: 100%,
-                color: $AppTokens.text.secondary,
-                font_size: $AppTokens.font.size_sm,
-                text_align: .start,
-                overflow_wrap: .anywhere,
-            ) as export part detail: Skin<Paint, Typography>
+            text(detail, w: 100%, skin: MetricCaptionSkin)
+                as export part detail: Skin<Paint, Typography>
+        }
+        if has_slot(footer) {
+            slot footer
         }
     }
 }
 
-/// One labeled comparison with two values. All three cells grow for wrapped text.
+export skin ComparisonRowSkin {
+    ...PanelSkin
+    pad_y: $AppTokens.space.sm
+}
+
+const comparison_inline_width: Length = 18rem
+
+/// Keep both values side by side, moving the label above them when space is tight.
 export component ComparisonRow(
     label: String,
     primary: String,
@@ -53,28 +77,27 @@ export component ComparisonRow(
     grid(
         w: 100%,
         cols: [1fr, 1fr, 1fr],
-        skin: PanelSkin,
-        pad_y: $AppTokens.space.sm,
+        skin: ComparisonRowSkin,
+        align_x: .end,
         align_y: .center,
         ...root,
-    ) as export part root: Skin<Paint, Typography> {
-        text(label, w: 100%, font_weight: 600, text_align: .start, overflow_wrap: .anywhere)
-            as export part label: Skin<Paint, Typography>
-        text(
-            primary,
-            w: 100%,
-            font_numeric: .tabular,
-            text_align: .end,
-            overflow_wrap: .anywhere,
-            selectable: true,
-        ) as export part primary: Skin<Paint, Typography>
+    ) @container(axis: .inline) as export part root: Skin<Paint, Typography> {
+        when container.w < comparison_inline_width {
+            cols: [1fr, 1fr]
+            pad_x: $AppTokens.space.md
+            gap: $AppTokens.space.sm
+        }
+        text(label, w: 100%, font_weight: 500, text_align: .start, overflow_wrap: .anywhere)
+            as export part label: Skin<Paint, Typography> {
+            when container.w < comparison_inline_width { col_span: 2 }
+        }
+        text(primary, skin: SummaryValueSkin, font_weight: 500, text_align: .end, selectable: true)
+            as export part primary: Skin<Paint, Typography>
         text(
             secondary,
-            w: 100%,
+            skin: SummaryValueSkin,
             color: $AppTokens.text.secondary,
-            font_numeric: .tabular,
             text_align: .end,
-            overflow_wrap: .anywhere,
             selectable: true,
         ) as export part secondary: Skin<Paint, Typography>
     }

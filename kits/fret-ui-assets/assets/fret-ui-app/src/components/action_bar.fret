@@ -3,11 +3,25 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
+export skin ActionBarSkin(divider: Bool = true) {
+    h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
+    gap: $AppTokens.space.sm
+    pad_y: $AppTokens.space.sm
+    bg: $AppTokens.surface.base
+    text_style: $AppTokens.font.body
+    color: $AppTokens.text.secondary
+    text_align: .start
+    when divider {
+        border_top: { width: $AppTokens.space.hairline, color: $AppTokens.border.subtle }
+        when .high_contrast { border_top_color: $AppTokens.border.strong }
+    }
+}
+
 keyframes bar_enter { from { opacity: 0.0; y: 12dp } to { opacity: 1.0; y: 0dp } }
 
 keyframes bar_exit { from { opacity: 1.0; y: 0dp } to { opacity: 0.0; y: 12dp } }
 
-skin BarMotion {
+export skin ActionBarMotionSkin {
     when !.high_contrast && !.reduced_motion {
         @animation(
             frames: bar_enter,
@@ -27,44 +41,41 @@ skin BarMotion {
 }
 
 /// Place the bar after a bounded scroll body to keep its actions visible.
+/// Use leading for status and secondary for supporting actions. The default slot fills primary.
 export component ActionBar(
     divider: Bool = true,
     transient: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    let has_leading = has_slot(leading)
     flow(
         w: 100%,
-        h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded),
-        skin: transient ? BarMotion : null,
+        skin: [ActionBarSkin(divider: divider), transient ? ActionBarMotionSkin : null],
         dir: .row,
         wrap: true,
         align_y: .center,
-        distribute: .space_between,
-        gap: $AppDensityTokens.control.pad_x,
-        pad_y: $AppTokens.space.sm,
-        border_top: {
-            width: divider ? $AppTokens.space.hairline : 0px,
-            color: $AppTokens.border.subtle,
-        },
-        bg: $AppTokens.surface.base,
-        text_style: $AppTokens.font.body,
-        color: $AppTokens.text.secondary,
-        text_align: .start,
+        distribute: has_leading ? .space_between : .end,
         ...root,
     ) as export part root: Skin<Layout, Paint, Typography> {
-        col(w: clamp(0dp, .fit, 100%), overflow_wrap: .anywhere)
-            as export part meta: Skin<Paint, Typography> {
-            slot leading
+        if has_leading {
+            col(w: clamp(0dp, .fit, 100%), overflow_wrap: .anywhere)
+                as export part meta: Skin<Paint, Typography> {
+                slot leading
+            }
         }
-        flow(
-            w: clamp(0dp, .fit, 100%),
-            dir: .row,
-            wrap: true,
-            gap: $AppDensityTokens.control.pad_x,
-        ) {
-            slot secondary
-            slot primary {
-                slot
+        if has_slot(secondary) || has_slot(primary) || has_slot() {
+            flow(
+                w: flex_fit(1),
+                dir: .row,
+                wrap: true,
+                align_y: .center,
+                distribute: .end,
+                gap: $AppTokens.space.sm,
+            ) as export part actions: Skin<Layout, Paint> {
+                slot secondary
+                slot primary {
+                    slot
+                }
             }
         }
     }
