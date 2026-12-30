@@ -112,6 +112,14 @@ struct Variant {
     raster: GlyphVariant,
     distance: bool,
     mtsdf: bool,
+    spread: u8,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct GlyphTilePaint {
+    pub stroke_width: f32,
+    pub soft_radius: f32,
+    pub spread: u8,
 }
 
 type IconVariant = (IconId, u32);
@@ -204,6 +212,7 @@ impl Variant {
             },
             r.glyph.size_px_q4,
         )
+        .with_spread_texels(self.spread)
         .with_stroke_q4(r.stroke_q4)
         .with_hint_mode(r.hint_mode)
         .with_subpixel_x(r.subpixel_x)
@@ -248,7 +257,8 @@ impl Tile {
         Self {
             mask: placement
                 .mask_meta(self.mask.kind(), self.bounds, extent)
-                .with_multi_channel_distance(self.mask.is_multi_channel_distance()),
+                .with_multi_channel_distance(self.mask.is_multi_channel_distance())
+                .with_distance_spread_texels(self.mask.distance_spread_texels()),
             bounds: placement.bounds(self.bounds),
             ..self
         }
@@ -831,7 +841,7 @@ impl GlyphAtlas {
     pub fn tile<'a>(
         &mut self,
         device: &wgpu::Device,
-        (font_scope, glyph, stroke_width): (FontScope, PositionedGlyph, f32),
+        (font_scope, glyph, paint): (FontScope, PositionedGlyph, GlyphTilePaint),
         (raster, distance, snap): (GlyphRaster, GlyphDistance, fret_render::SnapMode),
         fonts: &impl Fn(u32) -> Option<FontSource<'a>>,
         (pins, ink): (&mut Vec<GlyphPagePin>, &mut ClippedInk),
@@ -848,8 +858,32 @@ impl GlyphAtlas {
                 .or_else(|| GlyphDistance::Transformed.raster(raster, size_px_q4)),
             _ => distance.raster(raster, size_px_q4),
         };
-        let nominal = distance.unwrap_or(raster);
-        let Some(mut placement) = nominal.placement_with_snap(glyph, stroke_width, snap) else {
+        let mut nominal = distance.unwrap_or(raster);
+        if let TextRenderMode::PixelCrisp { base_ppem, .. } = self.text_mode {
+            nominal.snap = false;
+            nominal.zoom = if base_ppem == 0 {
+                1.0
+            } else {
+                f32::from(base_ppem) * 16.0 / f32::from(size_px_q4)
+            };
+        }
+        let GlyphTilePaint {
+            stroke_width,
+            soft_radius,
+            spread,
+        } = paint;
+        let density = nominal.scale * nominal.zoom;
+        // Keep an extra texel for the edge filter. A stroke wider than the
+        // available distance field needs its own rasterized outline and key.
+        let half_stroke = stroke_width * 0.5 * density;
+        let analytic = distance.is_some()
+            && half_stroke + 1.0 <= 16.0
+            && (self.text_mode == TextRenderMode::Mtsdf
+                || (self.text_mode == TextRenderMode::Auto
+                    && self.mode == DistanceFieldMode::Mtsdf));
+        let Some(mut placement) =
+            nominal.placement_with_snap(glyph, if analytic { 0.0 } else { stroke_width }, snap)
+        else {
             return Ok(None);
         };
         let font_id = glyph.key.font_id;
@@ -865,10 +899,13 @@ impl GlyphAtlas {
             font,
             raster: normalized(placement.variant),
             distance: distance.is_some(),
-            mtsdf: distance.is_some()
-                && (self.text_mode == TextRenderMode::Mtsdf
-                    || (self.text_mode == TextRenderMode::Auto
-                        && self.mode == DistanceFieldMode::Mtsdf)),
+            spread: if distance.is_some() {
+                let radius = soft_radius * density + if analytic { half_stroke } else { 0.0 };
+                spread.max((radius.ceil() + 1.0) as u8).clamp(6, 16)
+            } else {
+                0
+            },
+            mtsdf: analytic,
         };
         if let Some(tile) = self.cached_tile(variant) {
             return Ok(self.visible_tile(tile, placement, pins, visible));
@@ -882,11 +919,30 @@ impl GlyphAtlas {
                         raster: normalized(projected.variant),
                         distance: false,
                         mtsdf: false,
+                        spread: 0,
                         ..variant
                     },
                 )
             });
-        if let Some((projected, projected_variant)) = projected
+        // Decide the actual recipe before looking up or publishing a fallback.
+        // A tiny page cannot hold the distance border. Use the full projected
+        // stroke here, never the un-stroked tile shared by analytic passes.
+        if let Some((projected, coverage)) = projected
+            && self.page_extent(
+                device,
+                if analytic {
+                    PageKind::DistanceMtsdf
+                } else {
+                    PageKind::Distance
+                },
+            ) <= 2 * (PADDING + u32::from(variant.spread))
+        {
+            placement = projected;
+            variant = coverage;
+            if let Some(tile) = self.cached_tile(variant) {
+                return Ok(self.visible_tile(tile, placement, pins, visible));
+            }
+        } else if let Some((projected, projected_variant)) = projected
             && let Some(tile) = self.cached_tile(projected_variant)
             && tile.mask.kind() == GlyphMaskKind::ColorBitmap
         {
@@ -932,7 +988,11 @@ impl GlyphAtlas {
                     .rasterizer
                     .scale(font_scope, source, placement.variant, MAX_MASK_EXTENT)
                     .ok_or(RenderError::InvalidFont(font_id))?;
-                if !scaled.ink_may_reach_clip(|bounds| visible(placement.bounds(bounds))) {
+                // Quota probes must keep the same outer ink as the cold bake.
+                let pad = f32::from(variant.spread);
+                if !scaled.ink_may_reach_clip(|bounds| {
+                    visible(placement.bounds(bounds.outset(Default::default(), pad)))
+                }) {
                     return Ok(None);
                 }
             }
@@ -1093,7 +1153,7 @@ impl GlyphAtlas {
         ink: &mut ClippedInk,
         mut visible: impl FnMut(Rect) -> bool,
     ) -> Result<Option<Tile>, RenderError> {
-        let mut kind = if variant.mtsdf {
+        let kind = if variant.mtsdf {
             PageKind::DistanceMtsdf
         } else if variant.distance {
             PageKind::Distance
@@ -1105,12 +1165,6 @@ impl GlyphAtlas {
             PageKind::Coverage
         };
         let mut recipe = variant.recipe();
-        if kind.is_distance()
-            && self.page_extent(device, kind) <= 2 * (PADDING + u32::from(recipe.spread_texels()))
-        {
-            kind = PageKind::Coverage;
-            recipe = recipe.with_representation(Representation::Coverage);
-        }
         let extent = self.page_extent(device, kind).saturating_sub(2 * PADDING);
         if extent == 0 {
             return Err(RenderError::GlyphAtlasFull);
@@ -1120,12 +1174,18 @@ impl GlyphAtlas {
         let invalid = |_| RenderError::InvalidFont(font_id);
         if pen_clipped && let Some(clip) = ink.clip {
             let unit = placement.bounds(Rect::new(0., 0., 1., 1.));
+            let pad = if kind.is_distance() {
+                f32::from(recipe.spread_texels())
+            } else {
+                0.0
+            };
             let relative = Rect::new(
                 (clip.x - unit.x) / unit.width,
                 (clip.y - unit.y) / unit.height,
                 clip.width / unit.width,
                 clip.height / unit.height,
-            );
+            )
+            .outset(Default::default(), pad);
             if !self
                 .rasterizer
                 .ink_may_reach_clip(&source, id, recipe, relative)
@@ -1184,6 +1244,7 @@ impl GlyphAtlas {
             GlyphMaskKind::MonochromeText
         };
         let hint_independent = bitmap.hint_independent;
+        let spread = bitmap.distance_spread;
         self.scratch.placement.width = bitmap.width;
         self.scratch.placement.height = bitmap.height;
         self.scratch.data.clear();
@@ -1193,6 +1254,7 @@ impl GlyphAtlas {
             .map(|tile| {
                 tile.map(|tile| Tile {
                     hint_independent,
+                    mask: tile.mask.with_distance_spread_texels(spread),
                     ..tile
                 })
             })
@@ -1868,7 +1930,7 @@ mod tests {
                 let tile = atlas
                     .tile(
                         &device,
-                        (FontScope::new(1, 0), glyph, 0.0),
+                        (FontScope::new(1, 0), glyph, GlyphTilePaint::default()),
                         (raster, GlyphDistance::Upright, fret_render::SnapMode::Pixel),
                         &|font_id| sources.get(font_id as usize).copied(),
                         (&mut pins, &mut ink),
@@ -1922,6 +1984,7 @@ mod tests {
                 },
                 distance: false,
                 mtsdf: false,
+                spread: 0,
             };
             let bounds = Rect::new(0.0, 0.0, 9.0, 9.0);
             cache.public.bounds.insert(variant, bounds);
@@ -1997,6 +2060,7 @@ mod tests {
             },
             distance: false,
             mtsdf: false,
+            spread: 0,
         };
         let v_big = make_variant(1);
         let v_small = make_variant(2);
@@ -2072,6 +2136,7 @@ mod tests {
             },
             distance: false,
             mtsdf: false,
+            spread: 0,
         };
         let v_hot = make_variant(1);
         let v_cold = make_variant(2);

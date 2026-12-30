@@ -3,8 +3,8 @@
 use std::sync::PoisonError;
 
 use fret_render::{
-    Color, DrawCmd, DrawList, FontSource, GlyphRunSource, GradientPayloadIndex, Icon,
-    PositionedGlyph, QuadPaintId, Rect, TextureId, UvRect,
+    Color, DrawCmd, DrawList, FontSource, GlyphMaskMeta, GlyphRunSource, GradientPayloadIndex,
+    Icon, PositionedGlyph, QuadPaintId, Rect, TextureId, UvRect,
 };
 
 use super::instances::{
@@ -539,7 +539,36 @@ impl WgpuUiRenderer {
                 } => {
                     let raw_source = source;
                     let source = resolve_glyph_run(list, source)?;
-                    let gradient = gradient
+                    let run = pass
+                        .runs
+                        .as_deref()
+                        .and_then(|runs| {
+                            runs.binary_search_by_key(&cmd_index, |r| r.command)
+                                .ok()
+                                .map(|i| runs[i])
+                        })
+                        .unwrap_or_default();
+                    let paint = run.paint;
+                    let mut mode = run.mode.unwrap_or(pass.signature.text_mode);
+                    let radius = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+                    let stroke_width = radius(stroke_width);
+                    let shadow = radius(paint.shadow_blur_px);
+                    let glow = radius(paint.glow_px);
+                    if (shadow > 0.0 || glow > 0.0) && mode == fret_render::TextRenderMode::Auto {
+                        mode = fret_render::TextRenderMode::Mtsdf;
+                    }
+                    let payload = if paint.material_id.is_some() {
+                        Some(
+                            paint
+                                .material_payload_slots(list)
+                                .ok_or(RenderError::InvalidDrawPayload)?,
+                        )
+                    } else {
+                        None
+                    };
+                    let gradient = paint
+                        .gradient
+                        .or(gradient)
                         .map(|id| {
                             list.glyph_gradient(id)
                                 .ok_or(RenderError::InvalidDrawPayload)
@@ -591,16 +620,39 @@ impl WgpuUiRenderer {
                                     .into_iter()
                                     .all(f32::is_finite)
                         });
-                    let mut gradient_handles = [None; 2];
-                    let emit = |geometry: &mut Geometry,
-                                tile: Option<crate::atlas::Tile>,
-                                clipped: Option<Bounds>,
-                                glyph_color: [f32; 4],
-                                shift: Option<[f32; 2]>,
-                                gradient_handles: &mut [Option<u32>; 2],
-                                stats: &mut FrameStats| {
+                    let sampling = match mode {
+                        fret_render::TextRenderMode::PixelCrisp { world_aa, .. }
+                            if matches!(source, GlyphSource::Text(..)) =>
+                        {
+                            if world_space && world_aa {
+                                GlyphMaskMeta::SAMPLING_PIXEL_BOX_AA
+                            } else {
+                                GlyphMaskMeta::SAMPLING_NEAREST
+                            }
+                        }
+                        _ => 0,
+                    };
+                    let aux = super::instances::GlyphAux {
+                        gradient,
+                        stroke: stroke_width * 0.5,
+                        shadow,
+                        glow,
+                        payload,
+                        count: match source {
+                            GlyphSource::Text(g, _) => g.len() as u32,
+                            _ => 1,
+                        },
+                    };
+                    let mut records = super::instances::GlyphRunRecords::default();
+                    let mut emit = |geometry: &mut Geometry,
+                                    tile: Option<crate::atlas::Tile>,
+                                    clipped: Option<Bounds>,
+                                    glyph_color: [f32; 4],
+                                    glyph_index: u32,
+                                    shift: Option<[f32; 2]>,
+                                    stats: &mut FrameStats| {
                         if let (Some(tile), Some(clipped)) = (tile, clipped) {
-                            use fret_render::glyph::{GlyphMaskKind, GlyphMaskMeta};
+                            use fret_render::glyph::GlyphMaskKind;
                             let mask = if tint_color_glyphs
                                 && tile.mask.kind() == GlyphMaskKind::ColorBitmap
                             {
@@ -610,6 +662,8 @@ impl WgpuUiRenderer {
                             };
                             let pipeline = if private {
                                 Draw(DrawPipeline::PrivateGlyph(tile.page))
+                            } else if let Some(id) = paint.material_id {
+                                Draw(DrawPipeline::MaterialGlyph(tile.page, id.0))
                             } else {
                                 Draw(DrawPipeline::Glyph(tile.page))
                             };
@@ -620,25 +674,16 @@ impl WgpuUiRenderer {
                                 clipped,
                                 None,
                                 |geometry, glyph_clip| {
-                                    let mut flags = mask.bits() | (tile.array_layer << 16);
-                                    let mut handle = glyph_clip;
-                                    if let Some((gradient, bounds)) = gradient
-                                        && mask.kind() != GlyphMaskKind::ColorBitmap
-                                    {
-                                        // A run has at most one clip chain and an unclipped fast path.
-                                        let index = usize::from(glyph_clip != 0);
-                                        handle =
-                                            *gradient_handles[index].get_or_insert_with(|| {
-                                                geometry.instances.write_extra(|words| {
-                                                    let header = words.len();
-                                                    words.push([glyph_clip, 0, 0, 0]);
-                                                    words.push(bytemuck::cast(bounds));
-                                                    words[header][1] =
-                                                        quad_style::write_gradient(words, gradient);
-                                                })
-                                            });
-                                        flags |= GlyphInstance::GRADIENT_FLAG;
-                                    }
+                                    let mask = mask
+                                        .with_sampling_flags(sampling)
+                                        .with_array_layer(tile.array_layer as u8);
+                                    let (handle, flags) = aux.encode(
+                                        &mut geometry.instances,
+                                        mask,
+                                        glyph_clip,
+                                        glyph_index,
+                                        &mut records,
+                                    );
                                     GlyphInstance {
                                         bounds,
                                         color: glyph_color,
@@ -698,7 +743,12 @@ impl WgpuUiRenderer {
                                 public_atlas
                             };
                             atlas.mode = pass.signature.mode;
-                            atlas.text_mode = pass.signature.text_mode;
+                            atlas.text_mode = mode;
+                            let tile_paint = crate::atlas::GlyphTilePaint {
+                                stroke_width,
+                                soft_radius: shadow.max(glow),
+                                spread: paint.distance_spread_texels,
+                            };
                             let modulations = list.glyph_modulations(raw_source);
                             let modulate_fill = stroke_width == 0.0 && !tint_color_glyphs;
                             let ink = if private {
@@ -727,7 +777,7 @@ impl WgpuUiRenderer {
                                 ink.position = Some(run_start + index);
                                 let tile = atlas.tile(
                                     &self.device,
-                                    (font_scope, glyph, stroke_width),
+                                    (font_scope, glyph, tile_paint),
                                     (raster, distance, snap_mode),
                                     fonts,
                                     (pins, ink),
@@ -747,8 +797,8 @@ impl WgpuUiRenderer {
                                     tile,
                                     clipped,
                                     glyph_color.to_array(),
+                                    index as u32,
                                     fold_offset,
-                                    &mut gradient_handles,
                                     &mut stats,
                                 );
                             }
@@ -792,15 +842,7 @@ impl WgpuUiRenderer {
                                 },
                             )?;
                             // Folded icons were placed directly in surface coordinates above.
-                            emit(
-                                geometry,
-                                tile,
-                                clipped,
-                                base_color,
-                                None,
-                                &mut gradient_handles,
-                                &mut stats,
-                            );
+                            emit(geometry, tile, clipped, base_color, 0, None, &mut stats);
                         }
                     }
                 }
@@ -814,11 +856,15 @@ impl WgpuUiRenderer {
                     if pass.signature.sandbox.is_some() {
                         return Err(RenderError::SandboxHostDraw);
                     }
-                    let target =
-                        self.batch_target(pass.signature.target, geometry.layers.scope())?;
+                    let target = self.batch_target(
+                        pass.signature.target,
+                        pass.signature.layer_target,
+                        geometry.layers.scope(),
+                    )?;
                     let registered = self
                         .materials
                         .get(&(material, target))
+                        .filter(|m| m.distance_pipeline.is_none())
                         .ok_or(RenderError::MissingMaterial(material))?;
                     revisions
                         .materials
@@ -1875,6 +1921,32 @@ mod tests {
         );
         list.push_glyph_run(&[glyph], Color::WHITE);
 
+        let mut run = crate::GlyphRunPaint::default();
+        run.paint.material_id = Some(renderer.register_glyph_material("managed", crate::GlyphMaterialDesc::new(target,
+            "fn fret_glyph_material(input: GlyphMaterialInput) -> vec4f { return input.color * input.coverage; }"
+        )).unwrap());
+        let mut managed = DrawList::new();
+        managed.push_glyph_run(&[glyph], Color::WHITE);
+        for mode in [
+            fret_render::TextRenderMode::Coverage,
+            fret_render::TextRenderMode::Mtsdf,
+        ] {
+            renderer
+                .prepare_with(
+                    &mut state,
+                    &queue,
+                    &managed,
+                    target,
+                    surface,
+                    crate::PrepareConfig::new()
+                        .with_fonts(&font_resolver(|_| Some(source)))
+                        .with_text_render_mode(mode)
+                        .with_glyph_runs([run]),
+                )
+                .unwrap();
+            let pipelines = &renderer.pipelines[&target];
+            assert!(pipelines.glyph.get().is_none() && pipelines.distance_glyph.get().is_none());
+        }
         let before_prepare = device.get_internal_counters().hal.render_pipelines.read();
         renderer
             .prepare_with_resolver(

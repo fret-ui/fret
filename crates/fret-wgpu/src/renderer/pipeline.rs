@@ -199,7 +199,7 @@ pub(super) fn color_matrix_constants(filtered: bool) -> &'static [(&'static str,
     }
 }
 
-fn coverage_constants(target: PassTargetKey) -> &'static [(&'static str, f64)] {
+pub(super) fn coverage_constants(target: PassTargetKey) -> &'static [(&'static str, f64)] {
     if target.writes_depth_stencil() {
         COVERAGE_CONSTANTS
     } else {
@@ -249,7 +249,7 @@ impl BuiltinShaders {
         ),
     ];
 
-    fn source(index: usize) -> String {
+    pub(super) fn source(index: usize) -> String {
         let (_, _, _, wgsl) = Self::SOURCES[index];
         let mut source = format!("{FRAME_SHADER_PRELUDE}\n{PRIMITIVE_SHADER_PRELUDE}\n{wgsl}");
         if index == 2 {
@@ -803,7 +803,14 @@ fn builtin_pipelines_compile_with_dx12_fxc() {
                 renderer.ensure_layer_blend(target, mode, filtered);
             }
         }
-        renderer.ensure_backdrop_pipelines(target, true, [true, true], [true; 6], true);
+        renderer.ensure_backdrop_pipelines(
+            target,
+            renderer.isolated_layer_target(),
+            true,
+            [true, true],
+            [true; 6],
+            true,
+        );
     }
 }
 

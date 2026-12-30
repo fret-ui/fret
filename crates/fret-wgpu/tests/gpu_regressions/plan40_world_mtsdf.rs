@@ -691,7 +691,7 @@ fn sandbox_single_page_peerless_distance_field_mode_round_trip() {
 }
 
 #[test]
-fn mtsdf_retains_stroke_bold_and_bitmap_fallbacks() {
+fn mtsdf_uses_analytic_stroke_and_retains_bold_and_bitmap_fallbacks() {
     let gpu = headless_gpu();
     let (adapter, device, _) = &gpu;
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -753,7 +753,20 @@ fn mtsdf_retains_stroke_bold_and_bitmap_fallbacks() {
         "both distances, color strike and mask strike"
     );
     let fallback = render_gpu(&gpu, &renderer, &state, camera);
-    assert_eq!(fallback, baseline);
+    // Only the stroked E moves from raster stroke to an analytic outer ring.
+    let projected = Homography2d::from_mat4_z0(world.world_clip_matrix(camera).unwrap());
+    let boundary = project(projected, [95.0, 65.0])[0] as usize;
+    let changed = fallback
+        .iter()
+        .zip(&baseline)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, _)| i % SIZE[0] as usize)
+        .collect::<Vec<_>>();
+    assert!(
+        !changed.is_empty() && changed.iter().all(|&x| x < boundary),
+        "only the analytic stroke may differ"
+    );
     assert!(
         fallback
             .iter()

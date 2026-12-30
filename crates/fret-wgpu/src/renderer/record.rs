@@ -111,9 +111,9 @@ impl<'a> DrawCommands<'a, '_> {
             Draw(DrawPipeline::SimpleQuad)
             | Draw(DrawPipeline::Quad)
             | Draw(DrawPipeline::GradientQuad) => debug_labels::MARKER_DRAW_QUADS,
-            Draw(DrawPipeline::Glyph(_)) | Draw(DrawPipeline::PrivateGlyph(_)) => {
-                debug_labels::MARKER_DRAW_GLYPHS
-            }
+            Draw(DrawPipeline::Glyph(_))
+            | Draw(DrawPipeline::PrivateGlyph(_))
+            | Draw(DrawPipeline::MaterialGlyph(..)) => debug_labels::MARKER_DRAW_GLYPHS,
             Draw(DrawPipeline::Sprite(_))
             | Draw(DrawPipeline::BgImage(_))
             | Draw(DrawPipeline::External(_)) => debug_labels::MARKER_DRAW_SPRITES,
@@ -594,7 +594,7 @@ impl WgpuUiRenderer {
                     stage(target, viewport)?;
                 }
             }
-            if let Some(key) = self.isolated_layer_target() {
+            if let Some(key) = frame.signature.layer_target {
                 for layer in &state.geometry.layers.draws {
                     if let Some(pixels) = layer.pixels {
                         stage(
@@ -655,6 +655,7 @@ impl WgpuUiRenderer {
         target: RecordTarget,
         viewport: [f32; 6],
     ) -> Globals {
+        let gamma = frame.style.gamma.unwrap_or(self.gamma);
         // Isolated attachments are linear, but their glyph coverage must match the root blend.
         let root_blends_in_srgb = state.target_encoding == ColorTransfer::Srgb
             && !frame.signature.target.color_format().is_srgb();
@@ -680,17 +681,18 @@ impl WgpuUiRenderer {
             hdr_white_scale: target.white_scale(),
             flags: Globals::encode_flags(
                 target.encoding() == 2,
-                state.glyph_display_transfer == ColorTransfer::Srgb && !root_blends_in_srgb,
+                frame.style.transfer.unwrap_or(state.glyph_display_transfer) == ColorTransfer::Srgb
+                    && !root_blends_in_srgb,
                 frame.signature.world_space && !target.is_layer,
-                self.gamma.is_tuned(),
+                gamma.is_tuned(),
                 exact_glyph_grid,
             ) | Globals::dither_flags(target.key.color_format())
                 | Globals::headroom_flags(target.headroom())
                 | (u32::from(target.is_layer) * Globals::ISOLATED_ATTACHMENT),
             primitive_aux_start: state.geometry.instances.extra_start(),
-            gamma_ratios: self.gamma.gamma_ratios,
-            glyph_contrast: self.gamma.contrast,
-            reserved: [0; 3],
+            gamma_ratios: gamma.gamma_ratios,
+            glyph_contrast: gamma.contrast,
+            reserved: [frame.style.time_seconds.to_bits(), 0, 0],
         }
     }
 
@@ -925,12 +927,48 @@ impl WgpuUiRenderer {
                                 bind_texture(id)?;
                                 pass.set_pipeline(pipelines.external());
                             }
-                            DrawPipeline::Glyph(_) | DrawPipeline::PrivateGlyph(_) => {
-                                let BatchResources::Glyph { binding, distance } = resources else {
+                            DrawPipeline::Glyph(_)
+                            | DrawPipeline::PrivateGlyph(_)
+                            | DrawPipeline::MaterialGlyph(..) => {
+                                let BatchResources::Glyph {
+                                    binding,
+                                    distance,
+                                    material,
+                                } = resources
+                                else {
                                     return Err(RenderError::GlyphAtlasFull);
                                 };
                                 retained.retain(state.glyph_pins.clone(), &self.pass_pin_pool);
-                                let pipeline = if *distance {
+                                let pipeline = if let Some(material) = material {
+                                    let material = if !target.is_layer
+                                        && target.key != frame.signature.target
+                                    {
+                                        &state
+                                            .backdrop
+                                            .as_ref()
+                                            .expect("backdrop prefix")
+                                            .prefix_materials[&batch_index]
+                                    } else {
+                                        material
+                                    };
+                                    let groups = material
+                                        .extra_groups
+                                        .lock()
+                                        .unwrap_or_else(PoisonError::into_inner);
+                                    for (i, group) in groups.iter().enumerate() {
+                                        if let Some(group) = group {
+                                            pass.set_bind_group(i as u32 + 2, group, &[]);
+                                        }
+                                    }
+                                    if *distance {
+                                        material
+                                            .distance_pipeline
+                                            .as_ref()
+                                            .expect("glyph distance pipeline")
+                                    } else {
+                                        &material.pipeline
+                                    }
+                                } else if *distance {
                                     pipelines.distance_glyph()
                                 } else {
                                     pipelines.glyph()
@@ -980,7 +1018,8 @@ impl WgpuUiRenderer {
                     let pipelines = self
                         .backdrop_pipelines
                         .as_ref()
-                        .expect("backdrop pipelines");
+                        .expect("backdrop pipelines")
+                        .for_layer(frame.signature.layer_target);
                     if target.coverage_only {
                         pass.set_pipeline(pipelines.coverage());
                     } else {
@@ -1002,6 +1041,7 @@ impl WgpuUiRenderer {
                             self.backdrop_pipelines
                                 .as_ref()
                                 .expect("backdrop pipelines")
+                                .for_layer(frame.signature.layer_target)
                                 .scene_layer(target.key, filtered),
                         );
                     } else if target.scene_underlay
@@ -1013,6 +1053,7 @@ impl WgpuUiRenderer {
                             self.backdrop_pipelines
                                 .as_ref()
                                 .expect("backdrop pipelines")
+                                .for_layer(frame.signature.layer_target)
                                 .scene_mask(layer.blend_mode, filtered),
                         );
                     } else {
@@ -1043,7 +1084,12 @@ impl WgpuUiRenderer {
                         let coverage_pipeline = self
                             .backdrop_pipelines
                             .as_ref()
-                            .and_then(|pipelines| pipelines.filtered_scene_coverage.as_ref())
+                            .and_then(|pipelines| {
+                                pipelines
+                                    .for_layer(frame.signature.layer_target)
+                                    .filtered_scene_coverage
+                                    .as_ref()
+                            })
                             .expect("filtered scene coverage pipeline");
                         pass.set_pipeline(coverage_pipeline);
                         pass.set_bind_group(1, &layer.binding, &[]);

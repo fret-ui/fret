@@ -295,7 +295,12 @@ impl SharedGlyphCache {
                     page: id,
                     array_layer: 0,
                     mask: GlyphMaskMeta::new(mask, u16::MAX, false)
-                        .with_multi_channel_distance(kind == PageKind::DistanceMtsdf),
+                        .with_multi_channel_distance(kind == PageKind::DistanceMtsdf)
+                        .with_distance_spread_texels(if kind.is_distance() {
+                            e.recipe.spread_texels()
+                        } else {
+                            0
+                        }),
                     texels: [x | (y << 16), (x + w) | ((y + h) << 16)],
                     bounds: e.bounds,
                     hint_independent: false,

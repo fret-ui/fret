@@ -349,6 +349,11 @@ impl WgpuUiRenderer {
         self.material_names.get(name).copied()
     }
 
+    /// Looks up a managed glyph material independently of quad names.
+    pub fn glyph_material_id(&self, name: &str) -> Option<MaterialId> {
+        self.glyph_material_names.get(name).copied()
+    }
+
     /// Returns the digest of the currently admitted source for this material and target.
     /// Caller-created pipelines registered with [Self::register_material] have no source digest.
     pub fn last_known_good_digest(
@@ -418,8 +423,8 @@ impl WgpuUiRenderer {
 
     /// Admits authored WGSL and awaits device validation before publishing the pipeline.
     /// The shader uses `vs_main` and `fs_main`, the Fret material ABI, a triangle strip, and
-    /// premultiplied output. Supply layouts from this renderer's device for groups one
-    /// through three in order. Use [Self::set_material_bind_group] to set their bindings.
+    /// premultiplied output. Supply layouts from this renderer's device in order starting at group one.
+    /// The policy and device determine the last available group. Use [Self::set_material_bind_group] to set their bindings.
     pub async fn admit_custom_material_wgsl_async(
         &mut self,
         name: &str,
@@ -481,6 +486,7 @@ impl WgpuUiRenderer {
         check_layout: impl FnOnce(&MaterialShaderReflection) -> Result<(), String>,
     ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
         let retained = self.previous_material_generation(name, target);
+        let policy = &self.enabled_policy(*policy);
         let composed = custom_material_wgsl_source(source, "vs_main", "fs_main", policy)
             .map_err(|error| MaterialAdmissionReceipt::rejected(name, retained, None, error))?;
         self.admit_composed_material_async(
@@ -600,6 +606,7 @@ impl WgpuUiRenderer {
         check_layout: impl FnOnce(&MaterialShaderReflection) -> Result<(), String>,
     ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
         let retained = self.previous_material_generation(name, target);
+        let policy = &self.enabled_policy(*policy);
         let composed = admit_material_wesl(
             modules,
             entry_module,
@@ -662,23 +669,261 @@ impl WgpuUiRenderer {
             )));
         }
 
-        let mut extra_layouts = [None; 3];
-        for (slot, layout) in extra_layouts.iter_mut().zip(extra_bind_group_layouts) {
-            *slot = Some(*layout);
-        }
+        Self::check_resources(
+            &self.device.limits(),
+            self.device.features(),
+            &reflection,
+            extra_bind_group_layouts.len(),
+            1,
+            policy,
+        )
+        .map_err(reject)?;
         let pipeline = self
-            .compile_material_pipeline(target, source, &reflection, extra_bind_group_layouts)
+            .compile_material_pipeline(target, source, &reflection, extra_bind_group_layouts, None)
             .await
             .map_err(reject)?;
         let desc = MaterialDesc::new(target, pipeline)
             .with_shader_clipping(reflection.uses_fret_clip_coverage())
             .with_batching(true)
-            .with_extra_layouts(extra_layouts);
-        let (id, generation) = self.install_material(name, desc, Some(reflection.digest()));
+            .with_bind_group_layouts(extra_bind_group_layouts);
+        let (id, generation) = self.install_material(name, desc, Some(reflection.digest()), None);
         Ok((
             id,
             MaterialAdmissionReceipt::accepted(name, generation, &reflection),
         ))
+    }
+
+    pub(super) fn glyph_material(
+        &self,
+        id: MaterialId,
+        target: PassTargetKey,
+    ) -> Result<Arc<Material>, RenderError> {
+        let material = self
+            .materials
+            .get(&(id, target))
+            .filter(|m| m.distance_pipeline.is_some())
+            .ok_or(RenderError::MissingMaterial(id))?;
+        if let Some(i) = material
+            .extra_groups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .position(Option::is_none)
+        {
+            return Err(RenderError::MissingMaterialBindGroup(id, i as u32 + 2));
+        }
+        Ok(material.clone())
+    }
+
+    fn enabled_policy(&self, policy: MaterialAdmissionPolicy) -> MaterialAdmissionPolicy {
+        let features = self.device.features();
+        policy
+            .with_allow_f16(features.contains(wgpu::Features::SHADER_F16))
+            .with_allow_binding_arrays(features.contains(wgpu::Features::TEXTURE_BINDING_ARRAY))
+            .with_allow_subgroups(features.contains(wgpu::Features::SUBGROUP))
+    }
+
+    fn check_resources(
+        limits: &wgpu::Limits,
+        features: wgpu::Features,
+        reflection: &MaterialShaderReflection,
+        supplied: usize,
+        reserved: u32,
+        policy: &MaterialAdmissionPolicy,
+    ) -> Result<(), MaterialAdmissionError> {
+        use fret_render::MaterialBindingKind::*;
+        let allowed = policy
+            .extra_groups_after(reserved)
+            .min(limits.max_bind_groups.min(8).saturating_sub(reserved));
+        if supplied > allowed as usize {
+            return Err(MaterialAdmissionError::BindGroupOutOfRange {
+                group: (supplied as u32).saturating_add(reserved - 1),
+                max_group: allowed + reserved - 1,
+            });
+        }
+        let mismatch = |detail: String| MaterialAdmissionError::LayoutMismatch {
+            expected_digest: *reflection.digest().as_bytes(),
+            detail,
+        };
+        if reflection.extra_bind_group_count() as usize > supplied {
+            return Err(mismatch("missing material layout".into()));
+        }
+        let mut storage = 0;
+        let mut uniforms = 0;
+        let mut sampled = 0;
+        let mut images = 0;
+        let mut arrays = 0;
+        let mut sampler_arrays = 0;
+        for binding in reflection.bindings() {
+            if binding.binding() >= limits.max_bindings_per_bind_group {
+                return Err(mismatch("binding index exceeds device limit".into()));
+            }
+            match binding.kind() {
+                StorageBufferReadOnly | StorageBufferReadWrite => storage += 1,
+                UniformBuffer => uniforms += 1,
+                Texture | StorageTexture | TextureBindingArray | StorageTextureBindingArray => {
+                    let count = binding.summary().array_len().unwrap_or(1);
+                    if matches!(binding.kind(), StorageTexture | StorageTextureBindingArray) {
+                        images += count;
+                    } else {
+                        sampled += count;
+                    }
+                    if binding.kind() == StorageTextureBindingArray
+                        && !features.contains(wgpu::Features::STORAGE_RESOURCE_BINDING_ARRAY)
+                    {
+                        return Err(mismatch(
+                            "storage texture arrays require STORAGE_RESOURCE_BINDING_ARRAY".into(),
+                        ));
+                    }
+                    arrays += binding.summary().array_len().unwrap_or(0);
+                }
+                SamplerBindingArray => sampler_arrays += binding.summary().array_len().unwrap_or(1),
+                Sampler => {}
+            }
+        }
+        if (arrays > 0 || sampler_arrays > 0)
+            && !features.contains(wgpu::Features::TEXTURE_BINDING_ARRAY)
+        {
+            return Err(MaterialAdmissionError::BindingArraysDisallowed);
+        }
+        let atlas = reserved - 1;
+        for (name, count, limit, used) in [
+            (
+                "storage buffers",
+                storage,
+                limits.max_storage_buffers_per_shader_stage,
+                2,
+            ),
+            (
+                "uniform buffers",
+                uniforms,
+                limits.max_uniform_buffers_per_shader_stage,
+                1,
+            ),
+            (
+                "sampled textures",
+                sampled,
+                limits.max_sampled_textures_per_shader_stage,
+                atlas,
+            ),
+            (
+                "samplers",
+                reflection.sampler_binding_count(),
+                limits.max_samplers_per_shader_stage,
+                atlas,
+            ),
+            (
+                "storage textures",
+                images,
+                limits.max_storage_textures_per_shader_stage,
+                0,
+            ),
+            (
+                "texture array elements",
+                arrays,
+                limits.max_binding_array_elements_per_shader_stage,
+                0,
+            ),
+            (
+                "sampler array elements",
+                sampler_arrays,
+                limits.max_binding_array_sampler_elements_per_shader_stage,
+                0,
+            ),
+        ] {
+            if count > limit.saturating_sub(used) {
+                return Err(mismatch(format!(
+                    "{count} {name} exceed device budget of {limit} minus {used} reserved"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Registers both coverage and distance variants atomically on synchronous backends.
+    pub fn register_glyph_material(
+        &mut self,
+        name: &str,
+        desc: super::GlyphMaterialDesc<'_>,
+    ) -> Result<MaterialId, RenderError> {
+        match poll_validation(self.register_glyph_material_async(name, desc)) {
+            Poll::Ready(result) => result,
+            Poll::Pending => Err(MaterialAdmissionError::CompilationFailed(
+                "use register_glyph_material_async on asynchronous backends".into(),
+            )
+            .into()),
+        }
+    }
+
+    /// Validates the isolated user module before linking the renderer's private atlas code.
+    pub async fn register_glyph_material_async(
+        &mut self,
+        name: &str,
+        desc: super::GlyphMaterialDesc<'_>,
+    ) -> Result<MaterialId, RenderError> {
+        let super::GlyphMaterialDesc {
+            target,
+            source,
+            bind_group_layouts: layouts,
+            policy,
+        } = desc;
+        self.validate_target(target)?;
+        let policy = self.enabled_policy(policy);
+        let (mut source, reflection) =
+            fret_render::custom_glyph_material_wgsl_source(source, &policy)?;
+        Self::check_resources(
+            &self.device.limits(),
+            self.device.features(),
+            &reflection,
+            layouts.len(),
+            2,
+            &policy,
+        )?;
+        if self.registration_serial == u64::MAX || self.next_material_id == u32::MAX {
+            return Err(MaterialAdmissionError::CompilationFailed(
+                "material registration capacity exhausted".into(),
+            )
+            .into());
+        }
+        let memory = self.device.push_error_scope(ErrorFilter::OutOfMemory);
+        let internal = self.device.push_error_scope(ErrorFilter::Internal);
+        let validation = self.device.push_error_scope(ErrorFilter::Validation);
+        let _ = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("fret.wgpu.material.shader"),
+                source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
+            });
+        let validation = validation.pop();
+        let internal = internal.pop();
+        let memory = memory.pop();
+        if let Some(error) = validation.await.or(internal.await).or(memory.await) {
+            return Err(MaterialAdmissionError::CompilationFailed(error.to_string()).into());
+        }
+        let builtins = super::pipeline::BuiltinShaders::source(2);
+        let (prefix, suffix) = builtins
+            .split_once("/* managed glyph hook */ return base_color;")
+            .expect("glyph shader hook");
+        source.extend(["\n", prefix, GLYPH_HOOK, suffix]);
+        let coverage = self
+            .compile_material_pipeline(target, source.clone(), &reflection, layouts, Some(false))
+            .await?;
+        let distance = self
+            .compile_material_pipeline(target, source, &reflection, layouts, Some(true))
+            .await?;
+        let desc = MaterialDesc::new(target, coverage)
+            .with_bind_group_layouts(layouts)
+            .with_shader_clipping(true)
+            .with_batching(true);
+        Ok(self
+            .install_material(name, desc, Some(reflection.digest()), Some(distance))
+            .0)
+    }
+
+    /// Releases all registered targets of a managed glyph material.
+    #[must_use]
+    pub fn unregister_glyph_material(&mut self, id: MaterialId) -> bool {
+        self.glyph_material_names.values().any(|&key| key == id) && self.remove_material(id)
     }
 
     async fn compile_material_pipeline(
@@ -687,6 +932,7 @@ impl WgpuUiRenderer {
         source: String,
         reflection: &MaterialShaderReflection,
         extra_layouts: &[&wgpu::BindGroupLayout],
+        glyph: Option<bool>,
     ) -> Result<wgpu::RenderPipeline, MaterialAdmissionError> {
         let device = &self.device;
         let memory = device.push_error_scope(ErrorFilter::OutOfMemory);
@@ -696,21 +942,40 @@ impl WgpuUiRenderer {
             label: Some("fret.wgpu.material.shader"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
-        let mut layouts = [Some(self.material_layout()), None, None, None];
-        for (slot, layout) in layouts[1..].iter_mut().zip(extra_layouts) {
-            *slot = Some(*layout);
+        let mut layouts = vec![Some(self.material_layout())];
+        if let Some(distance) = glyph {
+            layouts.push(Some(if distance {
+                &self.sdf_layout
+            } else {
+                &self.textures_layout
+            }));
         }
+        layouts.extend(extra_layouts.iter().copied().map(Some));
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("fret.wgpu.material.pipeline_layout"),
-            bind_group_layouts: &layouts[..=extra_layouts.len()],
+            bind_group_layouts: &layouts,
             immediate_size: 0,
         });
+        // Validate opaque layouts (including unused entries) and the module first.
+        let validation = validation.pop();
+        let internal = internal.pop();
+        let memory = memory.pop();
+        if let Some(error) = validation.await.or(internal.await).or(memory.await) {
+            return Err(MaterialAdmissionError::CompilationFailed(error.to_string()));
+        }
+        let memory = device.push_error_scope(ErrorFilter::OutOfMemory);
+        let internal = device.push_error_scope(ErrorFilter::Internal);
+        let validation = device.push_error_scope(ErrorFilter::Validation);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("fret.wgpu.material.pipeline"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some(reflection.vertex_entry()),
+                entry_point: Some(if glyph.is_some() {
+                    "vs_main"
+                } else {
+                    reflection.vertex_entry()
+                }),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
@@ -726,8 +991,19 @@ impl WgpuUiRenderer {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some(reflection.fragment_entry()),
-                compilation_options: Default::default(),
+                entry_point: Some(match glyph {
+                    Some(true) => "fs_distance",
+                    Some(false) => "fs_main",
+                    None => reflection.fragment_entry(),
+                }),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: if glyph.is_some() {
+                        super::pipeline::coverage_constants(target)
+                    } else {
+                        &[]
+                    },
+                    ..Default::default()
+                },
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target.color_format(),
                     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
@@ -749,9 +1025,32 @@ impl WgpuUiRenderer {
 
     /// Registers a custom pipeline for a name such as `@pkg/name` and one pass target.
     /// The same name returns the same ID across targets and pipeline replacements.
-    /// ID zero is reserved for pending materials and is never returned.
+    /// Returns the pending ID zero if the layout exceeds device limits.
     pub fn register_material(&mut self, name: &str, desc: MaterialDesc<'_>) -> MaterialId {
-        self.install_material(name, desc, None).0
+        self.try_register_material(name, desc)
+            .unwrap_or(MaterialId(0))
+    }
+
+    /// Checks layout count for a host-created pipeline before publication.
+    pub fn try_register_material(
+        &mut self,
+        name: &str,
+        desc: MaterialDesc<'_>,
+    ) -> Result<MaterialId, RenderError> {
+        let max_group = self
+            .device
+            .limits()
+            .max_bind_groups
+            .min(8)
+            .saturating_sub(1);
+        if desc.extra_layouts.len() > max_group as usize {
+            return Err(MaterialAdmissionError::BindGroupOutOfRange {
+                group: desc.extra_layouts.len() as u32,
+                max_group,
+            }
+            .into());
+        }
+        Ok(self.install_material(name, desc, None, None).0)
     }
 
     fn install_material(
@@ -759,6 +1058,7 @@ impl WgpuUiRenderer {
         name: &str,
         desc: MaterialDesc<'_>,
         digest: Option<MaterialShaderDigest>,
+        distance_pipeline: Option<wgpu::RenderPipeline>,
     ) -> (MaterialId, u64) {
         let MaterialDesc {
             target,
@@ -767,7 +1067,12 @@ impl WgpuUiRenderer {
             batchable,
             extra_layouts,
         } = desc;
-        let id = if let Some(&id) = self.material_names.get(name) {
+        let names = if distance_pipeline.is_some() {
+            &mut self.glyph_material_names
+        } else {
+            &mut self.material_names
+        };
+        let id = if let Some(&id) = names.get(name) {
             id
         } else {
             let id = MaterialId(self.next_material_id);
@@ -775,19 +1080,22 @@ impl WgpuUiRenderer {
                 .next_material_id
                 .checked_add(1)
                 .expect("material IDs exhausted");
-            self.material_names.insert(name.into(), id);
+            names.insert(name.into(), id);
             id
         };
         let key = (id, target);
-        let extra_layouts = extra_layouts.map(|layout| layout.cloned());
-        let mut extra_groups = [None, None, None];
+        let extra_layouts: Vec<_> = extra_layouts
+            .into_iter()
+            .map(|layout| layout.cloned())
+            .collect();
+        let mut extra_groups = vec![None; extra_layouts.len()];
         if let Some(material) = self.materials.get(&key) {
             let old = material
                 .extra_groups
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             for index in 0..extra_groups.len() {
-                if extra_layouts[index] == material.extra_layouts[index] {
+                if material.extra_layouts.get(index) == Some(&extra_layouts[index]) {
                     extra_groups[index] = old[index].clone();
                 }
             }
@@ -796,6 +1104,7 @@ impl WgpuUiRenderer {
         self.materials.insert(
             key,
             Arc::new(Material {
+                distance_pipeline,
                 revision,
                 pipeline,
                 shader_clipped,
@@ -817,7 +1126,7 @@ impl WgpuUiRenderer {
         (id, generation)
     }
 
-    /// Sets a binding at a registered material group in `1..=3`.
+    /// Sets a user binding after the reserved quad or glyph groups.
     #[must_use]
     pub fn set_material_bind_group(
         &mut self,
@@ -826,20 +1135,24 @@ impl WgpuUiRenderer {
         group: u32,
         bind_group: wgpu::BindGroup,
     ) -> bool {
-        let Some(index) = group
-            .checked_sub(1)
-            .filter(|&index| index < 3)
-            .map(|i| i as usize)
-        else {
+        let Some(material) = self.materials.get(&(id, target)) else {
             return false;
         };
-        let Some(material) = self
-            .materials
-            .get(&(id, target))
-            .filter(|m| m.extra_layouts[index].is_some())
-        else {
+        let first = if material.distance_pipeline.is_some() {
+            2
+        } else {
+            1
+        };
+        let Some(index) = group.checked_sub(first).map(|i| i as usize) else {
             return false;
         };
+        if !material
+            .extra_layouts
+            .get(index)
+            .is_some_and(Option::is_some)
+        {
+            return false;
+        }
         material
             .extra_groups
             .lock()
@@ -850,11 +1163,17 @@ impl WgpuUiRenderer {
     /// Removes all target pipelines for a material ID. Returns whether the ID was registered.
     #[must_use]
     pub fn unregister_material(&mut self, id: MaterialId) -> bool {
+        self.material_names.values().any(|&key| key == id) && self.remove_material(id)
+    }
+
+    fn remove_material(&mut self, id: MaterialId) -> bool {
         let count = self.materials.len();
         self.materials
             .retain(|(registered, _), _| *registered != id);
         let removed = self.materials.len() != count;
         if removed {
+            self.glyph_material_names
+                .retain(|_, registered| *registered != id);
             self.material_names
                 .retain(|_, registered| *registered != id);
             self.textures.edit(|entries| {
@@ -949,9 +1268,79 @@ fn check_texture_properties(
     Ok(())
 }
 
+// Linked only after the standalone module validates without any renderer bindings.
+const GLYPH_HOOK: &str = r"
+    let address = fret_aux_record(refs.x);
+    let info = fret_instances[address + 2u];
+    let payload = array<vec4<u32>,4>(fret_instances[address+3u],fret_instances[address+4u],fret_instances[address+5u],fret_instances[address+6u]);
+    let run_uv = vec2<f32>((f32(info.x)+input.unit.x)/max(f32(info.y),1.0),input.unit.y);
+    let data = GlyphMaterialInput(input.unit,run_uv,input.position.xy,color,mask,sd,info.x,info.x,info.y,info.y,fret_globals.time_seconds,refs.w & 255u);
+    return fret_apply_glyph_material(data,payload);
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn glyph_registration_rejects_exhausted_counters_before_compilation() {
+        let (adapter, device, _) = super::super::noop_device();
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let target = PassTargetKey::new(TextureFormat::Rgba8Unorm);
+        for (serial, next) in [(u64::MAX, 1), (0, u32::MAX)] {
+            renderer.registration_serial = serial;
+            renderer.next_material_id = next;
+            let error = renderer.register_glyph_material("overflow",super::super::GlyphMaterialDesc::new(target,
+                "fn fret_glyph_material(input: GlyphMaterialInput) -> vec4f {return input.color;}")).unwrap_err();
+            assert!(error.to_string().contains("capacity exhausted"), "{error}");
+            assert!(renderer.glyph_material_id("overflow").is_none());
+        }
+    }
+
+    #[test]
+    fn storage_and_sampled_texture_limits_are_independent_after_reserving_the_atlas() {
+        let policy = MaterialAdmissionPolicy::native_with_resource_permissions(true, false, false);
+        let source = "@group(2) @binding(0) var tex: texture_2d<f32>;
+            @group(2) @binding(1) var dst: texture_storage_2d<rgba8unorm,write>;
+            @group(2) @binding(2) var outputs: binding_array<texture_storage_2d<rgba8unorm,write>, 3>;
+            fn fret_glyph_material(input: GlyphMaterialInput) -> vec4f {return input.color;}";
+        let reflection = fret_render::admit_glyph_material_wgsl(source, &policy).unwrap();
+        let mut limits = wgpu::Limits {
+            max_sampled_textures_per_shader_stage: 2,
+            max_storage_textures_per_shader_stage: 4,
+            max_binding_array_elements_per_shader_stage: 3,
+            ..Default::default()
+        };
+        let check = |limits: &wgpu::Limits, features| {
+            WgpuUiRenderer::check_resources(limits, features, &reflection, 1, 2, &policy)
+        };
+        let textures = wgpu::Features::TEXTURE_BINDING_ARRAY;
+        let storage = wgpu::Features::STORAGE_RESOURCE_BINDING_ARRAY;
+        assert!(
+            check(&limits, textures)
+                .unwrap_err()
+                .to_string()
+                .contains("STORAGE_RESOURCE_BINDING_ARRAY")
+        );
+        assert!(check(&limits, storage).is_err());
+        check(&limits, textures | storage).unwrap();
+        limits.max_sampled_textures_per_shader_stage = 1;
+        assert!(
+            check(&limits, textures | storage)
+                .unwrap_err()
+                .to_string()
+                .contains("sampled textures")
+        );
+        limits.max_sampled_textures_per_shader_stage = 2;
+        limits.max_storage_textures_per_shader_stage = 3;
+        assert!(
+            check(&limits, textures | storage)
+                .unwrap_err()
+                .to_string()
+                .contains("storage textures")
+        );
+    }
 
     #[test]
     fn viewport_requires_both_renderer_and_registration_identity() {

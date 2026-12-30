@@ -680,7 +680,7 @@ pub(super) struct LayerState {
     pub(super) textures: Vec<Option<LayerTexture>>,
     pub(super) ready: bool,
     cacheable: bool,
-    confirmed: Option<[u32; 2]>,
+    pub(super) confirmed: Option<[u32; 2]>,
     filter_pins: FilterPins,
 }
 
@@ -864,6 +864,10 @@ impl LayerState {
             self.pool.idle.reverse();
             self.pool.idle.retain(|(texture, _)| {
                 if spare_slots > 0
+                    && pass
+                        .signature
+                        .layer_target
+                        .is_none_or(|key| key.color_format() == texture.key.format)
                     && let Ok(next) = texture.key.reserve(budget)
                 {
                     budget = next;
@@ -1264,7 +1268,7 @@ impl WgpuUiRenderer {
         if let Some(backdrop) = &mut state.backdrop {
             backdrop.invalidate();
         }
-        let layer_target = self.isolated_layer_target();
+        let layer_target = frame.signature.layer_target;
         if let Some(layers) = &mut state.layers {
             layers.ready = false;
             layers.confirmed = None;
@@ -1538,7 +1542,12 @@ impl WgpuUiRenderer {
             .expect("prepared layers")
             .signature
             .scale;
-        let layer_target = self.isolated_layer_target();
+        let layer_target = state
+            .prepared
+            .as_ref()
+            .expect("prepared layers")
+            .signature
+            .layer_target;
         for index in (0..layers.textures.len()).rev() {
             let layer = &state.geometry.layers.draws[index];
             let Some(pixels) = layer.pixels else {
@@ -1575,6 +1584,7 @@ impl WgpuUiRenderer {
         let frame = state.prepared.as_ref().expect("prepared layers");
         let scale = frame.signature.scale;
         let max_dimension = frame.max_texture_dimension;
+        let layer_target = frame.signature.layer_target;
         loop {
             if scope.cursor >= scope.end {
                 let Some((parent, id)) = parents.pop() else {
@@ -1622,7 +1632,12 @@ impl WgpuUiRenderer {
                                     .as_ref()
                                     .and_then(|labels| labels.backdrops.label(id as u32)),
                             ),
-                            (scope.target, scale, max_dimension),
+                            (
+                                scope.target,
+                                scale,
+                                max_dimension,
+                                layer_target.map(|t| t.color_format()),
+                            ),
                         )?;
                     state.last_stats.backdrop_copy(scope.view().texture(), size);
                     state.last_stats.filter_pass_count += filters;
@@ -1673,8 +1688,7 @@ impl WgpuUiRenderer {
                         .expect("allocated layer");
                     let mut child = LayerPass::new(
                         RecordTarget::layer(
-                            self.isolated_layer_target()
-                                .ok_or(RenderError::UnsupportedLayerTarget)?,
+                            layer_target.ok_or(RenderError::UnsupportedLayerTarget)?,
                             pixels,
                             scale,
                         ),

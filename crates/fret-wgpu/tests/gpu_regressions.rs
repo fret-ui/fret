@@ -20,3 +20,6 @@ mod wave5c_upload_scroll;
 mod wave6_plan15a;
 #[path = "gpu_regressions/wave6_plan15c_wesl.rs"]
 mod wave6_plan15c_wesl;
+
+#[path = "gpu_regressions/glyph_shading.rs"]
+mod glyph_shading;

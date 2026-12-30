@@ -77,6 +77,15 @@ fn record_samples(
             .render_screen(state, &mut UiRenderPass::new(&mut pass, size))
             .unwrap();
     }
+    copy_samples(renderer, encoder, &texture, samples)
+}
+
+fn copy_samples(
+    renderer: &WgpuUiRenderer,
+    encoder: &mut wgpu::CommandEncoder,
+    texture: &wgpu::Texture,
+    samples: &[[u32; 2]],
+) -> wgpu::Buffer {
     let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Backdrop test readback"),
         size: samples.len() as u64 * u64::from(SAMPLE_STRIDE),
@@ -440,6 +449,101 @@ fn moving_glass_reuses_all_capture_textures_and_seed_bindings() {
             );
         } else {
             assert_eq!(pixels[0], [0, 0, 0, 255]);
+        }
+    }
+}
+
+#[test]
+fn compact_filter_work_accounts_for_the_wider_resolve() {
+    let mut key = LayerFilterKey {
+        foreground: Some(0),
+        shadow_blur: None,
+        shadow: false,
+        isolate: false,
+    };
+    assert_eq!(key.work([32, 16], false), key.work([32, 16], true));
+    for reductions in 1..=3 {
+        key.foreground = Some(reductions);
+        let (passes, work) = key.work([32, 16], false);
+        assert_eq!(key.work([32, 16], true), (passes, work + 4 * 32 * 16));
+    }
+}
+
+#[test]
+fn compact_kawase_taps_zero_extend_the_used_extent_inside_a_larger_attachment() {
+    let Some((mut renderer, queue)) = headless_renderer() else {
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    renderer.ensure_layer_filters(Some(PassTargetKey::new(format)));
+    let pipelines = renderer
+        .backdrop_pipelines
+        .as_ref()
+        .unwrap()
+        .for_format(format);
+    let texture = |usage| {
+        attachment_texture(
+            &renderer,
+            "Kawase test",
+            format,
+            attachment_extent([40; 2]),
+            Usage::RENDER_ATTACHMENT | usage,
+        )
+    };
+    let input = texture(Usage::TEXTURE_BINDING);
+    let output = texture(Usage::COPY_SRC);
+    let source = input.create_view(&Default::default());
+    let destination = output.create_view(&Default::default());
+    let mut encoder = renderer.device.create_command_encoder(&Default::default());
+    // Leave the entire backing, including slack beyond 17x17, opaque white.
+    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &source,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: LoadOp::Clear(wgpu::Color::WHITE),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    }));
+    let params = FilterParams {
+        step: [2., 0.],
+        flags: 2 | 8,
+        extent: [17; 2],
+        ..Default::default()
+    };
+    let binding = renderer.filter_binding(&source, &source, params);
+    queue.write_buffer(&binding.uniform, 0, bytemuck::bytes_of(&params));
+    record_filter_pass(
+        &mut encoder,
+        &pipelines.reduce,
+        &destination,
+        &binding.group,
+        [9; 2],
+    );
+    let down = copy_samples(&renderer, &mut encoder, &output, &[[0, 0], [4, 4], [8, 8]]);
+    record_filter_pass(
+        &mut encoder,
+        &pipelines.layer_resolve,
+        &destination,
+        &binding.group,
+        [34; 2],
+    );
+    let up = copy_samples(
+        &renderer,
+        &mut encoder,
+        &output,
+        &[[0, 0], [16, 16], [33, 33]],
+    );
+    let submit = queue.submit([encoder.finish()]);
+    // Down at (1,1) has 6.25/8 of its weight in bounds, at (17,17) only
+    // 2/8. The upsample diamond at (0.25,0.25) retains 4.625/12.
+    for (buffer, expected) in [(down, [199u8, 255, 64]), (up, [98, 255, 98])] {
+        let pixels = read_samples(&renderer.device, submit.clone(), &buffer);
+        for (p, a) in pixels.iter().zip(expected) {
+            assert!(p[3].abs_diff(a) <= 1, "{p:?} expected alpha {a}");
         }
     }
 }

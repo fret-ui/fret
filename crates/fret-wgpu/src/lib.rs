@@ -38,12 +38,12 @@ pub use readback::{AsyncReadbackQueue, ReadbackError, ReadbackTicket, Rgba8Readb
 pub use renderer::VelloRingRecording;
 pub use renderer::{
     BackdropCapabilities, BackdropSource, ExternalTextureDesc, ExternalTextureHandle, FrameStats,
-    GammaParams, GpuAdmissionLimits, GpuAdmissionResource, InstanceUpload, LayerPrepass,
-    LayerPrepassConfig, MaterialDesc, PassTargetKey, PrepareConfig, PrepareFallbackReason,
-    PrepareReuseOutcome, RecordStats, RenderError, RenderSlotCall, RendererCapabilities,
-    RendererPipelineCache, RendererRequirements, SandboxRenderQuota, SdrPresentationAlpha,
-    StagedRecording, StagingUploadToken, TextureLease, TextureSamplerDesc, TextureTransaction,
-    UiPassState, UiRenderPass, WgpuUiRenderer, ortho_projection,
+    GammaParams, GlyphMaterialDesc, GlyphRunPaint, GpuAdmissionLimits, GpuAdmissionResource,
+    InstanceUpload, LayerPrepass, LayerPrepassConfig, MaterialDesc, PassTargetKey, PrepareConfig,
+    PrepareFallbackReason, PrepareReuseOutcome, RecordStats, RenderError, RenderSlotCall,
+    RendererCapabilities, RendererPipelineCache, RendererRequirements, SandboxRenderQuota,
+    SdrPresentationAlpha, StagedRecording, StagingUploadToken, TextureLease, TextureSamplerDesc,
+    TextureTransaction, UiPassState, UiRenderPass, WgpuUiRenderer, ortho_projection,
 };
 pub use renderer::{
     GlyphPrewarmBudget, GlyphPrewarmRequest, GlyphWarmupProgress, RenderBudgetPreset,

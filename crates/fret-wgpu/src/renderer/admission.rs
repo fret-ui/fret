@@ -542,7 +542,12 @@ pub(super) fn admit_sandbox(
             if layer.effect.is_spatial() {
                 let (passes, work) =
                     super::backdrop::LayerFilterKey::new(layer.effect, pass.signature.scale, scene)
-                        .work([extent.width, extent.height]);
+                        .work(
+                            [extent.width, extent.height],
+                            pass.signature
+                                .layer_target
+                                .is_some_and(|key| key.color_format().is_srgb()),
+                        );
                 filter_passes += passes;
                 flux = flux.saturating_add(work);
             }

@@ -372,6 +372,7 @@ pub const FRAME_SHADER_PRELUDE: &str = concat!(
     primitive_aux_start: u32,
     gamma_ratios: vec4<f32>,
     glyph_contrast: f32,
+    time_seconds: f32,
 "
     ),
     r"
@@ -409,6 +410,8 @@ pub const QUAD_SHADER_PRELUDE: &str = concat!(
         r"
     reserved0: u32,
     reserved1: vec4<u32>,
+    reserved2: u32,
+    time_seconds: f32,
 "
     ),
     r"
@@ -1173,6 +1176,16 @@ impl MaterialAdmissionPolicy {
     /// Opt-in upper bounds for native hosts with up to eight total groups.
     /// Hosts must intersect these permissions with enabled device capabilities.
     pub const fn native() -> Self {
+        Self::native_with_resource_permissions(false, false, false)
+    }
+
+    /// Native budgets with explicit resource permissions. As for the portable
+    /// constructor, tightening a policy can only remove permissions.
+    pub const fn native_with_resource_permissions(
+        allow_storage_textures: bool,
+        allow_read_write_storage: bool,
+        allow_atomics: bool,
+    ) -> Self {
         Self {
             max_group: MAX_NATIVE_MATERIAL_GROUP,
             max_extra_bind_groups: MAX_NATIVE_MATERIAL_GROUP,
@@ -1184,7 +1197,11 @@ impl MaterialAdmissionPolicy {
             allow_binding_arrays: true,
             allow_f16: true,
             allow_subgroups: true,
-            ..Self::portable()
+            ..Self::with_resource_permissions(
+                allow_storage_textures,
+                allow_read_write_storage,
+                allow_atomics,
+            )
         }
     }
 
@@ -1262,6 +1279,16 @@ impl MaterialAdmissionPolicy {
     pub fn with_max_module_count(mut self, limit: usize) -> Self {
         self.max_module_count = self.max_module_count.min(limit);
         self
+    }
+
+    /// Maximum extra layouts after accounting for the renderer-owned prefix.
+    pub const fn extra_groups_after(&self, reserved: u32) -> u32 {
+        let available = (self.max_group + 1).saturating_sub(reserved);
+        if available < self.max_extra_bind_groups {
+            available
+        } else {
+            self.max_extra_bind_groups
+        }
     }
 
     /// Returns the layout budget after reserved groups, further limited by the ABI.
@@ -1427,8 +1454,10 @@ pub enum MaterialBindingKind {
     StorageTexture,
     /// A regular or comparison sampler.
     Sampler,
-    /// A fixed-size array of texture bindings.
+    /// A fixed-size array of sampled texture bindings.
     TextureBindingArray,
+    /// A fixed-size array of storage texture bindings.
+    StorageTextureBindingArray,
     /// A fixed-size array of regular or comparison sampler bindings.
     SamplerBindingArray,
 }
@@ -2190,8 +2219,9 @@ fn reflect_material_source(
                     | "vs_main"
                     | "fs_main"
                     | "fs_distance"
-            ) || name.starts_with("fret_")
-                && !matches!(name, "fret_glyph_material" | "fret_glyph_payload_vec4"))
+            ) || name.starts_with("Fret")
+                || name.starts_with("fret_")
+                    && !matches!(name, "fret_glyph_material" | "fret_glyph_payload_vec4"))
         {
             return Err(MaterialAdmissionError::ReservedGlyphIdentifier(name.into()));
         }
@@ -2566,7 +2596,11 @@ fn material_binding_summary<'a>(
                 if !valid_array_texture(element, aliases) {
                     return Err(material_syntax(head, "a texture binding array element"));
                 }
-                Kind::TextureBindingArray
+                if storage {
+                    Kind::StorageTextureBindingArray
+                } else {
+                    Kind::TextureBindingArray
+                }
             } else if storage {
                 Kind::StorageTexture
             } else {
@@ -2631,7 +2665,10 @@ impl MaterialResourceCounts {
             Kind::StorageBufferReadWrite if !policy.allow_read_write_storage => {
                 return Err(MaterialAdmissionError::ReadWriteStorageDisallowed);
             }
-            Kind::Texture | Kind::StorageTexture | Kind::TextureBindingArray => {
+            Kind::Texture
+            | Kind::StorageTexture
+            | Kind::TextureBindingArray
+            | Kind::StorageTextureBindingArray => {
                 ("texture", &mut self.textures, policy.max_texture_bindings)
             }
             Kind::Sampler | Kind::SamplerBindingArray => {
@@ -3650,6 +3687,34 @@ mod tests {
     mod admission;
 
     const GLYPH_FUNCTION: &str = "fn fret_glyph_material(input: GlyphMaterialInput) -> vec4<f32> { return vec4<f32>(input.coverage); }";
+
+    #[test]
+    fn glyph_storage_arrays_retain_their_kind_and_explicit_permission() {
+        let source = "alias Img = texture_storage_2d<rgba8unorm,write>;
+            @group(2) @binding(0) var dst: binding_array<Img, 3>;
+            fn fret_glyph_material(input: GlyphMaterialInput) -> vec4f {return input.color;}";
+        let policy = MaterialAdmissionPolicy::native_with_resource_permissions(true, false, false);
+        let reflected = admit_glyph_material_wgsl(source, &policy).unwrap();
+        assert_eq!(
+            reflected.bindings()[0].kind(),
+            MaterialBindingKind::StorageTextureBindingArray
+        );
+        assert_eq!(reflected.bindings()[0].summary().array_len(), Some(3));
+        assert!(admit_glyph_material_wgsl(source, &policy.with_max_texture_bindings(2)).is_err());
+        for restricted in [
+            policy.tighten(MaterialAdmissionPolicy::native()),
+            MaterialAdmissionPolicy::native().tighten(policy),
+        ] {
+            assert_eq!(
+                admit_glyph_material_wgsl(source, &restricted),
+                Err(MaterialAdmissionError::StorageTexturesDisallowed)
+            );
+        }
+        assert!(matches!(
+            admit_glyph_material_wgsl(&format!("struct FretVertex {{ a: f32 }} {source}"), &policy),
+            Err(MaterialAdmissionError::ReservedGlyphIdentifier(_))
+        ));
+    }
 
     #[test]
     fn glyph_bindings_start_after_the_atlas_and_obey_layout_limits() {

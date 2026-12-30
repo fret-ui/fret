@@ -343,7 +343,7 @@ fn indexed_gradient_fill(index: u32, p: vec2<f32>, size: vec2<f32>) -> vec4<f32>
     } else if kind == 2u {
         params.z = fract(angle * 0.15915494309189535);
     }
-    let amount = gradient_position(params, kind + 1u, p, size);
+    let amount = fret_gradient_position(params, kind + 1u, p, size);
     var left = 0u;
     var right = 0u;
     var weight = 0.0;
@@ -371,12 +371,12 @@ fn indexed_gradient_fill(index: u32, p: vec2<f32>, size: vec2<f32>) -> vec4<f32>
     var color: vec4<f32>;
     if interpolation == 3u {
         // Polar stops arrive in premultiplied Lab from the upload path.
-        color = mix_oklch_lab(left_color, right_color, weight);
+        color = fret_mix_oklch_lab(left_color, right_color, weight);
     } else {
         color = mix(premultiplied_oklab(left_color), premultiplied_oklab(right_color), weight);
     }
     if color.a <= 0.0 { return vec4<f32>(0.0); }
-    let rgb = max(oklab_to_linear(color.rgb / color.a), vec3<f32>(0.0));
+    let rgb = max(fret_oklab_to_linear(color.rgb / color.a), vec3<f32>(0.0));
     return vec4<f32>(rgb * color.a, color.a);
 }
 
@@ -461,7 +461,7 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
             let kind = (packed >> 6u) & 3u;
             let stop_count = (packed >> 8u) & 15u;
             if kind != 0u {
-                fill = gradient_fill(base + 2u, kind, stop_count, (packed >> 12u) & 3u, p, size);
+                fill = fret_gradient_fill(base + 2u, kind, stop_count, (packed >> 12u) & 3u, p, size);
             }
         }
         let pattern_cov = underline_pattern_coverage(pattern, bitcast<u32>(style.x), p, size, pixel_to_local);
@@ -531,7 +531,7 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
         let kind = (packed >> 6u) & 3u;
         let stop_count = (packed >> 8u) & 15u;
         if kind != 0u {
-            fill = gradient_fill(base + 2u, kind, stop_count, (packed >> 12u) & 3u, p, size);
+            fill = fret_gradient_fill(base + 2u, kind, stop_count, (packed >> 12u) & 3u, p, size);
         }
         if dashed && coverage > inner_coverage {
             let pixel = max(length(pixel_to_local[0]), length(pixel_to_local[1]));
@@ -559,7 +559,7 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
             let border_base = shadow_base + shadow_count * 2u;
             if gradient_border {
                 let gradient_header = fret_instances[border_base].x;
-                border = gradient_fill(border_base + 1u, (gradient_header >> 6u) & 3u,
+                border = fret_gradient_fill(border_base + 1u, (gradient_header >> 6u) & 3u,
                                        (gradient_header >> 8u) & 15u, (gradient_header >> 12u) & 3u, p, size);
             } else if (packed & PER_SIDE_BORDER_COLOR_FLAG) != 0u {
                 border = fret_float_word(border_base + border_side(p, half_size, widths));

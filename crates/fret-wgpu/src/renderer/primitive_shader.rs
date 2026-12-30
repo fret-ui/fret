@@ -41,7 +41,7 @@ fn fret_aux_record(handle: u32) -> u32 {
     return fret_globals.primitive_aux_start + handle - 1u;
 }
 
-fn oklab_to_linear(lab: vec3<f32>) -> vec3<f32> {
+fn fret_oklab_to_linear(lab: vec3<f32>) -> vec3<f32> {
     let root = vec3<f32>(
         dot(lab, vec3<f32>(1.0, 0.3963377774, 0.2158037573)),
         dot(lab, vec3<f32>(1.0, -0.1055613458, -0.0638541728)),
@@ -55,7 +55,7 @@ fn oklab_to_linear(lab: vec3<f32>) -> vec3<f32> {
     );
 }
 
-fn gradient_position(params: vec4<f32>, kind: u32, p: vec2<f32>, size: vec2<f32>) -> f32 {
+fn fret_gradient_position(params: vec4<f32>, kind: u32, p: vec2<f32>, size: vec2<f32>) -> f32 {
     if kind == 1u {
         let span = max(dot(abs(params.xy), size), 0.00001);
         return 0.5 + dot(p, params.xy) / span;
@@ -69,12 +69,12 @@ fn gradient_position(params: vec4<f32>, kind: u32, p: vec2<f32>, size: vec2<f32>
     return fract(atan2(local.y, local.x) * 0.15915494309189535 - params.z);
 }
 
-fn gradient_offset(base: u32, index: u32) -> f32 {
+fn fret_gradient_offset(base: u32, index: u32) -> f32 {
     return fret_float_word(base + index / 4u)[index % 4u];
 }
 
 // Interpolate polar hue on the shorter arc while weighting lightness and chroma by alpha.
-fn mix_oklch_lab(left: vec4<f32>, right: vec4<f32>, weight: f32) -> vec4<f32> {
+fn fret_mix_oklch_lab(left: vec4<f32>, right: vec4<f32>, weight: f32) -> vec4<f32> {
     // fret_render::oklch_gradient_stop has already zeroed achromatic axes.
     let chroma = vec2<f32>(length(left.yz), length(right.yz));
     var h0 = 0.0;
@@ -100,21 +100,21 @@ fn mix_oklch_lab(left: vec4<f32>, right: vec4<f32>, weight: f32) -> vec4<f32> {
     return vec4<f32>(mix(left.x, right.x, weight), c * cos(hue), c * sin(hue), mix(left.a, right.a, weight));
 }
 
-fn gradient_fill(base: u32, kind: u32, count: u32, space: u32,
+fn fret_gradient_fill(base: u32, kind: u32, count: u32, space: u32,
                  p: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
     let colors = base + 1u;
     let offsets = colors + count;
-    let amount = gradient_position(fret_float_word(base), kind, p, size);
+    let amount = fret_gradient_position(fret_float_word(base), kind, p, size);
     var color = fret_float_word(colors);
-    var left = gradient_offset(offsets, 0u);
+    var left = fret_gradient_offset(offsets, 0u);
     if amount >= left {
         for (var index = 1u; index < count; index += 1u) {
-            let right = gradient_offset(offsets, index);
+            let right = fret_gradient_offset(offsets, index);
             let next = fret_float_word(colors + index);
             if amount < right {
                 let weight = (amount - left) / (right - left);
                 if space == 3u {
-                    color = mix_oklch_lab(color, next, weight);
+                    color = fret_mix_oklch_lab(color, next, weight);
                 } else {
                     color = mix(color, next, weight);
                 }
@@ -129,7 +129,7 @@ fn gradient_fill(base: u32, kind: u32, count: u32, space: u32,
     if space == 1u {
         return vec4<f32>(fret_srgb_to_linear(straight) * color.a, color.a);
     }
-    return vec4<f32>(max(oklab_to_linear(straight), vec3<f32>(0.0)) * color.a, color.a);
+    return vec4<f32>(max(fret_oklab_to_linear(straight), vec3<f32>(0.0)) * color.a, color.a);
 }
 
 fn fret_sampled_linear(texel: vec4<f32>, flags: u32) -> vec4<f32> {

@@ -64,13 +64,43 @@ fn fs_scene_copy(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
 }
 
 fn karis_weight(color: vec4<f32>) -> f32 {
+    if (blur_params.flags & 16u) != 0u { return 1.0; }
     let scale = max(color.a * blur_params.white, 1e-6);
     let luma = max(0.0, dot(color.rgb / scale, vec3<f32>(0.2126, 0.7152, 0.0722)));
     return mix(1.0, 1.0 / (1.0 + luma), smoothstep(1.0, 2.0, luma));
 }
 
+fn filter_linear(pixel: vec2<f32>) -> vec4<f32> {
+    let hi = vec2<f32>(blur_params.extent) - 0.5;
+    let uv = clamp(pixel, vec2<f32>(0.5), hi) / vec2<f32>(textureDimensions(image));
+    var tap = textureSampleLevel(image, image_sampler, uv, 0.0);
+    if (blur_params.flags & 2u) != 0u {
+        // For a bilinear footprint straddling a transparent border, retain
+        // only the in-bounds fraction on each axis. Clamp to the used extent
+        // before sampling so a pooled attachment's slack never contributes.
+        let weight = saturate(min(pixel + 0.5, hi + 1.0 - pixel));
+        tap *= weight.x * weight.y;
+    }
+    return select(tap, vec4<f32>(0.0, 0.0, 0.0, tap.a), (blur_params.flags & 4u) != 0u);
+}
+
+// Dual-Kawase reduction for wide SDR filters. Resolve with a complementary diamond.
+fn kawase_down(p: vec2<f32>) -> vec4<f32> {
+    let d = vec2<f32>(1.0, -1.0);
+    return (4.0 * filter_linear(p) + filter_linear(p+d.xx) + filter_linear(p-d.xx)
+          + filter_linear(p+d) + filter_linear(p-d)) * 0.125;
+}
+
+fn kawase_up(p: vec2<f32>) -> vec4<f32> {
+    let d = vec2<f32>(0.5, -0.5);
+    let axis = vec2<f32>(1.0, 0.0);
+    return (filter_linear(p+axis) + filter_linear(p-axis) + filter_linear(p+axis.yx) + filter_linear(p-axis.yx)
+          + 2.0 * (filter_linear(p+d.xx) + filter_linear(p-d.xx) + filter_linear(p+d) + filter_linear(p-d))) / 12.0;
+}
+
 @fragment
 fn fs_reduce(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    if (blur_params.flags & 9u) == 8u { return kawase_down(position.xy * 2.0); }
     let pixel = vec2<i32>(position.xy) * 2;
     let top_left = load_linear(pixel);
     let top_right = load_linear(pixel + vec2<i32>(1, 0));
@@ -89,12 +119,27 @@ fn fs_gaussian(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32>
     let radius = i32(ceil(3.0 * blur_params.sigma));
     var sum = vec4<f32>(0.0);
     var weights = 0.0;
-    for (var i = -radius; i <= radius; i += 1) {
-        let x = f32(i) / blur_params.sigma;
-        let sample = load_linear(pixel + i * axis);
-        let weight = exp(-0.5 * x * x) * karis_weight(sample);
-        sum += weight * sample;
-        weights += weight;
+    for (var i = -radius; i <= radius; i += 2) {
+        let x = vec2<f32>(f32(i), f32(i+1)) / blur_params.sigma;
+        let w = exp(-0.5 * x * x);
+        let w1 = select(w.y, 0.0, i == radius);
+        let pair = w.x + w1;
+        let a = pixel + i * axis;
+        let b = a + axis;
+        let border = (blur_params.flags & 2u) != 0u && (any(a < vec2<i32>(0)) || any(b >= vec2<i32>(blur_params.extent)));
+        // Decode software sRGB before mixing. Preserve zero extension at the layer edge.
+        if border || (blur_params.flags & 1u) != 0u {
+            let left = load_linear(a);
+            let right = load_linear(b);
+            let weights2 = vec2<f32>(w.x * karis_weight(left), w1 * karis_weight(right));
+            sum += left * weights2.x + right * weights2.y;
+            weights += weights2.x + weights2.y;
+        } else {
+            let tap = filter_linear(vec2<f32>(a) + 0.5 + blur_params.step * (w1 / max(pair, 1e-30)));
+            let weight = pair * karis_weight(tap);
+            sum += weight * tap;
+            weights += weight;
+        }
     }
     return sum / weights;
 }
@@ -117,8 +162,9 @@ fn sample_filter(tex: texture_2d<f32>, pixel: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_layer_resolve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let pixel = clamp(position.xy / blur_params.step.x, vec2<f32>(0.5), vec2<f32>(blur_params.extent) - 0.5);
-    return sample_filter(image, pixel);
+    let pixel = position.xy / blur_params.step.x;
+    if (blur_params.flags & 8u) != 0u { return kawase_up(pixel); }
+    return filter_linear(clamp(pixel, vec2<f32>(0.5), vec2<f32>(blur_params.extent) - 0.5));
 }
 
 @fragment

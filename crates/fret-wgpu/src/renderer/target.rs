@@ -771,13 +771,13 @@ impl WgpuUiRenderer {
     pub(super) fn batch_target(
         &self,
         root: PassTargetKey,
+        layer_target: Option<PassTargetKey>,
         scope: u32,
     ) -> Result<PassTargetKey, RenderError> {
         if scope == 0 {
             Ok(root)
         } else {
-            self.isolated_layer_target()
-                .ok_or(RenderError::UnsupportedLayerTarget)
+            layer_target.ok_or(RenderError::UnsupportedLayerTarget)
         }
     }
 

@@ -58,12 +58,84 @@ pub(crate) struct QuadContour {
 pub(crate) struct GlyphInstance {
     pub bounds: Rect,
     pub color: [f32; 4],
-    // Clip or gradient handle, two packed texel coordinates, and GlyphMaskMeta.
+    // Clip or auxiliary paint handle, two packed texel coordinates, and GlyphMaskMeta.
     pub meta: Word,
 }
 
+/// Run-wide data for the optional paint record read by glyph.wgsl.
+pub(super) struct GlyphAux<'a> {
+    pub gradient: Option<(fret_render::GradientView<'a>, Rect)>,
+    pub stroke: f32,
+    pub shadow: f32,
+    pub glow: f32,
+    pub payload: Option<[Word; 4]>,
+    pub count: u32,
+}
+
+#[derive(Default)]
+pub(super) struct GlyphRunRecords {
+    handles: [u32; 8],
+    gradient: Option<(u32, u32)>,
+}
+
+impl GlyphAux<'_> {
+    pub fn encode(
+        &self,
+        instances: &mut Instances,
+        mask: fret_render::GlyphMaskMeta,
+        clip: u32,
+        index: u32,
+        records: &mut GlyphRunRecords,
+    ) -> (u32, u32) {
+        let gradient = self
+            .gradient
+            .filter(|_| mask.kind() != fret_render::glyph::GlyphMaskKind::ColorBitmap);
+        let stroke = if mask.is_multi_channel_distance() {
+            self.stroke
+        } else {
+            0.0
+        };
+        if gradient.is_none()
+            && stroke == 0.0
+            && self.shadow == 0.0
+            && self.glow == 0.0
+            && self.payload.is_none()
+        {
+            return (clip, mask.bits());
+        }
+        // Within a run, clipping can be elided per glyph. A color bitmap or
+        // coverage fallback can also suppress gradient or analytic stroke.
+        let key = usize::from(clip != 0)
+            | (usize::from(gradient.is_some()) << 1)
+            | (usize::from(stroke > 0.0) << 2);
+        if self.payload.is_some() || records.handles[key] == 0 {
+            // A material needs a per-glyph index, but all paint records can
+            // reference one run-local gradient using a one-based aux handle.
+            let (table, packed) = gradient.map_or((0, 0), |(gradient, bounds)| {
+                *records.gradient.get_or_insert_with(|| {
+                    let mut packed = 0;
+                    let table = instances.write_extra(|words| {
+                        words.push(bytemuck::cast(bounds));
+                        packed = super::quad_style::write_gradient(words, gradient);
+                    });
+                    (table, packed)
+                })
+            });
+            records.handles[key] = instances.write_extra(|words| {
+                words.push([clip, table, stroke.to_bits(), self.shadow.to_bits()]);
+                words.push([self.glow.to_bits(), packed, 0, 0]);
+                if let Some(slots) = &self.payload {
+                    words.push([index, self.count, 0, 0]);
+                    words.extend_from_slice(slots);
+                }
+            });
+        }
+        (records.handles[key], mask.bits() | GlyphInstance::AUX_FLAG)
+    }
+}
+
 impl GlyphInstance {
-    pub(super) const GRADIENT_FLAG: u32 = 1 << 4;
+    pub(super) const AUX_FLAG: u32 = fret_render::GlyphMaskMeta::GLYPH_AUX;
 }
 
 #[repr(C)]
@@ -161,9 +233,11 @@ impl PreparedOp {
             Draw(DrawPipeline::SimpleQuad | DrawPipeline::Quad | DrawPipeline::GradientQuad) => {
                 size_of::<QuadInstance>()
             }
-            Draw(DrawPipeline::Glyph(_) | DrawPipeline::PrivateGlyph(_)) => {
-                size_of::<GlyphInstance>()
-            }
+            Draw(
+                DrawPipeline::Glyph(_)
+                | DrawPipeline::PrivateGlyph(_)
+                | DrawPipeline::MaterialGlyph(..),
+            ) => size_of::<GlyphInstance>(),
             Draw(
                 DrawPipeline::Sprite(_) | DrawPipeline::BgImage(_) | DrawPipeline::External(_),
             )
@@ -363,7 +437,9 @@ impl Instances {
                 && count != 0
                 && matches!(
                     batch.key.op,
-                    Draw(DrawPipeline::Glyph(_)) | Draw(DrawPipeline::PrivateGlyph(_))
+                    Draw(DrawPipeline::Glyph(_))
+                        | Draw(DrawPipeline::PrivateGlyph(_))
+                        | Draw(DrawPipeline::MaterialGlyph(..))
                 )
             {
                 let entries = &permutation[batch.start as usize..batch.end as usize];
@@ -615,6 +691,50 @@ mod tests {
         batch::{BatchKey, Batcher, Bounds},
         renderer::clip::GpuClip,
     };
+
+    #[test]
+    fn material_glyphs_share_the_gradient_across_indices_and_clip_elision() {
+        use fret_render::{
+            GlyphMaskMeta, Gradient, GradientColorSpace, GradientStop, glyph::GlyphMaskKind,
+        };
+        let gradient = Gradient::Linear {
+            angle: 0.0,
+            stops: [
+                GradientStop {
+                    offset: 0.0,
+                    color: Color::WHITE,
+                },
+                GradientStop {
+                    offset: 1.0,
+                    color: Color::BLACK,
+                },
+            ]
+            .into_iter()
+            .collect(),
+            color_space: GradientColorSpace::Linear,
+        };
+        let aux = GlyphAux {
+            gradient: Some((gradient.as_view(), Rect::new(1., 2., 40., 10.))),
+            stroke: 0.,
+            shadow: 0.,
+            glow: 0.,
+            payload: Some([[0; 4]; 4]),
+            count: 32,
+        };
+        let mut instances = Instances::default();
+        let mut records = GlyphRunRecords::default();
+        let mask = GlyphMaskMeta::new(GlyphMaskKind::MonochromeText, 16 * 16, false);
+        for index in 0..aux.count {
+            let before = instances.extra.len();
+            let (handle, _) = aux.encode(&mut instances, mask, index % 2, index, &mut records);
+            let base = handle as usize - 1;
+            assert_eq!(instances.extra[base][1], 1);
+            assert_eq!(instances.extra[base + 2][0], index);
+            if index > 0 {
+                assert_eq!(instances.extra.len() - before, 7);
+            }
+        }
+    }
 
     #[test]
     fn b1_plain_instances_keep_two_batches_and_the_exact_upload_budget() {

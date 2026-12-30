@@ -309,7 +309,7 @@ fn vertex_pulled_particles_use_three_material_groups_and_keep_paint_order() {
             )
             .with_shader_clipping(true)
             .with_batching(true)
-            .with_extra_layouts([Some(&extra), Some(&extra), Some(&gain_layout)]),
+            .with_bind_group_layouts(&[&extra, &extra, &gain_layout]),
         )
     };
     let mut panel = renderer.create_pass_state();

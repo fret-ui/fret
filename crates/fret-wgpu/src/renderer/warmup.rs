@@ -208,7 +208,14 @@ impl WgpuUiRenderer {
                 let before = (a.rasterizations, a.deferred);
                 let tile = a.tile(
                     &self.device,
-                    (scope, glyph, stroke_width),
+                    (
+                        scope,
+                        glyph,
+                        crate::atlas::GlyphTilePaint {
+                            stroke_width,
+                            ..Default::default()
+                        },
+                    ),
                     (raster, distance, fret_render::SnapMode::Pixel),
                     &|id| faces.source(id),
                     (&mut pins, &mut ink),

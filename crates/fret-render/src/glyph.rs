@@ -272,7 +272,7 @@ impl GlyphMaskMeta {
 
     /// Returns the monochrome calibration weight from zero to one.
     pub fn strength(self) -> f32 {
-        glyph_strength(self.0)
+        fret_glyph_strength(self.0)
     }
 }
 
@@ -306,6 +306,11 @@ impl GammaParams {
     pub const MACOS_LINUX: Self = Self::from_gamma_and_contrast(1.8, 1.0);
     /// Browser display tuning uses the lower desktop contrast boost.
     pub const WEBGPU_CALIBRATED: Self = Self::WINDOWS;
+
+    /// Calibrated browser coverage independent of the host OS.
+    pub const fn webgpu_default() -> Self {
+        Self::WEBGPU_CALIBRATED
+    }
 
     /// Selects GPUI's gamma coefficients at the nearest tenth in `1.0..=2.2`.
     /// Non-finite inputs use neutral values and contrast is floored at zero.
@@ -391,10 +396,10 @@ impl GlyphCoverage {
     pub fn new(color: Color, gamma: GammaParams, transfer: ColorTransfer) -> Self {
         let [r, g, b, _] = color.to_array();
         let correction = gamma.is_tuned().then(|| {
-            let brightness = glyph_brightness(r, g, b);
+            let brightness = fret_glyph_brightness(r, g, b);
             let [a, b, c, d] = gamma.gamma_ratios;
             [
-                glyph_contrast(brightness, gamma.contrast),
+                fret_glyph_contrast(brightness, gamma.contrast),
                 a * brightness + b,
                 c * brightness + d,
             ]
@@ -402,7 +407,7 @@ impl GlyphCoverage {
         Self {
             correction,
             display_lightness: (transfer == ColorTransfer::Srgb)
-                .then(|| glyph_display_lightness(r, g, b)),
+                .then(|| fret_glyph_display_lightness(r, g, b)),
         }
     }
 
@@ -413,12 +418,12 @@ impl GlyphCoverage {
         }
         let coverage = match self.correction {
             Some([contrast, bias, gain]) if strength > 0.0 => {
-                glyph_calibrate(mask, contrast, bias, gain, strength)
+                fret_glyph_calibrate(mask, contrast, bias, gain, strength)
             }
             _ => mask,
         };
         self.display_lightness.map_or(coverage, |lightness| {
-            glyph_display_coverage(coverage, lightness)
+            fret_glyph_display_coverage(coverage, lightness)
         })
     }
 }
@@ -444,11 +449,11 @@ macro_rules! glyph_math {
     };
 }
 
-fn clamp_unit(value: f32) -> f32 {
+fn fret_clamp_unit(value: f32) -> f32 {
     value.clamp(0.0, 1.0)
 }
 
-fn glyph_encode_srgb(linear: f32) -> f32 {
+fn fret_glyph_encode_srgb(linear: f32) -> f32 {
     if linear <= 0.003_130_8 {
         12.92 * linear
     } else {
@@ -456,35 +461,35 @@ fn glyph_encode_srgb(linear: f32) -> f32 {
     }
 }
 
-fn glyph_decode_srgb(value: f32) -> f32 {
+fn fret_glyph_decode_srgb(value: f32) -> f32 {
     Color::from_srgb(value, 0.0, 0.0, 1.0).r
 }
 
-fn glyph_strength(meta: u32) -> f32 {
+fn fret_glyph_strength(meta: u32) -> f32 {
     ((meta >> GlyphMaskMeta::STRENGTH_SHIFT) & GlyphMaskMeta::STRENGTH_MASK) as f32 / 255.0
 }
 
 glyph_math! {
-    fn glyph_brightness(r: f32, g: f32, b: f32) -> f32 {
-        0.30 * glyph_encode_srgb(clamp_unit(r))
-            + 0.59 * glyph_encode_srgb(clamp_unit(g))
-            + 0.11 * glyph_encode_srgb(clamp_unit(b))
+    fn fret_glyph_brightness(r: f32, g: f32, b: f32) -> f32 {
+        0.30 * fret_glyph_encode_srgb(fret_clamp_unit(r))
+            + 0.59 * fret_glyph_encode_srgb(fret_clamp_unit(g))
+            + 0.11 * fret_glyph_encode_srgb(fret_clamp_unit(b))
     }
-    fn glyph_contrast(brightness: f32, contrast: f32) -> f32 {
-        contrast * clamp_unit(4.0 * (0.75 - brightness))
+    fn fret_glyph_contrast(brightness: f32, contrast: f32) -> f32 {
+        contrast * fret_clamp_unit(4.0 * (0.75 - brightness))
     }
-    fn glyph_calibrate(mask: f32, contrast: f32, bias: f32, gain: f32, strength: f32) -> f32 {
+    fn fret_glyph_calibrate(mask: f32, contrast: f32, bias: f32, gain: f32, strength: f32) -> f32 {
         let alpha = mask * (contrast + 1.0) / (mask * contrast + 1.0);
         let correction = bias * alpha + gain;
-        let calibrated = clamp_unit(alpha + alpha * (1.0 - alpha) * correction);
+        let calibrated = fret_clamp_unit(alpha + alpha * (1.0 - alpha) * correction);
         mask + (calibrated - mask) * strength
     }
-    fn glyph_display_lightness(r: f32, g: f32, b: f32) -> f32 {
-        glyph_encode_srgb(clamp_unit(0.2126 * r + 0.7152 * g + 0.0722 * b))
+    fn fret_glyph_display_lightness(r: f32, g: f32, b: f32) -> f32 {
+        fret_glyph_encode_srgb(fret_clamp_unit(0.2126 * r + 0.7152 * g + 0.0722 * b))
     }
-    fn glyph_display_coverage(mask: f32, lightness: f32) -> f32 {
-        let dark = 1.0 - glyph_decode_srgb(1.0 - mask);
-        dark + (glyph_decode_srgb(mask) - dark) * lightness
+    fn fret_glyph_display_coverage(mask: f32, lightness: f32) -> f32 {
+        let dark = 1.0 - fret_glyph_decode_srgb(1.0 - mask);
+        dark + (fret_glyph_decode_srgb(mask) - dark) * lightness
     }
 }
 
@@ -498,7 +503,7 @@ pub fn glyph_mask_wgsl() -> String {
          const COLOR_TINT_MASK: u32 = {}u;\n\
          const GLYPH_KIND_MASK: u32 = {}u;\n\
          const EXACT_TEXEL: u32 = {}u;\n\
-         fn glyph_strength(packed_mask: u32) -> f32 {{ return f32((packed_mask >> {}u) & {}u) / {}.0; }}\n",
+         fn fret_glyph_strength(packed_mask: u32) -> f32 {{ return f32((packed_mask >> {}u) & {}u) / {}.0; }}\n",
         GlyphMaskKind::MonochromeText as u8,
         GlyphMaskKind::ColorBitmap as u8,
         GlyphMaskKind::LinearIcon as u8,

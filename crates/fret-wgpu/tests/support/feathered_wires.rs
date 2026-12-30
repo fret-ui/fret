@@ -284,7 +284,7 @@ fn register(
             ),
         )
         .with_shader_clipping(true)
-        .with_extra_layouts([Some(storage), None, None]),
+        .with_bind_group_layouts(&[storage]),
     )
 }
 

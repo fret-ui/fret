@@ -130,6 +130,7 @@ pub(crate) enum DrawPipeline {
     BgImage(u32),
     Glyph(u32),
     PrivateGlyph(u32),
+    MaterialGlyph(u32, u32),
     External(u32),
     Custom(u32),
 }
@@ -156,6 +157,9 @@ impl PreparedOp {
 impl DrawPipeline {
     fn binding_change(self, next: Self) -> BatchBreakReason {
         match (self, next) {
+            (Self::MaterialGlyph(_, a), Self::MaterialGlyph(_, b)) if a == b => {
+                BatchBreakReason::TextureOrAtlasPage
+            }
             (Self::Sprite(_), Self::Sprite(_))
             | (Self::BgImage(_), Self::BgImage(_))
             | (Self::Glyph(_) | Self::PrivateGlyph(_), Self::Glyph(_) | Self::PrivateGlyph(_))
@@ -755,6 +759,19 @@ impl Batcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_glyph_page_changes_keep_the_material_pipeline() {
+        let a = DrawPipeline::MaterialGlyph(1, 7);
+        assert_eq!(
+            a.binding_change(DrawPipeline::MaterialGlyph(2, 7)),
+            BatchBreakReason::TextureOrAtlasPage
+        );
+        assert_eq!(
+            a.binding_change(DrawPipeline::MaterialGlyph(1, 8)),
+            BatchBreakReason::PipelineKind
+        );
+    }
 
     fn bounds(x: f32) -> Bounds {
         Bounds::from_rect(Rect::new(x, 0.0, 8.0, 8.0))

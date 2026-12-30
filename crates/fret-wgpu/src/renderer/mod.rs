@@ -54,7 +54,9 @@ pub use layers::{LayerPrepass, LayerPrepassConfig};
 use pipeline::{BuiltinShaders, LayerBlendPipelines, PipelineSet, UsedPipelines};
 #[cfg(feature = "vello")]
 pub use prepare::VelloRingRecording;
-pub use prepare::{InstanceUpload, PrepareConfig, StagedRecording, StagingUploadToken};
+pub use prepare::{
+    GlyphRunPaint, InstanceUpload, PrepareConfig, StagedRecording, StagingUploadToken,
+};
 pub use presentation::SdrPresentationAlpha;
 use presentation::SdrSurface;
 use record::{PassPinPool, RenderSlotEntry};
@@ -111,8 +113,8 @@ pub struct MaterialDesc<'a> {
     pub shader_clipped: bool,
     /// Four-vertex draws can share a batch. Other vertex counts always preserve paint order.
     pub batchable: bool,
-    /// Caller layouts for groups 1, 2, and 3, in that order.
-    pub extra_layouts: [Option<&'a wgpu::BindGroupLayout>; 3],
+    /// Caller layouts starting at group 1, with optional gaps.
+    pub extra_layouts: Vec<Option<&'a wgpu::BindGroupLayout>>,
 }
 
 impl<'a> MaterialDesc<'a> {
@@ -123,7 +125,7 @@ impl<'a> MaterialDesc<'a> {
             pipeline,
             shader_clipped: false,
             batchable: false,
-            extra_layouts: [None; 3],
+            extra_layouts: Vec::new(),
         }
     }
 
@@ -141,10 +143,60 @@ impl<'a> MaterialDesc<'a> {
         self
     }
 
-    /// Supplies optional caller layouts for bind groups 1 through 3.
+    /// Supplies optional caller layouts starting at group 1.
     #[must_use]
-    pub fn with_extra_layouts(mut self, layouts: [Option<&'a wgpu::BindGroupLayout>; 3]) -> Self {
-        self.extra_layouts = layouts;
+    pub fn with_extra_layouts(
+        mut self,
+        layouts: impl IntoIterator<Item = Option<&'a wgpu::BindGroupLayout>>,
+    ) -> Self {
+        self.extra_layouts = layouts.into_iter().collect();
+        while self.extra_layouts.last().is_some_and(Option::is_none) {
+            self.extra_layouts.pop();
+        }
+        self
+    }
+    /// Supplies consecutive material layouts starting at group 1.
+    #[must_use]
+    pub fn with_bind_group_layouts(mut self, layouts: &[&'a wgpu::BindGroupLayout]) -> Self {
+        self.extra_layouts = layouts.iter().copied().map(Some).collect();
+        self
+    }
+}
+
+/// A managed fragment function. The renderer samples and clips glyphs.
+/// Return premultiplied linear color, including the desired coverage.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct GlyphMaterialDesc<'a> {
+    /// Output attachment and sample state.
+    pub target: PassTargetKey,
+    /// WGSL defining fret_glyph_material(GlyphMaterialInput).
+    pub source: &'a str,
+    /// Consecutive user layouts starting at group 2.
+    pub bind_group_layouts: &'a [&'a wgpu::BindGroupLayout],
+    /// Portable by default.
+    pub policy: fret_render::MaterialAdmissionPolicy,
+}
+impl<'a> GlyphMaterialDesc<'a> {
+    /// Creates a portable glyph program without user bindings.
+    pub fn new(target: PassTargetKey, source: &'a str) -> Self {
+        Self {
+            target,
+            source,
+            bind_group_layouts: &[],
+            policy: Default::default(),
+        }
+    }
+    /// Selects user layouts for groups 2 and higher.
+    #[must_use]
+    pub fn with_bind_group_layouts(mut self, layouts: &'a [&'a wgpu::BindGroupLayout]) -> Self {
+        self.bind_group_layouts = layouts;
+        self
+    }
+    /// Selects the admission policy before intersection with the device.
+    #[must_use]
+    pub fn with_policy(mut self, policy: fret_render::MaterialAdmissionPolicy) -> Self {
+        self.policy = policy;
         self
     }
 }
@@ -153,6 +205,12 @@ impl<'a> MaterialDesc<'a> {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum RenderError {
+    /// Custom glyph programs require public text on an unrestricted pass.
+    #[error("glyph materials require unrestricted public text")]
+    RestrictedGlyphMaterial,
+    /// Shader or layout admission failed before registration.
+    #[error("material admission failed: {0}")]
+    MaterialAdmission(#[from] fret_render::MaterialAdmissionError),
     /// The renderer has no implementation for a command in the draw list.
     #[error("unsupported draw command")]
     UnsupportedDrawCommand,
@@ -521,13 +579,14 @@ fn pixel_area([width, height]: [u32; 2]) -> u64 {
 
 #[derive(Debug)]
 struct Material {
+    distance_pipeline: Option<wgpu::RenderPipeline>,
     revision: u64,
     pipeline: wgpu::RenderPipeline,
     shader_clipped: bool,
     enforce_rect_scissor: bool,
     batchable: bool,
-    extra_layouts: [Option<wgpu::BindGroupLayout>; 3],
-    extra_groups: Mutex<[Option<wgpu::BindGroup>; 3]>,
+    extra_layouts: Vec<Option<wgpu::BindGroupLayout>>,
+    extra_groups: Mutex<Vec<Option<wgpu::BindGroup>>>,
 }
 
 #[derive(Debug)]
@@ -536,6 +595,7 @@ enum BatchResources {
     Glyph {
         binding: wgpu::BindGroup,
         distance: bool,
+        material: Option<Arc<Material>>,
     },
     Custom(Arc<Material>),
     Inactive,
@@ -590,6 +650,7 @@ struct Geometry {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct PrepareSignature {
+    layer_target: Option<PassTargetKey>,
     draw_list: DrawListCacheKey,
     mode: DistanceFieldMode,
     text_mode: fret_render::TextRenderMode,
@@ -643,6 +704,8 @@ pub enum PrepareFallbackReason {
 
 #[derive(Debug)]
 struct PreparedPass {
+    runs: Option<Arc<[GlyphRunPaint]>>,
+    style: prepare::FrameStyle,
     queue: Option<wgpu::Queue>,
     signature: PrepareSignature,
     surface: UiSurface,
@@ -884,6 +947,7 @@ pub struct WgpuUiRenderer {
     glyph_pin_scratch: Vec<crate::atlas::GlyphPagePin>,
     textures: TextureRegistry,
     texture_changes: Vec<TextureChange>,
+    glyph_material_names: FxHashMap<Box<str>, MaterialId>,
     material_names: FxHashMap<Box<str>, MaterialId>,
     materials: FxHashMap<(MaterialId, PassTargetKey), Arc<Material>>,
     atlas: SharedGlyphCache,
@@ -976,6 +1040,7 @@ impl WgpuUiRenderer {
             glyph_pin_scratch: Vec::new(),
             textures: TextureRegistry::default(),
             texture_changes: Vec::new(),
+            glyph_material_names: FxHashMap::default(),
             material_names: FxHashMap::default(),
             materials: FxHashMap::default(),
             atlas,

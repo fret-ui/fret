@@ -42,6 +42,29 @@ struct GlyphOptions {
     provisional: bool,
 }
 
+/// An override for a text run at a zero-based DrawList command index.
+/// Vector icon commands cannot take text paint overrides.
+/// Supply entries in strictly increasing command order. Shadow and glow use
+/// the run color, so an offset shadow run can precede stroke and fill runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct GlyphRunPaint {
+    /// Index in DrawList::commands().
+    pub command: usize,
+    /// Optional override of the preparation's text mode.
+    pub mode: Option<fret_render::TextRenderMode>,
+    /// Effect radii, gradient and managed material inputs.
+    pub paint: fret_render::GlyphPaintRecord,
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub(super) struct FrameStyle {
+    pub time_seconds: f32,
+    pub gamma: Option<super::GammaParams>,
+    pub transfer: Option<fret_render::ColorTransfer>,
+    prefer_sdr_layers: bool,
+}
+
 /// Borrowed inputs shared by queued, belt and ring preparation.
 /// By default, preparation uses cached glyphs and derives the extent from the surface.
 #[derive(Default)]
@@ -49,6 +72,8 @@ struct GlyphOptions {
 pub struct PrepareConfig<'a> {
     fonts: Option<&'a dyn FontResolver>,
     glyphs: GlyphOptions,
+    runs: Option<Arc<[GlyphRunPaint]>>,
+    style: FrameStyle,
     scroll_offsets: ScrollOffsets<'a>,
     attachment_extent: Option<[u32; 2]>,
     profiler: Option<&'a mut dyn ProfilerSink>,
@@ -57,6 +82,8 @@ pub struct PrepareConfig<'a> {
 struct PrepareInputs<'a> {
     fonts: Option<&'a dyn FontResolver>,
     glyphs: GlyphOptions,
+    runs: Option<Arc<[GlyphRunPaint]>>,
+    style: FrameStyle,
     scroll_offsets: ScrollOffsets<'a>,
     attachment_extent: Option<[u32; 2]>,
 }
@@ -65,6 +92,9 @@ impl std::fmt::Debug for PrepareConfig<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PrepareConfig")
             .field("fonts", &self.fonts.is_some())
+            .field("glyphs", &self.glyphs)
+            .field("runs", &self.runs)
+            .field("style", &self.style)
             .field("scroll_offsets", &self.scroll_offsets.len())
             .field("attachment_extent", &self.attachment_extent)
             .field("profiler", &self.profiler.is_some())
@@ -82,6 +112,8 @@ impl<'a> PrepareConfig<'a> {
         let Self {
             fonts,
             glyphs,
+            runs,
+            style,
             scroll_offsets,
             attachment_extent,
             profiler,
@@ -89,6 +121,8 @@ impl<'a> PrepareConfig<'a> {
         let inputs = PrepareInputs {
             fonts,
             glyphs,
+            runs,
+            style,
             scroll_offsets,
             attachment_extent,
         };
@@ -103,10 +137,42 @@ impl<'a> PrepareConfig<'a> {
         PrepareConfig {
             fonts: self.fonts,
             glyphs: self.glyphs,
+            runs: self.runs,
+            style: self.style,
             scroll_offsets: self.scroll_offsets,
             attachment_extent: self.attachment_extent,
             profiler: self.profiler.map(|sink| sink as &mut dyn ProfilerSink),
         }
+    }
+
+    /// Sets a sorted sparse table shared with the prepared frame.
+    pub fn with_glyph_runs(mut self, runs: impl Into<Arc<[GlyphRunPaint]>>) -> Self {
+        self.runs = Some(runs.into());
+        self
+    }
+    /// Injects the host animation clock. Defaults to zero.
+    pub fn with_time_seconds(mut self, seconds: f32) -> Self {
+        self.style.time_seconds = if seconds.is_finite() { seconds } else { 0.0 };
+        self
+    }
+    /// Overrides renderer calibration for this pass.
+    pub fn with_gamma(mut self, gamma: super::GammaParams) -> Self {
+        self.style.gamma = gamma.is_valid().then_some(gamma);
+        self
+    }
+    /// Overrides the glyph display transfer for this pass.
+    pub fn with_glyph_display_transfer(mut self, transfer: fret_render::ColorTransfer) -> Self {
+        self.style.transfer = Some(transfer);
+        self
+    }
+    /// Chooses 4-byte sRGB intermediates for SDR content.
+    pub fn with_prefer_sdr_layers(mut self, prefer: bool) -> Self {
+        self.style.prefer_sdr_layers = prefer;
+        self
+    }
+    /// Applies the preset's layer preference. Explicit choices may follow.
+    pub fn with_budget_preset(self, preset: super::RenderBudgetPreset) -> Self {
+        self.with_prefer_sdr_layers(preset == super::RenderBudgetPreset::Compact)
     }
 
     /// Sets the default distance encoding for automatically projected runs.
@@ -843,6 +909,8 @@ impl WgpuUiRenderer {
         let PrepareInputs {
             fonts,
             glyphs,
+            runs,
+            style,
             scroll_offsets: offsets,
             attachment_extent: extent,
         } = inputs;
@@ -894,7 +962,44 @@ impl WgpuUiRenderer {
                 .map_or(0, GlyphAtlas::revision)
         };
         let paint_payloads = list.paint_payloads();
+        if let Some(entries) = &runs {
+            let mut previous = None;
+            for entry in entries.iter() {
+                let Some(DrawCmd::GlyphRun { source, .. }) = list.commands().get(entry.command)
+                else {
+                    return Err(RenderError::InvalidDrawPayload);
+                };
+                if previous.is_some_and(|last| last >= entry.command) {
+                    return Err(RenderError::InvalidDrawPayload);
+                }
+                previous = Some(entry.command);
+                if entry.paint.material_id.is_some()
+                    && (state.sandbox.is_some() || !matches!(source, GlyphRunSource::Text { .. }))
+                {
+                    return Err(RenderError::RestrictedGlyphMaterial);
+                }
+                if matches!(source, GlyphRunSource::Icon { .. }) {
+                    return Err(RenderError::InvalidDrawPayload);
+                }
+            }
+        }
+        let sdr = style.prefer_sdr_layers
+            && style.transfer.unwrap_or(state.glyph_display_transfer)
+                != fret_render::ColorTransfer::Linear
+            && !matches!(
+                target.color_format(),
+                wgpu::TextureFormat::Rgba16Float
+                    | wgpu::TextureFormat::Rgba32Float
+                    | wgpu::TextureFormat::Rgb10a2Unorm
+            );
         let signature = PrepareSignature {
+            layer_target: self.isolated_layer_target().map(|key| {
+                if sdr {
+                    PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb)
+                } else {
+                    key
+                }
+            }),
             mode: glyphs.mode,
             text_mode: glyphs.text_mode,
             draw_list: list.cache_key(),
@@ -925,8 +1030,13 @@ impl WgpuUiRenderer {
         let pixel_extent = extent
             .or_else(|| state.sdr_surface.as_ref().map(|surface| surface.extent))
             .unwrap_or_else(|| viewport_size.map(|size| size.ceil() as u32));
+        let runs_changed = state
+            .prepared
+            .as_ref()
+            .is_some_and(|frame| frame.runs != runs);
         let reuse = self
             .prepare_fallback(state, signature, pixel_extent, uploads, atlas_revision)
+            .or(runs_changed.then_some(PrepareFallbackReason::AtlasChanged))
             .or_else(|| {
                 (!scroll_groups_match(&state.frame_buffers.scroll_groups, offsets))
                     .then_some(PrepareFallbackReason::ScrollOffsets)
@@ -953,6 +1063,16 @@ impl WgpuUiRenderer {
                     return Err(error);
                 }
             };
+            if frame.style != style {
+                frame.style = style;
+                if let Some(layers) = &mut state.layers {
+                    layers.ready = false;
+                    layers.confirmed = None;
+                }
+                if let Some(backdrop) = &mut state.backdrop {
+                    backdrop.invalidate();
+                }
+            }
             frame.surface = surface;
             frame.reuse = if offsets.is_empty() {
                 PrepareReuseOutcome::Hit
@@ -1031,7 +1151,9 @@ impl WgpuUiRenderer {
             })
             .map_or(0, GlyphAtlas::revision);
         if state.prepared.as_ref().is_some_and(|p| {
-            p.signature.mode != signature.mode || p.signature.text_mode != signature.text_mode
+            runs_changed
+                || p.signature.mode != signature.mode
+                || p.signature.text_mode != signature.text_mode
         }) {
             state.glyph_ink = Default::default();
         }
@@ -1047,6 +1169,8 @@ impl WgpuUiRenderer {
             private_revision,
         );
         let mut pass = PreparedPass {
+            runs,
+            style,
             queue: uploads.queue().cloned(),
             signature,
             surface,
@@ -1255,7 +1379,7 @@ impl WgpuUiRenderer {
             layers.retain_backings(
                 geometry,
                 &pass,
-                self.isolated_layer_target(),
+                pass.signature.layer_target,
                 state.backdrop.as_deref(),
             );
         }
@@ -1266,7 +1390,7 @@ impl WgpuUiRenderer {
             return Err(RenderError::UnsupportedBackdropTarget);
         }
         let layer_target = if geometry.layers.active_count > 0 {
-            let Some(target) = self.isolated_layer_target() else {
+            let Some(target) = pass.signature.layer_target else {
                 geometry.batcher.invalidate();
                 pins.clear();
                 return Err(RenderError::UnsupportedLayerTarget);
@@ -1407,7 +1531,23 @@ impl WgpuUiRenderer {
                     used.mark(UsedPipelines::GRADIENT_QUAD);
                     BatchResources::None
                 }
-                Draw(DrawPipeline::Glyph(page)) | Draw(DrawPipeline::PrivateGlyph(page)) => {
+                Draw(DrawPipeline::Glyph(page))
+                | Draw(DrawPipeline::PrivateGlyph(page))
+                | Draw(DrawPipeline::MaterialGlyph(page, _)) => {
+                    let material = if let Draw(DrawPipeline::MaterialGlyph(_, id)) = batch.key.op {
+                        if state.sandbox.is_some() {
+                            return Err(RenderError::RestrictedGlyphMaterial);
+                        }
+                        let id = MaterialId(id);
+                        let material = self.glyph_material(id, batch_target)?;
+                        state
+                            .revisions
+                            .materials
+                            .insert((id, batch_target, material.revision));
+                        Some(material)
+                    } else {
+                        None
+                    };
                     let (binding, distance) =
                         if matches!(batch.key.op, Draw(DrawPipeline::PrivateGlyph(_))) {
                             state
@@ -1419,12 +1559,15 @@ impl WgpuUiRenderer {
                             pins.iter().find_map(|pin| pin.public_binding(page))
                         }
                         .ok_or(RenderError::GlyphAtlasFull)?;
-                    used.mark(if distance {
-                        UsedPipelines::DISTANCE_GLYPH
-                    } else {
-                        UsedPipelines::GLYPH
-                    });
+                    if material.is_none() {
+                        used.mark(if distance {
+                            UsedPipelines::DISTANCE_GLYPH
+                        } else {
+                            UsedPipelines::GLYPH
+                        });
+                    }
                     BatchResources::Glyph {
+                        material,
                         binding: binding.clone(),
                         distance,
                     }
@@ -1458,7 +1601,7 @@ impl WgpuUiRenderer {
                     let pixels = layer.pixels;
                     let composites_scene = layer.composites_scene();
                     if pixels.is_some() && layer.effect.is_spatial() {
-                        self.ensure_filter_pipelines();
+                        self.ensure_layer_filters(layer_target);
                     }
                     let mode = layer.blend_mode;
                     let parent = layer.parent;
@@ -1521,6 +1664,7 @@ impl WgpuUiRenderer {
         } else {
             self.ensure_backdrop_pipelines(
                 target,
+                signature.layer_target,
                 captures_in_layer,
                 scene_layers,
                 scene_masks,
@@ -1674,7 +1818,7 @@ impl WgpuUiRenderer {
                 layers.retain_backings(
                     &mut geometry,
                     pass,
-                    self.isolated_layer_target(),
+                    pass.signature.layer_target,
                     state.backdrop.as_deref(),
                 );
             }
@@ -1686,7 +1830,7 @@ impl WgpuUiRenderer {
                 {
                     return Err(RenderError::UnsupportedBackdropTarget);
                 }
-                if self.isolated_layer_target().is_none() && geometry.layers.active_count > 0 {
+                if pass.signature.layer_target.is_none() && geometry.layers.active_count > 0 {
                     return Err(RenderError::UnsupportedLayerTarget);
                 }
             }
@@ -1778,7 +1922,7 @@ impl WgpuUiRenderer {
                 || frame.pixel_extent != pixel_extent
             {
                 Reason::SurfaceChanged
-            } else if old.target != signature.target {
+            } else if old.target != signature.target || old.layer_target != signature.layer_target {
                 Reason::TargetChanged
             } else if old.admission != signature.admission || old.sandbox != signature.sandbox {
                 Reason::AdmissionChanged

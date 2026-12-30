@@ -185,14 +185,14 @@ fn glyph_scale_animation_reuses_masks_and_keeps_resting_dpr_size() {
         };
         let resting = render(&mut cache, Affine2d::IDENTITY);
         let resting_key = MaskKey::Text(
-            SCOPE,
+            MaskFont::Scoped(SCOPE),
             GlyphVariant {
                 glyph: glyph.key,
                 stroke_q4: 0,
                 subpixel_x: 0,
                 hint_mode: false,
             },
-            false,
+            BakedGlyphRepresentation::Coverage,
         );
         assert!(cache.entries.contains_key(&resting_key), "DPR {dpr}");
 
@@ -463,4 +463,54 @@ fn warm_mask_reads_and_lru_updates_do_not_allocate() {
         }
     });
     assert_eq!(count.count_total, 0, "{count:?}");
+}
+
+#[test]
+fn pixel_grid_reuses_content_across_font_namespaces_and_skips_optical_transfer() {
+    struct Fonts;
+    impl FontResolver for Fonts {
+        fn resolve_font(&self, _: u32) -> Option<FontSource<'_>> {
+            Some(source(AHEM))
+        }
+        fn resolve_font_key(&self, _: u32) -> Option<fret_render::FontInstanceKey> {
+            Some(fret_render::FontInstanceKey::from_font_source(&source(
+                AHEM,
+            )))
+        }
+    }
+    let mut cache = CpuGlyphCache::default();
+    cache.set_text_render_mode(fret_render::TextRenderMode::PixelCrisp {
+        base_ppem: 9,
+        world_aa: true,
+    });
+    for i in 0..2 {
+        let mut glyph = positioned(AHEM, 'A', 72, [16., 80.]);
+        glyph.key.font_id += i;
+        let mask = cache
+            .glyph(
+                FontScope::new(10 + i as u64, 0),
+                glyph,
+                ([0.; 2], 0.),
+                (Affine2d::IDENTITY, 1., SnapMode::Pixel, [0.; 2]),
+                &Fonts,
+            )
+            .unwrap()
+            .unwrap();
+        let tuned = GlyphCoverage::new(
+            Color::WHITE,
+            GammaParams::webgpu_default(),
+            ColorTransfer::Srgb,
+        );
+        for x in 0..72 {
+            let point = [16.5 + x as f32, mask.bounds.y + 0.5];
+            assert_eq!(
+                mask.sample(point, Color::WHITE, false, tuned),
+                mask.sample(point, Color::WHITE, false, coverage(Color::WHITE))
+            );
+        }
+    }
+    assert_eq!(cache.rasterizations, 1);
+    assert_eq!(cache.entries.len(), 1);
+    cache.set_max_bytes(0);
+    assert_eq!(cache.resident_bytes(), 0);
 }

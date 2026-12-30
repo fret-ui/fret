@@ -328,6 +328,7 @@ impl GaussianPasses {
         renderer: &WgpuUiRenderer,
         source: &wgpu::TextureView,
         mut extent: wgpu::Extent3d,
+        format: wgpu::TextureFormat,
         reductions: u32,
     ) -> Self {
         let mut passes: Vec<FilterPass> = Vec::with_capacity(reductions as usize + 2);
@@ -337,7 +338,7 @@ impl GaussianPasses {
             }
             let input = passes.last().map_or(source, |pass| &pass.view);
             passes.push(FilterPass {
-                view: filter_view(renderer, extent),
+                view: filter_view(renderer, extent, format),
                 bindings: FilterBindings::new(input, input),
             });
         }
@@ -360,7 +361,13 @@ impl GaussianPasses {
         let pipelines = renderer
             .backdrop_pipelines
             .as_ref()
-            .expect("filter pipelines");
+            .expect("filter pipelines")
+            .for_format(self.view().texture().format());
+        // SDR quantizes RGB and alpha independently. It cannot represent HDR
+        // highlights, so avoid interpreting rounding at low alpha as emission.
+        if self.view().texture().format().is_srgb() {
+            params.flags |= 16;
+        }
         let mut filter_pixels = 0_u64;
         for (index, pass) in self.0.iter_mut().enumerate() {
             params.step = if index == reductions as usize + 1 {
@@ -397,11 +404,15 @@ impl GaussianPasses {
     }
 }
 
-fn filter_view(renderer: &WgpuUiRenderer, extent: wgpu::Extent3d) -> wgpu::TextureView {
+fn filter_view(
+    renderer: &WgpuUiRenderer,
+    extent: wgpu::Extent3d,
+    format: wgpu::TextureFormat,
+) -> wgpu::TextureView {
     attachment_texture(
         renderer,
         debug_labels::TEXTURE_BACKDROP_FILTER,
-        FILTER_FORMAT,
+        format,
         extent,
         Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING,
     )
@@ -418,7 +429,12 @@ struct Capture {
 }
 
 impl Capture {
-    fn new(renderer: &WgpuUiRenderer, key: CaptureKey, extent: wgpu::Extent3d) -> Self {
+    fn new(
+        renderer: &WgpuUiRenderer,
+        key: CaptureKey,
+        extent: wgpu::Extent3d,
+        format: wgpu::TextureFormat,
+    ) -> Self {
         let sharp = attachment_texture(
             renderer,
             debug_labels::TEXTURE_BACKDROP_SNAPSHOT,
@@ -429,7 +445,7 @@ impl Capture {
         let sharp_view = sharp.create_view(&debug_labels::view_descriptor(
             debug_labels::VIEW_BACKDROP_SNAPSHOT,
         ));
-        let passes = GaussianPasses::new(renderer, &sharp_view, extent, key.reductions);
+        let passes = GaussianPasses::new(renderer, &sharp_view, extent, format, key.reductions);
         let composite = FilterBindings::new(&sharp_view, passes.view());
         Self {
             sharp,
@@ -525,7 +541,7 @@ impl LayerFilterKey {
         Ok(())
     }
 
-    pub(super) fn work(self, size: [u32; 2]) -> (u64, u64) {
+    pub(super) fn work(self, size: [u32; 2], sdr: bool) -> (u64, u64) {
         let area = super::pixel_area(size);
         let copies = u64::from(self.shadow) + u64::from(self.isolate);
         let mut passes = copies;
@@ -533,7 +549,9 @@ impl LayerFilterKey {
         for reductions in [self.foreground, self.shadow_blur].into_iter().flatten() {
             let mut filtered = size;
             passes += u64::from(reductions) + 3;
-            work = work.saturating_add(5 * area);
+            // A reduced SDR filter resolves with eight Kawase taps plus the write.
+            let resolve = if sdr && reductions != 0 { 9 } else { 5 };
+            work = work.saturating_add(resolve * area);
             for _ in 0..reductions {
                 filtered = filtered.map(|axis| axis.div_ceil(2));
                 work = work.saturating_add(6 * super::pixel_area(filtered));
@@ -558,9 +576,15 @@ impl LayerGaussian {
         extent: wgpu::Extent3d,
         reductions: u32,
     ) -> Self {
-        let gaussian = GaussianPasses::new(renderer, source, extent, reductions);
+        let gaussian = GaussianPasses::new(
+            renderer,
+            source,
+            extent,
+            source.texture().format(),
+            reductions,
+        );
         let resolve = FilterPass {
-            view: filter_view(renderer, extent),
+            view: filter_view(renderer, extent, source.texture().format()),
             bindings: FilterBindings::new(gaussian.view(), gaussian.view()),
         };
         Self { gaussian, resolve }
@@ -575,7 +599,11 @@ impl LayerGaussian {
         pins: &mut Vec<Arc<()>>,
     ) -> Result<(u32, u64), RenderError> {
         let params = FilterParams {
-            flags: 2 | (u32::from(alpha_only) << 2),
+            flags: 2
+                | (u32::from(alpha_only) << 2)
+                | (u32::from(
+                    plan.reductions() > 0 && self.resolve.view.texture().format().is_srgb(),
+                ) << 3),
             sigma: plan.sigma(),
             extent: size,
             ..FilterParams::default()
@@ -589,6 +617,7 @@ impl LayerGaussian {
             (encoder, uploads),
             FilterParams {
                 step: [stride as f32, 0.0],
+                flags: params.flags & (2 | 8),
                 extent: size.map(|side| side.div_ceil(stride)),
                 ..FilterParams::default()
             },
@@ -596,7 +625,8 @@ impl LayerGaussian {
         let pipelines = renderer
             .backdrop_pipelines
             .as_ref()
-            .expect("layer filter pipelines");
+            .expect("layer filter pipelines")
+            .for_format(self.resolve.view.texture().format());
         record_filter(
             encoder,
             &pipelines.layer_resolve,
@@ -630,7 +660,7 @@ impl LayerFilters {
         let extent = source.texture().size();
         let isolate = scene.map(|(coverage, seed)| {
             (
-                filter_view(renderer, extent),
+                filter_view(renderer, extent, source.texture().format()),
                 renderer.scene_layer_binding([source, coverage, seed]),
             )
         });
@@ -645,7 +675,7 @@ impl LayerFilters {
             .shadow_blur
             .map(|reductions| LayerGaussian::new(renderer, foreground_view, extent, reductions));
         let shadow = key.shadow.then(|| FilterPass {
-            view: filter_view(renderer, extent),
+            view: filter_view(renderer, extent, source.texture().format()),
             bindings: FilterBindings::new(
                 foreground_view,
                 shadow_blur
@@ -719,7 +749,8 @@ impl LayerFilters {
         let pipelines = renderer
             .backdrop_pipelines
             .as_ref()
-            .expect("layer filter pipelines");
+            .expect("layer filter pipelines")
+            .for_format(self.view().texture().format());
         if let Some((view, binding)) = &self.isolate {
             record_filter_pass(encoder, &pipelines.layer_isolate, view, binding, size);
             passes += 1;
@@ -903,11 +934,18 @@ impl BackdropState {
                         }
                     }
                 }
+                Draw(DrawPipeline::MaterialGlyph(_, id)) => {
+                    let id = MaterialId(id);
+                    let material = renderer.glyph_material(id, key)?;
+                    revisions.materials.insert((id, key, material.revision));
+                    self.prefix_materials.insert(index, material);
+                }
                 Draw(DrawPipeline::Custom(id)) => {
                     let id = MaterialId(id);
                     let material = renderer
                         .materials
                         .get(&(id, key))
+                        .filter(|m| m.distance_pipeline.is_none())
                         .ok_or(RenderError::MissingMaterial(id))?;
                     let original = &renderer.materials[&(id, main)];
                     if original.shader_clipped != material.shader_clipped
@@ -1019,7 +1057,12 @@ impl BackdropState {
         source: (&wgpu::Texture, &mut CaptureUploads<'_>),
         id: usize,
         (draw, label): (BackdropDraw, Option<&str>),
-        (target, scale, max_dimension): (RecordTarget, f32, u32),
+        (target, scale, max_dimension, format): (
+            RecordTarget,
+            f32,
+            u32,
+            Option<wgpu::TextureFormat>,
+        ),
     ) -> Result<([u32; 2], u32, u64), RenderError> {
         let mut group;
         let encoder = if let Some(label) = label {
@@ -1029,14 +1072,16 @@ impl BackdropState {
             encoder
         };
         let key = draw.capture(target, scale);
+        let format = format.unwrap_or(FILTER_FORMAT);
         let bucket = capture_extent(key.region.size, Some(self), id, max_dimension);
         let slot = &mut self.captures[id];
         if slot.as_ref().is_none_or(|slot| {
             slot.sharp.format() != key.format
+                || slot.passes.view().texture().format() != format
                 || slot.sharp.size() != bucket
                 || slot.passes.0.len() != key.reductions as usize + 2
         }) {
-            *slot = Some(Capture::new(renderer, key, bucket));
+            *slot = Some(Capture::new(renderer, key, bucket, format));
         }
         let filter_pixels = slot
             .as_mut()
@@ -1082,7 +1127,7 @@ impl BackdropState {
             .expect("backdrop pipelines");
         record_filter(
             encoder,
-            &pipelines.copy,
+            &pipelines.for_format(child.view().texture().format()).copy,
             child.view(),
             binding,
             child.target.pixels.size,
@@ -1094,6 +1139,7 @@ impl BackdropState {
 
 #[derive(Debug)]
 pub(super) struct BackdropPipelines {
+    sdr: Option<Box<BackdropPipelines>>,
     layout: wgpu::BindGroupLayout,
     scene_textures: wgpu::BindGroupLayout,
     scene_mask_textures: wgpu::BindGroupLayout,
@@ -1128,7 +1174,7 @@ impl BackdropPipelines {
     ];
     pub(super) const COMPOSITE_DRAW_CALLS: u32 = Self::COMPOSITE_STAGES.len() as u32;
 
-    fn new(renderer: &WgpuUiRenderer) -> Self {
+    fn new(renderer: &WgpuUiRenderer, format: wgpu::TextureFormat) -> Self {
         let device = &renderer.device;
         let texture = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -1198,7 +1244,7 @@ impl BackdropPipelines {
                 label,
                 layout: &post_layout,
                 module: renderer.shaders.external_shader(renderer),
-                target: PassTargetKey::new(FILTER_FORMAT),
+                target: PassTargetKey::new(format),
                 vertex_entry: "vs_filter",
                 fragment_entry: entry,
                 blend: None,
@@ -1217,13 +1263,14 @@ impl BackdropPipelines {
             immediate_size: 0,
         });
         Self {
+            sdr: None,
             layer_resolve: post(debug_labels::PIPELINE_LAYER_RESOLVE, "fs_layer_resolve"),
             layer_shadow: post(debug_labels::PIPELINE_LAYER_SHADOW, "fs_layer_shadow"),
             layer_isolate: RenderPipelineSpec {
                 label: debug_labels::PIPELINE_LAYER_ISOLATE,
                 layout: &isolate_layout,
                 module: renderer.shaders.external_shader(renderer),
-                target: PassTargetKey::new(FILTER_FORMAT),
+                target: PassTargetKey::new(format),
                 vertex_entry: "vs_filter",
                 fragment_entry: "fs_layer_isolate",
                 blend: None,
@@ -1247,7 +1294,21 @@ impl BackdropPipelines {
         }
     }
 
+    pub(super) fn for_format(&self, format: wgpu::TextureFormat) -> &Self {
+        if format.is_srgb() {
+            self.sdr.as_deref().expect("SDR pipelines")
+        } else {
+            self
+        }
+    }
+    pub(super) fn for_layer(&self, target: Option<PassTargetKey>) -> &Self {
+        self.for_format(target.map_or(FILTER_FORMAT, |key| key.color_format()))
+    }
     pub(super) fn retain_targets(&mut self, mut retain: impl FnMut(&PassTargetKey) -> bool) {
+        if let Some(sdr) = &mut self.sdr {
+            sdr.composite.retain(|key, _| retain(key));
+            sdr.scene_layer.retain(|(key, _), _| retain(key));
+        }
         self.composite.retain(|key, _| retain(key));
         self.scene_layer.retain(|(key, _), _| retain(key));
     }
@@ -1288,20 +1349,31 @@ impl BackdropPipelines {
 impl WgpuUiRenderer {
     pub(super) fn ensure_filter_pipelines(&mut self) {
         if self.backdrop_pipelines.is_none() {
-            self.backdrop_pipelines = Some(Box::new(BackdropPipelines::new(self)));
+            self.backdrop_pipelines = Some(Box::new(BackdropPipelines::new(self, FILTER_FORMAT)));
         }
     }
 
+    pub(super) fn ensure_layer_filters(&mut self, target: Option<PassTargetKey>) {
+        self.ensure_filter_pipelines();
+        if let Some(key) = target
+            && key.color_format().is_srgb()
+            && self.backdrop_pipelines.as_ref().unwrap().sdr.is_none()
+        {
+            let sdr = BackdropPipelines::new(self, key.color_format());
+            self.backdrop_pipelines.as_mut().unwrap().sdr = Some(Box::new(sdr));
+        }
+    }
     pub(super) fn ensure_backdrop_pipelines(
         &mut self,
         target: PassTargetKey,
+        layer_target: Option<PassTargetKey>,
         captures_in_layer: bool,
         scene_layers: [bool; 2],
         scene_masks: [bool; 6],
         filtered_scene_coverage: bool,
     ) {
-        self.ensure_filter_pipelines();
-        let layer_target = self.isolated_layer_target();
+        self.ensure_layer_filters(layer_target);
+        let sdr = layer_target.is_some_and(|key| key.color_format().is_srgb());
         // Ensure external_texture.wgsl is initialized before mutably borrowing `backdrop_pipelines`.
         let _ = self.shaders.external_shader(self);
         let external_module = &self.shaders.shaders[3]
@@ -1316,6 +1388,11 @@ impl WgpuUiRenderer {
             .backdrop_pipelines
             .as_mut()
             .expect("allocated backdrop pipelines");
+        let pipelines = if sdr {
+            pipelines.sdr.as_mut().unwrap()
+        } else {
+            pipelines
+        };
         if scene_layers.contains(&true) && pipelines.coverage.is_none() {
             let isolated = layer_target.expect("isolated backdrop target");
             let layout = self
@@ -1511,11 +1588,13 @@ impl WgpuUiRenderer {
                 .copied()
             {
                 let built = self.shaders.scene_layer(self, &layout, key, filtered);
-                self.backdrop_pipelines
-                    .as_mut()
-                    .expect("allocated backdrop pipelines")
-                    .scene_layer
-                    .insert((key, filtered), built);
+                let pipelines = self.backdrop_pipelines.as_mut().unwrap();
+                let pipelines = if sdr {
+                    pipelines.sdr.as_mut().unwrap()
+                } else {
+                    pipelines
+                };
+                pipelines.scene_layer.insert((key, filtered), built);
             }
         }
     }
@@ -1844,12 +1923,26 @@ fn equal_root_prefix_and_layer_targets_compile_scene_layer_once() {
     renderer.ensure_filter_pipelines();
 
     let before = device.get_internal_counters().hal.render_pipelines.read();
-    renderer.ensure_backdrop_pipelines(target, true, [true, false], [false; 6], false);
+    renderer.ensure_backdrop_pipelines(
+        target,
+        Some(target),
+        true,
+        [true, false],
+        [false; 6],
+        false,
+    );
     let after = device.get_internal_counters().hal.render_pipelines.read();
     // 1 coverage + 2 composite stages + 2 scene_layer stages (not 6 duplicate scene_layer stages).
     assert_eq!(after - before, 5);
 
-    renderer.ensure_backdrop_pipelines(target, true, [true, false], [false; 6], false);
+    renderer.ensure_backdrop_pipelines(
+        target,
+        Some(target),
+        true,
+        [true, false],
+        [false; 6],
+        false,
+    );
     let repeat = device.get_internal_counters().hal.render_pipelines.read();
     assert_eq!(repeat, after);
 }

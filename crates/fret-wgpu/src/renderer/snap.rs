@@ -480,7 +480,7 @@ fn glyph_scale_animation_reuses_one_distance_field_per_glyph() {
             let tile = atlas
                 .tile(
                     &device,
-                    (scope, glyph, 0.0),
+                    (scope, glyph, Default::default()),
                     (
                         raster,
                         glyph_distance(transform, false),

@@ -748,7 +748,7 @@ fn register_effect(
         MaterialDesc::new(target, pipeline)
             .with_shader_clipping(true)
             .with_batching(storage.is_none())
-            .with_extra_layouts([storage, None, None]),
+            .with_bind_group_layouts(storage.as_slice()),
     )
 }
 

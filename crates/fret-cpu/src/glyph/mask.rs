@@ -64,13 +64,40 @@ impl PlacedMask {
         }
     }
 
-    pub(super) fn from_distance(image: &RasterImage, bounds: Rect) -> Self {
+    pub(super) fn from_baked(tile: fret_render::raster::BakedGlyph<'_>) -> Self {
+        use fret_render::raster::BakedPixelEncoding::*;
+        let samples = match tile.encoding {
+            ColorRgba8 => Samples::Color(Arc::from(tile.pixels.as_chunks::<4>().0)),
+            CoverageR8 => Samples::Alpha(Arc::from(tile.pixels)),
+            SdfR8 => Samples::Distance(Arc::from(tile.pixels)),
+            MtsdfRgba8 => Samples::Distance(
+                tile.pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| p[3])
+                    .collect(),
+            ),
+        };
+        let kind = if matches!(samples, Samples::Color(_)) {
+            GlyphMaskKind::ColorBitmap
+        } else {
+            GlyphMaskKind::MonochromeText
+        };
         Self {
-            bounds,
-            hint_independent: true,
-            extent: [image.placement.width as i32, image.placement.height as i32],
-            samples: Samples::Distance(Arc::from(image.data.as_slice())),
-            meta: GlyphMaskMeta::new(GlyphMaskKind::MonochromeText, 0, false),
+            bounds: tile.bounds,
+            hint_independent: tile.hint_independent,
+            extent: [tile.width as i32, tile.height as i32],
+            samples,
+            meta: GlyphMaskMeta::new(kind, 0, false),
+        }
+    }
+
+    pub(super) fn set_sampling(&mut self, mode: fret_render::TextRenderMode) {
+        if matches!(mode, fret_render::TextRenderMode::PixelCrisp { .. }) {
+            self.meta = self
+                .meta
+                .with_sampling_flags(GlyphMaskMeta::SAMPLING_NEAREST);
         }
     }
 
@@ -178,6 +205,28 @@ impl PlacedMask {
         let [w, h] = self.extent;
         let u = (px - x) / width * w as f32;
         let v = (py - y) / height * h as f32;
+        if self.meta.sampling_flags() & GlyphMaskMeta::SAMPLING_NEAREST != 0 {
+            let index = ((v as i32).min(h - 1) * w + (u as i32).min(w - 1)) as usize;
+            let alpha = match &self.samples {
+                Samples::Alpha(data) => data[index],
+                Samples::Color(data) if tint_color_glyphs => data[index][3],
+                Samples::Color(data) => {
+                    let [r, g, b, a] = data[index];
+                    let linear = &*SRGB8_TO_LINEAR;
+                    return scale(
+                        [
+                            linear[r as usize],
+                            linear[g as usize],
+                            linear[b as usize],
+                            f32::from(a) / 255.0,
+                        ],
+                        color.a,
+                    );
+                }
+                Samples::Distance(_) => unreachable!(),
+            };
+            return premultiply(color.modulate_alpha(f32::from(alpha) / 255.0));
+        }
         if self.meta.exact_texel()
             && let Samples::Alpha(data) = &self.samples
         {
