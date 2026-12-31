@@ -61,6 +61,7 @@ strip = "symbols"
 
 [features]
 dopesheet = ["fret", "dep:fret-dopesheet"]
+table = ["fret", "dep:fret-table"]
 fret = ["dep:fret-a11y", "dep:fret-base", "dep:fret-canvas", "dep:fret-compiler", "dep:fret-core", "dep:fret-data", "dep:fret-game", "dep:fret-grid", "dep:fret-host", "dep:fret-loader", "dep:fret-render", "dep:fret-wgpu", "dep:accesskit", "dep:accesskit_consumer", "dep:cpu-time", "dep:font-test-data", "dep:png", "dep:pollster", "dep:smol_str", "dep:ttf-noto-sans", "dep:wgpu"]
 editor = ["fret", "dep:fret-editor-core", "dep:fret-editor", "dep:fret-editor-diff", "dep:fret-editor-ai", "dep:fret-editor-treesitter", "dep:tree-sitter-rust", "dep:fret-rich-doc", "dep:fret-rich-editor"]
 graph = ["fret", "dep:fret-graph", "dep:jellyflow"]
@@ -100,6 +101,7 @@ tree-sitter-rust = { version = "0.24", optional = true }
 fret-game = { version = "0.1.0", path = "../../kits/fret-game", optional = true }
 fret-graph = { version = "0.1.0", path = "../../kits/fret-graph", optional = true }
 fret-grid = { version = "0.1.0", path = "../../kits/fret-grid", optional = true }
+fret-table = { version = "0.1.0", path = "../../kits/fret-table", optional = true }
 jellyflow = { version = "0.21.0", optional = true }
 fret-host = { version = "0.1.0", path = "../../crates/fret-host", default-features = false, features = ["backend-wgpu", "devtools"], optional = true }
 fret-loader = { version = "0.1.0", path = "../../crates/fret-loader", optional = true }
@@ -143,6 +145,11 @@ required-features = ["editor"]
 name = "dopesheet-bench"
 path = "src/bin/dopesheet_bench.rs"
 required-features = ["dopesheet"]
+
+[[bin]]
+name = "table-bench"
+path = "src/bin/table_bench.rs"
+required-features = ["table"]
 
 [[bin]]
 name = "graph-bench"

@@ -3193,6 +3193,7 @@ dependencies = [
  "fret-render",
  "fret-rich-doc",
  "fret-rich-editor",
+ "fret-table",
  "fret-wgpu",
  "gpui",
  "jellyflow",
@@ -3528,6 +3529,18 @@ dependencies = [
 [[package]]
 name = "fret-syntax"
 version = "0.1.0"
+
+[[package]]
+name = "fret-table"
+version = "0.1.0"
+dependencies = [
+ "fret-base",
+ "fret-core",
+ "fret-data",
+ "gridloom-core",
+ "serde",
+ "thiserror 2.0.24",
+]
 
 [[package]]
 name = "fret-wgpu"
@@ -4026,6 +4039,12 @@ dependencies = [
  "rustc-hash 2.1.5",
  "which",
 ]
+
+[[package]]
+name = "gridloom-core"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1c3d5d49b01fc94dfe502739920c09ce73b33d9b4ab7465d936c1de6c3c6bff"
 
 [[package]]
 name = "guillotiere"
