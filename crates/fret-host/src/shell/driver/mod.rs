@@ -58,6 +58,7 @@ pub(super) struct Driver<A> {
     popup_escape: bool,
     dispatch_interrupted_by_redraw: bool,
     pending_raw_releases: Vec<input::PendingRawRelease>,
+    pending_wheel: Option<input::WheelBatch>,
     semantic_flushes: BTreeMap<SurfaceId, Option<Instant>>,
     #[cfg(feature = "backend-wgpu")]
     pub(super) gpu_recovery: GpuRecovery,
@@ -126,6 +127,7 @@ impl<A> Driver<A> {
             popup_escape: false,
             dispatch_interrupted_by_redraw: false,
             pending_raw_releases: Vec::new(),
+            pending_wheel: None,
             semantic_flushes: BTreeMap::new(),
             #[cfg(feature = "backend-wgpu")]
             gpu_recovery: Default::default(),
@@ -522,6 +524,7 @@ impl HostSession {
     }
 }
 
+#[derive(Default)]
 struct PostPublishHostEffects {
     actions: Vec<PublishedAction>,
     cues: Vec<UiCue>,
@@ -692,14 +695,25 @@ pub(super) fn drain_actions<'a, 'event>(
     response: &mut InputResponse,
     text: &mut fret_core::text::TextLayoutCache,
 ) -> Vec<HostCommand> {
-    let effects = match publish_host_effects(app, surface, ui, response, text, None) {
-        Ok(effects) => effects,
-        Err(error) => {
-            report_publication_error(app, window, ui, response, &error);
-            return Vec::new();
+    let event = event.into();
+    // Dispatch can enqueue actions, cues or edits even on a clean surface.
+    // Recheck after dispatch and always deliver the event to on_actions.
+    let effects = if matches!(event, ActionEvent::Input(Some(sample)) if ui.can_defer_input_flush(surface, sample, app))
+    {
+        let epoch = ui.join_frame_epoch(None);
+        ui.tree
+            .flush_diagnostics(epoch, FrameStage::InputArbitration);
+        PostPublishHostEffects::default()
+    } else {
+        match publish_host_effects(app, surface, ui, response, text, None) {
+            Ok(effects) => effects,
+            Err(error) => {
+                report_publication_error(app, window, ui, response, &error);
+                return Vec::new();
+            }
         }
     };
-    let event = match event.into() {
+    let event = match event {
         ActionEvent::Input(event) => event,
         // Mount publication can open a modal before the app receives the raw motion.
         ActionEvent::EngineMotion(event) => {
@@ -1871,7 +1885,7 @@ impl<A: HostApp> Driver<A> {
     }
 
     pub(super) fn handle_host_event(&mut self, event_loop: &dyn ActiveEventLoop, event: HostEvent) {
-        self.flush_mouse_motion(event_loop);
+        self.flush_continuous_input(event_loop);
         match event {
             // Activation is synchronous. Refresh app-owned chrome after the notification
             // without replaying the callback when the event queue drains.
@@ -2150,12 +2164,14 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
         device: Option<DeviceId>,
         event: DeviceEvent,
     ) {
+        self.flush_wheel(event_loop);
         #[cfg(target_os = "windows")]
         self.drain_all_windows_ime(event_loop);
         self.route_device_event(event_loop, device, event);
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.flush_continuous_input(event_loop);
         #[cfg(target_os = "macos")]
         {
             let mut ids = std::mem::take(&mut self.window_ids);

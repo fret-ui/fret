@@ -75,6 +75,160 @@ fn tree_view_fixture() -> (
 }
 
 #[test]
+fn continuous_input_scrolls_committed_rows_until_frame_admission() {
+    use crate::HostWindowId;
+    use crate::session::{ClipboardService, HostApp, UiSurfaceRuntime, input::surface_input};
+    use fret_core::input::{PointerPhase, ScrollPhase};
+
+    struct Counted {
+        mounts: MountedApp,
+        flushes: usize,
+        events: usize,
+    }
+    impl HostApp for Counted {
+        fn flush_surface_mounts(
+            &mut self,
+            _: crate::SurfaceId,
+            runtime: &mut UiSurfaceRuntime<'_>,
+        ) -> Result<(), fret_data::BlueprintError> {
+            self.flushes += usize::from(!runtime.is_layout_feedback());
+            runtime.flush([&mut self.mounts.0])
+        }
+
+        fn on_actions(
+            &mut self,
+            _: crate::SurfaceId,
+            _: &mut HostedSurface,
+            event: Option<&InputEvent>,
+            _: &mut fret_core::InputResponse,
+            _: &mut ClipboardService,
+            _: &mut TextLayoutCache,
+        ) -> Vec<crate::HostCommand> {
+            self.events += usize::from(event.is_some());
+            Vec::new()
+        }
+    }
+
+    use fret_data::{
+        ValueKey,
+        patch::{VirtualAdapterSnapshot, VirtualAdapters, VirtualRowSize},
+        runtime::BundleMountOptions,
+    };
+    let bundle = crate::session::bundle_fixture::compile_bundle(
+        r#"@fret(1)
+        extern readonly rows: VirtualAdapter<Int>
+        export component Main() {
+            scroll_view &viewport(w: 120px, h: 80px, axis: .y) {
+                for item in @virtual(rows, extent: 20px, capacity: 4, overscan: 0) { text(f"{item}") }
+            }
+        }"#,
+    );
+    let mut adapters = VirtualAdapters::default();
+    let snapshot = VirtualAdapterSnapshot::new(
+        1,
+        1,
+        (0..100)
+            .map(|i| (ValueKey::U64(i), (i as i64).into()))
+            .collect(),
+        0..4,
+        VirtualRowSize::Fixed(20.0),
+    )
+    .unwrap();
+    adapters.insert("rows", snapshot).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), fret_data::DataStore::new());
+    let mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
+        )
+        .unwrap();
+    let viewport = mount.named_node("viewport").unwrap();
+    let input = SurfaceFrameInput::new(mount.root(), ViewportMetrics::new([120.0, 80.0]), 1.0, 0.0);
+    let mut ui = HostedSurface::new(tree, store, Default::default(), mount.root());
+    let mounts = MountedApp(mount);
+    let mut app = Counted {
+        mounts,
+        flushes: 0,
+        events: 0,
+    };
+    let mut text = TextLayoutCache::new();
+    let mut clipboard = ClipboardService::default();
+    ui.step_with_app(SURFACE, input, &mut text, &mut app)
+        .unwrap();
+    let passes = ui.tree.layout_pass_count();
+    let bounds = ui.tree.bounds(viewport).unwrap();
+    let point = [bounds.x + 50.0, bounds.y + 10.0];
+    app.flushes = 0;
+    let moved = PointerPhase::TrackpadScroll([0.0, 20.0], Default::default(), ScrollPhase::Moved);
+    for phase in [
+        PointerPhase::Move([0.0; 2]),
+        PointerPhase::Wheel([0.0, 20.0], Default::default()),
+    ]
+    .into_iter()
+    .chain(std::iter::repeat_n(moved, 39))
+    {
+        let event = phase.at(PointerId::Mouse, point);
+        ui.prepare_input_layout(SURFACE, &event, input, &mut text, &mut app)
+            .unwrap();
+        let mut response = surface_input(&mut ui, &event, |_| None);
+        ui.settle_input_with_app(
+            &mut app,
+            &mut clipboard,
+            (HostWindowId::PRIMARY, SURFACE),
+            Some(&event),
+            &mut response,
+            &mut text,
+        );
+    }
+    assert_eq!(app.events, 41);
+    assert_eq!(app.flushes, 0);
+    assert_eq!(ui.tree.scroll_offset(viewport), [0.0, 800.0]);
+    assert_eq!(ui.tree.layout_pass_count(), passes);
+    ui.step_with_app(SURFACE, input, &mut text, &mut app)
+        .unwrap();
+    assert_eq!(app.flushes, 1);
+}
+
+#[test]
+fn input_refreshes_store_changes_before_hit_testing() {
+    use fret_core::{PointerButton, input::PointerPhase};
+    let (mut ui, mut app, input) = mount_controls(
+        r#"@fret(1)
+        extern readonly shown: Bool
+        export component Main() {
+            col(w: 120px, h: 80px) {
+                if shown { frame(key: "hit", w: 100px, h: 40px) }
+            }
+        }"#,
+    );
+    let mut text = TextLayoutCache::new();
+    let shown = ui.store.path("shown");
+    let point = [60.0, 10.0];
+    let movement = PointerPhase::Move([0.0; 2]);
+    for (phase, present) in [
+        (movement, false),
+        (PointerPhase::Down(PointerButton::Primary), true),
+        (PointerPhase::Up(PointerButton::Primary), false),
+        (movement, true),
+    ] {
+        assert!(ui.store.set(shown, present.into()));
+        let event = phase.at(PointerId::Mouse, point);
+        ui.prepare_input_layout(SURFACE, &event, input, &mut text, &mut app)
+            .unwrap();
+        let hit = ui.tree.find_by_key(ui.root, "hit");
+        assert_eq!(hit.is_some(), present);
+        assert_eq!(
+            ui.tree
+                .hit_test(ui.root, point)
+                .is_some_and(|target| Some(target) == hit),
+            present
+        );
+    }
+}
+
+#[test]
 fn pointer_input_reconciles_virtual_rows_after_programmatic_scroll() {
     use crate::session::input::surface_input;
     use fret_base::RowKey;

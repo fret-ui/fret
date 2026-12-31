@@ -316,7 +316,27 @@ impl HostedSurface {
         }
     }
 
-    /// Flushes mounts and updates hit-test geometry for input that uses the current layout.
+    // Scroll offsets change the visible virtual window without invalidating the
+    // viewport. Reconcile it at frame admission or before a discrete hit test.
+    pub(super) fn can_defer_input_flush(
+        &self,
+        surface: SurfaceId,
+        event: &InputEvent,
+        app: &impl HostApp,
+    ) -> bool {
+        matches!(
+            event,
+            InputEvent::PointerMove { .. }
+                | InputEvent::Wheel { .. }
+                | InputEvent::TrackpadScroll { .. }
+        ) && self.pending_environment.is_none()
+            && self.delivered_edits.is_empty()
+            && self.synced_store == Some((self.store.id(), self.store.value_revision()))
+            && !self.store.has_pending_sync(&self.tree)
+            && !app.pane_has_pending_work(surface)
+    }
+
+    /// Updates hit-test geometry, reusing settled layout for continuous input.
     pub fn prepare_input_layout(
         &mut self,
         surface: SurfaceId,
@@ -347,7 +367,17 @@ impl HostedSurface {
                 delta, ..
             } if *delta != [0.0; 2])
         {
-            input.root = self.root;
+            // Hover needs the new row owner after scrolling, even when the
+            // viewport itself still has valid geometry.
+            let rehit = matches!(event, PointerMove { .. })
+                && self.layout_scroll_revision != self.tree.scroll_revision();
+            if !rehit
+                && self.can_defer_input_flush(surface, event, app)
+                && !input.needs_layout(&self.tree, text)
+            {
+                self.join_frame_epoch(input.frame_epoch());
+                return Ok(());
+            }
             self.flush_mounts_with_app_for_stage(
                 surface,
                 Some(input),
