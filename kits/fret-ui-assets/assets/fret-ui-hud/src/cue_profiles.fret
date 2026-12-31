@@ -16,3 +16,8 @@ export theme accessible for HudCueTokens {
     click = #FFFFFF
     radial = #FFE986
 }
+
+export theme parchment for HudCueTokens {
+    click = #1B5E4F
+    radial = #49307E
+}

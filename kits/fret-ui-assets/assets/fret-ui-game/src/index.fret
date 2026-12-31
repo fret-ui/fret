@@ -55,6 +55,7 @@ export theme hud_parchment_rpg for GameTokens {
     ink = #241710
     muted = #57432F
     scrim = #271608C4
+    progress_outline = #6B4D25
     outline = #98703A
     hover_outline = #3C1B0E
     pressed_fill = #D5AF72

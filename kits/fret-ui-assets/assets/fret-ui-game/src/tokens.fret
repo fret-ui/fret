@@ -100,13 +100,20 @@ export tokens GameTokens as hud {
         danger: Color = $hud.faction.enemy
         warning: Color = #FCD17C
     }
+    leading_none: RatioScale = 1.0x
+    leading_tight: RatioScale = 1.1x
+    leading_snug: RatioScale = 1.2x
     line_height: RatioScale = 1.4x
+    leading_relaxed: RatioScale = 1.5x
+    tracking_tight: NonPercentLength = -0.015rem
+    tracking_normal: NonPercentLength = 0dp
+    tracking_wide: NonPercentLength = 0.05rem
     label: TextStyle = { font_size: $hud.label_size, line_height: $hud.line_height }
     title: TextStyle = { font_size: $hud.title_size, line_height: $hud.line_height }
 }
 
 // In linear light a white scene leaks through even a 90% scrim. Protect type
 // locally while keeping the lighter panel and band available for the bezel.
-export(package) fn hud_backing(surface: Color) -> Color {
+export fn hud_backing(surface: Color) -> Color {
     $GameTokens.high_contrast ? surface : with_alpha(surface, 0.98)
 }
