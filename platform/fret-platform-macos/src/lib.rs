@@ -1,4 +1,24 @@
-//! Main-thread AppKit menus, text input and a portable, synchronous UTF-16 shadow.
+//! macOS desktop services and a portable, synchronous UTF-16 text input shadow.
+//!
+//! The shadow store is available on every target. Native adapters require macOS.
+//! Enable `hot-reload` to watch directories for atomic file replacements.
+#![warn(missing_docs)]
+
+#[cfg(all(target_os = "macos", feature = "hot-reload"))]
+pub mod atomic_save;
+#[cfg(target_os = "macos")]
+pub mod clipboard;
+#[cfg(target_os = "macos")]
+pub mod environment;
+#[cfg(target_os = "macos")]
+pub mod file_dialog;
+#[cfg(target_os = "macos")]
+pub mod input;
+#[cfg(target_os = "macos")]
+pub mod screen;
+#[cfg(target_os = "macos")]
+pub mod window;
+
 pub mod store;
 pub use store::{InsertKind, LogicalRect, MacOsImeEvent, MacOsShadowState, PreeditClauseStyle};
 #[cfg(target_os = "macos")]

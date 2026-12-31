@@ -637,7 +637,9 @@ fn mime_name(value: &str) -> Result<Cow<'_, str>, ClipboardError> {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
+use fret_platform_macos::clipboard::IMAGE_TYPES;
+#[cfg(all(not(target_os = "macos"), test))]
 const IMAGE_TYPES: [&str; 2] = ["public.png", "public.tiff"];
 
 #[cfg(any(target_os = "macos", test))]
@@ -693,22 +695,15 @@ fn decode_png(bytes: &[u8], limit: usize) -> Result<ClipboardImage, ClipboardErr
 
 #[cfg(target_os = "macos")]
 mod native_mime {
-    use super::IMAGE_TYPES;
-    use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
-    use objc2_app_kit::{NSPasteboard, NSPasteboardItem};
-    use objc2_foundation::{NSArray, NSData, NSString};
-
-    use super::{ClipboardError, native_error};
+    use super::ClipboardError;
+    use fret_platform_macos::clipboard::{self, ReadError};
 
     pub(super) fn get(mime: &str, limit: usize) -> Result<Vec<u8>, ClipboardError> {
-        autoreleasepool(|_| {
-            let data = NSPasteboard::generalPasteboard()
-                .dataForType(&NSString::from_str(mime))
-                .ok_or(ClipboardError::ContentUnavailable)?;
-            if data.length() > limit {
-                return Err(ClipboardError::PayloadTooLarge);
-            }
-            Ok(data.to_vec())
+        clipboard::get(mime, limit).map_err(|error| match error {
+            ReadError::ContentUnavailable => ClipboardError::ContentUnavailable,
+            ReadError::Unsupported => ClipboardError::Unsupported("clipboard selection"),
+            ReadError::PayloadTooLarge => ClipboardError::PayloadTooLarge,
+            ReadError::Native(message) => ClipboardError::Native(message),
         })
     }
 
@@ -717,46 +712,11 @@ mod native_mime {
     }
 
     pub(super) fn has(mime: &str) -> Result<bool, ClipboardError> {
-        autoreleasepool(|_| {
-            let Some(types) = NSPasteboard::generalPasteboard().types() else {
-                return Ok(false);
-            };
-            let contains = |name| types.containsObject(&NSString::from_str(name));
-            Ok(match mime {
-                "text/plain" => contains("public.utf8-plain-text"),
-                "text/html" => contains("public.html"),
-                "image/*" => IMAGE_TYPES.into_iter().any(contains),
-                other => contains(other),
-            })
-        })
+        Ok(clipboard::has(mime))
     }
 
     pub(super) fn set_all(formats: &[(&str, &[u8])]) -> Result<(), ClipboardError> {
-        autoreleasepool(|_| {
-            let item = NSPasteboardItem::new();
-            for &(mime, bytes) in formats {
-                let name = match mime {
-                    "text/plain" => "public.utf8-plain-text",
-                    "text/html" => "public.html",
-                    "image/png" => IMAGE_TYPES[0],
-                    other => other,
-                };
-                let data = NSData::with_bytes(bytes);
-                if !item.setData_forType(&data, &NSString::from_str(mime))
-                    || name != mime && !item.setData_forType(&data, &NSString::from_str(name))
-                {
-                    return Err(native_error("NSPasteboardItem rejected the representation"));
-                }
-            }
-            let items = NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)]);
-            let board = NSPasteboard::generalPasteboard();
-            board.clearContents();
-            if board.writeObjects(&items) {
-                Ok(())
-            } else {
-                Err(native_error("NSPasteboard rejected the item"))
-            }
-        })
+        clipboard::set_all(formats).map_err(ClipboardError::Native)
     }
 }
 

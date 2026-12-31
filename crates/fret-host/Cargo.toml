@@ -28,7 +28,7 @@ complex-scripts = ["fret-core/complex-scripts"]
 devtools = ["dep:fret-devtools"]
 external-driver = ["dep:serde", "dep:serde_json", "dep:fret-cpu", "fret-driver/backend-cpu"]
 gamepad = ["dep:gilrs"]
-hot-reload = ["dep:kqueue", "dep:notify", "fret-data/hot-reload"]
+hot-reload = ["dep:notify", "fret-data/hot-reload", "fret-platform-macos/hot-reload"]
 system-fonts = ["fret-core/system-fonts", "dep:fontique", "dep:fonttide"]
 vello = ["backend-wgpu", "fret-wgpu/vello", "fret-driver/vello"]
 
@@ -157,10 +157,6 @@ wgpu = { workspace = true, features = ["std", "webgpu", "wgsl"], optional = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 fret-platform-macos = { workspace = true }
-kqueue = { version = "1.2.1", optional = true }
-objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSApplication", "NSEvent", "NSGraphics", "NSPanel", "NSOpenPanel", "NSSavePanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSString", "NSURL", "NSValue"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 fret-platform-linux = { workspace = true }

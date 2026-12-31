@@ -35,28 +35,22 @@ records! {
     // AppKit can keep delivering the drag to its press window. Ask it which view a new press would hit.
     #[cfg(target_os = "macos")]
     pub(in crate::session) fn native_drop_target(host: &HostSession, _source: HostWindowId) -> Option<(HostWindowId, PhysicalPosition<f64>)> {
-        use objc2_app_kit::{NSApplication, NSEvent, NSWindow};
-        use objc2_foundation::MainThreadMarker;
-        let main = MainThreadMarker::new()?;
-        let cursor = NSEvent::mouseLocation();
-        let number = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(cursor, 0, main);
-        let native = NSApplication::sharedApplication(main).windowWithWindowNumber(number)?;
-        let mut views = vec![native.contentView()?];
-        let (view, id, window) = loop {
-            let view = views.pop()?;
-            let address = std::ptr::from_ref(&*view).cast_mut().cast();
-            if let Some((&id, window)) = host.windows.iter().find(|(_, w)| !w.retiring && matches!(
-                w.window.window_handle().map(|handle| handle.as_raw()),
-                Ok(RawWindowHandle::AppKit(handle)) if handle.ns_view.as_ptr() == address,
-            )) {
-                break (view, id, window);
-            }
-            views.extend(view.subviews().iter());
-        };
-        let point = view.convertPoint_fromView(native.convertPointFromScreen(cursor), None);
+        use std::num::NonZeroIsize;
+
+        let (views, windows): (Vec<_>, Vec<_>) = host.windows.iter()
+            .filter(|(_, window)| !window.retiring)
+            .filter_map(|(&id, window)| {
+                let RawWindowHandle::AppKit(handle) = window.window.window_handle().ok()?.as_raw() else {
+                    return None;
+                };
+                let view = NonZeroIsize::new(handle.ns_view.as_ptr().addr() as isize)?;
+                Some((view, (id, window)))
+            })
+            .unzip();
+        let (index, [x, y]) = fret_platform_macos::window::drop_target_window(&views)?;
+        let (id, window) = windows[index];
         let scale = window.window.scale_factor();
-        let y = if view.isFlipped() { point.y } else { view.bounds().size.height - point.y };
-        Some((id, PhysicalPosition::new(point.x * scale, y * scale)))
+        Some((id, PhysicalPosition::new(x * scale, y * scale)))
     }
     #[cfg(target_os = "windows")]
     pub(in crate::session) fn native_drop_target(host: &HostSession, _source: HostWindowId) -> Option<(HostWindowId, PhysicalPosition<f64>)> {

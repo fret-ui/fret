@@ -491,6 +491,8 @@ impl fmt::Debug for MacOsIme {
     }
 }
 impl MacOsIme {
+    /// Attach to a live winit view on the main thread after accessibility setup.
+    /// `wake` must signal the host without dispatching events inline.
     pub fn attach(handle: WindowHandle<'_>, wake: impl Fn() + 'static) -> Option<Self> {
         let _main = MainThreadMarker::new()?;
         let RawWindowHandle::AppKit(h) = handle.as_raw() else {
@@ -552,9 +554,11 @@ impl MacOsIme {
             binding,
         })
     }
+    /// Whether the attached view has an active text publication.
     pub fn is_enabled(&self) -> bool {
         self.binding.enabled()
     }
+    /// Update the shadow, then notify the input context after releasing the borrow.
     pub fn sync(&self, f: impl FnOnce(&mut MacOsShadowState)) {
         let (discard, moved) = {
             let mut shadow = self.binding.shadow.borrow_mut();
@@ -580,6 +584,7 @@ impl MacOsIme {
             context.invalidateCharacterCoordinates();
         }
     }
+    /// Clear pending edits and discard any native composition.
     pub fn disable(&self) {
         let discard = {
             let mut shadow = self.binding.shadow.borrow_mut();
@@ -599,6 +604,7 @@ impl MacOsIme {
             context.discardMarkedText();
         }
     }
+    /// Take the oldest queued edit with the stamp of the publication it targets.
     pub fn pop_event(&self) -> Option<(Stamp, MacOsImeEvent)> {
         self.binding.shadow.borrow_mut().pop_event()
     }

@@ -137,12 +137,10 @@ impl HostEnvironment {
 
     #[cfg(target_os = "macos")]
     fn read_accessibility(&mut self, _: &dyn Window, _: Option<&Self>) {
-        use objc2_app_kit::NSWorkspace;
-
-        let workspace = NSWorkspace::sharedWorkspace();
-        self.high_contrast = workspace.accessibilityDisplayShouldIncreaseContrast();
-        self.reduced_motion = workspace.accessibilityDisplayShouldReduceMotion();
-        self.reduced_transparency = workspace.accessibilityDisplayShouldReduceTransparency();
+        let preferences = fret_platform_macos::environment::accessibility_preferences();
+        self.high_contrast = preferences.high_contrast;
+        self.reduced_motion = preferences.reduced_motion;
+        self.reduced_transparency = preferences.reduced_transparency;
     }
 
     #[cfg(target_os = "windows")]

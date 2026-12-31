@@ -517,71 +517,31 @@ async fn portal(request: &Request, ticket: &Ticket) -> Result<Outcome, Box<dyn s
 
 #[cfg(target_os = "macos")]
 fn run_panel(request: &Request) -> Outcome {
-    use objc2::{MainThreadMarker, rc::autoreleasepool};
-    use objc2_app_kit::{NSModalResponseCancel, NSModalResponseOK, NSOpenPanel, NSSavePanel};
-    use objc2_foundation::{NSArray, NSString, NSURL};
-    let Some(mtm) = MainThreadMarker::new() else {
-        return Outcome::Error("AppKit file panels require the main thread".into());
+    use fret_platform_macos::file_dialog::{self, Kind as Mode, Outcome as PanelOutcome};
+    let mode = match request.kind() {
+        Kind::OpenSingle => Mode::OpenSingle,
+        Kind::OpenMultiple => Mode::OpenMultiple,
+        Kind::Save => Mode::Save,
+        Kind::PickFolder => Mode::PickFolder,
     };
-    autoreleasepool(|_| {
-        let open = (request.kind() != Kind::Save).then(|| NSOpenPanel::openPanel(mtm));
-        let save;
-        let panel: &NSSavePanel = if let Some(chooser) = &open {
-            let folder = request.kind() == Kind::PickFolder;
-            chooser.setCanChooseFiles(!folder);
-            chooser.setCanChooseDirectories(folder);
-            chooser.setAllowsMultipleSelection(request.kind() == Kind::OpenMultiple);
-            chooser
-        } else {
-            save = NSSavePanel::savePanel(mtm);
-            &save
-        };
-        if let Some(title) = request.title() {
-            panel.setTitle(Some(&NSString::from_str(title)));
-        }
-        if let Some(name) = request.default_name() {
-            panel.setNameFieldStringValue(&NSString::from_str(name));
-        }
-        if let Some(dir) = request.default_directory() {
-            let Some(url) = NSURL::from_path(dir, true, None) else {
-                return Outcome::Error("Invalid file panel directory".into());
-            };
-            panel.setDirectoryURL(Some(&url));
-        }
-        if !request.filters().is_empty() && request.kind() != Kind::PickFolder {
-            let extensions: Vec<_> = request
-                .filters()
-                .iter()
-                .flat_map(FileFilter::extensions)
-                .map(|s| NSString::from_str(s))
-                .collect();
-            // AppKit's extension API avoids a dependency on UniformTypeIdentifiers.
-            #[allow(deprecated)]
-            panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&extensions)));
-        }
-        let response = panel.runModal();
-        if response == NSModalResponseCancel {
-            return Outcome::Cancelled;
-        }
-        if response != NSModalResponseOK {
-            return Outcome::Error("AppKit panel failed".into());
-        }
-        let paths = if let Some(chooser) = &open {
-            chooser
-                .URLs()
-                .iter()
-                .map(|url| url.to_file_path())
-                .collect::<Option<Vec<_>>>()
-        } else {
-            panel
-                .URL()
-                .and_then(|url| url.to_file_path())
-                .map(|path| vec![path])
-        };
-        paths
-            .map(Outcome::Selected)
-            .unwrap_or_else(|| Outcome::Error("Invalid file URL".into()))
-    })
+    let extensions: Vec<_> = request
+        .filters()
+        .iter()
+        .flat_map(FileFilter::extensions)
+        .map(String::as_str)
+        .collect();
+    match file_dialog::run_panel(
+        mode,
+        request.title(),
+        request.default_name(),
+        request.default_directory(),
+        &extensions,
+    ) {
+        PanelOutcome::Selected(paths) => Outcome::Selected(paths),
+        PanelOutcome::Cancelled => Outcome::Cancelled,
+        PanelOutcome::Unavailable => Outcome::Unavailable,
+        PanelOutcome::Error(message) => Outcome::Error(message),
+    }
 }
 
 #[cfg(test)]

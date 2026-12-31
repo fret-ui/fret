@@ -360,27 +360,10 @@ pub(in crate::session) fn set_popup_transition_visibility(window: &dyn Window, v
 
 #[cfg(target_os = "macos")]
 pub(in crate::session) fn set_popup_transition_visibility(window: &dyn Window, visible: bool) {
-    use objc2_app_kit::NSApplication;
-    use objc2_foundation::MainThreadMarker;
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use winit::raw_window_handle::HasWindowHandle;
 
-    let (Some(main), Ok(handle)) = (MainThreadMarker::new(), window.window_handle()) else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return;
-    };
-    if let Some(window) = NSApplication::sharedApplication(main)
-        .windows()
-        .iter()
-        .find(|window| {
-            window.contentView().is_some_and(|view| {
-                std::ptr::from_ref(&*view).cast::<std::ffi::c_void>()
-                    == handle.ns_view.as_ptr().cast_const()
-            })
-        })
-    {
-        window.setAlphaValue(if visible { 1.0 } else { 0.0 });
+    if let Ok(handle) = window.window_handle() {
+        fret_platform_macos::window::set_window_alpha(handle, if visible { 1.0 } else { 0.0 });
     }
 }
 

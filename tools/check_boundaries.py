@@ -195,7 +195,7 @@ KIT_DEPS: dict[str, set[str]] = {
 PROC_MACRO_DEPS = {"syn", "quote", "proc-macro2"}
 HOST_DEPS = {
     "winit", "wgpu", "accesskit", "accesskit_winit", "accesskit_xplat", "notify", "arboard", "zbus",
-    "x11rb", "objc2", "objc2-app-kit", "windows", "windows-core", "windows-sys", "windows-registry",
+    "x11rb", "objc2", "objc2-app-kit", "objc2-foundation", "kqueue", "windows", "windows-core", "windows-sys", "windows-registry",
     "wl-clipboard-rs", "clipboard-win", "wasm-bindgen", "web-sys", "softbuffer", "fonttide",
 }
 
@@ -251,7 +251,7 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-graph": {"jellyflow", "rustc-hash", "smol_str"},
     "fret-lsp": {"dunce", "serde_json", "tempfile", "tokio", "tower-lsp-server"},
     "fret-platform-windows": {"windows", "windows-core"},
-    "fret-platform-macos": {"objc2", "objc2-foundation", "objc2-app-kit", "raw-window-handle"},
+    "fret-platform-macos": {"kqueue", "objc2", "objc2-foundation", "objc2-app-kit", "raw-window-handle"},
     "fret-platform-linux": set(),
     "fret-table": {"gridloom-core", "serde", "thiserror"},
     "fret-tooling": {"serde", "serde_json", "sha2", "thiserror", "toml"},
@@ -285,7 +285,7 @@ LSP_FORBIDDEN = {"winit", "fret-host", "fret-driver", "fret-wgpu", "fret-cpu", "
 LSP_FORBIDDEN_FAMILIES = {"wgpu", "accesskit"}
 MINIMAL_FORBIDDEN = {
     "fret-host", "fret-driver", "fret-wgpu", "fret-a11y", "softbuffer", "raw-window-handle",
-    "naga", "ash", "metal", "objc2-app-kit", "objc2-ui-kit", "objc2-metal", "glow",
+    "naga", "ash", "metal", "objc2-app-kit", "objc2-foundation", "kqueue", "objc2-ui-kit", "objc2-metal", "glow",
     "arboard", "clipboard-win", "wl-clipboard-rs", "notify", "zbus", "fonttide",
 } | PLATFORM_ADAPTER_CRATES
 MINIMAL_FORBIDDEN_FAMILIES = ENGINE_FAMILIES | LSP_FORBIDDEN_FAMILIES | {

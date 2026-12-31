@@ -173,14 +173,8 @@ pub fn client_bounds(window: &dyn Window) -> Option<PhysicalRect> {
 }
 
 #[cfg(target_os = "macos")]
-fn appkit_rect(rect: objc2_foundation::NSRect, desktop_height: f64) -> Option<PhysicalRect> {
-    PhysicalRect::new(
-        rect.origin.x,
-        desktop_height - rect.origin.y - rect.size.height,
-        rect.size.width,
-        rect.size.height,
-    )
-    .ok()
+fn desktop_rect(rect: fret_platform_macos::LogicalRect) -> Option<PhysicalRect> {
+    PhysicalRect::new(rect.x, rect.y, rect.width, rect.height).ok()
 }
 
 pub fn monitors(host: &HostSession, window: &dyn Window) -> Arc<[MonitorWorkArea]> {
@@ -194,26 +188,15 @@ pub fn monitors(host: &HostSession, window: &dyn Window) -> Arc<[MonitorWorkArea
 fn query_monitors(_host: &HostSession, _window: &dyn Window) -> Vec<MonitorWorkArea> {
     #[cfg(target_os = "macos")]
     {
-        use objc2_app_kit::NSScreen;
-        use objc2_foundation::MainThreadMarker;
-        let Some(main) = MainThreadMarker::new() else {
-            return Vec::new();
-        };
-        let screens = NSScreen::screens(main);
-        let Some(primary) = screens.firstObject() else {
-            return Vec::new();
-        };
-        let height = primary.frame().size.height;
-        screens
-            .iter()
-            .enumerate()
-            .filter_map(|(index, screen)| {
-                let bounds = appkit_rect(screen.frame(), height)?;
+        fret_platform_macos::screen::monitor_work_areas()
+            .into_iter()
+            .filter_map(|screen| {
+                let bounds = desktop_rect(screen.frame)?;
                 Some(MonitorWorkArea::logical_desktop(
-                    monitor_area(bounds, appkit_rect(screen.visibleFrame(), height)),
+                    monitor_area(bounds, desktop_rect(screen.visible_frame)),
                     bounds,
-                    ScaleFactor::new(screen.backingScaleFactor()).ok()?,
-                    index == 0,
+                    ScaleFactor::new(screen.scale_factor).ok()?,
+                    screen.primary,
                 ))
             })
             .collect()
@@ -395,12 +378,8 @@ pub fn desktop_cursor(host: &HostSession, source: HostWindowId) -> Option<Physic
     }
     #[cfg(target_os = "macos")]
     {
-        use objc2_app_kit::{NSEvent, NSScreen};
-        use objc2_foundation::MainThreadMarker;
-        let main = MainThreadMarker::new()?;
-        let height = NSScreen::screens(main).firstObject()?.frame().size.height;
-        let cursor = NSEvent::mouseLocation();
-        PhysicalPoint::new(cursor.x, height - cursor.y).ok()
+        let [x, y] = fret_platform_macos::screen::cursor_logical_position()?;
+        PhysicalPoint::new(x, y).ok()
     }
     #[cfg(target_os = "windows")]
     {

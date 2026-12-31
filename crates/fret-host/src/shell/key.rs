@@ -186,11 +186,7 @@ pub(super) fn input_modifiers(modifiers: NativeModifiers) -> Modifiers {
 
 #[cfg(target_os = "macos")]
 fn lock_keys() -> [bool; 2] {
-    use objc2_app_kit::{NSEvent, NSEventModifierFlags};
-    [
-        NSEvent::modifierFlags_class().contains(NSEventModifierFlags::CapsLock),
-        false,
-    ]
+    [fret_platform_macos::input::caps_lock_active(), false]
 }
 
 #[cfg(target_os = "windows")]
