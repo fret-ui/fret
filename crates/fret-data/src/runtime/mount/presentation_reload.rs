@@ -35,11 +35,11 @@ pub(crate) struct PresentationReload {
 }
 
 // The expansion cap leaves these ordinals available for non-node readers.
-const BLOCKED: u16 = u16::MAX;
-const UNUSED: u16 = u16::MAX - 1;
-const SHARED: u16 = u16::MAX - 2;
-const SKIN: u16 = u16::MAX - 3;
-const KEYFRAME: u16 = u16::MAX - 4;
+const BLOCKED: u32 = u32::MAX;
+const UNUSED: u32 = u32::MAX - 1;
+const SHARED: u32 = u32::MAX - 2;
+const SKIN: u32 = u32::MAX - 3;
+const KEYFRAME: u32 = u32::MAX - 4;
 
 type DagReaders = SmallVec<[u32; 2]>;
 
@@ -75,23 +75,25 @@ impl InkEdits {
 
 #[derive(Default)]
 pub(super) struct Sites {
-    slots: Vec<u16>,
-    shared: FxHashMap<u32, FxHashSet<u16>>,
+    enabled: bool,
+    slots: Vec<u32>,
+    shared: FxHashMap<u32, FxHashSet<u32>>,
     tokens: FxHashMap<(u16, u16), DagReaders>,
     reverse_ink_edit: Option<ReverseInkEdit>,
     template_inks: Option<FxHashSet<u32>>,
     metrics: FxHashMap<u32, DagReaders>,
-    skins: FxHashSet<u16>,
-    motion: FxHashSet<u16>,
+    skins: FxHashSet<u32>,
+    motion: FxHashSet<u32>,
 }
 
 impl Sites {
     pub(super) fn build(mount: &MountedBundle) -> Self {
-        if mount.bundle.sandbox.is_some() || mount.bundle.nodes.len() >= usize::from(KEYFRAME) {
+        if mount.bundle.sandbox.is_some() {
             return Self::default();
         }
         let bundle = &mount.bundle.program;
         let mut sites = Self {
+            enabled: true,
             slots: vec![BLOCKED; bundle.dag_count()],
             template_inks: template_inks(bundle),
             ..Self::default()
@@ -189,14 +191,10 @@ impl Sites {
         if self.slots.is_empty() {
             return;
         }
-        if mount.bundle.nodes.len() >= usize::from(KEYFRAME) {
-            *self = Self::default();
-            return;
-        }
         let bundle = &mount.bundle.program;
-        for index in indices {
-            let node = &mount.bundle.nodes[index];
-            let index = index as u16;
+        for ordinal in indices {
+            let node = &mount.bundle.nodes[ordinal];
+            let index = ordinal as u32;
             use super::dirty::Features;
             if node.features.has(Features::SKIN) {
                 self.skins.insert(index);
@@ -220,7 +218,7 @@ impl Sites {
                 .lifecycle
                 .structure
                 .caller_styles
-                .get(&usize::from(index))
+                .get(&ordinal)
                 .into_iter()
                 .flatten()
             {
@@ -240,7 +238,7 @@ impl Sites {
             return;
         }
         for &i in indices {
-            let index = i as u16;
+            let index = i as u32;
             self.skins.remove(&index);
             self.motion.remove(&index);
             for prop in &mount.bundle.nodes[i].props {
@@ -257,7 +255,7 @@ impl Sites {
         }
     }
 
-    fn add(&mut self, dag: u32, index: u16) {
+    fn add(&mut self, dag: u32, index: u32) {
         let slot = &mut self.slots[dag as usize];
         match *slot {
             BLOCKED | SKIN | KEYFRAME => {}
@@ -316,7 +314,10 @@ impl Sites {
         dags: &[u32],
         styles_changed: bool,
         has_choreography: bool,
-    ) -> Option<SmallVec<[u16; 8]>> {
+    ) -> Option<SmallVec<[u32; 8]>> {
+        if !self.enabled {
+            return None;
+        }
         let mut nodes = SmallVec::new();
         let mut skins = styles_changed;
         let mut motion = styles_changed;
@@ -518,7 +519,7 @@ impl MountedBundle {
             .collect();
         // Reject ineligible nodes before reserving the PreparedNode staging buffer.
         for &index in &affected {
-            let index = usize::from(index);
+            let index = index as usize;
             let node = self.bundle.nodes.get(index)?;
             if !matches!(
                 tree.kind(node.node),
@@ -547,7 +548,7 @@ impl MountedBundle {
             }
         }
         let mut nodes = Vec::with_capacity(affected.len());
-        for index in affected.into_iter().map(usize::from) {
+        for index in affected.into_iter().map(|index| index as usize) {
             nodes.push(
                 self.prepare_presentation_node(index, image, tree, store, &mut scratch)
                     .ok()?,
@@ -670,6 +671,7 @@ impl MountedBundle {
             materials,
             virtual_adapters,
             virtual_measured_capacity,
+            max_mount_nodes,
             profile,
             sandbox,
             namespace,
@@ -721,6 +723,7 @@ impl MountedBundle {
                 }
             })
             && self.host.inputs.virtual_measured_capacity == virtual_measured_capacity
+            && self.host.inputs.max_mount_nodes == max_mount_nodes
             && self.host.inputs.profile == profile
             && self.host.environment == environment
             && self.host.inputs.input_roles == input_roles
@@ -862,6 +865,9 @@ impl MountedBundle {
                 fret_core::runtime::StrRef::from_rom(0, len).ok_or(rom::INVALID)?;
             }
         }
+        if relink {
+            self.collect_pending_invalidation(tree, store);
+        }
         if let Some(rom) = rom {
             self.bundle.rom = rom;
         } else if !ink_edits.patches.is_empty() {
@@ -939,6 +945,7 @@ impl MountedBundle {
             {
                 next.inherit_pending(store, previous);
             }
+            self.refresh_dirty_effects(tree, store)?;
         } else {
             self.bundle
                 .lifecycle

@@ -9,6 +9,137 @@ use super::helpers::{App, PRIMARY, button};
 use crate::SurfaceId;
 use crate::session::{HostApp, HostEventProxy, HostedSurface};
 
+pub(super) fn wheel_batches_preserve_native_order(
+    events: &dyn ActiveEventLoop,
+    proxy: &HostEventProxy,
+) {
+    use fret_core::ScrollPhase;
+    use winit::event::{DeviceId, KeyEvent, MouseScrollDelta, ScrollSource, TouchPhase};
+    use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey};
+
+    let session = Driver::<App>::native_test_session(button());
+    let mut driver = Driver::open_native_test_window(session, App::default(), events, proxy);
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    driver.native_test_move(events, [20.0, 20.0]);
+    driver.app.input.clear();
+    let scale = f64::from(driver.session.windows[&PRIMARY].input_mapping().scale());
+    let wheel = |device_id, source, phase| WindowEvent::MouseWheel {
+        device_id,
+        source,
+        phase,
+        delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(scale, -2.0 * scale)),
+    };
+    let finger = |phase| wheel(None, ScrollSource::Finger, phase);
+    driver.native_test_event(events, PRIMARY, finger(TouchPhase::Started));
+    for _ in 0..32 {
+        driver.native_test_event(events, PRIMARY, finger(TouchPhase::Moved));
+    }
+    driver.native_test_event(events, PRIMARY, finger(TouchPhase::Ended));
+    let pixel = |device| wheel(device, ScrollSource::Wheel, TouchPhase::Moved);
+    for _ in 0..8 {
+        driver.native_test_event(events, PRIMARY, pixel(None));
+    }
+    driver.native_test_button(events, ElementState::Pressed);
+    assert!(
+        matches!(
+            driver.app.input.as_slice(),
+            [
+                (
+                    _,
+                    InputEvent::TrackpadScroll {
+                        phase: ScrollPhase::Started,
+                        ..
+                    }
+                ),
+                (
+                    _,
+                    InputEvent::TrackpadScroll {
+                        phase: ScrollPhase::Moved,
+                        delta: [-32.0, 64.0],
+                        ..
+                    }
+                ),
+                (
+                    _,
+                    InputEvent::TrackpadScroll {
+                        phase: ScrollPhase::Ended,
+                        ..
+                    }
+                ),
+                (
+                    _,
+                    InputEvent::Wheel {
+                        delta: [-8.0, 16.0],
+                        ..
+                    }
+                ),
+                (_, InputEvent::PointerDown { .. }),
+            ]
+        ),
+        "{:?}",
+        driver.app.input
+    );
+    driver.native_test_button(events, ElementState::Released);
+    driver.native_test_event(
+        events,
+        PRIMARY,
+        WindowEvent::ModifiersChanged(ModifiersState::CONTROL.into()),
+    );
+    driver.app.input.clear();
+    for _ in 0..2 {
+        driver.native_test_event(events, PRIMARY, pixel(None));
+    }
+    assert_eq!(driver.app.input.len(), 2);
+    assert!(
+        driver.app.input.iter().all(
+            |(_, event)| matches!(event, InputEvent::Wheel { modifiers, .. } if modifiers.ctrl)
+        )
+    );
+    driver.native_test_event(
+        events,
+        PRIMARY,
+        WindowEvent::ModifiersChanged(Default::default()),
+    );
+    driver.app.input.clear();
+    driver.native_test_event(events, PRIMARY, pixel(None));
+    driver.native_test_event(events, PRIMARY, pixel(Some(DeviceId::from_raw(7))));
+    driver.native_test_event(
+        events,
+        PRIMARY,
+        WindowEvent::ModifiersChanged(ModifiersState::SHIFT.into()),
+    );
+    driver.native_test_event(events, PRIMARY, pixel(Some(DeviceId::from_raw(7))));
+    let key = Key::Named(NamedKey::ArrowDown);
+    driver.native_test_event(
+        events,
+        PRIMARY,
+        WindowEvent::KeyboardInput {
+            device_id: None,
+            is_synthetic: false,
+            event: KeyEvent {
+                physical_key: KeyCode::ArrowDown.into(),
+                logical_key: key.clone(),
+                key_without_modifiers: key,
+                text: None,
+                text_with_all_modifiers: None,
+                location: KeyLocation::Standard,
+                state: ElementState::Pressed,
+                repeat: false,
+            },
+        },
+    );
+    assert!(
+        matches!(driver.app.input.as_slice(), [
+        (_, InputEvent::Wheel { modifiers: a, .. }),
+        (_, InputEvent::Wheel { modifiers: b, .. }),
+        (_, InputEvent::Wheel { modifiers: c, .. }),
+        (_, InputEvent::KeyDown { .. }),
+    ] if !a.shift && !b.shift && c.shift),
+        "{:?}",
+        driver.app.input
+    );
+}
+
 pub(super) fn confined_scrub_delivers_only_the_captured_mouse_motion(
     events: &dyn ActiveEventLoop,
     proxy: &HostEventProxy,

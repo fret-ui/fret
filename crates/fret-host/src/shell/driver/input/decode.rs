@@ -19,10 +19,13 @@ use crate::session::window::{
     ContactPhase, MouseSample, PlatformPointer, PlatformWindowSeam, TouchSample, live_window,
     platform_device,
 };
-use crate::session::{HostApp, LockOwner};
+use crate::session::{HostApp, HostedSurface, LockOwner};
 
 #[cfg(any(target_os = "windows", test))]
-use crate::{SurfaceId, session::HostedSurface};
+use crate::SurfaceId;
+
+#[cfg(test)]
+mod wheel_tests;
 
 const PRIMARY_DEVICE_BUTTON: u32 = if cfg!(target_os = "linux") { 1 } else { 0 };
 pub(in crate::session::driver) const RAW_RELEASE_RECONCILE_GRACE: std::time::Duration =
@@ -114,6 +117,182 @@ pub(super) fn wheel_is_phased(
     matches!(source, ScrollSource::Finger | ScrollSource::Momentum)
         || source != ScrollSource::Wheel && matches!(delta, MouseScrollDelta::PixelDelta(_))
         || wheel_is_fractional_precision(delta, source, modifiers)
+}
+
+// Only Moved samples enter this slot. Normalize each one first: adding two
+// fractional lines can otherwise turn precision input into a discrete notch.
+pub(in crate::session::driver) struct WheelBatch {
+    window: HostWindowId,
+    device: Option<DeviceId>,
+    source: ScrollSource,
+    pixels: bool,
+    point: [f32; 2],
+    modifiers: Modifiers,
+    motion: ScrollMotion,
+    delta: [f64; 2],
+    at: Instant,
+}
+
+impl WheelBatch {
+    fn batchable_step(phase: Mouse, pixels: bool) -> Option<[f32; 2]> {
+        let (step, modifiers) = match phase {
+            Mouse::Wheel(step, modifiers) if pixels => (step, modifiers),
+            Mouse::TrackpadScroll(step, modifiers, ScrollPhase::Moved) => (step, modifiers),
+            _ => return None,
+        };
+        (!modifiers.ctrl && !modifiers.alt && !modifiers.meta).then_some(step)
+    }
+
+    pub(super) fn accepts(&self, window: Option<HostWindowId>, event: &WindowEvent) -> bool {
+        // Pointer and modifier updates are themselves barriers. Flush before
+        // admission so callbacks from the previous batch can change the target.
+        let WindowEvent::MouseWheel {
+            device_id,
+            delta,
+            phase: TouchPhase::Moved,
+            source,
+        } = *event
+        else {
+            return false;
+        };
+        window == Some(self.window)
+            && device_id == self.device
+            && source == self.source
+            && match delta {
+                MouseScrollDelta::PixelDelta(_) => self.pixels,
+                MouseScrollDelta::LineDelta(..) => {
+                    !self.pixels && wheel_is_phased(delta, source, self.modifiers)
+                }
+                _ => false,
+            }
+    }
+
+    // Check normalized axes after wheel_phase. A reversal can lose motion at
+    // a clamp and changing axes can change which viewport consumes a step.
+    fn accepts_step(&self, step: [f32; 2]) -> bool {
+        if self.delta == [0.0; 2] {
+            return true;
+        }
+        // Shift redirects vertical-dominant samples to the horizontal axis.
+        if self.modifiers.shift
+            && (self.delta[1].abs() > self.delta[0].abs()) != (step[1].abs() > step[0].abs())
+        {
+            return false;
+        }
+        self.delta
+            .into_iter()
+            .zip(step)
+            .all(|(sum, next)| (sum == 0.0) == (next == 0.0) && sum * f64::from(next) >= 0.0)
+    }
+
+    fn accumulate(&mut self, step: [f32; 2], at: Instant) {
+        for (sum, step) in self.delta.iter_mut().zip(step) {
+            *sum += f64::from(step);
+        }
+        self.at = at;
+    }
+
+    fn phase(&self) -> Mouse {
+        let delta = self.delta.map(|d| d as f32);
+        if self.pixels && self.source == ScrollSource::Wheel {
+            Mouse::Wheel(delta, self.modifiers)
+        } else {
+            Mouse::TrackpadScroll(delta, self.modifiers, ScrollPhase::Moved)
+        }
+    }
+}
+
+fn has_discrete_wheel_consumer(ui: &HostedSurface, point: [f32; 2]) -> bool {
+    let tree = &ui.tree;
+    let Some(hit) = tree.hit_test(ui.root, point) else {
+        return false;
+    };
+    let path = std::iter::successors(Some(hit), |&node| {
+        if node == ui.root || tree.layers().is_layer_root(node) {
+            None
+        } else {
+            tree.parent(node)
+        }
+    });
+    // The controller owns wheel eligibility (focus, drafts and wheel_adjust).
+    // Preserve every step over a number or any of its parts.
+    let control = path.clone().find_map(|node| {
+        ui.controls
+            .control(node)
+            .or_else(|| ui.controls.part_owner(node).map(|part| part.control))
+    });
+    if control
+        .and_then(|id| ui.controls.state(id))
+        .is_some_and(|state| state.spec().kind == fret_base::ControlKind::DragNumber)
+    {
+        return true;
+    }
+    // Only materialize style snapshots if there is a listener above the hit.
+    // The boundary itself receives the event before stopping propagation.
+    let Some(listener) = path
+        .clone()
+        .find(|&node| tree.has_node_event(node, &fret_core::EventKind::Wheel))
+    else {
+        return false;
+    };
+    !path.take_while(|&node| node != listener).any(|node| {
+        tree.style(node).is_some_and(|style| {
+            style.stop_scroll
+                || style.stop_propagation
+                || style.pointer_filter == fret_core::PointerFilter::StopScroll
+        })
+    })
+}
+
+#[test]
+fn precision_batch_preserves_fractional_classification_and_stops_at_boundaries() {
+    let start = Instant::now();
+    let window = HostWindowId::PRIMARY;
+    let mut batch = WheelBatch {
+        window,
+        device: None,
+        source: ScrollSource::Unknown,
+        pixels: false,
+        point: [12.0, 18.0],
+        modifiers: Modifiers::default(),
+        motion: ScrollMotion::UnphasedPrecision,
+        delta: [0.0; 2],
+        at: start,
+    };
+    let wheel = |device_id, source, phase, lines| WindowEvent::MouseWheel {
+        device_id,
+        source,
+        phase,
+        delta: MouseScrollDelta::LineDelta(0.0, lines),
+    };
+    let moved = wheel(None, batch.source, TouchPhase::Moved, -0.25);
+    for n in 1..=32 {
+        assert!(batch.accepts(Some(window), &moved));
+        batch.accumulate([0.0, 6.0], start + std::time::Duration::from_millis(n));
+    }
+    assert_eq!(batch.at, start + std::time::Duration::from_millis(32));
+    assert!(matches!(
+        batch.phase(),
+        Mouse::TrackpadScroll([0.0, 192.0], _, ScrollPhase::Moved)
+    ));
+    assert!(!batch.accepts(Some(HostWindowId(2)), &moved));
+    for event in [
+        wheel(
+            Some(DeviceId::from_raw(1)),
+            batch.source,
+            TouchPhase::Moved,
+            -0.25,
+        ),
+        wheel(None, ScrollSource::Finger, TouchPhase::Moved, -0.25),
+        wheel(None, batch.source, TouchPhase::Moved, -1.0),
+        wheel(None, batch.source, TouchPhase::Started, -0.25),
+        wheel(None, batch.source, TouchPhase::Ended, 0.0),
+        wheel(None, batch.source, TouchPhase::Cancelled, 0.0),
+        WindowEvent::ModifiersChanged(Default::default()),
+        WindowEvent::RedrawRequested,
+    ] {
+        assert!(!batch.accepts(Some(window), &event));
+    }
 }
 
 pub(in crate::session::driver) fn wheel_phase(
@@ -252,6 +431,85 @@ pub(super) fn retire_window_presses(
 }
 
 impl<A: HostApp> Driver<A> {
+    pub(in crate::session::driver) fn flush_continuous_input(
+        &mut self,
+        events: &dyn ActiveEventLoop,
+    ) {
+        self.flush_mouse_motion(events);
+        self.flush_wheel(events);
+    }
+
+    pub(in crate::session::driver) fn flush_wheel(&mut self, events: &dyn ActiveEventLoop) {
+        if let Some(batch) = self.pending_wheel.take() {
+            let device = self
+                .session
+                .drag
+                .native
+                .device(platform_device(batch.device));
+            self.route_scroll(
+                events,
+                batch.window,
+                device,
+                (batch.phase(), batch.motion),
+                batch.point,
+                batch.at,
+            );
+        }
+    }
+
+    fn can_batch_wheel(
+        &mut self,
+        id: HostWindowId,
+        device: InputDeviceId,
+        phase: Mouse,
+        point: [f32; 2],
+    ) -> bool {
+        let host = &mut self.session;
+        let Some(window) = live_window(&mut host.windows, id) else {
+            return false;
+        };
+        let dock = host.dock.as_deref().filter(|_| id == HostWindowId::PRIMARY);
+        let target = if let Some(dock) = dock {
+            let hit = dock.scroll_pane_hit(&host.surfaces, device, point);
+            // A continuing stream can be captured by a different pane.
+            if matches!(phase, Mouse::TrackpadScroll(..))
+                && let Some(stream) = dock.scroll.sequences.get(&(device, PointerId::Mouse))
+                && !matches!(stream.receiver, super::dock_router::ScrollReceiver::Pane(pane)
+                    if Some(dock.surface(pane.placement.item)) == hit.map(|(surface, _)| surface))
+            {
+                return false;
+            }
+            hit
+        } else {
+            window.active.map(|surface| (surface, point))
+        };
+        let Some((surface, local)) = target else {
+            return false;
+        };
+        let Some((ui, _)) = host.surfaces.get(&surface) else {
+            return false;
+        };
+        let Some(input) = super::surface_dispatch::dispatch_frame_input(window, dock, surface, ui)
+        else {
+            return false;
+        };
+        // The first native Moved without a live stream becomes Started in sample().
+        let phase = match phase {
+            Mouse::TrackpadScroll(step, modifiers, ScrollPhase::Moved)
+                if window.trackpad.source((device, PointerId::Mouse)).is_none() =>
+            {
+                Mouse::TrackpadScroll(step, modifiers, ScrollPhase::Started)
+            }
+            phase => phase,
+        };
+        let event = phase.at(PointerId::Mouse, local);
+        ui.can_reuse_input_layout(surface, &event, input, &mut host.text, &self.app)
+            // Capture and outside dismissal can route away from the current hit.
+            && ui.tree.pointer_capture_for_device(device, PointerId::Mouse).is_none()
+            && !ui.tree.wheel_dismissal_pending(ui.root, PointerId::Mouse, local, None)
+            && !has_discrete_wheel_consumer(ui, local)
+    }
+
     pub(super) fn route_wheel(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -267,6 +525,7 @@ impl<A: HostApp> Driver<A> {
         let Some(window) = live_window(&mut self.session.windows, id) else {
             return;
         };
+        let raw_device = device_id;
         let device_id = platform_device(device_id);
         let device = self.session.drag.native.device(device_id);
         let cursor = self.session.drag.native.cursor(id, device).position;
@@ -277,6 +536,7 @@ impl<A: HostApp> Driver<A> {
         if !fractional_precision {
             window.fractional_wheel.clear(device_id);
         }
+        let moved = phase == TouchPhase::Moved;
         let Some(phase) = wheel_phase(delta, phase, source, mapping, modifiers) else {
             return;
         };
@@ -322,6 +582,30 @@ impl<A: HostApp> Driver<A> {
             _ if fractional_precision => ScrollMotion::UnphasedPrecision,
             _ => ScrollMotion::Direct,
         };
+        let pixels = matches!(delta, MouseScrollDelta::PixelDelta(_));
+        if moved && let Some(step) = WheelBatch::batchable_step(phase, pixels) {
+            if self.pending_wheel.as_ref().is_some_and(|batch| {
+                batch.point != point || batch.modifiers != modifiers || !batch.accepts_step(step)
+            }) {
+                self.flush_wheel(event_loop);
+            }
+            if self.can_batch_wheel(id, device, phase, point) {
+                let batch = self.pending_wheel.get_or_insert(WheelBatch {
+                    window: id,
+                    device: raw_device,
+                    source,
+                    pixels,
+                    point,
+                    modifiers,
+                    motion,
+                    delta: [0.0; 2],
+                    at: now,
+                });
+                batch.accumulate(step, now);
+                return;
+            }
+        }
+        self.flush_wheel(event_loop);
         self.route_scroll(event_loop, id, device, (phase, motion), point, now);
     }
 

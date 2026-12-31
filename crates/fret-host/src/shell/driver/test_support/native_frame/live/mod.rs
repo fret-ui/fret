@@ -70,6 +70,7 @@ fn native_window_driver_regressions() {
             inactive_pane_applies_window_environment_before_pointer_and_wheel_layout(
                 events, &proxy,
             );
+            pointer::wheel_batches_preserve_native_order(events, &proxy);
             #[cfg(target_os = "windows")]
             decorated_window_dock_bounds_start_inside_the_outer_frame(events);
             #[cfg(feature = "backend-wgpu")]

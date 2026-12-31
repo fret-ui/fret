@@ -28,7 +28,7 @@ mod sphere;
 
 type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 include!(concat!(env!("OUT_DIR"), "/workbench.rs"));
-const BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/node_graph_workbench.fretb"));
+const BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/graph.fretb"));
 
 pub(super) struct HostedSurface {
     tree: UiTree,

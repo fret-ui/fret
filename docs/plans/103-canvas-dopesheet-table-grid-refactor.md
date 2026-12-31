@@ -1,6 +1,6 @@
 # Plan 103: `fret-canvas` Modularization & Shared GPU Core, `fret-dopesheet` GPU Acceleration, `fret-table`/`fret-grid` Perf & Refactor, and `fret-host` Shell Slimming
 
-Status: **In Progress (Wave 1 Active)**
+Status: **Completed (Merged to `main`)**
 Base Commit: `main @ 91406fecc`
 Clean Room Policy: MIT / Apache-2.0 references & public engineering articles only.
 
@@ -27,3 +27,12 @@ Clean Room Policy: MIT / Apache-2.0 references & public engineering articles onl
 - **Wave 2 (`feat/plan103-dopesheet-gpu-demo`)**: `fret-dopesheet` GPU materials + `envelope()` extrema coalescing + dense real-Metal `dopesheet-bench` (`docs/benchmarks.md`) + interactive `site/demos/dopesheet/` WASM demo + visual PNG verification + Codex audit → merge to `main`.
 - **Wave 3 (`feat/plan103-table-grid-perf-demo`)**: Parallel `fret-table` (P0 `O(R × C)` marquee fix + lazy count + `table_showcase` fix + `missing_docs`) || `fret-grid` (`interaction/` + `selection/` modularization + revision/parse hot paths + `missing_docs`) → real-Metal `table-bench` + interactive `site/demos/table/` WASM demo + visual PNG verification + Codex audit → merge to `main`.
 - **Wave 4 (`feat/plan103-host-shell-slimming`)**: Modularize `crates/fret-host/src/shell/{driver/redraw.rs, docking.rs, window/ime.rs}` + full feature-matrix & IME replay verification + Codex audit → merge to `main`.
+
+## Completion Summary
+
+All four waves passed adversarial Codex audits (every accepted P0/P1/P2 closed with regression ratchets), real Apple M4 Pro Metal GPU tests/benchmarks (`2560 × 1440` @ DPR 2.0), visual PNG inspection, full `--with-wasm` / `--require-wasm` site verification, and `check_boundaries.py` / `check_docs.py`:
+
+- **Wave 1 (`fret-canvas` & `fret-graph`)**: Modularized `panner/` & `painter/`, established canonical `fret_canvas::gpu` (`CanvasMaterials`, `SegmentInstance`, `DotGridInstance`, `SdfCurveInstance`), deduplicated `fret-graph` WGSL/packers, tightened `f64` cubic derivative-root bounds (up to **12.85×** tighter bounding area), added sub-pixel hairline SDF attenuation & clipped cubic quad emission (`emit_clipped_with_opacity`), and closed all Clean Room & audit findings (`canvas_materials` 5/5 Metal parity).
+- **Wave 2 (`fret-dopesheet` & `dopesheet_web`)**: Wired `DopesheetRenderer` onto `fret_canvas::gpu` via `DopesheetGpuConfig`, coalesced `envelope()` extrema columns, cut dense Metal draw calls **8,440×** (`59,085 -> 7`) and sped up `DopesheetDenseCurves` **7.62×** (`136.048 -> 17.847 ms`; `16.990 ms` post-clip) / `DopesheetScrubReplay` **8.59×** (`122.189 -> 14.220 ms`, `0 B` warmed CPU scrub, `272 B` GPU upload), and shipped the precompiled zero-compiler `dopesheet_web` WebGPU/Canvas2D WASM demo (`site/demos/dopesheet/`).
+- **Wave 3 (`fret-table`, `fret-grid`, `table-bench` & `table_web`)**: Confirmed 2-crate domain split; eliminated `fret-table`'s P0 `O(R × C)` cell-marquee cliff via bounded multi-seat rectangular regions (`TableCellMarquee100M` across 100M cells: **2.335 ms** Metal total with live per-frame visible fill repaint, `0.0018 ms` input p50, **`0 B`** CPU alloc, **2** draw calls); modularized `fret-grid` `interaction/` & `selection/`, optimized `AllExcept` counts & `A11yCursor` reuse (`0 B`), enforced `#![warn(missing_docs)]` + `#![deny(missing_debug_implementations)]` on both kits, recorded real Metal `table-bench` numbers in [docs/benchmarks.md](../benchmarks.md), and upgraded `table_showcase` to the live precompiled zero-compiler `table_web` WebGPU/Canvas2D WASM demo (`site/demos/table/`, `4,235,871 B` gzip) covering 100k-row tables, 100M-cell marquee, 50k responsive grids, and sparse inventory matrices.
+- **Wave 4 (`fret-host/src/shell/`)**: Behavior-preserving structural split of `driver/redraw.rs` (`4,282 -> 201 LOC`), `docking.rs` (`3,904 -> 183 LOC`), and `window/ime.rs` (`3,791 -> 220 LOC`) into 23 cohesive submodules (every new production file `< 1,000 LOC`), verified across all 5 feature matrices, Windows MSVC cross-check, 531 lib tests, and `ime_chaos_replay`.

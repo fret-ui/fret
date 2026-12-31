@@ -549,7 +549,11 @@ impl MountedTable {
         key: &CellKey,
         op: SelectionOp,
     ) -> bool {
-        if op == SelectionOp::Extend {
+        // A resident target can be re-enabled between reconciliation and dispatch.
+        if op == SelectionOp::Extend
+            || self.table.disabled_rows.contains(&key.row)
+            || self.table.mounted_disabled_cells.contains(key)
+        {
             self.snapshot_slot_eligibility(access.tree);
         }
         let (rows, cells, row_eligibility, cell_eligibility) = (
@@ -686,10 +690,13 @@ impl Table {
     ) {
         let selectable = record_eligibility(cache, key, self.binding_revision, inherited, flags);
         if let TableRowKey::Data(row) = key {
-            if selectable {
-                self.disabled_rows.remove(row);
+            let changed = if selectable {
+                self.disabled_rows.remove(row)
             } else {
-                self.disabled_rows.insert(row.clone());
+                self.disabled_rows.insert(row.clone())
+            };
+            if changed {
+                self.invalidate_row_eligibility();
             }
         }
     }
@@ -702,9 +709,9 @@ impl Table {
         flags: SemanticsFlags,
     ) {
         if record_eligibility(cache, key, self.binding_revision, inherited, flags) {
-            self.disabled_cells.remove(key);
+            self.mounted_disabled_cells.remove(key);
         } else {
-            self.disabled_cells.insert(key.clone());
+            self.mounted_disabled_cells.insert(key.clone());
         }
     }
 }

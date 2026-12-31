@@ -3,17 +3,385 @@ use crate::patch::{VirtualAdapterSnapshot, VirtualRowSize};
 use fret_core::layout::{Display, LayoutPass, ViewportMetrics};
 
 fn snapshot(revision: u64, total: usize, count: usize) -> VirtualAdapterSnapshot {
+    window_snapshot(revision, total, 0..count)
+}
+
+fn window_snapshot(
+    revision: u64,
+    total: usize,
+    visible: std::ops::Range<usize>,
+) -> VirtualAdapterSnapshot {
     VirtualAdapterSnapshot::new(
         1,
         revision,
         (0..total)
             .map(|i| (crate::ValueKey::U64(i as u64), UiValue::I64(i as i64)))
             .collect(),
-        0..count,
+        visible,
         VirtualRowSize::Fixed(20.),
     )
     .unwrap()
     .with_order_revision(1)
+}
+
+fn stage_rows(
+    mount: &mut MountedBundle,
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    next: VirtualAdapterSnapshot,
+) -> Option<PreparedBundleUpdate> {
+    mount.stage_virtual_adapter("rows", next).unwrap();
+    mount
+        .prepare_bundle_structure(
+            tree,
+            store,
+            Some(mount.requested_adapters()),
+            None,
+            Default::default(),
+        )
+        .unwrap()
+}
+
+fn recycle_rows(
+    mount: &mut MountedBundle,
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    next: VirtualAdapterSnapshot,
+) {
+    let plan = stage_rows(mount, tree, store, next);
+    let Some(PreparedBundleUpdate::Window(window)) = &plan else {
+        panic!("expected retained window update");
+    };
+    assert!(window.reuses_geometry());
+    mount.publish_update(tree, store, plan).unwrap();
+}
+
+#[test]
+fn component_rows_rebind_in_place_across_scroll_and_full_jumps() {
+    use fret_render::Color;
+    for nested in [false, true] {
+        let source = r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+fn tone(status: Int) -> Color = status % 3 == 0 ? #ff0000 : #0000ff
+component StatusBadge(status: Int) {
+    let label = status + 1
+    text(f"{label}", bg: tone(status))
+}
+component OrderItem(order: Int) {
+    let status = order + 1
+    row(h: 20px) { StatusBadge(status: status) }
+}
+export component Main() {
+    scroll_view &list(w: 100px, h: 80px) {
+        for order in @virtual(rows, extent: 20px, capacity: 4, overscan: 0) {
+            OrderItem(order: order)
+        }
+    }
+}"#;
+        let source = if nested {
+            source.to_owned()
+        } else {
+            source.replace(
+                "StatusBadge(status: status)",
+                r#"text(f"{status}", bg: tone(status))"#,
+            )
+        };
+        let image = FretBundle::compile_single_module(&source).unwrap();
+        let mut adapters = VirtualAdapters::default();
+        adapters.insert("rows", snapshot(1, 500, 4)).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = image
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_virtual_adapters(&adapters),
+            )
+            .unwrap();
+        let list = mount.named_node("list").unwrap();
+        let len = tree.len();
+        let nodes: FxHashSet<_> = mount.live_nodes().collect();
+        let identities = |mount: &MountedBundle| {
+            mount.bundle.virtual_windows["rows"][0]
+                .rows
+                .iter()
+                .map(|row| {
+                    assert_eq!(row.frames.len(), if nested { 3 } else { 2 });
+                    (
+                        row.frames
+                            .clone()
+                            .map(|i| mount.bundle.instances[i].identity)
+                            .collect::<Vec<_>>(),
+                        row.nodes
+                            .clone()
+                            .map(|i| mount.bundle.nodes[i].identity)
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let initial = identities(&mount);
+        mount.take_control_delta();
+        for (step, start) in (1..=496).chain([0, 496]).enumerate() {
+            recycle_rows(
+                &mut mount,
+                &mut tree,
+                &mut store,
+                window_snapshot(step as u64 + 2, 500, start..start + 4),
+            );
+            assert_eq!(tree.len(), len);
+            assert_eq!(mount.live_nodes().collect::<FxHashSet<_>>(), nodes);
+            assert!(mount.take_control_delta().spawned.is_empty());
+            if start == 496 {
+                for ((frames, nodes), (old_frames, old_nodes)) in
+                    identities(&mount).iter().zip(&initial)
+                {
+                    assert!(frames.iter().zip(old_frames).all(|(a, b)| a != b));
+                    assert!(nodes.iter().zip(old_nodes).all(|(a, b)| a != b));
+                }
+            }
+            if start == 0 {
+                assert_eq!(identities(&mount), initial);
+            }
+            for (order, &root) in (start..start + 4).zip(tree.children(list)) {
+                let text = tree.children(root)[0];
+                let status = order + 1;
+                assert_eq!(
+                    tree.text_content(text).unwrap().as_str(),
+                    (status + usize::from(nested)).to_string()
+                );
+                let color = if status.is_multiple_of(3) {
+                    Color::from_srgb8(255, 0, 0, 255)
+                } else {
+                    Color::from_srgb8(0, 0, 255, 255)
+                };
+                assert_eq!(tree.style(text).unwrap().background, color);
+            }
+        }
+    }
+}
+
+#[test]
+fn parked_component_frames_replay_external_inputs_and_recover_from_failed_activation() {
+    let image = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+extern readonly offset: Int
+component StatusBadge(status: Int, extra: Int) {
+    computed bonus: Int = offset + 1
+    let number = status + extra + bonus
+    row(h: 20px) { text(f"{number}"); frame(w: 8px) }
+}
+component OrderItem(order: Int) {
+    let value = order * 2
+    StatusBadge(status: value, extra: offset)
+}
+export component Main() {
+    scroll_view &list(w: 100px, h: 40px) {
+        for order in @virtual(rows, extent: 20px, capacity: 2, overscan: 0) {
+            OrderItem(order: order)
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("rows", snapshot(1, 500, 2)).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let offset = store.path("offset");
+    assert!(store.set(offset, UiValue::I64(1)));
+    let mut mount = image
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_virtual_adapters(&adapters)
+                .with_extern_paths(&[offset]),
+        )
+        .unwrap();
+    let list = mount.named_node("list").unwrap();
+    let spare = tree.children(list)[1];
+    let text = tree.children(spare)[0];
+    let last = mount.node_index(tree.children(spare)[1]).unwrap();
+    let frames = mount.bundle.virtual_windows["rows"][0].rows[1]
+        .frames
+        .clone();
+    assert_eq!(frames.len(), 3);
+    recycle_rows(&mut mount, &mut tree, &mut store, snapshot(2, 500, 1));
+    assert_eq!(mount.bundle.parked_frames, frames.clone().collect());
+    assert!(store.set(offset, UiValue::I64(10)));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.text_content(text).unwrap().as_str(), "");
+    let plan = stage_rows(
+        &mut mount,
+        &mut tree,
+        &mut store,
+        window_snapshot(3, 500, 50..52),
+    );
+    assert!(matches!(plan, Some(PreparedBundleUpdate::Window(_))));
+    let name = std::mem::replace(
+        &mut mount.bundle.nodes[last].props[0].binding.name,
+        u32::MAX,
+    );
+    assert!(mount.publish_update(&mut tree, &mut store, plan).is_err());
+    mount.bundle.nodes[last].props[0].binding.name = name;
+    assert_eq!(mount.bundle.parked_frames, frames.clone().collect());
+    assert!(
+        frames
+            .clone()
+            .all(|i| mount.bundle.instances[i].parameters.is_empty())
+    );
+    assert_eq!(tree.text_content(text).unwrap().as_str(), "");
+    assert_eq!(
+        tree.text_content(tree.children(tree.children(list)[0])[0])
+            .unwrap()
+            .as_str(),
+        "21"
+    );
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(mount.bundle.parked_frames.is_empty());
+    assert_eq!(
+        mount.bundle.virtual_windows["rows"][0].rows[1].frames,
+        frames
+    );
+    assert_eq!(tree.children(list)[1], spare);
+    assert_eq!(tree.text_content(text).unwrap().as_str(), "123");
+    recycle_rows(
+        &mut mount,
+        &mut tree,
+        &mut store,
+        window_snapshot(4, 500, 60..62),
+    );
+    assert_eq!(tree.text_content(text).unwrap().as_str(), "143");
+    recycle_rows(
+        &mut mount,
+        &mut tree,
+        &mut store,
+        window_snapshot(5, 500, 60..61),
+    );
+    assert!(store.set(offset, UiValue::I64(20)));
+    mount.flush(&mut tree, &mut store).unwrap();
+    recycle_rows(
+        &mut mount,
+        &mut tree,
+        &mut store,
+        window_snapshot(6, 500, 70..72),
+    );
+    assert_eq!(tree.children(list)[1], spare);
+    assert_eq!(tree.text_content(text).unwrap().as_str(), "183");
+}
+
+#[test]
+fn component_rows_with_structure_or_local_state_require_staging() {
+    for body in [
+        r#"if order == 0 { text("first") } else { text("next") }"#,
+        r#"state saved: Int = order
+        text(f"{saved}")"#,
+    ] {
+        let source = r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+component OrderItem(order: Int) {
+    BODY
+}
+export component Main() {
+    scroll_view &list(w: 100px, h: 20px) {
+        for order in @virtual(rows, extent: 20px, capacity: 1, overscan: 0) {
+            OrderItem(order: order)
+        }
+    }
+}"#
+        .replace("BODY", body);
+        let image = FretBundle::compile_single_module(&source).unwrap();
+        let mut adapters = VirtualAdapters::default();
+        adapters.insert("rows", snapshot(1, 2, 1)).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = image
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_virtual_adapters(&adapters),
+            )
+            .unwrap();
+        let plan = stage_rows(
+            &mut mount,
+            &mut tree,
+            &mut store,
+            window_snapshot(2, 2, 1..2),
+        );
+        assert!(
+            matches!(plan, Some(PreparedBundleUpdate::Structure(_))),
+            "{body}"
+        );
+        mount.publish_update(&mut tree, &mut store, plan).unwrap();
+        let list = mount.named_node("list").unwrap();
+        let label = tree.children(list)[0];
+        assert_eq!(
+            tree.text_content(label).unwrap().as_str(),
+            if body.starts_with("if") { "next" } else { "1" }
+        );
+    }
+}
+
+#[test]
+fn component_row_rechecks_focus_before_publishing_a_rebind() {
+    let image = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+component OrderItem(order: Int) {
+    button(focusable: true, h: 20px) { text(f"{order}") }
+}
+export component Main() {
+    scroll_view &list(w: 100px, h: 20px) {
+        for order in @virtual(rows, extent: 20px, capacity: 1, overscan: 0) {
+            OrderItem(order: order)
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("rows", snapshot(1, 2, 1)).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = image
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
+        )
+        .unwrap();
+    let button = tree.children(mount.named_node("list").unwrap())[0];
+    let occupant = tree.occupant_id(button).unwrap();
+    let plan = stage_rows(
+        &mut mount,
+        &mut tree,
+        &mut store,
+        window_snapshot(2, 2, 1..2),
+    );
+    assert!(matches!(plan, Some(PreparedBundleUpdate::Window(_))));
+    assert!(tree.set_focus_in(mount.root(), button));
+    assert!(mount.publish_update(&mut tree, &mut store, plan).is_err());
+    assert_eq!(tree.focused(), Some(button));
+    assert!(occupant.is_live_in(&tree));
+    assert_eq!(
+        tree.text_content(tree.children(button)[0])
+            .unwrap()
+            .as_str(),
+        "0"
+    );
+    assert!(mount.bundle.parked_frames.is_empty());
+    let fallback = mount
+        .prepare_bundle_structure(
+            &mut tree,
+            &mut store,
+            Some(mount.requested_adapters()),
+            None,
+            Default::default(),
+        )
+        .unwrap();
+    assert!(matches!(fallback, Some(PreparedBundleUpdate::Structure(_))));
 }
 
 #[test]

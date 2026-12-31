@@ -896,3 +896,265 @@ fn pinned_header_segments_publish_their_own_contiguous_spans() {
         }
     });
 }
+
+#[test]
+fn hundred_million_cell_drag_stores_only_the_axes() {
+    use fret_table::{MarqueeTarget, TableMarquee};
+    let mut table = Table::new(
+        (0..1_000)
+            .map(|i| ColumnDef::new(i.to_string(), 40.))
+            .collect(),
+    )
+    .unwrap();
+    table
+        .set_rows((0..100_000).map(|i| Row::new(i.to_string())).collect())
+        .unwrap();
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    let seat = SeatId::PRIMARY;
+    let drag = |rows: usize, columns: usize| TableMarquee {
+        target: MarqueeTarget::Cells,
+        start: [0.; 2],
+        end: [columns as f64 * 40., rows as f64 * 24.],
+    };
+    let start = std::time::Instant::now();
+    let stats = measure(|| {
+        for (rows, cols) in [(1, 1), (100_000, 1_000), (25, 17), (0, 0), (100_000, 1_000)] {
+            assert!(table.preview_marquee(seat, drag(rows, cols)));
+            assert_eq!(table.selected_cell_count(), rows * cols);
+            assert_eq!(table.selected_cells().count(), rows * cols);
+            assert_eq!(table.cell_selected("99999", "999"), rows == 100_000);
+        }
+        table.cancel_marquee(seat, MarqueeTarget::Cells);
+        assert_eq!(table.selected_cell_count(), 0);
+        table.preview_marquee(seat, drag(100_000, 1_000));
+        table.finish_marquee(seat, MarqueeTarget::Cells);
+        table.cancel_marquee(seat, MarqueeTarget::Cells);
+        assert_eq!(table.selected_cell_count(), 100_000_000);
+        assert!(table.select_cell("50000", "500", false, true));
+        assert_eq!(table.selected_cells().count(), 99_999_999);
+        assert!(table.select_marquee(drag(100_000, 1_000), true));
+        assert_eq!(table.selected_cell_count(), 100_000_000);
+    });
+    assert!(
+        stats.bytes_total < 16_384 && stats.count_total <= 12,
+        "{stats:?}"
+    );
+    let elapsed = start.elapsed();
+    eprintln!("Marquee operations on 100M cells took {elapsed:?}, {stats:?}");
+    assert!(elapsed < std::time::Duration::from_millis(500));
+    let mut wide = false;
+    assert_idle(|| {
+        wide = !wide;
+        table.preview_marquee(seat, drag(100_000, if wide { 1_000 } else { 1 }));
+        assert_eq!(table.selected_cells().count(), 100_000_000);
+    });
+}
+
+#[test]
+fn rtl_horizontal_scroll_with_pins_disabled_rows_and_marquee_reuses_storage() {
+    use fret_core::{PseudoState, layout::Direction};
+    use fret_table::{MarqueeTarget, TableMarquee};
+    with_mount(false, |tree, mounted, _| {
+        tree.set_root_language(Direction::Rtl, None);
+        mounted
+            .table
+            .set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+        let mut buffers = TableWindowBuffers::default();
+        let req = |x, y| WindowRequest {
+            scroll: [x, y],
+            ..request(y)
+        };
+        for i in 0..100 {
+            mounted
+                .sync_window_into(
+                    tree,
+                    req(10., i as f64 * 120.),
+                    &mut buffers,
+                    |tree, change| {
+                        if let TableNodeChange::Row(PoolChange::Bind {
+                            key: TableRowKey::Data(key),
+                            node,
+                            ..
+                        }) = change
+                        {
+                            tree.set_pseudo_state(node, PseudoState::DISABLED, !key.ends_with('0'));
+                        }
+                    },
+                )
+                .unwrap();
+        }
+        assert!(mounted.table.select_all());
+        assert_eq!(mounted.table.selected_row_count(), 50);
+        assert!(mounted.table.select_row("record-10", false, true));
+        let mut x = 1.;
+        assert_idle(|| {
+            x = 40. - x;
+            let window = mounted
+                .sync_window_into(tree, req(x, 11_880.), &mut buffers, |_, _| {})
+                .unwrap();
+            assert_eq!(window.scroll[0], x);
+            assert_eq!(window.columns[0].pin, ColumnPin::Left);
+            assert_eq!(mounted.table.selected_row_count(), 49);
+            mounted.table.preview_marquee(
+                SeatId::PRIMARY,
+                TableMarquee {
+                    target: MarqueeTarget::Cells,
+                    start: [0., 0.],
+                    end: [110. + x, 12_000.],
+                },
+            );
+            assert_eq!(
+                mounted.table.selected_cell_count(),
+                if x > 10. { 150 } else { 100 }
+            );
+        });
+    });
+}
+
+#[test]
+fn repeated_freezes_coalesce_matching_axes_and_keep_counts_allocation_free() {
+    use fret_table::{MarqueeTarget, TableMarquee};
+    let mut table = model(false);
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    for i in 0..24 {
+        let drag = TableMarquee {
+            target: MarqueeTarget::Cells,
+            start: [0., 0.],
+            end: [200., 12_000.],
+        };
+        table.select_marquee(drag, true);
+        assert!(table.move_column("price", if i % 2 == 0 { 2 } else { 1 }));
+        let stats = measure(|| {
+            assert_eq!(table.selected_cell_count(), 1_500);
+            assert_eq!(table.selected_cells().count(), 1_500);
+        });
+        assert_eq!(stats.count_total, 0, "{stats:?}");
+    }
+}
+
+#[test]
+fn sparse_holes_do_not_split_or_duplicate_wide_axes_on_freeze() {
+    use fret_table::{MarqueeTarget, TableMarquee};
+    let mut table = Table::new(
+        (0..10_000)
+            .map(|i| ColumnDef::new(i.to_string(), 40.))
+            .collect(),
+    )
+    .unwrap();
+    table
+        .set_rows((0..1_000).map(|i| Row::new(i.to_string())).collect())
+        .unwrap();
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    let strip = |y, height| TableMarquee {
+        target: MarqueeTarget::Cells,
+        start: [0., y * 24.],
+        end: [400_000., (y + height) * 24.],
+    };
+    assert!(table.select_marquee(strip(0., 1_000.), false));
+    for i in 0..1_000 {
+        let key = i.to_string();
+        assert!(table.select_cell(&key, &key, false, true));
+    }
+    assert_eq!(table.selected_cell_count(), 9_999_000);
+    let start = std::time::Instant::now();
+    let stats = measure(|| {
+        // Trigger compaction with disjoint strips sharing the full column axis.
+        for i in 0..16 {
+            assert!(table.select_marquee(strip(f64::from(i * 2), 1.), true));
+        }
+        table.set_sort(vec![SortColumn {
+            column: "0".into(),
+            direction: SortDirection::Descending,
+        }]);
+        table.row_order();
+        assert_eq!(table.selected_cell_count(), 9_999_016);
+    });
+    let elapsed = start.elapsed();
+    eprintln!("Sparse compaction and freeze took {elapsed:?}, {stats:?}");
+    assert!(stats.bytes_total < 4 * 1024 * 1024, "{stats:?}");
+    assert!(elapsed < std::time::Duration::from_secs(1));
+    assert!(table.cell_selected("30", "30"));
+    assert!(!table.cell_selected("31", "31"));
+}
+
+#[test]
+fn moving_preview_over_sorted_frozen_cells_reuses_rank_index() {
+    use fret_table::{MarqueeTarget, TableMarquee};
+    let mut table = Table::new(
+        (0..100)
+            .map(|i| ColumnDef::new(i.to_string(), 40.))
+            .collect(),
+    )
+    .unwrap();
+    table
+        .set_rows(
+            (0..100_000)
+                .map(|i| {
+                    let mut row = Row::new(i.to_string());
+                    row.cells.insert("0".into(), UiValue::I64(i));
+                    row
+                })
+                .collect(),
+        )
+        .unwrap();
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    let mut drag = TableMarquee {
+        target: MarqueeTarget::Cells,
+        start: [0., 0.],
+        end: [70. * 40., 60_000. * 24.],
+    };
+    assert!(table.select_marquee(drag, false));
+    table.set_sort(vec![SortColumn {
+        column: "0".into(),
+        direction: SortDirection::Descending,
+    }]);
+    let mut frame = 0_usize;
+    assert_idle(|| {
+        frame += 1;
+        let rows = 30_000 + frame * 1_500;
+        let left = frame;
+        drag.start[0] = left as f64 * 40.;
+        drag.end = [100. * 40., rows as f64 * 24.];
+        assert!(table.preview_marquee(SeatId(2), drag));
+        let overlap = rows.saturating_sub(40_000) * (70 - left);
+        assert_eq!(
+            table.selected_cell_count(),
+            4_200_000 + rows * (100 - left) - overlap
+        );
+    });
+}
+
+#[test]
+fn full_grid_above_wasm32_capacity_counts_holes_before_saturating() {
+    use fret_table::{MarqueeTarget, TableMarquee};
+    let mut table = Table::new(
+        (0..65_536)
+            .map(|i| ColumnDef::new(i.to_string(), 40.))
+            .collect(),
+    )
+    .unwrap();
+    table
+        .set_rows((0..65_536).map(|i| Row::new(i.to_string())).collect())
+        .unwrap();
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    let drag = TableMarquee {
+        target: MarqueeTarget::Cells,
+        start: [0.; 2],
+        end: [65_536. * 40., 65_536. * 24.],
+    };
+    assert!(table.select_marquee(drag, false));
+    let full = 65_536_u64 * 65_536;
+    assert_eq!(
+        table.selected_cell_count(),
+        usize::try_from(full).unwrap_or(usize::MAX)
+    );
+    let mut iter = table.selected_cells();
+    assert!(iter.next().is_some());
+    assert_eq!(iter.count(), u32::MAX as usize);
+    assert!(table.select_cell("0", "0", false, true));
+    assert_eq!(table.selected_cell_count(), u32::MAX as usize);
+    assert!(table.set_column_visible("0", false));
+    assert_eq!(table.selected_cell_count(), u32::MAX as usize);
+    assert!(table.preview_marquee(SeatId(2), drag));
+    assert_eq!(table.selected_cell_count(), u32::MAX as usize);
+}

@@ -139,6 +139,10 @@ impl HostSession {
         if !DEFER_WINDOW_REVEAL {
             window.window.set_visible(true);
         }
+        #[cfg(target_os = "macos")]
+        if let Some(menus) = &self.macos_menus {
+            menus.focus(id, &window.window, window.window.has_focus());
+        }
         self.native.insert(window.window.id(), id);
         self.windows.insert(id, window);
         Ok(())
@@ -273,6 +277,8 @@ impl HostSession {
             window.show(None, &mut self.surfaces, (&mut self.pointer_lock, id), Instant::now());
             window.pending = None;
             window.retiring = true;
+            #[cfg(target_os = "macos")]
+            if let Some(menus) = &self.macos_menus { menus.retire(id); }
             #[cfg(target_os = "windows")]
             self.modal_redraw.schedule(&window.window, None);
             window.window.set_visible(false);

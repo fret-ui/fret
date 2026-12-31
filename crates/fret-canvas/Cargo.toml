@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+keywords = ["fret", "ui", "canvas", "vector-graphics", "curves"]
+categories = ["gui", "graphics"]
 description = "Hostless vector painting, viewport navigation, and curve and ramp editors for Fret."
 exclude = ["/tests/"]
 

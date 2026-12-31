@@ -3,7 +3,13 @@
 
 pub mod eyedropper;
 pub mod file_dialog;
+#[cfg(target_os = "macos")]
+mod macos_menu;
 pub mod menu;
+#[cfg(target_os = "macos")]
+pub use macos_menu::MacOsMenuProvider;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_menu::MacOsMenus;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_file_dialog;
 #[cfg(not(target_arch = "wasm32"))]

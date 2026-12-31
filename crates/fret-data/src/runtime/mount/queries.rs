@@ -17,8 +17,8 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::{
-    BundleError, DataStore, FretBundle, MountedBundle, QUOTA, dirty, mount_error, pools,
-    reload::PriorState, rom, style, tree_error, vm,
+    BundleError, DataStore, FretBundle, MountLimitResource, MountedBundle, QUOTA, dirty,
+    mount_error, pools, reload::PriorState, rom, style, tree_error, vm,
 };
 use crate::runtime::bundle::{ConstantValue, Dag};
 
@@ -121,9 +121,7 @@ impl Definition {
         if let Some(index) = breakpoints.iter().position(|value| *value == breakpoint) {
             return Ok(index as u8);
         }
-        if breakpoints.len() == 8 {
-            return Err(QUOTA.into());
-        }
+        MountLimitResource::ContainerBreakpoints.check(breakpoints.len() + 1, u8::BITS as usize)?;
         let index = breakpoints.len() as u8;
         breakpoints.push(breakpoint);
         Ok(index)

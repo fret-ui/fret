@@ -316,7 +316,53 @@ impl HostedSurface {
         }
     }
 
-    /// Flushes mounts and updates hit-test geometry for input that uses the current layout.
+    // Scroll offsets change the visible virtual window without invalidating the
+    // viewport. Reconcile it at frame admission or before a discrete hit test.
+    pub(super) fn can_defer_input_flush(
+        &self,
+        surface: SurfaceId,
+        event: &InputEvent,
+        app: &impl HostApp,
+    ) -> bool {
+        matches!(
+            event,
+            InputEvent::PointerMove { .. }
+                | InputEvent::Wheel { .. }
+                | InputEvent::TrackpadScroll { .. }
+        ) && self.pending_environment.is_none()
+            && self.delivered_edits.is_empty()
+            && self.synced_store == Some(super::StoreSyncMark::capture(&self.store))
+            && !self.store.has_pending_sync(&self.tree)
+            && !app.pane_has_pending_work(surface)
+    }
+
+    pub(super) fn can_reuse_input_layout(
+        &self,
+        surface: SurfaceId,
+        event: &InputEvent,
+        input: SurfaceFrameInput,
+        text: &mut fret_core::text::TextLayoutCache,
+        app: &impl HostApp,
+    ) -> bool {
+        use InputEvent::*;
+        // Independent hits need the new row owner. A continuing scroll stream
+        // can keep using its committed viewport until the frame.
+        let rehit = self.layout_scroll_revision != self.tree.scroll_revision()
+            && matches!(
+                event,
+                PointerMove { .. }
+                    | Wheel { .. }
+                    | TrackpadScroll {
+                        phase: ScrollPhase::Started,
+                        ..
+                    }
+            );
+        !rehit
+            && self.can_defer_input_flush(surface, event, app)
+            && !input.needs_layout(&self.tree, text)
+    }
+
+    /// Updates hit-test geometry, reusing settled layout for continuous input.
     pub fn prepare_input_layout(
         &mut self,
         surface: SurfaceId,
@@ -334,6 +380,10 @@ impl HostedSurface {
                 | PointerUp { .. }
                 | PointerMove { .. }
                 | Wheel { .. }
+                | TrackpadScroll {
+                    phase: ScrollPhase::Started,
+                    ..
+                }
                 | Pinch { .. }
                 | Rotate { .. }
                 | ExternalFileHover { .. }
@@ -343,11 +393,14 @@ impl HostedSurface {
                 | TextCommit(_)
                 | Navigate { .. }
         ) || matches!(event, TrackpadScroll {
-                phase: ScrollPhase::Started | ScrollPhase::Moved | ScrollPhase::Ended,
+                phase: ScrollPhase::Moved | ScrollPhase::Ended,
                 delta, ..
             } if *delta != [0.0; 2])
         {
-            input.root = self.root;
+            if self.can_reuse_input_layout(surface, event, input, text, app) {
+                self.join_frame_epoch(input.frame_epoch());
+                return Ok(());
+            }
             self.flush_mounts_with_app_for_stage(
                 surface,
                 Some(input),

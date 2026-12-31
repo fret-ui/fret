@@ -10,8 +10,9 @@ use std::{
 
 use super::virtual_window::EditPins;
 use super::{
-    BundleError, BundleMountOptions, DataStore, FretBundle, Instance, MountedBundle, NodeId,
-    UiTree, UiValue, VirtualAdapters, WriteTarget, build::ScopeSelection, rom, tree_error,
+    BundleError, BundleMountOptions, DataStore, FretBundle, Instance, MountLimitResource,
+    MountedBundle, NodeId, UiTree, UiValue, VirtualAdapters, WriteTarget, build::ScopeSelection,
+    rom, tree_error,
 };
 use crate::liveops::{LiveOpsReceipt, LiveOpsReloadPlan};
 
@@ -34,7 +35,7 @@ pub(super) use prior::{
     PriorIndices, PriorOwnershipSnapshot, PriorSlots, PriorState, loop_identity,
     prior_diagnostic_path,
 };
-pub(super) use scoped::ScopeScratch;
+pub(super) use scoped::{ScopeScratch, isolated_node};
 pub(super) use window::SpareSlot;
 pub(crate) use window::{PreparedVirtualUpdate, VirtualUpdateScratch};
 
@@ -704,6 +705,7 @@ impl MountedBundle {
                 }),
             virtual_adapters: Some(adapters),
             virtual_measured_capacity: self.host.inputs.virtual_measured_capacity,
+            max_mount_nodes: self.host.inputs.max_mount_nodes,
             textures: &self
                 .host
                 .inputs
@@ -1229,15 +1231,19 @@ impl MountedBundle {
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
         let dirty = self.bundle.lifecycle.invalidation.as_ref();
-        if dirty.is_some_and(|dirty| {
-            // Standalone flushes can close a layer in the same update as a
-            // structural change, before any exit snapshot exists.
-            dirty.has_dynamic_attachment()
-                || dirty.needs_portal_admission(self, tree, store, environment)
-        }) || selection.frames.iter().any(|&frame| {
-            let instance = &self.bundle.instances[frame];
-            reads_lexical_direction(&self.bundle.program, instance, |anchor| anchor.is_some())
-        }) {
+        if self.links_touch_scope(selection)
+            || dirty.is_some_and(|dirty| {
+                // Standalone flushes can close a layer in the same update as a
+                // structural change, before any exit snapshot exists.
+                dirty.pending_native_outputs(self, store)
+                    || dirty.has_dynamic_attachment()
+                    || dirty.needs_portal_admission(self, tree, store, environment)
+            })
+            || selection.frames.iter().any(|&frame| {
+                let instance = &self.bundle.instances[frame];
+                reads_lexical_direction(&self.bundle.program, instance, |anchor| anchor.is_some())
+            })
+        {
             return false;
         }
         selection.indices.iter().all(|&scope| {

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Code IDE &amp; AI Ghost Diff · Fret</title>
+  <meta name="description" content="Edit Rust, compare revisions and accept or reject streaming AI suggestions in a browser IDE.">
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <script>(function(){var t=null;try{t=localStorage.getItem('fret-site-theme');}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;})();</script>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <link rel="stylesheet" href="../../assets/flagship.css">
+  <link rel="stylesheet" href="./code-ide.css">
+  <script src="../../assets/theme.js" defer></script>
+  <script type="module" src="./code-ide.js"></script>
+</head>
+<body class="site-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap nav-bar">
+      <a class="brand" href="../../"><img src="../../assets/fret-icon.svg" alt=""><span>Fret</span></a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../../">Overview</a>
+        <a aria-current="page" href="../../demos/">Demos</a>
+        <a href="../../demos/gallery/">Gallery</a>
+        <a href="../../demos/playground/">Playground</a>
+        <a href="../../docs/">Docs</a>
+        <a href="https://docs.rs/fret">API Docs</a>
+        <a href="https://github.com/fret-ui/fret">GitHub</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap flagship code-ide" id="main" tabindex="-1">
+    <header class="flagship-head">
+      <h1>Code IDE &amp; AI Ghost Diff</h1>
+      <p>Review a simulated refactor, compare two revisions or edit the Rust source behind this editor. All changes stay in this tab.</p>
+    </header>
+    <section class="flagship-frame" aria-label="Rust workbench">
+      <div class="flagship-status">
+        <span id="capability" class="badge badge-amber">Preview</span>
+        <span id="status" role="status">Live editing requires JavaScript and WebAssembly.</span>
+        <span id="telemetry"></span>
+      </div>
+      <figure class="flagship-capture" id="fallback">
+        <img src="../../media/code_ide_showcase.png" width="1440" height="800" alt="AI review with four suggested changes to a Rust route sampler">
+        <figcaption>AI Ghost Diff · Native workbench preview</figcaption>
+      </figure>
+      <div id="workbench" hidden>
+        <div class="flagship-toolbar" id="controls">
+          <div class="control-group" role="group" aria-label="Editor settings">
+            <select id="mode" aria-label="View" aria-describedby="keys">
+              <option value="ai-ghost">AI Ghost Diff</option><option value="code">Rust Editor 5k+</option>
+              <option value="diff-split">Side-by-Side Diff</option><option value="diff-inline">Inline Diff</option>
+            </select>
+            <select id="theme" aria-label="Editor theme"><option value="dark">Dark</option><option value="light">Light</option><option value="contrast">High Contrast</option></select>
+          </div>
+          <div class="control-group" role="search">
+            <input type="search" id="search-input" aria-label="Find by regular expression" placeholder="Find by regex" spellcheck="false" maxlength="512">
+            <span id="matches"></span>
+            <button class="btn btn-sm" id="search-prev" aria-label="Previous match">↑</button>
+            <button class="btn btn-sm" id="search-next" aria-label="Next match">↓</button>
+          </div>
+          <div class="control-group" role="group" aria-label="History">
+            <button class="btn btn-sm" id="undo">Undo</button><button class="btn btn-sm" id="redo">Redo</button>
+          </div>
+          <button class="btn btn-sm" id="backend-toggle">Use Canvas2D</button>
+        </div>
+        <div class="flagship-toolbar" id="review">
+          <div class="control-group" role="group" aria-label="Review changes">
+            <button class="btn btn-sm" id="hunk-prev">Prev Hunk</button><span id="hunk-count"></span><button class="btn btn-sm" id="hunk-next">Next Hunk</button>
+            <button class="btn btn-sm" id="accept-hunk">Accept Hunk</button><button class="btn btn-sm" id="reject-hunk">Reject Hunk</button>
+          </div>
+          <div class="control-group" id="ai-controls" role="group" aria-label="AI session">
+            <button class="btn btn-sm" id="accept-all">Accept All</button><button class="btn btn-sm" id="reject-all">Reject All</button>
+            <button class="btn btn-sm" id="stream-toggle">Pause Stream</button><button class="btn btn-sm" id="stream-reset">Restart Stream</button>
+          </div>
+        </div>
+        <div class="flagship-canvas" id="surface">
+          <textarea id="editor-input" rows="1" aria-label="Rust editor" aria-describedby="keys" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+        </div>
+        <p class="flagship-hint" id="keys"><kbd>Esc</kbd> leave editor · <kbd>Ctrl/Cmd+F</kbd> search · <kbd>Ctrl/Cmd+Z</kbd> undo · <kbd>Alt+]</kbd> next hunk · <kbd>Alt+[</kbd> previous hunk · <kbd>Ctrl/Cmd+click</kbd> add cursor</p>
+        <span class="visually-hidden" id="a11y-announce" aria-live="polite" aria-atomic="true"></span>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

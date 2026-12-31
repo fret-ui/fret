@@ -7,49 +7,9 @@ use fret_core::{
 
 use crate::{
     CellKey, RowKey, SelectionMode, SelectionOp, Table,
-    rows::{data_index, data_keys, row_topology},
+    cell_regions::CellOrder,
+    rows::{data_keys, row_topology},
 };
-
-// A rectangle stays in projected coordinates until an axis is about to change.
-// Snapshot only the two axes at that point, never their Cartesian product.
-#[derive(Debug)]
-enum Axes {
-    Projected {
-        rows: Range<usize>,
-        columns: Range<usize>,
-    },
-    Keys {
-        rows: HashSet<RowKey>,
-        columns: HashSet<RowKey>,
-    },
-}
-
-#[derive(Debug)]
-pub(crate) struct CellRegion {
-    axes: Axes,
-    excluded: HashSet<CellKey>,
-}
-
-// Counting a virtual selection should not drive the Cartesian iterator either.
-struct SelectedCells<'a, I> {
-    table: &'a Table,
-    pairs: I,
-    yielded: usize,
-}
-
-impl<'a, I: Iterator<Item = (&'a str, &'a str)>> Iterator for SelectedCells<'a, I> {
-    type Item = (&'a str, &'a str);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let pair = self.pairs.next()?;
-        self.yielded += 1;
-        Some(pair)
-    }
-
-    fn count(self) -> usize {
-        self.table.selected_cell_count() - self.yielded
-    }
-}
 
 /// Borrowed row selection with lazy membership resolved against the prepared table.
 #[derive(Clone, Copy, Debug)]
@@ -100,12 +60,14 @@ impl<'a> RowSelection<'a> {
 }
 
 impl Table {
+    /// Sets row and cell cardinality independently, clearing each model whose mode changes.
     pub fn set_selection_mode(&mut self, rows: SelectionMode, cells: SelectionMode) {
         if self.selected_rows.mode() != rows {
+            self.row_count_cache.take();
             self.selected_rows = SelectionCore::new(rows);
         }
         if self.selected_cells.mode() != cells {
-            self.cell_region = None;
+            self.cell_regions.clear();
             self.selected_cells = SelectionCore::new(cells);
         }
     }
@@ -118,6 +80,11 @@ impl Table {
     /// Resolves lazy membership against the prepared rows and their eligibility.
     pub fn row_selection_view(&self) -> RowSelection<'_> {
         RowSelection(self)
+    }
+
+    pub(crate) fn invalidate_row_eligibility(&mut self) {
+        self.row_count_cache.take();
+        self.cell_regions.invalidate_area();
     }
 
     fn row_selectable(&self, key: &str) -> bool {
@@ -146,6 +113,12 @@ impl Table {
 
     /// Counts selected data rows without enumerating a flat lazy selection.
     pub fn selected_row_count(&self) -> usize {
+        *self
+            .row_count_cache
+            .get_or_init(|| self.count_selectable_rows())
+    }
+
+    fn count_selectable_rows(&self) -> usize {
         let Some(exceptions) = self.selected_rows.exceptions() else {
             return self
                 .selected_rows
@@ -192,6 +165,7 @@ impl Table {
         if self.selected_rows.mode() != SelectionMode::Multiple {
             return false;
         }
+        self.row_count_cache.take();
         self.selected_rows.select_all_except();
         if self
             .selected_rows
@@ -252,146 +226,27 @@ impl Table {
         if !topology.eligibility(key).is_selectable() {
             return false;
         }
+        self.row_count_cache.take();
         self.selected_rows
             .select(seat, key, op, &topology, &mut self.row_selection_delta);
         self.row_selection_delta.clear();
         true
     }
 
+    /// Replaces the application's cell selection restrictions. Unknown keys are ignored.
+    /// Disabled cells are masked from existing selections until re-enabled. Mounted
+    /// rows and cells can independently restrict selection through their semantics.
+    pub fn set_disabled_cells(&mut self, cells: impl IntoIterator<Item = CellKey>) {
+        self.disabled_cells.clear();
+        self.disabled_cells.extend(cells.into_iter().filter(|key| {
+            self.raw.get(&key.row).is_some() && self.columns.get(&key.column).is_some()
+        }));
+    }
+
+    /// Tests selection by stable source keys, including cells outside the current window.
     pub fn cell_selected(&self, row: &str, column: &str) -> bool {
         self.cell_key(row, column)
             .is_some_and(|key| self.is_cell_selected(&key))
-    }
-
-    fn in_region(&self, key: &CellKey) -> bool {
-        match self.cell_region.as_ref().map(|region| &region.axes) {
-            None => false,
-            Some(Axes::Projected { rows, columns }) => {
-                self.data_index(&key.row).is_some_and(|i| rows.contains(&i))
-                    && self
-                        .column_view()
-                        .rank(&key.column)
-                        .is_some_and(|i| columns.contains(&i))
-            }
-            Some(Axes::Keys { rows, columns }) => {
-                rows.contains(&key.row) && columns.contains(&key.column)
-            }
-        }
-    }
-
-    fn region_eligible(&self, key: &CellKey) -> bool {
-        !self.disabled_rows.contains(&key.row) && !self.disabled_cells.contains(key)
-    }
-
-    pub(crate) fn is_cell_selected(&self, key: &CellKey) -> bool {
-        self.selected_cells.contains(key)
-            || (self.in_region(key)
-                && self.region_eligible(key)
-                && self
-                    .cell_region
-                    .as_ref()
-                    .is_some_and(|r| !r.excluded.contains(key)))
-    }
-
-    fn selected_cell_count(&self) -> usize {
-        let Some(region) = &self.cell_region else {
-            return self.selected_cells.len();
-        };
-        let (rows, width) = match &region.axes {
-            Axes::Projected { rows, columns } => {
-                let count = if self.group_column().is_none() {
-                    rows.len()
-                } else {
-                    data_keys(&self.projected_rows[rows.clone()]).count()
-                };
-                let disabled = self
-                    .disabled_rows
-                    .iter()
-                    .filter(|key| self.data_index(key).is_some_and(|i| rows.contains(&i)))
-                    .count();
-                (count - disabled, columns.len())
-            }
-            Axes::Keys { rows, columns } => (
-                rows.len() - rows.intersection(&self.disabled_rows).count(),
-                columns.len(),
-            ),
-        };
-        let blocked = region
-            .excluded
-            .union(&self.disabled_cells)
-            .filter(|key| !self.disabled_rows.contains(&key.row) && self.in_region(key))
-            .count();
-        let additions = self
-            .selected_cells
-            .iter()
-            .filter(|key| {
-                !self.in_region(key) || !self.region_eligible(key) || region.excluded.contains(key)
-            })
-            .count();
-        rows * width - blocked + additions
-    }
-
-    /// Lazily yields selected keys outside and inside the window, with bounded scratch space.
-    pub fn selected_cells(&self) -> impl Iterator<Item = (&str, &str)> {
-        let projected = self.cell_region.iter().flat_map(move |region| {
-            let (rows, columns, frozen) = match &region.axes {
-                Axes::Projected { rows, columns } => (rows.clone(), columns.clone(), None),
-                Axes::Keys { rows, columns } => (0..0, 0..0, Some((rows, columns))),
-            };
-            let view = self.column_view();
-            let current = data_keys(&self.projected_rows[rows])
-                .filter(|row| !self.disabled_rows.contains(*row))
-                .flat_map(move |row| view.keys(columns.clone()).map(move |column| (row, column)));
-            let retained = frozen.into_iter().flat_map(|(rows, columns)| {
-                rows.iter()
-                    .filter(|row| !self.disabled_rows.contains(*row))
-                    .flat_map(move |row| columns.iter().map(move |column| (row, column)))
-            });
-            current.chain(retained).filter(move |&(row, column)| {
-                if self.disabled_cells.is_empty()
-                    && region.excluded.is_empty()
-                    && self.selected_cells.is_empty()
-                {
-                    return true;
-                }
-                let key = CellKey {
-                    row: row.clone(),
-                    column: column.clone(),
-                };
-                !self.disabled_cells.contains(&key)
-                    && !region.excluded.contains(&key)
-                    && !self.selected_cells.contains(&key)
-            })
-        });
-        let pairs = self
-            .selected_cells
-            .iter()
-            .map(|key| (&key.row, &key.column))
-            .chain(projected)
-            .map(|(row, column)| (row.as_str(), column.as_str()));
-        SelectedCells {
-            table: self,
-            pairs,
-            yielded: 0,
-        }
-    }
-
-    pub(crate) fn freeze_cell_region(&mut self) {
-        if let Some(region) = &mut self.cell_region
-            && let Axes::Projected { rows, columns } = &region.axes
-        {
-            region.axes = Axes::Keys {
-                rows: data_keys(&self.projected_rows[rows.clone()])
-                    .cloned()
-                    .collect(),
-                columns: self
-                    .columns
-                    .view(self.engine.solved_columns())
-                    .keys(columns.clone())
-                    .cloned()
-                    .collect(),
-            };
-        }
     }
 
     fn select_region(&mut self, rows: Range<usize>, columns: Range<usize>) {
@@ -404,10 +259,7 @@ impl Table {
             &mut self.cell_selection_delta,
         );
         self.cell_selection_delta.clear();
-        self.cell_region = Some(CellRegion {
-            axes: Axes::Projected { rows, columns },
-            excluded: HashSet::new(),
-        });
+        self.cell_regions.replace(rows, columns);
     }
 
     fn cell_key(&self, row: &str, column: &str) -> Option<CellKey> {
@@ -441,7 +293,7 @@ impl Table {
         else {
             return false;
         };
-        if !eligible(key) {
+        if !eligible(key) || !self.cell_eligible(key) {
             return false;
         }
         if op == SelectionOp::Extend
@@ -466,17 +318,13 @@ impl Table {
             );
             return true;
         }
-        if op == SelectionOp::Toggle && self.in_region(key) && self.region_eligible(key) {
-            let selected = self.is_cell_selected(key);
+        if op == SelectionOp::Toggle
+            && self.selected_cells.mode() == SelectionMode::Multiple
+            && self.is_cell_selected(key)
+        {
             self.selected_cells
                 .remove(key, &mut self.cell_selection_delta);
-            if let Some(region) = &mut self.cell_region {
-                if selected {
-                    region.excluded.insert(key.clone());
-                } else {
-                    region.excluded.remove(key);
-                }
-            }
+            self.cell_regions.exclude(key, row_index, column_index);
             self.selected_cells.set_cursor(
                 seat,
                 SeatSelectionCursor {
@@ -486,7 +334,7 @@ impl Table {
             );
         } else {
             if op != SelectionOp::Toggle {
-                self.cell_region = None;
+                self.cell_regions.clear();
             }
             let topology = CellSelection {
                 keys: std::slice::from_ref(key),
@@ -511,71 +359,58 @@ impl Table {
         true
     }
 
+    /// Clears row and cell selections, seat cursors, and pending previews.
     pub fn clear_selection(&mut self) {
-        self.cell_region = None;
+        self.cell_regions.clear();
+        self.row_count_cache.take();
         self.selected_rows.clear(&mut self.row_selection_delta);
         self.selected_cells.clear(&mut self.cell_selection_delta);
         self.row_selection_delta.clear();
         self.cell_selection_delta.clear();
     }
 
-    pub(crate) fn selected_cell_candidates(&self) -> Vec<CellKey> {
-        let columns = self.column_view();
-        let position = |key: &CellKey| {
-            let row = self.data_index(&key.row)?;
-            Some((row, columns.rank(&key.column)?))
-        };
-        let mut keys: Vec<_> = self
-            .selected_cells
-            .iter()
-            .filter(|key| position(key).is_some())
-            .cloned()
-            .collect();
-        keys.sort_unstable_by_key(position);
-        keys
-    }
-
-    pub(crate) fn retain_selected_cells(&mut self, previous: &[CellKey]) {
-        if let Some(CellRegion {
-            axes: Axes::Keys { rows, columns },
-            excluded,
-        }) = &mut self.cell_region
-        {
-            rows.retain(|key| self.raw.get(key).is_some());
-            columns.retain(|key| self.columns.get(key).is_some());
-            excluded.retain(|key| rows.contains(&key.row) && columns.contains(&key.column));
-        }
+    pub(crate) fn retain_selected_cells(&mut self, previous: Option<CellOrder>) {
+        self.cell_regions.retain(&self.raw, &self.columns);
+        self.row_count_cache.take();
         self.disabled_rows.retain(|key| self.raw.get(key).is_some());
-        self.disabled_cells.retain(|key| {
+        let exists = |key: &CellKey| {
             self.raw.get(&key.row).is_some() && self.columns.get(&key.column).is_some()
-        });
-        let keys = self.selected_cell_candidates();
-        let (raw, view) = (&self.raw, self.engine.prepared());
-        let columns = self.columns.view(self.engine.solved_columns());
-        let eligibility = |key: &CellKey| {
-            use ItemEligibility as E;
-            if data_index(raw, view, &key.row).is_some() && columns.rank(&key.column).is_some() {
-                E::EXISTS | E::VISIBLE | E::SELECTABLE
-            } else if raw.get(&key.row).is_some() && self.columns.get(&key.column).is_some() {
-                E::EXISTS
-            } else {
-                E::empty()
-            }
         };
-        let previous = CellSelection {
-            keys: previous,
-            eligibility,
+        self.disabled_cells.retain(exists);
+        self.mounted_disabled_cells.retain(exists);
+        // SelectionCore owns explicit keys only. Resolve missing endpoints against
+        // the full union after pruning, including cells held solely by regions.
+        let topology = CellSelection {
+            keys: &[],
+            eligibility: |key: &CellKey| {
+                if exists(key) {
+                    ItemEligibility::EXISTS
+                } else {
+                    ItemEligibility::empty()
+                }
+            },
         };
-        let current = CellSelection {
-            keys: &keys,
-            eligibility,
-        };
+        let mut affected = Vec::new();
         self.selected_cells.retain_with_topology(
-            &previous,
-            &current,
+            &topology,
+            &topology,
             &mut self.cell_selection_delta,
-            |_, _| true,
+            |seat, _| {
+                affected.push(seat);
+                false
+            },
         );
+        for seat in affected {
+            let mut cursor = self.selected_cells.cursor(seat).unwrap().clone();
+            for endpoint in [&mut cursor.anchor, &mut cursor.range_head] {
+                if let Some(key) = endpoint
+                    && !exists(key)
+                {
+                    *endpoint = previous.as_ref().and_then(|order| order.nearest(self, key));
+                }
+            }
+            self.selected_cells.set_cursor(seat, cursor);
+        }
         self.cell_selection_delta.clear();
     }
 }
@@ -654,10 +489,10 @@ fn selecting_a_region_does_not_allocate_cell_vectors_or_deltas() {
     assert!(table.select_all_cells_for_seat(SeatId::PRIMARY, &first));
     assert!(table.select_cell("99", "999", true, false));
     assert_eq!(table.selected_cells.len(), 0);
-    assert_eq!(table.cell_selection_keys.capacity(), 0);
     assert_eq!(table.cell_selection_delta.added.capacity(), 0);
     assert_eq!(table.cell_selection_delta.removed.capacity(), 0);
-    assert_eq!(table.cell_region.unwrap().excluded.capacity(), 0);
+    table.cell_regions.assert_no_exclusion_storage();
+    assert_eq!(table.selected_cell_count(), 100_000);
 }
 
 #[cfg(test)]

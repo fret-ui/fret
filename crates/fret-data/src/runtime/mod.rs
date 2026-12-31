@@ -4,7 +4,9 @@ mod bundle;
 pub(crate) mod mount;
 mod vm;
 
-pub use bundle::{BundleError, EntryParameterError, FontAssetRef, FretBundle, ModArchive};
+pub use bundle::{
+    BundleError, EntryParameterError, FontAssetRef, FretBundle, ModArchive, MountLimitResource,
+};
 pub use fret_core::behaviors::PortalSpec;
 
 /// Binary envelope contract for hosts that cache images before mounting.
@@ -21,8 +23,8 @@ pub use fret_loader::schema::{AnchorPlacementKeyword, controller_keywords};
 pub(crate) use mount::ExternType;
 pub use mount::{
     AnchorPlacementOverrides, BundleAction, BundleEntryPort, BundleExtern, BundleMaterialBinding,
-    BundleMountOptions, HostThemePatch, LowerFault, LowerFaultKind, ModMount, MountedBundle,
-    UnseededExtern, VirtualViewportSummary,
+    BundleMountOptions, DEFAULT_MAX_MOUNT_NODES, HostThemePatch, LowerFault, LowerFaultKind,
+    MAX_CONFIGURABLE_MOUNT_NODES, ModMount, MountedBundle, UnseededExtern, VirtualViewportSummary,
 };
 pub(crate) use vm::is_portable_length;
 

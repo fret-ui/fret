@@ -23,7 +23,7 @@ pub(crate) fn pointer(
     })
 }
 
-fn pointer_id(kind: &str, id: u32) -> PointerId {
+pub(crate) fn pointer_id(kind: &str, id: u32) -> PointerId {
     match kind {
         "touch" => PointerId::Touch(id.into()),
         "pen" => PointerId::Pen(id.into()),

@@ -20,6 +20,7 @@ use crate::{
 pub struct RowPredicate(Arc<dyn Fn(&Row) -> bool + Send + Sync>);
 
 impl RowPredicate {
+    /// Wraps a shared predicate whose identity is preserved when cloned.
     pub fn new(predicate: impl Fn(&Row) -> bool + Send + Sync + 'static) -> Self {
         Self(Arc::new(predicate))
     }
@@ -42,31 +43,48 @@ impl PartialEq for RowPredicate {
 /// All configured filters must match. Missing cells compare as `UiValue::Null`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Filter {
+    /// Matches the specified cell value exactly.
     Equals {
+        /// Field to compare.
         column: ColumnKey,
+        /// Required value, including its type.
         value: UiValue,
     },
+    /// Matches a case-sensitive substring of a text cell.
     Contains {
+        /// Text field to search.
         column: ColumnKey,
+        /// Literal substring to find.
         text: RowKey,
     },
+    /// Matches a substring after Unicode lowercasing.
     ContainsInsensitive {
+        /// Text field to search.
         column: ColumnKey,
+        /// Substring to compare without case distinctions.
         text: RowKey,
     },
     /// Inclusive bounds. `None` leaves a side open. Non-finite bounds match nothing.
     NumberRange {
+        /// Numeric field to test.
         column: ColumnKey,
+        /// Smallest accepted value.
         min: Option<f64>,
+        /// Largest accepted value.
         max: Option<f64>,
     },
+    /// Matches any member of a set of cell values.
     OneOf {
+        /// Field to test for membership.
         column: ColumnKey,
+        /// Allowed values.
         values: HashSet<UiValue>,
     },
     /// A column-scoped predicate is omitted from that column's facet. `None` is global.
     Custom {
+        /// Field whose facets should ignore this filter, if any.
         column: Option<ColumnKey>,
+        /// Host test applied to the entire source record.
         predicate: RowPredicate,
     },
 }
@@ -141,6 +159,7 @@ fn exact_key(value: &UiValue) -> Option<TypedValueKey> {
     }
 }
 
+/// Distribution and numeric extent of a field under the other filters.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ColumnFacets {
     /// Distinct values and counts in source order of first occurrence.
@@ -152,10 +171,15 @@ pub struct ColumnFacets {
 /// `Count` counts matching records. The other operations use finite numeric cells only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Aggregation {
+    /// Total of finite values.
     Sum,
+    /// Arithmetic mean of finite values.
     Avg,
+    /// Smallest finite value.
     Min,
+    /// Largest finite value.
     Max,
+    /// Number of matching records, regardless of cell type.
     Count,
 }
 

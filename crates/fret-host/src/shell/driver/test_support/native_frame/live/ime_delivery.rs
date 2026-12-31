@@ -376,6 +376,8 @@ fn stale_native_queue(events: &dyn ActiveEventLoop, proxy: &HostEventProxy) {
 }
 
 pub(super) fn run(events: &dyn ActiveEventLoop, proxy: &HostEventProxy) {
+    #[cfg(target_os = "linux")]
+    Driver::<()>::native_empty_delete_batches(events, proxy);
     #[cfg(target_os = "macos")]
     stale_native_queue(events, proxy);
     {

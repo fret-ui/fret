@@ -17,7 +17,7 @@ static NEXT_NATIVE_MENU_REVISION: AtomicU64 = AtomicU64::new(1);
 pub use fret_core::ActionId as CommandId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct NativeMenuRevision(u64);
+pub struct NativeMenuRevision(pub(super) u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuSyncUpdate {
@@ -40,6 +40,15 @@ pub enum MenuProviderEvent {
         surface: MenuSurfaceId,
         revision: NativeMenuRevision,
     },
+}
+
+impl MenuProviderEvent {
+    pub(super) fn revision(&self) -> NativeMenuRevision {
+        match self {
+            Self::Activated(activation) => activation.revision(),
+            Self::Dismissed { revision, .. } => *revision,
+        }
+    }
 }
 
 impl MenuActivation {
@@ -82,8 +91,11 @@ pub trait NativeMenuProvider: Debug {
             .map(MenuProviderEvent::Activated)
             .collect()
     }
-    fn drain_events_for(&mut self, _revisions: &[NativeMenuRevision]) -> Vec<MenuProviderEvent> {
+    fn drain_events_for(&mut self, revisions: &[NativeMenuRevision]) -> Vec<MenuProviderEvent> {
         self.drain_events()
+            .into_iter()
+            .filter(|event| revisions.contains(&event.revision()))
+            .collect()
     }
 }
 
@@ -391,11 +403,7 @@ impl NativeMenuProvider for RecordingMenuProvider {
         let mut selected = Vec::new();
         let mut retained = VecDeque::new();
         for event in queue.events.drain(..) {
-            let revision = match &event {
-                MenuProviderEvent::Activated(activation) => activation.revision(),
-                MenuProviderEvent::Dismissed { revision, .. } => *revision,
-            };
-            if revisions.contains(&revision) {
+            if revisions.contains(&event.revision()) {
                 selected.push(event);
             } else {
                 retained.push_back(event);

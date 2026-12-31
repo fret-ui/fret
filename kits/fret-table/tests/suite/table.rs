@@ -1819,3 +1819,284 @@ fn lazy_selection_count_matches_iteration_before_projection_refresh() {
         );
     }
 }
+
+#[test]
+fn overlapping_cell_previews_and_commits_keep_unique_keys_across_axis_changes() {
+    let mut table = Table::new(["x", "y", "z"].map(|key| ColumnDef::new(key, 40.)).into()).unwrap();
+    table
+        .set_rows(["a", "b", "c"].map(Row::new).into())
+        .unwrap();
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    let rect = |start, end| TableMarquee {
+        target: MarqueeTarget::Cells,
+        start,
+        end,
+    };
+    let check = |table: &Table, expected: &[(&str, &str)]| {
+        let mut actual = table.selected_cells().collect::<Vec<_>>();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+        assert_eq!(table.selected_cell_count(), expected.len());
+        let mut iter = table.selected_cells();
+        iter.next();
+        assert_eq!(iter.count(), expected.len().saturating_sub(1));
+        for row in ["a", "b", "c"] {
+            for column in ["x", "y", "z"] {
+                assert_eq!(
+                    table.cell_selected(row, column),
+                    expected.contains(&(row, column))
+                );
+            }
+        }
+    };
+    let first = rect([0., 0.], [80., 48.]);
+    let second = rect([120., 72.], [40., 24.]);
+    assert!(table.select_cell("b", "y", false, false));
+    table.preview_marquee(SeatId(1), first);
+    table.preview_marquee(SeatId(2), second);
+    check(
+        &table,
+        &[
+            ("a", "x"),
+            ("a", "y"),
+            ("b", "x"),
+            ("b", "y"),
+            ("b", "z"),
+            ("c", "y"),
+            ("c", "z"),
+        ],
+    );
+    table.finish_marquee(SeatId(1), first.target);
+    assert!(table.select_cell("b", "y", false, true));
+    check(
+        &table,
+        &[
+            ("a", "x"),
+            ("a", "y"),
+            ("b", "x"),
+            ("b", "z"),
+            ("c", "y"),
+            ("c", "z"),
+        ],
+    );
+    table.set_filters(vec![Filter::Custom {
+        column: None,
+        predicate: RowPredicate::new(|r| r.key != "a"),
+    }]);
+    table.row_order();
+    table.set_column_visible("z", false);
+    check(
+        &table,
+        &[
+            ("a", "x"),
+            ("a", "y"),
+            ("b", "x"),
+            ("b", "z"),
+            ("c", "y"),
+            ("c", "z"),
+        ],
+    );
+    table.cancel_marquee(SeatId(2), second.target);
+    check(&table, &[("a", "x"), ("a", "y"), ("b", "x")]);
+    table.select_marquee(first, true);
+    check(
+        &table,
+        &[
+            ("a", "x"),
+            ("a", "y"),
+            ("b", "x"),
+            ("b", "y"),
+            ("c", "x"),
+            ("c", "y"),
+        ],
+    );
+    table.set_rows(["a", "c"].map(Row::new).into()).unwrap();
+    table.set_columns(vec![ColumnDef::new("x", 40.)]).unwrap();
+    check(&table, &[("a", "x"), ("c", "x")]);
+    table.clear_selection();
+    check(&table, &[]);
+}
+
+#[test]
+fn fragmented_additive_marquees_match_an_eager_oracle_through_compaction_and_sort() {
+    let keys: Vec<_> = (0..32).map(|i| i.to_string()).collect();
+    let mut table = Table::new(
+        keys.iter()
+            .map(|k| ColumnDef::new(k.as_str(), 40.))
+            .collect(),
+    )
+    .unwrap();
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    table
+        .set_rows(
+            keys.iter()
+                .enumerate()
+                .map(|(i, k)| record(k, &[("rank", UiValue::I64(i as i64))]))
+                .collect(),
+        )
+        .unwrap();
+    let mut expected = HashSet::new();
+    for i in 0..70 {
+        if i == 36 {
+            table.set_sort(vec![SortColumn {
+                column: "rank".into(),
+                direction: SortDirection::Descending,
+            }]);
+            table.row_order();
+        }
+        let row_key = |y: usize| keys[if i < 36 { y } else { 31 - y }].as_str();
+        let x = (i * 7) % 29;
+        let y = (i * 13) % 28;
+        let width = i % 3 + 1;
+        let height = i % 4 + 1;
+        table.select_marquee(
+            TableMarquee {
+                target: MarqueeTarget::Cells,
+                start: [x as f64 * 40., y as f64 * 24.],
+                end: [(x + width) as f64 * 40., (y + height) as f64 * 24.],
+            },
+            true,
+        );
+        for row in y..y + height {
+            for column in &keys[x..x + width] {
+                expected.insert((row_key(row), column.as_str()));
+            }
+        }
+        if i % 3 == 0 {
+            assert!(table.select_cell(row_key(y), &keys[x], false, true));
+            expected.remove(&(row_key(y), keys[x].as_str()));
+        }
+        let actual = table.selected_cells().collect::<Vec<_>>();
+        assert_eq!(actual.len(), expected.len(), "commit {i}");
+        assert_eq!(table.selected_cell_count(), expected.len(), "commit {i}");
+        assert_eq!(actual.into_iter().collect::<HashSet<_>>(), expected);
+    }
+}
+
+#[test]
+fn grouped_drag_skips_headers_and_keeps_the_frozen_preview_when_collapsed() {
+    let mut table = Table::new(vec![ColumnDef::new("category", 40.)]).unwrap();
+    table
+        .set_rows(
+            ["a", "b", "c"]
+                .map(|key| {
+                    record(
+                        key,
+                        &[("category", text(if key == "a" { "one" } else { "two" }))],
+                    )
+                })
+                .into(),
+        )
+        .unwrap();
+    table.set_group_by(Some("category".into()));
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    let group = table.row_order()[0].key.clone();
+    let drag = TableMarquee {
+        target: MarqueeTarget::Cells,
+        start: [0., 0.],
+        end: [40., 120.],
+    };
+    table.preview_marquee(SeatId(1), drag);
+    assert_eq!(table.selected_cell_count(), 3);
+    assert!(table.set_expanded(group, false));
+    table.preview_marquee(SeatId(2), drag);
+    assert_eq!(table.selected_cell_count(), 3);
+    assert!(table.cell_selected("a", "category"));
+    table.cancel_marquee(SeatId(1), drag.target);
+    assert_eq!(table.selected_cell_count(), 2);
+    assert!(!table.cell_selected("a", "category"));
+}
+
+#[test]
+fn disabled_cells_mask_both_explicit_and_virtual_selections() {
+    use fret_table::CellKey;
+    let mut table = Table::new(["x", "y"].map(|key| ColumnDef::new(key, 40.)).into()).unwrap();
+    table.set_rows(["a", "b"].map(Row::new).into()).unwrap();
+    let key = CellKey {
+        row: "a".into(),
+        column: "x".into(),
+    };
+    let drag = TableMarquee {
+        target: MarqueeTarget::Cells,
+        start: [0., 0.],
+        end: [80., 48.],
+    };
+    table.set_disabled_cells([key.clone()]);
+    assert!(!table.select_cell("a", "x", false, false));
+    assert!(table.select_marquee(drag, false));
+    assert_eq!(table.selected_cells().collect::<Vec<_>>(), [("a", "y")]);
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    table.set_disabled_cells([]);
+    assert!(table.select_cell("a", "x", false, false));
+    assert!(table.select_marquee(drag, true));
+    assert_eq!(table.selected_cell_count(), 4);
+    table.set_disabled_cells([key.clone()]);
+    assert_eq!(table.selected_cell_count(), 3);
+    assert!(!table.is_cell_selected(&key));
+    assert!(table.set_column_visible("y", false));
+    table.preview_marquee(SeatId(2), drag);
+    assert_eq!(table.selected_cell_count(), 3);
+    assert_eq!(table.selected_cells().collect::<HashSet<_>>().len(), 3);
+    table.set_disabled_cells([]);
+    assert!(table.is_cell_selected(&key));
+    assert_eq!(table.selected_cell_count(), 4);
+    table.cancel_marquee(SeatId(2), drag.target);
+    assert_eq!(table.selected_cell_count(), 4);
+}
+
+#[test]
+fn replacing_a_marquee_discards_every_seats_preview() {
+    let mut table = Table::new(vec![ColumnDef::new("x", 40.)]).unwrap();
+    table
+        .set_rows(["a", "b", "c"].map(Row::new).into())
+        .unwrap();
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    let drag = |y| TableMarquee {
+        target: MarqueeTarget::Cells,
+        start: [0., y],
+        end: [40., y + 24.],
+    };
+    table.preview_marquee(SeatId(1), drag(0.));
+    table.preview_marquee(SeatId(2), drag(24.));
+    assert_eq!(table.selected_cell_count(), 2);
+    assert!(table.select_marquee(drag(48.), false));
+    table.finish_marquee(SeatId(1), MarqueeTarget::Cells);
+    table.cancel_marquee(SeatId(2), MarqueeTarget::Cells);
+    let pairs = table.selected_cells().collect::<Vec<_>>();
+    assert_eq!(pairs.len(), table.selected_cell_count());
+    assert_eq!(pairs, [("c", "x")]);
+}
+
+#[test]
+fn deleting_an_explicit_cell_anchor_reanchors_into_the_surviving_region() {
+    for delete_row in [true, false] {
+        let column = |key: &str| ColumnDef::new(key, 40.);
+        let mut table = Table::new(["x", "y", "z"].map(column).into()).unwrap();
+        table
+            .set_rows(["a", "b", "c"].map(Row::new).into())
+            .unwrap();
+        table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+        // The cursor belongs to an explicit addition just before the region.
+        assert!(table.select_marquee(
+            TableMarquee {
+                target: MarqueeTarget::Cells,
+                start: [40., 24.],
+                end: [120., 72.],
+            },
+            false
+        ));
+        if delete_row {
+            assert!(table.select_cell("a", "z", false, true));
+            table.set_rows(["b", "c"].map(Row::new).into()).unwrap();
+        } else {
+            assert!(table.select_cell("b", "x", false, true));
+            table.set_columns(["y", "z"].map(column).into()).unwrap();
+        }
+        let anchor = table.cell_selection_anchor(SeatId::PRIMARY).unwrap();
+        assert_eq!((anchor.row.as_str(), anchor.column.as_str()), ("b", "y"));
+        assert!(table.select_cell("c", "z", true, false));
+        let pairs = table.selected_cells().collect::<Vec<_>>();
+        assert_eq!(pairs.len(), table.selected_cell_count());
+        assert_eq!(pairs, [("b", "y"), ("b", "z"), ("c", "y"), ("c", "z")]);
+    }
+}

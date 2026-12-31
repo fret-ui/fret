@@ -341,6 +341,130 @@ fn undocked_close_covers_live_keep_release_and_pending_tabs_per_window() {
     assert!(session.surface_mut(unopened).is_some());
 }
 
+#[cfg(all(
+    target_os = "macos",
+    any(feature = "backend-wgpu", feature = "backend-cpu")
+))]
+#[test]
+fn macos_menu_wakes_only_its_quiet_on_dirty_owner_even_when_hidden() {
+    use crate::session::{PaneScheduling, SurfaceCoordinates};
+    struct App {
+        menu: crate::services::NativeMenuBridge,
+        delivered: Vec<(SurfaceId, fret_core::ActionId)>,
+        refreshed: Vec<SurfaceId>,
+    }
+    impl HostApp for App {
+        fn refresh_native_menu(&mut self, id: SurfaceId, _: &mut HostedSurface) {
+            self.refreshed.push(id);
+        }
+        fn pane_scheduling(&self, _: SurfaceId) -> PaneScheduling {
+            PaneScheduling::OnDirty
+        }
+        fn on_native_menu(&mut self, id: SurfaceId, _: &mut HostedSurface) {
+            self.delivered.extend(
+                self.menu
+                    .poll_activations()
+                    .into_iter()
+                    .map(|action| (id, action)),
+            );
+        }
+    }
+    for owner in [DOCUMENT, INACTIVE] {
+        let mut session = HostSession::new_with_fonts(
+            Default::default(),
+            surface(),
+            crate::FontPolicy::BundledOnly,
+        );
+        layout(&mut session);
+        let menu = session
+            .macos_menus
+            .get_or_insert_default()
+            .queue_test_bar(owner);
+        let mut driver = Driver::new(
+            session,
+            App {
+                menu,
+                delivered: Vec::new(),
+                refreshed: Vec::new(),
+            },
+        );
+        let frame = |driver: &mut Driver<App>| {
+            let mut prepared = Vec::new();
+            driver
+                .session
+                .step_dock_frame_inner(
+                    &mut driver.app,
+                    SurfaceCoordinates::new([800, 600], 1., 1.),
+                    Instant::now(),
+                    0.,
+                    |_, id, _, _, _| {
+                        prepared.push(id);
+                        Ok(Default::default())
+                    },
+                )
+                .unwrap();
+            prepared
+        };
+        assert!(frame(&mut driver).contains(&DOCUMENT));
+        assert!(frame(&mut driver).is_empty());
+        driver.proxy_wake_up(&NoWindows);
+        assert_eq!(driver.app.delivered, [(owner, fret_core::ActionId(1))]);
+        assert_eq!(
+            frame(&mut driver),
+            if owner == DOCUMENT {
+                vec![owner]
+            } else {
+                vec![]
+            }
+        );
+        driver.proxy_wake_up(&NoWindows);
+        assert!(frame(&mut driver).is_empty());
+        assert_eq!(driver.app.delivered.len(), 1);
+        driver
+            .command(&NoWindows, HostCommand::Redraw(INACTIVE))
+            .unwrap();
+        assert_eq!(
+            driver.app.refreshed,
+            if owner == INACTIVE {
+                vec![INACTIVE]
+            } else {
+                vec![]
+            }
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_menu_quit_honors_unsaved_document_veto() {
+    struct Unsaved(bool);
+    impl HostApp for Unsaved {
+        fn on_close(&mut self, plan: &ClosePlan, reason: CloseReason) -> CloseDecision {
+            assert_eq!(plan.window(), PRIMARY);
+            assert_eq!(reason, CloseReason::SessionExit);
+            assert!(plan.surfaces().contains(&DOCUMENT));
+            self.0 = true;
+            CloseDecision::Cancel
+        }
+    }
+    let mut session = HostSession::new_with_fonts(
+        HostConfig::default(),
+        surface(),
+        crate::FontPolicy::BundledOnly,
+    );
+    layout(&mut session);
+    let mut driver = Driver::new(session, Unsaved(false));
+    let menus = crate::services::MacOsMenus::with_queued_quit();
+    let (_, Some(HostCommand::Exit)) = menus.pump() else {
+        panic!("missing native quit")
+    };
+    // Supply the live window list directly in this WindowServer-free fixture.
+    driver.begin_exit_vote(&NoWindows, vec![PRIMARY]);
+    assert!(driver.app.0);
+    assert!(!driver.session.exiting && driver.session.exit_pending.is_none());
+    assert!(driver.session.surface(DOCUMENT).is_some());
+}
+
 #[test]
 fn adopted_window_close_preserves_its_approval_across_exit_decisions() {
     struct App(CloseDecision);
@@ -1596,4 +1720,138 @@ impl Driver<()> {
         assert!(driver.session.surfaces.contains_key(&FLOATING));
         assert!(!driver.session.windows[&PRIMARY].retiring);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_menu_proxy_wakes_during_tracking_never_reenter_the_handler() {
+    use fret_platform_macos::MacOsPopup;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    };
+    use winit::event_loop::{EventLoopProxy, EventLoopProxyProvider};
+    #[derive(Default, Debug)]
+    struct Signals(AtomicUsize);
+    impl EventLoopProxyProvider for Signals {
+        fn wake_up(&self) {
+            self.0.fetch_add(1, Relaxed);
+        }
+    }
+    struct App {
+        bridge: crate::services::NativeMenuBridge,
+        proxy: EventLoopProxy,
+        dismissed: usize,
+    }
+    impl HostApp for App {
+        fn on_native_menu(&mut self, id: SurfaceId, _: &mut HostedSurface) {
+            assert_eq!(id, INACTIVE);
+            assert!(MacOsPopup::tracking_deferred());
+            self.proxy.wake_up(); // Another proxy signal while the driver is borrowed.
+            assert!(self.bridge.poll_selections().is_empty());
+            self.dismissed += usize::from(self.bridge.take_context_dismissed());
+        }
+    }
+    let signals = Arc::new(Signals::default());
+    let proxy = EventLoopProxy::new(signals.clone());
+    let mut host = HostSession::new_with_fonts(
+        Default::default(),
+        surface(),
+        crate::FontPolicy::BundledOnly,
+    );
+    layout(&mut host);
+    let (bridge, track) = host
+        .macos_menus
+        .get_or_insert_default()
+        .test_popup(INACTIVE);
+    let mut driver = Driver::new(
+        host,
+        App {
+            bridge,
+            proxy: proxy.clone(),
+            dismissed: 0,
+        },
+    );
+
+    {
+        let _scope = MacOsPopup::defer_tracking();
+        driver.session.macos_menus.as_ref().unwrap().schedule();
+        proxy.wake_up();
+        assert!(driver.app.bridge.has_active_context_menu());
+    }
+    // A nested tracking loop can dispatch a proxy turn before the menu closes.
+    // A signal posted by the handler itself must wait for a separate turn.
+    let turn = |driver: &mut Driver<App>, expected| {
+        assert_eq!(signals.0.swap(0, Relaxed), expected);
+        assert!(!MacOsPopup::tracking_deferred());
+        driver.proxy_wake_up(&NoWindows);
+        assert!(!MacOsPopup::tracking_deferred());
+    };
+    track(&mut || {
+        proxy.wake_up();
+        turn(&mut driver, 2);
+        assert!(driver.app.bridge.has_active_context_menu());
+        assert_eq!(driver.app.dismissed, 0);
+    });
+    proxy.wake_up();
+    turn(&mut driver, 1);
+    turn(&mut driver, 1);
+    assert_eq!(signals.0.load(Relaxed), 0);
+    assert_eq!(driver.app.dismissed, 1);
+    assert!(!driver.app.bridge.has_active_context_menu());
+}
+
+#[cfg(all(target_os = "macos", panic = "abort", feature = "native-ime-replay"))]
+#[test]
+#[ignore = "requires WindowServer and the main-thread test harness"]
+fn macos_menu_dispatches_hidden_actions_and_routes_quit_through_the_live_exit_vote() {
+    use crate::services::{MacOsMenus, NativeMenuBridge};
+    #[derive(Default)]
+    struct App {
+        menu: NativeMenuBridge,
+        actions: Vec<SurfaceId>,
+        vetoes: usize,
+    }
+    impl HostApp for App {
+        fn on_native_menu(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
+            assert_eq!(id, INACTIVE);
+            for action in self.menu.poll_activations() {
+                ui.tree.emit_trigger(
+                    ui.root,
+                    action,
+                    None,
+                    fret_core::ChangeSource::Mouse,
+                    fret_core::SeatId::PRIMARY,
+                );
+            }
+        }
+        fn unhandled_action(&mut self, id: SurfaceId, _: fret_core::UiAction) {
+            self.actions.push(id);
+        }
+        fn on_close(&mut self, plan: &ClosePlan, reason: CloseReason) -> CloseDecision {
+            assert_eq!(reason, CloseReason::SessionExit);
+            assert!(plan.surfaces().contains(&INACTIVE));
+            self.vetoes += 1;
+            CloseDecision::Cancel
+        }
+    }
+    let events = winit::platform::macos::EventLoop::new(&Default::default()).unwrap();
+    let target = events.window_target();
+    let (proxy, _receiver) = crate::session::HostEventProxy::channel(target.create_proxy());
+    let mut session = Driver::<App>::native_test_session(surface());
+    layout(&mut session);
+    let mut driver = Driver::open_native_test_window(session, App::default(), target, &proxy);
+    driver.app.menu = driver
+        .session
+        .macos_menus
+        .get_or_insert_default()
+        .queue_test_bar(INACTIVE);
+    driver.proxy_wake_up(target);
+    assert_eq!(driver.app.actions, [INACTIVE]);
+    assert_ne!(driver.session.windows[&PRIMARY].active, Some(INACTIVE));
+    driver.session.macos_menus = Some(MacOsMenus::with_queued_quit());
+    driver.proxy_wake_up(target);
+    assert_eq!(driver.app.vetoes, 1);
+    assert!(!driver.session.exiting && driver.session.exit_pending.is_none());
+    assert!(driver.session.surface(INACTIVE).is_some());
 }

@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+keywords = ["fret", "ui", "controls", "widgets", "retained-mode"]
+categories = ["gui", "game-development"]
 description = "Skin-agnostic retained control protocol and headless controls for Fret."
 exclude = ["/tests/"]
 

@@ -488,6 +488,23 @@ struct PendingDiscard {
     epoch: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StoreSyncMark {
+    id: fret_data::store::StoreId,
+    value_revision: u64,
+    keyed_table_epoch: u64,
+}
+
+impl StoreSyncMark {
+    fn capture(store: &DataStore) -> Self {
+        Self {
+            id: store.id(),
+            value_revision: store.value_revision(),
+            keyed_table_epoch: store.keyed_table_epoch(),
+        }
+    }
+}
+
 records! {
     /// Logical surface state survives a window move. GPU pass state belongs to the native window.
     #[derive(Debug)]
@@ -506,6 +523,8 @@ records! {
         #[cfg(feature = "external-driver")]
         driver_time: Option<automation::DriverTime>,
         pending_environment: Option<environment::NativeSurfaceEnvironment>,
+        synced_store: Option<StoreSyncMark>,
+        layout_scroll_revision: u64,
         window_environment: Option<environment::AppliedWindowEnvironment>,
         completed_frame_epoch: u64,
         published_actions: Vec<PublishedAction>,
@@ -557,6 +576,8 @@ impl HostedSurface {
         self.active_touches.clear();
         self.accessibility_scroll = Default::default();
         self.pending_environment = None;
+        self.synced_store = None;
+        self.layout_scroll_revision = 0;
         self.window_environment = None;
         self.published_actions.clear();
         self.delivered_edits = EditLeases::default();
@@ -686,6 +707,8 @@ impl HostedSurface {
                 #[cfg(feature = "external-driver")]
                 driver_time: None,
                 pending_environment: None,
+                synced_store: None,
+                layout_scroll_revision: 0,
                 window_environment: None,
                 completed_frame_epoch: 0,
                 published_actions: Vec::new(),
@@ -1056,7 +1079,9 @@ impl HostedSurface {
             &mut context,
             AppLayout::solve,
             AppLayout::feedback,
-        )
+        )?;
+        self.layout_scroll_revision = self.tree.scroll_revision();
+        Ok(())
     }
 
     /// Enable coarse source annotations on subsequent GPU captures.
@@ -1409,6 +1434,7 @@ impl HostedSurface {
             },
         )?;
         drop(phase);
+        self.layout_scroll_revision = self.tree.scroll_revision();
         #[cfg(feature = "devtools")]
         if let Some((layout, paint)) = layout_started.zip(paint_started) {
             self.inspector.record_paint(
@@ -1942,6 +1968,14 @@ pub trait HostApp {
     /// Transfers session-owned platform providers into the application before startup.
     fn install_platform_services(&mut self, _services: crate::services::PlatformServices) {}
 
+    /// Refresh a native menu projection when an explicit redraw targets a hidden
+    /// owner. The owner may have a new command context without a paint pass.
+    fn refresh_native_menu(&mut self, _surface: SurfaceId, _ui: &mut HostedSurface) {}
+
+    /// Poll the owning surface's native menu bridge on a platform wake, including
+    /// inactive dock tabs. Pending actions settle immediately, outside painting.
+    fn on_native_menu(&mut self, _surface: SurfaceId, _ui: &mut HostedSurface) {}
+
     /// Observes window-level preferences before preparing the primary dock layout.
     fn dock_environment(&mut self, _preferences: &HostEnvironment) {}
 
@@ -2278,6 +2312,8 @@ records! {
         dock: Option<Box<DockContainer>>, drag: MouseDrag, driver: HostSessionDriver,
         gamepads: Option<(SurfaceId, Box<crate::gamepad::NativeGamepadBackend>)>,
         platform_services: Option<Box<crate::services::PlatformServices>>,
+        #[cfg(target_os = "macos")]
+        macos_menus: Option<crate::services::MacOsMenus>,
         pointer_lock: window::PointerLock,
         monitor_work_areas: docking::native_dock::MonitorWorkAreas,
         modal_lock_window_id: Option<HostWindowId>,
@@ -2327,6 +2363,16 @@ impl std::fmt::Debug for HostSession {
 type Surfaces = HashMap<SurfaceId, (Box<HostedSurface>, KeepLifecycle)>;
 
 impl HostSession {
+    /// Opt this session into the global AppKit menu. Install the returned provider
+    /// on the window's menu bridge before `run`. Rebinding retires its old provider.
+    #[cfg(target_os = "macos")]
+    pub fn macos_menu_provider(
+        &mut self,
+        window: HostWindowId,
+    ) -> crate::services::MacOsMenuProvider {
+        self.macos_menus.get_or_insert_default().provider(window)
+    }
+
     /// Attaches application-supplied platform providers to this session.
     #[must_use]
     pub fn with_platform_services(mut self, services: crate::services::PlatformServices) -> Self {
@@ -2672,6 +2718,8 @@ impl HostSession {
                 monitor_work_areas: Default::default(),
                 drag: MouseDrag::default(), driver: HostSessionDriver::default(), gamepads: None,
                 platform_services: None,
+                #[cfg(target_os = "macos")]
+                macos_menus: None,
                 pointer_lock: Default::default(),
                 documents: Vec::new(), tab_owners: HashMap::new(), next_close: 0, deferred_pane_close: HashMap::new(),
                 clipboard: ClipboardService::default(),

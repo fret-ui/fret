@@ -36,7 +36,9 @@ fn fraction_digits(options: &FluentNumberOptions) -> (usize, Option<usize>) {
 /// [`FluentValue::Custom`] to this type using `as_any().downcast_ref()`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FluentInteger {
+    /// Exact signed value before any formatting or rounding.
     pub value: i64,
+    /// Formatting options applied by Fluent's `NUMBER` function.
     pub options: FluentNumberOptions,
 }
 
@@ -66,7 +68,9 @@ impl FluentInteger {
 /// [`FluentValue::Custom`] to this type using `as_any().downcast_ref()`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FluentUnsignedInteger {
+    /// Exact unsigned value before any formatting or rounding.
     pub value: u64,
+    /// Formatting options applied by Fluent's `NUMBER` function.
     pub options: FluentNumberOptions,
 }
 

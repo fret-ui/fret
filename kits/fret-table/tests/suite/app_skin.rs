@@ -1220,7 +1220,7 @@ fn compound_table_sort_button_owns_focus_and_all_activation_paths_across_remount
 #[test]
 fn compound_viewport_inherits_density_and_restores_scaled_grip_width() {
     for (root, viewport, height) in [
-        ("", "", 40.),
+        ("", "", 36.),
         ("row_height: 56", "", 56.),
         ("row_height: 56", "row_height: 48dp", 48.),
     ] {
@@ -1232,7 +1232,7 @@ fn compound_viewport_inherits_density_and_restores_scaled_grip_width() {
         );
         pump_tables(&mut ui, &mut tables);
         let h = tables.get(id).unwrap().table.row_height();
-        assert!(h >= height && h > 40., "{h}");
+        assert!(h >= height && h > 36., "{h}");
         if !root.is_empty() {
             continue;
         }

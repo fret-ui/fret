@@ -95,6 +95,7 @@ struct Handler {
 }
 
 pub(super) struct RowEvents {
+    frames: Vec<usize>,
     entering: Vec<Site>,
     sites: BTreeMap<usize, Vec<Handler>>,
 }
@@ -1708,20 +1709,21 @@ impl MountedBundle {
     pub(super) fn remove_row_events(
         &mut self,
         removed: &[usize],
+        frames: impl Iterator<Item = usize>,
         tree: &mut UiTree,
         store: &mut DataStore,
     ) {
-        let Some(scope) = self
-            .bundle
-            .lifecycle
-            .events
-            .event_scope
-            .as_ref()
-            .filter(|s| s.has_handlers)
-        else {
+        let Some(scope) = &self.bundle.lifecycle.events.event_scope else {
             return;
         };
-        let cleared = &mut self.bundle.lifecycle.events.retired_frames;
+        scope.image.update_snapshot(|snapshot| {
+            for frame in frames {
+                // Registrations without cold handlers start with an empty snapshot.
+                if let Some(slot) = snapshot.frames.get_mut(frame) {
+                    *slot = Frame::default();
+                }
+            }
+        });
         for &id in removed {
             while let Some(index) = self
                 .bundle
@@ -1732,7 +1734,7 @@ impl MountedBundle {
                 .and_then(|slots| slots.pop())
             {
                 let last = self.bundle.lifecycle.events.event_sites.len() - 1;
-                let site = self.bundle.lifecycle.events.event_sites.swap_remove(index);
+                self.bundle.lifecycle.events.event_sites.swap_remove(index);
                 if let Some(moved) = self.bundle.lifecycle.events.event_sites.get(index)
                     && let Some(slots) = self
                         .bundle
@@ -1745,18 +1747,8 @@ impl MountedBundle {
                     *slot = index;
                 }
                 store.retire_node_events(tree, self.bundle.nodes[id].node);
-                cleared.push(site.frame);
             }
             self.bundle.lifecycle.events.event_positions.remove(&id);
-        }
-        if !cleared.is_empty() {
-            scope.image.update_snapshot(|snapshot| {
-                for index in cleared.drain(..) {
-                    if let Some(frame) = snapshot.frames.get_mut(index) {
-                        *frame = Frame::default();
-                    }
-                }
-            });
         }
     }
 
@@ -1769,6 +1761,7 @@ impl MountedBundle {
         frames: &[usize],
     ) -> Result<Option<RowEvents>, BundleError> {
         let mut result = RowEvents {
+            frames: frames.to_vec(),
             entering: Vec::new(),
             sites: BTreeMap::new(),
         };
@@ -1809,6 +1802,7 @@ impl MountedBundle {
 
     pub(super) fn prepare_row_events(
         &mut self,
+        prefix: usize,
         nodes: &[usize],
         frames: &[usize],
     ) -> Result<RowEvents, BundleError> {
@@ -1826,36 +1820,45 @@ impl MountedBundle {
                 *parent = *nodes.get(*parent).ok_or(rom::INVALID)?;
             }
         }
-        Ok(RowEvents { entering, sites })
+        Ok(RowEvents {
+            frames: frames[prefix..].to_vec(),
+            entering,
+            sites,
+        })
     }
 
     pub(super) fn add_row_events(
         &mut self,
-        RowEvents { entering, sites }: RowEvents,
+        RowEvents {
+            frames,
+            entering,
+            sites,
+        }: RowEvents,
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> Result<(), BundleError> {
-        if entering.is_empty() {
-            return Ok(());
-        }
-        let scope = self
-            .bundle
-            .lifecycle
-            .events
-            .event_scope
-            .as_ref()
-            .ok_or(rom::INVALID)?;
+        let Some(scope) = &self.bundle.lifecycle.events.event_scope else {
+            return if entering.is_empty() {
+                Ok(())
+            } else {
+                Err(rom::INVALID.into())
+            };
+        };
         scope.image.update_snapshot(|snapshot| {
             if snapshot.frames.len() < self.bundle.instances.len() {
                 snapshot
                     .frames
                     .resize_with(self.bundle.instances.len(), Frame::default);
             }
-            for site in &entering {
-                snapshot.frames[site.frame] =
-                    Frame::from_instance(self, site.frame, &self.bundle.instances[site.frame]);
+            // A handler may read arguments forwarded through any ancestor in this row.
+            for index in frames {
+                snapshot.frames[index] =
+                    Frame::from_instance(self, index, &self.bundle.instances[index]);
             }
         });
+        if entering.is_empty() {
+            return Ok(());
+        }
         self.install_routes(
             tree,
             store,

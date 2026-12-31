@@ -26,6 +26,7 @@ enum State {
 pub struct PollPace {
     refresh_period: Duration,
     phase: Duration,
+    last_callback: Option<Duration>,
     last_vsync: Option<Duration>,
     last_frame: Option<Duration>,
     consumed_edge: Option<u128>,
@@ -52,6 +53,7 @@ impl PollPace {
                 refresh_period
             },
             phase: Duration::ZERO,
+            last_callback: None,
             last_vsync: None,
             last_frame: None,
             consumed_edge: None,
@@ -107,7 +109,20 @@ impl PollPace {
     /// Releases the pending frame and tracks compositor phase. Ignore stale timestamps
     /// and do not re-anchor for jitter within the guard band.
     pub fn frame_callback(&mut self, timestamp: Duration) {
-        if self.last_vsync.is_some_and(|last| timestamp <= last) {
+        if self.last_callback.is_some_and(|last| timestamp < last) {
+            return;
+        }
+        // Even a spent callback orders later arrivals. Only phase samples
+        // update last_vsync, the anchor used when the refresh period changes.
+        self.last_callback = Some(timestamp);
+        // Check the existing grid first. Re-anchoring to a same-edge redraw would
+        // manufacture a new edge, and the one-shot callback is already spent.
+        if let Some(last) = self.last_frame
+            && timestamp >= last
+            && (self.edge(timestamp) == self.consumed_edge
+                || timestamp <= last.saturating_add(self.guard()))
+        {
+            self.state = State::Grid(self.deadline_after_frame(last));
             return;
         }
         let period = self.refresh_period.as_nanos();
@@ -123,17 +138,9 @@ impl PollPace {
             self.anchor(phase);
         }
         self.last_vsync = Some(timestamp);
-        let consumed = self
-            .edge(timestamp)
-            .zip(self.consumed_edge)
-            .is_some_and(|(edge, last)| edge <= last);
         let wake = match self.last_frame {
-            Some(last) if consumed || timestamp <= last.saturating_add(self.guard()) => {
-                if matches!(self.state, State::Callback(_)) {
-                    return;
-                }
-                self.deadline_after_frame(last)
-            }
+            // A delayed timestamp can still correct phase after a timer frame.
+            Some(last) if timestamp < last => self.deadline_after_frame(last),
             _ => timestamp,
         };
         self.state = State::Grid(wake);
@@ -227,6 +234,28 @@ mod tests {
     }
 
     #[test]
+    fn one_shot_redraw_after_rest_returns_to_the_next_grid_wake() {
+        for period in [
+            Duration::from_nanos(6_944_444),
+            PollPace::DEFAULT_REFRESH_PERIOD,
+        ] {
+            let mut pace = PollPace::new(period);
+            assert_eq!(pace.poll(Duration::ZERO), Frame);
+            let rested = period * 100 + us(1_000);
+            pace.await_frame_callback(rested);
+            pace.frame_callback(rested);
+            assert_eq!(pace.poll(rested), Frame);
+            let due = rested + period - PollPace::JUDDER_GUARD;
+            for early in [rested, rested + us(200), rested + us(1_500)] {
+                pace.await_frame_callback(early);
+                pace.frame_callback(early);
+                assert_eq!(pace.poll(early), WaitUntil(due));
+            }
+            assert_eq!(pace.poll(due), Frame);
+        }
+    }
+
+    #[test]
     fn missing_callback_escapes_once_then_ticks_and_recovers() {
         let mut pace = PollPace::new(us(10_000));
         pace.frame_callback(us(1_000));
@@ -258,6 +287,31 @@ mod tests {
         pace.frame_callback(us(39_000));
         assert_eq!(pace.poll(us(50_100)), WaitUntil(us(58_500)));
         assert_eq!(pace.poll(us(58_500)), Frame);
+    }
+
+    #[test]
+    fn same_edge_callback_rejects_a_delayed_older_timestamp() {
+        let mut pace = PollPace::new(us(10_000));
+        pace.frame_callback(us(0));
+        assert_eq!(pace.poll(us(0)), Frame);
+        assert_eq!(pace.poll(us(9_500)), Frame);
+        pace.frame_callback(us(10_000));
+        pace.frame_callback(us(5_000));
+        assert_eq!(pace.wake_deadline(), us(19_500));
+        assert_eq!(pace.poll(us(19_500)), Frame);
+    }
+
+    #[test]
+    fn refresh_switch_preserves_callback_order_and_the_last_phase_sample() {
+        let mut pace = PollPace::new(us(10_000));
+        pace.frame_callback(us(1_000));
+        assert_eq!(pace.poll(us(1_000)), Frame);
+        assert_eq!(pace.poll(us(10_500)), Frame);
+        pace.frame_callback(us(11_200));
+        pace.set_refresh_period(us(8_000), us(12_000));
+        pace.frame_callback(us(6_000));
+        assert_eq!(pace.wake_deadline(), us(16_500));
+        assert_eq!(pace.poll(us(16_500)), Frame);
     }
 
     #[test]
@@ -300,9 +354,12 @@ mod tests {
         assert_eq!(pace.poll(us(9_600)), Frame);
         pace.await_frame_callback(us(9_700));
         pace.frame_callback(us(10_400));
-        assert_eq!(pace.poll(us(10_400)), WaitUntil(us(29_700)));
+        assert_eq!(pace.poll(us(10_400)), WaitUntil(us(19_500)));
+        pace.frame_callback(us(12_400));
+        assert_eq!(pace.poll(us(19_499)), WaitUntil(us(19_500)));
+        assert_eq!(pace.poll(us(19_500)), Frame);
         pace.frame_callback(us(20_400));
-        assert_eq!(pace.poll(us(20_400)), Frame);
+        assert_eq!(pace.poll(us(20_400)), WaitUntil(us(29_500)));
     }
 
     #[test]

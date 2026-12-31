@@ -1523,3 +1523,189 @@ fn measured_middle_cell_anchor_survives_sort_filter_collapse_recycle_and_shift_p
         assert!(rebuilds.iter().all(|&cost| cost > steady.count_total));
     }
 }
+
+#[test]
+fn rtl_marquee_preserves_the_gap_between_pinned_and_center_columns() {
+    use fret_core::layout::Direction;
+    use fret_table::{MarqueeTarget, TableMarquee};
+
+    let mut ui = Fixture::new();
+    ui.tree.set_root_language(Direction::Rtl, None);
+    let mounted = ui.tables.get_mut(ui.id).unwrap();
+    set_columns(mounted, [("L", 40.), ("A", 40.), ("B", 40.)]);
+    mounted.table.set_column_pin("L", ColumnPin::Left);
+    mounted.table.set_rows(vec![Row::new("row")]).unwrap();
+    mounted.table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    let window = mounted.window(&ui.tree, window_request([120., 60.]));
+    let table = &mut mounted.table;
+    let drag = TableMarquee {
+        target: MarqueeTarget::Cells,
+        start: window.content_point([1., 1.]),
+        end: window.content_point([79., 9.]),
+    };
+    table.preview_marquee(SeatId::PRIMARY, drag);
+    for step in 0..3 {
+        if step == 1 {
+            table.finish_marquee(SeatId::PRIMARY, drag.target);
+        } else if step == 2 {
+            assert!(table.move_column("B", 1));
+        }
+        assert!(table.cell_selected("row", "L"));
+        assert!(table.cell_selected("row", "B"));
+        assert!(!table.cell_selected("row", "A"));
+        assert_eq!(table.selected_cell_count(), 2);
+        let mut selected = table.selected_cells().collect::<Vec<_>>();
+        selected.sort_unstable();
+        assert_eq!(selected, [("row", "B"), ("row", "L")]);
+    }
+}
+
+#[test]
+fn cell_drag_checks_live_vetoes_and_cached_disabled_rows_and_cells() {
+    use fret_table::{MarqueeTarget, TableMarquee};
+    let mut ui = Fixture::new();
+    let surface = ui.mounted.root();
+    let mounted = ui.tables.get_mut(ui.id).unwrap();
+    set_columns(mounted, [("x", 40.), ("y", 40.), ("z", 40.)]);
+    mounted.table.set_rows(["a", "b", "c", "d"].map(Row::new).into()).unwrap();
+    mounted.table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    mounted.table.set_row_height(24.);
+    let window = mount_window(&mut ui.tree, mounted, window_request([120., 96.]));
+    assert!(mounted.table.select_all());
+    assert_eq!(mounted.table.selected_row_count(), 4);
+    let disabled_row = mounted.row_node(&row("b")).unwrap();
+    let disabled_cell = mounted.cell_node(&cell("c", "y")).unwrap();
+    ui.tree.set_pseudo_state(disabled_row, PseudoState::DISABLED, true);
+    ui.tree.set_pseudo_state(disabled_cell, PseudoState::DISABLED, true);
+    // No reconciliation before dispatch: only the live access check knows these vetoes.
+    let mouse = PointerId::Mouse;
+    for phase in [
+        PointerPhase::Down(PointerButton::Primary).at(mouse, [20., 6.]),
+        PointerPhase::Move([90., 80.]).at(mouse, [110., 86.]),
+        PointerPhase::Up(PointerButton::Primary).at(mouse, [110., 86.]),
+    ] {
+        let mut response = ui.tree.dispatch(surface, phase.clone(), Default::default());
+        mounted.handle_input(&mut ui.tree, &phase, &mut response);
+    }
+    assert_eq!(mounted.table.selected_cell_count(), 8);
+    assert!(!mounted.table.cell_selected("b", "x"));
+    assert!(!mounted.table.cell_selected("c", "y"));
+    reconcile(&mut ui.tree, mounted, &window);
+    assert_eq!(mounted.table.selected_row_count(), 3);
+    let full = TableMarquee { target: MarqueeTarget::Cells, start: [0., 0.], end: [120., 96.] };
+    mounted.table.preview_marquee(SeatId(2), full);
+    assert_eq!(mounted.table.selected_cell_count(), 8);
+    assert!(mounted.table.select_cell("a", "x", false, true));
+    assert_eq!(mounted.table.selected_cell_count(), 7);
+    assert_eq!(mounted.table.selected_cells().collect::<Vec<_>>().len(), 7);
+    mounted.table.cancel_marquee(SeatId(2), full.target);
+    assert_eq!(mounted.table.selected_cell_count(), 7);
+    ui.tree.set_pseudo_state(disabled_row, PseudoState::DISABLED, false);
+    ui.tree.set_pseudo_state(disabled_cell, PseudoState::DISABLED, false);
+    reconcile(&mut ui.tree, mounted, &window);
+    assert_eq!(mounted.table.selected_row_count(), 4);
+    mounted.table.select_marquee(full, true);
+    assert_eq!(mounted.table.selected_cell_count(), 12);
+    assert_eq!(mounted.table.selected_cells().collect::<Vec<_>>().len(), 12);
+}
+
+#[test]
+fn committing_a_drag_keeps_the_same_vetoes_after_slot_recycling() {
+    for scroll in [false, true] {
+        let mut ui = Fixture::new();
+        let surface = ui.mounted.root();
+        let mounted = ui.tables.get_mut(ui.id).unwrap();
+        set_columns(mounted, [("x", 40.), ("y", 40.)]);
+        mounted.table.set_rows(["a", "b", "c", "d", "e", "f"].map(Row::new).into()).unwrap();
+        mounted.table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+        mounted.table.set_row_height(20.);
+        let height = if scroll { 60. } else { 120. };
+        let request = WindowRequest {
+            viewport: [80., height],
+            overscan: [0, 0],
+            ..Default::default()
+        };
+        let first = mount_window(&mut ui.tree, mounted, request);
+        let row_node = mounted.row_node(&row("b")).unwrap();
+        let cell_node = mounted.cell_node(&cell("c", "y")).unwrap();
+        ui.tree.set_pseudo_state(row_node, PseudoState::DISABLED, true);
+        ui.tree.set_pseudo_state(cell_node, PseudoState::DISABLED, true);
+        reconcile(&mut ui.tree, mounted, &first);
+        let mouse = PointerId::Mouse;
+        let end = [70., height as f32 - 5.];
+        for phase in [
+            PointerPhase::Down(PointerButton::Primary).at(mouse, [10., 5.]),
+            PointerPhase::Move([60., end[1] - 5.]).at(mouse, end),
+        ] {
+            let mut response = ui.tree.dispatch(surface, phase.clone(), Default::default());
+            mounted.handle_input(&mut ui.tree, &phase, &mut response);
+        }
+        assert!(mounted.marquee().is_some());
+        if scroll {
+            let last = mounted.table.window(WindowRequest { scroll: [0., 60.], ..request });
+            mounted.reconcile_nodes(&mut ui.tree, &last, |tree, change| {
+                if let TableNodeChange::Row(PoolChange::Bind { node, .. })
+                    | TableNodeChange::Cell(PoolChange::Bind { node, .. }) = change
+                {
+                    tree.set_pseudo_state(node, PseudoState::DISABLED, false);
+                }
+            }).unwrap();
+            layout_and_settle(&mut ui.tree, mounted);
+            assert!(mounted.row_node(&row("b")).is_none());
+            assert!(mounted.cell_node(&cell("c", "y")).is_none());
+        }
+        let up = PointerPhase::Up(PointerButton::Primary).at(mouse, end);
+        let mut response = ui.tree.dispatch(surface, up.clone(), Default::default());
+        mounted.handle_input(&mut ui.tree, &up, &mut response);
+        assert_eq!(mounted.table.selected_cell_count(), 9);
+        reconcile(&mut ui.tree, mounted, &first);
+        for node in [mounted.row_node(&row("b")).unwrap(), mounted.cell_node(&cell("c", "y")).unwrap()] {
+            ui.tree.set_pseudo_state(node, PseudoState::DISABLED, false);
+        }
+        reconcile(&mut ui.tree, mounted, &first);
+        assert_eq!(mounted.table.selected_cell_count(), 9, "scroll={scroll}");
+        assert_eq!(mounted.table.selected_cells().collect::<Vec<_>>().len(), 9);
+        assert!(!mounted.table.cell_selected("b", "x"));
+        assert!(!mounted.table.cell_selected("c", "y"));
+        assert!(mounted.table.select_cell("b", "x", false, true));
+        assert!(mounted.table.select_cell("c", "y", false, true));
+        assert_eq!(mounted.table.selected_cell_count(), 11);
+    }
+}
+
+#[test]
+fn live_reenable_accepts_activation_and_toggle_before_reconciliation() {
+    let mut ui = Fixture::new();
+    let surface = ui.mounted.root();
+    let mounted = ui.tables.get_mut(ui.id).unwrap();
+    set_columns(mounted, [("x", 40.)]);
+    mounted.table.set_rows(vec![Row::new("a")]).unwrap();
+    mounted.table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    let window = mount_window(&mut ui.tree, mounted, window_request([80., 40.]));
+    let key = cell("a", "x");
+    let node = mounted.cell_node(&key).unwrap();
+    let primary = ui.tree.shortcut_platform().primary_modifiers();
+    for disabled in [node, mounted.row_node(&row("a")).unwrap()] {
+        for toggle in [false, true] {
+            ui.tree.set_pseudo_state(disabled, PseudoState::DISABLED, true);
+            reconcile(&mut ui.tree, mounted, &window);
+            assert!(!mounted.table.select_cell("a", "x", false, false));
+            ui.tree.set_pseudo_state(disabled, PseudoState::DISABLED, false);
+            if toggle {
+                assert!(ui.tree.set_focus_in(surface, node));
+                let event = InputEvent::KeyDown {
+                    stroke: KeyStroke::logical(KeyCode::Space, primary),
+                    repeat: false,
+                };
+                assert!(mounted.handle_row_key(&mut ui.tree, &window, &event));
+            } else {
+                let action = SemanticActionRequest::new(&ui.tree, node, SemanticsActions::ACTIVATE, None);
+                assert!(mounted.handle_row_action(&ui.tree, surface, action));
+            }
+            assert_eq!(mounted.table.cell_selected("a", "x"), !toggle);
+        }
+    }
+    mounted.table.set_disabled_cells([key]);
+    let action = SemanticActionRequest::new(&ui.tree, node, SemanticsActions::ACTIVATE, None);
+    assert!(!mounted.handle_row_action(&ui.tree, surface, action));
+}

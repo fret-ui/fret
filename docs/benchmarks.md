@@ -427,3 +427,54 @@ All times are milliseconds (`p50 / p95 / p99`). With 64 measured frames, `p99` e
 | `NodeGraph500.zoom_cpu_fallback_120hz` | Primitive fallback | 7,864,320 B | 7,951,240 B | 8,137,112 B | 226,803,712 | 38,489 | 3 / 0 / 3 / 38,481 / 3 / 0 | 2,822,128 B | 41,613 / 0 |
 | `NodeGraph500.drag_node_120hz` | GPU materials | **0 B** | **0 B** | 15,080 B | 158,810,112 | **9** | 4 / 0 / 3 / **0** / 3 / 0 | 474,848 B | 597 / 4,531 |
 | `NodeGraph500.drag_node_cpu_fallback_120hz` | Primitive fallback | **0 B** | **0 B** | 4,074,712 B | 181,305,344 | 10,043 | 2 / 0 / 2 / 10,037 / 3 / 0 | 752,544 B | 12,416 / 0 |
+
+## Dopesheet & F-curve stress benchmarks (`DopesheetDenseCurves` / `DopesheetScrubReplay`)
+
+The [dopesheet-bench](../benches/fret-bench/src/bin/dopesheet_bench.rs) harness (`--features dopesheet`) stresses `fret-dopesheet`, `fret-canvas::gpu`, and `fret-wgpu` on a dense split-view animation scene (`1280 × 720` logical, `2560 × 1440` physical @ DPR `2.0`, `Rgba8Unorm`, `Rust 1.100.0`, `--release`, `64` samples) combining **9,392 (`DopesheetDenseCurves`) and 10,322 (`DopesheetScrubReplay`) last-frame visible `CubicBezier` F-curves**, `Line` & `Step` tracks, high-density zoomed-out `m4_strips` with `envelope()` column coalescing (`231–255` coalesced columns on the last frame), and modifier-attached `Polyline` envelopes.
+
+**Both paths render on the same Apple M4 Pro Metal GPU.** The GPU materials path registers `fret_canvas::gpu::{CANVAS_CURVE_MATERIAL, CANVAS_SEGMENT_MATERIAL}` (`SdfCurveInstance` with exact derivative-root tight bounds + physical-area overdraw guard, and transform-free oriented-quad `SegmentInstance`), keeping adaptive ruler ticks, value grid, and numeric labels on standard 64 B `SimpleQuad` batching; the stock fallback uses `CanvasMaterials::default()` (per-chord `PushTransform` + `SdfQuad` + `Icon` joins).
+
+### GPU materials vs. stock fallback on Metal (`--release`, 2560 × 1440 @ DPR 2.0)
+
+| Workload | Material path (Metal) | Peak draw calls | Last-frame cmds | `PushTransform` | `paint` p50 | `wgpu_prepare` p50 | `submit` p50 | `wait` p50 | **Total p50** | Speedup |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `DopesheetDenseCurves` | Stock fallback | 59,085 | 196,363 | 51,209 | 5.663 ms | 90.255 ms | 18.647 ms | 14.568 ms | 136.048 ms | 1.00× |
+| `DopesheetDenseCurves` | **GPU materials** | **7** (**8,440× fewer**) | **36,861** | **1** | **1.868 ms** | **9.626 ms** | **0.130 ms** | **4.143 ms** | **17.847 ms** | **7.62×** |
+| `DopesheetScrubReplay` | Stock fallback | 59,085 | 211,388 | 55,309 | 1.638 ms | 88.742 ms | 19.235 ms | 12.796 ms | 122.189 ms | 1.00× |
+| `DopesheetScrubReplay` | **GPU materials** | **7** (**8,440× fewer**) | **39,539** | **1** | **0.366 ms** | **9.971 ms** | **0.138 ms** | **3.711 ms** | **14.220 ms** | **8.59×** |
+
+During `DopesheetScrubReplay.gpu`, warmed session projection + paint/replay extraction allocates **`0 B`** on the measuring thread (`cpu_max_allocated_bytes = 0`, excluding `wgpu` driver/prepare overhead), cached-layer replay including material payload copy drops **4.48×** (`1.638 -> 0.366 ms`), and incremental GPU instance upload is **`272 B`**. Tight cubic extrema bounds reduce last-frame shaded cubic bounding-box area from `3.29M px²` (control hull) to `2.90M px²`.
+
+### Reproduce the dopesheet stress run
+
+```bash
+cargo run --manifest-path benches/fret-bench/Cargo.toml --release --features dopesheet --bin dopesheet-bench
+```
+
+## Data table & spatial grid benchmarks (`table-bench`)
+
+The [table-bench](../benches/fret-bench/src/bin/table_bench.rs) harness (`--features table`) measures real-GPU (`Offscreen`, `1280 × 720` logical, `2560 × 1440` physical @ DPR `2.0`, `Rgba8Unorm`, Rust `1.100.0`, `--release`, `128` samples, Noto Sans text shaping) throughput across `fret-table` (relational data table powered by `gridloom-core`) and `fret-grid` (zero-external-engine 2D spatial tile & matrix grid):
+
+1. **`TableVirtualScroll100k`**: 100,000 flat rows × 16 columns (2 pinned left + 12 scrollable center + 2 pinned right), pre-sorted by descending order number, with status facets verified during setup. Measured frames scroll both axes.
+2. **`TableCellMarquee100M`**: 100,000 rows × 1,000 columns (**100,000,000 cells**) driving dual-seat bounded rectangular cell-marquee expansion, overlap, shrinkage, and union `selected_cell_count()` queries every frame. The second seat sweeps the visible cells so the selected fills change on each frame.
+3. **`GridAssetCatalog50k`**: 50,000 categorized assets across 625 sections in `GridLayout::Responsive` with sticky headers, continuous vertical scroll, periodic width reflow, and lazy `AllExcept` `selected_view().len()` counting.
+4. **`GridSparseInventoryMatrix`**: 200 × 200 sparse `GridLayout::Matrix` populated with 11,429 inventory items, scrolling diagonally with live hover, selection, and bidirectional cell lookups.
+
+### Table & grid frame times on Metal (`--release`, Apple M4 Pro, 2560 × 1440 @ DPR 2.0)
+
+`CPU max alloc` measures peak host-thread allocations from input through draw-list extraction (`cpu_max_allocated_bytes`, excluding `wgpu` driver overhead); `Input max alloc` covers the input/query stage alone. Measurements use `FRET_BENCH_WARMUP=16` (plus initial scene warmup) and `128` measured samples per workload.
+
+| Workload | `input` p50 | `layout` p50 | `paint` p50 | `wgpu_prepare` p50 | `wgpu_render` p50 | **Total p50 / p95** | Peak draw calls | Instance upload | `Input` / `CPU` max alloc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `TableVirtualScroll100k` | 0.0004 ms | 1.968 ms | 0.332 ms | 0.956 ms | 1.372 ms | **4.604 / 5.806 ms** | **4** | 103,152 B | **0 B** / 263,361 B |
+| `TableCellMarquee100M` | 0.0018 ms | 0.306 ms | 0.165 ms | 0.172 ms | 1.695 ms | **2.335 / 2.559 ms** | **2** | 12,432 B | **0 B** / **0 B** |
+| `GridAssetCatalog50k` | 0.0010 ms | 0.277 ms | 0.054 ms | 0.671 ms | 0.839 ms | **1.876 / 2.776 ms** | **5** | 88,160 B | 76,352 B / 420,196 B |
+| `GridSparseInventoryMatrix` | 0.0018 ms | 0.470 ms | 0.128 ms | 0.624 ms | 0.830 ms | **2.064 / 2.285 ms** | **3** | 68,672 B | **0 B** / 554,289 B |
+
+In `TableCellMarquee100M`, every measured frame updates dual-seat bounded cell-marquee regions across 100,000,000 cells, computes exact union cell counts (`0.0018 ms` p50 / `0.0043 ms` p95), and repaints changed visible cell selection fills with **`0 B`** host-thread allocation across the entire input-to-draw-list frame.
+
+### Reproduce the table & grid benchmark run
+
+```bash
+FRET_BENCH_WARMUP=16 cargo +1.100.0 run --manifest-path benches/fret-bench/Cargo.toml --release --features table --bin table-bench
+```

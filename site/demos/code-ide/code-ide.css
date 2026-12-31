@@ -1,0 +1,79 @@
+.code-ide.wrap { max-width: 1500px; }
+.code-ide .flagship-head p { max-width: 100ch; }
+.code-ide .flagship-frame {
+  --paper: #1b1f28;
+  --button: #242a35;
+  --ink: #e4eaf4;
+  --quiet: #adb9ce;
+  --rule: #414958;
+  --accent-ink: #cbbaff;
+  --accept: #154537;
+  --accept-ink: #9bf1ce;
+  --reject-ink: #ffa7aa;
+  color-scheme: dark;
+  background: var(--paper);
+}
+.code-ide:has(#theme option[value="light"]:checked) .flagship-frame {
+  --paper: #f5f7fa;
+  --button: #fff;
+  --ink: #172338;
+  --quiet: #44546b;
+  --rule: #bec7d6;
+  --accent-ink: #5435b5;
+  --accept: #dcf6ed;
+  --accept-ink: #086348;
+  --reject-ink: #a02e37;
+  color-scheme: light;
+}
+.code-ide:has(#theme option[value="contrast"]:checked) .flagship-frame {
+  --paper: black;
+  --button: black;
+  --rule: white;
+  --ink: white;
+  --quiet: white;
+  --accent-ink: yellow;
+  --accept: black;
+}
+.code-ide [hidden] { display: none; }
+.code-ide :is(.flagship-toolbar,.flagship-status,.flagship-hint,.flagship-capture figcaption) {
+  background: var(--paper);
+  border-color: var(--rule);
+  color: var(--quiet);
+}
+.code-ide .flagship-status { border: 0; min-height: 38px; }
+.code-ide .flagship-toolbar { gap: 8px 16px; }
+.code-ide :is(.btn,select,input) {
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--button);
+  min-height: 34px;
+  padding: 5px 10px;
+  font: inherit;
+}
+.code-ide :is(button:enabled,select):hover { border-color: var(--accent-ink); color: var(--accent-ink); }
+.code-ide :is(button,select,input):focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+.code-ide :is(#telemetry,#backend-toggle,#ai-controls) { margin-inline-start: auto; }
+.code-ide :is(#telemetry,kbd) { color: var(--ink); }
+#matches, #hunk-count { font-variant-numeric: tabular-nums; }
+#search-input { width: clamp(140px, 15vw, 240px); }
+#search-input[aria-invalid="true"] { border-color: var(--reject-ink); }
+#accept-hunk { background: var(--accept); color: var(--accept-ink); }
+#reject-hunk { color: var(--reject-ink); }
+#surface { height: clamp(420px, 70vh, 800px); cursor: text; overflow: hidden; }
+#surface:focus-within { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+#editor-input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  resize: none;
+  pointer-events: none;
+  font-size: 16px;
+}
+@media (max-width: 900px) {
+  .code-ide :is(#telemetry,#backend-toggle,#ai-controls) { margin-inline-start: 0; }
+  .code-ide :is(.btn,select,input) { min-height: 40px; }
+}

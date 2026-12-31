@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+keywords = ["fret", "ui", "compiler", "dsl", "lint"]
+categories = ["compilers", "development-tools"]
 description = "Hostless @fret(1) package manifest, lint engine, semantic linker, and deterministic .fretb/.fretpak emitter"
 exclude = ["/tests/"]
 

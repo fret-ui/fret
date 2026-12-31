@@ -1525,3 +1525,68 @@ fn directed_post_selection_is_validated_rewritten_and_undone_with_the_splice() {
     assert!(v.redo().unwrap());
     assert_eq!(v.selection().primary(), SelectionRange::new(3, 1));
 }
+
+#[test]
+fn clipboard_cuts_normalized_ranges_in_one_history_group() {
+    let mut v = EditorView::from_text("abcd abcd");
+    let selection = SelectionSet::from_ranges(
+        [
+            SelectionRange::new(7, 5),
+            SelectionRange::new(0, 2),
+            SelectionRange::new(1, 2),
+        ],
+        0,
+        v.rope(),
+    );
+    v.set_selection(selection.clone());
+    assert_eq!(v.copy_selections().as_deref(), Some("ab\nab"));
+    assert_eq!(v.cut_selections(10).as_deref(), Some("ab\nab"));
+    assert_eq!(v.rope(), "cd cd");
+    assert!(v.undo().unwrap());
+    assert_eq!(v.rope(), "abcd abcd");
+    assert_eq!(v.selection(), &selection);
+}
+
+#[test]
+fn clipboard_skips_empty_primary_and_remaps_it_through_unicode_deletions() {
+    let mut v = EditorView::from_text("🪁a文b");
+    v.set_selection(SelectionSet::from_ranges(
+        [
+            SelectionRange::caret(4),
+            SelectionRange::new(5, 8),
+            SelectionRange::new(4, 0),
+        ],
+        0,
+        v.rope(),
+    ));
+    assert_eq!(v.selected_text(), None);
+    assert_eq!(v.copy_selections().as_deref(), Some("🪁\n文"));
+    assert_eq!(v.cut_selections(1).as_deref(), Some("🪁\n文"));
+    assert_eq!(v.rope(), "ab");
+    assert_eq!(v.selection().primary().range(), 0..0);
+    assert!(v.undo().unwrap());
+    assert_eq!(v.rope(), "🪁a文b");
+}
+
+#[test]
+fn clipboard_refuses_empty_protected_stale_and_detached_views() {
+    let (store, mut v, mut other) = shared_views("hello");
+    let refused = |v: &mut EditorView| {
+        let revision = v.revision();
+        assert_eq!(v.copy_selections(), None);
+        assert_eq!(v.cut_selections(1), None);
+        assert_eq!(v.revision(), revision);
+    };
+    refused(&mut v);
+    v.set_selection(SelectionSet::single(SelectionRange::new(0, 5)));
+    other.paste("x", 1).unwrap();
+    refused(&mut v);
+    v.synchronize();
+    assert!(v.copy_selections().is_some());
+    store.borrow_mut().close_view(v.view_key());
+    refused(&mut v);
+    other.set_selection(SelectionSet::single(SelectionRange::new(0, 1)));
+    other.set_protected(true);
+    refused(&mut other);
+    assert_eq!(other.rope(), "xhello");
+}

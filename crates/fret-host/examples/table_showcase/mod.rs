@@ -426,8 +426,8 @@ impl TableShowcaseApp {
             let engine = mounted.table.engine();
             let epoch = engine.prepared().map_or(0, |view| view.view_epoch());
             let projected = engine.prepared().map_or(0, |view| view.row_count());
-            let selected_rows = mounted.table.row_selection().len();
-            let selected_cells = mounted.table.selected_cells().count();
+            let selected_rows = mounted.table.selected_row_count();
+            let selected_cells = mounted.table.selected_cell_count();
             let win_summary = self.table_window.as_ref().map_or_else(
                 || "win 0x0".to_owned(),
                 |w| format!("win {}x{}", w.rows.len(), w.columns.len()),
@@ -1619,7 +1619,7 @@ impl HostApp for TableShowcaseApp {
                             self.status_banner = format!(
                                 "Selected `{}` ({} rows selected)",
                                 data_key,
-                                table.table.row_selection().len()
+                                table.table.selected_row_count()
                             );
                         }
                         self.table_dirty = true;
@@ -2208,6 +2208,37 @@ mod tests {
             .column_facets("status")
             .ok_or("missing status column facets")?;
         assert!(!facets.unique_counts.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn telemetry_reports_lazy_selection_after_a_toggle() -> Result<()> {
+        let (mut app, mut ui) = build_showcase()?;
+        let id = app.table_node.ok_or("missing table viewport")?;
+        let mounted = app.tables.get_mut(id).ok_or("missing table controller")?;
+        assert!(mounted.table.select_all_rows());
+        let first = mounted
+            .table
+            .selected_rows()
+            .next()
+            .ok_or("no data rows")?
+            .to_owned();
+        assert!(mounted.table.select_row(&first, false, true));
+        let expected = mounted.table.selected_rows().count();
+        assert!(expected > 0 && mounted.table.is_all_rows_selected_except());
+        app.store_dirty = true;
+        app.sync_store_controls(&mut ui.store);
+        let telemetry = app
+            .bindings
+            .paths
+            .table_engine_telemetry
+            .get(&ui.store)
+            .flatten()
+            .ok_or("missing selection summary")?;
+        assert!(
+            telemetry.contains(&format!("sel={expected}r/0c")),
+            "{telemetry}"
+        );
         Ok(())
     }
 

@@ -137,7 +137,12 @@ impl HostSession {
         self.release_gpu(lost.is_none());
 
         let (instance, shared) = match &mut self.rendering.gpu_ownership {
-            GpuOwnership::Owned(_) => (wgpu::Instance::default(), None),
+            GpuOwnership::Owned(_) => (
+                wgpu::Instance::new(
+                    wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+                ),
+                None,
+            ),
             GpuOwnership::External {
                 requirements,
                 startup,

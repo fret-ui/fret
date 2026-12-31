@@ -56,6 +56,7 @@ pub(crate) enum MeasurementSource {
 }
 
 impl Table {
+    /// Returns the default height in logical pixels before per-row overrides.
     pub fn row_height(&self) -> f32 {
         px(u64::from(self.engine.default_row_height_subpx())) as f32
     }

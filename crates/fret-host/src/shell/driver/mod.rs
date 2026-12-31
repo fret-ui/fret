@@ -58,6 +58,7 @@ pub(super) struct Driver<A> {
     popup_escape: bool,
     dispatch_interrupted_by_redraw: bool,
     pending_raw_releases: Vec<input::PendingRawRelease>,
+    pending_wheel: Option<input::WheelBatch>,
     semantic_flushes: BTreeMap<SurfaceId, Option<Instant>>,
     #[cfg(feature = "backend-wgpu")]
     pub(super) gpu_recovery: GpuRecovery,
@@ -126,6 +127,7 @@ impl<A> Driver<A> {
             popup_escape: false,
             dispatch_interrupted_by_redraw: false,
             pending_raw_releases: Vec::new(),
+            pending_wheel: None,
             semantic_flushes: BTreeMap::new(),
             #[cfg(feature = "backend-wgpu")]
             gpu_recovery: Default::default(),
@@ -522,6 +524,7 @@ impl HostSession {
     }
 }
 
+#[derive(Default)]
 struct PostPublishHostEffects {
     actions: Vec<PublishedAction>,
     cues: Vec<UiCue>,
@@ -692,14 +695,30 @@ pub(super) fn drain_actions<'a, 'event>(
     response: &mut InputResponse,
     text: &mut fret_core::text::TextLayoutCache,
 ) -> Vec<HostCommand> {
-    let effects = match publish_host_effects(app, surface, ui, response, text, None) {
-        Ok(effects) => effects,
-        Err(error) => {
-            report_publication_error(app, window, ui, response, &error);
-            return Vec::new();
+    let event = event.into();
+    // Dispatch can enqueue actions, cues or edits even on a clean surface.
+    // Recheck after dispatch and always deliver the event to on_actions.
+    let effects = if matches!(event, ActionEvent::Input(Some(sample)) if ui.can_defer_input_flush(surface, sample, app))
+        && !ui.tree.has_pending_dismiss_attempt(ui.root)
+        && !ui.tree.has_pending_drag_events()
+    {
+        let epoch = ui.join_frame_epoch(None);
+        ui.tree
+            .flush_diagnostics(epoch, FrameStage::InputArbitration);
+        PostPublishHostEffects {
+            cues: ui.tree.drain_cues().collect(),
+            ..PostPublishHostEffects::default()
+        }
+    } else {
+        match publish_host_effects(app, surface, ui, response, text, None) {
+            Ok(effects) => effects,
+            Err(error) => {
+                report_publication_error(app, window, ui, response, &error);
+                return Vec::new();
+            }
         }
     };
-    let event = match event.into() {
+    let event = match event {
         ActionEvent::Input(event) => event,
         // Mount publication can open a modal before the app receives the raw motion.
         ActionEvent::EngineMotion(event) => {
@@ -1066,6 +1085,19 @@ impl<A: HostApp> Driver<A> {
             Redraw(surface) => {
                 if let Some((ui, _)) = host.surfaces.get_mut(&surface) {
                     ui.pane.redraw();
+                    #[cfg(target_os = "macos")]
+                    if host
+                        .macos_menus
+                        .as_ref()
+                        .and_then(|menus| menus.active_owner())
+                        == Some(surface)
+                        && host
+                            .dock
+                            .as_ref()
+                            .is_some_and(|dock| dock.placement(surface).is_none())
+                    {
+                        self.app.refresh_native_menu(surface, ui);
+                    }
                 }
                 if let Some(id) = host.window_for_surface(surface)
                     && let Some(window) = live_window(&mut host.windows, id)
@@ -1575,6 +1607,10 @@ impl<A: HostApp> Driver<A> {
             .filter_map(|(&id, window)| (!window.retiring && window.popup.is_none()).then_some(id))
             .collect();
         windows.sort_unstable();
+        self.begin_exit_vote(event_loop, windows);
+    }
+
+    fn begin_exit_vote(&mut self, event_loop: &dyn ActiveEventLoop, windows: Vec<HostWindowId>) {
         let pending = windows
             .into_iter()
             .map(|id| self.request_exit_close(id))
@@ -1695,6 +1731,41 @@ impl<A: HostApp> Driver<A> {
 }
 
 impl<A: HostApp> Driver<A> {
+    #[cfg(target_os = "macos")]
+    fn deliver_native_menu(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        owner: Option<SurfaceId>,
+    ) {
+        let host = &mut self.session;
+        let active = host.windows.get(&id).and_then(|window| window.active);
+        let Some(surface) = owner.or(active) else {
+            return;
+        };
+        if host
+            .window_for_surface(surface)
+            .or_else(|| host.tab_owners.get(&surface).copied())
+            != Some(id)
+        {
+            return;
+        }
+        let Some((ui, _)) = host.surfaces.get_mut(&surface) else {
+            return;
+        };
+        // A redraw admits a quiet visible pane, but cannot run an inactive tab.
+        // Deliver its command now without changing focus or acquiring a frame.
+        ui.pane.input();
+        self.app.on_native_menu(surface, ui);
+        let publish = ui.store.has_pending_publication(&ui.tree);
+        if let Some(window) = live_window(&mut host.windows, id) {
+            window.request_redraw();
+        }
+        if publish {
+            self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
+        }
+    }
+
     fn drain_host_events(&mut self, event_loop: &dyn ActiveEventLoop) {
         if let Some(mut events) = self.session.events.take() {
             events.drain(HOST_EVENT_BUDGET, |event| {
@@ -1871,7 +1942,7 @@ impl<A: HostApp> Driver<A> {
     }
 
     pub(super) fn handle_host_event(&mut self, event_loop: &dyn ActiveEventLoop, event: HostEvent) {
-        self.flush_mouse_motion(event_loop);
+        self.flush_continuous_input(event_loop);
         match event {
             // Activation is synchronous. Refresh app-owned chrome after the notification
             // without replaying the callback when the event queue drains.
@@ -2098,6 +2169,16 @@ impl<A: HostApp> Driver<A> {
 
 impl<A: HostApp> ApplicationHandler for Driver<A> {
     fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, _cause: StartCause) {
+        #[cfg(target_os = "macos")]
+        let _menu_scope = fret_platform_macos::MacOsPopup::defer_tracking();
+        #[cfg(target_os = "macos")]
+        if _cause == StartCause::Init
+            && let Some(menus) = &self.session.macos_menus
+        {
+            // winit has now installed its default main menu.
+            let proxy = event_loop.create_proxy();
+            menus.launch(move || proxy.wake_up());
+        }
         if self
             .session
             .events
@@ -2109,6 +2190,8 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
     }
 
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        let _menu_scope = fret_platform_macos::MacOsPopup::defer_tracking();
         if self.session.fatal.is_some() || self.session.windows.contains_key(&HostWindowId::PRIMARY)
         {
             return;
@@ -2120,7 +2203,19 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        let _menu_scope = fret_platform_macos::MacOsPopup::defer_tracking();
         self.drain_host_events(event_loop);
+        #[cfg(target_os = "macos")]
+        if let Some(menus) = &self.session.macos_menus {
+            let (target, command) = menus.pump();
+            if let Some((id, owner)) = target {
+                self.deliver_native_menu(event_loop, id, owner);
+            }
+            if let Some(command) = command {
+                self.commands(event_loop, vec![command]);
+            }
+        }
     }
 
     fn window_event(
@@ -2129,6 +2224,8 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
         native: WindowId,
         event: WindowEvent,
     ) {
+        #[cfg(target_os = "macos")]
+        let _menu_scope = fret_platform_macos::MacOsPopup::defer_tracking();
         // A blur and refocus can both arrive before the next about_to_wait.
         if matches!(event, WindowEvent::Focused(false))
             && let Some((surface, backend)) = &mut self.session.gamepads
@@ -2150,12 +2247,18 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
         device: Option<DeviceId>,
         event: DeviceEvent,
     ) {
+        #[cfg(target_os = "macos")]
+        let _menu_scope = fret_platform_macos::MacOsPopup::defer_tracking();
+        self.flush_wheel(event_loop);
         #[cfg(target_os = "windows")]
         self.drain_all_windows_ime(event_loop);
         self.route_device_event(event_loop, device, event);
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        let _menu_scope = fret_platform_macos::MacOsPopup::defer_tracking();
+        self.flush_continuous_input(event_loop);
         #[cfg(target_os = "macos")]
         {
             let mut ids = std::mem::take(&mut self.window_ids);
@@ -2202,6 +2305,12 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
                 }
                 _ => {}
             }
+        }
+        // Last operation in the handler. AppKit tracks on a later default-mode
+        // run-loop turn, after winit has released its ApplicationHandler borrow.
+        #[cfg(target_os = "macos")]
+        if let Some(menus) = &self.session.macos_menus {
+            menus.schedule();
         }
     }
 }

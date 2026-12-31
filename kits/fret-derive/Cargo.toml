@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+keywords = ["fret", "ui", "derive", "proc-macro", "reflection"]
+categories = ["development-tools", "gui"]
 description = "Derive Fret value codecs and host reflection schemas."
 exclude = ["/tests/"]
 

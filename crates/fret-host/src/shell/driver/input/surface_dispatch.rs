@@ -30,7 +30,7 @@ mod admission;
 mod execution;
 mod reconciliation;
 
-use admission::dispatch_frame_input;
+pub(super) use admission::dispatch_frame_input;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NativeEditSettlement {
@@ -1142,6 +1142,7 @@ impl<A: HostApp> Driver<A> {
             let Some((stamp, event, edit)) = window.next_appkit_input(surface, ui) else {
                 return;
             };
+            self.flush_wheel(events);
             self.dispatch_to(
                 events,
                 id,
@@ -1169,6 +1170,7 @@ impl<A: HostApp> Driver<A> {
         native_selection: Option<[usize; 2]>,
         clauses: &[fret_core::text::PreeditClause],
     ) {
+        self.flush_wheel(event_loop);
         if id == HostWindowId::PRIMARY
             && !matches!(ime, Ime::Disabled)
             && self
@@ -1229,6 +1231,10 @@ impl<A: HostApp> Driver<A> {
         before_bytes: usize,
         after_bytes: usize,
     ) {
+        // An empty delete needs no publication and must not enter edit settlement.
+        if before_bytes == 0 && after_bytes == 0 {
+            return;
+        }
         let stamp = self
             .session
             .windows

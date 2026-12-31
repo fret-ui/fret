@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
+#![deny(missing_debug_implementations)]
 //! Headless table projection, selection, and two-axis virtualization for Fret.
 //!
 //! [`Table`] adapts Gridloom's prepared view to Fret keys and logical pixels.
@@ -7,6 +9,7 @@
 
 mod analytics;
 mod auto_fit;
+mod cell_regions;
 mod columns;
 mod headers;
 mod marquee;
@@ -60,74 +63,111 @@ use measurements::{MeasurementRevision, MeasurementState};
 use selection::{CellSelection, seed_anchor, selection_op};
 use source::{Fields, RawRows, RowSource};
 
+/// Stable application identifier for a column, independent of its display rank.
 pub type ColumnKey = RowKey;
+/// Initial height of an unmeasured row in logical pixels.
 pub const DEFAULT_ROW_HEIGHT: f32 = 24.0;
 
+/// Validation failure while installing source rows, columns, or header groups.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TableError {
+    /// Two source records share a key.
     #[error("duplicate row key `{0}`")]
     DuplicateRow(RowKey),
+    /// A child names a parent outside the supplied dataset.
     #[error("row `{row}` refers to missing parent `{parent}`")]
-    MissingParent { row: RowKey, parent: RowKey },
+    MissingParent {
+        /// Child whose parent link failed validation.
+        row: RowKey,
+        /// Missing parent key.
+        parent: RowKey,
+    },
+    /// Following parent links revisits a record.
     #[error("row parents form a cycle")]
     ParentCycle,
+    /// Two column definitions share a key.
     #[error("duplicate column key `{0}`")]
     DuplicateColumn(ColumnKey),
+    /// The requested width or its resize bounds cannot be represented.
     #[error("column `{0}` needs a finite width and positive, ordered finite bounds")]
     InvalidColumnSize(ColumnKey),
+    /// Two header groups share a key.
     #[error("duplicate column group key `{0}`")]
     DuplicateColumnGroup(RowKey),
+    /// A leaf occurs more than once in the header tree.
     #[error("column `{0}` is already included in a group")]
     RepeatedGroupLeaf(ColumnKey),
+    /// A header leaf names a column outside the schema.
     #[error("column group refers to missing column `{0}`")]
     UnknownGroupLeaf(ColumnKey),
 }
 
+/// Stable identity of a data cell across sorting, filtering, and virtualization.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CellKey {
+    /// Source record containing the cell.
     pub row: RowKey,
+    /// Field identifying the cell within the record.
     pub column: ColumnKey,
 }
 
 /// A logical, sibling-relative move. Both endpoints are revalidated when applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableRowMove {
+    /// Record to move.
     pub source: RowKey,
+    /// Sibling used as the insertion reference.
     pub target: RowKey,
+    /// Insertion side relative to the target sibling.
     pub zone: DropZone,
 }
 
 /// Viewport geometry in logical pixels, in `[horizontal, vertical]` order.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WindowRequest<'a> {
+    /// Available body width and height.
     pub viewport: [f64; 2],
+    /// Requested horizontal and vertical offsets.
     pub scroll: [f64; 2],
+    /// Extra columns and rows to materialize outside the viewport.
     pub overscan: [usize; 2],
+    /// Vertical anchoring policy for changes in row geometry.
     pub row_anchor: ScrollAnchor,
+    /// Keep ancestor group headers at the top of the viewport.
     pub sticky_groups: bool,
     /// Projected data rows to keep resident, such as a focused row.
     pub pinned_rows: &'a [RowKey],
 }
 
+/// Owned row band in a virtualized body window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisibleRow {
+    /// Projected record or synthetic header occupying this band.
     pub row: TableRow,
     /// Zero-based index in the full projected row order, including group headers.
     pub index: usize,
+    /// Top edge relative to the body viewport.
     pub y: f64,
+    /// Resolved band height in logical pixels.
     pub height: f64,
+    /// Whether this header is held above the scrolling rows.
     pub sticky: bool,
     /// False for overscanned and offscreen pinned rows.
     pub visible: bool,
 }
 
+/// Owned snapshot of the virtualized body and its aligned headers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableWindow {
+    /// Resident bands, including overscan and requested pinned rows.
     pub rows: Vec<VisibleRow>,
+    /// Resident columns across the pinned and scrolling panes.
     pub columns: Vec<VisibleColumn>,
     /// Header rows from top to bottom, with cells in left, center, right order.
     pub header_groups: Vec<HeaderRow>,
+    /// Resolved body width and height in logical pixels.
     pub viewport: [f64; 2],
+    /// Full projected width and height before viewport clipping.
     pub content_size: [f64; 2],
     /// Resolved `[x, y]` after clamping and any keyed or end-anchor compensation.
     pub scroll: [f64; 2],
@@ -183,6 +223,7 @@ pub struct Table {
     pending_expansion: HashSet<TableRowKey>,
     projected_rows: Vec<TableRow>,
     projected_data_count: usize,
+    group_ranks: Vec<usize>,
     rows_dirty: bool,
     frame_buffers: FrameBuffers,
     logical_headers: Vec<LogicalHeaderCell>,
@@ -195,12 +236,13 @@ pub struct Table {
     resize_requests: HashMap<RowId, u32>,
     selected_rows: SelectionCore<RowKey>,
     selected_cells: SelectionCore<CellKey>,
-    cell_region: Option<selection::CellRegion>,
+    cell_regions: cell_regions::CellRegions,
+    row_count_cache: std::sync::OnceLock<usize>,
     disabled_rows: HashSet<RowKey>,
     disabled_cells: HashSet<CellKey>,
+    mounted_disabled_cells: HashSet<CellKey>,
     row_selection_delta: SelectionDelta<RowKey>,
     cell_selection_delta: SelectionDelta<CellKey>,
-    cell_selection_keys: Vec<CellKey>,
     binding_revision: u64,
     focus_revision: u64,
     geometry_revision: u64,
@@ -235,6 +277,7 @@ impl Default for Table {
             pending_expansion: HashSet::new(),
             projected_rows: Vec::new(),
             projected_data_count: 0,
+            group_ranks: Vec::new(),
             rows_dirty: true,
             frame_buffers: FrameBuffers::default(),
             logical_headers: Vec::new(),
@@ -247,12 +290,13 @@ impl Default for Table {
             resize_requests: HashMap::new(),
             selected_rows: SelectionCore::default(),
             selected_cells: SelectionCore::default(),
-            cell_region: None,
+            cell_regions: Default::default(),
+            row_count_cache: Default::default(),
             disabled_rows: HashSet::new(),
             disabled_cells: HashSet::new(),
+            mounted_disabled_cells: HashSet::new(),
             row_selection_delta: SelectionDelta::default(),
             cell_selection_delta: SelectionDelta::default(),
-            cell_selection_keys: Vec::new(),
             binding_revision: 0,
             focus_revision: 0,
             geometry_revision: 0,
@@ -263,9 +307,8 @@ impl Default for Table {
 
 impl Table {
     /// Returns the engine and its last prepared view. Local query changes are materialized
-    /// when requesting a window, row order, or aggregates. Multi-seat row and cell
-    /// selection (`row_selection` / `selected_cells`) remains managed by Fret's
-    /// `SelectionCore` on top of the engine's projected order.
+    /// when requesting a window, row order, or aggregates. Fret manages selection
+    /// separately against the projected axes and stable source keys.
     pub fn engine(&self) -> &GridEngine {
         &self.engine
     }
@@ -305,6 +348,7 @@ impl Table {
         )
     }
 
+    /// Looks up a source record even when filtered out or collapsed.
     pub fn row(&self, key: &str) -> Option<&Row> {
         self.raw.get(key)
     }

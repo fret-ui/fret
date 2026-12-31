@@ -1760,3 +1760,79 @@ fn malformed_selection_object_preserves_scope_and_last_valid_expression() {
         EditMode::Absolute(expected)
     );
 }
+
+#[test]
+fn unchanged_controlled_expression_rereads_without_allocating() {
+    let expr = fret_grid::GridSelectionExpr::all_except(23, [4, 99].map(RowKey::Uint));
+    let mut fixture = MountedGrid::new("multiple: allow_many, selection: picked", expr.to_value());
+    let mut delta = fret_data::patch::MountDelta::default();
+    delta.props_changed.push(fixture.node);
+    let mut reread = || {
+        let errors = fixture.grids.apply_delta(
+            &mut fixture.tree,
+            &fixture.store,
+            Some(&fixture.mount),
+            &delta,
+            |_, _| unreachable!(),
+        );
+        assert!(errors.is_empty());
+        assert_eq!(
+            fixture
+                .grids
+                .get(fixture.node)
+                .unwrap()
+                .selected_view()
+                .len(),
+            2
+        );
+    };
+    reread();
+    let stats = allocation_counter::measure(|| {
+        for _ in 0..16 {
+            reread();
+        }
+    });
+    assert_eq!(stats.count_total, 0, "{stats:?}");
+    assert_eq!(stats.bytes_total, 0, "{stats:?}");
+
+    let multiple = fixture.store.path("allow_many");
+    for enabled in [false, true] {
+        assert!(fixture.store.set(multiple, enabled.into()));
+        assert!(fixture.publish().is_empty());
+        assert_eq!(
+            fixture
+                .grids
+                .get(fixture.node)
+                .unwrap()
+                .selected()
+                .is_all_except(),
+            enabled
+        );
+    }
+    fixture.assert_selection(&[RowKey::Uint(1), RowKey::Uint(7)]);
+    fixture.update(fret_grid::GridSelectionExpr::explicit(24, [RowKey::Uint(4)]).to_value());
+    fixture.assert_selection(&[RowKey::Uint(4)]);
+}
+
+#[test]
+fn selection_scope_cannot_regress_across_multiple_toggle() {
+    let value =
+        |scope, id| fret_grid::GridSelectionExpr::explicit(scope, [RowKey::Uint(id)]).to_value();
+    for props in [
+        "multiple: allow_many, selection: picked",
+        "multiple: allow_many, selection <=> picked",
+    ] {
+        let mut fixture = MountedGrid::new(props, value(10, 4));
+        let multiple = fixture.store.path("allow_many");
+        assert!(fixture.store.set(multiple, false.into()));
+        assert!(fixture.publish().is_empty());
+        fixture.update(value(9, 1));
+        assert!(fixture.store.set(multiple, true.into()));
+        assert!(fixture.publish().is_empty());
+        fixture.assert_selection(&[RowKey::Uint(4)]);
+        fixture.update(value(10, 7));
+        fixture.assert_selection(&[RowKey::Uint(7)]);
+        fixture.update(value(11, 1));
+        fixture.assert_selection(&[RowKey::Uint(1)]);
+    }
+}

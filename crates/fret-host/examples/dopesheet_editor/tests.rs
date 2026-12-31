@@ -756,3 +756,43 @@ fn header_scroll_and_clip_match_engine_rows_in_every_mode() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn both_panes_drop_gpu_payloads_on_fallback_and_rebind_reused_ids() -> Result<()> {
+    use fret_render::{DrawCmd, MaterialId};
+    let mut w = Workspace::new()?;
+    let materials = CanvasMaterials::default()
+        .with_segment(MaterialId(1))
+        .with_curve(MaterialId(2));
+    let has_gpu = |w: &Workspace| {
+        w.views[1].draw_list().commands().iter().any(|cmd| {
+            matches!(
+                cmd,
+                DrawCmd::CustomMaterial {
+                    material: MaterialId(1 | 2),
+                    ..
+                }
+            )
+        })
+    };
+    assert!(!has_gpu(&w));
+    for generation in [1, 3] {
+        w.app.set_materials(Some(materials));
+        w.frame(0.)?;
+        assert!(has_gpu(&w));
+        for pane in &w.app.panes {
+            assert_eq!(pane.renderer.gpu.generation, generation);
+            assert_eq!(pane.renderer.gpu.materials, materials);
+        }
+        w.app.set_materials(None);
+        w.frame(0.)?;
+        assert!(!has_gpu(&w));
+        assert!(
+            w.app
+                .panes
+                .iter()
+                .all(|p| p.renderer.gpu.materials.is_empty())
+        );
+    }
+    Ok(())
+}

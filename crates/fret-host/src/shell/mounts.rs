@@ -214,6 +214,8 @@ impl HostedSurface {
         #[cfg(feature = "devtools")]
         let retired = runtime.take_retired_bundles();
         drop(runtime);
+        self.synced_store =
+            (committed && result.is_ok()).then(|| super::StoreSyncMark::capture(&self.store));
         if !committed {
             self.pending_environment = pending_environment;
         }

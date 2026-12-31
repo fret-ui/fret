@@ -17,6 +17,7 @@ pub struct SymbolAnchor {
     pub host_name: Option<String>,
     /// The emitted Rust identifier, including any alias or naming override.
     pub symbol: String,
+    /// Declaration kind recorded in the index (`extern`, `action` or `component`).
     pub kind: &'static str,
     /// One-based line number in [`Generated::code`].
     pub rust_line: usize,

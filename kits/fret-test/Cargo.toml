@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+keywords = ["fret", "ui", "testing", "headless", "golden-tests"]
+categories = ["development-tools::testing", "gui"]
 description = "Deterministic headless testing and sRGB goldens for Fret UIs."
 exclude = ["/tests/"]
 

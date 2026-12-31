@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+keywords = ["fret", "ui", "inspector", "reflection", "color-picker"]
+categories = ["gui", "development-tools"]
 description = "Skin-agnostic reflection inspector, color editor, and asset picker for Fret."
 exclude = ["/tests/"]
 

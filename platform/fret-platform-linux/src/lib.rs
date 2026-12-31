@@ -227,11 +227,15 @@ impl<S: Copy + Eq> LinuxImeAdapter<S> {
                 C::Commit(text)
             }
             E::DeleteSurrounding {
+                before_bytes: 0,
+                after_bytes: 0,
+            } => return None,
+            E::DeleteSurrounding {
                 before_bytes,
                 after_bytes,
             } => {
                 self.reject_delete();
-                if !self.caps.delete_surrounding() || (before_bytes == 0 && after_bytes == 0) {
+                if !self.caps.delete_surrounding() {
                     return None;
                 }
                 let (text, [a, b]) = self.committed_surrounding.as_ref()?;
@@ -253,6 +257,63 @@ impl<S: Copy + Eq> LinuxImeAdapter<S> {
 #[cfg(test)]
 mod tests {
     use super::{LinuxImeCommand as C, LinuxImeEvent as E, *};
+
+    #[test]
+    fn empty_delete_preserves_the_batch_without_a_publication() {
+        for wayland in [false, true] {
+            for rejected in [false, true] {
+                let mut adapter = LinuxImeAdapter::default();
+                adapter.enable(1, LinuxImeCapabilities::negotiate(wayland, false));
+                adapter.handle(1, E::Enabled);
+                let delete = |before_bytes| E::DeleteSurrounding {
+                    before_bytes,
+                    after_bytes: 0,
+                };
+                if rejected {
+                    assert_eq!(adapter.handle(1, delete(4)), None);
+                }
+                assert_eq!(adapter.handle(1, delete(0)), None);
+                assert_eq!(
+                    adapter.handle(1, E::Commit("文".into())),
+                    (!rejected).then(|| C::Commit("文".into()))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_delete_preserves_mark_and_utf8_window() {
+        let mut adapter = LinuxImeAdapter::default();
+        adapter.enable(1, LinuxImeCapabilities::negotiate(true, false));
+        adapter.handle(1, E::Enabled);
+        assert!(adapter.publish(1, "😀文".into(), [4; 2]));
+        adapter.handle(1, E::Preedit("ni".into(), None));
+        let delete = |before_bytes, after_bytes| E::DeleteSurrounding {
+            before_bytes,
+            after_bytes,
+        };
+        assert_eq!(adapter.handle(1, delete(0, 0)), None);
+        assert!(adapter.composing());
+        assert_eq!(adapter.committed_surrounding(), Some(("😀文", [4; 2])));
+        for invalid in [
+            delete(1, 0),
+            delete(0, 2),
+            delete(5, 0),
+            delete(0, usize::MAX),
+        ] {
+            assert_eq!(adapter.handle(1, invalid), None);
+            assert_eq!(adapter.handle(1, delete(0, 0)), None);
+            assert_eq!(adapter.handle(1, E::Commit("文".into())), None);
+        }
+        assert_eq!(
+            adapter.handle(1, delete(4, 3)),
+            Some(C::DeleteSurrounding {
+                before_bytes: 4,
+                after_bytes: 3
+            })
+        );
+    }
+
     #[test]
     fn capabilities_and_directed_byte_window() {
         let mut a = LinuxImeAdapter::default();

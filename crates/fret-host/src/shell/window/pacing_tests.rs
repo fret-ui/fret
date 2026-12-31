@@ -90,6 +90,36 @@ fn stationary_hold_accepts_a_late_native_paint_without_a_wait_hook() {
 }
 
 #[test]
+fn rested_redraw_and_early_followups_use_one_grid_edge_per_frame() {
+    for compositor in [false, true] {
+        let start = Instant::now();
+        let mut pacing = pacing(start, compositor);
+        assert!(pacing.admit_at(Duration::ZERO));
+        let rested = Duration::from_millis(100);
+        pacing.request(start + rested, || {});
+        assert!(pacing.request_deadline().is_some());
+        assert!(pacing.admit_at(rested));
+
+        for frame in 1..=120 {
+            let edge = rested + Duration::from_millis(frame * 10);
+            let early = edge - Duration::from_millis(9);
+            let due = edge - PollPace::JUDDER_GUARD;
+            pacing.request(start + early, || {});
+            assert_eq!(
+                pacing.request_deadline(),
+                Some(start + early + Duration::from_millis(20))
+            );
+            assert!(!pacing.admit_at(early));
+            assert!(!pacing.admit_at(early));
+            assert_eq!(pacing.request_deadline(), Some(start + due));
+            assert!(pacing.promote_due(start + due));
+            assert!(pacing.admit_at(due));
+            assert_eq!(pacing.request_deadline(), None);
+        }
+    }
+}
+
+#[test]
 fn missing_callbacks_escape_and_visibility_can_restart_pacing() {
     let start = Instant::now();
     let mut pacing = pacing(start, true);
@@ -102,7 +132,14 @@ fn missing_callbacks_escape_and_visibility_can_restart_pacing() {
     assert_eq!(pacing.request_deadline(), Some(start + timeout));
     pacing.timer_redraw();
     assert!(pacing.admit_at(timeout));
+    pacing.request(start + timeout, || {});
+    let next = Duration::from_micros(29_500);
+    assert_eq!(pacing.request_deadline(), Some(start + next));
     assert!(!pacing.admit_at(timeout));
+    assert!(pacing.promote_due(start + next));
+    assert!(pacing.admit_at(next));
+    pacing.request(start + next, || {});
+    assert_eq!(pacing.request_deadline(), Some(start + next + timeout));
 
     pacing.reset();
     assert_eq!(pacing.request_deadline(), None);

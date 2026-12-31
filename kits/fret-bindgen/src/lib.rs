@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod attributes;
 mod extensions;
@@ -45,10 +46,14 @@ pub type HostSchemaHash = [u8; 16];
 /// Output language for one generation run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TargetLanguage {
+    /// Generate typed Rust handles, codecs and host bindings.
     #[default]
     Rust,
+    /// Emit C99 declarations for fixed-layout, read-only externs.
     C99,
+    /// Emit C++20 declarations for fixed-layout, read-only externs.
     Cpp20,
+    /// Emit C# declarations for fixed-layout, read-only externs.
     CSharp,
 }
 
@@ -89,11 +94,16 @@ impl Options {
     }
 }
 
+/// Rust edition used to check generated identifiers against reserved keywords.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RustEdition {
+    /// Use Rust 2015 keywords.
     E2015,
+    /// Use Rust 2018 keywords, including `async` and `await`.
     E2018,
+    /// Use Rust 2021 keywords.
     E2021,
+    /// Use Rust 2024 keywords, including `gen`.
     #[default]
     E2024,
 }
@@ -101,10 +111,12 @@ pub enum RustEdition {
 /// Generated source and the deduplicated source documents that produced it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Generated {
+    /// Source text in the requested target language.
     pub code: String,
     /// Sorted canonical URIs of the loaded source and its transitive imports.
     /// Empty for an inline blueprint parsed without a provider.
     pub dependencies: Vec<AssetUri>,
+    /// Host contracts and source revisions used to produce the bindings.
     pub manifest: BindingManifest,
 }
 
@@ -135,12 +147,16 @@ impl Generated {
     }
 }
 
+/// Failure to generate, update or verify a bindings file.
 #[derive(Debug, Error)]
 pub enum SyncError {
+    /// Binding generation failed before the file could be synchronized.
     #[error(transparent)]
     Generate(#[from] Error),
+    /// The bindings file could not be read or updated.
     #[error(transparent)]
     Io(#[from] io::Error),
+    /// The file at this path is missing or differs from the generated source.
     #[error("bindings at {0:?} are missing or out of date. Run fret bindgen again without --check")]
     Drift(PathBuf),
 }
@@ -218,49 +234,89 @@ fn output_target(path: &Path) -> io::Result<Cow<'_, Path>> {
     Err(io::Error::other("too many symlinks in the output path"))
 }
 
+/// Failure to load a Fret application or generate its host bindings.
 #[derive(Debug, Error)]
 pub enum Error {
+    /// Reading a package or one of its source files failed.
     #[error(transparent)]
     Io(#[from] io::Error),
+    /// The package compiler rejected the input and returned a diagnostic.
     #[error("package compilation failed: {0}")]
     Package(String),
+    /// Loading or compiling the UI blueprint failed.
     #[error(transparent)]
     Blueprint(#[from] BlueprintError),
+    /// Engine descriptor validation failed.
     #[error(transparent)]
     Descriptor(#[from] fret_data::schema::DescriptorError),
+    /// The linked engine schema differs from the manifest supplied by the host.
     #[error("engine schema manifest mismatch: expected {expected}, linked {actual}")]
-    EngineSchemaMismatch { expected: String, actual: String },
+    EngineSchemaMismatch {
+        /// Digest of the schema requested by the host.
+        expected: String,
+        /// Digest of the schema linked into the compiled module.
+        actual: String,
+    },
+    /// Building or verifying the application bundle failed.
     #[error(transparent)]
     Bundle(#[from] BundleError),
+    /// The compiled module lacks the ABI v1 App required for host bindings.
     #[error("binding generation requires a compiled ABI v1 App")]
     MissingAppBundle,
+    /// Host metadata disagrees with the named ABI table.
     #[error("ABI v1 host metadata does not match the verified {0} table")]
     InvalidHostMetadata(&'static str),
+    /// The selected entry name does not identify an exported component.
     #[error("unknown exported entry component {0:?}")]
     UnknownEntry(String),
+    /// A path override contains an invalid Rust type expression.
     #[error("invalid Rust type {ty:?} for path {path:?}")]
-    InvalidType { path: String, ty: String },
+    InvalidType {
+        /// Extern path targeted by the override.
+        path: String,
+        /// Rejected Rust type expression.
+        ty: String,
+    },
+    /// A Rust type override cannot represent the declared Fret type.
     #[error("Rust type {ty:?} is incompatible with Fret ABI type {abi} for path {path:?}")]
     IncompatiblePathType {
+        /// Extern path targeted by the override.
         path: String,
+        /// Requested Rust type.
         ty: String,
+        /// Fret ABI type required by the extern.
         abi: String,
     },
+    /// A proposed binding name is invalid for the selected Rust edition.
     #[error("invalid snake-case identifier {identifier:?} for {kind} {name:?}")]
     InvalidIdentifier {
+        /// Category of binding being named.
         kind: &'static str,
+        /// Original name of the binding.
         name: String,
+        /// Rejected snake-case identifier.
         identifier: String,
     },
+    /// Two bindings would generate the same identifier.
     #[error("{kind} names {first:?} and {second:?} both map to {identifier:?}")]
     NameCollision {
+        /// Category of names in conflict.
         kind: &'static str,
+        /// First source name mapped to the identifier.
         first: String,
+        /// Second source name mapped to the identifier.
         second: String,
+        /// Identifier shared by both bindings.
         identifier: String,
     },
+    /// A naming or type override has no corresponding manifest entry.
     #[error("the manifest has no {kind} named {name:?} for this override")]
-    UnusedOverride { kind: &'static str, name: String },
+    UnusedOverride {
+        /// Category of binding targeted by the override.
+        kind: &'static str,
+        /// Unmatched key from the override map.
+        name: String,
+    },
 }
 
 /// Generates Rust handles for a single document or a blueprint with loaded imports.

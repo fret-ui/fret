@@ -73,7 +73,7 @@ use crate::{
 };
 use crate::{MountId, PathOrigin, SourceSpan};
 
-use super::{BundleError, FretBundle, ModArchive, vm};
+use super::{BundleError, FretBundle, ModArchive, MountLimitResource, vm};
 
 pub use material::BundleMaterialBinding;
 use pools::Pools;
@@ -89,6 +89,26 @@ pub(crate) fn theme_scope_quota() -> BundleError {
 }
 pub(crate) use reload::{BundleCandidate, PreparedBundleUpdate};
 use rom::{Binding, INVALID, QUOTA, Templates};
+
+/// Default runaway expansion guard for trusted Apps, applied separately to nodes and frames.
+pub const DEFAULT_MAX_MOUNT_NODES: usize = 262_144;
+
+/// Conservative ceiling for explicit App budgets. Control change records reserve the high
+/// bit of a `u32` index for liveness. This leaves room for staging and ordinal arithmetic
+/// on 32-bit hosts too. The ABI's 15-bit type IDs do not index retained nodes.
+pub const MAX_CONFIGURABLE_MOUNT_NODES: usize = 4_194_304;
+
+// Preserve the original ceiling even for unusually permissive sandbox policies.
+const MAX_SANDBOX_MOUNT_NODES: usize = 32_768;
+
+fn mount_node_limit(configured: Option<usize>, sandbox: Option<&SandboxPolicy>) -> usize {
+    let ceiling = sandbox
+        .filter(|policy| !policy.is_trusted())
+        .map_or(MAX_CONFIGURABLE_MOUNT_NODES, |policy| {
+            policy.limits.max_nodes.min(MAX_SANDBOX_MOUNT_NODES)
+        });
+    configured.unwrap_or(DEFAULT_MAX_MOUNT_NODES).min(ceiling)
+}
 
 /// Host inputs to an App mount. All paths must belong to the supplied `DataStore`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -144,6 +164,11 @@ pub struct BundleMountOptions<'a> {
     /// Active mounted/visible rows are never evicted while live; offscreen rows are evicted
     /// farthest-first whenever the total cached count exceeds this cap (`0` = no offscreen cache).
     pub virtual_measured_capacity: Option<usize>,
+    /// Independent caps on retained nodes and component/loop frames. `None` uses
+    /// [`DEFAULT_MAX_MOUNT_NODES`]. Zero rejects the root. Values are clamped to
+    /// [`MAX_CONFIGURABLE_MOUNT_NODES`]. Sandboxed mounts also retain their 32,768
+    /// ceiling and the policy's `limits.max_nodes`, whichever is lower.
+    pub max_mount_nodes: Option<usize>,
     /// Host resource and signature policy for Mods attached to this App.
     pub profile: MountProfile,
     /// Capability and resource policy for a restricted App mount.
@@ -155,6 +180,18 @@ pub struct BundleMountOptions<'a> {
 }
 
 impl<'a> BundleMountOptions<'a> {
+    /// Sets the per-mount expansion guard without changing Mod admission or sandbox grants.
+    #[must_use]
+    pub fn with_max_mount_nodes(mut self, max: usize) -> Self {
+        self.max_mount_nodes = Some(max);
+        self
+    }
+
+    /// Returns the cold mount limit. Reloads also retain any stricter prior sandbox policy.
+    pub fn effective_max_mount_nodes(&self) -> usize {
+        mount_node_limit(self.max_mount_nodes, self.sandbox)
+    }
+
     /// Configures optional host inputs for the mount.
     #[must_use]
     pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
@@ -1243,6 +1280,7 @@ struct ModLayer {
 }
 
 struct CandidateImage {
+    effective_max_mount_nodes: usize,
     rom: Arc<Templates>,
     pools: Arc<Pools>,
     virtual_sources: Arc<BTreeMap<u16, build::VirtualSource>>,
@@ -1319,6 +1357,8 @@ struct MountInputs {
     cursors: BTreeMap<[u8; 16], fret_core::CursorIcon>,
     package: Option<[u8; 16]>,
     virtual_measured_capacity: Option<usize>,
+    max_mount_nodes: Option<usize>,
+    effective_max_mount_nodes: usize,
 }
 
 /// Compiled and retained state with a single publication lifetime.
@@ -1512,6 +1552,14 @@ impl std::fmt::Debug for MountedBundle {
     }
 }
 
+pub(super) enum ScopedCandidate {
+    Ready(Box<MountedBundle>),
+    NonIsolated {
+        #[cfg(all(test, feature = "source"))]
+        staged_nodes: usize,
+    },
+}
+
 impl FretBundle {
     #[cfg(feature = "source")]
     pub(crate) fn source_global_names(&self) -> Result<Vec<(u16, &str)>, LoadError> {
@@ -1668,6 +1716,17 @@ impl FretBundle {
         self.mount_candidate_with_state(entry, (tree, store), options, previous, None, None)
     }
 
+    fn mount_scoped_candidate(
+        &self,
+        entry: &str,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        options: BundleMountOptions<'_>,
+        previous: (&MountedBundle, BundleReconcile<'_>),
+    ) -> Result<ScopedCandidate, BundleError> {
+        self.mount_candidate_outcome(entry, (tree, store), options, Some(previous), None, None)
+    }
+
     fn mount_candidate_with_state(
         &self,
         entry: &str,
@@ -1677,6 +1736,28 @@ impl FretBundle {
         row_seed: Option<&mut row_pool::RowSeed<'_>>,
         initial: Option<InitialSurface>,
     ) -> Result<Box<MountedBundle>, BundleError> {
+        match self.mount_candidate_outcome(
+            entry,
+            (tree, store),
+            options,
+            prior,
+            row_seed,
+            initial,
+        )? {
+            ScopedCandidate::Ready(mounted) => Ok(mounted),
+            ScopedCandidate::NonIsolated { .. } => Err(rom::INVALID.into()),
+        }
+    }
+
+    fn mount_candidate_outcome(
+        &self,
+        entry: &str,
+        (tree, store): (&mut UiTree, &mut DataStore),
+        options: BundleMountOptions<'_>,
+        prior: Option<(&MountedBundle, BundleReconcile<'_>)>,
+        row_seed: Option<&mut row_pool::RowSeed<'_>>,
+        initial: Option<InitialSurface>,
+    ) -> Result<ScopedCandidate, BundleError> {
         self.check_app_header(options)?;
         let previous = prior.map(|(mount, _)| mount);
         let sandbox = Sandbox::for_bundle(
@@ -1698,6 +1779,18 @@ impl FretBundle {
         if let Some(sandbox) = &sandbox {
             verify_sandbox_image(self, &rom, options, sandbox)?;
         }
+        // Resolve once against the intersection with the prior policy, even when a
+        // reload omits it. Keep the requested option separately for replay and comparison.
+        let mut effective_max_mount_nodes = mount_node_limit(
+            options.max_mount_nodes,
+            sandbox.as_ref().map(|s| s.policy.as_ref()),
+        );
+        if let Some((current, reconcile)) = prior
+            && !reconcile.mode.replaces_image()
+        {
+            effective_max_mount_nodes = effective_max_mount_nodes.min(current.max_mount_nodes());
+        }
+        MountLimitResource::Nodes.check(1, effective_max_mount_nodes)?;
         let record_fields = Arc::new(
             options
                 .record_fields
@@ -1767,6 +1860,7 @@ impl FretBundle {
             options,
             prior,
             CandidateImage {
+                effective_max_mount_nodes,
                 rom,
                 pools,
                 virtual_sources,
@@ -1794,7 +1888,7 @@ impl FretBundle {
                     |staging| staging.root_direction(),
                 );
             }
-            mounted.instantiate(
+            let outcome = mounted.instantiate(
                 (staging.as_deref_mut().unwrap_or(tree), store),
                 id,
                 options.parameters,
@@ -1802,6 +1896,9 @@ impl FretBundle {
                 prior,
                 row_seed,
             )?;
+            if matches!(outcome, build::InstantiationOutcome::NonIsolated { .. }) {
+                return Ok(outcome);
+            }
             if previous.is_none() {
                 mounted.check_sandbox_expansion()?;
                 mounted.bundle.sandbox_gpu = mounted.preflight_sandbox_gpu()?;
@@ -1844,7 +1941,7 @@ impl FretBundle {
             }
             if prior.is_some_and(|(_, r)| r.scopes.is_some_and(|s| s.entering.is_some())) {
                 // The delta is projected once, after its slots have joined the live mount.
-                return Ok(());
+                return Ok(build::InstantiationOutcome::Complete);
             }
             mounted.install_shortcuts(tree, store)?;
             mounted.refresh(tree, store)?;
@@ -1858,17 +1955,36 @@ impl FretBundle {
                     .and_then(|mount| mount.scratch.scoped_tree.clone())
                     .or_else(|| Some(reload::ScopeScratch::default()));
             }
-            Ok::<_, BundleError>(())
+            Ok::<_, BundleError>(build::InstantiationOutcome::Complete)
         })();
-        if let Err(error) = result {
-            if let Some(root) = live_root {
-                let _ = tree.remove_subtree(root);
+        match result {
+            Ok(build::InstantiationOutcome::Complete) => Ok(ScopedCandidate::Ready(mounted)),
+            Ok(build::InstantiationOutcome::NonIsolated {
+                #[cfg(all(test, feature = "source"))]
+                staged_nodes,
+            }) => {
+                // Partial scoped staging aborted on the first non-isolated construct;
+                // tear down staged nodes and roll back interned actions so no half-built
+                // bundle can ever escape or undergo anatomy validation.
+                if let Some(root) = live_root {
+                    let _ = tree.remove_subtree(root);
+                }
+                mounted.remove_sandbox_gpu_lease(store);
+                store.action_interner_mut().rollback(checkpoint);
+                Ok(ScopedCandidate::NonIsolated {
+                    #[cfg(all(test, feature = "source"))]
+                    staged_nodes,
+                })
             }
-            mounted.remove_sandbox_gpu_lease(store);
-            store.action_interner_mut().rollback(checkpoint);
-            return Err(error);
+            Err(error) => {
+                if let Some(root) = live_root {
+                    let _ = tree.remove_subtree(root);
+                }
+                mounted.remove_sandbox_gpu_lease(store);
+                store.action_interner_mut().rollback(checkpoint);
+                Err(error)
+            }
         }
-        Ok(mounted)
     }
 
     // Keep the large value constructed by Box::new in a frame that has returned
@@ -1884,6 +2000,7 @@ impl FretBundle {
         image: CandidateImage,
     ) -> Box<MountedBundle> {
         let CandidateImage {
+            effective_max_mount_nodes,
             rom,
             pools,
             virtual_sources,
@@ -1931,6 +2048,7 @@ impl FretBundle {
             materials: _,
             virtual_adapters,
             virtual_measured_capacity,
+            max_mount_nodes,
             profile,
             sandbox: _,
             namespace,
@@ -2012,6 +2130,8 @@ impl FretBundle {
                     package: package
                         .map(|name| blake3_128_domain(DOMAIN_PKGID, name.as_bytes(), &[])),
                     virtual_measured_capacity,
+                    max_mount_nodes,
+                    effective_max_mount_nodes,
                 },
                 sandbox_gpu_lease: None,
                 environment,
@@ -2141,6 +2261,19 @@ impl MountedBundle {
     /// Resolves an admitted host action by its public key.
     pub fn host_action(&self, name: &str) -> Option<fret_core::ActionId> {
         self.action(self.bundle.program.action_descriptor(name)?.action_id)
+    }
+
+    fn max_mount_nodes(&self) -> usize {
+        self.host.inputs.effective_max_mount_nodes
+    }
+
+    fn check_mount_nodes(&self, attempted: usize) -> Result<(), BundleError> {
+        let limit = self.max_mount_nodes();
+        if attempted > limit {
+            // Keep policy violations visible to sandbox validation and rollback callers.
+            self.check_sandbox_limit(SandboxLimit::Nodes, attempted)?;
+        }
+        MountLimitResource::Nodes.check(attempted, limit)
     }
 
     /// Returns the effective capability policy of this App mount.

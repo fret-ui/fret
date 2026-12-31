@@ -6,6 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+keywords = ["fret", "ui", "grid", "layout", "virtualization"]
+categories = ["gui"]
 description = "Headless responsive and two-axis virtual grids for Fret"
 exclude = ["/tests/"]
 

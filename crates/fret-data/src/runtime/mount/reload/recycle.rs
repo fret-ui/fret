@@ -1,6 +1,6 @@
 //! Shared eligibility checks for preserving a physical row across occupants.
 
-use super::super::{Instance, Retained, UiTree, dirty::Features};
+use super::super::{Instance, LiveBinding, Retained, UiTree, dirty::Features};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum RecycleMode {
@@ -11,14 +11,42 @@ pub(super) enum RecycleMode {
 
 impl RecycleMode {
     pub(super) fn accepts_frame(self, frame: &Instance) -> bool {
-        // A direct rebind keeps value steps linked and dirties their inputs.
-        // Only parked frames lose their input samples and skip value updates.
-        frame.channels.is_empty()
-            && (self == Self::VirtualRebind || frame.live_bindings.is_empty())
-            && (self != Self::VirtualPark
-                || (frame.actuals.is_empty()
-                    && frame.values.is_empty()
-                    && frame.contexts.is_empty()))
+        frame.channels.is_empty() && (self != Self::KeyedSwap || frame.live_bindings.is_empty())
+    }
+
+    pub(super) fn accepts_frame_in_row(
+        self,
+        frame: &Instance,
+        frames: &std::ops::Range<usize>,
+    ) -> bool {
+        // Local state has a sample but no live producer. Never transfer it to
+        // the next occupant, even when there is no write channel on the frame.
+        if !self.accepts_frame(frame)
+            || frame.values.len()
+                != frame
+                    .live_bindings
+                    .iter()
+                    .filter(|live| {
+                        matches!(live, LiveBinding::Value { .. }) && live.target().is_some()
+                    })
+                    .count()
+            || frame
+                .actuals
+                .iter()
+                .any(|actual| !frames.contains(&actual.source))
+        {
+            return false;
+        }
+        if self == Self::VirtualRebind {
+            return true;
+        }
+        // Activation replays ordinary values. Keyed steps are also queued for
+        // capture by prepare_row_recycle before projection.
+        frame.contexts.is_empty()
+            && frame
+                .live_bindings
+                .iter()
+                .all(|live| matches!(live, LiveBinding::Value { .. }))
     }
 
     pub(super) fn accepts_node(self, tree: &UiTree, node: &Retained) -> bool {

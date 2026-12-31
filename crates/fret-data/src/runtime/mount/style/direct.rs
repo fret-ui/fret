@@ -192,6 +192,7 @@ impl DirectPlan {
 #[derive(Default)]
 struct DirectPatch {
     text: Option<(usize, StrRef)>,
+    shared_text: Option<std::sync::Arc<str>>,
     width: Option<(usize, f32)>,
     height: Option<(usize, f32)>,
     background: Option<(usize, fret_render::Color)>,
@@ -310,7 +311,12 @@ impl MountedBundle {
                         {
                             let reference = match text {
                                 vm::Text::Ref(reference) => reference,
-                                vm::Text::Shared(s) => tree.push_scratch_str(s)?,
+                                vm::Text::Shared(s) => {
+                                    if samples.is_some() {
+                                        patch.shared_text = Some(s.clone());
+                                    }
+                                    tree.push_scratch_str(s)?
+                                }
                                 vm::Text::Borrowed(s) => tree.push_scratch_str(s)?,
                                 _ => return None,
                             };
@@ -419,7 +425,12 @@ impl MountedBundle {
             let resolved = tree.resolve_str(rom, text).ok_or(rom::INVALID)?;
             node.projected_text_hash = Some(blake3_64(resolved.as_bytes()));
             if self.host.inputs.capture_properties {
-                record(slot, resolved.into());
+                record(
+                    slot,
+                    patch
+                        .shared_text
+                        .map_or_else(|| resolved.into(), UiValue::Str),
+                );
             }
             tree.set_node_text_from_str_ref(id, rom, text);
         }

@@ -338,17 +338,66 @@ impl MountedBundle {
     }
 
     fn scoped_linkage(&self) -> bool {
-        self.bundle.rom.attachments.is_empty()
-            && self.bundle.sandbox.is_none()
-            && self.bundle.port_schedule.is_empty()
+        self.bundle.sandbox.is_none()
             && self.bundle.virtual_windows.is_empty()
             && self.bundle.choreography.is_empty()
             && self.bundle.dormant_children.is_empty()
-            && self
-                .bundle
-                .nodes
+    }
+
+    // ROM declarations are shared even by candidates that instantiate none of them.
+    pub(super) fn isolated_candidate(&self) -> bool {
+        let lifecycle = &self.bundle.lifecycle;
+        self.scoped_linkage()
+            && self.bundle.port_schedule.is_empty()
+            && lifecycle.structure.portal_sites.is_empty()
+            && lifecycle.structure.decorator_sites.is_empty()
+            && lifecycle.attachments.sites.is_empty()
+            && lifecycle.attachments.visual.is_empty()
+            && self.bundle.nodes.iter().all(isolated_node)
+    }
+
+    pub(super) fn links_touch_scope(&self, selection: ScopeSelection<'_>) -> bool {
+        let touches = |index, axis: fn(&Expansion) -> &Range<usize>| {
+            let range = |i: usize| axis(&self.bundle.scopes[i].expansion);
+            let pos = selection
+                .indices
+                .partition_point(|&i| range(i).end <= index);
+            selection
+                .indices
+                .get(pos)
+                .is_some_and(|&i| range(i).contains(&index))
+        };
+        let affected = |i| touches(i, |e| &e.nodes);
+        let affected_node = |id| self.node_index(id).is_some_and(affected);
+        let lifecycle = &self.bundle.lifecycle;
+        let sites = &lifecycle.structure;
+        self.bundle
+            .port_schedule
+            .intersects(affected, |i| touches(i, |e| &e.frames))
+            || lifecycle.invalidation.as_ref().is_some_and(|dirty| {
+                dirty.linked_nodes().any(affected) || dirty.portal_dependencies().any(affected_node)
+            })
+            || lifecycle
+                .attachments
+                .sites
+                .keys()
+                .chain(lifecycle.attachments.visual.keys())
+                .copied()
+                .any(affected)
+            || sites
+                .portal_sites
                 .iter()
-                .all(|node| node.visual_sources.is_empty())
+                .chain(&sites.decorator_sites)
+                .copied()
+                .any(affected)
+            || sites
+                .focus_policy_sites
+                .iter()
+                .any(|&i| affected(i as usize))
+            || sites
+                .decorators
+                .iter()
+                .any(|link| affected_node(link.primary) || affected_node(link.decorator))
     }
 
     #[inline(never)]
@@ -359,11 +408,35 @@ impl MountedBundle {
         reconcile: BundleReconcile<'_>,
         selection: ScopeSelection<'_>,
     ) -> Result<Option<Box<PreparedReload>>, BundleError> {
+        if self
+            .bundle
+            .port_schedule
+            .outputs_changed(self, store, tree, options.environment)
+        {
+            return Ok(None);
+        }
         if let Some(plan) = self.prepare_keyed(tree, store, options, reconcile, selection)? {
             return Ok(Some(plan));
         }
         // Preorder ranges are meaningful only on a dense build.
         if self.bundle.sparse_scopes {
+            return Ok(None);
+        }
+        // A splice inside a permuted row would discard the enclosing loop's
+        // root map. Keep its visual order by reconciling the enclosing image.
+        if self.has_authored_reorder()
+            && selection.indices.iter().any(|&i| {
+                std::iter::successors(self.bundle.scopes[i].enclosing(), |&s| {
+                    self.bundle.scopes[s].enclosing()
+                })
+                .any(|s| {
+                    self.bundle.scopes[s]
+                        .keyed
+                        .as_ref()
+                        .is_some_and(|k| !k.roots().is_sorted())
+                })
+            })
+        {
             return Ok(None);
         }
         let affected = |index| {
@@ -372,35 +445,11 @@ impl MountedBundle {
                 .iter()
                 .any(|&scope| self.bundle.scopes[scope].expansion.nodes.contains(&index))
         };
-        let affected_node = |node| self.node_index(node).is_some_and(affected);
         if self
             .bundle
             .lifecycle
             .queries
             .crosses_scope(affected, |host| self.node_index(host))
-            || self
-                .bundle
-                .lifecycle
-                .invalidation
-                .as_ref()
-                .is_some_and(|dirty| dirty.portal_dependencies().any(affected_node))
-            || self
-                .bundle
-                .lifecycle
-                .structure
-                .decorator_sites
-                .iter()
-                .copied()
-                .any(affected)
-            || self
-                .bundle
-                .lifecycle
-                .structure
-                .decorators
-                .iter()
-                .any(|attachment| {
-                    affected_node(attachment.primary) || affected_node(attachment.decorator)
-                })
             || selection.indices.iter().any(|&scope| {
                 let scope = &self.bundle.scopes[scope];
                 self.nearest_theme_index(scope.parent).is_some()
@@ -425,20 +474,27 @@ impl MountedBundle {
         };
         let staged = staging.tree_mut()?;
         MountCommitPipeline::stage_for_root(tree, store, self.bundle.root, staged);
-        let mut candidate = self.bundle.program.mount_candidate(
-            &self.host.inputs.entry.name,
-            staged,
-            store,
-            options,
-            Some((
-                self,
-                BundleReconcile {
-                    prior_tree: Some(tree),
-                    ..reconcile
-                },
-            )),
-        )?;
+        let super::super::ScopedCandidate::Ready(mut candidate) =
+            self.bundle.program.mount_scoped_candidate(
+                &self.host.inputs.entry.name,
+                staged,
+                store,
+                options,
+                (
+                    self,
+                    BundleReconcile {
+                        prior_tree: Some(tree),
+                        ..reconcile
+                    },
+                ),
+            )?
+        else {
+            return Ok(None);
+        };
         staging.root = candidate.bundle.root;
+        if !candidate.isolated_candidate() {
+            return Ok(None);
+        }
         if candidate.has_container_readers() {
             match candidate.install_queries(staging.tree_mut()?, store) {
                 // Resolve a reader of an external lexical host with its full ancestry.
@@ -456,15 +512,6 @@ impl MountedBundle {
         };
         if scopes.len() != roots().count()
             || roots().any(|scope| candidate.structure_reads_external_container(&scope.expansion))
-            || !candidate.scoped_linkage()
-            || !candidate.bundle.lifecycle.structure.portal_sites.is_empty()
-            || !candidate
-                .bundle
-                .lifecycle
-                .structure
-                .decorator_sites
-                .is_empty()
-            || candidate.bundle.nodes.iter().any(needs_full_projection)
         {
             return Ok(None);
         }
@@ -488,11 +535,9 @@ impl MountedBundle {
                 .map(|edit| edit.old.frames.len())
                 .sum::<usize>();
         let staged_frames = candidate.bundle.instances.len() - selection.frames.len();
-        let quota = super::super::build::MAX_MOUNT_NODES;
-        if self.bundle.nodes.len() - removed + added > quota || saved_frames + staged_frames > quota
-        {
-            return Err(rom::QUOTA.into());
-        }
+        let limit = self.max_mount_nodes();
+        MountLimitResource::Nodes.check(self.bundle.nodes.len() - removed + added, limit)?;
+        MountLimitResource::Frames.check(saved_frames + staged_frames, limit)?;
         let mut plan = self.plan_reload(&mut candidate, &staging, tree, store, reconcile)?;
         if !plan.reset_sessions.is_empty() || !plan.rebind_parts.is_empty() {
             return Ok(None);
@@ -511,6 +556,34 @@ impl MountedBundle {
             events: None,
             anchors: Default::default(),
         })))
+    }
+
+    // Pure permutations retain dense storage. Translate the controller's
+    // sibling ranks through storage order on either side of a dense splice.
+    // Neither translation is an observable reorder.
+    fn sync_keyed_ranks(&mut self, restore: bool) {
+        let lifecycle = &mut self.bundle.lifecycle;
+        let pending = std::mem::take(&mut lifecycle.control_changes.pending().structure);
+        for scope in &self.bundle.scopes {
+            let Some(keyed) = &scope.keyed else { continue };
+            if keyed.roots().is_sorted() {
+                continue;
+            }
+            let parent = scope
+                .parent
+                .map_or(self.bundle.root, |i| self.bundle.nodes[i].node);
+            let id = |i: usize| self.bundle.nodes[i].node;
+            let visual: Vec<_> = keyed.roots().map(id).collect();
+            let mut indices: Vec<_> = keyed.roots().collect();
+            indices.sort_unstable();
+            let dense: Vec<_> = indices.into_iter().map(id).collect();
+            if restore {
+                lifecycle.reorder(parent, &dense, &visual);
+            } else {
+                lifecycle.reorder(parent, &visual, &dense);
+            }
+        }
+        lifecycle.control_changes.pending().structure = pending;
     }
 
     #[inline(never)]
@@ -533,15 +606,7 @@ impl MountedBundle {
         else {
             return Err(rom::INVALID.into());
         };
-        if let Some(mut dirty) = self.bundle.lifecycle.invalidation.take() {
-            dirty.collect(self, store, tree);
-            dirty.collect_effects(self, tree);
-            self.bundle
-                .lifecycle
-                .queries
-                .collect_matches(tree, &mut dirty);
-            self.bundle.lifecycle.invalidation = Some(dirty);
-        }
+        self.collect_pending_invalidation(tree, store);
         plan.reverse_exits(self, tree);
         MountCommitPipeline::begin(self, tree, store);
         let scoped = plan.scoped.as_ref().ok_or(rom::INVALID)?;
@@ -670,6 +735,10 @@ impl MountedBundle {
                 record_order(tree, parent);
             }
         }
+        let reordered = self.has_authored_reorder();
+        if reordered {
+            self.sync_keyed_ranks(false);
+        }
         MountCommitPipeline::controls(
             self,
             tree,
@@ -705,8 +774,36 @@ impl MountedBundle {
             }
         }
 
+        // Wire ownership and state-scope watches are private to the attachment
+        // linker. Replay just their surviving ancestor paths in preorder.
+        let mut relink = BTreeSet::new();
+        let attachments = std::mem::take(&mut self.bundle.lifecycle.attachments);
+        for (index, site) in attachments.sites {
+            let index = old_node(index);
+            self.bundle.lifecycle.attachments.sites.insert(index, site);
+            relink.insert(index);
+        }
+        for (index, name) in attachments.visual {
+            self.bundle
+                .lifecycle
+                .attachments
+                .visual
+                .insert(old_node(index), name);
+        }
+        let has_attachments = !self.bundle.rom.attachments.is_empty();
         for (index, node) in self.bundle.nodes.iter_mut().enumerate() {
             if nodes.old[index].is_some() {
+                if has_attachments && node.wire.is_present() {
+                    relink.insert(old_node(index));
+                }
+                let lifecycle = &mut self.bundle.lifecycle;
+                if !lifecycle
+                    .tables
+                    .rebase_property_reads(node.node, &frames.old)
+                    && let Some(dirty) = &mut lifecycle.invalidation
+                {
+                    dirty.mark_node(index);
+                }
                 set_node_indices(node, old_frame, old_node);
             }
         }
@@ -894,7 +991,28 @@ impl MountedBundle {
             };
             self.bundle.cold_secrets.insert(rebased, secret);
         }
+        // reindex_nodes also rebuilds both focus lists. Portal and decorator
+        // indices were translated by NodeLifecycle::rebase_scope above.
         self.reindex_nodes();
+        if reordered {
+            self.sync_keyed_ranks(true);
+        }
+        if !relink.is_empty() {
+            let mut paths = BTreeSet::new();
+            for index in relink {
+                for ancestor in std::iter::successors(Some(index), |&i| self.bundle.nodes[i].parent)
+                {
+                    if !paths.insert(ancestor) {
+                        break;
+                    }
+                }
+            }
+            let mut cursor = Default::default();
+            for index in paths {
+                self.bind_attachment(index, &mut cursor)?;
+            }
+        }
+        self.relink_ports(old_node, old_frame)?;
         for (&index, mode) in nodes.next.iter().zip(modes) {
             self.attach_node(tree, store, index, mode);
         }
@@ -907,7 +1025,12 @@ impl MountedBundle {
                 ordered.push(node.node);
             }
         }
-        for (parent, (original, ordered)) in orders {
+        for (parent, (original, mut ordered)) in orders {
+            if reordered {
+                ordered.sort_by_cached_key(|&id| {
+                    self.node_index(id).map(|i| self.authored_order_key(i))
+                });
+            }
             self.bundle
                 .lifecycle
                 .control_changes
@@ -954,6 +1077,10 @@ impl MountedBundle {
             },
         )
     }
+}
+
+pub(in crate::runtime::mount) fn isolated_node(node: &Retained) -> bool {
+    !node.wire.is_present() && node.visual_sources.is_empty() && !needs_full_projection(node)
 }
 
 pub(super) fn needs_full_projection(node: &Retained) -> bool {

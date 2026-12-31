@@ -218,7 +218,9 @@ impl MountedBundle {
                 OP_LOAD_STATE => instance.values.contains_key(&slot),
                 OP_LOAD_CONTEXT => instance.contexts.contains_key(&slot),
                 OP_LOAD_PARAM => {
-                    instance.parameters.contains_key(&slot)
+                    instance.loop_inputs.is_some_and(|inputs| {
+                        inputs.item == Some(slot) || inputs.index == Some(slot)
+                    }) || instance.parameters.contains_key(&slot)
                         || instance.channels.contains_key(&slot)
                         || instance.actuals.iter().any(|actual| actual.slot == slot)
                         || self.bundle.port_schedule.read(frame, slot).is_some()
@@ -417,7 +419,15 @@ pub(super) struct BranchProbe {
 
 impl BranchProbe {
     pub(super) fn new(mount: &MountedBundle, dags: &[(usize, u32)]) -> Result<Self, BundleError> {
-        if dags.is_empty() {
+        Self::build(mount, dags, false)
+    }
+
+    fn build(
+        mount: &MountedBundle,
+        dags: &[(usize, u32)],
+        outputs: bool,
+    ) -> Result<Self, BundleError> {
+        if dags.is_empty() && !outputs {
             return Ok(Self::default());
         }
         let globals: FxHashMap<_, _> = mount
@@ -444,6 +454,16 @@ impl BranchProbe {
             .iter()
             .map(|&(frame, dag)| Step::Dag(Some(frame), dag))
             .collect();
+        if outputs {
+            pending.extend(
+                mount
+                    .bundle
+                    .port_schedule
+                    .reads
+                    .keys()
+                    .map(|&(frame, slot)| Step::Load((Some(frame), OP_LOAD_PARAM, slot))),
+            );
+        }
         let mut visiting = FxHashSet::default();
         let mut settled = FxHashSet::default();
         let mut order = Vec::new();
@@ -644,6 +664,19 @@ pub(super) struct ValueStep {
 }
 
 impl ValueStep {
+    // An unlinked row reserves its value ordinal, but no frame or node.
+    pub(super) const VACANT: Self = Self {
+        target: (None, OP_LOAD_PARAM, 0),
+        value: Value::Output,
+    };
+
+    pub(super) fn argument(frame: usize, actual: ParameterBinding) -> Self {
+        Self {
+            target: (Some(frame), OP_LOAD_PARAM, actual.slot),
+            value: Value::Actual(actual),
+        }
+    }
+
     pub(super) fn inputs(
         self,
         mount: &MountedBundle,
@@ -784,6 +817,45 @@ impl Value {
     }
 }
 
+struct OutputProbe {
+    probe: BranchProbe,
+    // A chain of direct loads can only change through its source paths.
+    // Other expressions must be sampled in the current host environment.
+    paths: Option<FxHashSet<PathId>>,
+}
+
+impl OutputProbe {
+    fn direct_paths(probe: &BranchProbe, mount: &MountedBundle) -> Option<FxHashSet<PathId>> {
+        let mut paths = FxHashSet::default();
+        let mut linked = FxHashSet::default();
+        for &(target, value) in &probe.order {
+            let step = ValueStep { target, value };
+            if matches!(value, Value::Output) {
+                if !linked.contains(&step.output_slot(mount)?)
+                    || !step.read(mount)?.guards.is_empty()
+                {
+                    return None;
+                }
+            } else {
+                for (frame, _, dag) in step.inputs(mount) {
+                    let dag = mount.bundle.program.dag(dag)?;
+                    if dag.ops.len() != 8 {
+                        return None;
+                    }
+                    let source = dag.sources().next()?;
+                    if source.opcode == fret_loader::OP_LOAD_EXTERN {
+                        paths.insert(mount.bundle.bus.externs.get(&source.a)?.path);
+                    } else if !linked.contains(&mount.value_slot(frame, source.opcode, source.a)) {
+                        return None;
+                    }
+                }
+            }
+            linked.insert(target);
+        }
+        Some(paths)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Schedule {
     reads: BTreeMap<PortSlot, Read>,
@@ -791,6 +863,7 @@ pub(super) struct Schedule {
     affected: FxHashSet<Slot>,
     native: FxHashMap<(u64, SmolStr), PortSlot>,
     structural_native: BTreeSet<PortSlot>,
+    output_probe: Option<Box<OutputProbe>>,
 }
 
 pub(super) fn decode(
@@ -1118,6 +1191,71 @@ impl Schedule {
         !self.native.is_empty()
     }
 
+    pub(super) fn remove_vacant_arguments(&mut self, instances: &super::Slots<super::Instance>) {
+        self.ordered
+            .retain(|&((frame, _, _), _)| instances.get(frame).is_some());
+    }
+
+    pub(super) fn append_argument(&mut self, frame: usize, actual: ParameterBinding) {
+        if !self.is_empty() {
+            self.ordered
+                .push(((frame, OP_LOAD_PARAM, actual.slot), Value::Actual(actual)));
+        }
+    }
+
+    pub(super) fn native_paths(&self) -> impl Iterator<Item = PathId> + '_ {
+        self.native
+            .values()
+            .filter_map(|slot| self.reads.get(slot)?.output.native())
+            .flat_map(Native::paths)
+    }
+
+    // A newly expanded branch can read a port that no current branch reads.
+    // Probe its transitive producers, including live arguments and native samples,
+    // without publishing speculative values into the surviving instances.
+    pub(super) fn outputs_changed(
+        &self,
+        mount: &MountedBundle,
+        store: &DataStore,
+        tree: &mut UiTree,
+        environment: Option<crate::SurfaceEnvironment>,
+    ) -> bool {
+        let Some(OutputProbe { probe, paths }) = self.output_probe.as_deref() else {
+            return !self.is_empty();
+        };
+        if let Some(paths) = paths
+            && let Some(dirty) = &mount.bundle.lifecycle.invalidation
+            && !dirty.pending_value_paths(store, paths)
+        {
+            return false;
+        }
+        probe.with_values(
+            mount,
+            store,
+            &mut vm::Scratch::Live(tree),
+            environment,
+            |_, values| {
+                self.reads.keys().any(|&(frame, slot)| {
+                    values.and_then(|values| values.get(&(Some(frame), OP_LOAD_PARAM, slot)))
+                        != mount.bundle.instances[frame].parameters.get(&slot)
+                })
+            },
+        )
+    }
+
+    pub(super) fn intersects(
+        &self,
+        node: impl Fn(usize) -> bool,
+        frame: impl Fn(usize) -> bool,
+    ) -> bool {
+        self.reads.iter().any(|(&(reader, _), read)| {
+            frame(reader)
+                || frame(read.instance)
+                || read.guards.iter().any(|guard| frame(guard.instance))
+                || read.output.native().is_some_and(|native| node(native.node))
+        })
+    }
+
     pub(super) fn has_native_output_in(&self, nodes: std::ops::Range<usize>) -> bool {
         self.reads.values().any(|read| {
             read.output
@@ -1323,6 +1461,44 @@ impl Schedule {
 }
 
 impl MountedBundle {
+    // The ordered DAG includes ordinary component arguments even when they
+    // have no port edges. Regenerate those steps from the joined instance image.
+    pub(super) fn relink_ports(
+        &mut self,
+        node: impl Fn(usize) -> usize,
+        frame: impl Fn(usize) -> usize,
+    ) -> Result<(), BundleError> {
+        if self.bundle.port_schedule.is_empty() {
+            return Ok(());
+        }
+        let old = std::mem::take(&mut self.bundle.port_schedule);
+        let reads = old
+            .reads
+            .into_iter()
+            .map(|((reader, slot), mut read)| {
+                read.instance = frame(read.instance);
+                for guard in &mut read.guards {
+                    guard.instance = frame(guard.instance);
+                }
+                if let Output::Native(native) = &mut read.output {
+                    native.node = node(native.node);
+                }
+                ((frame(reader), slot), read)
+            })
+            .collect();
+        self.bundle.port_schedule = Schedule::build(self, reads)?;
+        Ok(())
+    }
+
+    pub(super) fn link_output_probe(&mut self) -> Result<(), BundleError> {
+        if !self.bundle.port_schedule.is_empty() && self.supports_scoped_structure() {
+            let probe = BranchProbe::build(self, &[], true)?;
+            let paths = OutputProbe::direct_paths(&probe, self);
+            self.bundle.port_schedule.output_probe = Some(Box::new(OutputProbe { probe, paths }));
+        }
+        Ok(())
+    }
+
     pub(super) fn value_steps(&self) -> Vec<ValueStep> {
         let mut steps: Vec<_> = self
             .bundle
@@ -1345,10 +1521,12 @@ impl MountedBundle {
             .collect();
         if self.bundle.port_schedule.is_empty() {
             for (frame, instance) in self.bundle.instances.indexed() {
-                steps.extend(instance.actuals.iter().map(|&actual| ValueStep {
-                    target: (Some(frame), OP_LOAD_PARAM, actual.slot),
-                    value: Value::Actual(actual),
-                }));
+                steps.extend(
+                    instance
+                        .actuals
+                        .iter()
+                        .map(|&actual| ValueStep::argument(frame, actual)),
+                );
                 steps.extend(instance.live_bindings.iter().filter_map(|&binding| {
                     let (opcode, slot) = binding.target()?;
                     Some(ValueStep {

@@ -1,0 +1,20 @@
+@fret(1)
+extern readonly rows: List<String>
+extern readonly expanded: Bool
+
+component Editor(initial: String) {
+    state label: String = initial
+    text_input(value <=> label using .enter)
+}
+
+export component Main() {
+    col &panel {
+        if $view.w > 720dp { text &wide("Details") }
+        col &list {
+            for item in rows key item { Editor(initial: item) }
+        }
+        if expanded {
+            stack &host @portal_host(space: .local, clip: .panel, modal: .local)
+        }
+    }
+}

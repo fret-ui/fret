@@ -325,7 +325,7 @@ fn registry_files(directory: &str, visit: &mut impl FnMut(&str)) {
     }
 }
 
-fn node_graph(out: &Path) {
+fn compile_studio(out: &Path, name: &str, entry: &Example, tags: &[fret_data::patch::TagSpec]) {
     use fret_data::asset::AssetProvider;
     let mut package = fret_compiler::MemoryPackageFs::new();
     let assets = fret_ui_assets::BuiltinAssetProvider::new();
@@ -337,38 +337,63 @@ fn node_graph(out: &Path) {
             package.insert_bytes(path, fs::read(Path::new("../..").join(path)).unwrap());
         });
     }
-    let workbench = "../../crates/fret-host/examples/node_graph/workbench.fret";
-    println!("cargo:rerun-if-changed={workbench}");
-    package.insert_bytes("graph/src/workbench.fret", fs::read(workbench).unwrap());
-    package.insert_text(
-        "graph/fret.toml",
+    package.insert_text("studio/src/main.fret", &entry.source);
+    let mut manifest = String::from(
         r#"[package]
 name = "host_example"
 version = "1.0.0"
 role = "app"
-entry = "src/workbench.fret"
+entry = "src/main.fret"
 [dependencies]
-"@fret_ui/studio" = { path = "../registries/fret-ui-studio" }
-"@fret_ui/icons" = { path = "../registries/fret-ui-icons" }
 "#,
     );
-    let tags = [fret_base::CONTROL_TAGS, &[fret_graph::GRAPH_CANVAS_TAG]].concat();
+    for id in ["app", "studio", "icons"] {
+        if entry.source.contains(&format!(r#"from "@fret_ui/{id}""#)) {
+            manifest.push_str(&format!(
+                "\"@fret_ui/{id}\" = {{ path = \"../registries/fret-ui-{id}\" }}\n"
+            ));
+        }
+    }
+    package.insert_text("studio/fret.toml", manifest);
+    let tags = [fret_base::CONTROL_TAGS, tags].concat();
     let names = fret_data::blueprint::host_tag_names(&tags);
     let output = fret_compiler::compile_package_with_host_tags(
         &package,
-        "graph",
+        "studio",
         None,
         &Default::default(),
         &names.iter().map(String::as_str).collect::<Vec<_>>(),
     );
     assert!(
         output.diagnostics.is_empty(),
-        "workbench.fret: {:?}",
+        "{}: {:?}",
+        entry.path,
         output.diagnostics
     );
     fs::write(
-        out.join("node_graph_workbench.fretb"),
+        out.join(format!("{name}.fretb")),
         output.fretb.expect("workbench bundle"),
+    )
+    .unwrap();
+
+    // Structured externs need the compiler's field order and relocated type IDs.
+    let records = output
+        .host_types
+        .nominal
+        .iter()
+        .filter(|(_, ty)| ty.kind == fret_loader::NominalTypeKind::Struct)
+        .map(|(id, ty)| {
+            let fields = ty
+                .members
+                .iter()
+                .map(|(field, _)| field)
+                .collect::<Vec<_>>();
+            format!("({id}, &{fields:?})")
+        })
+        .collect::<Vec<_>>();
+    fs::write(
+        out.join(format!("{name}_records.rs")),
+        format!("&[{}]", records.join(",\n")),
     )
     .unwrap();
 
@@ -379,11 +404,19 @@ entry = "src/workbench.fret"
         .map(|(digest, bytes)| format!("({digest:?}, &{bytes:?})"))
         .collect::<Vec<_>>();
     fs::write(
-        out.join("graph_icons.rs"),
+        out.join(format!("{name}_icons.rs")),
         format!("&[{}]", icons.join(",\n")),
     )
     .unwrap();
+}
 
+fn node_graph(out: &Path) {
+    compile_studio(
+        out,
+        "graph",
+        &Example::read("node_graph/workbench.fret"),
+        &[fret_graph::GRAPH_CANVAS_TAG],
+    );
     // Keep the catalog, card projections, commands and publication hook in the native example.
     // The web host supplies its own event loop and a portable texture producer.
     let mut app = Example::read("node_graph/app.rs");
@@ -409,11 +442,62 @@ entry = "src/workbench.fret"
     fs::write(out.join("workbench.rs"), app.source).unwrap();
 }
 
+fn dopesheet(out: &Path) {
+    // Drive both lexical theme scopes from the same browser preference as the canvas.
+    let mut pane = Example::read("dopesheet_editor/pane.fret");
+    pane.replace(
+        "extern readonly clock:",
+        "extern readonly palette: String = \"ds.theme\"\n\nextern readonly clock:",
+    );
+    for prefix in ["studio", "studio_app"] {
+        pane.replace(
+            &format!("    {prefix}_dark,"),
+            &format!("    {prefix}_dark,\n    {prefix}_light,\n    {prefix}_high_contrast,"),
+        );
+        pane.replace(&format!("apply: {prefix}_dark"), &format!(r#"apply: palette == "light" ? {prefix}_light : palette == "contrast" ? {prefix}_high_contrast : {prefix}_dark"#));
+    }
+    compile_studio(out, "dopesheet", &pane, fret_dopesheet::DOPESHEET_TAGS);
+
+    // Reuse the native scene, capture ownership, keyboard presets and all inspector
+    // actions. The browser owns a single resizable pane, without the dock or OS host.
+    let mut editor = Example::read("dopesheet_editor/editor.rs");
+    editor.take_before("use dockspace::", "use fret_base::");
+    editor.take_before("use fret_canvas::", "use fret_core::");
+    editor.replace("    behaviors::KeepLifecycle,\n", "");
+    editor.replace("PlaybackIntervals,\n        ", "");
+    editor.replace("text::{Blob, TextLayoutCache}", "text::TextLayoutCache");
+    editor.replace("patch::MountOptions,", "");
+    editor.replace("BlueprintError, DataStore", "DataStore");
+    editor.take_before("use fret_host::", "use fret_render::");
+    editor.take_before("use std::sync::Arc;", "const GRAPH:");
+    editor.take_before("const WIDTH:", "fn document()");
+    editor.take_before("struct Editor {", "fn publish_tools(");
+    editor.take_before("fn dock(", "impl PaintOverlay for Editor");
+    editor.take_before("impl Editor {\n    fn refresh(", "    fn route(");
+    editor.replace("    fn route(", "impl Editor {\n    fn route(");
+    editor.truncate_before("impl HostApp for Editor");
+    editor.replace("InputEvent::Wheel { point, .. } | InputEvent::TrackpadScroll { point, .. }", "InputEvent::Pinch { position: point, .. } | InputEvent::Wheel { point, .. } | InputEvent::TrackpadScroll { point, .. }");
+    fs::write(out.join("dopesheet_editor.rs"), editor.source).unwrap();
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let out = env::var_os("OUT_DIR").expect("Cargo output directory");
     let out = Path::new(&out);
     node_graph(out);
+    dopesheet(out);
+    let path = "src/table/workbench.fret";
+    println!("cargo:rerun-if-changed={path}");
+    let table = Example {
+        path,
+        source: fs::read_to_string(path).expect("table workbench"),
+    };
+    compile_studio(
+        out,
+        "table",
+        &table,
+        &[fret_table::DATA_TABLE_TAG, fret_grid::DATA_GRID_TAG],
+    );
     water_tracker(out);
     streaming_ui(out);
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {

@@ -1123,3 +1123,77 @@ fn grid_spring_hover_fires_once_and_retracts_its_deadline_on_leave() {
     tick(&mut tree, 225);
     assert_eq!(grid.take_spring_load(&mut tree).unwrap().0, band);
 }
+
+#[test]
+fn inherited_restrictions_do_not_mask_retiring_group_members() {
+    use fret_core::PseudoState;
+    for restriction in [PseudoState::READ_ONLY, PseudoState::DISABLED] {
+        for local in [true, false] {
+            let mut grid = responsive(&["a", "x", "b", "c", "d", "e", "f", "g"]);
+            grid.set_options(GridOptions::default().with_overscan(0));
+            assert!(grid.select_item(&"a".into(), Default::default()));
+            assert!(grid.select_item(&"b".into(), fret_core::Modifiers::PRIMARY));
+            let (mut tree, root) = surface(&mut grid);
+            tree.set_pseudo_state(root, restriction, true);
+            layout(&mut grid, &mut tree, root);
+            // The effective bit is already set, so this need not produce a journal entry.
+            tree.set_pseudo_state(node(&grid, "a"), restriction, local);
+            grid.scroll_to([0., 20.]);
+            layout(&mut grid, &mut tree, root);
+            assert!(grid.node(&GridSlot::Item("a".into())).is_none());
+            tree.set_pseudo_state(root, restriction, false);
+            layout(&mut grid, &mut tree, root);
+            start_drag(&mut tree, root, [5., 5.]);
+            route(
+                &mut tree,
+                root,
+                &grid,
+                &grid,
+                PointerPhase::Up(PRIMARY).at(POINTER, [75., 45.]),
+            );
+            let action = take_drop(&mut tree);
+            assert!(grid.apply_drop(&tree, &action, None).unwrap());
+            let expected = if local {
+                ["a", "x", "c", "d", "e", "f", "g", "b"]
+            } else {
+                ["x", "c", "d", "e", "f", "g", "a", "b"]
+            };
+            assert_eq!(keys(&grid), expected, "{restriction:?} local={local}");
+        }
+    }
+}
+
+#[test]
+fn resolved_drag_members_survive_only_same_scope_selection_changes() {
+    use fret_grid::GridSelectionExpr;
+    for scope in [10, 11] {
+        let mut grid = responsive(&["a", "b", "c", "d"]);
+        assert!(
+            grid.set_selection_expr(&GridSelectionExpr::explicit(10, ["a".into(), "c".into()]))
+        );
+        let (mut tree, root) = surface(&mut grid);
+        start_drag(&mut tree, root, [5., 5.]);
+        assert_eq!(
+            grid.drag_item(tree.drag_session().unwrap()),
+            Some(&item("a"))
+        );
+        route(
+            &mut tree,
+            root,
+            &grid,
+            &grid,
+            PointerPhase::Up(PRIMARY).at(POINTER, [75., 25.]),
+        );
+        let action = take_drop(&mut tree);
+        assert!(grid.set_selection_expr(&GridSelectionExpr::explicit(scope, ["b".into()])));
+        assert_eq!(grid.apply_drop(&tree, &action, None).unwrap(), scope == 10);
+        assert_eq!(
+            keys(&grid),
+            if scope == 10 {
+                ["b", "d", "a", "c"]
+            } else {
+                ["a", "b", "c", "d"]
+            }
+        );
+    }
+}

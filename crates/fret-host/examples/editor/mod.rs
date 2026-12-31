@@ -1529,9 +1529,7 @@ impl Editor {
                 .inspector
                 .publish_catalog(ui, &self.workspace.studio.catalog)?;
         }
-        self.workspace.update_snap(ui);
-        self.workspace.update_history_label(ui);
-        self.workspace.studio.poll_platform(ui);
+        self.on_native_menu(SCENE, ui);
         if ui.tree.bounds(ui.root).is_none_or(|bounds| {
             (bounds.width, bounds.height) != input.render_surface().logical_size()
         }) {
@@ -1701,6 +1699,21 @@ impl Editor {
 impl HostApp for Editor {
     fn install_platform_services(&mut self, services: fret_host::services::PlatformServices) {
         *self.workspace.studio.services = services;
+    }
+
+    fn refresh_native_menu(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
+        if id == SCENE {
+            self.workspace.update_snap(ui);
+            self.workspace.update_history_label(ui);
+        }
+    }
+
+    fn on_native_menu(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
+        if id == SCENE {
+            // Revalidate the projection before draining callbacks from an older context.
+            self.refresh_native_menu(id, ui);
+            self.workspace.studio.poll_platform(ui);
+        }
     }
 
     fn dock_environment(&mut self, preferences: &fret_host::session::HostEnvironment) {
@@ -3027,6 +3040,18 @@ pub(super) fn run() -> Result<()> {
     editor.dock_items = Some(items);
     let smoke = mode.map(|mode| SmokeRun::new(mode, console_root, popup_fallback));
     editor.smoke = smoke.clone();
+    #[cfg(target_os = "macos")]
+    let host = {
+        let mut session = host.into_session()?;
+        // Keep the projection prepared by the editor's first frame.
+        let mut services = std::mem::take(&mut *editor.workspace.studio.services);
+        services.menu().set_provider(
+            session
+                .macos_menu_provider(PRIMARY)
+                .with_popup_surface(SCENE),
+        );
+        session.with_platform_services(services)
+    };
     let host_result = host.run(*editor);
     if let Some(error) = smoke.as_ref().and_then(|smoke| smoke.timer_error.take()) {
         return Err(error.into());

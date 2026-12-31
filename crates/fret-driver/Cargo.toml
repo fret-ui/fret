@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+keywords = ["fret", "ui", "input", "frame-scheduling"]
+categories = ["gui", "game-development"]
 description = "Normalized Fret input, frame scheduling, and presentation for caller-owned surfaces."
 exclude = ["/tests/"]
 

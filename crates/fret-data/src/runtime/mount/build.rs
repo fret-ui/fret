@@ -25,16 +25,16 @@ use crate::{
 
 use super::rom::{NO_REF, Owner};
 use super::{
-    Binding, BundleError, DataStore, FretBundle, Guard, Instance, LiveBinding, MountedBundle,
-    NodeDefaults, ParameterBinding, QUOTA, Retained, UiValue, WriteChannel, WriteTarget, rom,
-    style, tree_error,
+    Binding, BundleError, DataStore, FretBundle, Guard, Instance, LiveBinding, MountLimitResource,
+    MountedBundle, NodeDefaults, ParameterBinding, QUOTA, Retained, UiValue, WriteChannel,
+    WriteTarget, rom, style, tree_error,
     virtual_window::{
         AdmittedItems, EditPin, EditPins, Occupant, WindowGeometry, admit_window, occupant_value,
     },
     vm,
 };
 
-pub(super) const MAX_MOUNT_NODES: usize = 32_768;
+const MAX_SLOT_RELAY_DEPTH: usize = 64;
 const MAX_SETTLE_PASSES: usize = 96;
 const MAX_EXPANSION_DEPTH: usize = 256;
 
@@ -279,6 +279,7 @@ struct Build<'a> {
     prior_layout: Option<(&'a super::reload::PriorState<'a>, &'a UiTree)>,
     entering: Option<&'a [(usize, u32)]>,
     scoped: bool,
+    non_isolated: bool,
     seeded_entry: bool,
 }
 
@@ -644,6 +645,14 @@ fn children_rev(owner: &Owner, index: usize) -> SmallVec<[usize; 16]> {
     items
 }
 
+pub(super) enum InstantiationOutcome {
+    Complete,
+    NonIsolated {
+        #[cfg(all(test, feature = "source"))]
+        staged_nodes: usize,
+    },
+}
+
 impl MountedBundle {
     pub(super) fn instantiate(
         &mut self,
@@ -653,7 +662,7 @@ impl MountedBundle {
         input_roles: &[(SmolStr, fret_core::SeatId)],
         previous: Option<(&MountedBundle, super::BundleReconcile<'_>)>,
         mut row_seed: Option<&mut super::row_pool::RowSeed<'_>>,
-    ) -> Result<(), BundleError> {
+    ) -> Result<InstantiationOutcome, BundleError> {
         if let Some((current, reconcile)) = previous
             && let Some(scopes) = reconcile.scopes
         {
@@ -731,7 +740,8 @@ impl MountedBundle {
             }
             build.clear_cold_projection()?;
         }
-        build.finish()
+        build.finish()?;
+        Ok(InstantiationOutcome::Complete)
     }
 
     #[inline(never)]
@@ -741,7 +751,7 @@ impl MountedBundle {
         current: &Self,
         reconcile: super::BundleReconcile<'_>,
         scopes: ScopeSelection<'_>,
-    ) -> Result<(), BundleError> {
+    ) -> Result<InstantiationOutcome, BundleError> {
         self.bundle.globals.clone_from(&current.bundle.globals);
         self.scratch
             .computed_faults
@@ -852,11 +862,23 @@ impl MountedBundle {
             };
             site.rebase_frames(frame_index);
             build.walk(scope.record, &site)?;
+            if build.non_isolated {
+                break;
+            }
         }
         build.tree.set_root_language(staging_direction, locale);
+        if build.non_isolated {
+            #[cfg(all(test, feature = "source"))]
+            let staged_nodes = build.mount.bundle.nodes.len();
+            return Ok(InstantiationOutcome::NonIsolated {
+                #[cfg(all(test, feature = "source"))]
+                staged_nodes,
+            });
+        }
         build.mount.bundle.port_schedule =
             super::ports::Schedule::build(build.mount, std::mem::take(&mut build.ports))?;
-        build.finish()
+        build.finish()?;
+        Ok(InstantiationOutcome::Complete)
     }
 
     pub(super) fn scope_context_frames(&self, scopes: &[usize]) -> Vec<usize> {
@@ -954,8 +976,30 @@ impl<'a> Build<'a> {
             prior_layout: prior.zip(prior_tree),
             entering: scopes.and_then(|s| s.entering),
             scoped: scopes.is_some(),
+            non_isolated: false,
             seeded_entry: scopes.is_some(),
         }
+    }
+
+    fn check_scoped_isolation(&mut self, node: Option<usize>) -> bool {
+        if !self.scoped {
+            return true;
+        }
+        let lifecycle = &self.mount.bundle.lifecycle;
+        let ok = !self.non_isolated
+            && self.ports.is_empty()
+            && self.mount.bundle.virtual_windows.is_empty()
+            && self.mount.bundle.choreography.is_empty()
+            && self.mount.bundle.dormant_children.is_empty()
+            && lifecycle.structure.portal_sites.is_empty()
+            && lifecycle.structure.decorator_sites.is_empty()
+            && lifecycle.attachments.sites.is_empty()
+            && lifecycle.attachments.visual.is_empty()
+            && node.is_none_or(|i| super::reload::isolated_node(&self.mount.bundle.nodes[i]));
+        if !ok {
+            self.non_isolated = true;
+        }
+        ok
     }
 
     fn finish(self) -> Result<(), BundleError> {
@@ -1134,9 +1178,7 @@ impl<'a> Build<'a> {
         provided: &[(&str, UiValue)],
     ) -> Result<usize, BundleError> {
         let id = self.mount.bundle.instances.len();
-        if id >= MAX_MOUNT_NODES {
-            return Err(QUOTA.into());
-        }
+        MountLimitResource::Frames.check(id + 1, self.mount.max_mount_nodes())?;
         let definition = self
             .mount
             .bundle
@@ -1317,6 +1359,9 @@ impl<'a> Build<'a> {
             site: site.clone(),
         }];
         while let Some(step) = stack.pop() {
+            if self.non_isolated {
+                break;
+            }
             match step {
                 Step::Record { index, site } => self.step_record(index, site, &mut stack)?,
                 Step::Items {
@@ -1386,9 +1431,7 @@ impl<'a> Build<'a> {
         mut site: Site,
         stack: &mut Vec<Step>,
     ) -> Result<(), BundleError> {
-        if site.depth >= MAX_EXPANSION_DEPTH {
-            return Err(QUOTA.into());
-        }
+        MountLimitResource::ExpansionDepth.check(site.depth + 1, MAX_EXPANSION_DEPTH)?;
         let (tag, flags) = {
             let owner = self.owner(&site)?;
             let record = owner.records.get(index).ok_or(rom::INVALID)?;
@@ -1899,9 +1942,7 @@ impl<'a> Build<'a> {
         actuals: &[ParameterBinding],
     ) -> Result<usize, BundleError> {
         let id = self.mount.bundle.instances.len();
-        if id >= MAX_MOUNT_NODES {
-            return Err(QUOTA.into());
-        }
+        MountLimitResource::Frames.check(id + 1, self.mount.max_mount_nodes())?;
         let original = self
             .mount
             .bundle
@@ -1980,9 +2021,7 @@ impl<'a> Build<'a> {
                 return Ok(false);
             };
             depth += 1;
-            if depth > 64 {
-                return Err(QUOTA.into());
-            }
+            MountLimitResource::SlotRelayDepth.check(depth, MAX_SLOT_RELAY_DEPTH)?;
             let slot_record = owner.records.get(slot_index).ok_or(rom::INVALID)?;
             let upstream_name = self.mount.bundle.program.string(slot_record.symbol);
             site = Site {
@@ -2226,9 +2265,8 @@ impl<'a> Build<'a> {
             .program
             .string(record.handle)
             .map(SmolStr::new);
-        if self.mount.bundle.nodes.len() >= MAX_MOUNT_NODES {
-            return Err(QUOTA.into());
-        }
+        self.mount
+            .check_mount_nodes(self.mount.bundle.nodes.len() + 1)?;
         let bundle = self.mount.bundle.program.clone();
         let symbol = bundle.string(record.symbol).ok_or(rom::INVALID)?;
         let controller = site.controller.map(|(tag, _)| tag);
@@ -2578,6 +2616,9 @@ impl<'a> Build<'a> {
         self.mount.refresh_hud_scale(parent, self.store, self.tree);
         if let Some(handle) = handle {
             self.mount.bundle.instances[site.instance].bind_handle(handle, node);
+        }
+        if !self.check_scoped_isolation(Some(parent)) {
+            return Ok(None);
         }
         Ok(body
             .filter(|_| {
@@ -3088,6 +3129,10 @@ impl<'a> Build<'a> {
             return Err(rom::INVALID.into());
         };
         let virtualized = record.flags & 1 != 0;
+        if self.scoped && virtualized {
+            self.non_isolated = true;
+            return Ok(None);
+        }
         if body as usize <= index || body as usize >= record.end {
             return Err(rom::INVALID.into());
         }
@@ -3170,6 +3215,15 @@ impl<'a> Build<'a> {
             reload: loop_identity,
             streaming: scoped_identity(streaming_loop_identity, record.streaming_site),
         };
+        let check_count = |mount: &MountedBundle, count| {
+            MountLimitResource::check_bounded(count, max)?;
+            // Every iteration creates a frame, but its body may emit zero or many nodes.
+            let frames = mount.bundle.instances.len().saturating_add(count);
+            if frames > mount.max_mount_nodes() {
+                mount.check_sandbox_limit(crate::sandbox::SandboxLimit::Nodes, frames)?;
+            }
+            MountLimitResource::Frames.check(frames, mount.max_mount_nodes())
+        };
         let (items, window) = if virtualized {
             let Some((
                 adapter,
@@ -3187,6 +3241,7 @@ impl<'a> Build<'a> {
             else {
                 return Ok(None);
             };
+            check_count(self.mount, occupants.len())?;
             (
                 None,
                 Some((
@@ -3217,7 +3272,10 @@ impl<'a> Build<'a> {
                 site.theme_parent,
                 Some(self.tree),
             );
-            let Some(items) = style::loop_items(&bundle, source, &inputs, self.tree) else {
+            let Some(items) = style::loop_items(&bundle, source, inputs, self.tree, |count| {
+                check_count(self.mount, count)
+            })?
+            else {
                 return Ok(None);
             };
             (Some(items), None)
@@ -3226,15 +3284,6 @@ impl<'a> Build<'a> {
             || items.as_ref().map_or(0, |items| items.len()),
             |(_, _, _, occupants)| occupants.len(),
         );
-        if count as u64 > max {
-            return Err(super::mount_error(
-                "W603",
-                "loop exceeds its @bounded maximum",
-            ));
-        }
-        if count > MAX_MOUNT_NODES.saturating_sub(self.mount.bundle.nodes.len()) {
-            return Err(QUOTA.into());
-        }
         if !virtualized && let Some(scope) = site.scope {
             self.scopes[scope].keyed = Some(Box::new(super::reload::RetainedKeyedLoop::new(
                 site.instance,
@@ -3355,9 +3404,7 @@ impl<'a> Build<'a> {
                     UiValue::I64(i64::try_from(ordinal).map_err(|_| rom::INVALID)?),
                 )
             };
-        if id >= MAX_MOUNT_NODES {
-            return Err(QUOTA.into());
-        }
+        MountLimitResource::Frames.check(id + 1, self.mount.max_mount_nodes())?;
         let outer = self
             .mount
             .bundle
@@ -3483,10 +3530,9 @@ impl<'a> Build<'a> {
             };
             usize::try_from(n as i64).map_err(|_| rom::INVALID.into())
         };
-        let capacity = integer("@virtual:capacity", MAX_MOUNT_NODES)?;
-        if !(1..=MAX_MOUNT_NODES).contains(&capacity) {
-            return Err(QUOTA.into());
-        }
+        let limit = self.mount.max_mount_nodes();
+        let capacity = integer("@virtual:capacity", limit)?;
+        MountLimitResource::VirtualCapacity.check(capacity, limit)?;
         let grid = binding("@virtual:col_extent").is_some();
         let budget = WindowBudget {
             rows: integer("@virtual:rows", capacity)?,
@@ -3781,7 +3827,7 @@ impl MountedBundle {
         self.bundle.structural_reads = self.collect_structure_reads(branch_dags.iter().copied());
         self.bundle.structural_reads.extend(&self.bundle.loop_reads);
         self.scratch.branch_probe = super::ports::BranchProbe::new(self, &branch_dags)?;
-        Ok(())
+        self.link_output_probe()
     }
 
     pub(super) fn check_virtual_item(&self, ty: u16, item: &UiValue) -> Result<(), BundleError> {
