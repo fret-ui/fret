@@ -382,9 +382,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-editor-ai"
+version = "0.1.0"
+dependencies = [
+ "fret-core",
+ "fret-editor",
+ "fret-editor-core",
+ "fret-editor-diff",
+ "fret-render",
+]
+
+[[package]]
 name = "fret-editor-core"
 version = "0.1.0"
 dependencies = [
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "fret-editor-diff"
+version = "0.1.0"
+dependencies = [
+ "fret-core",
+ "fret-editor",
+ "fret-editor-core",
+ "fret-render",
  "unicode-segmentation",
 ]
 
@@ -504,6 +526,9 @@ dependencies = [
  "fret-dockspace",
  "fret-dopesheet",
  "fret-editor",
+ "fret-editor-ai",
+ "fret-editor-core",
+ "fret-editor-diff",
  "fret-graph",
  "fret-grid",
  "fret-inspector",

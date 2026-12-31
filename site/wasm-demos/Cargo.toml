@@ -53,6 +53,10 @@ path = "src/dopesheet/main.rs"
 name = "table_web"
 path = "src/table/main.rs"
 
+[[bin]]
+name = "code_ide_web"
+path = "src/code_ide/main.rs"
+
 [build-dependencies]
 fret-loader = { path = "../../crates/fret-loader" }
 fret-base = { path = "../../crates/fret-base" }
@@ -84,6 +88,9 @@ fret-grid = { path = "../../kits/fret-grid" }
 dopesheet = { version = "0.5.0", default-features = false }
 jellyflow = { version = "0.21.0", default-features = false }
 fret-editor = { path = "../../kits/fret-editor" }
+fret-editor-core = { path = "../../kits/fret-editor-core" }
+fret-editor-diff = { path = "../../kits/fret-editor-diff", features = ["editor-view"] }
+fret-editor-ai = { path = "../../kits/fret-editor-ai", features = ["editor-view"] }
 fret-rich-doc = { path = "../../kits/fret-rich-doc", features = ["serde", "html", "markdown", "stream"] }
 fret-rich-editor = { path = "../../kits/fret-rich-editor" }
 fret-ui-assets = { path = "../../kits/fret-ui-assets", default-features = false }
@@ -113,6 +120,9 @@ fret-grid = { path = "../../kits/fret-grid" }
 dopesheet = { version = "0.5.0", default-features = false }
 jellyflow = { version = "0.21.0", default-features = false }
 fret-editor = { path = "../../kits/fret-editor" }
+fret-editor-core = { path = "../../kits/fret-editor-core" }
+fret-editor-diff = { path = "../../kits/fret-editor-diff", features = ["editor-view"] }
+fret-editor-ai = { path = "../../kits/fret-editor-ai", features = ["editor-view"] }
 fret-rich-doc = { path = "../../kits/fret-rich-doc", features = ["serde", "html", "markdown", "stream"] }
 fret-rich-editor = { path = "../../kits/fret-rich-editor" }
 fret-ui-assets = { path = "../../kits/fret-ui-assets", default-features = false }

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Demos &amp; Examples · Fret</title>
-  <meta name="description" content="Try twelve WebAssembly demos, run the native dashboard, or start building a Fret app, studio tool, or game HUD.">
+  <meta name="description" content="Try thirteen WebAssembly demos, run the native dashboard, or start building a Fret app, studio tool, or game HUD.">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <script>(function(){var t=null;try{t=localStorage.getItem('fret-site-theme');}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;})();</script>
   <link rel="stylesheet" href="../assets/style.css">
@@ -42,7 +42,7 @@
     <div class="showcase-head">
       <div>
         <h1>Demos <em>&amp; examples</em></h1>
-        <p>Try twelve WebAssembly demos in your browser or run the native dashboard.</p>
+        <p>Try thirteen WebAssembly demos in your browser or run the native dashboard.</p>
       </div>
       <a class="quiet-link" href="#starters">Jump to starters <span aria-hidden="true">↓</span></a>
     </div>
@@ -186,6 +186,25 @@
           <div class="demo-foot">
             <a class="btn btn-primary btn-sm" href="./rich-editor/">Open demo<span class="visually-hidden"> for Rich Document Editor</span> <span aria-hidden="true">→</span></a>
             <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/rich_document">View source <span aria-hidden="true">↗</span></a>
+          </div>
+        </div>
+      </article>
+
+      <article class="demo-card" id="code-ide" data-category="studio" data-backend="both">
+        <a class="demo-thumb" href="./code-ide/" tabindex="-1">
+          <img src="../media/code_ide_showcase.png" width="1440" height="800" loading="lazy" alt="Rust route sampler with inline AI suggestions and a review list">
+        </a>
+        <div class="demo-body">
+          <div class="demo-meta">
+            <span class="badge badge-accent">WebGPU</span>
+            <span class="badge badge-blue">Canvas2D</span>
+            <span class="demo-category">Studio</span>
+          </div>
+          <h2>Code IDE &amp; AI Ghost Diff</h2>
+          <p>Edit over 5,000 lines of Rust, compare revisions side by side or inline, and review a simulated stream of AI suggestions.</p>
+          <div class="demo-foot">
+            <a class="btn btn-primary btn-sm" href="./code-ide/">Open demo<span class="visually-hidden"> for Code IDE &amp; AI Ghost Diff</span> <span aria-hidden="true">→</span></a>
+            <a href="https://github.com/fret-ui/fret/tree/main/kits/fret-editor-ai">View source <span aria-hidden="true">↗</span></a>
           </div>
         </div>
       </article>

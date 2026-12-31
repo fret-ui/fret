@@ -241,6 +241,9 @@ jobs:
       - name: Test the table and grid web wrapper natively
         run: cargo test --locked --manifest-path site/wasm-demos/Cargo.toml --bin table_web
 
+      - name: Test the code IDE web wrapper natively
+        run: cargo test --locked --manifest-path site/wasm-demos/Cargo.toml --bin code_ide_web
+
       - uses: ./.github/actions/install-wasm-tools
 
       - uses: actions/setup-node@v6

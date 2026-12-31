@@ -67,6 +67,9 @@ REQUIRED_FILES = (
     "demos/three-kingdoms/index.html",
     "demos/studio/index.html",
     "assets/studio-input.js",
+    "demos/code-ide/index.html",
+    "demos/code-ide/code-ide.js",
+    "demos/code-ide/code-ide.css",
     "demos/table/index.html",
     "demos/table/table.js",
     "demos/table/table.css",
@@ -103,6 +106,7 @@ REQUIRED_FILES = (
     "media/dual-dark.png",
     "media/enterprise_dashboard_showcase.png",
     "media/node_graph_showcase.png",
+    "media/code_ide_showcase.png",
     "media/table_showcase.png",
     "media/dopesheet_showcase.png",
     "media/phantom_hud_showcase.gif",
@@ -166,6 +170,7 @@ WASM_BUNDLES = {
     "demos/rich-editor/pkg/rich_editor_web": 1_740_000,
     # Node Graph measured 4,670,489 B (Rust 1.100.0, wasm-opt 134, no source features).
     "demos/node-graph/pkg/node_graph_web": 5_138_000,
+    "demos/code-ide/pkg/code_ide_web": 2_800_000,
     # Table & Grid measured 4,230,886 B (Rust 1.100.0, wasm-opt 134, no source features).
     "demos/table/pkg/table_web": 4_660_000,
     # Dopesheet measured 4,488,540 B (Rust 1.100.0, wasm-opt 134, no source features).
@@ -499,6 +504,11 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
         "index.html": {"showcases", *SHOWCASES},
         "demos/rich-editor/index.html": {"main", "fallback", "surface", "keys", "controls", "document", "theme",
                                          "direction", "stream", "editor-input", "telemetry", "capability"},
+        "demos/code-ide/index.html": {"main", "fallback", "workbench", "surface", "editor-input", "keys", "controls",
+                                     "mode", "theme", "search-input", "search-prev", "search-next", "matches", "undo", "redo",
+                                     "review", "hunk-prev", "hunk-next", "hunk-count", "accept-hunk", "reject-hunk", "ai-controls",
+                                     "accept-all", "reject-all", "stream-toggle", "stream-reset", "backend-toggle", "telemetry",
+                                     "capability", "status", "a11y-announce"},
         "demos/table/index.html": {"main", "fallback", "workbench", "viewport", "surface", "keys", "controls",
                                    "theme", "direction", "preset", "filter", "filter-controls", "select-all", "clear-selection", "reset",
                                    "backend-toggle", "telemetry", "status", "capability", "a11y-announce"},
