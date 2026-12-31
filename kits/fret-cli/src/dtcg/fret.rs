@@ -1094,7 +1094,11 @@ impl Interchange {
         let layer = &self.layers[id];
         let field = &layer.fields[local];
         let scope = self.schema_namespace(schema);
-        let ty = base.fields[local].ty.as_deref().unwrap_or_default();
+        // Both length types use the same DTCG dimension codec, including theme overrides.
+        let ty = match base.fields[local].ty.as_deref().unwrap_or_default() {
+            "NonPercentLength" => "Length",
+            ty => ty,
+        };
         let metadata = layer.metadata.as_ref().or(base.metadata.as_ref());
         let empty = TokenMetadata::default();
         let token_metadata = metadata
