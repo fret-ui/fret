@@ -121,6 +121,12 @@ export theme studio_app_dark for AppTokens {
         size_md = $StudioTokens.font.size_md
         size_lg = $StudioTokens.font.size_lg
         line_height = $StudioTokens.font.line_height
+        leading_none = $StudioTokens.font.leading_none
+        leading_snug = $StudioTokens.font.leading_snug
+        leading_relaxed = $StudioTokens.font.leading_relaxed
+        tracking_tight = $StudioTokens.font.tracking_tight
+        tracking_normal = $StudioTokens.font.tracking_normal
+        tracking_widest = $StudioTokens.font.tracking_widest
     }
 }
 

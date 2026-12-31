@@ -199,6 +199,12 @@ export tokens StudioTokens as studio {
         size_md: Length = 0.75rem
         size_lg: Length = 1rem
         line_height: RatioScale = 1.4x
+        leading_none: RatioScale = 1.0x
+        leading_snug: RatioScale = 1.25x
+        leading_relaxed: RatioScale = 1.5x
+        tracking_tight: NonPercentLength = -0.012rem
+        tracking_normal: NonPercentLength = 0dp
+        tracking_widest: NonPercentLength = 0.06rem
         // Let nested body text inherit the family selected at the pane root.
         body: TextStyle = { font_size: $studio.font.size_md, line_height: $studio.font.line_height }
     }
