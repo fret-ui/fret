@@ -218,13 +218,12 @@ impl NodeDefaults {
         let node = if let Some(node) = retained {
             node
         } else {
-            let node = tree.spawn(kind.clone(), self.style.clone());
-            if let Some(parent) = parent
-                && let Err(error) = tree.append_child(parent, node)
-            {
-                let _ = tree.remove_subtree(node);
-                return Err(tree_error(error));
-            }
+            let node = match parent {
+                Some(parent) => tree
+                    .spawn_child(parent, kind.clone(), self.style.clone())
+                    .map_err(tree_error)?,
+                None => tree.spawn(kind.clone(), self.style.clone()),
+            };
             // Visual readers link before the first window projection. Expose the
             // editor here, leaving survivor configurations and sessions intact.
             if let Some(config) = self.editor {

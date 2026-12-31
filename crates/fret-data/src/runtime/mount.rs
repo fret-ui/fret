@@ -1469,6 +1469,8 @@ struct MountScratch {
     branch_probe: ports::BranchProbe,
     last_flush_nodes: usize,
     #[cfg(test)]
+    full_projections: usize,
+    #[cfg(test)]
     direct_nodes: usize,
 }
 

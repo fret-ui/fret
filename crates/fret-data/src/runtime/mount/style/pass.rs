@@ -202,7 +202,8 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
         initial: bool,
-    ) {
+    ) -> bool {
+        let mut changed = false;
         let rom = std::sync::Arc::clone(&self.bundle.rom);
         for &id in &rom.globals {
             let owner = &rom.owners[&id];
@@ -222,11 +223,12 @@ impl MountedBundle {
                             owned(&self.bundle.program, binding, &inputs, tree).unwrap_or_default();
                         self.bundle.globals.insert(slot, value);
                     } else {
-                        self.global_sample(slot, binding.dag, tree, store);
+                        changed |= self.global_sample(slot, binding.dag, tree, store);
                     }
                 }
             }
         }
+        changed
     }
 
     pub(in crate::runtime::mount) fn refresh(
@@ -234,42 +236,68 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<(), BundleError> {
-        self.refresh_values(tree, store)?;
-        self.publish_nodes(tree, store)?;
-        // Before subscriptions are installed, component arguments and live bindings
-        // can only see their lexical direction and theme after the first projection.
-        // Settle both cold and staged trees before installing portals and queries.
-        if self.bundle.lifecycle.invalidation.is_none()
-            && self
+        let values_changed = self.refresh_values(tree, store)?;
+        let lexical_changed = self.publish_projection(tree, store, None, Refresh::Full)?;
+        self.refresh_event_inputs();
+        // Before subscriptions exist, publication can feed lexical inputs back
+        // into arguments, live bindings and direct style readers. A forward
+        // selector can also observe a later sibling (including editor flags).
+        if self.bundle.lifecycle.invalidation.is_some()
+            || !self
                 .bundle
                 .instances
                 .iter()
                 .any(|frame| !frame.actuals.is_empty() || !frame.live_bindings.is_empty())
         {
+            return Ok(());
+        }
+        if lexical_changed || self.has_pending_selector_changes(tree) {
+            // Direct readers need the published inputs even when no slot changes.
             self.refresh_values(tree, store)?;
+            self.publish_nodes(tree, store)?;
+        } else if values_changed && self.settle_values(tree, store)? {
             self.publish_nodes(tree, store)?;
         }
         Ok(())
     }
 
+    fn settle_values(&mut self, tree: &mut UiTree, store: &DataStore) -> Result<bool, BundleError> {
+        if self.bundle.port_schedule.is_empty() {
+            return self.refresh_values(tree, store);
+        }
+        // Replay linked arguments in dependency order, comparing slots in place,
+        // including outputs that bypass ordinary actuals. Do not short-circuit
+        // on the first change: later steps can depend on the new value.
+        let mut changed = self.refresh_globals(tree, store, false);
+        for step in self.value_steps() {
+            if step.target.0.is_some() {
+                changed |= step.refresh(self, store, tree);
+            }
+        }
+        Ok(changed)
+    }
+
+    // A true result requests a settlement check during cold/staged publication.
     pub(in crate::runtime::mount) fn refresh_values(
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-    ) -> Result<(), BundleError> {
-        self.refresh_globals(tree, store, false);
+    ) -> Result<bool, BundleError> {
+        let mut changed = self.refresh_globals(tree, store, false);
         if self.bundle.port_schedule.is_empty() {
             for index in 0..self.bundle.instances.len() {
                 if self.bundle.instances.get(index).is_some()
                     && !self.bundle.parked_frames.contains(&index)
                 {
-                    self.refresh_instance(index, store, tree)?;
+                    changed |= self.refresh_instance(index, store, tree)?;
                 }
             }
         } else {
             self.refresh_linked_outputs(tree, store);
+            // The bulk port evaluator does not report individual changes.
+            changed = true;
         }
-        Ok(())
+        Ok(changed)
     }
 
     pub(in crate::runtime::mount) fn publish_nodes(
@@ -851,19 +879,19 @@ impl MountedBundle {
         store: &DataStore,
         dirty: Option<&mut Invalidation>,
         refresh: Refresh<'_>,
-    ) -> Result<(), BundleError> {
+    ) -> Result<bool, BundleError> {
         let mut usage = std::mem::take(&mut self.host.mod_frame_usage);
         let mut computed = std::mem::take(&mut self.bundle.lifecycle.tables.computed_styles);
         let result = self.refresh_nodes(tree, store, &mut usage, &mut computed, dirty, refresh);
         self.scratch.closing_layers.clear();
         self.host.mod_frame_usage = usage;
         self.bundle.lifecycle.tables.computed_styles = computed;
-        result?;
+        let changed = result?;
         self.refresh_scroll_reveals(tree, store);
         if !self.bundle.lifecycle.tables.pseudo_previews.is_empty() {
             self.refresh_pseudo_preview(tree, store)?;
         }
-        Ok(())
+        Ok(changed)
     }
 
     fn mark_descendants(&self, tree: &UiTree, root: NodeId, dirty: &mut Invalidation) {
@@ -885,8 +913,16 @@ impl MountedBundle {
         computed: &mut ComputedStyles,
         mut dirty: Option<&mut Invalidation>,
         refresh: Refresh<'_>,
-    ) -> Result<(), BundleError> {
+    ) -> Result<bool, BundleError> {
+        #[cfg(test)]
+        if refresh == Refresh::Full {
+            self.scratch.full_projections += 1;
+        }
         self.prune_mod_usage(tree);
+        let settling = dirty.is_none()
+            && refresh == Refresh::Full
+            && self.bundle.lifecycle.invalidation.is_none();
+        let mut projected_inputs = false;
         let mut reads = PropertyReads::new();
         let mut next = 0;
         self.scratch.last_flush_nodes = 0;
@@ -915,6 +951,12 @@ impl MountedBundle {
             {
                 let _capture = dirty.as_mut().and_then(|d| d.node_capture(self, index));
                 self.refresh_one_node(index, tree, store, (usage, computed, &mut reads), refresh)?;
+            }
+            if settling && !projected_inputs {
+                let node = &self.bundle.nodes[index];
+                projected_inputs = node.theme_context != context
+                    || node.effective_hud_scale != previous_scale
+                    || tree.authored_layout_direction(node.node) != previous_direction;
             }
             if let Some(dirty) = &mut dirty {
                 let node = &self.bundle.nodes[index];
@@ -970,7 +1012,7 @@ impl MountedBundle {
             });
             tree.record_mod_runtime_usage(layer.id, sample);
         }
-        Ok(())
+        Ok(projected_inputs)
     }
 
     fn prune_mod_usage(&mut self, tree: &UiTree) {
@@ -1345,7 +1387,8 @@ impl MountedBundle {
         index: usize,
         store: &DataStore,
         tree: &mut UiTree,
-    ) -> Result<(), BundleError> {
+    ) -> Result<bool, BundleError> {
+        let mut changed = false;
         let instance = self.bundle.instances.get(index).ok_or(rom::INVALID)?;
         for ordinal in 0..instance.actuals.len() {
             let actual = *self
@@ -1354,21 +1397,8 @@ impl MountedBundle {
                 .get(index)
                 .and_then(|i| i.actuals.get(ordinal))
                 .ok_or(rom::INVALID)?;
-            let inputs = Inputs::app(
-                self,
-                store,
-                Some(actual.source),
-                actual.theme_parent,
-                Some(tree),
-            );
-            let value =
-                owned(&self.bundle.program, actual.binding, &inputs, tree).unwrap_or_default();
-            self.bundle
-                .instances
-                .get_mut(index)
-                .ok_or(rom::INVALID)?
-                .parameters
-                .insert(actual.slot, value);
+            changed |=
+                super::super::ports::ValueStep::argument(index, actual).refresh(self, store, tree);
         }
         let instance = self.bundle.instances.get(index).ok_or(rom::INVALID)?;
         for ordinal in 0..instance.live_bindings.len() {
@@ -1378,9 +1408,9 @@ impl MountedBundle {
                 .get(index)
                 .and_then(|i| i.live_bindings.get(ordinal))
                 .ok_or(rom::INVALID)?;
-            self.evaluate_live(index, live, store, tree);
+            changed |= self.evaluate_live(index, live, store, tree);
         }
-        Ok(())
+        Ok(changed)
     }
 
     pub(in crate::runtime::mount) fn evaluate_live(
