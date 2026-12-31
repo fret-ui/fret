@@ -21,6 +21,7 @@ const ERROR_PX: f64 = 1.0 / 32.0;
 /// One cubic's surface-local control points, stroke width, cap and linear RGBA16F tint.
 /// A join instance uses the same four points for its convex outline.
 /// The 48-byte encoding fits in Fret's existing inline material payload.
+/// Subpixel attenuation assumes uniform scaling matching `scale_factor`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct SdfCurveInstance {
@@ -229,11 +230,10 @@ impl SdfCurveInstance {
     pub fn coverage(self, point: [f32; 2], scale_factor: f32) -> f32 {
         let scale = physical_scale(scale_factor) as f32;
         let mut stroke = self;
-        let mut attenuation = 1.0;
+        let pixel = scale.recip().max(1e-5);
+        let attenuation = (2.0 * self.half_width / pixel).clamp(0.0, 1.0);
         if self.cap != 3 {
-            let pixel = scale.recip().max(1e-5);
             stroke.half_width = self.half_width.max(0.5 * pixel);
-            attenuation = (2.0 * self.half_width / pixel).clamp(0.0, 1.0);
         }
         (0.5 - stroke.signed_distance(point, scale_factor) * scale).clamp(0.0, 1.0) * attenuation
     }

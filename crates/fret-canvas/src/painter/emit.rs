@@ -599,7 +599,7 @@ fn joined_mask(
             previous,
         )
     } else {
-        union.fallback_mask(points, closed, previous)
+        union.fallback_mask(points, stroke, closed, previous)
     }
 }
 

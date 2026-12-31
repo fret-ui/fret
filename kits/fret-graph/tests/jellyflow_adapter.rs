@@ -1892,3 +1892,54 @@ fn cpu_wire_gradient_interpolates_premultiplied_without_transparent_chroma_bleed
         "expected translucent CPU gradient segments along wire"
     );
 }
+
+#[test]
+fn opaque_hairline_wire_uses_half_open_joins_below_one_physical_pixel() {
+    let mut graph = Graph::new();
+    let [a, b] = [(20., 40.), (320., 200.)].map(|(x, y)| {
+        graph.add_node(
+            Node::new("Op", CanvasPoint::new(x, y), "Op".to_owned())
+                .with_fixed_size(CanvasSize::new(20., 20.)),
+        )
+    });
+    graph.add_edge(Edge::between_nodes(a, b).with_route(EdgeRoute::bezier()));
+    let mut f = Fixture::with_graph(instant(), graph, a);
+    f.bridge.set_minimap_visible(false);
+    f.bridge = f.bridge.with_edge_style(|_, _, _, _| {
+        Some(
+            fret_graph::EdgeInk::solid(Color::WHITE)
+                .with_width(1.0)
+                .with_target_marker(EdgeMarkerKind::None),
+        )
+    });
+    let mut paint = GraphPaint::dark();
+    let wire = fret_render::MaterialId(99);
+    paint.wire_material = Some(wire);
+    for scale in [0.5, 1.0] {
+        paint.scale_factor = scale;
+        f.bridge.set_paint(paint);
+        f.frame();
+        let mut draw = DrawList::new();
+        f.bridge.record_sandwich(&mut draw, |_, _, _| {});
+        let mut caps = Vec::new();
+        for cmd in draw.commands() {
+            if let DrawCmd::CustomMaterial {
+                material, payload, ..
+            } = cmd
+                && *material == wire
+            {
+                let words = draw.material_payload(*payload).unwrap().as_chunks::<4>().0;
+                assert_eq!(f32::from_le_bytes(words[4]), 0.5);
+                assert_eq!(f32::from_le_bytes(words[5]), scale);
+                caps.extend([words[6], words[7]].map(f32::from_le_bytes));
+            }
+        }
+        assert!(caps.len() > 2);
+        let joins = &caps[1..caps.len() - 1];
+        if scale < 1.0 {
+            assert!(joins.iter().all(|&cap| cap >= 8.75), "{joins:?}");
+        } else {
+            assert!(joins.contains(&1.0));
+        }
+    }
+}

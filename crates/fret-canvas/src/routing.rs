@@ -139,6 +139,29 @@ pub fn smooth_step_path(
         point[cross_axis] = secondary;
         point
     };
+    let mut radius = nonnegative(corner_radius);
+    if axis != end_axis {
+        let along_start = delta[axis] * start_sign;
+        let along_end = -delta[end_axis] * end_sign;
+        // Intersecting port leads cannot both keep the requested length. Turn
+        // the longer available approach early, leaving one third for the bend
+        // and at least half straight even after the two corner cuts.
+        if along_start > 0.0
+            && along_end > 0.0
+            && along_start <= lead
+            && along_end <= lead
+            && (along_start < lead || along_end < lead)
+        {
+            radius = radius.min(along_start.max(along_end) / 6.0);
+            if along_start <= along_end {
+                to[end_axis] = end[end_axis] + end_sign * (along_end * 2.0 / 3.0);
+                from[axis] += start_sign * radius;
+            } else {
+                from[axis] = start[axis] + start_sign * (along_start * 2.0 / 3.0);
+                to[end_axis] += end_sign * radius;
+            }
+        }
+    }
     let mut waypoints = Vec::with_capacity(8);
     waypoints.extend([start, from]);
     if axis != end_axis {
@@ -192,7 +215,6 @@ pub fn smooth_step_path(
         return path.build();
     }
 
-    let radius = nonnegative(corner_radius);
     let mut cursor = narrow(start);
     path.move_to(cursor);
     for corners in waypoints.windows(3) {

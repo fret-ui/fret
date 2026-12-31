@@ -4,7 +4,7 @@ use super::super::geometry::{
     Point, Wide, distance, distance_sq, finite, lerp, narrow, normal, on_segment, project, sub,
     tolerance_or_default, wide,
 };
-use super::{Bezier, Curve, FlattenedEdge, Span, VectorPath};
+use super::{Bezier, Curve, Span, VectorPath, WideEdge};
 
 /// Closest point on a tested centerline within the caller's distance threshold.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,9 +58,10 @@ pub fn hit_test_polyline(
         .enumerate()
     {
         if points.into_iter().all(finite) {
-            let next = arc + distance(wide(points[0]), wide(points[1]));
+            let points = points.map(wide);
+            let next = arc + distance(points[0], points[1]);
             nearest.visit(
-                FlattenedEdge {
+                WideEdge {
                     points,
                     t: [0.0, 1.0],
                     arc_length: [arc, next],
@@ -89,11 +90,11 @@ pub fn hit_test_cubic(
     }
     let mut arc = 0.0;
     Curve::Bezier(curve).flatten(tolerance, |points, range, span| {
-        let next = arc + distance(wide(points[0]), wide(points[1]));
+        let next = arc + distance(points[0], points[1]);
         nearest.visit(
-            FlattenedEdge {
+            WideEdge {
                 points,
-                t: range.map(|parameter| parameter as f32),
+                t: range,
                 arc_length: [arc, next],
                 subpath_index: 0,
                 segment_index: 0,
@@ -136,10 +137,10 @@ impl Nearest {
         })
     }
 
-    fn visit(&mut self, edge: FlattenedEdge, span: Span) {
+    fn visit(&mut self, edge: WideEdge, span: Span) {
         match span {
             Span::Line => {
-                let ends = edge.points.map(wide);
+                let ends = edge.points;
                 let fraction = project(ends, self.query);
                 self.consider(edge, self.chord_point(ends, fraction), fraction);
             }
@@ -149,7 +150,7 @@ impl Nearest {
                 let angle = delta[1].atan2(delta[0]);
                 let fraction =
                     ((angle - arc.start) * arc.sweep.signum()).rem_euclid(TAU) / arc.sweep.abs();
-                let [start, end] = edge.t.map(f64::from);
+                let [start, end] = edge.t;
                 self.consider(edge, arc.point(start), 0.0);
                 self.consider(edge, arc.point(end), 1.0);
                 if (start..=end).contains(&fraction) {
@@ -163,7 +164,7 @@ impl Nearest {
         }
     }
 
-    fn refine(&mut self, edge: FlattenedEdge, curve: Bezier, range: [f64; 2], depth: u8) {
+    fn refine(&mut self, edge: WideEdge, curve: Bezier, range: [f64; 2], depth: u8) {
         if curve.bounds().distance_sq(self.query) > self.best_sq {
             return;
         }
@@ -210,17 +211,17 @@ impl Nearest {
         }
     }
 
-    fn consider(&mut self, edge: FlattenedEdge, point: Wide, parameter: f64) {
+    fn consider(&mut self, edge: WideEdge, point: Wide, parameter: f64) {
         let squared = distance_sq(point, self.query);
         if squared > self.best_sq || (squared == self.best_sq && self.hit.is_some()) {
             return;
         }
         self.best_sq = squared;
-        let chord_fraction = project(edge.points.map(wide), point);
+        let chord_fraction = project(edge.points, point);
         self.hit = Some(PathHit {
             point: narrow(point),
             distance: squared.sqrt() as f32,
-            t: interpolate(edge.t.map(f64::from), parameter) as f32,
+            t: interpolate(edge.t, parameter) as f32,
             arc_length: interpolate(edge.arc_length, chord_fraction),
             subpath_index: edge.subpath_index,
             segment_index: edge.segment_index,

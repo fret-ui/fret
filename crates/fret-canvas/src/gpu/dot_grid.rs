@@ -13,6 +13,7 @@ pub const DOT_GRID_SHADER_WGSL: &str = include_str!("dot_grid.wgsl");
 /// DPR 2), quantizing the local origin to `f32` can move the snapped position by
 /// at most one physical pixel relative to `f64` CPU ticks. The quad clips dots
 /// at the half-open right and bottom edges of the viewport.
+/// Use `dot_size < step_px - 1.0 / scale_factor` to avoid clipping at adjacent cells.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DotGridInstance {
     bounds: Rect,

@@ -173,15 +173,25 @@ impl ViewPanner {
         true
     }
 
-    /// Optional bounds on the data coordinate at the pane center.
+    /// Constrains the pane center without interrupting a pinch or zoom animation.
     pub fn set_pan_bounds(&mut self, bounds: Option<Rect>) -> bool {
+        if self.pan_bounds == bounds {
+            return true;
+        }
         if self.capture.is_some() || bounds.is_some_and(|rect| !valid_rect(rect)) {
             return false;
         }
         let old = std::mem::replace(&mut self.pan_bounds, bounds);
-        if !self.set_view(self.center, self.zoom) {
+        let center = self.center;
+        if !self.apply_view_with_zoom(center, self.zoom, false) {
             self.pan_bounds = old;
             return false;
+        }
+        if self.center != center
+            && let Some(mut pinch) = self.pinch
+        {
+            pinch.anchor_data = self.screen_to_data(pinch.cursor);
+            self.pinch = Some(pinch);
         }
         true
     }
@@ -413,7 +423,8 @@ impl ViewPanner {
                 return false;
             }
         }
-        // Even a clamped zoom supersedes the old glide or rebound target.
+        // Even a clamped zoom supersedes the previous gesture and motion target.
+        self.pinch = None;
         self.zoom_motion = None;
         true
     }

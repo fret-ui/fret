@@ -25,12 +25,12 @@ fn wire_cap_sd(
     axial: f32,
     side: f32,
     half_w: f32,
-    perp: f32,
-    sd_line: f32,
     mode: f32,
     is_start: bool,
 ) -> f32 {
     // mode < 0.5: AA butt cap; 0.5..1.5: round join; >= 1.5: half-open bisector miter/seam with k = mode - 10.0.
+    let perp = abs(side);
+    let sd_line = perp - half_w;
     let q = vec2f(axial, sd_line);
     let sd_butt = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0);
     let sd_round = length(vec2f(max(axial, 0.0), perp)) - half_w;
@@ -63,10 +63,10 @@ fn wire_cap_sd(
     let half_w = max(p1.x, 0.5 / scale);
     let attenuation = clamp(2.0 * p1.x * scale, 0.0, 1.0);
 
-    let perp = abs(side);
-    let sd_line = perp - half_w;
-    let sd_start = wire_cap_sd(-proj, side, half_w, perp, sd_line, p1.z, true);
-    let sd_end = wire_cap_sd(proj - len, side, half_w, perp, sd_line, p1.w, false);
+    let pb = pos - b;
+    let side_end = -pb.x * dir.y + pb.y * dir.x;
+    let sd_start = wire_cap_sd(-proj, side, half_w, p1.z, true);
+    let sd_end = wire_cap_sd(dot(pb, dir), side_end, half_w, p1.w, false);
     let sd = max(sd_start, sd_end);
 
     let stroke_cov = clamp(0.5 - sd * scale, 0.0, 1.0) * attenuation;

@@ -258,3 +258,11 @@ fn hairlines_conserve_coverage_without_widening_hit_geometry_or_doubling_seams()
         }
     }
 }
+
+#[test]
+fn diagonal_chain_assigns_the_shared_endpoint_to_the_outgoing_segment() {
+    let joint = [9.5, 9.5];
+    let segment = |a, b| SegmentInstance::solid(a, b, 2.0, 1.0, Miter(0.0), Miter(0.0), A).unwrap();
+    assert_eq!(segment([0.5, 0.5], joint).coverage(joint), 0.0);
+    assert_eq!(segment(joint, [18.5, 18.5]).coverage(joint), 1.0);
+}

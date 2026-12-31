@@ -273,3 +273,17 @@ fn extrema_bound_strokes_without_painting_the_whole_control_hull() {
         }
     }
 }
+
+#[test]
+fn hairline_join_attenuates_its_boundary_like_the_stroke() {
+    let join = SdfCurveInstance::miter_join(
+        [-8.0, 0.0],
+        [0.0, 0.0],
+        [0.0, 8.0],
+        0.125,
+        2.0,
+        Color::WHITE,
+    )
+    .unwrap();
+    assert_eq!(join.coverage([0.0, 0.0], 1.0), 0.0625);
+}

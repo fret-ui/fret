@@ -34,6 +34,7 @@ impl SegmentCap {
 }
 
 /// A surface-local segment with independent caps and straight linear endpoint colors.
+/// Subpixel attenuation assumes uniform scaling matching `scale_factor`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct SegmentInstance {
@@ -183,23 +184,25 @@ impl SegmentInstance {
         let length = |x: f32, y: f32| (x * x + y * y).sqrt();
         let len = length(dx, dy).max(1e-4);
         let (tx, ty) = (dx / len, dy / len);
-        let x = point[0] - self.start[0];
-        let y = point[1] - self.start[1];
-        let proj = x * tx + y * ty;
-        let side = -x * ty + y * tx;
-        let line = side.abs() - half_width;
-        let cap = |axial: f32, mode: f32, start: bool| {
+        // Measure both caps from their own endpoints so a shared vertex has exact zero projection.
+        let cap = |origin: [f32; 2], mode: f32, start: bool| {
+            let x = point[0] - origin[0];
+            let y = point[1] - origin[1];
+            let proj = x * tx + y * ty;
+            let axial = if start { -proj } else { proj };
+            let side = -x * ty + y * tx;
+            let line = side.abs() - half_width;
             if mode < 0.5 {
                 length(axial.max(0.0), line.max(0.0)) + axial.max(line).min(0.0)
             } else if mode < 1.5 {
                 length(axial.max(0.0), side) - half_width
             } else {
-                let plane = (if start { -axial } else { axial }) + (mode - 10.0) * side;
+                let plane = proj + (mode - 10.0) * side;
                 let outside = if start { plane < 0.0 } else { plane >= 0.0 };
                 if outside { 1e4 } else { line }
             }
         };
-        cap(-proj, self.start_mode, true).max(cap(proj - len, self.end_mode, false))
+        cap(self.start, self.start_mode, true).max(cap(self.end, self.end_mode, false))
     }
 
     /// Analytic coverage before clipping, tint and opacity. Strokes narrower than a

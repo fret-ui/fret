@@ -228,6 +228,16 @@ pub struct FlattenedEdge {
     pub segment_index: usize,
 }
 
+// Preserve each original leaf chord through length accumulation and hit refinement.
+#[derive(Clone, Copy)]
+struct WideEdge {
+    points: [Wide; 2],
+    t: [f64; 2],
+    arc_length: [f64; 2],
+    subpath_index: usize,
+    segment_index: usize,
+}
+
 /// An immutable, multi-subpath centerline with cached conservative bounds.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct VectorPath {
@@ -256,7 +266,15 @@ impl VectorPath {
 
     /// Visits chords in path order without allocating. Tolerance is in the path's coordinate units.
     pub fn flatten(&self, tolerance: f32, mut visit: impl FnMut(FlattenedEdge)) {
-        self.visit(tolerance, |edge, _| visit(edge));
+        self.visit(tolerance, |edge, _| {
+            visit(FlattenedEdge {
+                points: edge.points.map(narrow),
+                t: edge.t.map(|t| t as f32),
+                arc_length: edge.arc_length,
+                subpath_index: edge.subpath_index,
+                segment_index: edge.segment_index,
+            })
+        });
     }
 
     pub(super) fn control_bounds(&self) -> Option<Bounds> {
@@ -268,7 +286,7 @@ impl VectorPath {
         matches!(self.contours, InlineBuffer::Heap(_)) || matches!(self.segments, Segments::Heap(_))
     }
 
-    fn visit(&self, tolerance: f32, visit: impl FnMut(FlattenedEdge, Span)) {
+    fn visit(&self, tolerance: f32, visit: impl FnMut(WideEdge, Span)) {
         match &self.segments {
             Segments::Lines { items, len } => {
                 self.visit_segments(&items[..usize::from(*len)], Curve::Line, tolerance, visit);
@@ -282,7 +300,7 @@ impl VectorPath {
         items: &[Item],
         curve: impl Fn(Item) -> Curve,
         tolerance: f32,
-        mut visit: impl FnMut(FlattenedEdge, Span),
+        mut visit: impl FnMut(WideEdge, Span),
     ) {
         let mut length = 0.0;
         for (subpath_index, contour) in self.contours.iter().enumerate() {
@@ -306,11 +324,11 @@ impl VectorPath {
                 .enumerate()
             {
                 segment.flatten(tolerance, |points, range, span| {
-                    let next = length + distance(wide(points[0]), wide(points[1]));
+                    let next = length + distance(points[0], points[1]);
                     visit(
-                        FlattenedEdge {
+                        WideEdge {
                             points,
-                            t: range.map(|parameter| parameter as f32),
+                            t: range,
                             arc_length: [length, next],
                             subpath_index,
                             segment_index,
@@ -458,15 +476,15 @@ impl Curve {
         }
     }
 
-    fn flatten(self, tolerance: f32, mut emit: impl FnMut([Point; 2], [f64; 2], Span)) {
+    fn flatten(self, tolerance: f32, mut emit: impl FnMut([Wide; 2], [f64; 2], Span)) {
         let tolerance = tolerance_or_default(tolerance);
         match self {
-            Self::Line(points) => emit(points, [0.0, 1.0], Span::Line),
+            Self::Line(points) => emit(points.map(wide), [0.0, 1.0], Span::Line),
             Self::Bezier(curve) => curve.flatten(tolerance, |leaf, range| {
-                emit(leaf.ends().map(narrow), range, Span::Bezier(leaf));
+                emit(leaf.ends(), range, Span::Bezier(leaf));
             }),
             Self::Arc(arc) => arc.flatten(tolerance, |points, range| {
-                emit(points.map(narrow), range, Span::Arc(arc));
+                emit(points, range, Span::Arc(arc));
             }),
         }
     }
@@ -517,6 +535,7 @@ pub(super) fn flatten_arc_into(
 fn collect_points(start: Point, curve: Curve, tolerance: f32, points: &mut Vec<Point>) {
     points.push(start);
     curve.flatten(tolerance, |[_, end], _, _| {
+        let end = narrow(end);
         if points.last() != Some(&end) {
             points.push(end);
         }

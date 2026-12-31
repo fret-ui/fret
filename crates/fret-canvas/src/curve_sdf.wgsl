@@ -271,15 +271,14 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     let area = max(abs(determinant(footprint)), 1e-10);
     let min_pixel = min(pixel, max(area / pixel, 1e-5));
     let cap = stroke.y;
-    var attenuation = 1.0;
+    let radius = bitcast<f32>(stroke.x);
+    let base_aa = max(min_pixel, 1e-5);
+    let attenuation = clamp(2.0 * radius / base_aa, 0.0, 1.0);
     var distance: f32;
     if cap == 3u {
         distance = curve_join_distance(curve_at_query(points, input.point));
     } else {
-        let radius = bitcast<f32>(stroke.x);
-        let base_aa = max(min_pixel, 1e-5);
         let eff_radius = max(radius, 0.5 * base_aa);
-        attenuation = clamp(2.0 * radius / base_aa, 0.0, 1.0);
         distance = curve_distance(points, input.point, eff_radius, cap, pixel / area);
     }
     let gradient = length(vec2<f32>(dpdx(distance), dpdy(distance)));

@@ -471,7 +471,13 @@ fn paint_uniform_run(out: &mut DrawList, ctx: UniformRunCtx<'_>) {
     } = ctx;
     let run_start_d = run.first().map_or(0.0, |s| s.distance_px);
     let run_end_d = run.last().map_or(0.0, |s| s.distance_px);
-    let half_w = f64::from(ink.width_px * 0.5);
+    // Match SegmentInstance's physical footprint, including attenuation below one pixel.
+    let scale = if scale_factor.is_finite() {
+        scale_factor.clamp(0.25, 8.0)
+    } else {
+        1.0
+    };
+    let half_w = f64::from((ink.width_px * 0.5).max(0.5 / scale));
     let mut overlap = 0.0f32;
     let mut prev_opaque = false;
     let emit_subspan = |out: &mut DrawList,
@@ -497,7 +503,12 @@ fn paint_uniform_run(out: &mut DrawList, ctx: UniformRunCtx<'_>) {
         };
         if let Some(material) = wire_material {
             let from = p_at(d0);
-            let to = p_at(d1);
+            // Preserve the exact shared endpoint used by the next half-open cap.
+            let to = if d1 == b.distance_px {
+                [b.point.x, b.point.y]
+            } else {
+                p_at(d1)
+            };
             let mut color_a = mix(
                 ink.start_color,
                 ink.end_color,
@@ -533,7 +544,11 @@ fn paint_uniform_run(out: &mut DrawList, ctx: UniformRunCtx<'_>) {
                         .min(distance_to_nearest_halo_cut(fades, d));
                     // Round caps only when fully opaque AND strictly unable to protrude into any
                     // run boundary, gap, dash, or Halo cut.
-                    if color_a.a >= 0.999 && color_b.a >= 0.999 && clearance >= half_w + 0.5 {
+                    if ink.width_px * scale >= 1.0
+                        && color_a.a >= 0.999
+                        && color_b.a >= 0.999
+                        && clearance >= half_w + 0.5
+                    {
                         return WireCap::Round;
                     }
                     if let (Some(cur), Some(other)) = (cur_dir, neighbor_dir)
