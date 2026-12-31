@@ -6,7 +6,7 @@ use fret_render::DrawList;
 
 use super::super::redraw_after_frame;
 use super::helpers::{MountedApp, SURFACE, external_widget, mount_controls};
-use crate::session::{HostedSurface, RedrawPolicy};
+use crate::session::{ClipboardService, HostApp, HostedSurface, RedrawPolicy, UiSurfaceRuntime};
 
 fn tree_view_fixture() -> (
     HostedSurface,
@@ -74,67 +74,81 @@ fn tree_view_fixture() -> (
     (ui, app, input, control)
 }
 
-#[test]
-fn continuous_input_scrolls_committed_rows_until_frame_admission() {
-    use crate::HostWindowId;
-    use crate::session::{ClipboardService, HostApp, UiSurfaceRuntime, input::surface_input};
-    use fret_core::input::{PointerPhase, ScrollPhase};
-
-    struct Counted {
-        mounts: MountedApp,
-        flushes: usize,
-        events: usize,
-    }
-    impl HostApp for Counted {
-        fn flush_surface_mounts(
-            &mut self,
-            _: crate::SurfaceId,
-            runtime: &mut UiSurfaceRuntime<'_>,
-        ) -> Result<(), fret_data::BlueprintError> {
-            self.flushes += usize::from(!runtime.is_layout_feedback());
-            runtime.flush([&mut self.mounts.0])
+struct VirtualListApp {
+    mount: fret_data::runtime::MountedBundle,
+    flushes: usize,
+    events: usize,
+}
+impl HostApp for VirtualListApp {
+    fn flush_surface_mounts(
+        &mut self,
+        _: crate::SurfaceId,
+        runtime: &mut UiSurfaceRuntime<'_>,
+    ) -> Result<(), fret_data::BlueprintError> {
+        if !runtime.is_layout_feedback() {
+            self.flushes += 1;
+            let viewport = self.mount.named_node("viewport").unwrap();
+            let first = (runtime.frame.tree.scroll_offset(viewport)[1] / 20.0) as usize;
+            let current = self.mount.virtual_viewport_snapshot(viewport).unwrap();
+            if first != current.visible().start {
+                let next = row_snapshot(first, current.revision() + 1);
+                self.mount.stage_virtual_adapter("rows", next).unwrap();
+            }
         }
-
-        fn on_actions(
-            &mut self,
-            _: crate::SurfaceId,
-            _: &mut HostedSurface,
-            event: Option<&InputEvent>,
-            _: &mut fret_core::InputResponse,
-            _: &mut ClipboardService,
-            _: &mut TextLayoutCache,
-        ) -> Vec<crate::HostCommand> {
-            self.events += usize::from(event.is_some());
-            Vec::new()
-        }
+        runtime.flush([&mut self.mount])
     }
 
+    fn on_actions(
+        &mut self,
+        _: crate::SurfaceId,
+        _: &mut HostedSurface,
+        event: Option<&InputEvent>,
+        _: &mut fret_core::InputResponse,
+        _: &mut ClipboardService,
+        _: &mut TextLayoutCache,
+    ) -> Vec<crate::HostCommand> {
+        self.events += usize::from(event.is_some());
+        Vec::new()
+    }
+}
+
+fn row_snapshot(first: usize, revision: u64) -> fret_data::patch::VirtualAdapterSnapshot {
     use fret_data::{
         ValueKey,
-        patch::{VirtualAdapterSnapshot, VirtualAdapters, VirtualRowSize},
-        runtime::BundleMountOptions,
+        patch::{VirtualAdapterSnapshot, VirtualRowSize},
     };
+    VirtualAdapterSnapshot::new(
+        1,
+        revision,
+        (0..100)
+            .map(|i| (ValueKey::U64(i), (i as i64).into()))
+            .collect(),
+        first..first + 4,
+        VirtualRowSize::Fixed(20.0),
+    )
+    .unwrap()
+}
+
+fn virtual_list() -> (
+    HostedSurface,
+    VirtualListApp,
+    SurfaceFrameInput,
+    fret_core::NodeId,
+) {
+    use fret_data::{patch::VirtualAdapters, runtime::BundleMountOptions};
     let bundle = crate::session::bundle_fixture::compile_bundle(
         r#"@fret(1)
         extern readonly rows: VirtualAdapter<Int>
         export component Main() {
             scroll_view &viewport(w: 120px, h: 80px, axis: .y) {
-                for item in @virtual(rows, extent: 20px, capacity: 4, overscan: 0) { text(f"{item}") }
+                for item in @virtual(rows, extent: 20px, capacity: 4, overscan: 0) {
+                    frame(w: 120px, h: 20px) { text(f"{item}") }
+                }
             }
         }"#,
     );
     let mut adapters = VirtualAdapters::default();
-    let snapshot = VirtualAdapterSnapshot::new(
-        1,
-        1,
-        (0..100)
-            .map(|i| (ValueKey::U64(i), (i as i64).into()))
-            .collect(),
-        0..4,
-        VirtualRowSize::Fixed(20.0),
-    )
-    .unwrap();
-    adapters.insert("rows", snapshot).unwrap();
+    adapters.insert("rows", row_snapshot(0, 1)).unwrap();
     let (mut tree, mut store) = (UiTree::new(), fret_data::DataStore::new());
     let mount = bundle
         .mount(
@@ -146,13 +160,22 @@ fn continuous_input_scrolls_committed_rows_until_frame_admission() {
         .unwrap();
     let viewport = mount.named_node("viewport").unwrap();
     let input = SurfaceFrameInput::new(mount.root(), ViewportMetrics::new([120.0, 80.0]), 1.0, 0.0);
-    let mut ui = HostedSurface::new(tree, store, Default::default(), mount.root());
-    let mounts = MountedApp(mount);
-    let mut app = Counted {
-        mounts,
+    let ui = HostedSurface::new(tree, store, Default::default(), mount.root());
+    let app = VirtualListApp {
+        mount,
         flushes: 0,
         events: 0,
     };
+    (ui, app, input, viewport)
+}
+
+#[test]
+fn continuous_input_scrolls_committed_rows_until_frame_admission() {
+    use crate::HostWindowId;
+    use crate::session::input::surface_input;
+    use fret_core::input::{PointerPhase, ScrollPhase};
+
+    let (mut ui, mut app, input, viewport) = virtual_list();
     let mut text = TextLayoutCache::new();
     let mut clipboard = ClipboardService::default();
     ui.step_with_app(SURFACE, input, &mut text, &mut app)
@@ -189,6 +212,137 @@ fn continuous_input_scrolls_committed_rows_until_frame_admission() {
     ui.step_with_app(SURFACE, input, &mut text, &mut app)
         .unwrap();
     assert_eq!(app.flushes, 1);
+}
+
+#[test]
+fn independent_scroll_hits_the_new_virtual_row_before_frame_admission() {
+    use crate::session::input::surface_input;
+    use fret_core::input::{PointerPhase, ScrollPhase};
+
+    for independent in [
+        PointerPhase::Wheel([0.0, 1.0], Default::default()),
+        PointerPhase::TrackpadScroll([0.0, 1.0], Default::default(), ScrollPhase::Started),
+    ] {
+        let (mut ui, mut app, input, viewport) = virtual_list();
+        let mut text = TextLayoutCache::new();
+        ui.step_with_app(SURFACE, input, &mut text, &mut app)
+            .unwrap();
+        app.flushes = 0;
+        let point = [50.0, 10.0];
+        let moved =
+            PointerPhase::TrackpadScroll([0.0, 20.0], Default::default(), ScrollPhase::Moved)
+                .at(PointerId::Mouse, point);
+        for _ in 0..40 {
+            ui.prepare_input_layout(SURFACE, &moved, input, &mut text, &mut app)
+                .unwrap();
+            surface_input(&mut ui, &moved, |_| None);
+        }
+        assert_eq!(ui.tree.scroll_offset(viewport), [0.0, 800.0]);
+        let row = |ui: &HostedSurface, app: &VirtualListApp| {
+            let mut result = None;
+            app.mount
+                .visit_virtual_viewports(&ui.tree, |view| result = view.row_node(40));
+            result
+        };
+        assert_eq!(app.flushes, 0);
+        assert_eq!(row(&ui, &app), None);
+        let event = independent.at(PointerId::Mouse, point);
+        ui.prepare_input_layout(SURFACE, &event, input, &mut text, &mut app)
+            .unwrap();
+        assert_eq!(app.flushes, 1);
+        let expected = row(&ui, &app).expect("row 40 must be mounted before dispatch");
+        assert_eq!(
+            ui.tree.hit_test(ui.root, point),
+            Some(expected),
+            "{event:?}, bounds {:?}",
+            ui.tree.visual_bounds(expected)
+        );
+        ui.tree.set_event_actions(
+            expected,
+            &[(fret_core::EventKind::Wheel, fret_core::ActionId(17))],
+        );
+        let response = surface_input(&mut ui, &event, |_| None);
+        assert_eq!(response.target, Some(expected), "{event:?}");
+        assert!(ui.tree.drain_actions().any(|action| matches!(
+            action,
+            fret_core::UiAction::Trigger {
+                action: fret_core::ActionId(17),
+                ..
+            }
+        )));
+    }
+}
+
+#[test]
+fn in_place_keyed_updates_refresh_input_hits_and_post_dispatch_publication() {
+    use crate::session::{ClipboardService, input::surface_input};
+    use fret_core::input::{PointerPhase, ScrollPhase};
+    use fret_data::runtime::BundleMountOptions;
+
+    let bundle = crate::session::bundle_fixture::compile_bundle(
+        r#"@fret(1)
+        extern readonly flags: KeyedTable<Int, Bool>
+        export component Main() {
+            col(w: 120px, h: 80px) {
+                if lookup(flags, 1) ?? false { frame &hit(w: 100px, h: 40px) }
+            }
+        }"#,
+    );
+    let (mut tree, mut store) = (UiTree::new(), fret_data::DataStore::new());
+    let path = store.path("flags");
+    let table = store.create_keyed_table();
+    store.set_keyed_table(path, table).unwrap();
+    store
+        .upsert_keyed_entry(table, 1i64.into(), false.into())
+        .unwrap();
+    let mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[path]),
+        )
+        .unwrap();
+    let mut ui = HostedSurface::new(tree, store, Default::default(), mount.root());
+    let mut app = MountedApp(mount);
+    let mut text = TextLayoutCache::new();
+    let mut clipboard = ClipboardService::default();
+    let input = SurfaceFrameInput::new(ui.root, ViewportMetrics::new([120.0, 80.0]), 1.0, 0.0);
+    for phase in [
+        PointerPhase::Move([0.0; 2]),
+        PointerPhase::Wheel([0.0, 1.0], Default::default()),
+        PointerPhase::TrackpadScroll([0.0, 1.0], Default::default(), ScrollPhase::Moved),
+    ] {
+        ui.step_with_app(SURFACE, input, &mut text, &mut app)
+            .unwrap();
+        let event = phase.at(PointerId::Mouse, [10.0; 2]);
+        assert!(ui.can_defer_input_flush(SURFACE, &event, &app));
+        assert!(!input.needs_layout(&ui.tree, &mut text));
+        let revision = ui.store.value_revision();
+        let epoch = ui.store.keyed_table_epoch();
+        ui.store
+            .upsert_keyed_entry(table, 1i64.into(), true.into())
+            .unwrap();
+        assert_eq!(ui.store.value_revision(), revision);
+        assert_ne!(ui.store.keyed_table_epoch(), epoch);
+        ui.prepare_input_layout(SURFACE, &event, input, &mut text, &mut app)
+            .unwrap();
+        let hit = app.0.named_node("hit").unwrap();
+        let mut response = surface_input(&mut ui, &event, |_| None);
+        assert_eq!(response.target, Some(hit), "{event:?}");
+        ui.store
+            .upsert_keyed_entry(table, 1i64.into(), false.into())
+            .unwrap();
+        ui.settle_input_with_app(
+            &mut app,
+            &mut clipboard,
+            (crate::HostWindowId::PRIMARY, SURFACE),
+            Some(&event),
+            &mut response,
+            &mut text,
+        );
+        assert_eq!(app.0.named_node("hit"), None);
+    }
 }
 
 #[test]

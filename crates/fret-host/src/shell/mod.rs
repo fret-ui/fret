@@ -488,6 +488,23 @@ struct PendingDiscard {
     epoch: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StoreSyncMark {
+    id: fret_data::store::StoreId,
+    value_revision: u64,
+    keyed_table_epoch: u64,
+}
+
+impl StoreSyncMark {
+    fn capture(store: &DataStore) -> Self {
+        Self {
+            id: store.id(),
+            value_revision: store.value_revision(),
+            keyed_table_epoch: store.keyed_table_epoch(),
+        }
+    }
+}
+
 records! {
     /// Logical surface state survives a window move. GPU pass state belongs to the native window.
     #[derive(Debug)]
@@ -506,7 +523,7 @@ records! {
         #[cfg(feature = "external-driver")]
         driver_time: Option<automation::DriverTime>,
         pending_environment: Option<environment::NativeSurfaceEnvironment>,
-        synced_store: Option<(fret_data::store::StoreId, u64)>,
+        synced_store: Option<StoreSyncMark>,
         layout_scroll_revision: u64,
         window_environment: Option<environment::AppliedWindowEnvironment>,
         completed_frame_epoch: u64,

@@ -26,6 +26,7 @@ enum State {
 pub struct PollPace {
     refresh_period: Duration,
     phase: Duration,
+    last_callback: Option<Duration>,
     last_vsync: Option<Duration>,
     last_frame: Option<Duration>,
     consumed_edge: Option<u128>,
@@ -52,6 +53,7 @@ impl PollPace {
                 refresh_period
             },
             phase: Duration::ZERO,
+            last_callback: None,
             last_vsync: None,
             last_frame: None,
             consumed_edge: None,
@@ -107,9 +109,12 @@ impl PollPace {
     /// Releases the pending frame and tracks compositor phase. Ignore stale timestamps
     /// and do not re-anchor for jitter within the guard band.
     pub fn frame_callback(&mut self, timestamp: Duration) {
-        if self.last_vsync.is_some_and(|last| timestamp < last) {
+        if self.last_callback.is_some_and(|last| timestamp < last) {
             return;
         }
+        // Even a spent callback orders later arrivals. Only phase samples
+        // update last_vsync, the anchor used when the refresh period changes.
+        self.last_callback = Some(timestamp);
         // Check the existing grid first. Re-anchoring to a same-edge redraw would
         // manufacture a new edge, and the one-shot callback is already spent.
         if let Some(last) = self.last_frame
@@ -282,6 +287,31 @@ mod tests {
         pace.frame_callback(us(39_000));
         assert_eq!(pace.poll(us(50_100)), WaitUntil(us(58_500)));
         assert_eq!(pace.poll(us(58_500)), Frame);
+    }
+
+    #[test]
+    fn same_edge_callback_rejects_a_delayed_older_timestamp() {
+        let mut pace = PollPace::new(us(10_000));
+        pace.frame_callback(us(0));
+        assert_eq!(pace.poll(us(0)), Frame);
+        assert_eq!(pace.poll(us(9_500)), Frame);
+        pace.frame_callback(us(10_000));
+        pace.frame_callback(us(5_000));
+        assert_eq!(pace.wake_deadline(), us(19_500));
+        assert_eq!(pace.poll(us(19_500)), Frame);
+    }
+
+    #[test]
+    fn refresh_switch_preserves_callback_order_and_the_last_phase_sample() {
+        let mut pace = PollPace::new(us(10_000));
+        pace.frame_callback(us(1_000));
+        assert_eq!(pace.poll(us(1_000)), Frame);
+        assert_eq!(pace.poll(us(10_500)), Frame);
+        pace.frame_callback(us(11_200));
+        pace.set_refresh_period(us(8_000), us(12_000));
+        pace.frame_callback(us(6_000));
+        assert_eq!(pace.wake_deadline(), us(16_500));
+        assert_eq!(pace.poll(us(16_500)), Frame);
     }
 
     #[test]
