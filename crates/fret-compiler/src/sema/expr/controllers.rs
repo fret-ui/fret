@@ -417,7 +417,12 @@ impl ExprChecker<'_> {
                     .into_iter()
                     .flatten()
                 {
-                    let ty = self.check_expr(k, env, None);
+                    let ty = self
+                        .expr_types
+                        .get(k.index())
+                        .copied()
+                        .flatten()
+                        .unwrap_or_else(|| self.resolver.types.unknown());
                     let t = self.resolver.types.strip_option(ty);
                     if self.resolver.types.is_indeterminate(t) {
                         continue;
