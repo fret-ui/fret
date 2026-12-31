@@ -48,11 +48,10 @@ impl Page {
         Ok(())
     }
 }
-// The public Button key identifies the wrapper. Consent belongs to its
-// actual press target and to a single opening of the modal.
+// Button forwards its public key to the press target. Consent is bound to
+// that exact occupant and a single opening of the modal.
 fn discard_button(tree: &UiTree, root: NodeId) -> Option<NodeId> {
-    let wrapper = tree.find_unique_by_key(root, "discard")?;
-    tree.find_unique_by_key(wrapper, "button")
+    tree.find_unique_by_key(root, "discard")
 }
 
 struct Dashboard {

@@ -355,7 +355,7 @@ export component Spinner(
         align_y: .center,
         gap: 0.375rem,
         role: .status,
-        a11y_label: show_label ? null : label,
+        a11y_label: label,
         ...root,
     ) as export part root: Skin<Paint, Typography> {
         icon(
@@ -370,7 +370,8 @@ export component Spinner(
             when color != null { color: color ?? $AppTokens.text.primary }
         }
         if show_label {
-            text(label, overflow_wrap: .anywhere) as export part label: Skin<Paint, Typography>
+            text(label, overflow_wrap: .anywhere, a11y: .decorative)
+                as export part label: Skin<Paint, Typography>
         }
     }
 }

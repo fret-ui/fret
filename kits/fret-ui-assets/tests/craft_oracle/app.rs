@@ -682,10 +682,7 @@ export component Scene() {{
                 (
                     "select-all",
                     KeyCode::Character("a".into()),
-                    Modifiers {
-                        ctrl: true,
-                        ..Default::default()
-                    },
+                    ui.tree.shortcut_platform().primary_modifiers(),
                     6,
                 ),
                 (
