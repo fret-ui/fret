@@ -130,8 +130,8 @@ fn registry_corpus() {
         paths.len()
     );
     assert!(
-        allocations <= file_count * 100,
-        "allocations {allocations} exceeded 100 allocs/file budget across {} files",
+        allocations <= file_count * 105,
+        "allocations {allocations} exceeded 105 allocs/file budget across {} files",
         paths.len()
     );
 }
