@@ -81,7 +81,6 @@ impl DockContainer {
             .or_else(|| self.mouse_pane_hit(point))
     }
 
-    #[cfg(target_os = "windows")]
     pub(super) fn scroll_pane_hit(
         &self,
         surfaces: &Surfaces,

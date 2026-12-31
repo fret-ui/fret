@@ -331,9 +331,35 @@ impl HostedSurface {
                 | InputEvent::TrackpadScroll { .. }
         ) && self.pending_environment.is_none()
             && self.delivered_edits.is_empty()
-            && self.synced_store == Some((self.store.id(), self.store.value_revision()))
+            && self.synced_store == Some(super::StoreSyncMark::capture(&self.store))
             && !self.store.has_pending_sync(&self.tree)
             && !app.pane_has_pending_work(surface)
+    }
+
+    pub(super) fn can_reuse_input_layout(
+        &self,
+        surface: SurfaceId,
+        event: &InputEvent,
+        input: SurfaceFrameInput,
+        text: &mut fret_core::text::TextLayoutCache,
+        app: &impl HostApp,
+    ) -> bool {
+        use InputEvent::*;
+        // Independent hits need the new row owner. A continuing scroll stream
+        // can keep using its committed viewport until the frame.
+        let rehit = self.layout_scroll_revision != self.tree.scroll_revision()
+            && matches!(
+                event,
+                PointerMove { .. }
+                    | Wheel { .. }
+                    | TrackpadScroll {
+                        phase: ScrollPhase::Started,
+                        ..
+                    }
+            );
+        !rehit
+            && self.can_defer_input_flush(surface, event, app)
+            && !input.needs_layout(&self.tree, text)
     }
 
     /// Updates hit-test geometry, reusing settled layout for continuous input.
@@ -354,6 +380,10 @@ impl HostedSurface {
                 | PointerUp { .. }
                 | PointerMove { .. }
                 | Wheel { .. }
+                | TrackpadScroll {
+                    phase: ScrollPhase::Started,
+                    ..
+                }
                 | Pinch { .. }
                 | Rotate { .. }
                 | ExternalFileHover { .. }
@@ -363,18 +393,11 @@ impl HostedSurface {
                 | TextCommit(_)
                 | Navigate { .. }
         ) || matches!(event, TrackpadScroll {
-                phase: ScrollPhase::Started | ScrollPhase::Moved | ScrollPhase::Ended,
+                phase: ScrollPhase::Moved | ScrollPhase::Ended,
                 delta, ..
             } if *delta != [0.0; 2])
         {
-            // Hover needs the new row owner after scrolling, even when the
-            // viewport itself still has valid geometry.
-            let rehit = matches!(event, PointerMove { .. })
-                && self.layout_scroll_revision != self.tree.scroll_revision();
-            if !rehit
-                && self.can_defer_input_flush(surface, event, app)
-                && !input.needs_layout(&self.tree, text)
-            {
+            if self.can_reuse_input_layout(surface, event, input, text, app) {
                 self.join_frame_epoch(input.frame_epoch());
                 return Ok(());
             }

@@ -80,6 +80,26 @@ pub(super) fn wheel_batches_preserve_native_order(
         driver.app.input
     );
     driver.native_test_button(events, ElementState::Released);
+    driver.native_test_event(
+        events,
+        PRIMARY,
+        WindowEvent::ModifiersChanged(ModifiersState::CONTROL.into()),
+    );
+    driver.app.input.clear();
+    for _ in 0..2 {
+        driver.native_test_event(events, PRIMARY, pixel(None));
+    }
+    assert_eq!(driver.app.input.len(), 2);
+    assert!(
+        driver.app.input.iter().all(
+            |(_, event)| matches!(event, InputEvent::Wheel { modifiers, .. } if modifiers.ctrl)
+        )
+    );
+    driver.native_test_event(
+        events,
+        PRIMARY,
+        WindowEvent::ModifiersChanged(Default::default()),
+    );
     driver.app.input.clear();
     driver.native_test_event(events, PRIMARY, pixel(None));
     driver.native_test_event(events, PRIMARY, pixel(Some(DeviceId::from_raw(7))));

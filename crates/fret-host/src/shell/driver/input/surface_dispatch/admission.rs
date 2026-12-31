@@ -19,7 +19,7 @@ pub(super) fn target_window(
         .and_then(|window| Some((target.or(window.active)?, window.window.id())))
 }
 
-pub(super) fn dispatch_frame_input(
+pub(in crate::session::driver::input) fn dispatch_frame_input(
     window: &NativeWindow,
     dock: Option<&DockContainer>,
     surface: SurfaceId,

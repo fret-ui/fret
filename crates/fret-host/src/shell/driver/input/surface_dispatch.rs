@@ -30,7 +30,7 @@ mod admission;
 mod execution;
 mod reconciliation;
 
-use admission::dispatch_frame_input;
+pub(super) use admission::dispatch_frame_input;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NativeEditSettlement {
