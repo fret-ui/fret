@@ -2231,6 +2231,11 @@ impl UiTree {
         self.set_runtime_hidden(id, style::NodeBits::CONTROL_HIDDEN, hidden);
     }
 
+    /// Suspends a parked virtual-window spare slot independently of controller and layer visibility.
+    pub fn set_slot_hidden(&mut self, id: NodeId, hidden: bool) {
+        self.set_runtime_hidden(id, style::NodeBits::SLOT_HIDDEN, hidden);
+    }
+
     pub(crate) fn set_layer_hidden(&mut self, id: NodeId, hidden: bool) {
         self.set_runtime_hidden(id, style::NodeBits::LAYER_HIDDEN, hidden);
     }

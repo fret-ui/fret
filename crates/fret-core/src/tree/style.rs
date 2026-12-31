@@ -740,6 +740,7 @@ bitflags! {
         const FOCUS_MODE = 0b11 << 6;
         const CONTROL_HIDDEN = 1 << 8;
         const LAYER_HIDDEN = 1 << 9;
+        const SLOT_HIDDEN = 1 << 10;
     }
 }
 
@@ -1209,7 +1210,7 @@ impl NodeFlags {
 
     fn runtime_hidden(self) -> bool {
         self.bits
-            .intersects(NodeBits::CONTROL_HIDDEN | NodeBits::LAYER_HIDDEN)
+            .intersects(NodeBits::CONTROL_HIDDEN | NodeBits::LAYER_HIDDEN | NodeBits::SLOT_HIDDEN)
     }
 
     fn authored_display_dirty(self) -> Dirty {
