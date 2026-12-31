@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use fret_render::{Color, Corners, Rect, TextureFit, TextureSampling};
 use smol_str::SmolStr;
 
@@ -37,6 +38,7 @@ impl NodeMut<'_> {
 
     /// Updates authoring provenance without invalidating presentation or accessibility.
     pub fn set_source_span(&mut self, span: crate::semantics::SourceSpan) {
+        self.tree.note(self.id, Caps::SEMANTICS);
         if let Some(entry) = self.tree.semantics.entry(self.id) {
             entry.or_default().source_span = Some(span);
         }
@@ -199,6 +201,7 @@ impl NodeMut<'_> {
         }
         match alt {
             Some(alt) => {
+                self.tree.note(self.id, Caps::TEXT);
                 self.tree.inline_text_alt.insert(self.id, alt);
             }
             None => {

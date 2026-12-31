@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::time::Duration;
 
 use super::{
@@ -52,6 +53,15 @@ impl ImeOwnership {
         self.ending.retain(|ending| ending.session.0 != root);
         self.held.retain(|(surface, _, _)| *surface != root);
         self.confirmed.retain(|(surface, _)| *surface != root);
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn retired(&self, id: NodeId) -> bool {
+        self.ending
+            .iter()
+            .all(|e| e.session.0 != id && e.editor.node != id)
+            && self.held.iter().all(|(surface, _, _)| *surface != id)
+            && self.confirmed.iter().all(|(surface, _)| *surface != id)
     }
 
     pub(super) fn remove_node(&mut self, node: NodeId) {
@@ -122,6 +132,7 @@ impl UiTree {
                 .ime
                 .dispatched
                 .retain(|(_, previous)| previous.seat() != seat);
+            self.note(root, Caps::INPUT);
             self.input.ime.dispatched.push((root, stamp));
         }
         self.cancel_key_chord_for_mount(root, seat, None);
@@ -149,6 +160,7 @@ impl UiTree {
             .is_some_and(|id| self.text_commit_is_ime(id))
             && !self.ime_composing_for_seat(root, session.1)
         {
+            self.note(root, Caps::INPUT);
             self.input.ime.confirm(session);
         }
         self.input
@@ -274,12 +286,14 @@ impl UiTree {
                         .ending_composition(root, seat)
                         .is_some_and(|ending| ending.allow_escape),
             });
+        self.note(root, Caps::INPUT);
         let ime = &mut self.input.ime;
         match event {
             InputEvent::TextCommit(_) | InputEvent::ImePreedit { .. } => {
                 if let Some(ending) = ending
                     && !ime.confirmed.contains(&session)
                 {
+                    self.links[ending.editor.node].note(Caps::INPUT);
                     ime.ending.retain(|pending| pending.session != session);
                     ime.ending.push(ending);
                 }

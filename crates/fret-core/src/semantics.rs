@@ -1,5 +1,6 @@
 //! The host-neutral semantics shared by accessibility, inspection, and headless tests.
 
+use crate::tree::NodeCapabilities as Caps;
 use std::{
     hash::{Hash, Hasher},
     sync::Arc,
@@ -1023,6 +1024,8 @@ impl UiTree {
             links.record(previous, A11yChange::Full);
         }
         if let Some(anchor) = anchor {
+            self.links[anchor].note(Caps::DESCRIPTIONS);
+            self.links[description].note(Caps::DESCRIPTIONS);
             links.description_anchors.insert(description, anchor);
             links
                 .descriptions
@@ -1055,6 +1058,7 @@ impl UiTree {
         });
         if self.kind(id).is_some() && self.control_semantic_feedback.get(id) != next.as_ref() {
             if let Some(next) = next {
+                self.note(id, Caps::SEMANTICS);
                 self.control_semantic_feedback.insert(id, next);
             } else {
                 self.control_semantic_feedback.remove(id);
@@ -1113,6 +1117,7 @@ impl UiTree {
             authored,
         );
         if let Some(next) = next {
+            self.note(id, Caps::SEMANTICS);
             self.control_semantics.insert(id, next);
         } else {
             self.control_semantics.remove(id);
@@ -1143,6 +1148,7 @@ impl UiTree {
             return;
         }
         if suppress {
+            self.note(id, Caps::SEMANTICS);
             self.control_suppress_default_click.insert(id);
         } else {
             self.control_suppress_default_click.remove(&id);
@@ -1157,6 +1163,7 @@ impl UiTree {
             return;
         }
         if enabled {
+            self.note(id, Caps::SEMANTICS);
             self.control_debug_overlay.insert(id);
         } else {
             self.control_debug_overlay.remove(&id);
@@ -1197,6 +1204,8 @@ impl UiTree {
             self.forget_active_descendant(owner, target);
         }
         if let Some(target) = next.filter(|_| next != other) {
+            self.note(target, Caps::ACTIVE_DESCENDANT);
+            self.note(owner, Caps::ACTIVE_DESCENDANT);
             self.a11y_changes
                 .active_descendants
                 .entry(target)
@@ -1257,7 +1266,7 @@ impl UiTree {
     }
 
     fn semantic_visibility_changed(&mut self, id: NodeId, hidden: bool) {
-        self.invalidate_paint_order();
+        self.invalidate_branch_order(id);
         self.invalidate(
             id,
             DirtyFlags::A11Y | DirtyFlags::PAINT | DirtyFlags::HIT,
@@ -1375,6 +1384,7 @@ impl UiTree {
                     next.source_span = Some(span);
                 }
                 if let Some(node) = slot {
+                    self.note(id, Caps::SEMANTICS);
                     self.semantics.insert(id, node);
                 }
             }
@@ -1412,7 +1422,7 @@ impl UiTree {
                 self.semantic_visibility_changed(id, hidden);
             } else {
                 if changed.contains(F::HIDDEN) {
-                    self.invalidate_paint_order();
+                    self.invalidate_branch_order(id);
                     self.mark_subtree_paint(id);
                 }
                 if changed.contains(F::DEBUG_OVERLAY) && let Some(parent) = self.parent(id) {

@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use fret_render::Color;
 use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::{SlotMap, SparseSecondaryMap};
@@ -180,6 +181,20 @@ pub(crate) struct ThemeScopes {
 }
 
 impl ThemeScopes {
+    #[cfg(debug_assertions)]
+    pub(crate) fn retired(&self, id: NodeId) -> bool {
+        !self.anchors.contains_key(id)
+            && !self.lexical_parents.contains_key(id)
+            && !self.lexical_children.contains_key(id)
+            && !self.portal_roots.contains(&id)
+            && !self.metric_scopes.contains_key(id)
+            && !self.typography.contains_key(id)
+            && !self.layout.contains_key(id)
+            && !self.frozen.contains_key(id)
+            && !self.contrast_readers.contains_key(id)
+            && !self.geometry_spines.contains(id)
+    }
+
     fn forget_metric_reader(&mut self, id: NodeId) {
         if let Some(scopes) = self.metric_scopes.remove(id) {
             for scope in scopes {
@@ -708,6 +723,7 @@ impl UiTree {
             theme_baseline,
             paint_dynamic_subs: None,
         })?;
+        self.note(root, Caps::THEME);
         self.theme_scopes.hosts.insert(id, root);
         let contrast = self.theme_scopes.resolve_contrast(id);
         self.theme_scopes.scopes.set_high_contrast(id, contrast);
@@ -757,6 +773,8 @@ impl UiTree {
         if let Some(parent) = parent
             && let Some(children) = theme.lexical_children.entry(parent)
         {
+            self.links[parent].note(Caps::THEME);
+            self.links[root].note(Caps::THEME);
             children.or_default().push(root);
             theme.lexical_parents.insert(root, parent);
         }
@@ -786,6 +804,7 @@ impl UiTree {
         {
             return false;
         }
+        self.note(root, Caps::THEME);
         self.theme_scopes.anchors.insert(root, scope);
         self.reserve_theme_anchor_walk();
         if let Some(previous) = previous {
@@ -990,6 +1009,7 @@ impl UiTree {
             metrics_id,
             color_ink,
         };
+        self.links[id].note(Caps::THEME);
         let Some(entry) = self.theme_scopes.typography.entry(id) else {
             return false;
         };
@@ -1088,6 +1108,7 @@ impl UiTree {
         if !reset && !self.theme_scopes.typography.contains_key(id) {
             return false;
         }
+        self.note(id, Caps::THEME);
         let Some(entry) = self.theme_scopes.typography.entry(id) else {
             return false;
         };
@@ -1204,6 +1225,7 @@ impl UiTree {
 
     pub(crate) fn set_theme_portal_root(&mut self, id: NodeId, enabled: bool) {
         let changed = if enabled {
+            self.note(id, Caps::THEME);
             self.theme_scopes.portal_roots.insert(id)
         } else {
             self.theme_scopes.portal_roots.remove(&id)
@@ -1262,6 +1284,7 @@ impl UiTree {
             |(_, length)| length,
         );
         if let Some(token) = token {
+            self.note(id, Caps::THEME);
             let Some(entry) = self.theme_scopes.layout.entry(id) else {
                 return false;
             };
@@ -1300,6 +1323,7 @@ impl UiTree {
             let enabled = scope
                 .and_then(|scope| self.theme_scopes.scopes.get(scope))
                 .is_some_and(ThemeScopeEntry::is_high_contrast);
+            self.note(id, Caps::THEME);
             self.theme_scopes
                 .contrast_readers
                 .insert(id, (scope, enabled));
@@ -1319,6 +1343,7 @@ impl UiTree {
 
     fn mark_theme_geometry_spine(&mut self, mut id: NodeId) {
         while self.theme_scopes.geometry_spines.insert(id) {
+            self.note(id, Caps::THEME);
             let Some(parent) = self.theme_scopes.lexical_parent(id, &self.links) else {
                 break;
             };
@@ -1455,6 +1480,7 @@ impl UiTree {
                         .is_some_and(ThemeScopeEntry::is_high_contrast);
                     if *cached != enabled {
                         *cached = enabled;
+                        self.links[node].note(Caps::STATE);
                         self.pseudo_dirty.insert(node);
                     }
                 }
@@ -1732,7 +1758,7 @@ impl UiTree {
     }
 
     pub(super) fn refresh_typography_node(&mut self, id: NodeId, geometry: bool) {
-        if geometry {
+        if geometry && !self.theme_scopes.metric_scopes.is_empty() {
             self.theme_scopes.forget_metric_reader(id);
         }
         if self.theme_scopes.typography.is_empty()
@@ -1771,6 +1797,7 @@ impl UiTree {
                 .is_some_and(ThemeScopeEntry::is_high_contrast);
             if *cached != enabled {
                 *cached = enabled;
+                self.links[id].note(Caps::STATE);
                 self.pseudo_dirty.insert(id);
                 contrast_geometry_changed = theme.geometry_spines.contains(id);
             }
@@ -1815,6 +1842,7 @@ impl UiTree {
             && metrics.depends_on([u64::MAX; 4])
         {
             if self.kinds.text_content(id).is_some() {
+                self.links[id].note(Caps::THEME);
                 theme.index_metric_reader(id, metrics, &self.links);
             }
             self.mark_theme_geometry_spine(id);
@@ -1920,6 +1948,7 @@ impl UiTree {
         let foreground = present
             .contains(Flags::OVERRIDE_COLOR)
             .then(|| self.node_foreground(id));
+        self.note(id, Caps::THEME);
         self.theme_scopes.frozen.insert(
             id,
             FrozenTypography {

@@ -1234,3 +1234,86 @@ fn order_table_bounds_paint_hit_and_warm_allocations() {
     let counts = allocation_counter::measure(cycle);
     assert_eq!((counts.count_total, counts.bytes_total), (0, 0));
 }
+
+#[test]
+fn large_list_reuses_sibling_index_and_permuted_row_spans() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let chart = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    for _ in 0..8 {
+        tree.spawn_child(
+            chart,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(4.);
+                s.height = Length::Px(8.);
+                s.background = Color::WHITE;
+            }),
+        )
+        .unwrap();
+    }
+    let owner = port(&mut tree, root, 3000);
+    let mut rows = tree.children(owner).to_vec();
+    for &row in &rows {
+        for _ in 0..7 {
+            tree.spawn_child(row, NodeKind::Box, NodeStyle::default())
+                .unwrap();
+        }
+    }
+    assert_eq!(tree.len(), 24_011);
+    layout(&mut tree);
+    let mut frame = CheckedFrame::default();
+    // The verifier serializes every command and side table against a new
+    // PaintCache with both subtree replay and range culling bypassed.
+    let draw = |frame: &mut CheckedFrame, tree: &UiTree| {
+        frame.draw(tree, root);
+        let stats = frame.cache.last_stats();
+        assert!(stats.culled_subtrees() >= 2995, "{stats:?}");
+        assert!(stats.visited_nodes() < 64, "{stats:?}");
+        frame.cache.orders[&(tree.id(), root)].bands.evaluations
+    };
+    assert!(draw(&mut frame, &tree) > 20_000);
+    for i in 0..6 {
+        let bar = tree.children(chart)[i];
+        tree.node_mut(bar)
+            .unwrap()
+            .edit_style(|s| s.height = Length::Px(11.))
+            .unwrap();
+    }
+    layout(&mut tree);
+    assert!(draw(&mut frame, &tree) < 10);
+    assert!(frame.cache.last_stats().indexed_nodes() < 32);
+    assert_eq!(frame.cache.orders[&(tree.id(), root)].nodes[10].id, owner);
+    let extra = tree
+        .spawn_child(chart, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    layout(&mut tree);
+    assert!(draw(&mut frame, &tree) < 10);
+    assert!(frame.cache.last_stats().indexed_nodes() < 32);
+    assert_eq!(frame.cache.orders[&(tree.id(), root)].nodes[11].id, owner);
+    rows.reverse();
+    tree.reorder_children(owner, &rows).unwrap();
+    layout(&mut tree);
+    assert!(draw(&mut frame, &tree) < 10);
+    let order = &frame.cache.orders[&(tree.id(), root)];
+    assert_eq!(order.nodes[12].id, rows[0]);
+    assert!(
+        order.eligibility_checks < 32,
+        "{} eligibility checks",
+        order.eligibility_checks
+    );
+    assert!(tree.remove_subtree(extra));
+    layout(&mut tree);
+    assert!(draw(&mut frame, &tree) < 10);
+    assert!(frame.cache.last_stats().indexed_nodes() < 32);
+    assert_eq!(frame.cache.orders[&(tree.id(), root)].nodes[11].id, rows[0]);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([198., 128.])));
+    draw(&mut frame, &tree);
+    tree.node_mut(chart)
+        .unwrap()
+        .edit_style(|s| s.background = Color::BLACK)
+        .unwrap();
+    draw(&mut frame, &tree);
+}

@@ -900,6 +900,7 @@ impl crate::UiTree {
             offsets.remove(id);
             nodes.origins.remove(id);
         } else {
+            self.links[id].note(crate::tree::NodeCapabilities::PAINT);
             offsets.insert(id, offset);
             if !nodes.origins.contains_key(id) {
                 nodes.origins.insert(id, base);

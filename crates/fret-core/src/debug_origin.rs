@@ -1,4 +1,5 @@
 //! Optional authored provenance. A stripped mount never inserts a binding.
+use crate::tree::NodeCapabilities as Caps;
 use crate::{NodeId, UiTree, semantics::SourceSpan};
 use std::{fmt, sync::Arc};
 
@@ -106,6 +107,7 @@ impl UiTree {
         {
             node.set_source_span(span);
         }
+        self.note(id, Caps::SEMANTICS);
         self.debug_origins
             .insert(id, Binding { map, owner, record });
         self.source_revision = self.source_revision.wrapping_add(1);

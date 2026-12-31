@@ -3,6 +3,7 @@
 //! Updating a node's [`TextDecorationOverlay`] via [`UiTree::update_text_decorations`]
 //! marks only [`DirtyFlags::PAINT`], never invalidating Parley shaping or Taffy layout.
 
+use crate::tree::NodeCapabilities as Caps;
 use std::{
     hash::{Hash, Hasher},
     ops::Range,
@@ -423,6 +424,7 @@ impl UiTree {
             return false;
         }
         overlay.normalize();
+        self.note(id, Caps::TEXT);
         self.text_decorations.insert(id, overlay);
         self.mark_dirty(id, DirtyFlags::PAINT);
         true

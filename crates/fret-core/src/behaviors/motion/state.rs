@@ -3,6 +3,7 @@
 use super::marker::{MarkerBudget, MarkerCursor};
 use super::material::MaterialPlayback;
 use super::{Animation, CurveTrack, MotionProperty, TransitionSpec, flip};
+use crate::tree::NodeCapabilities as Caps;
 use crate::{ChangeSource, ClockDomain, DirtyFlags, NodeId, OccupantId, SeatId, UiTree};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -173,6 +174,20 @@ pub(super) struct ExitAncestor {
 }
 
 impl MotionState {
+    #[cfg(debug_assertions)]
+    pub(crate) fn retired(&self, id: NodeId) -> bool {
+        !self.nodes.contains_key(&id)
+            && !self.active.contains(&id)
+            && !self.starting.contains(&id)
+            && !self.glide_starts.contains_key(&id)
+            && !self.transition_epochs.contains_key(&id)
+            && !self.appearance_snap_surfaces.contains(&id)
+            && !self.appearance_snap_subtrees.contains(&id)
+            && !self.reveal_snap_surfaces.contains(&id)
+            && !self.reveal_snap_subtrees.contains(&id)
+            && self.flips.retired(id)
+    }
+
     pub(super) fn has_snap_barriers(&self) -> bool {
         !self.appearance_snap_scopes.is_empty()
             || !self.appearance_snap_surfaces.is_empty()
@@ -424,6 +439,7 @@ impl UiTree {
         self.motion.active.remove(&id);
         let result = run(self, &mut node);
         if !node.is_empty() {
+            self.note(id, Caps::MOTION);
             if node.running() {
                 self.motion.active.insert(id);
             }

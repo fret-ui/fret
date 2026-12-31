@@ -3,6 +3,7 @@
 use super::property::{Channel, finite_color, valid_duration};
 use super::state::{AnimationSlot, NodeMotion, Sample, TransitionTrack};
 use super::{Curve, CurveTrack, MotionProperty, MotionState, TransitionSpec, finite};
+use crate::tree::NodeCapabilities as Caps;
 use crate::tree::accessors;
 use crate::tree::style::{StyleColumns, has_primary_shadow};
 use crate::value::update;
@@ -440,6 +441,7 @@ impl UiTree {
         }
         let root = self.motion_surface_root(surface);
         let current_tick = self.motion.tick_count;
+        self.note(root, Caps::MOTION);
         self.motion.reveal_snap_surfaces.insert(root);
         self.settle_active_transitions(|tree, id, track| {
             tree.motion_surface_root(id) == root
@@ -467,6 +469,7 @@ impl UiTree {
             return;
         }
         let root = self.motion_surface_root(surface);
+        self.note(root, Caps::MOTION);
         self.motion.appearance_snap_surfaces.insert(root);
         self.settle_active_transitions(|tree, id, track| {
             track.property.is_appearance_property() && tree.motion_surface_root(id) == root
@@ -541,6 +544,7 @@ impl UiTree {
         if self.kind(subtree_root).is_none() {
             return;
         }
+        self.note(subtree_root, Caps::MOTION);
         self.motion.appearance_snap_subtrees.insert(subtree_root);
         self.settle_active_transitions(|tree, id, track| {
             track.property.is_appearance_property()
@@ -553,6 +557,7 @@ impl UiTree {
             return;
         }
         let current_tick = self.motion.tick_count;
+        self.note(subtree_root, Caps::MOTION);
         self.motion.reveal_snap_subtrees.insert(subtree_root);
         self.settle_active_transitions(|tree, id, track| {
             !tree.pseudo_state(id).contains(PseudoState::STARTING)
@@ -606,6 +611,7 @@ impl UiTree {
     /// Marks a participating node's initial style until the next animation tick.
     pub fn mark_starting(&mut self, id: NodeId) {
         if self.kind(id).is_some() && !self.pseudo_state(id).contains(PseudoState::EXITING) {
+            self.note(id, Caps::MOTION);
             self.motion.starting.insert(id);
             self.set_pseudo_state(id, PseudoState::STARTING, true);
         }
@@ -618,6 +624,7 @@ impl UiTree {
         if specs.is_empty() && !self.motion.nodes.contains_key(&id) {
             return;
         }
+        self.note(id, Caps::MOTION);
         let node = self.motion.nodes.entry(id).or_default();
         let mut old = std::mem::take(&mut node.transitions);
         for &(property, spec) in specs.iter() {
@@ -662,6 +669,7 @@ impl UiTree {
         if self.kind(id).is_none() || !suspended && !self.motion.nodes.contains_key(&id) {
             return;
         }
+        self.note(id, Caps::MOTION);
         let node = self.motion.nodes.entry(id).or_default();
         if !update(&mut node.transitions_suspended, suspended) {
             return;

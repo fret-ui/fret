@@ -1,5 +1,6 @@
 //! Parent-relative layout geometry and its forward surface projection.
 
+use crate::tree::NodeCapabilities as Caps;
 use fret_render::{
     Affine2d, BorderWidths, ClipBox, ClipContour, ClipPolygon, Corners, Homography2d, PixelSnap,
     Rect,
@@ -676,7 +677,11 @@ pub(crate) fn map_rect_between_planes(
         let [horizontal, vertical, w] =
             std::array::from_fn(|axis| matrix[0][axis] * x + matrix[1][axis] * y + matrix[2][axis]);
         // A positive divisor keeps points on the visible side of both planes.
-        (w.is_finite() && w > 0.0).then(|| [horizontal / w, vertical / w])
+        if w.is_finite() && w > 0.0 {
+            Some([horizontal / w, vertical / w])
+        } else {
+            None
+        }
     })
 }
 
@@ -1312,13 +1317,22 @@ impl SpatialCache {
     }
 
     pub(crate) fn remove(&mut self, id: NodeId) {
-        self.hit.local.remove(&id);
-        self.paint_bands
+        if !self.hit.local.is_empty() {
+            self.hit.local.remove(&id);
+        }
+        let bands = self
+            .paint_bands
             .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&id);
-        self.transformed.remove(id);
-        self.paint_transforms.remove(id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !bands.is_empty() {
+            bands.remove(&id);
+        }
+        if !self.transformed.is_empty() {
+            self.transformed.remove(id);
+        }
+        if !self.paint_transforms.is_empty() {
+            self.paint_transforms.remove(id);
+        }
     }
 
     pub(crate) fn write(&mut self, id: NodeId, local: Rect) -> bool {
@@ -1755,6 +1769,7 @@ impl UiTree {
             })
         });
         if let Some(snapshot) = snapshot {
+            self.note(id, Caps::MOTION);
             self.motion.glide_starts.insert(id, snapshot);
         } else {
             self.motion.glide_starts.remove(&id);

@@ -410,7 +410,7 @@ macro_rules! style_columns {
                 if Cold::cursors.present(bits) { self.cursors.remove(id); }
                 self.nodes_with_topology_or_sizing -= usize::from(self.flags[id].topology.is_some() || self.sizing.get(id) != [None; 2]);
                 self.sizing.set(id, [None; 2], [[Length::Auto; 3]; 2]);
-                self.control_widths.remove(id);
+                if !self.control_widths.is_empty() { self.control_widths.remove(id); }
                 self.flags.remove(id);
             }
 

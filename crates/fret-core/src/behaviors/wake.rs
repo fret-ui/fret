@@ -1,5 +1,6 @@
 //! Sparse scheduling leases for the retained presentations of one tree.
 
+use crate::tree::NodeCapabilities as Caps;
 use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
     time::Duration,
@@ -264,6 +265,13 @@ impl WakeRegistry {
         (lock(leases).insert(entry), leases)
     }
 
+    #[cfg(debug_assertions)]
+    pub(crate) fn retired(&self, id: NodeId) -> bool {
+        self.leases().is_none_or(|leases| {
+            !leases.by_owner.contains_key(&id) && !leases.by_surface.contains_key(&id)
+        })
+    }
+
     pub(crate) fn retire_owner(&self, node: NodeId) {
         if let Some(mut leases) = self.leases()
             && let Some(slots) = leases.by_owner.remove(&node)
@@ -342,6 +350,10 @@ impl UiTree {
         let slot = if self.kind(surface_root).is_some()
             && owner.is_none_or(|owner| owner.is_live_in(self))
         {
+            if let Some(value) = owner {
+                self.note(value.node, Caps::WAKE);
+            }
+            self.note(surface_root, Caps::WAKE);
             self.wake_registry
                 .register(Entry {
                     lease: WakeLease {
@@ -452,6 +464,8 @@ impl UiTree {
         if self.kind(surface_root).is_none() || !owner.is_live_in(self) {
             return None;
         }
+        self.note(owner.node, Caps::WAKE);
+        self.note(surface_root, Caps::WAKE);
         let (slot, registry) = self.wake_registry.register(Entry {
             lease: WakeLease {
                 surface_root,

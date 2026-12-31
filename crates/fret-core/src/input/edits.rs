@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicU64, Ordering},
@@ -801,6 +802,7 @@ impl UiTree {
         if let Some(baseline) = baseline.filter(|_| self.input.actions.len() != previous)
             && let Some(entry) = self.input.edits.active.entry(source)
         {
+            self.links[source].note(Caps::INPUT);
             let pointer = self.input.action_origin.and_then(|origin| origin.pointer);
             entry.or_default().push(ActiveEdit {
                 origin,
@@ -1131,6 +1133,7 @@ impl UiTree {
         if handlers.is_empty() {
             self.input.handlers.nodes.remove(node);
         } else if self.kind(node).is_some() {
+            self.note(node, Caps::INPUT);
             self.input.handlers.nodes.insert(
                 node,
                 NodeHandlers {
@@ -1545,6 +1548,11 @@ impl UiTree {
                         .is_none_or(|stamp| stale.next_if_eq(&stamp.offset).is_none())
                 });
         }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn authored_input_retired(&self, id: NodeId) -> bool {
+        !self.input.handlers.nodes.contains_key(id) && !self.input.edits.active.contains_key(id)
     }
 
     pub(super) fn retire_authored_input(&mut self, node: NodeId) {
