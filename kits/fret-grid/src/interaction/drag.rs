@@ -55,6 +55,7 @@ struct ItemMove {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct GroupRevision {
+    selection_scope: Option<u64>,
     selection_revision: u64,
     order_revision: u64,
     item_generation: u64,
@@ -469,6 +470,7 @@ impl Grid {
 
     fn group_revision(&self) -> GroupRevision {
         GroupRevision {
+            selection_scope: self.selection_scope(),
             selection_revision: self.selection.revision,
             order_revision: self.order_revision,
             item_generation: self.item_generation,
@@ -569,6 +571,7 @@ impl Grid {
         }
         let group = &self.slots.group_payload;
         if rest != [group.token]
+            || group.revision.selection_scope != self.selection_scope()
             || (group.members.get().is_none() && group.revision != self.group_revision())
         {
             return None;

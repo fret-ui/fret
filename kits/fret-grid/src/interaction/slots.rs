@@ -168,6 +168,8 @@ impl Grid {
         }));
         self.snapshot_live_eligibility(tree, parent);
         self.refresh_group_revision();
+        let inherited =
+            tree.pseudo_state(parent) & (PseudoState::DISABLED | PseudoState::READ_ONLY);
         let mut pool = std::mem::take(&mut self.slots.pool);
         pool.reconcile_revision(
             tree,
@@ -179,7 +181,16 @@ impl Grid {
                     PoolChange::Bind { node, .. } | PoolChange::Remove { node, .. } => *node,
                 };
                 self.slots.cached_eligibility.invalidate_snapshot();
-                self.slots.dirty_items.remove(&node);
+                let dirty = self.slots.dirty_items.remove(&node);
+                if !dirty && !inherited.is_empty() {
+                    let retiring = match &change {
+                        PoolChange::Bind { key, previous, .. } => previous.filter(|old| old != key),
+                        PoolChange::Remove { key, .. } => Some(*key),
+                    };
+                    if let Some(GridSlot::Item(key)) = retiring.map(|old| &old.slot) {
+                        self.snapshot_masked_restrictions(tree, node, key, inherited);
+                    }
+                }
                 match &change {
                     PoolChange::Bind {
                         key,

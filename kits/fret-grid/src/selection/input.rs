@@ -40,6 +40,7 @@ impl Grid {
         }
         self.selection.delta.clear();
         if self.selection.core.select_all_except() || eligibility_changed {
+            self.selection.compact_exceptions();
             self.selection.revision = self.selection.revision.wrapping_add(1);
         }
         self.selection.intended = true;
@@ -474,10 +475,9 @@ impl Grid {
                 );
             }
         }
+        selection.cursor_seats.insert(seat);
         selection.update(|core, delta| core.select(seat, key, op, &items, delta));
-        if selection.core.cursor(seat).is_some() {
-            selection.cursor_seats.insert(seat);
-        } else {
+        if selection.core.cursor(seat).is_none() {
             selection.cursor_seats.remove(&seat);
         }
         selection.intended = true;
@@ -577,7 +577,7 @@ impl Grid {
                 &self.slots,
                 seat,
             );
-            let mut preview = self.selection.marquees.remove(&seat).unwrap_or_default();
+            let mut preview = std::mem::take(self.selection.marquees.entry(seat).or_default());
             preview.clear();
             preview.extend(
                 items
@@ -596,6 +596,7 @@ impl Grid {
     pub fn finish_marquee(&mut self, seat: SeatId) {
         self.selection.marquees.remove(&seat);
         self.selection.core.finish_range_contribution(seat);
+        self.selection.compact_exceptions();
     }
 
     /// Retracts this seat's preview without changing its selection anchor or cursor.
@@ -639,13 +640,9 @@ impl Grid {
 
     pub(crate) fn cancel_marquees(&mut self) {
         self.selection.device_presses.clear();
-        let items = Items::new(&self.data, &self.locations, &self.geometry);
-        let mut marquees = std::mem::take(&mut self.selection.marquees);
-        for (seat, _) in marquees.drain() {
-            self.selection
-                .update(|core, delta| core.apply_range_contribution(seat, [], &items, delta));
+        while let Some(&seat) = self.selection.marquees.keys().next() {
+            self.cancel_marquee(seat);
         }
-        self.selection.marquees = marquees;
     }
 
     pub(crate) fn take_selection_press(

@@ -23,6 +23,7 @@ pub(super) struct SelectionPress {
 #[derive(Debug)]
 pub(super) struct GridSelection {
     core: SelectionCore<RowKey>,
+    preview_exclusions: Option<Vec<RowKey>>,
     scope: Option<u64>,
     delta: SelectionDelta<RowKey>,
     pub(super) revision: u64,
@@ -49,6 +50,7 @@ impl Default for GridSelection {
     fn default() -> Self {
         Self {
             core: SelectionCore::new(SelectionMode::Multiple),
+            preview_exclusions: None,
             scope: None,
             delta: SelectionDelta::default(),
             revision: 0,
@@ -72,9 +74,44 @@ impl GridSelection {
     ) {
         let lazy = self.core.is_all_except();
         edit(&mut self.core, &mut self.delta);
+        self.compact_exceptions();
         if lazy != self.core.is_all_except() || !self.delta.is_empty() {
             self.revision = self.revision.wrapping_add(1);
         }
+    }
+
+    // HashSet iteration visits empty buckets. Rebuild only after substantial
+    // shrinkage, keeping ordinary toggles amortized constant time.
+    fn compact_exceptions(&mut self) {
+        let Some(excluded) = self
+            .core
+            .exceptions()
+            .filter(|keys| keys.capacity() > keys.len().saturating_mul(4).max(64))
+        else {
+            self.preview_exclusions = None;
+            return;
+        };
+        if !self.marquees.is_empty() {
+            // Temporary claims belong to the core. Leave it intact until the last
+            // preview settles and give count queries a dense list in the meantime.
+            let keys = self.preview_exclusions.get_or_insert_default();
+            keys.clear();
+            keys.extend(excluded.iter().cloned());
+            return;
+        }
+        let mut compact = SelectionCore::new(self.core.mode());
+        compact.select_all_except();
+        let mut scratch = SelectionDelta::default();
+        for key in excluded {
+            compact.remove(key, &mut scratch);
+        }
+        for &seat in &self.cursor_seats {
+            if let Some(cursor) = self.core.cursor(seat) {
+                compact.set_cursor(seat, cursor.clone());
+            }
+        }
+        self.core = compact;
+        self.preview_exclusions = None;
     }
 
     pub(super) fn retain(&mut self, previous: &Items<'_>, current: &Items<'_>) {
@@ -177,7 +214,11 @@ impl<'a> GridSelectionView<'a> {
             return self.0.selected().len();
         };
         let eligible = self.0.locations.len() - self.0.slots.cached_eligibility.unselectable();
-        eligible - excluded.iter().filter(|key| self.selectable(key)).count()
+        let exceptions = match &self.0.selection.preview_exclusions {
+            Some(keys) => keys.iter().filter(|key| self.selectable(key)).count(),
+            None => excluded.iter().filter(|key| self.selectable(key)).count(),
+        };
+        eligible - exceptions
     }
 
     /// Whether the current selection contains any items.
@@ -197,6 +238,7 @@ impl Grid {
             let local = (!bound && !self.selection.bound && !self.selection.core.is_all_except())
                 .then(|| self.selection_value());
             self.selection.core = SelectionCore::new(mode);
+            self.selection.preview_exclusions = None;
             self.selection.cursor_seats.clear();
             self.selection.revision = self.selection.revision.wrapping_add(1);
             self.selection.marquees.clear();
@@ -303,6 +345,7 @@ impl Grid {
             for key in expr.stored_keys() {
                 selection.core.remove(key, &mut selection.delta);
             }
+            selection.compact_exceptions();
             selection.revision = selection.revision.wrapping_add(1);
         } else {
             let keys: Vec<_> = expr.stored_keys().iter().cloned().collect();

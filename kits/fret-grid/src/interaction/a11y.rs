@@ -3,7 +3,7 @@ use crate::{Grid, GridSlot, ItemLocation, RowKey};
 use fret_base::CachedEligibility;
 use fret_core::behaviors::SelectionMode;
 use fret_core::semantics::{A11yCursor, SemanticsFlags, SemanticsRole};
-use fret_core::{ItemEligibility, NodeEligibility, NodeId, PseudoState, SeatId, UiTree};
+use fret_core::{ItemEligibility, NodeEligibility, NodeId, PseudoState, SeatId, UiTree, UiValue};
 use std::collections::HashMap;
 
 /// Sparse row restrictions and the number that affect selection. Read-only
@@ -12,6 +12,7 @@ use std::collections::HashMap;
 pub(crate) struct Eligibility {
     cache: CachedEligibility<RowKey>,
     cursor: Option<A11yCursor>,
+    eligibility_dirty: bool,
     unselectable: usize,
 }
 
@@ -37,7 +38,8 @@ impl Eligibility {
     }
 
     pub(super) fn invalidate_snapshot(&mut self) {
-        self.cursor = None;
+        // Keep the tree journal subscribed even while all slots are recycled.
+        self.eligibility_dirty = true;
     }
 
     fn record(&mut self, key: &RowKey, generation: u64, flags: ItemEligibility, read_only: bool) {
@@ -70,7 +72,8 @@ impl Eligibility {
     }
 
     pub(super) fn clear(&mut self) {
-        self.invalidate_snapshot();
+        self.cursor = None;
+        self.eligibility_dirty = false;
         self.cache.clear();
         self.unselectable = 0;
     }
@@ -80,18 +83,23 @@ impl Grid {
     pub(super) fn snapshot_live_eligibility(&mut self, tree: &UiTree, parent: NodeId) {
         // Disabled, read-only and visibility changes can precede layout. Use
         // the semantic journal, including inherited changes and retirements.
-        if self.slots.dirty_items.is_empty()
-            && let Some(cursor) = &mut self.slots.cached_eligibility.cursor
-            && cursor
+        let snapshot = &mut self.slots.cached_eligibility;
+        let dirty = std::mem::take(&mut snapshot.eligibility_dirty);
+        if let Some(cursor) = &mut snapshot.cursor {
+            // Advance even when a pool change already requires a full scan.
+            if cursor
                 .changes(tree)
                 .is_ok_and(|mut changes| changes.next().is_none())
-        {
-            return;
+                && !dirty
+                && self.slots.dirty_items.is_empty()
+            {
+                return;
+            }
+        } else {
+            snapshot.cursor = Some(tree.subscribe_a11y_structure());
         }
-        self.slots.cached_eligibility.cursor = Some(tree.subscribe_a11y_structure());
         let parent_flags = tree.semantic_flags(parent);
-        let parent_disabled = parent_flags.contains(SemanticsFlags::DISABLED);
-        let parent_read_only = parent_flags.contains(SemanticsFlags::READ_ONLY);
+        let inherited = tree.pseudo_state(parent);
         let parent_visible = NodeEligibility::projects_semantics(parent_flags);
 
         for (&node, resident) in &self.slots.targets {
@@ -121,20 +129,22 @@ impl Grid {
                     .get(key, location.generation)
                     .unwrap_or((ItemEligibility::all(), false));
                 let (mut flags, mut read_only) = previous;
-                if parent_visible {
-                    flags.set(
-                        ItemEligibility::VISIBLE,
-                        NodeEligibility::projects_semantics(semantics),
-                    );
-                }
-                if !parent_disabled {
+                let visible = if parent_visible {
+                    NodeEligibility::projects_semantics(semantics)
+                } else {
+                    tree.eligibility(node).is_a11y_projected()
+                };
+                flags.set(ItemEligibility::VISIBLE, visible);
+                // Inherited pseudo bits hide local changes. Resolve those at
+                // retirement, even if the journal saw no effective change.
+                if !inherited.contains(PseudoState::DISABLED) {
                     let enabled = !semantics.contains(SemanticsFlags::DISABLED);
                     flags.set(
                         ItemEligibility::FOCUSABLE | ItemEligibility::SELECTABLE,
                         enabled,
                     );
                 }
-                if !parent_read_only {
+                if !inherited.contains(PseudoState::READ_ONLY) {
                     read_only = semantics.contains(SemanticsFlags::READ_ONLY);
                 }
                 if (flags, read_only) != previous {
@@ -148,6 +158,67 @@ impl Grid {
                     );
                 }
             }
+        }
+    }
+
+    pub(super) fn snapshot_masked_restrictions(
+        &mut self,
+        tree: &mut UiTree,
+        node: NodeId,
+        key: &RowKey,
+        inherited: PseudoState,
+    ) {
+        let Some(&ItemLocation { generation, .. }) = self.locations.get(key) else {
+            return;
+        };
+        if generation > self.slots.bound_item_generation || tree.kind(node).is_none() {
+            return;
+        }
+        let previous = self
+            .slots
+            .cached_eligibility
+            .get(key, generation)
+            .unwrap_or((ItemEligibility::all(), false));
+        let (mut flags, mut read_only) = previous;
+        // pseudo_state includes inheritance. While the parent holds the bit,
+        // clearing the local property reports its old value without changing
+        // effective state. Restore it for the pool's removal callback.
+        let mut local = |property, bit, flag| {
+            let set = tree
+                .node_mut(node)
+                .is_ok_and(|mut slot| slot.apply_property(property, &UiValue::Bool(false)));
+            if set {
+                tree.set_pseudo_state(node, bit, true);
+            }
+            set || tree
+                .authored_semantics(node)
+                .is_some_and(|sem| sem.flags.contains(flag))
+                || tree.control_semantics(node).is_some_and(|sem| {
+                    sem.state.contains(bit) || (bit == PseudoState::DISABLED && sem.aria_disabled)
+                })
+        };
+        if inherited.contains(PseudoState::DISABLED) {
+            let disabled = local("disabled", PseudoState::DISABLED, SemanticsFlags::DISABLED);
+            flags.set(
+                ItemEligibility::FOCUSABLE | ItemEligibility::SELECTABLE,
+                !disabled,
+            );
+        }
+        if inherited.contains(PseudoState::READ_ONLY) {
+            read_only = local(
+                "read-only",
+                PseudoState::READ_ONLY,
+                SemanticsFlags::READ_ONLY,
+            ) || (tree.is_text_selectable(node)
+                && tree
+                    .text_edit(node)
+                    .is_none_or(|edit| edit.config().is_none()));
+        }
+        if (flags, read_only) != previous {
+            self.slots.eligibility_revision = self.slots.eligibility_revision.wrapping_add(1);
+            self.slots
+                .cached_eligibility
+                .record(key, generation, flags, read_only);
         }
     }
 

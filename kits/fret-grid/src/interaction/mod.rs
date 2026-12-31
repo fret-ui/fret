@@ -235,6 +235,24 @@ impl Grid {
         true
     }
 
+    pub(super) fn invalidate_changed_residents(
+        &mut self,
+        sections: &[crate::GridSection],
+        locations: &HashMap<RowKey, crate::ItemLocation>,
+    ) {
+        for (&node, resident) in &self.slots.targets {
+            if let GridSlot::Item(key) = &resident.tile.slot
+                && let Some(Place::Flow { section, index }) =
+                    locations.get(key).map(|loc| loc.place)
+                && self
+                    .item(key)
+                    .is_some_and(|old| old.value != sections[section].items[index].value)
+            {
+                self.slots.dirty_items.insert(node);
+            }
+        }
+    }
+
     pub(super) fn evict_offscreen_eligibility(&mut self, key: &RowKey) {
         if let Some(location) = self.locations.get(key)
             && self

@@ -84,6 +84,8 @@ struct Entry {
 #[derive(Debug, Default)]
 struct ExpressionReadback {
     last_value: UiValue,
+    // The accepted snapshot also holds the highest scope for this binding,
+    // independent of whether the grid currently allows multiple selection.
     accepted: Option<GridSelectionExpr>,
 }
 
@@ -296,7 +298,6 @@ impl Entry {
                 self.grid.read_selection_expr(expr);
             }
         } else {
-            self.expression = ExpressionReadback::default();
             self.grid.read_selection(value);
         }
         self.grid.release_stale_marquee(tree);
@@ -677,7 +678,6 @@ impl GridMounts {
                     .cancel(tree, ChangeReason::Programmatic, true);
                 entry.pending = None;
                 entry.queued = None;
-                entry.expression = ExpressionReadback::default();
             }
             entry.list_port = list_port;
             entry.multiple = multiple;

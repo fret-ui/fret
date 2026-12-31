@@ -505,6 +505,9 @@ impl Grid {
             self.viewport[0],
             section_sizes(&sections),
         )?;
+        // A slot may leave the viewport before the content refresh binds it.
+        // Even uncached slots can have pending changes from their old content.
+        self.invalidate_changed_residents(&sections, &locations);
         self.slots
             .cached_eligibility
             .retain_current(&locations, unselectable);
