@@ -77,6 +77,7 @@ DEMOS = (
     ("Move Planner — Streaming UI", "demos/streaming-ui/"),
     ("Rich Document Editor", "demos/rich-editor/"),
     ("Node Graph", "demos/node-graph/"),
+    ("Dopesheet", "demos/dopesheet/"),
     ("Hot-reload playground", "demos/playground/"),
     ("Interactive component gallery", "demos/gallery/"),
     ("3D embedded sandbox", "demos/sandbox/"),
@@ -89,6 +90,7 @@ PLAYER_BUNDLES = (
     ("streaming-ui", "streaming_ui_web"),
     ("rich-editor", "rich_editor_web"),
     ("node-graph", "node_graph_web"),
+    ("dopesheet", "dopesheet_web"),
     ("playground", "fret_web_player"),
     ("phantom-hud", "phantom_hud_web"),
     ("three-kingdoms", "three_kingdoms_web"),
@@ -263,7 +265,8 @@ def build_wasm(out_dir: Path, target_dir: Path) -> None:
     release = target_dir / WASM_TARGET / "release"
     cargo = ["cargo", "build", "--locked", "--release", "--target", WASM_TARGET]
     player = ("--manifest-path", "site/wasm-demos/Cargo.toml")
-    bins = [name for _, name in PLAYER_BUNDLES if name not in {"fret_web_player", "node_graph_web"}]
+    precompiled = ("node_graph_web", "dopesheet_web")
+    bins = [name for _, name in PLAYER_BUNDLES if name != "fret_web_player" and name not in precompiled]
     for args in (
         (
             "--config", 'profile.release.opt-level="z"',
@@ -273,8 +276,8 @@ def build_wasm(out_dir: Path, target_dir: Path) -> None:
             "-p", "fret-wgpu", "--example", "embedded_3d_sandbox",
         ),
         (*player, "--lib", *(arg for name in bins for arg in ("--bin", name))),
-        # Keep the runtime compiler and hot-reload features out of Shader Studio.
-        (*player, "--no-default-features", "--bin", "node_graph_web"),
+        # Keep the runtime compiler and hot-reload features out of both precompiled studios.
+        (*player, "--no-default-features", *(arg for name in precompiled for arg in ("--bin", name))),
     ):
         subprocess.run([*cargo, *args], cwd=ROOT, env=env, check=True)
     bundles = [("sandbox", "embedded_3d_sandbox", release / "examples")]

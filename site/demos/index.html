@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Demos &amp; Examples · Fret</title>
-  <meta name="description" content="Try ten WebAssembly demos, run three native examples, or start building a Fret app, studio tool, or game HUD.">
+  <meta name="description" content="Try eleven WebAssembly demos, run two native examples, or start building a Fret app, studio tool, or game HUD.">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <script>(function(){var t=null;try{t=localStorage.getItem('fret-site-theme');}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;})();</script>
   <link rel="stylesheet" href="../assets/style.css">
@@ -42,7 +42,7 @@
     <div class="showcase-head">
       <div>
         <h1>Demos <em>&amp; examples</em></h1>
-        <p>Try ten WebAssembly demos in your browser or run three native examples.</p>
+        <p>Try eleven WebAssembly demos in your browser or run two native examples.</p>
       </div>
       <a class="quiet-link" href="#starters">Jump to starters <span aria-hidden="true">↓</span></a>
     </div>
@@ -213,6 +213,29 @@
         </div>
       </article>
 
+      <article class="demo-card" id="dopesheet" data-category="studio" data-backend="both">
+        <a class="demo-thumb" href="./dopesheet/" tabindex="-1">
+          <img src="../media/dopesheet_showcase.png" width="1440" height="800" loading="lazy" alt="Camera keyframes above colored animation curves and two crossfades">
+        </a>
+        <div class="demo-body">
+          <div class="demo-meta">
+            <span class="badge badge-accent">WebGPU</span>
+            <span class="badge badge-blue">Canvas2D</span>
+            <span class="demo-category">Studio</span>
+          </div>
+          <h2>Dopesheet &amp; Timeline</h2>
+          <p>Scrub a camera move, drag keyframes and shape the motion with Bézier handles.</p>
+          <div class="cmd-chip">
+            <code>cargo run -p fret-host <span>--example</span> dopesheet_editor</code>
+            <button type="button" class="copy-command" hidden>Copy</button>
+          </div>
+          <div class="demo-foot">
+            <a class="btn btn-primary btn-sm" href="./dopesheet/">Open demo<span class="visually-hidden"> for Dopesheet &amp; Timeline</span> <span aria-hidden="true">→</span></a>
+            <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/dopesheet_editor">View source <span aria-hidden="true">↗</span></a>
+          </div>
+        </div>
+      </article>
+
       <article class="demo-card" id="phantom-hud" data-category="games" data-backend="webgpu">
         <a class="demo-thumb" href="./phantom-hud/" tabindex="-1">
           <img src="../media/phantom_hud_showcase.gif" width="720" height="440" loading="lazy" alt="Native capture of the Cinder Vault with an Ultimate cut-in" data-still-capture>
@@ -345,33 +368,6 @@
           </div>
           <div class="demo-foot">
             <a class="btn btn-primary btn-sm" href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/table_showcase">View source<span class="visually-hidden"> for Asset &amp; Data Table</span> <span aria-hidden="true">↗</span></a>
-          </div>
-        </div>
-      </article>
-
-      <article class="demo-card" id="dopesheet_editor" data-category="studio" data-backend="native">
-        <div class="demo-thumb spec-preview">
-          <svg viewBox="0 0 120 56" fill="none" stroke="currentColor" aria-hidden="true">
-            <path d="M0 8h120M0 26h120M0 44h120M60 1v54"></path>
-            <path fill="currentColor" d="M20 3l5 5-5 5-5-5zM80 3l5 5-5 5-5-5zM40 21l5 5-5 5-5-5zM100 21l5 5-5 5-5-5z"></path>
-            <rect x="20" y="39" width="60" height="10" rx="2"></rect>
-          </svg>
-          <strong>Keyframes &amp; clips</strong>
-          <span>Shared undo history</span>
-        </div>
-        <div class="demo-body">
-          <div class="demo-meta">
-            <span class="badge badge-green">Native</span>
-            <span class="demo-category">Studio</span>
-          </div>
-          <h2>Dopesheet &amp; Timeline</h2>
-          <p>Drag a keyframe, adjust its value in the inspector and undo both edits in sequence.</p>
-          <div class="cmd-chip">
-            <code>cargo run -p fret-host <span>--example</span> dopesheet_editor</code>
-            <button type="button" class="copy-command" hidden>Copy</button>
-          </div>
-          <div class="demo-foot">
-            <a class="btn btn-primary btn-sm" href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/dopesheet_editor">View source<span class="visually-hidden"> for Dopesheet &amp; Timeline</span> <span aria-hidden="true">↗</span></a>
           </div>
         </div>
       </article>

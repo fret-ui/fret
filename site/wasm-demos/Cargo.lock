@@ -172,6 +172,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "dopesheet"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b973ce427df8f4a57756196391f43580f3c504de2f0a8ec8f624bc393883549"
+dependencies = [
+ "dopesheet-core",
+ "libm",
+]
+
+[[package]]
+name = "dopesheet-core"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1e49bbb5ac7fc11054e546ea1e132f787ad7a6ac479c642b134a6e4e70a5a63"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -339,6 +358,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-dopesheet"
+version = "0.1.0"
+dependencies = [
+ "dopesheet",
+ "fret-base",
+ "fret-canvas",
+ "fret-core",
+ "fret-data",
+ "fret-render",
+ "rustc-hash 2.1.5",
+ "smallvec",
+ "thiserror",
+]
+
+[[package]]
 name = "fret-editor"
 version = "0.1.0"
 dependencies = [
@@ -438,6 +472,7 @@ name = "fret-web-player"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "dopesheet",
  "fret-base",
  "fret-canvas",
  "fret-compiler",
@@ -445,9 +480,11 @@ dependencies = [
  "fret-cpu",
  "fret-data",
  "fret-dockspace",
+ "fret-dopesheet",
  "fret-editor",
  "fret-graph",
  "fret-inspector",
+ "fret-loader",
  "fret-render",
  "fret-rich-doc",
  "fret-rich-editor",

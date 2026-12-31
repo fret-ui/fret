@@ -427,3 +427,26 @@ All times are milliseconds (`p50 / p95 / p99`). With 64 measured frames, `p99` e
 | `NodeGraph500.zoom_cpu_fallback_120hz` | Primitive fallback | 7,864,320 B | 7,951,240 B | 8,137,112 B | 226,803,712 | 38,489 | 3 / 0 / 3 / 38,481 / 3 / 0 | 2,822,128 B | 41,613 / 0 |
 | `NodeGraph500.drag_node_120hz` | GPU materials | **0 B** | **0 B** | 15,080 B | 158,810,112 | **9** | 4 / 0 / 3 / **0** / 3 / 0 | 474,848 B | 597 / 4,531 |
 | `NodeGraph500.drag_node_cpu_fallback_120hz` | Primitive fallback | **0 B** | **0 B** | 4,074,712 B | 181,305,344 | 10,043 | 2 / 0 / 2 / 10,037 / 3 / 0 | 752,544 B | 12,416 / 0 |
+
+## Dopesheet & F-curve stress benchmarks (`DopesheetDenseCurves` / `DopesheetScrubReplay`)
+
+The [dopesheet-bench](../benches/fret-bench/src/bin/dopesheet_bench.rs) harness stresses `fret-dopesheet`, `fret-canvas::gpu`, and `fret-wgpu` on a dense split-view animation scene (`1280 × 720` logical, `2560 × 1440` physical @ DPR `2.0`, `Rgba8Unorm`, `Rust 1.100.0`, `--release`, `64` samples) combining **9,392–10,322 visible `CubicBezier` F-curves**, `Line` & `Step` tracks, high-density zoomed-out `m4_strips` with `envelope()` column coalescing (`231–255` coalesced columns/frame), and modifier-attached `Polyline` envelopes.
+
+**Both paths render on the same Apple M4 Pro Metal GPU.** The GPU materials path registers `fret_canvas::gpu::{CANVAS_CURVE_MATERIAL, CANVAS_SEGMENT_MATERIAL}` (`SdfCurveInstance` with exact derivative-root tight bounds + physical-area overdraw guard, and transform-free oriented-quad `SegmentInstance`), keeping adaptive ruler ticks, value grid, and numeric labels on standard 64 B `SimpleQuad` batching; the stock fallback uses `CanvasMaterials::default()` (per-chord `PushTransform` + `SdfQuad` + `Icon` joins).
+
+### GPU materials vs. stock fallback on Metal (`--release`, 2560 × 1440 @ DPR 2.0)
+
+| Workload | Material path (Metal) | Draw calls | `DrawList` cmds | `PushTransform` | `paint` p50 | `wgpu_prepare` p50 | `submit` p50 | `wait` p50 | **Total p50** | Speedup |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `DopesheetDenseCurves` | Stock fallback | 59,085 | 196,363 | 51,209 | 5.663 ms | 90.255 ms | 18.647 ms | 14.568 ms | 136.048 ms | 1.00× |
+| `DopesheetDenseCurves` | **GPU materials** | **7** (**8,440× fewer**) | **36,861** | **1** | **1.868 ms** | **9.626 ms** | **0.130 ms** | **4.143 ms** | **17.847 ms** | **7.62×** |
+| `DopesheetScrubReplay` | Stock fallback | 59,085 | 211,388 | 55,309 | 1.638 ms | 88.742 ms | 19.235 ms | 12.796 ms | 122.189 ms | 1.00× |
+| `DopesheetScrubReplay` | **GPU materials** | **7** (**8,440× fewer**) | **39,539** | **1** | **0.366 ms** | **9.971 ms** | **0.138 ms** | **3.711 ms** | **14.220 ms** | **8.59×** |
+
+During `DopesheetScrubReplay.gpu`, CPU allocations on the measuring thread stay at **`0 B`** (`cpu_max_allocated_bytes = 0`), cached-layer replay including material payload copy drops **4.48×** (`1.638 -> 0.366 ms`), and incremental GPU instance upload is **`272 B`**. Tight cubic extrema bounds reduce shaded cubic bounding-box area from `3.29M px²` (control hull) to `2.90M px²` across the dense scene.
+
+### Reproduce the dopesheet stress run
+
+```bash
+cargo run --manifest-path benches/fret-bench/Cargo.toml --release --bin dopesheet-bench
+```

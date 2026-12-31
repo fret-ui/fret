@@ -1,0 +1,23 @@
+.dopesheet.wrap { max-width: 1504px; }
+.dopesheet .flagship-head p { max-width: 85ch; }
+.dopesheet .flagship-frame { container-type: inline-size; }
+.dopesheet .flagship-toolbar { column-gap: 20px; border-top: 0; border-bottom: 1px solid var(--border); }
+.dopesheet .flagship-hint { background: var(--demo-panel); }
+.dopesheet #backend-toggle, .dopesheet #telemetry { margin-inline-start: auto; }
+.dopesheet #viewport { overflow-x: auto; overscroll-behavior-inline: contain; }
+.dopesheet #surface { height: clamp(680px, 76vh, 960px); user-select: none; touch-action: none; }
+.dopesheet #surface:focus-visible { outline: 2px solid var(--accent); }
+.dopesheet .example-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 14px;
+}
+.dopesheet #keys { display: flex; flex-wrap: wrap; gap: 6px 20px; }
+.dopesheet #telemetry { font-variant-numeric: tabular-nums; }
+@container (max-width: 620px) {
+  .dopesheet #backend-toggle, .dopesheet #telemetry { margin-inline-start: 0; }
+  .dopesheet .control-group { gap: 8px; }
+}
