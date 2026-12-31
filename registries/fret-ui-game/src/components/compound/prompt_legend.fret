@@ -1,5 +1,5 @@
 @fret(1)
-import { GameTokens } from "../../tokens.fret"
+import { GameTokens, hud_backing } from "../../tokens.fret"
 
 import { GameViewportTokens } from "../../themes/desktop.fret"
 
@@ -72,11 +72,73 @@ export fn prompt_glyph(device: PromptDevice, keyboard: String, gamepad: String) 
     }
 }
 
+enum KeycapShape { Face, Shoulder, Touch, Keycap }
+
+fn keycap_shape(device: PromptDevice, glyph: String) -> KeycapShape {
+    match device {
+        .Touch => .Touch,
+        .Keyboard => .Keycap,
+        _ => match glyph {
+            "A" | "B" | "X" | "Y" | "△" | "×" | "○" | "□" => .Face,
+            "LB" | "RB" | "LT" | "RT" | "L1" | "R1" | "L2" | "R2" | "L" | "R" | "ZL" | "ZR" | "L3" | "R3" => .Shoulder,
+            _ => .Keycap,
+        },
+    }
+}
+
+skin PromptKeycapSkin(shape: KeycapShape = .Keycap) {
+    ...HudTypography
+    bg_clip: .padding_box
+    color: $GameTokens.ink
+    font_weight: 700
+    line_height: $GameTokens.leading_none
+    match shape {
+        .Face => {
+            bg: hud_backing($GameTokens.band)
+            border: {
+                width: $GameTokens.outline_width,
+                color: mix_color($GameTokens.accent, $GameTokens.muted, 0.45),
+            }
+            radius: $GameTokens.round_radius
+            // Keep console face buttons geometrically circular without squircle distortion.
+            corner_smoothing: 0.0
+        },
+        .Shoulder => {
+            bg: hud_backing($GameTokens.local_row)
+            border: { width: $GameTokens.outline_width, color: $GameTokens.muted }
+            radius: $GameTokens.round_radius
+            corner_smoothing: 0.0
+        },
+        .Touch => {
+            bg: mix_color(hud_backing($GameTokens.band), $GameTokens.accent, 0.14)
+            border: {
+                width: $GameTokens.outline_width,
+                color: mix_color($GameTokens.outline, $GameTokens.accent, 0.55),
+            }
+            radius: $GameTokens.round_radius
+            corner_smoothing: 0.0
+        },
+        .Keycap => {
+            bg: hud_backing($GameTokens.band)
+            border: { width: $GameTokens.outline_width, color: $GameTokens.muted }
+            border_bottom_width: 2px
+            radius: $GameTokens.radius / 2
+            corner_smoothing: $GameTokens.radius_smoothing
+        },
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        bg: $GameTokens.band
+        border: { width: $GameTokens.outline_width, color: $GameTokens.hover_outline }
+        when shape == .Face || shape == .Touch { border_color: $GameTokens.accent }
+    }
+}
+
 context legend_device: PromptDevice = .Keyboard
 
 context legend_scale: Number = 1.0
 
-context legend_face: Bool = false
+context legend_shape: KeycapShape = .Keycap
 
 context legend_key: String = ""
 
@@ -130,15 +192,14 @@ export component PromptLegendBinding(
         prompt.gamepad,
     )
     let glyph = prompt.active_glyph ?? fallback
-    let face = device != .Keyboard && (
-        glyph == "A" || glyph == "B" || glyph == "X" || glyph == "Y" || glyph == "△" || glyph == "×" || glyph == "○" || glyph == "□"
-    )
+    let shape = keycap_shape(device, glyph)
     let scale = $view.text_a11y_scale > 1.5 ? 1.0 : $GameViewportTokens.scale
     row(
         key: prompt.id,
         skin: HudPanelSkin,
         w: clamp(0dp, .fit, 100%),
         font_size: $GameTokens.label_size * scale,
+        line_height: $GameTokens.leading_snug,
         gap: $GameTokens.space_sm * scale,
         pad_x: $GameTokens.space_sm * scale,
         pad_y: $GameTokens.space_xs * scale,
@@ -150,7 +211,7 @@ export component PromptLegendBinding(
         ...root,
     ) as export part game_prompt_legend_binding: Skin<Paint> {
         provide legend_scale: scale
-        provide legend_face: face
+        provide legend_shape: shape
         provide legend_key: glyph
         provide legend_action: prompt.action_label
         slot {
@@ -162,30 +223,40 @@ export component PromptLegendBinding(
 
 export component PromptLegendKeycap(...root: Props<Layout, Paint, Typography, A11y>) {
     consume legend_key as glyph
-    consume legend_face as face
+    consume legend_shape as shape
     consume legend_scale as scale
+    let cap_size = 1.6rem * scale
+    let wide_min = 2.15rem * scale
+    let cap_w: Size = match shape {
+        .Face => cap_size,
+        .Shoulder | .Touch => clamp(wide_min, .fit, .unbounded),
+        .Keycap => clamp(cap_size, .fit, .unbounded),
+    }
+    let cap_pad_x: Length = match shape {
+        .Face => 0dp,
+        .Shoulder => 7dp * scale,
+        .Touch => 8dp * scale,
+        .Keycap => 5dp * scale,
+    }
     row(
-        skin: HudTypography,
+        skin: PromptKeycapSkin(shape: shape),
         font_size: $GameTokens.label_size * scale,
         direction: .ltr,
-        align_x: .center,
-        align_y: .center,
-        pad_x: face ? 0dp : 5dp,
-        w: face ? 1.55rem * scale : .fit,
-        h: 1.55rem * scale,
-        border: { width: 1px, color: $GameTokens.muted },
-        bg: $GameTokens.band,
-        radius: face ? $GameTokens.round_radius : $GameTokens.radius / 2,
-        color: $GameTokens.ink,
-        font_weight: 700,
+        pad_x: cap_pad_x,
+        w: cap_w,
+        h: cap_size,
         a11y: .decorative,
         hit: .none,
         ...root,
+        align_x: .center,
+        align_y: .center,
     ) as export part game_prompt_legend_keycap: Skin<Paint, Typography> {
         text(
             glyph,
-            w: face ? 1.55rem * scale - 2px : .fit,
+            w: .fit,
             text_align: .center,
+            line_height: $GameTokens.leading_none,
+            max_lines: 1,
             a11y: .decorative,
             hit: .none,
         )
@@ -199,6 +270,9 @@ export component PromptLegendLabel(...root: Props<Layout, Paint, Typography, A11
         label,
         skin: HudTypography,
         font_size: $GameTokens.label_size * scale,
+        line_height: $GameTokens.leading_snug,
+        w: clamp(0dp, .fit, 1fr),
+        max_lines: 1,
         truncate: true,
         a11y: .decorative,
         hit: .none,

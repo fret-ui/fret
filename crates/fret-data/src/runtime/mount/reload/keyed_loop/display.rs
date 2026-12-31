@@ -246,6 +246,7 @@ impl MountedBundle {
             if source == 0 && !body.contains(&(node.record as usize))
                 || !node.plain_display()
                 || !node.positional
+                || node.row_structural_branch
                 || !node.keyed_row
                 || node.theme_parent != node.parent
                 || tree.text_edit(node.node).is_some()

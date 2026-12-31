@@ -19,10 +19,17 @@ export struct OutlinerItem {
     editing: Bool = false
 }
 
-skin OutlinerDisclosureSkin {
+export skin StudioOutlinerDisclosureSkin {
     radius: $StudioTokens.radius.xs
-    when .hover { bg: $StudioTokens.surface.hover }
-    when .pressed { bg: $StudioTokens.surface.pressed }
+    corner_smoothing: $StudioTokens.radius.smoothing
+    bg_clip: .padding_box
+    cursor: .default
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    else when .hover { bg: $StudioTokens.surface.hover }
     when .focus_visible {
         outline: {
             width: $StudioTokens.focus.width,
@@ -30,30 +37,49 @@ skin OutlinerDisclosureSkin {
             color: $StudioTokens.focus.color,
         }
     }
+    when .high_contrast { bg_clip: .border_box }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
 }
 
 // Preserve action geometry and keyboard access while hiding resting ink.
-skin AccessoryReveal(always: Bool, persistent: Bool) {
-    opacity: 0.0
+skin OutlinerAccessoryBaseSkin(always: Bool = false) {
+    opacity: always ? 1.0 : 0.0
     @transition(prop: .opacity, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
-    when always || .hover || .selected || .focused || persistent || $StudioDensityTokens.density.input >= 40dp || $StudioTokens.border.choice_focus_width > 0dp {
-        opacity: 1.0
+    when .high_contrast { opacity: 1.0 }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .opacity, duration: 0ms, curve: .linear)
     }
 }
 
-skin OutlinerRowSkin(selected: Bool = false, compact: Bool = false) {
-    h: clamp($StudioDensityTokens.density.row, .fit, 64dp)
+component OutlinerAccessoryReveal(always: Bool, persistent: Bool) {
+    let reveal_always = always || persistent || $StudioDensityTokens.density.input >= 40dp || $StudioTokens.border.choice_focus_width > 0dp
+    row(w: .fit, skin: OutlinerAccessoryBaseSkin(always: reveal_always)) {
+        when scope::outliner_row.hover || scope::outliner_row.selected || scope::outliner_row.focused || scope::outliner_row.focus_within {
+            opacity: 1.0
+        }
+        slot
+    }
+}
+
+export skin StudioOutlinerRowSkin(selected: Bool = false, compact: Bool = false) {
+    h: clamp(
+        max($StudioDensityTokens.density.row, $StudioTokens.font.size_md * 1.4 + 4dp),
+        .fit,
+        64dp,
+    )
     pad_start: $StudioTokens.space.sm
     pad_end: compact ? $StudioTokens.space.xs : $StudioTokens.space.lg
+    pad_y: 0dp
     gap: 0dp
     color: $StudioTokens.text.primary
+    cursor: .default
     border_width: 0px
     border_start_width: 2px
-    border_color: #0000
+    border_color: .transparent
     when .hover { bg: $StudioTokens.surface.hover }
     when (.selected || selected) && !.drop_target {
         bg: $StudioTokens.surface.selected_secondary
-        border_color: $StudioTokens.border.strong
+        when .high_contrast { border_start_color: $StudioTokens.border.strong }
         when .hover {
             bg: mix_color(
                 $StudioTokens.surface.selected_secondary,
@@ -63,7 +89,7 @@ skin OutlinerRowSkin(selected: Bool = false, compact: Bool = false) {
         }
         when .focused {
             bg: $StudioTokens.accent.subtle
-            border_color: $StudioTokens.accent.text
+            when .high_contrast { border_start_color: $StudioTokens.accent.text }
             when .hover {
                 bg: mix_color($StudioTokens.accent.subtle, $StudioTokens.surface.hover, 0.35)
             }
@@ -103,7 +129,7 @@ component OutlinerDisclosure(expanded: Bool, compact: Bool, disabled: Bool) wrap
         h: 1fr,
         align_x: .center,
         align_y: .center,
-        skin: OutlinerDisclosureSkin,
+        skin: StudioOutlinerDisclosureSkin,
         a11y_label: t("fret-ui-studio-tree-outliner-toggle"),
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::toggle()
@@ -176,14 +202,21 @@ export component OutlinerRow(
     row &item(
         w: 1fr,
         align_y: .center,
-        h: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.row), .fit, 64dp),
-        skin: OutlinerRowSkin(selected: selected, compact: compact),
+        h: clamp(
+            max(
+                studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+                $StudioTokens.font.size_md * 1.4 + 4dp,
+            ),
+            .fit,
+            64dp,
+        ),
+        skin: StudioOutlinerRowSkin(selected: selected, compact: compact),
         hit: .opaque,
         ...root,
         item_key: row_key,
         a11y_label: full_label,
         disabled: disabled,
-    ) as export part item: Skin<Paint> {
+    ) state_scope outliner_row as export part item: Skin<Paint> {
         when drop_zone == "before" {
             box_shadow: { inset: true, offset_y: 1px, color: $StudioTokens.focus.color }
         }
@@ -191,6 +224,7 @@ export component OutlinerRow(
             box_shadow: { inset: true, offset_y: -1px, color: $StudioTokens.focus.color }
         }
         when drop_zone == "inside" {
+            bg: $StudioTokens.accent.subtle
             box_shadow: {
                 inset: true,
                 spread: $StudioTokens.focus.width,
@@ -264,23 +298,21 @@ export component OutlinerRow(
             }
         }
         slot accessories
-        row(
-            w: .fit,
-            skin: AccessoryReveal(
+        if has_slot(lock_action) {
+            OutlinerAccessoryReveal(
                 always: lock_visible,
                 persistent: $env.pointer_coarse || $env.prefers_high_contrast,
-            ),
-        ) @visual_from(&item, .hover, .selected, .focused) {
-            slot lock_action
+            ) {
+                slot lock_action
+            }
         }
-        row(
-            w: .fit,
-            skin: AccessoryReveal(
+        if has_slot(layer_action) {
+            OutlinerAccessoryReveal(
                 always: layer_visible,
                 persistent: $env.pointer_coarse || $env.prefers_high_contrast,
-            ),
-        ) @visual_from(&item, .hover, .selected, .focused) {
-            slot layer_action
+            ) {
+                slot layer_action
+            }
         }
     }
 }
@@ -309,12 +341,12 @@ export(package) component OutlinerPoolRow(
         overflow: variable_row_height ? .visible : .clip,
         align_y: variable_row_height ? .start : .center,
         pad_y: variable_row_height ? $StudioTokens.space.xs : 0dp,
-        skin: OutlinerRowSkin(compact: compact),
+        skin: StudioOutlinerRowSkin(compact: compact),
         key: "row",
         item_key: row_key,
         a11y_label: label,
         ...root,
-    ) as export part item: Skin<Paint> {
+    ) state_scope outliner_row as export part item: Skin<Paint> {
         when .drop_target && drop_zone == "before" {
             box_shadow: { inset: true, offset_y: 1px, color: $StudioTokens.focus.color }
         }
@@ -345,7 +377,7 @@ export(package) component OutlinerPoolRow(
                 h: 1fr,
                 align_x: .center,
                 align_y: .center,
-                skin: OutlinerDisclosureSkin,
+                skin: StudioOutlinerDisclosureSkin,
                 a11y_label: t("fret-ui-studio-tree-outliner-toggle"),
             ) @wire(headless::TreeView::Trigger) as export part trigger: Skin<Paint> {
                 icon(
@@ -361,9 +393,8 @@ export(package) component OutlinerPoolRow(
             }
         }
         stack(w: 1fr, h: .fit, pad_start: compact ? 0dp : $StudioTokens.space.sm) {
-            row(w: 1fr, color: $StudioTokens.text.primary, hit: .none, a11y: .decorative)
-                @visual_from(&item, .disabled) {
-                when .disabled { color: $StudioTokens.text.disabled }
+            row(w: 1fr, color: $StudioTokens.text.primary, hit: .none, a11y: .decorative) {
+                when scope::outliner_row.disabled { color: $StudioTokens.text.disabled }
                 text(
                     label_suffix == "" ? label : label_stem,
                     key: "label",
@@ -384,22 +415,16 @@ export(package) component OutlinerPoolRow(
             ) @wire(headless::TreeView::Input) as export part input: Skin<Paint, Typography>
         }
         slot accessories
-        row(
-            w: .fit,
-            skin: AccessoryReveal(
-                always: lock_visible,
-                persistent: $env.pointer_coarse || $env.prefers_high_contrast,
-            ),
-        ) @visual_from(&item, .hover, .selected, .focused) {
+        OutlinerAccessoryReveal(
+            always: lock_visible,
+            persistent: $env.pointer_coarse || $env.prefers_high_contrast,
+        ) {
             slot lock_action
         }
-        row(
-            w: .fit,
-            skin: AccessoryReveal(
-                always: layer_visible,
-                persistent: $env.pointer_coarse || $env.prefers_high_contrast,
-            ),
-        ) @visual_from(&item, .hover, .selected, .focused) {
+        OutlinerAccessoryReveal(
+            always: layer_visible,
+            persistent: $env.pointer_coarse || $env.prefers_high_contrast,
+        ) {
             slot layer_action
         }
     }

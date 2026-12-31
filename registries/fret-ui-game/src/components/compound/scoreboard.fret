@@ -3,7 +3,7 @@ import { GameTokens } from "../../tokens.fret"
 
 import { GameViewportTokens } from "../../themes/desktop.fret"
 
-import { HudLabel, HudPanelSkin } from "../primitives.fret"
+import { HudLabel, HudPanelSkin, hud_fade_in } from "../primitives.fret"
 
 export enum Faction { Friendly, Enemy, Neutral, Squad }
 
@@ -38,6 +38,8 @@ context board_header: Bool = false
 
 context board_local: RowKey? = null
 
+context board_local_row: Bool = false
+
 // A host can replace the eager body with a bounded virtual window. Adapter keys
 // stay with that window, independent of the local player highlight.
 export component ScoreboardRoot(
@@ -66,12 +68,19 @@ export(package) component ScoreboardTable(
         w: clamp(0dp, 100%, $GameTokens.scoreboard_width * $GameViewportTokens.scale),
         pad_y: $GameTokens.space_sm * $GameViewportTokens.scale,
         gap: $GameTokens.space_xs * $GameViewportTokens.scale,
-        line_height: 1.35x,
+        line_height: $GameTokens.line_height,
         role: .table,
         a11y_label: title,
         ...root,
     ) as export part game_scoreboard_root: Skin<Paint, Typography, Motion> {
-
+        when !.high_contrast && !.reduced_motion {
+            @animation(
+                frames: hud_fade_in,
+                track: "arrival",
+                duration: $GameTokens.motion.popup_enter,
+                phase: .enter,
+            )
+        }
         provide board_local: local_player
         slot {
             ScoreboardHeading(label: title, h: .fit)
@@ -86,9 +95,16 @@ export component ScoreboardHeading(
     label: String = t("fret-ui-game-scoreboard"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    col(w: .fill, ...root) as export part game_scoreboard_heading: Skin<Paint, Typography> {
-        HudLabel(label: label, color: $GameTokens.ink, heading: true, role: .heading)
-            as export part game_scoreboard_title: Skin<Paint, Typography>
+    col(w: .fill, gap: $GameTokens.space_xs, ...root)
+        as export part game_scoreboard_heading: Skin<Paint, Typography> {
+        HudLabel(
+            label: label,
+            color: $GameTokens.ink,
+            heading: true,
+            role: .heading,
+            heading_level: 2,
+            pad_x: $GameTokens.space_sm,
+        ) as export part game_scoreboard_title: Skin<Paint, Typography>
         slot {
             ScoreboardRow(header: true) {
                 ScoreboardCell(label: t("fret-ui-game-scoreboard-rank"), column: .Rank)
@@ -104,21 +120,35 @@ export component ScoreboardTeamSection(
     team: ScoreboardTeam,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    col(w: .fill, role: .group, ...root) as export part game_scoreboard_team_section: Skin<Paint> {
+    let ink = faction_ink(team.faction)
+    col(w: .fill, role: .group, ...root)
+        @item_group
+        as export part game_scoreboard_team_section: Skin<Paint> {
         row &team_header(
             w: .fill,
+            align_y: .center,
+            gap: $GameTokens.space_sm,
             bg: $GameTokens.band,
-            border_start_width: 2dp,
-            border_color: faction_ink(team.faction),
+            border_bottom_width: $GameTokens.outline_width,
+            border_color: $GameTokens.high_contrast ? ink : mix_color(
+                ink,
+                $GameTokens.outline,
+                0.55,
+            ),
+            radius_top: $GameTokens.radius / 2,
+            corner_smoothing: $GameTokens.radius_smoothing,
             pad_x: $GameTokens.space_sm,
             pad_y: $GameTokens.space_xs,
-            role: .row,
         ) as export part game_scoreboard_team: Skin<Paint, Typography> {
+            frame(size: 6dp, bg: ink, transform: { rotate: 45deg }, hit: .none, a11y: .decorative)
             HudLabel(
                 label: f"{team.affiliation} · {team.label}",
                 w: 1fr,
-                role: .cell,
-                color: faction_ink(team.faction),
+                role: .heading,
+                heading_level: 3,
+                color: ink,
+                font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+                letter_spacing: $GameTokens.tracking_wide,
                 font_weight: 700,
             )
         }
@@ -166,12 +196,17 @@ export component ScoreboardRow(
         role: .row,
         aria_current: local,
         bg: local ? $GameTokens.local_row : null,
-        border_bottom_width: header ? $GameTokens.outline_width : 0dp,
-        border_color: $GameTokens.outline,
+        border_bottom_width: $GameTokens.outline_width,
+        border_color: header ? $GameTokens.outline : $GameTokens.high_contrast ? $GameTokens.outline : mix_color(
+            $GameTokens.outline,
+            $GameTokens.panel,
+            0.55,
+        ),
         ...root,
     ) @container(axis: .inline) as export part game_scoreboard_row: Skin<Paint> {
-
+        when !header && .last_item { border_color: .transparent }
         provide board_header: header
+        provide board_local_row: local
         slot {}
     }
 }
@@ -184,6 +219,7 @@ export component ScoreboardCell(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     consume board_header as header
+    consume board_local_row as local_row
     let wide: Size = match column {
         .Rank => clamp(2.25rem, $GameTokens.rank_width * $GameViewportTokens.scale, 19%),
         .Callsign => 1fr,
@@ -200,6 +236,9 @@ export component ScoreboardCell(
         label,
         w: wide,
         font_size: $GameTokens.label_size * $GameViewportTokens.scale,
+        font_weight: header ? 600 : column == .Callsign ? (local_row ? 700 : 600) : (
+            local_row ? 600 : 500
+        ),
         color: header ? $GameTokens.muted : $GameTokens.ink,
         role: header ? .columnheader : .cell,
         font_numeric: .tabular,

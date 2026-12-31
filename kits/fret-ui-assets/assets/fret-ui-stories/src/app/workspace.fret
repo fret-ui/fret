@@ -354,7 +354,7 @@ component RecentExport(entry: WorkspaceExport, last: Bool) {
     ) as export part option: Skin<Paint> {
         Icon(glyph: $Icons.file, size: 20dp, color: $app::AppTokens.text.muted, a11y: .decorative)
         col(w: 1fr, gap: $app::AppTokens.space.xs) {
-            text(entry.name, skin: GalleryCopySkin, selectable: true)
+            text(entry.name, w: 100%, skin: GalleryCopySkin, truncate: .middle, selectable: true)
             text(entry.detail, skin: GalleryMonoSkin, selectable: true)
         }
         app::Badge(label: entry.label, tone: entry.tone)

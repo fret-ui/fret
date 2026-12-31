@@ -1082,3 +1082,95 @@ export component Main() {
     assert_eq!(label("empty-fallback-relay", "footer"), "footer:no");
     assert_eq!(label("fallback-card", "footer"), "footer:yes");
 }
+
+#[test]
+fn watched_pseudo_projects_controller_state_attributes_with_zero_steady_alloc() {
+    let bundle = image(
+        r#"@fret(1)
+component Child() {
+    frame &remote(key: "remote") {
+        when scope::capture.active { opacity: 0.3 }
+        when scope::capture.invalid { opacity: 0.6 }
+    }
+}
+export component Main() {
+    stack &host state_scope capture {
+        frame &local {
+            when &host.active { opacity: 0.4 }
+            when &host.dragging { opacity: 0.5 }
+            when &host.drag_over { opacity: 0.7 }
+        }
+        frame &negated {
+            when !&host.active { opacity: 0.2 }
+        }
+        Child()
+    }
+}"#,
+    );
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let host = mount.named_node("host").unwrap();
+    let local = mount.named_node("local").unwrap();
+    let negated = mount.named_node("negated").unwrap();
+    let remote = tree.find_by_key(mount.root(), "remote").unwrap();
+
+    // Resting state before any controller data-* attributes are set.
+    assert_eq!(tree.style(local).unwrap().opacity, 1.0);
+    assert_eq!(tree.style(negated).unwrap().opacity, 0.2);
+    assert_eq!(tree.style(remote).unwrap().opacity, 1.0);
+
+    // Warm up data-active transitions, then assert steady-state zero allocations.
+    let ch = tree.intern_state_attr_channel("test-controller");
+    tree.set_state_attr(host, ch, "data-active", Some("true"));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.style(local).unwrap().opacity, 0.4);
+    assert_eq!(tree.style(negated).unwrap().opacity, 1.0);
+    assert_eq!(tree.style(remote).unwrap().opacity, 0.3);
+
+    tree.set_state_attr(host, ch, "data-active", None);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.style(local).unwrap().opacity, 1.0);
+    assert_eq!(tree.style(negated).unwrap().opacity, 0.2);
+    assert_eq!(tree.style(remote).unwrap().opacity, 1.0);
+
+    let alloc = allocation_counter::measure(|| {
+        for i in 0..32 {
+            let on = i % 2 == 0;
+            tree.set_state_attr(host, ch, "data-active", on.then_some("true"));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_eq!(
+                tree.style(local).unwrap().opacity,
+                if on { 0.4 } else { 1.0 }
+            );
+            assert_eq!(
+                tree.style(negated).unwrap().opacity,
+                if on { 1.0 } else { 0.2 }
+            );
+            assert_eq!(
+                tree.style(remote).unwrap().opacity,
+                if on { 0.3 } else { 1.0 }
+            );
+        }
+    });
+    assert_eq!(alloc.bytes_total, 0);
+
+    // Verify additional state attributes mapped by canonical_pseudo_for_node.
+    tree.set_state_attr(host, ch, "data-dragging", Some("true"));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.style(local).unwrap().opacity, 0.5);
+    tree.set_state_attr(host, ch, "data-dragging", None);
+
+    tree.set_state_attr(host, ch, "data-drop-target", Some("true"));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.style(local).unwrap().opacity, 0.7);
+    tree.set_state_attr(host, ch, "data-drop-target", None);
+
+    tree.set_state_attr(host, ch, "data-invalid", Some("true"));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.style(remote).unwrap().opacity, 0.6);
+    tree.set_state_attr(host, ch, "data-invalid", None);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.style(remote).unwrap().opacity, 1.0);
+}

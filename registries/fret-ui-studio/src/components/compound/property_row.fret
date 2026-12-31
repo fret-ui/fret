@@ -27,10 +27,13 @@ context property_readonly: Bool = false
 
 context property_overridden: Bool = false
 
+context property_modified: Bool = false
+
 export component PropertyRowRoot(
     label: String,
     reason: String = "",
     overridden: Bool = false,
+    modified: Bool = false,
     disabled: Bool = false,
     read_only: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
@@ -49,6 +52,7 @@ export component PropertyRowRoot(
         provide property_disabled: disabled
         provide property_readonly: read_only
         provide property_overridden: overridden
+        provide property_modified: modified
         flow(w: 1fr, dir: .row, align_y: .center, gap: $StudioTokens.space.sm) {
             when container.w < 300dp { dir: .col; align_y: .start }
             slot label {
@@ -74,7 +78,7 @@ export component PropertyRowRoot(
 export component PropertyRowLabel(...root: Props<Layout, Paint, A11y>) {
     consume studio_aligned_labels as aligned
     consume property_name as label
-    consume property_overridden as modified
+    consume property_modified as modified
     consume property_disabled as disabled
     let standalone: Size = clamp(72dp, 38%, 220dp)
     row(
@@ -133,22 +137,22 @@ export component PropertyRowActions(
     event keyframe()
     consume property_name as label
     consume property_overridden as overridden
+    consume property_modified as modified
     consume property_disabled as disabled
     consume property_readonly as read_only
     let extent = studio_target($env.pointer_coarse, $StudioDensityTokens.density.row)
-    let show_actions = read_only || overridden || keyframe_state != .None || $env.pointer_coarse || $StudioDensityTokens.density.input >= 40dp
+    let show_actions = read_only || overridden || modified || keyframe_state != .None || $env.pointer_coarse || $StudioDensityTokens.density.input >= 40dp
     row(
         w: extent * 2,
         h: extent,
         align_x: .end,
         align_y: .center,
-        hit: show_actions ? .passthrough : .none,
+        hit: .passthrough,
         opacity: show_actions ? 1.0 : 0.0,
         ...root,
     ) as export part studio_property_row_actions: Skin<Paint> {
         when scope::property_row.hover || scope::property_row.focus_within || scope::property_row.selected || scope::property_row.active || .hover || .focus_within {
             opacity: 1.0
-            hit: .passthrough
         }
         slot {
             PropertyActionButton(

@@ -1,5 +1,5 @@
 @fret(1)
-import { GameTokens, GameViewportTokens, HudTypography } from "@fret_ui/game"
+import { GameTokens, GameViewportTokens, HudTypography, hud_backing } from "@fret_ui/game"
 
 const feed_slots: List<Int> = [0, 1, 2, 3, 4, 5]
 
@@ -11,6 +11,20 @@ export struct CombatEvent {
     kind: CombatEventKind = .Hit
 }
 
+export skin CombatFeedRowSkin {
+    ...HudTypography
+    line_height: $GameTokens.leading_snug
+    bg: hud_backing($GameTokens.panel)
+    bg_clip: .padding_box
+    border: { width: $GameTokens.outline_width, color: .transparent }
+    radius: $GameTokens.radius / 2
+    corner_smoothing: $GameTokens.radius_smoothing
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $GameTokens.outline
+    }
+}
+
 export component CombatFeed(
     events: List<CombatEvent> = [],
     label: String = t("fret-ui-hud-combat-feed"),
@@ -20,7 +34,7 @@ export component CombatFeed(
     col &feed(
         key: "hud-combat-feed",
         w: clamp(0dp, 100%, 280dp * $GameViewportTokens.scale),
-        gap: 2dp * $GameViewportTokens.scale,
+        gap: $GameTokens.space_xs * $GameViewportTokens.scale,
         hit: .none,
         aria_live: .polite,
         role: .list,
@@ -29,23 +43,25 @@ export component CombatFeed(
     ) as export part root: Skin<Paint, Typography, Motion> {
         for index in feed_slots key index {
             let entry: CombatEvent? = first + index < len(events) ? events[first + index] : null
-            let ink = match entry?.kind ?? CombatEventKind::System {
+            let kind = entry?.kind ?? CombatEventKind::System
+            let ink = match kind {
                 .Hit => $GameTokens.ink,
                 .Heal => $GameTokens.resource.health,
                 .Critical => $GameTokens.signal.warning,
                 .Block => $GameTokens.resource.shield,
                 .System => $GameTokens.accent,
             }
-            frame(
+            stack(
                 item_key: index,
-                skin: HudTypography,
+                skin: CombatFeedRowSkin,
                 w: .fill,
                 h: clamp(24dp * $GameViewportTokens.scale, .fit, .unbounded),
                 pad_x: $GameTokens.space_sm,
+                pad_y: 2dp,
                 align_y: .center,
-                bg: $GameTokens.panel,
-                border_start_width: 2dp,
-                border_color: ink,
+                bg: $env.prefers_reduced_transparency || $GameTokens.high_contrast ? $GameTokens.curtain : hud_backing(
+                    $GameTokens.panel,
+                ),
                 overflow: .clip,
                 opacity: entry == null ? 0.0 : 1.0,
                 role: .listitem,
@@ -55,9 +71,20 @@ export component CombatFeed(
                 text(
                     entry?.text ?? "",
                     w: .fill,
+                    pad_start: 4dp * $GameViewportTokens.scale + $GameTokens.space_sm * $GameViewportTokens.scale,
                     font_numeric: .tabular,
+                    font_weight: kind == CombatEventKind::Critical ? 700 : 500,
                     color: ink,
                     truncate: true,
+                    a11y: .decorative,
+                )
+                frame(
+                    size: 4dp * $GameViewportTokens.scale,
+                    anchor: .start,
+                    bg: ink,
+                    radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.round_radius,
+                    corner_smoothing: 0.0,
+                    hit: .none,
                     a11y: .decorative,
                 )
             }

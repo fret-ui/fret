@@ -3,7 +3,7 @@ import { Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../../themes/dark.fret"
 
-import { StudioScrollArea } from "../scroll_area.fret"
+import { StudioScrollArea, StudioScrollViewportSkin } from "../scroll_area.fret"
 
 import { StudioDensityTokens, stream_height } from "../../themes/density.fret"
 
@@ -13,17 +13,23 @@ import { StudioInputSkin } from "../scrub_number.fret"
 
 import {
     LogDetails,
-    LogTimeSkin,
-    level_ink,
     LogSelection,
     LogEntry,
     VirtualLogEntry,
     LogMetadata,
     LogRow,
     LogSeverityCounts,
+    StudioLogTimeSkin,
+    StudioLogSeveritySkin,
+    StudioLogSelectionSkin,
 } from "../log_console_rows.fret"
 
-import { LogFilter, LogPanes, LogDetailsToggle } from "../log_console_chrome.fret"
+import {
+    LogFilter,
+    LogPanes,
+    LogDetailsToggle,
+    StudioLogHeaderSkin,
+} from "../log_console_chrome.fret"
 
 import { LogLevels, log_visible } from "../log_console_scan.fret"
 
@@ -165,15 +171,13 @@ export component LogConsoleToolbar(
     event clear()
     event latest()
     event search(query: String)
+    let action_height = max($StudioDensityTokens.density.input, 1.4rem)
     flow(
-        w: 1fr,
-        h: .fit,
+        skin: StudioLogHeaderSkin(compact: false),
         dir: .row,
         wrap: true,
-        gap: $StudioTokens.space.sm,
-        pad: $StudioTokens.space.sm,
+        pad_y: $StudioTokens.space.xs,
         align_y: .center,
-        bg: $StudioTokens.surface.section,
     ) as export part studio_log_console_toolbar: Skin<Paint> {
         text(t("fret-ui-studio-output"), font_weight: 600, color: $StudioTokens.text.primary)
         text_input(
@@ -187,7 +191,7 @@ export component LogConsoleToolbar(
         }
         slot
         if new_count > 0 {
-            StudioAction(label: f"+{new_count}") {
+            StudioAction(label: f"+{new_count}", h: action_height) {
                 on activate => emit self::latest()
             }
         }
@@ -196,11 +200,16 @@ export component LogConsoleToolbar(
             label: details_open ? t("fret-ui-studio-hide-details") : t(
                 "fret-ui-studio-show-details",
             ),
-            height: max($StudioDensityTokens.density.input, 1.4rem),
+            height: action_height,
         ) {
             on toggle(next) => emit self::details_change(next)
         }
-        IconButton(label: t("fret-ui-studio-clear"), icon: $Icons.close) {
+        IconButton(
+            label: t("fret-ui-studio-clear"),
+            icon: $Icons.trash,
+            w: action_height,
+            h: action_height,
+        ) {
             on activate => emit self::clear()
         }
     }
@@ -228,6 +237,7 @@ export component LogConsoleFilters(
             checked <=>? info,
             counts: severity_counts.info,
             collapse: collapse,
+            level: .Info,
         ) {
             on change => emit self::filters_change()
         }
@@ -237,6 +247,7 @@ export component LogConsoleFilters(
             checked <=>? warning,
             counts: severity_counts.warning,
             collapse: collapse,
+            level: .Warning,
         ) {
             on change => emit self::filters_change()
         }
@@ -246,6 +257,7 @@ export component LogConsoleFilters(
             checked <=>? error,
             counts: severity_counts.error,
             collapse: collapse,
+            level: .Error,
         ) {
             on change => emit self::filters_change()
         }
@@ -255,6 +267,7 @@ export component LogConsoleFilters(
             checked <=>? success,
             counts: severity_counts.success,
             collapse: collapse,
+            level: .Success,
         ) {
             on change => emit self::filters_change()
         }
@@ -278,6 +291,7 @@ export component LogConsoleViewport(
     col(w: 1fr, h: view_height, value: selected, a11y_label: t("fret-ui-studio-output"))
         as export part studio_log_console_viewport: Skin<Paint> {
         scroll_view(
+            skin: StudioScrollViewportSkin,
             w: 1fr,
             h: view_height,
             axis: .y,
@@ -300,31 +314,25 @@ export component LogConsoleViewport(
                             .fit,
                             .unbounded,
                         ) : max(stream_height($env.pointer_coarse), 1.4rem),
-                        align_y: .center,
-                        gap: $StudioTokens.space.sm,
+                        align_y: wrap_rows ? .start : .center,
+                        overflow: wrap_rows ? .visible : .clip,
+                        gap: $StudioTokens.space.md,
                         pad_x: $StudioTokens.space.sm,
                         hit: .opaque,
                         focusable: false,
                         a11y_label: item.entry.message,
                         item_key: item.entry.id,
-                        bg: selected == item.entry.id ? $StudioTokens.accent.subtle : $StudioTokens.surface.input,
+                        selected: selected == item.entry.id,
+                        skin: StudioLogSelectionSkin(selected: selected == item.entry.id),
                     ) @wire(headless::Listbox::Option) {
-                        when .hover { bg: $StudioTokens.surface.hover }
-                        when .focus_visible {
-                            outline: {
-                                width: $StudioTokens.focus.width,
-                                offset: -$StudioTokens.focus.width,
-                                color: $StudioTokens.focus.color,
-                            }
-                        }
                         on click => emit self::select(item)
-                        row(w: .fit, skin: LogTimeSkin) {
-                            text(
-                                item.entry.time,
-                                selectable: true,
-                                color: $StudioTokens.text.secondary,
-                            )
-                        }
+                        text(
+                            item.entry.time,
+                            w: .fit,
+                            skin: StudioLogTimeSkin,
+                            selectable: true,
+                            color: $StudioTokens.text.secondary,
+                        )
                         text(
                             item.entry.level_label ?? match item.entry.level {
                                 .Info => t("fret-ui-studio-info"),
@@ -332,11 +340,15 @@ export component LogConsoleViewport(
                                 .Error => t("fret-ui-studio-error"),
                                 .Success => t("fret-ui-studio-success"),
                             },
-                            color: level_ink(item.entry.level),
+                            w: clamp(0dp, max(64dp, 4rem), 100%),
+                            skin: StudioLogSeveritySkin(level: item.entry.level),
+                            overflow_wrap: .anywhere,
+                            truncate: !wrap_rows,
                         )
                         text(
                             item.entry.message,
                             w: 1fr,
+                            line_height: $StudioTokens.font.line_height,
                             direction: .ltr,
                             selectable: true,
                             truncate: !wrap_rows,
@@ -360,27 +372,25 @@ export component LogConsoleViewport(
                             .fit,
                             .unbounded,
                         ) : max(stream_height($env.pointer_coarse), 1.4rem),
-                        align_y: .center,
-                        gap: $StudioTokens.space.sm,
+                        align_y: wrap_rows ? .start : .center,
+                        overflow: wrap_rows ? .visible : .clip,
+                        gap: $StudioTokens.space.md,
                         pad_x: $StudioTokens.space.sm,
                         hit: .opaque,
                         focusable: false,
                         a11y_label: entry.message,
                         item_key: entry.id,
-                        bg: selected == entry.id ? $StudioTokens.accent.subtle : $StudioTokens.surface.input,
+                        selected: selected == entry.id,
+                        skin: StudioLogSelectionSkin(selected: selected == entry.id),
                     ) @wire(headless::Listbox::Option) {
-                        when .hover { bg: $StudioTokens.surface.hover }
-                        when .focus_visible {
-                            outline: {
-                                width: $StudioTokens.focus.width,
-                                offset: -$StudioTokens.focus.width,
-                                color: $StudioTokens.focus.color,
-                            }
-                        }
                         on click => emit self::select({ entry: entry })
-                        row(w: .fit, skin: LogTimeSkin) {
-                            text(entry.time, selectable: true, color: $StudioTokens.text.secondary)
-                        }
+                        text(
+                            entry.time,
+                            w: .fit,
+                            skin: StudioLogTimeSkin,
+                            selectable: true,
+                            color: $StudioTokens.text.secondary,
+                        )
                         text(
                             entry.level_label ?? match entry.level {
                                 .Info => t("fret-ui-studio-info"),
@@ -388,11 +398,15 @@ export component LogConsoleViewport(
                                 .Error => t("fret-ui-studio-error"),
                                 .Success => t("fret-ui-studio-success"),
                             },
-                            color: level_ink(entry.level),
+                            w: clamp(0dp, max(64dp, 4rem), 100%),
+                            skin: StudioLogSeveritySkin(level: entry.level),
+                            overflow_wrap: .anywhere,
+                            truncate: !wrap_rows,
                         )
                         text(
                             entry.message,
                             w: 1fr,
+                            line_height: $StudioTokens.font.line_height,
                             direction: .ltr,
                             selectable: true,
                             truncate: !wrap_rows,

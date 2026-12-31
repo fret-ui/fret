@@ -1147,6 +1147,7 @@ struct Retained {
     positional: bool,
     keyed_row: bool,
     structural_branch: bool,
+    row_structural_branch: bool,
     defaults: std::sync::Arc<NodeDefaults>,
     writebacks: NodeWritebacks,
     instance: usize,
@@ -2296,7 +2297,7 @@ impl MountedBundle {
         // `keep_lifecycle: .destroy` panels) before enforcing the final budget
         // in `admit_reconciliation`. Keep a bounded staging ceiling against DoS.
         let floor = if self.bundle.sandbox.is_some() {
-            MAX_SANDBOX_MOUNT_NODES
+            mount_node_limit(self.host.inputs.max_mount_nodes, None).min(MAX_SANDBOX_MOUNT_NODES)
         } else {
             DEFAULT_MAX_MOUNT_NODES
         };

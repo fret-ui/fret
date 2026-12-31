@@ -121,6 +121,7 @@ component CanvasWorkspace() {
         bg: $StudioTokens.surface.frame,
     ) {
         NodeGraph(
+            framed: false,
             title: "Material Graph",
             projection: { zoom: 0.75, selection_count: 1u64 },
             show_minimap_toggle: true,
@@ -234,6 +235,7 @@ component CanvasWorkspace() {
         row(w: 1fr, gap: 8dp) {
             ReorderableList(label: "Passes", view_height: 100dp)
             BezierCurve(
+                framed: false,
                 view: {
                     curve: "M0 90 C90 90 210 10 300 10",
                     guides: "M0 90 L90 90",
@@ -246,6 +248,7 @@ component CanvasWorkspace() {
             )
         }
         GradientRamp(
+            framed: false,
             view: {
                 samples: [
                     $SunsetRamp.dusk,
@@ -258,12 +261,14 @@ component CanvasWorkspace() {
                 ],
                 stops: [
                     { id: 1u64, position: 0.0, color: $SunsetRamp.dusk },
+                    { id: 3u64, position: 0.5, color: $SunsetRamp.violet },
                     { id: 2u64, position: 1.0, color: $SunsetRamp.amber },
                 ],
-                active: { id: 1u64, position: 0.0, color: $SunsetRamp.dusk },
+                active: { id: 3u64, position: 0.5, color: $SunsetRamp.violet },
             },
         )
         FrameHistoryBarChart(
+            framed: false,
             view: {
                 lines: [{ ms: 16.67, height: 0.8335 }],
                 bars: [
@@ -274,6 +279,7 @@ component CanvasWorkspace() {
             },
         )
         ProfilerFlameGraph(
+            framed: false,
             view: {
                 end_ms: 12.0,
                 bars: [

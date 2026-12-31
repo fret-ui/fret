@@ -13,43 +13,82 @@ export struct AssetItem {
     disabled: Bool = false
 }
 
-skin AssetTileSkin(lifting: Bool = false, drop_rejected: Bool = false) {
-    bg: $StudioTokens.surface.panel
-    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.default }
+export skin StudioAssetTileSkin(
+    lifting: Bool = false,
+    drop_rejected: Bool = false,
+    droppable: Bool = true,
+) {
+    bg: .transparent
+    bg_clip: .padding_box
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.quiet_edge }
     radius: $StudioTokens.radius.lg
     corner_smoothing: $StudioTokens.radius.smoothing
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
-    when .hover && !.selected && !.drop_target { bg: $StudioTokens.surface.hover }
-    when .selected && !.drop_target {
-        bg: $StudioTokens.accent.subtle
-        border_color: $StudioTokens.accent.text
-    }
-    when .pressed && !.drop_target {
-        bg: $StudioTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
-    }
-    when .active && !.drop_target {
-        box_shadow: {
-            inset: true,
-            spread: $StudioTokens.border.hairline_width,
-            color: $StudioTokens.border.strong,
-        }
-    }
-    when lifting && !.pressed && !.drop_target {
-        bg: $StudioTokens.accent.subtle
-        border_color: $StudioTokens.accent.text
-        border_style: .dashed
-    }
-    when drop_rejected && !.pressed && !.drop_target {
-        bg: $StudioTokens.status.danger_tint
-        border_color: $StudioTokens.status.danger
-        border_style: .dashed
-    }
-    when .drop_target {
-        bg: $StudioTokens.status.success_tint
-        border_color: $StudioTokens.status.success
-        border_style: .solid
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    match droppable {
+        true => {
+            when .hover && !.selected && !.drop_target {
+                bg: $StudioTokens.surface.hover
+                border_color: $StudioTokens.border.default
+                when .high_contrast { border_color: $StudioTokens.border.strong }
+            }
+            when .selected && !.drop_target {
+                bg: $StudioTokens.accent.subtle
+                border_color: $StudioTokens.accent.text
+            }
+            when .pressed && !.drop_target {
+                bg: $StudioTokens.surface.pressed
+                @transition(prop: .bg, duration: 0ms, curve: .linear)
+            }
+            when .active && !.focus_visible && !.drop_target {
+                box_shadow: {
+                    inset: true,
+                    spread: $StudioTokens.border.hairline_width,
+                    color: $StudioTokens.border.strong,
+                }
+            }
+            when lifting && !.pressed && !.drop_target {
+                bg: $StudioTokens.accent.subtle
+                bg_clip: .border_box
+                border_color: $StudioTokens.accent.text
+                border_style: .dashed
+                box_shadow: { offset_y: 4dp, blur: 12dp, color: $StudioTokens.shadow.overlay }
+                when .high_contrast { box_shadow: null }
+            }
+            when drop_rejected && !.pressed && !.drop_target {
+                bg: $StudioTokens.status.danger_tint
+                bg_clip: .border_box
+                border_color: $StudioTokens.status.danger
+                border_style: .dashed
+            }
+            when .drop_target {
+                bg: $StudioTokens.status.success_tint
+                border_color: $StudioTokens.status.success
+                border_style: .solid
+                @transition(prop: .bg, duration: 0ms, curve: .linear)
+            }
+        },
+        false => {
+            when .hover && !.selected {
+                bg: $StudioTokens.surface.hover
+                border_color: $StudioTokens.border.default
+                when .high_contrast { border_color: $StudioTokens.border.strong }
+            }
+            when .selected {
+                bg: $StudioTokens.accent.subtle
+                border_color: $StudioTokens.accent.text
+            }
+            when .pressed {
+                bg: $StudioTokens.surface.pressed
+                @transition(prop: .bg, duration: 0ms, curve: .linear)
+            }
+            when .active && !.focus_visible {
+                box_shadow: {
+                    inset: true,
+                    spread: $StudioTokens.border.hairline_width,
+                    color: $StudioTokens.border.strong,
+                }
+            }
+        },
     }
     when .focus_visible {
         outline: {
@@ -59,9 +98,36 @@ skin AssetTileSkin(lifting: Bool = false, drop_rejected: Bool = false) {
         }
     }
     when .disabled { color: $StudioTokens.text.disabled }
+    when .disabled && .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .high_contrast { bg_clip: .border_box }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
 }
 
-skin AssetCaptionSkin(truncate_caption: Bool = false) {
+export skin StudioAssetPreviewSkin {
+    w: 1fr
+    h: clamp(48dp, .fit, 72dp)
+    align_x: .center
+    align_y: .center
+    gap: $StudioTokens.space.sm
+    pad_x: $StudioTokens.space.xs
+    bg: $StudioTokens.surface.input
+    radius: .concentric
+    radius_bottom: 0dp
+    border_bottom: {
+        width: $StudioTokens.border.hairline_width,
+        color: $StudioTokens.border.hairline,
+    }
+    hit: .none
+}
+
+export skin StudioAssetCaptionSkin(truncate_caption: Bool = false) {
+    line_height: $StudioTokens.font.line_height
     match truncate_caption {
         false => {
             overflow_wrap: .anywhere
@@ -73,6 +139,17 @@ skin AssetCaptionSkin(truncate_caption: Bool = false) {
     }
 }
 
+export(package) skin StudioAssetGridHeaderSkin {
+    w: 1fr
+    h: clamp($StudioDensityTokens.density.section, .fit, 64dp)
+    pad_x: $StudioTokens.control.padding_x
+    gap: $StudioTokens.space.sm
+    align_y: .center
+    bg: $StudioTokens.surface.section
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_color: $StudioTokens.border.default
+}
+
 component AssetTileBody(
     disabled: Bool,
     label: String,
@@ -81,16 +158,7 @@ component AssetTileBody(
     glyph: AssetRef<Icon>,
     truncate_caption: Bool = false,
 ) {
-    row(
-        w: 1fr,
-        h: clamp(48dp, .fit, 72dp),
-        align_x: .center,
-        align_y: .center,
-        gap: $StudioTokens.space.sm,
-        pad_x: $StudioTokens.space.xs,
-        bg: $StudioTokens.surface.input,
-        hit: .none,
-    ) as export part preview: Skin<Paint> {
+    row(skin: StudioAssetPreviewSkin) as export part preview: Skin<Paint> {
         slot preview {
             AssetThumbnail(disabled: disabled, kind_label: kind_label, glyph: glyph)
         }
@@ -108,7 +176,7 @@ component AssetTileBody(
         text(
             label,
             w: caption_suffix == "" ? 1fr : flex_fit(0),
-            skin: AssetCaptionSkin(truncate_caption: truncate_caption || caption_suffix != ""),
+            skin: StudioAssetCaptionSkin(truncate_caption: truncate_caption || caption_suffix != ""),
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
         ) as export part caption: Skin<Paint, Typography>
         text(
@@ -116,6 +184,7 @@ component AssetTileBody(
             display: caption_suffix == "" ? .none : .auto,
             w: .fit,
             max_lines: 1,
+            line_height: $StudioTokens.font.line_height,
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
             a11y: .decorative,
         )
@@ -131,7 +200,10 @@ component AssetThumbnail(disabled: Bool, kind_label: String, glyph: AssetRef<Ico
     )
     text(
         kind_label,
+        display: kind_label == "" ? .none : .auto,
         truncate: true,
+        font_size: $StudioTokens.font.size_sm,
+        line_height: $StudioTokens.font.leading_snug,
         color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
     )
 }
@@ -161,7 +233,7 @@ export component AssetTile(
         w: clamp(0dp, 112dp, 100%),
         h: clamp(74dp, .fit, .unbounded),
         overflow: .clip,
-        skin: AssetTileSkin(lifting: lifting, drop_rejected: drop_rejected),
+        skin: StudioAssetTileSkin(lifting: lifting, drop_rejected: drop_rejected),
         ...root,
         key: "tile",
         item_key: asset_key,
@@ -218,7 +290,7 @@ export(package) component AssetGridTiles(
             w: clamp(0dp, tile_width, 100%),
             h: clamp(tile_height, .fit, .unbounded),
             overflow: .clip,
-            skin: AssetTileSkin(),
+            skin: StudioAssetTileSkin(),
             item_key: asset.id,
             key: asset.id,
             a11y_label: asset.label,
@@ -397,26 +469,21 @@ export component AssetGrid(
         text_style: $StudioTokens.font.body,
         ...root,
     ) as export part asset_browser: Skin<Paint> {
-        row(
-            w: 1fr,
-            h: clamp($StudioDensityTokens.density.section, .fit, 64dp),
-            key: "header",
-            pad_x: $StudioTokens.control.padding_x,
-            gap: $StudioTokens.space.sm,
-            align_y: .center,
-            bg: $StudioTokens.surface.section,
-            border_bottom_width: $StudioTokens.border.divider_width,
-            border_color: $StudioTokens.border.default,
-        ) as export part header: Skin<Paint> {
+        row(key: "header", skin: StudioAssetGridHeaderSkin) as export part header: Skin<Paint> {
             text(
                 label,
                 key: "title",
                 w: 1fr,
                 color: $StudioTokens.text.primary,
                 font_weight: 600,
+                line_height: $StudioTokens.font.leading_snug,
                 truncate: true,
             ) as export part title: Skin<Paint, Typography>
-            slot tools
+            if has_slot(tools) {
+                row(w: .fit, gap: $StudioTokens.space.xs, align_y: .center) {
+                    slot tools
+                }
+            }
         }
         if empty {
             slot empty {

@@ -7,20 +7,26 @@ import { HudTypography } from "../primitives.fret"
 
 export enum AuraPolarity { Buff, Debuff }
 
-skin AuraBadgeSkin(polarity: AuraPolarity, expired: Bool, expiring: Bool) {
+export skin AuraBadgeSkin(
+    polarity: AuraPolarity = .Buff,
+    expired: Bool = false,
+    expiring: Bool = false,
+) {
     ...HudTypography
     let ink = expiring ? $GameTokens.signal.warning : expired ? $GameTokens.muted : polarity == .Debuff ? $GameTokens.signal.danger : $GameTokens.resource.health
     bg: expired ? $GameTokens.track : hud_backing($GameTokens.panel)
-    border: { width: $GameTokens.outline_width, color: ink }
+    bg_clip: .padding_box
+    border: { width: $GameTokens.outline_width, color: .transparent }
+    color: expired ? $GameTokens.muted : polarity == .Debuff ? $GameTokens.signal.danger : $GameTokens.ink
     border_style: expired ? .dashed : .solid
     radius: $GameTokens.radius
-    when !expired {
-        border_gradient: linear_gradient(
-            135deg,
-            [(mix_color(ink, $GameTokens.ink, 0.45), 0%), (ink, 100%)],
-        )
+    corner_smoothing: $GameTokens.radius_smoothing
+    line_height: $GameTokens.leading_snug
+    when expired || expiring { border_color: ink }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: ink
     }
-    when .high_contrast { border_gradient: null }
 }
 
 export struct AuraEffect {
@@ -217,9 +223,12 @@ export component AuraStripStacks(...root: Props<Layout, Paint, Typography>) {
         pad_x: $GameTokens.space_xs,
         bg: $GameTokens.curtain,
         radius: $GameTokens.radius / 2,
+        corner_smoothing: $GameTokens.radius_smoothing,
         display: count > 1 ? .auto : .none,
         direction: .ltr,
         color: ink,
+        font_weight: 700,
+        line_height: $GameTokens.leading_snug,
         font_numeric: .tabular,
         hit: .none,
         ...root,
@@ -269,6 +278,8 @@ export component AuraStripTimer(
             text(
                 value,
                 color: warning ? $GameTokens.signal.warning : $GameTokens.muted,
+                font_weight: warning ? 700 : 600,
+                line_height: $GameTokens.leading_snug,
                 direction: .ltr,
                 font_numeric: .tabular,
             )
@@ -323,13 +334,19 @@ export component AuraStripOverflow(count: Int, ...root: Props<Layout, Paint, Typ
         key: "aura-overflow",
         font_numeric: .tabular,
         font_weight: 700,
+        line_height: $GameTokens.leading_snug,
         radius: $GameTokens.radius,
+        corner_smoothing: $GameTokens.radius_smoothing,
         role: .listitem,
         direction: .ltr,
         bg: hud_backing($GameTokens.band),
+        bg_clip: .padding_box,
+        border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
         pad_x: $GameTokens.space_sm,
         pad_y: 3dp,
         hit: .none,
         ...root,
-    ) as export part game_aura_strip_overflow: Skin<Paint, Typography>
+    ) as export part game_aura_strip_overflow: Skin<Paint, Typography> {
+        when .high_contrast { bg_clip: .border_box }
+    }
 }

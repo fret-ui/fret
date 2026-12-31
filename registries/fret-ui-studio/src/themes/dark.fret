@@ -15,7 +15,7 @@ export tokens StudioTokens as studio {
         base: Color = $studio.surface.frame
         raised: Color = $studio.surface.input
         elevated: Color = $studio.surface.section
-        selected_secondary: Color = #26344A
+        selected_secondary: Color = #273143
     }
     text {
         primary: Color = #FAFAFA
@@ -28,8 +28,8 @@ export tokens StudioTokens as studio {
         primary: Color = #3B82F6
         hover: Color = #60A5FA
         active: Color = #3178EE
-        text: Color = #80BAFF
-        subtle: Color = #192942
+        text: Color = #A6D0FF
+        subtle: Color = #243A58
     }
     scrub {
         fill: Color = #303741

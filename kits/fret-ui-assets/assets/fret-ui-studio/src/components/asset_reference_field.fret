@@ -11,7 +11,13 @@ export enum ReferenceFieldStatus { Empty, Assigned, Missing, Incompatible, Pendi
 
 export enum ReferenceDragState { Idle, Accepting, Rejecting }
 
-skin ReferenceSurface(empty: Bool, invalid: Bool, accepting: Bool, compact: Bool) {
+export skin StudioReferenceFieldSkin(
+    empty: Bool = false,
+    invalid: Bool = false,
+    accepting: Bool = false,
+    rejecting: Bool = false,
+    compact: Bool = false,
+) {
     w: 1fr
     h: clamp($StudioDensityTokens.density.row, .fit, .unbounded)
     pad: $StudioTokens.space.xs
@@ -19,26 +25,36 @@ skin ReferenceSurface(empty: Bool, invalid: Bool, accepting: Bool, compact: Bool
     align_y: .center
     ...StudioPaneTypography
     bg: $StudioTokens.surface.input
+    bg_clip: .padding_box
     radius: $StudioTokens.radius.md
     corner_smoothing: $StudioTokens.radius.smoothing
-    when empty { border_style: .dashed }
+    when empty {
+        border_style: .dashed
+        bg_clip: .border_box
+    }
     border: {
         width: $StudioTokens.border.control_width,
-        color: mix_color($StudioTokens.border.strong, $StudioTokens.text.muted, 0.5),
+        color: $StudioTokens.border.strong,
     }
     when compact {
         pad: 0px
         gap: 0px
         bg: $StudioTokens.surface.control
     }
+    when .hover && !invalid && !accepting { border_color: $StudioTokens.border.strong }
     when invalid {
         bg: $StudioTokens.status.danger_tint
         border_color: $StudioTokens.status.danger
+    }
+    when rejecting {
+        border_style: .dashed
+        bg_clip: .border_box
     }
     when accepting {
         bg: $StudioTokens.accent.subtle
         border_color: $StudioTokens.accent.primary
     }
+    when .high_contrast { bg_clip: .border_box }
 }
 
 component ReferencePicker(label: String, description: String, disabled: Bool, compact: Bool) wraps headless::Button {
@@ -47,6 +63,8 @@ component ReferencePicker(label: String, description: String, disabled: Bool, co
         w: 1fr,
         h: clamp($StudioDensityTokens.density.input, .fit, .unbounded),
         pad_x: $StudioTokens.space.sm,
+        pad_y: $StudioTokens.space.xs,
+        radius: .concentric,
         align_y: .center,
         gap: $StudioTokens.control.padding_x,
         disabled: disabled,
@@ -54,21 +72,24 @@ component ReferencePicker(label: String, description: String, disabled: Bool, co
         a11y_description: description,
         grid_col: 1,
         grid_row: 1,
-    ) as export part picker: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part picker: Skin<Paint> {
         when compact { pad_x: $StudioTokens.space.lg }
         when container.w < 240dp { col_span: 2 }
         @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
-        when .hover { bg: $StudioTokens.surface.hover }
         when .pressed {
             bg: $StudioTokens.surface.pressed
             @transition(prop: .bg, duration: 0ms, curve: .linear)
         }
+        else when .hover { bg: $StudioTokens.surface.hover }
         when .focus_visible {
             outline: {
                 width: $StudioTokens.focus.width,
                 offset: -$StudioTokens.focus.width,
                 color: $StudioTokens.focus.color,
             }
+        }
+        when .reduced_motion || .high_contrast {
+            @transition(prop: .bg, duration: 0ms, curve: .linear)
         }
         on press => emit self::activate()
         slot
@@ -123,10 +144,11 @@ export component AssetReferenceField(
     let ink = disabled || (current == .Empty && !compact) || mixed ? $StudioTokens.text.secondary : $StudioTokens.text.primary
     grid(
         cols: [1fr, .fit],
-        skin: ReferenceSurface(
+        skin: StudioReferenceFieldSkin(
             empty: !mixed && current == .Empty && drag_state == .Idle,
             invalid: invalid,
             accepting: accepting,
+            rejecting: rejecting,
             compact: compact,
         ),
         ...root,
@@ -147,7 +169,7 @@ export component AssetReferenceField(
             fill {
                 row(
                     size: compact ? $StudioTokens.control.icon_size : $StudioDensityTokens.density.input,
-                    radius: $StudioTokens.radius.xs,
+                    radius: .concentric,
                     bg: $StudioTokens.surface.control,
                     align_x: .center,
                     align_y: .center,
@@ -178,16 +200,25 @@ export component AssetReferenceField(
                         }
                     }
                 }
-                col(w: 1fr, h: .fit) {
-                    text(caption, w: 1fr, max_lines: 1, truncate: true, color: ink)
-                        as export part caption: Skin<Paint, Typography>
+                col(w: 1fr, h: .fit, gap: 3dp) {
+                    text(
+                        caption,
+                        w: 1fr,
+                        max_lines: 1,
+                        truncate: .middle,
+                        line_height: $StudioTokens.font.leading_snug,
+                        color: ink,
+                    ) as export part caption: Skin<Paint, Typography> {
+                        when current == .Assigned && !mixed { direction: .ltr }
+                    }
                     if detail != "" && !diagnostic {
                         text(
                             detail,
                             w: 1fr,
                             max_lines: 1,
-                            truncate: true,
+                            truncate: .middle,
                             font_size: $StudioTokens.font.size_sm,
+                            line_height: $StudioTokens.font.leading_snug,
                             color: $StudioTokens.text.secondary,
                         ) as export part detail: Skin<Paint, Typography>
                     }
@@ -205,6 +236,7 @@ export component AssetReferenceField(
                 pad_x: $StudioTokens.space.sm,
                 overflow_wrap: .anywhere,
                 font_size: $StudioTokens.font.size_sm,
+                line_height: $StudioTokens.font.leading_snug,
                 color: invalid ? $StudioTokens.status.danger : $StudioTokens.text.secondary,
                 selectable: true,
             ) as export part detail: Skin<Paint, Typography>
@@ -223,7 +255,7 @@ export component AssetReferenceField(
                         pad_x: $StudioTokens.space.sm,
                         border: {
                             width: $StudioTokens.border.control_width,
-                            color: $StudioTokens.status.danger,
+                            color: $env.prefers_high_contrast || $StudioTokens.high_contrast ? $StudioTokens.status.danger : .transparent,
                         },
                     ) as export part locate = action: Skin<Paint> {
                         on activate => emit self::locate()

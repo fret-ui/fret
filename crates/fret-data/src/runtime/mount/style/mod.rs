@@ -1003,6 +1003,16 @@ pub(super) fn pseudo_bits_for_node(tree: &UiTree, id: NodeId, forced: PseudoStat
     pseudo_bits(tree, id, tree.pseudo_state(id) | forced)
 }
 
+pub(super) fn canonical_pseudo_for_node(
+    tree: &UiTree,
+    id: NodeId,
+    forced: PseudoState,
+) -> PseudoState {
+    let local = tree.pseudo_state(id) | forced;
+    let packed = pseudo_bits(tree, id, local);
+    local | canonical_from_packed(packed & !(1 << 6))
+}
+
 fn pseudo_bits(tree: &UiTree, id: NodeId, state: PseudoState) -> u16 {
     let mut mask = (u16::from(layout_direction(tree, id).is_rtl()) << 6) | pseudo_mask(state);
     if tree.state_attr(id, "data-disabled") == Some("true") {

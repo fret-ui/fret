@@ -1458,3 +1458,88 @@ fn single_line_truncate_preserves_multiline_editor_wrap_and_avoids_display_hyphe
         cache.shape_glyph_runs((tree.id(), display), "…", plain.resolved(8.0), None, 1.0)[0];
     assert_eq!(glyphs.last().unwrap().key, marker.key);
 }
+
+#[test]
+fn selectable_read_only_text_honors_middle_ellipsis_and_copies_full_text() {
+    use std::num::NonZeroU16;
+
+    use crate::{
+        layout::{LayoutPass, ViewportMetrics},
+        runtime::TextLeafPayload,
+        text::TextOverflow,
+    };
+
+    let mut cache = TextLayoutCache::new();
+    assert_eq!(cache.register_font_bytes(font_test_data::AHEM), 1);
+
+    let sample = "src / renderer / pipelines / file.fret";
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.width = Length::Px(112.0);
+            style.height = Length::Px(80.0);
+        }),
+    );
+    let node = tree.spawn(
+        NodeKind::Text(sample.into()),
+        NodeStyle::default().with(|style| {
+            style.focus_mode = crate::FocusMode::All;
+            style.width = Length::Px(112.0);
+            style.text_color = fret_render::Color::WHITE;
+        }),
+    );
+    tree.append_child(root, node).unwrap();
+    tree.set_text_style(
+        node,
+        Some(TextStyle::default().with(|style| {
+            style.font_size = Length::Px(8.0);
+            style.text_overflow = TextOverflow::MiddleEllipsis;
+        })),
+    )
+    .unwrap();
+    assert!(tree.set_node_text_leaf_options(
+        node,
+        TextLeafPayload {
+            truncate: true,
+            text_overflow: TextOverflow::MiddleEllipsis,
+            max_lines: NonZeroU16::new(1),
+            ..TextLeafPayload::default()
+        },
+    ));
+    tree.set_text_selectable(node, true);
+    tree.layout(
+        LayoutPass::new(ViewportMetrics::new([112.0, 80.0]))
+            .for_root(root, Default::default())
+            .with_text(&mut cache, 1.0),
+    );
+    let mut draw = DrawList::new();
+    extract_draw_list(
+        &tree,
+        root,
+        &mut cache,
+        &mut PaintCache::new(),
+        1.0,
+        &mut draw,
+    );
+    let glyphs = draw.glyphs();
+    assert!(!glyphs.is_empty());
+    assert!(
+        glyphs.iter().all(|glyph| glyph.y == glyphs[0].y),
+        "selectable middle-ellipsized path must stay single-line"
+    );
+    let displayed = cache
+        .truncated_display_text(&tree, node)
+        .expect("read-only selectable label should report middle-ellipsized display text");
+    assert!(
+        displayed.contains('…'),
+        "expected ellipsis in {displayed:?}"
+    );
+    assert!(
+        displayed.ends_with(".fret"),
+        "expected preserved filename suffix in {displayed:?}"
+    );
+    assert!(tree.set_focus_in(root, node));
+    assert!(tree.set_text_selection_utf16(node, [0, sample.len()]));
+    assert_eq!(tree.copy_selection(root), Some(sample));
+}

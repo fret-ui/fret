@@ -60,7 +60,7 @@ export component Story() {
         color: $GameTokens.ink,
     ) {
         col(w: 100%, h: clamp(100%, .fit, .unbounded), pad: 20dp, gap: 14dp) {
-            HudLabel(label: "Relay outpost", heading: true, role: .heading)
+            HudLabel(label: "Relay outpost", heading: true, role: .heading, heading_level: 1)
             stack &field(
                 key: "hud-story-field",
                 w: 100%,
@@ -124,7 +124,6 @@ export component Story() {
                     margin_start: 16dp,
                     margin_bottom: 16dp,
                 )
-                hud::CombatFeed(anchor: .bottom_end, margin_end: 16dp, margin_bottom: 16dp)
             }
             flow(wrap: true, w: 100%, gap: 12dp, align_y: .start) {
                 col(w: clamp(max(244dp, 14rem), 1fr, .unbounded), gap: 12dp) {
@@ -165,6 +164,15 @@ export component Story() {
                     ) {
                         on activate(id) => emit activate_touch(id)
                     }
+                    hud::CombatFeed(
+                        w: .fill,
+                        events: [
+                            { id: 1u64, text: "Iris hit the warden for 42" },
+                            { id: 2u64, text: "Ward blocked 18", kind: .Block },
+                            { id: 3u64, text: "Moss healed Iris for 24", kind: .Heal },
+                            { id: 4u64, text: "Critical hit · 86", kind: .Critical },
+                        ],
+                    )
                 }
                 col(w: clamp(430dp, 1fr, .unbounded), gap: 12dp) {
                     hud::CrossHotbar(
@@ -195,7 +203,12 @@ export component Story() {
                         on dismiss => set paused = false
                         fill content {
                             col(pad: 12dp, gap: 8dp) {
-                                HudLabel(label: "Player 2", heading: true)
+                                HudLabel(
+                                    label: "Player 2",
+                                    heading: true,
+                                    role: .heading,
+                                    heading_level: 2,
+                                )
                                 HudButton(key: "hud-story-pause", label: "Pause pane") {
                                     on press => set paused = true
                                 }

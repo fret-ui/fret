@@ -230,6 +230,6 @@ export component RangeSlider(
     ) {
         export on { change }
         export part { label, value, track, thumb, fill }
-        fill value => slot
+        export slot value
     }
 }

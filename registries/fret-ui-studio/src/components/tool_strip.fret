@@ -310,6 +310,7 @@ component ToolHint(item: ToolItem, binding: ShortcutBinding) wraps headless::Too
             align_y: .center,
             gap: $StudioTokens.space.lg,
             pad: $StudioTokens.space.md,
+            typography_boundary: .reset,
             skin: ToolTooltipSkin,
             hit: .none,
         ) @wire(headless::Tooltip::Content) {
@@ -601,6 +602,7 @@ export(package) component ToolOverflow(
             h: clamp(0dp, .fit, 296dp),
             axis: .y,
             overscroll: .contain,
+            typography_boundary: .reset,
             skin: StudioMenuSurfaceSkin,
             a11y_label: label,
         ) @wire(headless::Menu::Content) {

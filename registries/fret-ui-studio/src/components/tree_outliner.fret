@@ -22,6 +22,59 @@ import {
     outliner_pool_row_height,
 } from "./outliner_row.fret"
 
+export skin StudioOutlinerSkin {
+    ...StudioPaneTypography
+    bg: $StudioTokens.surface.panel
+    color: $StudioTokens.text.primary
+}
+
+export skin StudioOutlinerHeaderSkin {
+    w: 1fr
+    h: clamp(
+        max($StudioDensityTokens.density.section, $StudioTokens.font.size_md * 1.4 + 4dp),
+        .fit,
+        64dp,
+    )
+    pad_x: $StudioTokens.space.sm
+    pad_y: $StudioTokens.space.xs
+    align_y: .center
+    gap: $StudioTokens.space.sm
+    bg: $StudioTokens.surface.section
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_color: $StudioTokens.border.default
+    when .focused { border_color: $StudioTokens.focus.color }
+}
+
+export skin StudioOutlinerViewportSkin {
+    ...StudioScrollViewportSkin
+    bg: $StudioTokens.surface.track
+}
+
+export skin StudioOutlinerStatusSkin {
+    w: 1fr
+    pad: $StudioTokens.space.sm
+    color: $StudioTokens.text.secondary
+    line_height: $StudioTokens.font.line_height
+}
+
+export skin StudioOutlinerActionSkin {
+    ...StudioIconButtonSkin
+    when .pressed {
+        bg: $StudioTokens.accent.subtle
+        border_color: $StudioTokens.accent.text
+        color: $StudioTokens.accent.text
+    }
+    else when .hover {
+        bg: $StudioTokens.surface.pressed
+        border_color: $StudioTokens.border.default
+        color: $StudioTokens.text.primary
+    }
+    when .high_contrast {
+        border_color: $StudioTokens.border.strong
+        when .pressed { border_color: $StudioTokens.focus.color }
+    }
+}
+
 export component TreeOutlinerRow(
     item: OutlinerItem = { id: 0u64, label: t("fret-ui-studio-object") },
     label_suffix: String = "",
@@ -29,10 +82,6 @@ export component TreeOutlinerRow(
     show_guides: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    event rename(key: RowKey, label: String)
-    event cancel_rename(key: RowKey)
-    event expand(key: RowKey)
-
     OutlinerRow(
         row_key: item.id,
         label: item.label,
@@ -48,9 +97,7 @@ export component TreeOutlinerRow(
         editing: item.editing,
         ...root,
     ) as export part item = item: Skin<Paint> {
-        on rename(key, label) => emit self::rename(key, label)
-        on cancel_rename(key) => emit self::cancel_rename(key)
-        on expand(key) => emit self::expand(key)
+        export on { rename, cancel_rename, expand }
         fill accessories {
             slot accessories
         }
@@ -100,14 +147,6 @@ export struct WorkbenchOutlinerRowProjection {
     disabled: Bool = false
 }
 
-skin OutlinerActionSkin {
-    ...StudioIconButtonSkin
-    when !.hover && !.pressed {
-        bg: #0000
-        border_color: #0000
-    }
-}
-
 component OutlinerActionGlyph(glyph: AssetRef<Icon>, ink: Color) {
     icon(
         glyph,
@@ -131,7 +170,7 @@ export(package) component OutlinerActionToggle(
 
     stack(
         key: key,
-        skin: OutlinerActionSkin,
+        skin: StudioOutlinerActionSkin,
         size: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row - 4dp),
         display: available ? .auto : .none,
         a11y_label: label,
@@ -155,12 +194,12 @@ export(package) component OutlinerActionButton(
 
     stack(
         key: key,
-        skin: OutlinerActionSkin,
+        skin: StudioOutlinerActionSkin,
         size: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row - 4dp),
         display: available ? .auto : .none,
         a11y_label: label,
         disabled: disabled,
-    ) as export part accessory: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part accessory: Skin<Paint> {
         on press => emit self::activate()
         OutlinerActionGlyph(glyph: glyph, ink: disabled ? $StudioTokens.text.disabled : ink)
     }
@@ -184,7 +223,7 @@ component OutlinerPoolActionButton(
         aria_pressed: pressed,
         checked: checked,
         key: key,
-        skin: OutlinerActionSkin,
+        skin: StudioOutlinerActionSkin,
         size: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row - 4dp),
         display: available ? .auto : .none,
         a11y_label: label,
@@ -394,20 +433,20 @@ export(package) component StudioSwipePoolRow() wraps headless::TreeView::Item {
         export part input = input: Skin<Paint, Typography>
         fill accessories {
             row(
-                w: 24dp,
-                h: 24dp,
+                skin: StudioOutlinerActionSkin,
+                size: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row - 4dp),
                 align_x: .center,
                 align_y: .center,
                 checked: actions.visible,
                 disabled: !actions.can_toggle_visibility || (current?.disabled ?? false),
                 a11y_label: label,
             ) @wire(headless::TreeView::Toggle) as export part toggle: Skin<Paint> {
-                when .hover { bg: $StudioTokens.surface.hover }
-                when .pressed { bg: $StudioTokens.surface.pressed }
                 icon(
                     actions.visible ? $Icons.eye : $Icons.eye_off,
-                    size: 16dp,
-                    color: $StudioTokens.text.secondary,
+                    size: $StudioTokens.control.icon_size_small,
+                    color: (!actions.can_toggle_visibility || (current?.disabled ?? false)) ? $StudioTokens.text.disabled : (
+                        actions.visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted
+                    ),
                     a11y: .decorative,
                 )
             }
@@ -503,46 +542,32 @@ export component TreeOutliner(
 
     let suspended = loading || empty
 
-    col &outliner(
-        w: 1fr,
-        gap: $StudioTokens.space.xs,
-        bg: $StudioTokens.surface.panel,
-        color: $StudioTokens.text.primary,
-        skin: StudioPaneTypography,
-        ...root,
-    ) as export part outliner: Skin<Paint> {
-        row(
-            w: 1fr,
-            h: clamp($StudioDensityTokens.density.section, .fit, 60dp),
-            key: "header",
-            pad_x: $StudioTokens.space.sm,
-            align_y: .center,
-            gap: $StudioTokens.space.sm,
-            bg: $StudioTokens.surface.section,
-            border_bottom_width: $StudioTokens.border.divider_width,
-            border_color: $StudioTokens.border.default,
-        ) as export part header: Skin<Paint> @visual_from(&outliner, .focused) {
-            when .focused { border_color: $StudioTokens.focus.color }
+    col &outliner(w: 1fr, skin: StudioOutlinerSkin, ...root) as export part outliner: Skin<Paint> {
+        row(key: "header", skin: StudioOutlinerHeaderSkin)
+            as export part header: Skin<Paint>
+            @visual_from(&outliner, .focused) {
             text(
                 label,
                 key: "title",
-                w: 1fr,
+                w: has_slot(tools) ? flex_fit(0) : 1fr,
                 color: $StudioTokens.text.primary,
                 font_weight: 600,
                 truncate: true,
             ) as export part title: Skin<Paint, Typography>
-            slot tools
+            if has_slot(tools) {
+                slot tools
+            }
         }
         if mode == .Inline && !suspended {
             StudioScrollArea(w: 1fr, h: view_height, label: label) {
                 fill viewport(bounce: bounce) {
                     scroll_view(
                         scroll_bounce: bounce,
+                        skin: StudioOutlinerViewportSkin,
                         w: 1fr,
                         h: 100%,
                         axis: .y,
                         overscroll: .contain,
-                        bg: $StudioTokens.surface.track,
                         key: "rows",
                         focusable: false,
                     ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Paint> {
@@ -637,12 +662,11 @@ export component TreeOutliner(
                         opacity: show_guides ? 1.0 : 0.0,
                     ) @wire(headless::TreeView::Indent) {}
                     scroll_view &rows(
-                        skin: StudioScrollViewportSkin,
+                        skin: StudioOutlinerViewportSkin,
                         w: 1fr,
                         h: 100%,
                         axis: .y,
                         overscroll: .contain,
-                        bg: $StudioTokens.surface.track,
                         key: "rows",
                         focusable: false,
                         aria_busy: loading,
@@ -655,11 +679,7 @@ export component TreeOutliner(
                                     @wire(headless::TreeView::Content)
                                     as export part content: Skin<Layout, Paint> {
                                     slot loading {
-                                        text(
-                                            loading_label,
-                                            color: $StudioTokens.text.secondary,
-                                            pad: $StudioTokens.space.sm,
-                                        )
+                                        text(loading_label, skin: StudioOutlinerStatusSkin)
                                     }
                                 }
                             } else if empty {
@@ -667,11 +687,7 @@ export component TreeOutliner(
                                     @wire(headless::TreeView::Content)
                                     as export part content: Skin<Layout, Paint> {
                                     slot empty {
-                                        text(
-                                            empty_label,
-                                            color: $StudioTokens.text.secondary,
-                                            pad: $StudioTokens.space.sm,
-                                        )
+                                        text(empty_label, skin: StudioOutlinerStatusSkin)
                                     }
                                 }
                             } else if content_key == "outline-content" {

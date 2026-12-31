@@ -172,7 +172,7 @@ export component ExportPreviewWorkbench() {
                         text(
                             f"{filename}.{extension}",
                             w: 100%,
-                            overflow_wrap: .anywhere,
+                            truncate: .middle,
                             selectable: true,
                         )
                     }

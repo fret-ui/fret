@@ -629,7 +629,11 @@ impl MountedBundle {
             return None;
         }
         let anchor = self.bundle.nodes.get(watch.anchor)?.node;
-        let observed = tree.pseudo_state(anchor) | self.preview_pseudo(tree, anchor);
+        let observed = super::style::canonical_pseudo_for_node(
+            tree,
+            anchor,
+            self.preview_pseudo(tree, anchor),
+        );
         Some((observed.bits() & mask == mask) != watch.negated)
     }
 }

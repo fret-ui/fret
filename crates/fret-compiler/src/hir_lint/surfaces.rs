@@ -257,11 +257,7 @@ impl Walk<'_> {
             && edge("width")
                 .and_then(Value::number)
                 .is_some_and(|(n, _)| n > 0.)
-            && edge("color").is_some_and(|v| {
-                v.literal()
-                    .and_then(sema::parse_color_literal)
-                    .is_none_or(|c| c[3] != 0)
-            })
+            && edge("color").is_some_and(|v| !is_transparent_color(v, r))
             && !matches!(dot("align_x"), Some("center" | "end"))
         {
             let pad = s.get("pad_start").or_else(|| s.get("pad_x")).or_else(|| {
@@ -321,6 +317,18 @@ impl Walk<'_> {
     }
 }
 
+fn is_transparent_color(v: Value<'_>, r: &mut HirResolver<'_>) -> bool {
+    v.variants().all(|x| {
+        x.dot() == Some("transparent")
+            || x.literal()
+                .and_then(sema::parse_color_literal)
+                .is_some_and(|c| c[3] == 0)
+            || r.eval_const_expr(x.owner, x.b, x.e, &BTreeMap::new(), None)
+                .and_then(|v| v.as_linear_rgba())
+                .is_some_and(|c| c[3] == 0.)
+    })
+}
+
 fn hidden(s: &Styles<'_>) -> bool {
     s.get("display").and_then(Value::dot) == Some("none")
         || s.get("visible").is_some_and(|v| {
@@ -342,14 +350,35 @@ fn invisible(s: &Styles<'_>, r: &mut HirResolver<'_>) -> bool {
         p.mask == u64::MAX
             && (p.key.starts_with("border")
                 || matches!(p.key, "gradient" | "bg_image" | "material"))
-    }) && s.get("bg").is_none_or(|v| {
-        v.variants().all(|x| {
-            x.dot() == Some("transparent")
-                || r.eval_const_expr(x.owner, x.b, x.e, &BTreeMap::new(), None)
-                    .and_then(|v| v.as_linear_rgba())
-                    .is_some_and(|c| c[3] == 0.)
-        })
-    })
+    }) && s.get("bg").is_none_or(|v| is_transparent_color(v, r))
+}
+fn renders_visible_content(
+    u: &sema::SemaUniverse<'_>,
+    owner: OwnerId,
+    b: &BodyHir,
+    n: &HirNode,
+    s: &Styles<'_>,
+    r: &mut HirResolver<'_>,
+) -> bool {
+    if hidden(s)
+        || s.get("opacity")
+            .and_then(Value::number)
+            .is_some_and(|(n, _)| n == 0.)
+    {
+        return false;
+    }
+    if !invisible(s, r) {
+        return true;
+    }
+    let Some(tag) = sema::nominal_name(b, n.tag) else {
+        return false;
+    };
+    matches!(
+        tag.as_str(),
+        "text" | "rich_text" | "icon" | "image" | "sprite" | "canvas" | "svg"
+    ) || u
+        .resolve(owner.file, &tag)
+        .is_some_and(|sym| sym.kind == ItemKind::Component)
 }
 impl Walk<'_> {
     fn resize_handle(
@@ -443,10 +472,13 @@ impl Walk<'_> {
                     )
                 })
             })
-            && body_nodes(b, node)
+            && !body_nodes(b, node)
                 .into_iter()
                 .filter_map(|h| b.nodes().get(h))
-                .all(|n| invisible(&effective_node(r.universe, self.owner, b, n).styles, r))
+                .any(|n| {
+                    let eff = effective_node(r.universe, self.owner, b, n);
+                    renders_visible_content(r.universe, self.owner, b, n, &eff.styles, r)
+                })
         {
             self.lint(id,RULE,"resize/drag handle is invisible at rest; render a subtle resting hairline or grip indicator so it is discoverable");
         }

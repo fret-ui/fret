@@ -1,14 +1,47 @@
 @fret(1)
-import { GameTokens } from "../../tokens.fret"
+import { GameTokens, hud_backing } from "../../tokens.fret"
 
 import { GameViewportTokens } from "../../themes/desktop.fret"
 
-import { HudLabel, HudPanelSkin, HudProgress } from "../primitives.fret"
+import { HudLabel, HudPanelSkin, HudProgress, hud_fade_in } from "../primitives.fret"
 
 export struct DamageShare {
     id: RowKey
     label: String
     share: Number
+}
+
+skin DeathRecapSummarySkin {
+    w: .fill
+    pad_x: $GameTokens.space_sm * $GameViewportTokens.scale
+    pad_y: $GameTokens.space_xs * $GameViewportTokens.scale
+    gap: 2dp
+    bg: $GameTokens.band
+    bg_clip: .padding_box
+    border: { width: $GameTokens.outline_width, color: .transparent }
+    radius: $GameTokens.radius / 2
+    corner_smoothing: $GameTokens.radius_smoothing
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $GameTokens.signal.danger
+    }
+}
+
+skin DeathRecapCountdownSkin {
+    w: .fill
+    align_y: .center
+    gap: $GameTokens.space_sm
+    pad_x: $GameTokens.space_sm * $GameViewportTokens.scale
+    pad_y: $GameTokens.space_xs * $GameViewportTokens.scale
+    bg: hud_backing($GameTokens.band)
+    bg_clip: .padding_box
+    border: { width: $GameTokens.outline_width, color: .transparent }
+    radius: $GameTokens.radius
+    corner_smoothing: $GameTokens.radius_smoothing
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $GameTokens.signal.warning
+    }
 }
 
 export component DeathRecapRoot(
@@ -43,31 +76,46 @@ export(package) component DeathRecapPanel(
         key: "game-recap",
         skin: HudPanelSkin,
         w: clamp(0dp, 100%, $GameTokens.recap_width * $GameViewportTokens.scale),
-        pad_y: $GameTokens.space_xs * $GameViewportTokens.scale,
-        gap: $GameTokens.space_xs,
-        line_height: 1.35x,
+        pad_y: $GameTokens.space_sm * $GameViewportTokens.scale,
+        gap: $GameTokens.space_sm * $GameViewportTokens.scale,
+        line_height: $GameTokens.line_height,
         hit: .none,
         role: .group,
         a11y_label: title,
         ...root,
     ) as export part game_death_recap_root: Skin<Paint, Typography, Motion> {
-        HudLabel(label: title, heading: true, role: .heading)
-        if killer != "" {
-            HudLabel(
-                label: f"{killer_label} · {killer}",
-                font_weight: 700,
-                truncate: false,
-                w: .fill,
-                color: $GameTokens.signal.danger,
+        when !.high_contrast && !.reduced_motion {
+            @animation(
+                frames: hud_fade_in,
+                track: "arrival",
+                duration: $GameTokens.motion.popup_enter,
+                phase: .enter,
             )
         }
-        if lethal_source != "" {
-            HudLabel(
-                label: f"{source_label} · {lethal_source}",
-                w: 100%,
-                truncate: false,
-                color: $GameTokens.muted,
-            )
+        HudLabel(label: title, heading: true, role: .heading, heading_level: 2)
+        if killer != "" || lethal_source != "" {
+            col(skin: DeathRecapSummarySkin) {
+                if killer != "" {
+                    HudLabel(
+                        label: f"{killer_label} · {killer}",
+                        font_weight: 700,
+                        truncate: false,
+                        w: .fill,
+                        color: $GameTokens.signal.danger,
+                        line_height: $GameTokens.leading_snug,
+                    )
+                }
+                if lethal_source != "" {
+                    HudLabel(
+                        label: f"{source_label} · {lethal_source}",
+                        w: .fill,
+                        truncate: false,
+                        color: $GameTokens.muted,
+                        font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+                        line_height: $GameTokens.leading_snug,
+                    )
+                }
+            }
         }
         slot {}
     }
@@ -77,7 +125,7 @@ export component DeathRecapBreakdown(
     damage: List<DamageShare> = [],
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    col(w: .fill, role: .list, gap: $GameTokens.space_xs, ...root)
+    col(w: .fill, role: .list, gap: $GameTokens.space_sm, ...root)
         as export part game_death_recap_breakdown: Skin<Paint> {
         slot {
             for item in damage key item.id {
@@ -98,8 +146,19 @@ export component DeathRecapRow(item: DamageShare, ...root: Props<Layout, Paint, 
         ...root,
     ) as export part game_death_recap_row: Skin<Paint> {
         row(w: .fill, align_x: .space_between, align_y: .baseline, gap: $GameTokens.space_sm) {
-            HudLabel(label: item.label, w: 1fr)
-            HudLabel(label: f"{fraction * 100.0:.0}%", direction: .ltr, font_numeric: .tabular)
+            HudLabel(
+                label: item.label,
+                w: 1fr,
+                font_weight: 600,
+                line_height: $GameTokens.leading_snug,
+            )
+            HudLabel(
+                label: f"{fraction * 100.0:.0}%",
+                direction: .ltr,
+                font_numeric: .tabular,
+                font_weight: 700,
+                line_height: $GameTokens.leading_snug,
+            )
         }
         HudProgress(
             label: item.label,
@@ -108,7 +167,6 @@ export component DeathRecapRow(item: DamageShare, ...root: Props<Layout, Paint, 
             meter: true,
         ) as export part game_death_recap_meter = track: Skin<Paint>
     }
-
 }
 
 export component DeathRecapRespawn(
@@ -123,22 +181,25 @@ export(package) component DeathRecapCountdown(
     respawn_countdown: String,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    row &respawn(
-        w: .fill,
-        pad_x: $GameTokens.space_sm,
-        pad_y: $GameTokens.space_xs,
-        bg: $GameTokens.band,
-        border_top_width: $GameTokens.outline_width,
-        border_color: $GameTokens.signal.warning,
-        ...root,
-    ) as export part game_death_recap_respawn: Skin<Paint, Typography, Motion> {
+    row &respawn(skin: DeathRecapCountdownSkin, ...root)
+        as export part game_death_recap_respawn: Skin<Paint, Typography, Motion> {
+        frame(
+            size: 6dp,
+            radius: $GameTokens.round_radius,
+            corner_smoothing: 0.0,
+            bg: $GameTokens.signal.warning,
+            hit: .none,
+            a11y: .decorative,
+        )
         HudLabel(
             label: respawn_countdown,
+            w: clamp(0dp, .fit, 100%),
             color: $GameTokens.signal.warning,
             font_weight: 700,
             direction: .ltr,
             font_numeric: .tabular,
+            truncate: false,
+            line_height: $GameTokens.leading_snug,
         )
     }
-
 }

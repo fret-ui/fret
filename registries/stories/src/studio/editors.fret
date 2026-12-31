@@ -7,6 +7,8 @@ import "@fret_ui/studio" as studio
 tokens EditorSwatches {
     fern: Color = #789e42
     iris: Color = #4859a1
+    glaze: Color = #4859a180
+    mist: Color = #789e4240
 }
 
 export {
@@ -59,6 +61,20 @@ export component Story() {
                         label: "Iris",
                         color: $EditorSwatches.iris,
                         display: $EditorSwatches.iris,
+                    },
+                    {
+                        id: 5u64,
+                        label: "Iris glaze",
+                        color: $EditorSwatches.glaze,
+                        display: $EditorSwatches.glaze,
+                    },
+                ],
+                recent: [
+                    {
+                        id: 6u64,
+                        label: "Fern mist",
+                        color: $EditorSwatches.mist,
+                        display: $EditorSwatches.mist,
                     },
                 ],
             },

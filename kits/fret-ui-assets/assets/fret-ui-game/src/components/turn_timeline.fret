@@ -3,6 +3,8 @@ export { TurnUnit } from "./compound/turn_timeline.fret"
 
 import { GameTokens } from "../tokens.fret"
 
+import { GameViewportTokens } from "../themes/desktop.fret"
+
 import { HudLabel } from "./primitives.fret"
 
 import {
@@ -35,6 +37,10 @@ export component TurnTimeline(
                     HudLabel(
                         label: f"{index + 1}",
                         color: $GameTokens.muted,
+                        font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+                        font_weight: 700,
+                        line_height: $GameTokens.leading_snug,
+                        direction: .ltr,
                         font_numeric: .tabular,
                     )
                 }

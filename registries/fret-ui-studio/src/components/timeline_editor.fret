@@ -1,15 +1,17 @@
 @fret(1)
-import { Icons } from "@fret_ui/icons"
+import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioDensityTokens } from "../themes/density.fret"
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
-import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
+import { StudioIconButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
+
+import { SplitHandleSkin } from "./split_panel.fret"
 
 import { TimelinePointerTarget, TimelineRuler } from "./timeline_editor_tracks.fret"
 
-export { DopeSheet, CurveEditor } from "./timeline_editor_tracks.fret"
+export { DopeSheet, CurveEditor, StudioTimelineTrackRowSkin } from "./timeline_editor_tracks.fret"
 
 export import "./timeline_editor_model.fret"
 
@@ -18,19 +20,123 @@ struct TimelineModeChoice {
     label: String
 }
 
-skin TimelineReadoutSkin(primary: Bool = false) {
+export skin StudioTimelineTransportSkin {
+    bg: $StudioTokens.surface.section
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_bottom_color: $StudioTokens.border.separator
+    when .high_contrast { border_bottom_color: $StudioTokens.border.strong }
+}
+
+export skin StudioTimelineReadoutSkin(primary: Bool = false) {
     h: clamp($StudioDensityTokens.density.input, .fit, 56dp)
     align_y: .center
     pad_x: $StudioTokens.space.sm
     font_family: $StudioTokens.font.mono
     font_size: $StudioTokens.font.size_sm
+    line_height: $StudioTokens.font.leading_none
     font_numeric: .tabular
+    direction: .ltr
     color: $StudioTokens.text.secondary
     when primary {
         color: $StudioTokens.text.primary
         bg: $StudioTokens.surface.input
-        border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.separator }
-        radius: $StudioTokens.radius.xs
+        bg_clip: .padding_box
+        border: {
+            width: $StudioTokens.border.control_width,
+            color: $StudioTokens.border.field_edge,
+        }
+        radius: $StudioTokens.radius.sm
+        corner_smoothing: $StudioTokens.radius.smoothing
+    }
+    when .high_contrast {
+        color: $StudioTokens.text.primary
+        when primary {
+            bg_clip: .border_box
+            border_color: $StudioTokens.border.strong
+        }
+    }
+}
+
+skin TimelineTransportButtonSkin(active: Bool = false) {
+    ...StudioIconButtonSkin
+    bg: active ? $StudioTokens.accent.subtle : $StudioTokens.surface.control
+    color: active ? $StudioTokens.accent.text : $StudioTokens.text.secondary
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.subtle }
+    radius: 0dp
+    corner_smoothing: $StudioTokens.radius.smoothing
+    when .first_item { radius_start: $StudioTokens.radius.md }
+    when .last_item { radius_end: $StudioTokens.radius.md }
+    when !.first_item { border_start_width: 0px }
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        color: $StudioTokens.text.primary
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    else when .hover && !active {
+        bg: $StudioTokens.surface.hover
+        color: $StudioTokens.text.primary
+        z_index: 1
+    }
+    else when .hover && active {
+        bg: $StudioTokens.surface.selected_secondary
+        color: $StudioTokens.accent.text
+        z_index: 1
+    }
+    when .focus_visible { z_index: 10 }
+    when .disabled && .focus_visible { z_index: 10 }
+    when .high_contrast { border_color: $StudioTokens.border.strong }
+}
+
+skin TimelineTransportIconSkin(active: Bool = false, disabled: Bool = false) {
+    color: disabled ? $StudioTokens.text.disabled : active ? $StudioTokens.accent.text : $StudioTokens.text.secondary
+    when (.hover || .pressed) && !disabled && !active { color: $StudioTokens.text.primary }
+}
+
+component TimelineTransportButton(
+    label: String,
+    icon: AssetRef<Icon>,
+    active: Bool = false,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Button {
+    event activate()
+
+    row &trigger(
+        skin: TimelineTransportButtonSkin(active: active),
+        size: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+        align_x: .center,
+        align_y: .center,
+        ...root,
+        a11y_label: label,
+        disabled: disabled,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
+        Icon(
+            glyph: icon,
+            size: 16dp,
+            color: disabled ? $StudioTokens.text.disabled : active ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
+            skin: TimelineTransportIconSkin(active: active, disabled: disabled),
+            a11y: .decorative,
+        ) @visual_from(&trigger, .hover, .pressed)
+    }
+}
+
+skin TimelineModeItemSkin {
+    ...StudioSelectionSkin
+    bg: $StudioTokens.surface.control
+    bg_clip: .padding_box
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.subtle }
+    radius: 0dp
+    corner_smoothing: $StudioTokens.radius.smoothing
+    when .first_item { radius_start: $StudioTokens.radius.md }
+    when .last_item { radius_end: $StudioTokens.radius.md }
+    when !.first_item { border_start_width: 0px }
+    when .hover && !.checked && !.selected { z_index: 1 }
+    when .focus_visible { z_index: 10 }
+    when .disabled && .focus_visible { z_index: 10 }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
     }
 }
 
@@ -39,20 +145,18 @@ component TimelineToggle(label: String, inout checked: Bool = state(false)) wrap
     row(
         w: .fit,
         h: .fit,
+        pad_y: 1dp,
         hit_slop: 2dp,
+        align_y: .center,
+        skin: StudioSelectionSkin(selected: checked),
+        bg_clip: .padding_box,
         value <=>? checked,
         a11y_label: label,
         color: checked ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
     ) @wire(headless::Toggle::Trigger) {
-        when .hover && !checked { bg: $StudioTokens.surface.hover }
-        when checked { bg: $StudioTokens.accent.subtle }
-        when .pressed { bg: $StudioTokens.surface.pressed }
-        when .focus_visible {
-            outline: {
-                width: $StudioTokens.focus.width,
-                offset: 0px,
-                color: $StudioTokens.focus.color,
-            }
+        when .high_contrast {
+            bg_clip: .border_box
+            border_color: $StudioTokens.border.strong
         }
         on change(next) => emit self::change(next)
         text(
@@ -76,19 +180,14 @@ component TimelineModeControl(
         { id: "CurveEditor", label: t("fret-ui-studio-curve") },
         { id: "Split", label: t("fret-ui-studio-split") },
     ]
-    row(
-        w: .fit,
-        gap: $StudioTokens.space.xs,
-        a11y_label: view_label,
-        value <=>? mode,
-        orientation: .horizontal,
-    ) {
+    row(w: .fit, gap: 0dp, a11y_label: view_label, value <=>? mode, orientation: .horizontal)
+        @item_group {
         for choice in timeline_modes key choice.id {
             row(
                 w: .fit,
                 align_y: .center,
-                skin: StudioSelectionSkin,
-                pad_x: $StudioTokens.space.xs,
+                skin: TimelineModeItemSkin,
+                pad_x: $StudioTokens.space.md,
                 item_key: choice.id,
                 a11y_label: choice.label,
             ) @wire(headless::RadioGroup::Item) {
@@ -138,20 +237,9 @@ component TimelineSplitPanel(
             h: $StudioTokens.border.divider_width,
             display: split ? .auto : .none,
             hit_slop: 5dp,
-            cursor: .row_resize,
-            bg: $StudioTokens.border.separator,
+            skin: SplitHandleSkin(vertical: true),
             a11y_label: resize_label,
-        ) @wire(headless::SplitPane::Handle) as export part handle: Skin<Paint> {
-            when .hover { bg: $StudioTokens.accent.text }
-            when .pressed || .active { bg: $StudioTokens.focus.color }
-            when .focus_visible {
-                outline: {
-                    width: $StudioTokens.focus.width,
-                    offset: $StudioTokens.focus.offset,
-                    color: $StudioTokens.focus.color,
-                }
-            }
-        }
+        ) @wire(headless::SplitPane::Handle) as export part handle: Skin<Paint> {}
         col(
             w: 1fr,
             h: 1fr,
@@ -221,6 +309,7 @@ export component TimelineEditor(
         a11y_description: transport_gesture != "" ? transport_gesture : null,
         ...root,
     ) as export part timeline: Skin<Paint> {
+        when .high_contrast { border_color: $StudioTokens.border.strong }
         // Keep the view switcher last in tab order so Tab enters the chosen editor.
         scroll_view(
             w: 1fr,
@@ -228,14 +317,15 @@ export component TimelineEditor(
             axis: .x,
             focusable: false,
             overscroll: .contain,
-            border_bottom_width: $StudioTokens.border.divider_width,
-            border_bottom_color: $StudioTokens.border.separator,
+            skin: StudioTimelineTransportSkin,
         ) @container(axis: .inline) as export part transport: Skin<Paint> {
             grid(
                 w: .fit,
                 cols: [.fit, .fit, .fit],
-                gap: $StudioTokens.space.sm,
-                pad: $StudioTokens.space.sm,
+                gap_x: $StudioTokens.space.sm,
+                gap_y: $StudioTokens.space.xs,
+                pad_x: $StudioTokens.space.sm,
+                pad_y: $StudioTokens.space.xs,
                 align_y: .center,
             ) {
                 row(
@@ -246,25 +336,29 @@ export component TimelineEditor(
                     gap: $StudioTokens.space.sm,
                 ) {
                     if show_transport {
-                        row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
-                            IconButton(
+                        row(w: .fit, align_y: .center, gap: 0dp, direction: .ltr) @item_group {
+                            TimelineTransportButton(
                                 label: t("fret-ui-studio-step-back"),
                                 icon: $Icons.chevron_left,
                             ) {
                                 on activate => emit self::step_back()
                             }
-                            IconButton(
+                            TimelineTransportButton(
                                 label: playing ? t("fret-ui-studio-pause") : t(
                                     "fret-ui-studio-play",
                                 ),
                                 icon: playing ? $Icons.pause : $Icons.play,
+                                active: playing,
                             ) {
                                 on activate => emit self::play_pause()
                             }
-                            IconButton(label: t("fret-ui-studio-stop"), icon: $Icons.stop) {
+                            TimelineTransportButton(
+                                label: t("fret-ui-studio-stop"),
+                                icon: $Icons.stop,
+                            ) {
                                 on activate => emit self::stop()
                             }
-                            IconButton(
+                            TimelineTransportButton(
                                 label: t("fret-ui-studio-step-forward"),
                                 icon: $Icons.chevron_right,
                             ) {
@@ -272,7 +366,7 @@ export component TimelineEditor(
                             }
                         }
                     }
-                    row(skin: TimelineReadoutSkin(primary: true), direction: .ltr)
+                    row(skin: StudioTimelineReadoutSkin(primary: true), direction: .ltr)
                         as export part playhead: Skin<Paint, Typography> {
                         text(
                             timecode ?? t(
@@ -283,7 +377,7 @@ export component TimelineEditor(
                             color: $StudioTokens.text.primary,
                         )
                     }
-                    row(skin: TimelineReadoutSkin, direction: .ltr) {
+                    row(skin: StudioTimelineReadoutSkin, direction: .ltr) {
                         text(
                             fps == round(fps) ? t(
                                 "fret-ui-studio-fps",
@@ -293,7 +387,7 @@ export component TimelineEditor(
                         )
                     }
                     if let current_zoom = zoom {
-                        row(skin: TimelineReadoutSkin, direction: .ltr) {
+                        row(skin: StudioTimelineReadoutSkin, direction: .ltr) {
                             text(f"{current_zoom:.2}x", color: $StudioTokens.text.secondary)
                         }
                     }
@@ -313,13 +407,17 @@ export component TimelineEditor(
                     TimelineToggle(label: t("fret-ui-studio-snap"), checked: snap_enabled) {
                         on change(next) => emit self::snap_change(next)
                     }
-                    row(skin: TimelineReadoutSkin, direction: .ltr) {
+                    row(skin: StudioTimelineReadoutSkin, direction: .ltr) {
                         text(
                             t("fret-ui-studio-selection", args: { count: round(selection_count) }),
                             color: $StudioTokens.text.secondary,
                         )
                     }
-                    slot actions
+                    if has_slot(actions) {
+                        row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
+                            slot actions
+                        }
+                    }
                 }
                 row(grid_col: 2, grid_row: 1, w: .fit) {
                     TimelineModeControl(view_label: view_label, mode <=>? mode) {
@@ -402,6 +500,8 @@ export component TimelineEditor(
                 w: 1fr,
                 h: 8dp,
                 bg: $StudioTokens.surface.track,
+                border_top_width: $StudioTokens.border.divider_width,
+                border_top_color: $StudioTokens.border.separator,
                 hit: .opaque,
                 role: .button,
                 a11y_label: range_label ?? t(
@@ -426,10 +526,12 @@ export component TimelineEditor(
                             w: pct((bar.end_fraction - bar.start_fraction) * 100.0),
                             h: 1fr,
                             bg: $StudioTokens.border.strong,
+                            radius: $StudioTokens.radius.xs,
                             hit: .opaque,
                             cursor: .grab,
                             a11y_label: t("fret-ui-studio-pan-range"),
                         ) {
+                            when .hover { bg: $StudioTokens.text.secondary }
                             on click => emit self::range_change(range_start, range_end)
                             TimelinePointerTarget(
                                 key: "timeline_range_start",
@@ -437,6 +539,7 @@ export component TimelineEditor(
                                 h: 1fr,
                                 anchor: .start,
                                 bg: $StudioTokens.text.muted,
+                                radius_start: $StudioTokens.radius.xs,
                                 hit: .opaque,
                                 hit_slop: 3dp,
                                 cursor: .ew_resize,
@@ -450,6 +553,7 @@ export component TimelineEditor(
                                 h: 1fr,
                                 anchor: .end,
                                 bg: $StudioTokens.text.muted,
+                                radius_end: $StudioTokens.radius.xs,
                                 hit: .opaque,
                                 hit_slop: 3dp,
                                 cursor: .ew_resize,

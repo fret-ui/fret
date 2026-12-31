@@ -11,7 +11,7 @@ export skin SettingsRowSkin(divider: Bool = false) {
     color: $AppTokens.text.primary
     text_align: .start
     when divider {
-        border_bottom: { width: $AppTokens.space.hairline, color: $AppTokens.border.default }
+        border_bottom: { width: $AppTokens.space.hairline, color: $AppTokens.border.subtle }
         when .high_contrast { border_bottom_color: $AppTokens.border.strong }
     }
 }
@@ -34,7 +34,7 @@ export component SettingsRow(
         ...root,
     ) as export part root: Skin<Layout, Paint, Typography> {
         row(
-            w: stacked ? 100% : clamp(8rem, 1fr, .unbounded),
+            w: stacked ? 100% : clamp(min(8rem, 100%), 1fr, .unbounded),
             gap: $AppTokens.space.sm,
             align_y: .center,
         ) {

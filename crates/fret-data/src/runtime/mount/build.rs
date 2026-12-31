@@ -170,6 +170,7 @@ impl DisplayTemplate {
             positional: true,
             keyed_row: true,
             structural_branch: self.structural_branch,
+            row_structural_branch: false,
             writebacks: Default::default(),
             local_hud_scale: 1.0,
             effective_hud_scale: 1.0,
@@ -571,6 +572,7 @@ struct Site {
     projection: Option<Projection>,
     keyed_row: bool,
     structural_branch: bool,
+    row_structural_branch: bool,
     controller: Option<(&'static str, usize)>,
     wrapped_symbol: Option<u32>,
     root_directives: SmallVec<[(usize, usize); 2]>,
@@ -760,6 +762,7 @@ impl MountedBundle {
                 projection: None,
                 keyed_row: false,
                 structural_branch: false,
+                row_structural_branch: false,
                 controller: build.controller(entry).map(|tag| (tag, instance)),
                 wrapped_symbol: build.wrapped_symbol(entry),
                 root_directives: SmallVec::new(),
@@ -1693,6 +1696,7 @@ impl<'a> Build<'a> {
                 self.branches.push(branch);
                 if branch.selected != NO_REF {
                     site.structural_branch = true;
+                    site.row_structural_branch = true;
                     stack.push(Step::Record {
                         index: branch.selected as usize,
                         site,
@@ -2795,6 +2799,8 @@ impl<'a> Build<'a> {
             registered_tag,
             positional: handle.is_none(),
             keyed_row: site.keyed_row,
+            structural_branch: site.structural_branch,
+            row_structural_branch: site.row_structural_branch,
             writebacks: writebacks.into_boxed_slice(),
             theme_parent: site.theme_parent,
             visual_sources,
@@ -3705,6 +3711,7 @@ impl<'a> Build<'a> {
         let row_site = Site {
             instance: id,
             keyed_row: true,
+            row_structural_branch: false,
             ..frame.site.clone()
         };
         Ok(Some((frame.body, row_site)))

@@ -1,5 +1,5 @@
 @fret(1)
-import { GameTokens } from "../tokens.fret"
+import { GameTokens, hud_backing } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
@@ -14,6 +14,31 @@ import {
 } from "./primitives.fret"
 
 export enum PromptTone { Default, Primary, Danger }
+
+skin ActionPromptGlyphSkin(tone: PromptTone = .Default, face_button: Bool = false) {
+    bg: hud_backing($GameTokens.band)
+    bg_clip: .padding_box
+    border: { width: $GameTokens.outline_width, color: $GameTokens.muted }
+    radius: face_button ? $GameTokens.round_radius : $GameTokens.radius / 2
+    // Keep true circular/pill face buttons mathematically round without squircle distortion.
+    corner_smoothing: face_button ? 0.0 : $GameTokens.radius_smoothing
+    font_weight: 700
+    line_height: $GameTokens.leading_none
+    match tone {
+        .Default => {
+            color: $GameTokens.ink
+        },
+        .Primary => {
+            color: $GameTokens.resource.health
+            border_color: $GameTokens.resource.health
+        },
+        .Danger => {
+            color: $GameTokens.signal.danger
+            border_color: $GameTokens.signal.danger
+        },
+    }
+    when .high_contrast { bg_clip: .border_box }
+}
 
 /// Set `backing` to false when the readout already sits on an opaque HUD panel.
 export component VitalBar(
@@ -51,6 +76,7 @@ export component VitalBar(
                         w: 1fr,
                         h: 12dp * $GameViewportTokens.scale,
                         radius: $GameTokens.radius / 2,
+                        corner_smoothing: $GameTokens.radius_smoothing,
                     ) as export part segment = game_combat_vitals_track: Skin<Paint> {
                         CombatVitalsTrail()
                             as export part trail = game_combat_vitals_trail: Skin<Paint>
@@ -70,17 +96,13 @@ export component ActionPromptChip(
     face_button: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    let ink = match tone {
-        .Default => $GameTokens.ink,
-        .Primary => $GameTokens.resource.health,
-        .Danger => $GameTokens.signal.danger,
-    }
     // At large text sizes avoid compounding the viewport and accessibility multipliers.
     let scale = $view.text_a11y_scale > 1.5 ? 1.0 : $GameViewportTokens.scale
     row &chip(
         skin: HudPanelSkin,
         w: clamp(0dp, .fit, 100%),
         font_size: $GameTokens.label_size * scale,
+        line_height: $GameTokens.leading_snug,
         gap: $GameTokens.space_sm * scale,
         pad_x: $GameTokens.space_sm * scale,
         pad_y: $GameTokens.space_xs * scale,
@@ -90,20 +112,25 @@ export component ActionPromptChip(
         a11y_label: f"{glyph} {action_label}",
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
-        text(
-            glyph,
+        row(
+            skin: ActionPromptGlyphSkin(tone: tone, face_button: face_button),
             direction: .ltr,
-            pad_x: face_button ? 0dp : 5dp,
-            w: face_button ? 1.55rem * scale : .fit,
+            align_x: .center,
+            align_y: .center,
+            pad_x: face_button ? 0dp : 5dp * scale,
+            w: face_button ? 1.55rem * scale : clamp(1.55rem * scale, .fit, .unbounded),
             h: 1.55rem * scale,
-            text_align: .center,
-            border: { width: 1px, color: $GameTokens.muted },
-            bg: $GameTokens.band,
-            radius: face_button ? $GameTokens.round_radius : $GameTokens.radius / 2,
-            color: ink,
-            font_weight: 700,
+            hit: .none,
             a11y: .decorative,
-        ) as export part glyph: Skin<Paint, Typography>
-        text(action_label, truncate: true, a11y: .decorative)
+        ) as export part glyph: Skin<Paint, Typography> {
+            text(glyph, text_align: .center, max_lines: 1, hit: .none, a11y: .decorative)
+        }
+        text(
+            action_label,
+            w: clamp(0dp, .fit, 1fr),
+            max_lines: 1,
+            truncate: true,
+            a11y: .decorative,
+        )
     }
 }

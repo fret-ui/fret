@@ -513,9 +513,9 @@ fn game_hud_default_primitives_gpu_goldens() {
             .iter()
             .filter_map(|command| list.resolve_cmd(command)?.decoration?.border_gradient)
             .collect();
-        // Only the selected ability and two live auras own gradients.
+        // Only the selected ability owns a border gradient; resting aura badges stay calm.
         // Inventory uses an independent strip so hover always wins the edge.
-        assert_eq!(gradients.len(), if high_contrast { 0 } else { 3 });
+        assert_eq!(gradients.len(), if high_contrast { 0 } else { 1 });
         for gradient in gradients {
             let stops = gradient.stops();
             assert_ne!(stops[0].color, stops[1].color);

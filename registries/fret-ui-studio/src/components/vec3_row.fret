@@ -34,7 +34,7 @@ component VectorAxisField(
             scrub_group: settings.label,
             allow_empty: true,
         ) {
-            fill editor => slot
+            export slot editor
         }
     } else {
         ScrubField(
@@ -46,7 +46,7 @@ component VectorAxisField(
             scrub_group: settings.label,
             allow_empty: false,
         ) {
-            fill editor => slot
+            export slot editor
         }
     }
 }

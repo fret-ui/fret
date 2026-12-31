@@ -9,6 +9,30 @@ import {
     hud_fade_out,
 } from "@fret_ui/game"
 
+skin SeatModalEnterMotionSkin {
+    when !.high_contrast && !.reduced_motion {
+        @animation(
+            frames: hud_fade_in,
+            track: "arrival",
+            duration: $GameTokens.motion.modal_enter,
+            curve: .ease_out,
+            phase: .enter,
+        )
+    }
+}
+
+skin SeatModalExitMotionSkin {
+    when !.high_contrast && !.reduced_motion {
+        @animation(
+            frames: hud_fade_out,
+            track: "departure",
+            duration: $GameTokens.motion.modal_exit,
+            curve: .ease_out,
+            phase: .exit,
+        )
+    }
+}
+
 /// Place each pane under its caller's @input_seat scope.
 export component SeatModalHost(
     dismiss_on_escape: Bool = true,
@@ -18,6 +42,7 @@ export component SeatModalHost(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     event dismiss()
+    let opaque_scrim = reduced_transparency || $env.prefers_reduced_transparency
 
     stack &pane(w: .fill, h: .fill, hit: .passthrough, ...root)
         @portal_host(space: .local, clip: .panel, modal: .local)
@@ -25,15 +50,17 @@ export component SeatModalHost(
         slot content {}
         if open {
             col &modal(
+                skin: SeatModalExitMotionSkin,
                 w: .fill,
                 h: .fill,
                 anchor: .center,
                 pad: $GameTokens.space_sm * $GameViewportTokens.scale,
                 align_x: .center,
                 align_y: .center,
-                bg: reduced_transparency ? $GameTokens.curtain : $GameTokens.scrim,
+                bg: opaque_scrim ? $GameTokens.curtain : $GameTokens.scrim,
                 hit: .opaque,
                 layer: .modal,
+                typography_boundary: .reset,
                 open: true,
                 dismiss_on_escape: dismiss_on_escape,
                 dismiss_on_backdrop: false,
@@ -41,33 +68,33 @@ export component SeatModalHost(
                 autofocus: true,
                 role: .dialog,
                 a11y_label: title,
-            )
-                @portal(to: &pane)
-                @animation(
-                    frames: hud_fade_out,
-                    track: "departure",
-                    duration: $GameTokens.motion.modal_exit,
-                    curve: .ease_out,
-                    phase: .exit,
-                )
-                as export part modal: Skin<Paint, Motion> {
+            ) @portal(to: &pane) as export part modal: Skin<Paint, Motion> {
                 on dismiss => emit self::dismiss()
                 scroll_view &dialog(
                     axis: .y,
-                    w: clamp(0dp, 100%, 360dp * $GameViewportTokens.scale),
+                    overscroll: .contain,
+                    w: clamp(0dp, 100%, $GameTokens.menu_width * $GameViewportTokens.scale),
                     h: clamp(0dp, .fit, 100%),
-                    skin: [HudPanelSkin, HudFocusSkin],
-                )
-                    @focus(remember: true)
-                    @animation(
-                        frames: hud_fade_in,
-                        track: "arrival",
-                        duration: $GameTokens.motion.modal_enter,
-                        phase: .enter,
-                    )
-                    as export part dialog: Skin<Paint, Typography, Motion> {
-                    HudLabel(label: title, heading: true, role: .heading)
-                    slot modal {}
+                    skin: [HudPanelSkin, HudFocusSkin, SeatModalEnterMotionSkin],
+                    pad: 0dp,
+                    gap: 0dp,
+                ) @focus(remember: true) as export part dialog: Skin<Paint, Typography, Motion> {
+                    col(
+                        w: .fill,
+                        h: .fit,
+                        pad: $GameTokens.space_md * $GameViewportTokens.scale,
+                        gap: $GameTokens.space_sm * $GameViewportTokens.scale,
+                    ) {
+                        HudLabel(
+                            label: title,
+                            heading: true,
+                            role: .heading,
+                            heading_level: 2,
+                            line_height: $GameTokens.leading_snug,
+                            letter_spacing: $GameTokens.tracking_tight,
+                        )
+                        slot modal {}
+                    }
                 }
             }
         }

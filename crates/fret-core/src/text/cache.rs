@@ -423,16 +423,20 @@ impl CachedTextLayout {
             })
     }
 
-    // A selectable label retains the full layout for selection. With explicit trim,
-    // its expanded scissor cannot be relied on to hide excluded glyphs or links.
+    // Editable inputs retain full lines for editing. Read-only selectable labels
+    // also retain full multi-line layout (including `max_lines` + end `Ellipsis`,
+    // clipped by scissor, unless explicit cap trim makes the expanded scissor
+    // unreliable), while single-line `MiddleEllipsis` (`truncate: .middle`) honors
+    // middle display ellipsis without losing full-text selection/copy.
     fn preserve_lines(&self, has_edit: bool, editable: bool) -> bool {
         has_edit
             && (editable
-                || self.style.max_lines.is_none()
-                || !matches!(
-                    self.style.text_box_trim,
-                    TextBoxTrim::CapAlphabetic | TextBoxTrim::CapBaseline
-                ))
+                || (self.style.text_overflow != TextOverflow::MiddleEllipsis
+                    && (self.style.max_lines.is_none()
+                        || !matches!(
+                            self.style.text_box_trim,
+                            TextBoxTrim::CapAlphabetic | TextBoxTrim::CapBaseline
+                        ))))
     }
 
     fn block(&self, editing: bool) -> TextBlock {
@@ -2410,7 +2414,7 @@ impl TextLayoutCache {
             self.bind_tree(tree, scale);
         }
         let (bounds, style) = tree.text_layout_inputs(id);
-        let style = display_shaping_style(style, tree.text_edit(id).is_some());
+        let style = display_shaping_style(style, presentation.editable);
         let entry = self.entries.begin(key);
         self.shaper.prepare(
             key,
@@ -2544,7 +2548,7 @@ impl TextLayoutCache {
     /// `Clip`, inspects only retained visible clusters so cut-off RTL tails do not cause
     /// false rejections, and returns `None` for ambiguous mixed-bidi retained cuts.
     pub fn truncated_display_text(&mut self, tree: &UiTree, id: NodeId) -> Option<String> {
-        if tree.text_edit(id).is_some()
+        if tree.text_presentation(id).editable
             || tree.semantic_flags(id).intersects(
                 crate::semantics::SemanticsFlags::SECRET
                     | crate::semantics::SemanticsFlags::AGENT_HIDDEN
@@ -3038,7 +3042,7 @@ impl TextLayoutCache {
             // Above the clip, multiline text may extend below its allocated box.
             let raw_presentation = tree.display_presentation(id);
             let edit = tree.text_edit(id);
-            let style = display_shaping_style(style, edit.is_some());
+            let style = display_shaping_style(style, raw_presentation.editable);
             let mut variations = FontVariationSettings::new();
             let (style, scale) = raw_presentation.shaping_style(style).normalized(scale, &mut variations);
             let presentation = raw_presentation.shaping_key();
@@ -3297,9 +3301,9 @@ impl TextLayoutCache {
         style: ResolvedTextStyle<'_>,
         (available_width, scale): (AvailableSpace, f32),
         presentation: TextPresentation,
-        (placeholder, preserve_full, exclusive): (bool, bool, bool),
+        (placeholder, has_editor, has_overlay): (bool, bool, bool),
     ) -> MeasuredText {
-        let style = display_shaping_style(style, preserve_full);
+        let style = display_shaping_style(style, presentation.editable);
         let entries = if placeholder {
             &mut self.placeholders
         } else {
@@ -3308,9 +3312,8 @@ impl TextLayoutCache {
         let entry = entries.begin(key);
         let usage = PrepareUse {
             measurement: None,
-            shared: !placeholder && !preserve_full && !exclusive,
-            numeric_width: (!placeholder && !preserve_full && !exclusive)
-                .then_some(available_width),
+            shared: !placeholder && !has_editor && !has_overlay,
+            numeric_width: (!placeholder && !has_editor && !has_overlay).then_some(available_width),
         };
         self.shaper.prepare(
             key,
@@ -3429,10 +3432,7 @@ impl TextLayoutCache {
         presentation: TextPresentation,
         (purpose, track_source_groups, has_overlay): (ShapePurpose, bool, bool),
     ) -> &CachedTextLayout {
-        let style = display_shaping_style(
-            style,
-            purpose == ShapePurpose::Edit || presentation.editable,
-        );
+        let style = display_shaping_style(style, presentation.editable);
         let placeholder = purpose == ShapePurpose::Placeholder;
         if (purpose != ShapePurpose::Display
             || presentation != TextPresentation::default()

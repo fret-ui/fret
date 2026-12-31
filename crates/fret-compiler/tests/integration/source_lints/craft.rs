@@ -1174,6 +1174,12 @@ export component App(label_indent: Length = 0dp, overridden: Bool = true, dyn_pa
         row(border_start_width: 2px) {
             text("Default transparent border color")
         }
+        row(border_start_width: 2px, border_start_color: .transparent) {
+            text("Explicit dot transparent border color")
+        }
+        row(border_start: { width: 2px, color: #0000 }) {
+            text("Hex zero-alpha border color")
+        }
         row(direction: .rtl, border_right_width: 2px, border_right_color: #3b82f6, pad: { right: 8dp }) {
             text("RTL properly padded")
         }
@@ -1311,8 +1317,15 @@ export component App(vertical: Bool = false, open: Bool = false, quiet_handle: B
         frame(w: 12dp, h: 100%, bg: #666, cursor: .col_resize) {
             when quiet_handle { opacity: 0.0 }
         }
+        row(w: 16dp, h: 16dp, bg: .transparent, cursor: .grab) {
+            text("⋮", color: #888)
+        }
+        row(w: 16dp, h: 16dp, bg: .transparent, cursor: .grab) {
+            GripGlyph()
+        }
     }
 }
+component GripGlyph() { frame(w: 6dp, h: 12dp, bg: #888) }
 "#;
     check_rule(rule, passing, 0);
 }

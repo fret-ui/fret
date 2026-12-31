@@ -25,7 +25,6 @@ export component PauseMenuShell(
     host_height: Size = .fill,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    event dismiss()
     PauseMenuShellHost(
         title: title,
         open: open,
@@ -37,21 +36,23 @@ export component PauseMenuShell(
         ...root,
     ) as export part root = game_pause_menu_shell_root: Skin<Paint> {
         export part scrim = scrim: Skin<Paint, Motion>
-        on dismiss => emit self::dismiss()
-        fill content => slot content
+        export on dismiss
+        export slot content
         fill {
             PauseMenuSurface(
-                pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
-                pad_y: $GameTokens.space_xs * $GameViewportTokens.scale,
-                line_height: 1.2x,
+                content_pad_x: $GameTokens.space_md * $GameViewportTokens.scale,
+                content_pad_y: $GameTokens.space_sm * $GameViewportTokens.scale,
+                line_height: $GameTokens.leading_snug,
             ) as export part panel = game_pause_menu_shell_panel {
                 PauseMenuShellTitle()
                 if status != "" {
                     PauseMenuShellStatus(label: status)
                         as export part status = game_pause_menu_shell_status
                 }
-                PauseMenuShellActions() {
-                    fill => slot actions
+                if has_slot(actions) {
+                    PauseMenuShellActions() {
+                        fill => slot actions
+                    }
                 }
                 if controller_hint != "" || keyboard_hint != "" {
                     PauseMenuShellHints(

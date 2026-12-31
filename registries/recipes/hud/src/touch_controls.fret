@@ -1,5 +1,5 @@
 @fret(1)
-import { GameTokens, GameViewportTokens, HudButton } from "@fret_ui/game"
+import { GameTokens, GameViewportTokens, HudButton, hud_backing } from "@fret_ui/game"
 
 export struct TouchAction {
     id: RowKey
@@ -45,8 +45,10 @@ export component TouchControls(
     ) as export part root: Skin<Paint, Typography, Motion> {
         stack &stick(
             size: stick_radius * 2.0,
-            radius: $GameTokens.radius == 0dp ? 0dp : stick_radius,
-            bg: stick_held ? $GameTokens.local_row : $GameTokens.panel,
+            radius: $GameTokens.round_radius,
+            corner_smoothing: 0.0,
+            bg: stick_held ? $GameTokens.local_row : hud_backing($GameTokens.panel),
+            bg_clip: .padding_box,
             border: {
                 width: $GameTokens.outline_width,
                 color: sprinting ? $GameTokens.signal.warning : stick_held ? $GameTokens.accent : $GameTokens.outline,
@@ -55,10 +57,12 @@ export component TouchControls(
             role: .group,
             a11y_label: stick_label,
         ) as export part stick: Skin<Paint, Motion> {
+            when .high_contrast { bg_clip: .border_box }
             frame &thumb(
                 size: 34dp * $GameViewportTokens.scale,
                 anchor: .center,
-                radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.round_radius,
+                radius: $GameTokens.round_radius,
+                corner_smoothing: 0.0,
                 bg: stick_held ? $GameTokens.accent : $GameTokens.local_row,
                 border: {
                     width: $GameTokens.outline_width,
@@ -74,7 +78,12 @@ export component TouchControls(
                 HudButton(
                     label: item.label,
                     w: clamp(52dp * $GameViewportTokens.scale, .fit, .unbounded),
-                    h: clamp(48dp * $GameViewportTokens.scale, .fit, .unbounded),
+                    h: clamp(52dp * $GameViewportTokens.scale, .fit, .unbounded),
+                    pad_x: $GameTokens.space_md * $GameViewportTokens.scale,
+                    pad_y: $GameTokens.space_xs * $GameViewportTokens.scale,
+                    radius: $GameTokens.round_radius,
+                    corner_smoothing: 0.0,
+                    font_weight: 600,
                     disabled: item.disabled,
                 ) as export part action = trigger: Skin<Paint, Typography, Motion> {
                     on press => emit self::activate(item.id)

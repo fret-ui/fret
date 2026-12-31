@@ -1,5 +1,10 @@
 @fret(1)
-import { AssetGridTiles, AssetItem } from "../asset_grid.fret"
+import {
+    AssetGridTiles,
+    AssetItem,
+    StudioAssetGridHeaderSkin,
+    StudioAssetTileSkin,
+} from "../asset_grid.fret"
 
 import { StudioTokens } from "../../themes/dark.fret"
 
@@ -9,8 +14,6 @@ import {
     AssetTilePreview,
     AssetTileCaption,
 } from "./asset_tile.fret"
-
-import { StudioDensityTokens } from "../../themes/density.fret"
 
 component AssetTileGrid<Selection>(
     assets: List<AssetItem>,
@@ -112,21 +115,15 @@ export(package) component AssetGridList<Selection>(
                             w: clamp(0dp, tile_width, 100%),
                             h: clamp(tile_height, .fit, .unbounded),
                             overflow: .clip,
-                            border: { width: 1px, color: $StudioTokens.border.default },
-                            radius: $StudioTokens.radius.md,
+                            skin: StudioAssetTileSkin(droppable: false),
                             item_key: asset.id,
                             key: asset.id,
                             a11y_label: asset.label,
                             disabled: asset.disabled,
                         ) @wire(headless::Listbox::Option) {
-                            when .selected || .active {
-                                bg: $StudioTokens.accent.subtle
-                                border_color: $StudioTokens.accent.text
-                            }
-                            when .hover && !.selected { bg: $StudioTokens.surface.hover }
                             AssetTilePreview(
                                 disabled: asset.disabled,
-                                kind_label: asset.kind_label,
+                                kind_label: asset.kind_label == "" ? t("fret-ui-studio-asset") : asset.kind_label,
                                 glyph: asset.icon,
                             )
                             AssetTileCaption(
@@ -286,26 +283,22 @@ export component AssetGridRoot(
         text_style: $StudioTokens.font.body,
         ...root,
     ) as export part studio_asset_grid_root: Skin<Paint> {
-        row(
-            w: 1fr,
-            h: clamp($StudioDensityTokens.density.section, .fit, 64dp),
-            key: "header",
-            pad_x: $StudioTokens.control.padding_x,
-            gap: $StudioTokens.space.sm,
-            align_y: .center,
-            bg: $StudioTokens.surface.section,
-            border_bottom_width: $StudioTokens.border.divider_width,
-            border_color: $StudioTokens.border.default,
-        ) as export part studio_asset_grid_header: Skin<Paint> {
+        row(key: "header", skin: StudioAssetGridHeaderSkin)
+            as export part studio_asset_grid_header: Skin<Paint> {
             text(
                 label,
                 key: "title",
                 w: 1fr,
                 color: $StudioTokens.text.primary,
                 font_weight: 600,
+                line_height: $StudioTokens.font.leading_snug,
                 truncate: true,
             ) as export part studio_asset_grid_title: Skin<Paint, Typography>
-            slot tools
+            if has_slot(tools) {
+                row(w: .fit, gap: $StudioTokens.space.xs, align_y: .center) {
+                    slot tools
+                }
+            }
         }
         if empty {
             slot empty {

@@ -1,5 +1,11 @@
 @fret(1)
-import { GameTokens, GameViewportTokens, HudActionSkin, HudProgress } from "@fret_ui/game"
+import {
+    GameTokens,
+    GameViewportTokens,
+    HudActionSkin,
+    HudProgress,
+    hud_backing,
+} from "@fret_ui/game"
 
 import { HudFeedback } from "./cue_profiles.fret"
 
@@ -63,7 +69,14 @@ export component HoldAction(
             @wire(headless::HoldButton::Trigger)
             as export part trigger: Skin<Paint, Typography, Motion> {
             stack(w: .fit, h: .fit, a11y: .decorative, hit: .none) {
-                text(prompt, truncate: true, text_align: .center, font_weight: 600) {
+                text(
+                    prompt,
+                    truncate: true,
+                    text_align: .center,
+                    line_height: $GameTokens.leading_snug,
+                    color: disabled ? $GameTokens.muted : ready ? $GameTokens.accent : $GameTokens.ink,
+                    font_weight: ready ? 700 : 600,
+                ) {
                     when &trigger.checked && !ready { opacity: 0.0 }
                 }
                 // Base prefixes the trigger label from this part only while checked.
@@ -73,23 +86,27 @@ export component HoldAction(
                         opacity: 0.0,
                         truncate: true,
                         text_align: .center,
-                        font_weight: 600,
+                        line_height: $GameTokens.leading_snug,
+                        color: $GameTokens.accent,
+                        font_weight: 700,
                     )
-                        @visual_from(&trigger, .checked)
                         @wire(headless::HoldButton::HoldReady)
                         as export part hold_ready: Skin<Paint, Typography> {
-                        when .checked { opacity: 1.0 }
+                        when &trigger.checked { opacity: 1.0 }
                     }
-                    stack(w: .fill, h: .fill) @visual_from(&trigger, .checked) {
-                        when .checked { opacity: 0.0 }
+                    stack(w: .fill, h: .fill) {
+                        when &trigger.checked { opacity: 0.0 }
                         row(
                             w: .fill,
                             h: .fill,
                             align_x: .center,
                             align_y: .center,
-                            bg: $GameTokens.band,
+                            bg: hud_backing($GameTokens.local_row),
+                            radius: $GameTokens.radius / 2,
+                            corner_smoothing: $GameTokens.radius_smoothing,
+                            color: $GameTokens.resource.health,
                             opacity: 0.0,
-                            font_weight: 600,
+                            font_weight: 700,
                         )
                             @animation(
                                 frames: show_confirm,

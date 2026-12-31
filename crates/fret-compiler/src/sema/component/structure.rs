@@ -281,12 +281,46 @@ pub(crate) fn event_wires(
     let Some(children) = children else {
         return result;
     };
-    let mut stack = vec![(children, false)];
-    while let Some((block, dynamic)) = stack.pop() {
-        for &stmt in b.block(block).unwrap_or_default() {
-            match stmt {
+    enum Step {
+        Block(Block),
+        Stmt(HirStmt),
+        Empty,
+        Merge { alternative: bool },
+        Loop,
+    }
+    let mut pending = vec![Step::Block(children)];
+    let mut counts: Vec<(u32, u32)> = Vec::new();
+    while let Some(step) = pending.pop() {
+        match step {
+            Step::Empty => counts.push((0, 0)),
+            Step::Merge { alternative } => {
+                let rhs = counts.pop().unwrap_or((0, 0));
+                let lhs = counts.pop().unwrap_or((0, 0));
+                let merged = if alternative {
+                    (lhs.0.min(rhs.0), lhs.1.max(rhs.1))
+                } else {
+                    (lhs.0.saturating_add(rhs.0), lhs.1.saturating_add(rhs.1))
+                };
+                counts.push(merged);
+            }
+            Step::Loop => {
+                let body = counts.pop().unwrap_or((0, 0));
+                counts.push(if body.1 > 0 { (0, u32::MAX) } else { (0, 0) });
+            }
+            Step::Block(block) => {
+                let stmts = b.block(block).unwrap_or_default();
+                let start = pending.len();
+                pending.push(Step::Empty);
+                for &stmt in stmts {
+                    pending.push(Step::Stmt(stmt));
+                    pending.push(Step::Merge { alternative: false });
+                }
+                pending[start..].reverse();
+            }
+            Step::Stmt(stmt) => match stmt {
                 HirStmt::Node(id) => {
                     let Some(node) = b.nodes().get(id) else {
+                        counts.push((0, 0));
                         continue;
                     };
                     let tag = nominal_name(b, node.tag).unwrap_or_default();
@@ -294,6 +328,7 @@ pub(crate) fn event_wires(
                         .resolve(file, &tag)
                         .and_then(|sym| universe.component_contract(sym.owner));
                     let wraps = contract.and_then(|c| c.wraps.as_ref());
+                    let mut own = (0u32, 0u32);
                     let mut record = |wire: WireRole, (lo, hi): (u32, u32)| {
                         if wire.controller != owner.id || hi == 0 {
                             return;
@@ -303,8 +338,8 @@ pub(crate) fn event_wires(
                         };
                         match role.name {
                             "thumb" => {
-                                result.thumbs = result.thumbs.saturating_add(hi);
-                                result.dynamic_thumbs |= dynamic || lo != hi;
+                                own.0 = own.0.saturating_add(lo);
+                                own.1 = own.1.saturating_add(hi);
                             }
                             "sortable_list" => result.containers.push(id),
                             _ => result.items.push(id),
@@ -333,27 +368,70 @@ pub(crate) fn event_wires(
                         || contract.is_none()
                             && (Controller::for_node_tag(&tag).is_some()
                                 || tag.starts_with("headless::"));
+                    counts.push(own);
                     if !nested && let Some(body) = node_body_block(b, node) {
-                        stack.push((body, dynamic));
+                        pending.push(Step::Merge { alternative: false });
+                        pending.push(Step::Block(body));
                     }
                 }
-                HirStmt::Control(Control::If | Control::For | Control::Match, inner) => {
-                    stack.push((inner, true))
+                HirStmt::Control(kind @ (Control::If | Control::Match), arms) => {
+                    let start = pending.len();
+                    let mut condition = kind == Control::If;
+                    let mut has_else = kind == Control::Match;
+                    let mut alternative = false;
+                    let mut any_arm = false;
+                    pending.push(Step::Empty);
+                    for &item in b.block(arms).unwrap_or_default() {
+                        let arm = match item {
+                            HirStmt::Control(Control::Scope | Control::Arm, arm) => {
+                                if condition {
+                                    condition = false;
+                                    continue;
+                                }
+                                arm
+                            }
+                            HirStmt::Control(Control::Else, arm) => {
+                                has_else = true;
+                                arm
+                            }
+                            _ => continue,
+                        };
+                        any_arm = true;
+                        pending.push(Step::Block(arm));
+                        pending.push(Step::Merge { alternative });
+                        alternative = true;
+                    }
+                    if !has_else && any_arm {
+                        pending.push(Step::Empty);
+                        pending.push(Step::Merge { alternative: true });
+                    }
+                    pending[start..].reverse();
+                }
+                HirStmt::Control(Control::For, inner) => {
+                    pending.push(Step::Loop);
+                    pending.push(Step::Block(inner));
                 }
                 HirStmt::Control(
                     Control::Scope | Control::Else | Control::Arm | Control::Fill(_),
                     inner,
                 )
-                | HirStmt::ValueArm(inner) => stack.push((inner, dynamic)),
+                | HirStmt::ValueArm(inner) => {
+                    pending.push(Step::Block(inner));
+                }
                 HirStmt::Slot(id) => {
                     if let Some(slot) = b.slots().get(id) {
-                        stack.push((slot.contract, dynamic));
+                        pending.push(Step::Block(slot.contract));
+                    } else {
+                        counts.push((0, 0));
                     }
                 }
-                _ => {}
-            }
+                _ => counts.push((0, 0)),
+            },
         }
     }
+    let (lo, hi) = counts.pop().unwrap_or((0, 0));
+    result.thumbs = hi;
+    result.dynamic_thumbs = lo != hi;
     result
 }
 

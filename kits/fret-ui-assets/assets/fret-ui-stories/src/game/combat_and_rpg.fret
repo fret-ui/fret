@@ -1,4 +1,4 @@
-// fret-story {"schema": 1, "title": "Combat and RPG overlays", "symbols": ["CastBar", "AuraStrip", "PromptLegend", "StatDiffCard", "TurnTimeline", "PartyFrame", "SubtitleOverlay", "PerfOverlay", "ToastQueue", "InventoryTransfer", "InventorySlotCard"], "viewport": [912, 860]}
+// fret-story {"schema": 1, "title": "Combat and RPG overlays", "symbols": ["CastBar", "AuraStrip", "PromptLegend", "StatDiffCard", "TurnTimeline", "PartyFrame", "SubtitleOverlay", "PerfOverlay", "ToastQueue", "InventoryTransfer", "InventorySlotCard", "hud::Hotbar"], "viewport": [912, 860]}
 @fret(1)
 @story("game.combat-and-rpg")
 
@@ -91,9 +91,9 @@ component InventoryShowcase() {
     let status = inventory_view?.status ?? ""
     let selected = inventory_view != null ? inventory_view?.selected : blade
     col(w: 100%, gap: 10dp) {
-        game::HudLabel(label: "Field inventory", heading: true, role: .heading)
+        game::HudLabel(label: "Field inventory", heading: true, role: .heading, heading_level: 2)
         flow(w: 100%, gap: 16dp, wrap: true, align_y: .start) {
-            col(w: clamp(0dp, 100%, 340dp), gap: 8dp) {
+            col(w: clamp(0dp, 100%, max(340dp, 20rem)), gap: 8dp) {
                 hud::InventoryTransfer(
                     key: "field-inventory",
                     cell_views: cells,
@@ -101,8 +101,8 @@ component InventoryShowcase() {
                     preview_target: inventory_view?.target,
                     w: 100%,
                     gap: 4dp,
-                    cell_width: clamp(0dp, 18%, 64dp),
-                    cell_height: 52dp,
+                    cell_width: clamp(0dp, 18%, max(64dp, 4rem)),
+                    cell_height: max(52dp, 1.5rem + 20dp),
                     direction: .ltr,
                 ) {
                     on pickup(cell) => emit inventory_pickup(cell)
@@ -180,6 +180,17 @@ component InventoryShowcase() {
 }
 
 export component Story() {
+    Encounter()
+        @theme(
+            apply: [
+                $env.prefers_high_contrast ? game::hud_high_contrast : game::hud_parchment_rpg,
+                $env.prefers_high_contrast ? hud::accessible : hud::parchment,
+            ],
+        )
+}
+
+component Encounter() {
+    state ability: RowKey = 21u64
     scroll_view &story_viewport(
         key: "combat-and-rpg-scroll",
         w: 100%,
@@ -190,7 +201,13 @@ export component Story() {
     ) {
         col(w: 100%, h: clamp(100%, .fit, .unbounded), gap: 16dp, pad: 20dp) {
             flow(wrap: true, w: 100%, align_x: .space_between, align_y: .center, gap: 12dp) {
-                game::HudLabel(label: "The relay encounter", heading: true, role: .heading)
+                game::HudLabel(
+                    label: "The relay encounter",
+                    heading: true,
+                    role: .heading,
+                    heading_level: 1,
+                    w: clamp(0dp, .fit, 100%),
+                )
                 game::PerfOverlay(fps: 120.0, frame_ms: 8.3, draw_calls: 28, memory_mib: 312.4)
             }
             InventoryShowcase()
@@ -251,6 +268,18 @@ export component Story() {
                     )
                 }
                 col(w: clamp(310dp, 1fr, .unbounded), gap: 12dp) {
+                    hud::Hotbar(
+                        slots: [
+                            { id: 21u64, label: "Arc", binding: "1" },
+                            { id: 22u64, label: "Ward", binding: "2" },
+                            { id: 23u64, label: "Heal", binding: "3" },
+                        ],
+                        w: .fill,
+                        cue: .Click,
+                        current: ability,
+                    ) {
+                        on activate(id) => set ability = id
+                    }
                     game::ToastQueue(
                         w: 100%,
                         notifications: [

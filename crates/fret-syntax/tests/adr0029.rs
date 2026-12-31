@@ -753,6 +753,19 @@ fn standalone_export_slot_keeps_its_deprecation_suffix() {
         assert_eq!(suffixes[0].syntax().text(), "@deprecated(note: \"old\")");
         assert_eq!(body.exported_events().count(), 1);
     }
+    let named = valid(
+        "@fret(1)\ncomponent A() { Child() { export slot error\nexport slot title = heading @deprecated(note: \"old\") } }",
+    );
+    let body = &nodes::<ast::NodeBody>(&named)[0];
+    let slots: Vec<_> = body.exported_slots().collect();
+    assert_eq!(slots.len(), 2);
+    assert!(!slots[0].is_default());
+    assert_eq!(slots[0].name().unwrap().syntax().text(), "error");
+    assert_eq!(slots[0].inner_slot().unwrap().syntax().text(), "error");
+    assert!(!slots[1].is_default());
+    assert_eq!(slots[1].name().unwrap().syntax().text(), "title");
+    assert_eq!(slots[1].inner_slot().unwrap().syntax().text(), "heading");
+    assert_eq!(slots[1].deprecations().count(), 1);
 }
 
 #[test]

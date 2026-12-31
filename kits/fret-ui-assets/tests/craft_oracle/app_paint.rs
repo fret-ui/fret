@@ -30,7 +30,7 @@ export component Scene() {
         frame(key: "choice-fill", size: 1dp, bg: $AppTokens.accent.selection)
         frame(key: "choice-pressed", size: 1dp, bg: $AppTokens.accent.selection_active)
         frame(key: "choice-edge", size: 1dp, bg: $AppTokens.accent.selection_mark)
-        frame(key: "tile-fill", size: 1dp, bg: $AppTokens.accent.selection_subtle)
+        frame(key: "tile-fill", size: 1dp, bg: $AppTokens.contrast.high ? $AppTokens.accent.selection_subtle : mix_color($AppTokens.accent.selection_subtle, $AppTokens.surface.pressed, 0.8))
         frame(key: "drop-edge", size: 1dp, bg: $AppTokens.status.info)
     }
 }

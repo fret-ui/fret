@@ -74,8 +74,8 @@ role = "app"
 entry = "preview.fret"
 
 [dependencies]
-"@fret_ui/app" = "1.0.0"
-"@fret_ui/icons" = "1.0.0"
+"@fret_ui/app" = "0.1.0"
+"@fret_ui/icons" = "0.1.0"
 ```
 
 Define explicit `@theme(apply: light)`, `@theme(apply: dark)`, and `@theme(apply: high_contrast)` entrypoints (`PreviewLight`, `PreviewDark`, `PreviewHighContrast`) in `preview.fret` (note `--theme dark` sets `$env.color_scheme` and does not implicitly override an un-themed root!), then invoke:

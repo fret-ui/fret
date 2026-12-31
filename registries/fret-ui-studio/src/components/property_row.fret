@@ -87,12 +87,12 @@ export component PropertyGroup(
             w: 1fr,
             pad_start: $StudioTokens.space.sm,
             pad_end: $StudioTokens.space.sm,
-            bg: $StudioTokens.surface.section,
+            bg: .transparent,
             font_weight: 600,
             line_height: $StudioTokens.font.leading_snug,
             letter_spacing: $StudioTokens.font.tracking_tight,
             truncate: true,
-            color: $StudioTokens.text.primary,
+            color: $StudioTokens.text.secondary,
         ) as export part group_label: Skin<Paint, Typography>
         slot
     }
@@ -283,7 +283,7 @@ export component PropertyRow(
                     h: action_extent - $StudioTokens.space.sm,
                     w: .fit,
                     gap: $StudioTokens.space.sm,
-                    hit: show_actions ? .passthrough : .none,
+                    hit: .passthrough,
                     opacity: show_actions ? 1.0 : 0.0,
                 ) @visual_from(&property, .hover, .focused, .selected, .active) {
                     when channels == 3 { anchor: .top_end }
@@ -294,8 +294,7 @@ export component PropertyRow(
                         when large_text && container.w < 380dp { anchor: .top_end }
                     }
                     when .hover || .focused || .selected || .active || scope::property_row.focus_within {
-                        opacity: 1.0;
-                        hit: .passthrough
+                        opacity: 1.0
                     }
                     if read_only {
                         if can_copy {
@@ -480,43 +479,5 @@ export component ColorField(
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
             )
         }
-    }
-}
-
-export component AssetReferenceField(
-    label: String = t("fret-ui-studio-asset"),
-    reference: String = "",
-    placeholder: String = t("fret-ui-studio-choose-asset"),
-    disabled: Bool = false,
-    reason: String = "",
-    ...root: Props<Layout, Paint, A11y>,
-) wraps headless::Button {
-    event activate()
-
-    let caption = reference == "" ? placeholder : reference
-
-    row(
-        w: 1fr,
-        align_y: .center,
-        skin: StudioButtonSkin,
-        ...root,
-        disabled: disabled,
-        a11y_label: f"{label}: {caption}",
-        a11y_description: reason,
-    ) as export part picker: Skin<Paint> {
-        on press => emit self::activate()
-        Icon(
-            glyph: $Icons.folder,
-            size: $StudioTokens.control.icon_size,
-            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
-            a11y: .decorative,
-        )
-        text(
-            caption,
-            w: 1fr,
-            truncate: .middle,
-            direction: .ltr,
-            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-        ) as export part caption: Skin<Paint, Typography>
     }
 }

@@ -3,13 +3,50 @@ import { Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioDensityTokens } from "../themes/density.fret"
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
 import { StudioCanvas } from "./canvas_editors.fret"
 
 import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
 
+import { StudioTrackStateSkin } from "./timeline_editor_tracks.fret"
+
 export enum DopesheetViewMode { DopeSheet, Curves, Split }
+
+export skin StudioDopesheetToolbarSkin(bottom: Bool = false) {
+    bg: $StudioTokens.surface.section
+    border_bottom_width: bottom ? 0px : $StudioTokens.border.divider_width
+    border_bottom_color: $StudioTokens.border.separator
+    border_top_width: bottom ? $StudioTokens.border.divider_width : 0px
+    border_top_color: $StudioTokens.border.separator
+    when .high_contrast {
+        border_bottom_color: $StudioTokens.border.strong
+        border_top_color: $StudioTokens.border.strong
+    }
+}
+
+export skin StudioDopesheetModeSkin {
+    ...StudioSelectionSkin
+    bg: $StudioTokens.surface.control
+    bg_clip: .padding_box
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.subtle }
+    radius: 0dp
+    corner_smoothing: $StudioTokens.radius.smoothing
+    when .first_item { radius_start: $StudioTokens.radius.md }
+    when .last_item { radius_end: $StudioTokens.radius.md }
+    when !.first_item { border_start_width: 0px }
+    when .hover && !.checked && !.selected { z_index: 1 }
+    when .focus_visible { z_index: 10 }
+    when .disabled && .focus_visible { z_index: 10 }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+export skin StudioDopesheetTrackHeaderSkin(selected: Bool = false, group: Bool = false) {
+    ...StudioTrackStateSkin(selected: selected, group: group)
+}
 
 export type DopesheetTrackRow = TrackProjection
 
@@ -45,6 +82,49 @@ struct SelectedKeyProjection {
     tangent_mode: String? = null
 }
 
+skin SheetActionButtonSkin(active: Bool = false) {
+    ...StudioSelectionSkin(selected: active)
+    bg: active ? $StudioTokens.accent.subtle : $StudioTokens.surface.control
+    bg_clip: .padding_box
+    border: {
+        width: $StudioTokens.border.control_width,
+        color: active ? $StudioTokens.accent.primary : $StudioTokens.border.subtle,
+    }
+    radius: $StudioTokens.radius.sm
+    corner_smoothing: $StudioTokens.radius.smoothing
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+skin SheetChannelButtonSkin(active: Bool = false) {
+    h: clamp(max($StudioDensityTokens.density.row, $StudioTokens.font.size_md * 1.4), .fit, 64dp)
+    pad_x: $StudioTokens.space.sm
+    gap: $StudioTokens.space.sm
+    radius: $StudioTokens.radius.xs
+    bg: .transparent
+    color: active ? $StudioTokens.accent.text : $StudioTokens.text.primary
+    cursor: .default
+    when .pressed { bg: $StudioTokens.surface.pressed }
+    else when .hover && !active { bg: $StudioTokens.surface.hover }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .disabled { color: $StudioTokens.text.disabled }
+    when .disabled && .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+}
+
 component SheetButton(
     label: String,
     active: Bool = false,
@@ -56,22 +136,24 @@ component SheetButton(
     event activate()
     row(
         key: key,
-        skin: StudioSelectionSkin(selected: active),
+        skin: [
+            channel ? SheetChannelButtonSkin(active: active) : null,
+            !channel ? SheetActionButtonSkin(active: active) : null,
+        ],
         align_y: .center,
         ...root,
         disabled: disabled,
         a11y_label: label,
         aria_pressed: channel ? active : null,
     ) @wire(headless::Button::Trigger) {
-        when active { border_color: $StudioTokens.accent.primary }
         when channel && container.w < 380dp { w: 92dp }
         on press => emit self::activate()
         text(
             label,
             max_lines: 1,
-            truncate: true,
+            truncate: channel ? .middle : .ellipsis,
             color: disabled ? $StudioTokens.text.disabled : active ? $StudioTokens.accent.text : $StudioTokens.text.primary,
-            line_height: channel ? 1.0x : $StudioTokens.font.line_height,
+            line_height: channel ? $StudioTokens.font.leading_none : $StudioTokens.font.line_height,
         )
     }
 }
@@ -81,11 +163,16 @@ component SheetToggle(label: String, inout checked: Bool = state(false), disable
     row(
         w: .fit,
         skin: StudioSelectionSkin(selected: checked),
+        bg_clip: .padding_box,
         align_y: .center,
         value <=>? checked,
         disabled: disabled,
         a11y_label: label,
     ) @wire(headless::Toggle::Trigger) {
+        when .high_contrast {
+            bg_clip: .border_box
+            border_color: $StudioTokens.border.strong
+        }
         on change(next) => emit self::change(next)
         text(
             label,
@@ -101,12 +188,13 @@ component SheetModes(inout mode: String = state("Dope Sheet"), disabled: Bool = 
     flow(
         w: .fit,
         wrap: true,
+        gap: 0dp,
         a11y_label: t("fret-ui-studio-timeline-view"),
         value <=>? mode,
         disabled: disabled,
         orientation: .horizontal,
-    ) {
-        when container.w < 380dp { w: 100% }
+    ) @item_group {
+        when container.w < 380dp { w: 100%; gap: $StudioTokens.space.xs }
         for choice in sheet_modes key choice {
             let caption = choice == "Dope Sheet" ? t("fret-ui-studio-dope-sheet") : choice == "Curves" ? t(
                 "fret-ui-studio-curves",
@@ -114,10 +202,15 @@ component SheetModes(inout mode: String = state("Dope Sheet"), disabled: Bool = 
             row(
                 w: .fit,
                 align_y: .center,
-                skin: StudioSelectionSkin,
+                skin: StudioDopesheetModeSkin,
+                pad_x: $StudioTokens.space.md,
                 item_key: choice,
                 a11y_label: caption,
             ) @wire(headless::RadioGroup::Item) {
+                when container.w < 380dp {
+                    radius: $StudioTokens.radius.sm
+                    border_start_width: $StudioTokens.border.control_width
+                }
                 text(
                     caption,
                     color: choice == mode ? $StudioTokens.accent.text : $StudioTokens.text.primary,
@@ -176,15 +269,17 @@ export component DopesheetEditor(
         bg: $StudioTokens.surface.panel,
         color: $StudioTokens.text.primary,
         text_style: $StudioTokens.font.body,
+        border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.separator },
         overflow: .clip,
         ...root,
     ) @container(axis: .inline) as export part editor: Skin<Paint> {
+        when .high_contrast { border_color: $StudioTokens.border.strong }
         scroll_view(
             w: 1fr,
             h: bar_height,
             axis: .y,
             overscroll: .contain,
-            bg: $StudioTokens.surface.section,
+            skin: StudioDopesheetToolbarSkin(bottom: false),
         ) as export part transport: Skin<Paint> {
             when container.w < 800dp { h: max(64dp, 2rem + 12dp) }
             flow(
@@ -209,6 +304,7 @@ export component DopesheetEditor(
                     key: "ds_clock",
                     pad_x: $StudioTokens.space.sm,
                     font_family: $StudioTokens.font.mono,
+                    line_height: $StudioTokens.font.leading_snug,
                     font_numeric: .tabular,
                     direction: .ltr,
                     color: $StudioTokens.accent.text,
@@ -283,7 +379,11 @@ export component DopesheetEditor(
                         next == "Dope Sheet" ? .DopeSheet : next == "Curves" ? .Curves : .Split,
                     )
                 }
-                slot actions
+                if has_slot(actions) {
+                    row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
+                        slot actions
+                    }
+                }
             }
         }
         row(w: 1fr, h: 1fr) {
@@ -300,12 +400,15 @@ export component DopesheetEditor(
                     h: ruler_height,
                     align_y: .center,
                     pad_start: $StudioTokens.space.md,
-                    bg: $StudioTokens.surface.control,
+                    bg: $StudioTokens.surface.section,
+                    border_bottom_width: $StudioTokens.border.divider_width,
+                    border_bottom_color: $StudioTokens.border.separator,
                     overflow: .clip,
                 ) {
                     text(
                         t("fret-ui-studio-channels"),
                         w: 1fr,
+                        font_weight: 600,
                         truncate: true,
                         max_lines: 1,
                         color: $StudioTokens.text.secondary,
@@ -314,11 +417,16 @@ export component DopesheetEditor(
                 scroll_view(
                     key: "ds_headers",
                     w: 1fr,
-                    h: sheet_height,
+                    h: clamp(0dp, sheet_height, 100% - ruler_height),
                     axis: .x,
                     a11y_label: t("fret-ui-studio-animation-tracks"),
                 ) {
-                    stack(w: track_width, h: 1fr, overflow: .clip) {
+                    let row_action_size = studio_target($env.pointer_coarse, 22dp)
+                    stack(
+                        w: max(100%, track_width - $StudioTokens.border.divider_width),
+                        h: 1fr,
+                        overflow: .clip,
+                    ) {
                         for track, index in tracks key track.id {
                             let minimum = max(
                                 $StudioDensityTokens.density.row,
@@ -335,17 +443,17 @@ export component DopesheetEditor(
                                 h: extent,
                                 overflow: .clip,
                                 align_y: .center,
-                                pad_start: min(24dp, track.depth * 8dp),
-                                bg: track.selected ? $StudioTokens.accent.subtle : $StudioTokens.surface.panel,
-                                border_start: {
-                                    width: 2px,
-                                    color: track.selected ? $StudioTokens.accent.text : #0000,
-                                },
+                                pad_start: $StudioTokens.space.sm + min(24dp, track.depth * 8dp),
+                                skin: StudioDopesheetTrackHeaderSkin(
+                                    selected: track.selected,
+                                    group: track.kind == "group",
+                                ),
                             ) {
                                 if track.kind == "group" {
                                     IconButton(
+                                        size: row_action_size,
                                         border_width: 0dp,
-                                        bg: #0000,
+                                        bg: .transparent,
                                         label: track.expanded ? t(
                                             "fret-ui-studio-collapse-label",
                                             args: { label: track.name },
@@ -371,8 +479,9 @@ export component DopesheetEditor(
                                     on activate => emit self::select_track(track.id)
                                 }
                                 IconButton(
+                                    size: row_action_size,
                                     border_width: 0dp,
-                                    bg: #0000,
+                                    bg: .transparent,
                                     label: track.muted ? t(
                                         "fret-ui-studio-unmute-label",
                                         args: { label: track.name },
@@ -384,8 +493,9 @@ export component DopesheetEditor(
                                     on activate => emit self::toggle_mute(track.id)
                                 }
                                 IconButton(
+                                    size: row_action_size,
                                     border_width: 0dp,
-                                    bg: #0000,
+                                    bg: .transparent,
                                     label: track.locked ? t(
                                         "fret-ui-studio-unlock-label",
                                         args: { label: track.name },
@@ -396,8 +506,9 @@ export component DopesheetEditor(
                                     on activate => emit self::toggle_lock(track.id)
                                 }
                                 IconButton(
+                                    size: row_action_size,
                                     border_width: 0dp,
-                                    bg: #0000,
+                                    bg: .transparent,
                                     label: t(
                                         "fret-ui-studio-hide-label",
                                         args: { label: track.name },
@@ -438,7 +549,7 @@ export component DopesheetEditor(
             h: bar_height,
             axis: .y,
             overscroll: .contain,
-            bg: $StudioTokens.surface.section,
+            skin: StudioDopesheetToolbarSkin(bottom: true),
         ) as export part inspector: Skin<Paint> {
             when container.w < 680dp { h: max(64dp, 2.5rem + 8dp) }
             flow(
@@ -450,14 +561,18 @@ export component DopesheetEditor(
                 gap: $StudioTokens.space.sm,
                 pad_x: $StudioTokens.space.md,
             ) {
-                when container.w < 240dp {
+                when container.w < 300dp {
                     font_size: $StudioTokens.font.size_sm
-                    line_height: 1.125x
-                    gap_x: $StudioTokens.space.lg
+                    line_height: $StudioTokens.font.leading_snug
+                    gap_x: $StudioTokens.space.md
+                    gap_y: $StudioTokens.space.xs
                     pad_x: $StudioTokens.space.sm
+                    pad_y: $StudioTokens.space.xs
                 }
                 text(
                     t("fret-ui-studio-selection", args: { count: selection_count }),
+                    direction: .ltr,
+                    font_numeric: .tabular,
                     color: $StudioTokens.text.secondary,
                 )
                 if let item = selected_key {

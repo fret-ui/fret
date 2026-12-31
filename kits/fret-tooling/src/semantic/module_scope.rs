@@ -715,6 +715,7 @@ impl DocumentIndex {
             match slot.kind() {
                 K::Slot => ast::Slot::cast(slot.clone())?.key(),
                 K::SlotDelegation => ast::SlotDelegation::cast(slot.clone())?.outer_name(),
+                K::ExportSlot => ast::ExportSlot::cast(slot.clone())?.name(),
                 _ => None,
             }
             .and_then(|key| key.identifier().map(|token| token.text().to_owned()))
@@ -723,10 +724,9 @@ impl DocumentIndex {
         let mut outlets = Vec::new();
         let mut members = Vec::new();
         let mut contract = None;
-        for outlet in component
-            .descendants()
-            .filter(|n| matches!(n.kind(), K::Slot | K::SlotDelegation) && key(n) == name)
-        {
+        for outlet in component.descendants().filter(|n| {
+            matches!(n.kind(), K::Slot | K::SlotDelegation | K::ExportSlot) && key(n) == name
+        }) {
             let range = bytes(outlet.range());
             let branches = std::iter::successors(outlet.parent(), |p| p.parent())
                 .filter(|p| matches!(p.kind(), K::IfNode | K::MatchNode))

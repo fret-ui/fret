@@ -7,18 +7,33 @@ import "@fret_ui/app" as app
 export import "./support/themes/index.fret"
 
 export component Story() {
+    scroll_view(
+        w: 100%,
+        h: 100vh,
+        axis: .y,
+        bg: $app::AppTokens.surface.base,
+        a11y_label: "Surfaces and feedback",
+    ) {
+        FeedbackSamples()
+    }
+}
+
+component FeedbackSamples() {
     state page: Int = 1
     col(
         w: 100%,
-        h: clamp(100vh, .fit, .unbounded),
+        h: .fit,
         pad: 20dp,
         gap: 12dp,
         bg: $app::AppTokens.surface.base,
         color: $app::AppTokens.text.primary,
         text_style: $app::AppTokens.font.body,
     ) {
-        app::Breadcrumb(items: [{ id: 1u64, label: "Projects" }, { id: 2u64, label: "Atlas" }])
-        row(align_y: .center, gap: 8dp) {
+        app::Breadcrumb(
+            wrap: false,
+            items: [{ id: 1u64, label: "Projects" }, { id: 2u64, label: "Atlas" }],
+        )
+        flow(dir: .row, wrap: true, w: 100%, align_y: .center, gap: 8dp) {
             app::Avatar(label: "Ada Lovelace", initials: "AL")
             app::Tag(label: "Draft") {
                 fill dismiss {
@@ -52,6 +67,7 @@ export component Story() {
             label: "Drag and drop workspace assets here, or browse",
             hint: "Supports .toml, .json, .png, up to 200 MB",
             show_browse: true,
+            file_names: ["Atlas/exports/marketing/homepage/hero-landscape-retina.png"],
         )
         app::Progress(value: 68.0, label: "Compiling assets")
         app::ProgressRoot(value: 45.0, label: "Uploading archive") {
@@ -73,7 +89,22 @@ export component Story() {
             app::SparkBar(value: 65.0, label: "Render pipeline", tone: .Accent)
             app::SparkBar(value: 85.0, label: "GPU allocator", tone: .Warning)
         }
-        app::MetricTile(label: "Monthly payment", value: "USD 2038", detail: "30-year fixed")
+        app::CardFrame() {
+            grid(w: 100%, cols: [1fr, 1fr], gap: 12dp) {
+                app::MetricTile(
+                    label: "Monthly payment",
+                    value: "USD 2038",
+                    compact: true,
+                    embedded: true,
+                )
+                app::MetricTile(
+                    label: "Loan term",
+                    value: "30 years",
+                    compact: true,
+                    embedded: true,
+                )
+            }
+        }
         app::ComparisonRow(label: "Austin", primary: "$425,000", secondary: "USD 2038")
         app::Skeleton()
         app::ScrollArea(h: 176dp) {

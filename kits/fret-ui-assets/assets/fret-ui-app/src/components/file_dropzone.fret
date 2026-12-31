@@ -75,11 +75,11 @@ export skin FileDropzoneSkin(invalid: Bool = false) {
 }
 
 export skin FileDropzoneIconSkin {
-    size: 2.5rem
+    size: 2rem
     margin_bottom: $AppTokens.space.xs
     radius: radii::radius_lg()
     corner_smoothing: radii::radius_smoothing()
-    bg: $AppTokens.surface.elevated
+    bg: $AppTokens.surface.muted_subtle
     border: { width: 1px, color: .transparent }
     when .high_contrast { border_color: $AppTokens.border.strong }
 }
@@ -112,6 +112,7 @@ export component FileDropzone(
     error: String = "",
     show_icon: Bool = true,
     show_browse: Bool = false,
+    file_names: List<String> = [],
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event browse()
@@ -143,7 +144,7 @@ export component FileDropzone(
             col(w: 100%, align_x: .center, gap: 0.5rem, hit: .none) {
                 if show_icon {
                     stack(skin: FileDropzoneIconSkin, a11y: .decorative) {
-                        Icon(glyph: $Icons.folder_open, size: 1.25rem, anchor: .center)
+                        Icon(glyph: $Icons.folder_open, size: 1rem, anchor: .center)
                             as export part icon: Skin<Paint>
                     }
                 }
@@ -191,9 +192,20 @@ export component FileDropzone(
                 selectable: true,
             ) as export part error: Skin<Paint, Typography>
         }
-        if has_slot(files) {
-            col(role: .list, gap: $AppTokens.space.xs) as export part files: Skin<Paint> {
-                slot files
+        if has_slot(files) || len(file_names) > 0 {
+            col(w: 100%, role: .list, gap: $AppTokens.space.xs) as export part files: Skin<Paint> {
+                slot files {
+                    for name, index in file_names key f"{name}#{index}" {
+                        text(
+                            name,
+                            w: 100%,
+                            role: .listitem,
+                            direction: .ltr,
+                            truncate: .middle,
+                            selectable: true,
+                        )
+                    }
+                }
             }
         }
     }

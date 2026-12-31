@@ -247,7 +247,12 @@ component TableResizeHandle<K>(column_key: K?) {
             hit: .none,
             a11y: .decorative,
         ) {
-            when .high_contrast { bg: $AppTokens.border.default }
+            when .high_contrast {
+                w: 2dp
+                bg: $AppTokens.border.default
+                when &resize_divider.hover { bg: $AppTokens.border.strong }
+                when &resize_divider.pressed { bg: $AppTokens.border.focus }
+            }
             when &resize_divider.hover {
                 w: 2dp
                 h: 20dp

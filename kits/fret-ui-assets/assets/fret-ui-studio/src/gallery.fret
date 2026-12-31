@@ -524,6 +524,8 @@ export component Gallery(
                                     }
                                 }
                                 PreviewInspector(
+                                    mesh_label: t("fret-ui-studio-preview-mesh"),
+                                    source_label: t("fret-ui-studio-source-mesh"),
                                     inventory: preview_inventory,
                                     windowed: preview_matches != null,
                                     empty: preview_matches != null ? len(preview_matches ?? []) == 0 : null,

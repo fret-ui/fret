@@ -558,6 +558,7 @@ export(package) component MenuFlyout(
             h: clamp(0dp, .fit, 296dp),
             axis: .y,
             overscroll: .contain,
+            typography_boundary: .reset,
             skin: StudioMenuSurfaceSkin,
             a11y_label: item.label,
         )
@@ -811,6 +812,7 @@ export component ContextMenu(
             focusable: false,
             w: clamp(min(176dp, 100vw), .fit, min(320dp, 100vw)),
             h: clamp(0dp, .fit, 296dp),
+            typography_boundary: .reset,
             skin: StudioMenuSurfaceSkin,
             a11y_label: label,
         )

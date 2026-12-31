@@ -22,6 +22,7 @@ export component ThreatRing(
         role: .group,
         a11y_label: label,
         ...root,
+        direction: .ltr,
     ) as export part root: Skin<Paint> {
         if show_guide {
             frame(
@@ -29,6 +30,7 @@ export component ThreatRing(
                 anchor: .center,
                 border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
                 radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.round_radius,
+                corner_smoothing: 0.0,
                 a11y: .decorative,
             ) as export part guide: Skin<Paint>
         }
@@ -46,8 +48,14 @@ export component ThreatRing(
                 text(
                     "▲",
                     font_size: $GameTokens.font_size.threat * $GameViewportTokens.scale,
+                    line_height: $GameTokens.leading_none,
                     anchor: .top,
+                    direction: .ltr,
                     color: $GameTokens.signal.danger,
+                    text_outline: {
+                        width: $GameTokens.high_contrast ? 2px : 1.5px,
+                        color: $GameTokens.halo,
+                    },
                     a11y: .decorative,
                 )
             }
