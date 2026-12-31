@@ -397,6 +397,9 @@ pub(super) fn unacquired_gpu_redraw_skips_admission_until_texture_is_ready(
     let log = Arc::new(Mutex::new(RecordingProfiler::default()));
     session.set_profiler(Some(Box::new(Shared(Arc::clone(&log)))));
     let mut driver = Driver::open_native_test_window(session, (), events, proxy);
+    let size = driver.session.windows[&PRIMARY].window.surface_size();
+    driver.native_test_event(events, PRIMARY, WindowEvent::SurfaceResized(size));
+    driver.native_test_event(events, PRIMARY, WindowEvent::SurfaceResized(size));
     assert!(log.lock().unwrap().events().is_empty());
     let before_acquires = driver.session.windows[&PRIMARY].gpu_acquires;
     driver
@@ -430,6 +433,16 @@ pub(super) fn unacquired_gpu_redraw_skips_admission_until_texture_is_ready(
         log.lock().unwrap().events()
     );
     assert!(driver.session.windows[&PRIMARY].frame.is_none());
+    assert_eq!(
+        driver
+            .session
+            .rendering
+            .gpu
+            .as_ref()
+            .unwrap()
+            .window_submissions(),
+        0
+    );
     assert!(
         driver
             .session
@@ -448,6 +461,19 @@ pub(super) fn unacquired_gpu_redraw_skips_admission_until_texture_is_ready(
         .reset();
     driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
     assert!(driver.session.windows[&PRIMARY].frame.is_some());
+    assert_eq!(
+        driver
+            .session
+            .rendering
+            .gpu
+            .as_ref()
+            .unwrap()
+            .window_submissions(),
+        1
+    );
+    let ui = driver.session.surface(SURFACE).unwrap();
+    let expected = driver.session.windows[&PRIMARY].frame_input(ui, 0.0);
+    assert_eq!(ui.tree.surface_mapping(root), expected.mapping());
     let recorded = log.lock().unwrap();
     let (pairs, remainder) = recorded.events().as_chunks::<2>();
     assert!(remainder.is_empty());
@@ -461,10 +487,7 @@ pub(super) fn unacquired_gpu_redraw_skips_admission_until_texture_is_ready(
             _ => panic!("unbalanced spans: {recorded:?}"),
         })
         .collect();
-    assert_eq!(
-        spans,
-        [Flush, Layout, Prepare, Layout, Extract, Prepare, Record]
-    );
+    assert_eq!(spans, [Flush, Prepare, Layout, Extract, Prepare, Record]);
 }
 
 #[cfg(all(feature = "backend-wgpu", feature = "external-driver"))]

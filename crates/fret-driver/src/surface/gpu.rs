@@ -326,6 +326,7 @@ impl GpuRequirements {
         &self,
         backend: wgpu::Backend,
         adapter_limits: &wgpu::Limits,
+        available: wgpu::Features,
     ) -> wgpu::DeviceDescriptor<'static> {
         let mut limits = self.limits.clone().or_worse_values_from(adapter_limits);
         if backend == wgpu::Backend::Dx12 {
@@ -334,7 +335,8 @@ impl GpuRequirements {
             limits.max_non_sampler_bindings = limits.max_non_sampler_bindings.min(65_536);
         }
         wgpu::DeviceDescriptor {
-            required_features: self.features,
+            // Allow the host to attach a device-local cache before the first prepare.
+            required_features: self.features | (available & wgpu::Features::PIPELINE_CACHE),
             required_limits: limits,
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
@@ -541,25 +543,38 @@ impl SharedGpuContext {
     ) -> Result<Self, GpuError> {
         #[cfg(target_os = "windows")]
         {
-            let mut adapters =
-                pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
-            adapters.sort_by_key(|adapter| {
-                let info = adapter.get_info();
-                let backend = match info.backend {
-                    wgpu::Backend::Dx12 => 0,
-                    wgpu::Backend::Vulkan => 1,
-                    _ => 2,
-                };
-                (is_software_adapter(&info), backend)
-            });
+            // Probe each backend at most once, stopping at the first usable device.
+            // Hardware on any backend still takes precedence over software DX12.
+            let mut software = Vec::new();
             let mut error = gpu_error("no compatible graphics adapter");
-            for adapter in adapters {
-                if (prefer_hardware && is_software_adapter(&adapter.get_info()))
-                    || surface.is_some_and(|surface| !adapter.is_surface_supported(surface))
-                {
+            use wgpu::Backends;
+            for backends in [
+                Backends::DX12,
+                Backends::VULKAN,
+                Backends::all() - (Backends::DX12 | Backends::VULKAN),
+            ] {
+                for adapter in pollster::block_on(instance.enumerate_adapters(backends)) {
+                    let info = adapter.get_info();
+                    if is_software_adapter(&info) {
+                        if !prefer_hardware {
+                            software.push((adapter, info.backend));
+                        }
+                        continue;
+                    }
+                    if surface.is_some_and(|surface| !adapter.is_surface_supported(surface)) {
+                        continue;
+                    }
+                    match Self::request_device(adapter, info.backend, requirements) {
+                        Ok(gpu) => return Ok(gpu),
+                        Err(failed) => error = failed,
+                    }
+                }
+            }
+            for (adapter, backend) in software {
+                if surface.is_some_and(|surface| !adapter.is_surface_supported(surface)) {
                     continue;
                 }
-                match Self::request_device(adapter, requirements) {
+                match Self::request_device(adapter, backend, requirements) {
                     Ok(gpu) => return Ok(gpu),
                     Err(failed) => error = failed,
                 }
@@ -579,19 +594,21 @@ impl SharedGpuContext {
                     ..Default::default()
                 }))
                 .map_err(gpu_error)?;
-            if prefer_hardware && is_software_adapter(&adapter.get_info()) {
+            let info = adapter.get_info();
+            if prefer_hardware && is_software_adapter(&info) {
                 return Err(gpu_error("no compatible hardware adapter"));
             }
-            Self::request_device(adapter, requirements)
+            Self::request_device(adapter, info.backend, requirements)
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn request_device(
         adapter: wgpu::Adapter,
+        backend: wgpu::Backend,
         requirements: &GpuRequirements,
     ) -> Result<Self, GpuError> {
-        let descriptor = requirements.descriptor(adapter.get_info().backend, &adapter.limits());
+        let descriptor = requirements.descriptor(backend, &adapter.limits(), adapter.features());
         let (device, queue) =
             pollster::block_on(adapter.request_device(&descriptor)).map_err(gpu_error)?;
         let errors = Arc::new(DeviceErrorState::default());
@@ -655,12 +672,20 @@ fn is_software_adapter(info: &wgpu::AdapterInfo) -> bool {
 #[test]
 fn standalone_device_caps_the_dx12_heap_only() {
     let requirements = GpuRequirements::default();
-    let dx12 = requirements.descriptor(wgpu::Backend::Dx12, &wgpu::Limits::defaults());
+    let dx12 = requirements.descriptor(
+        wgpu::Backend::Dx12,
+        &wgpu::Limits::defaults(),
+        wgpu::Features::empty(),
+    );
     assert_eq!(dx12.required_limits.max_non_sampler_bindings, 65_536);
     assert!(matches!(dx12.memory_hints, wgpu::MemoryHints::MemoryUsage));
     assert_eq!(
         requirements
-            .descriptor(wgpu::Backend::Vulkan, &wgpu::Limits::defaults())
+            .descriptor(
+                wgpu::Backend::Vulkan,
+                &wgpu::Limits::defaults(),
+                wgpu::Features::empty()
+            )
             .required_limits,
         requirements.limits
     );
@@ -676,8 +701,24 @@ fn standalone_device_clamps_mobile_limits_before_request() {
         min_uniform_buffer_offset_alignment: 512,
         ..Default::default()
     };
-    let descriptor = GpuRequirements::default().descriptor(wgpu::Backend::Vulkan, &cap);
+    let descriptor =
+        GpuRequirements::default().descriptor(wgpu::Backend::Vulkan, &cap, wgpu::Features::empty());
     assert_eq!(descriptor.required_limits, cap);
+}
+
+#[test]
+fn standalone_device_requests_only_supported_pipeline_caching() {
+    use wgpu::Features;
+    let requirements = GpuRequirements {
+        features: Features::TIMESTAMP_QUERY,
+        ..Default::default()
+    };
+    for cache in [Features::empty(), Features::PIPELINE_CACHE] {
+        let available = requirements.features | Features::SHADER_F16 | cache;
+        let descriptor =
+            requirements.descriptor(wgpu::Backend::Vulkan, &wgpu::Limits::defaults(), available);
+        assert_eq!(descriptor.required_features, requirements.features | cache);
+    }
 }
 
 pub const GPU_RECOVERY_ATTEMPTS: u8 = 4;
