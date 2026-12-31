@@ -1,6 +1,6 @@
 # Plan 105: Complete OS Platform Isolation, Risk-Tiered SemVer Hardening & 100% Publishable Crate Docs
 
-Status: **In Progress (Wave 0 Complete → Wave 1 Launching)**
+Status: **Completed (Merged to `main`)**
 Base Commit: `main @ 7eb91f49b`
 Clean Room Policy: MIT / Apache-2.0 references & public engineering specs only (`#![forbid(unsafe_code)]` in `crates/`, `kits/`, and `platform/fret-platform-linux`; audited OS FFI strictly isolated in `platform/fret-platform-{macos,windows}` with `unsafe_op_in_unsafe_fn = "deny"`).
 
@@ -38,3 +38,20 @@ Clean Room Policy: MIT / Apache-2.0 references & public engineering specs only (
   - `3B`: Harden high-risk invariant/config/transaction seams in `crates/{fret-core,fret-data,fret-base}` (and `ParseLimits` in `fret-syntax`), migrating all consumers (`kits/`, `fuzz/`, `ffi/fret-ffi`, `bridges/fret-bevy`, `examples/settings-starter`, `benches/fret-bench`, `site/wasm-demos`, `tools/packaged_smoke`) and tightening `EXISTING_LITERAL_SEAMS`.
   - `3C`: Seal `tools/check_boundaries.py` ratchets (raw OS crate ban across all dep kinds of `fret-host`, `platform/*` concurrency hygiene + OS type leak check, metadata-driven 44/44 `missing_docs` ratchet) + `tools/test_check_boundaries.py` + `.github/workflows/ci.yml` rustdoc expansion + ADR-0026 sync.
 - **Wave 4 (Dual-Model Gemini + Codex Audit & Multi-OS Final Verification)**: Parallel Codex `audit` (`astra + high`, structured JSON) + Gemini `research` adversarial audit across `origin/main..HEAD`, close all confirmed P0/P1 + high-value P2 findings, verify macOS + Windows MSVC + Linux WSL + `wasm32` + `ffi` + `bridges/fret-bevy` + `fuzz` corpus → merge & push `main`.
+
+## Final Verified Outcomes
+
+- **Pillar 1 — Complete 3-OS Native Isolation (ADR-0026 Closed)**:
+  - Removed all 10 remaining raw OS dependencies (`objc2`, `objc2-app-kit`, `objc2-foundation`, `kqueue`, `winsafe`, `clipboard-win`, `windows-registry`, `wl-clipboard-rs`, `x11rb`, `zbus`) from `crates/fret-host/Cargo.toml` and `crates/fret-host/src/` (`rg` matches = `0`), preserving `unsafe_code = "forbid"` in `crates/`, `kits/`, and `platform/fret-platform-linux`.
+  - Synced all 3 lockfiles (`Cargo.lock`, `benches/fret-bench/Cargo.lock`, `examples/settings-starter/Cargo.lock`) and updated [ADR-0026](../adr/0026-platform-adapter-layer-and-windows-tsf-ime.md).
+  - Ratcheted `tools/check_boundaries.py`: unified `HOST_RAW_OS_DEPS` (13 raw OS crates including `windows-core` and `winsafe`) across all dependency kinds of `crates/fret-host`, added `check_platform_public_os_types` (including inherent `impl`, trait `impl`, `pub unsafe trait`, and `extern crate` aliases), and extended `check_host_concurrency_hygiene` to `platform/*/src`.
+- **Pillar 2 — Risk-Tiered SemVer Hardening (`EXISTING_LITERAL_SEAMS`: `634 → 531`, `-103`)**:
+  - Pruned 11 stale entries (`634 → 623`) with permanent `check_stale=True` rejection.
+  - Fixed real P1 OOB-slice panic in `kits/fret-game/src/materials.rs::MaterialUniforms` (`pub len: u8` privatized behind `empty()` / `try_from_slice()` with 0/16/48/64/65 B regression tests).
+  - Hardened all 41 active seams across `fret-host` (`9 → 0`), `fret-inspector` (`14 → 0`), `fret-driver` (`11 → 0`), `fret-a11y` (`5 → 0`), and `fret-game` (`MaterialUniforms`, `EmitterConfig`), plus 51 foundational security/transaction/mount/control seams across `fret-syntax` (1), `fret-core` (22), `fret-data` (18, including exhaustive `ParseLimits::intersect`, `MountOptions`, `CompiledBundleOptions`, `BundleHostBindings`), and `fret-base` (10), with zero `FIXED_RECORDS` (`117`) or `NON_DEFAULTABLE` (`2`) growth and zero bogus `Default`s.
+- **Pillar 3 — 100% Publishable Crate Docs (`44/44`) & CI Rustdoc Expansion**:
+  - Removed both `#[allow(missing_docs)]` exemptions in `crates/fret-data/src/lib.rs` and enabled `#![warn(missing_docs)]` across all 19 remaining publishable libraries (`44/44` total, zero production `allow`/`expect` exemptions).
+  - Added metadata-driven `check_publishable_missing_docs` ratchet in `tools/check_boundaries.py` (enforcing bare built-in `#![warn/deny/forbid(missing_docs)]`, catching production outer/inner/`impl` suppressions across all library target kinds) and expanded `.github/workflows/ci.yml` + `tools/verify.py` (`wasm32` `fret-host` compile + rustdoc, root/kits `--all-features` rustdoc, `editors/tree-sitter-fret` rustdoc, Windows/macOS native rustdoc).
+- **Wave 4 — Dual-Model Gemini + Codex Audit & 3-OS Verification**:
+  - Closed Gemini P0 (`crates/fret-host/src/browser/dom.rs` `wasm32` `SurroundingText` getter migration), all dual-model P1 boundary parser bypasses (`impl` / `pub unsafe trait` / `rustfmt::missing_docs` / `impl`-inner `#![allow]` / `skip_item` delimiter overrun), and high-value P2s (zero-alloc Windows `ModalRedraw` `Rc` callback + TLS `try_with` + double-panic drop guard, unconditional `PresentedFrame` `Box<FrameStats>` recycling, Windows/Linux clipboard MIME validation before mutation/interning, macOS `bounds.origin` & `kqueue` `EINTR` handling, `ParseLimits::intersect` & `BundleHostBindings` exhaustive destructuring, `edit_sessions.rs` uncloned `spilled()` check).
+  - Verified across macOS (Apple Silicon), Windows 11 MSVC (`fret-platform-windows` 17/17 Session-0-capable tests, `fret-host --lib` 522/522 + `modal_redraw`, full Clippy & `-D warnings` rustdoc), Linux (`Ubuntu-26.04` WSL: `fret-platform-linux` 26/26, `PortalCancelToken` linkage, full Clippy & `-D warnings` rustdoc), `wasm32-unknown-unknown` (`fret-host` + `site/wasm-demos`), `ffi/fret-ffi`, `bridges/fret-bevy`, `fuzz` corpus (`49/49`), and `195/195` Python boundary unit tests.

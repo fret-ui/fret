@@ -509,8 +509,8 @@ mod tests {
         provider.runner = Some(Arc::new(move |_, ticket| {
             let portal = lock_recover(ticket).portal.clone();
             started_tx.send(()).unwrap();
-            let result = pollster::block_on(portal.wait_cancelled());
-            done_tx.send(result).unwrap();
+            pollster::block_on(portal.wait_cancelled());
+            done_tx.send(()).unwrap();
             Outcome::Cancelled
         }));
         let mut service = FileDialogService::new(provider);
