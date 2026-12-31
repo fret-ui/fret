@@ -1977,6 +1977,15 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn first_reclaim_signal_without_a_wake_is_allocation_free() {
+        let reclaim = Reclaim::default();
+        let allocations = allocation_counter::measure(|| reclaim.signal());
+        assert!(reclaim.pending.load(Ordering::Acquire));
+        assert_eq!(allocations.count_total, 0, "{allocations:?}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn private_page_geometry_never_rounds_host_ceilings_up() {
         let (adapter, device, _) = crate::renderer::noop_device();
         let renderer = crate::WgpuUiRenderer::new(&device, &adapter).unwrap();

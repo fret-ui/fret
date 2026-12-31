@@ -1,7 +1,7 @@
 //! Device ownership, scheduling and aggregate residency of public glyphs.
 use super::*;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Mutex, MutexGuard, PoisonError, atomic::AtomicU64};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, atomic::AtomicU64};
 
 /// Priority for consuming the remaining shared frame allowance.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +65,9 @@ pub(super) struct Reclaim {
     pub over_budget: AtomicBool,
     // Shared with the cache so a prepare hit can check capacity without locking.
     pub(super) capacity_revision: AtomicU64,
-    wake: Mutex<Option<Wake>>,
+    // Some platforms allocate the native mutex on first lock. Leave it to
+    // callback registration so releasing pins needs no lock by default.
+    wake: OnceLock<Mutex<Option<Wake>>>,
 }
 impl fmt::Debug for Reclaim {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -76,12 +78,10 @@ impl fmt::Debug for Reclaim {
 }
 impl Reclaim {
     pub(super) fn signal(&self) {
-        if !self.pending.swap(true, Ordering::AcqRel) {
-            let wake = self
-                .wake
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
+        if !self.pending.swap(true, Ordering::AcqRel)
+            && let Some(slot) = self.wake.get()
+        {
+            let wake = slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
             if let Some(wake) = wake {
                 wake();
             }
@@ -164,13 +164,9 @@ impl SharedGlyphCache {
     }
     /// Receives one wake when a group of retired leases first becomes reclaimable.
     pub fn set_reclaim_wake(&self, wake: Option<Wake>) {
+        let slot = self.0.reclaim.wake.get_or_init(Mutex::default);
         let old = std::mem::replace(
-            &mut *self
-                .0
-                .reclaim
-                .wake
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
+            &mut *slot.lock().unwrap_or_else(PoisonError::into_inner),
             wake,
         );
         drop(old);
