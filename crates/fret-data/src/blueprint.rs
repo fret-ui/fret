@@ -44,6 +44,37 @@ impl ParseLimits {
         edit(&mut self);
         self
     }
+
+    /// Tightens each budget to the stricter of `self` and `other`.
+    pub const fn intersect(self, other: Self) -> Self {
+        let Self {
+            max_bytes,
+            max_depth,
+            max_errors,
+        } = self;
+        let Self {
+            max_bytes: other_bytes,
+            max_depth: other_depth,
+            max_errors: other_errors,
+        } = other;
+        Self {
+            max_bytes: if max_bytes < other_bytes {
+                max_bytes
+            } else {
+                other_bytes
+            },
+            max_depth: if max_depth < other_depth {
+                max_depth
+            } else {
+                other_depth
+            },
+            max_errors: if max_errors < other_errors {
+                max_errors
+            } else {
+                other_errors
+            },
+        }
+    }
 }
 
 #[cfg(not(feature = "source"))]

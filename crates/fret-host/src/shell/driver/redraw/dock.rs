@@ -48,7 +48,7 @@ impl<A: HostApp> Driver<A> {
             }
         }
         let (stats, composed) = match result {
-            Ok(Some(presented)) => presented,
+            Ok(Some((stats, composed))) => (stats.into_stats(&mut self.session), composed),
             Ok(None) => {
                 retain_undelivered_siblings(&mut self.session.surfaces, siblings);
                 return Ok(());

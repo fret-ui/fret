@@ -59,35 +59,56 @@ pub fn set_all(formats: &[(&str, &[u8])]) -> Result<(), ReadError> {
 
 fn publish(formats: &[(&str, &[u8])], standard: bool) -> Result<(), ReadError> {
     use clipboard_win::options::NoClear;
-    let owner = HWND::GetActiveWindow().map_or_else(std::ptr::null_mut, |owner| owner.ptr());
-    let _opened = Clipboard::new_attempts_for(owner, 10).map_err(native_error)?;
-    raw::empty().map_err(native_error)?;
-    let mut lengths = Vec::new();
+    // Validate inputs, UTF-8 text payloads and length metadata before touching the OS clipboard.
+    let lengths = windows_mime::build_length_records(formats, standard)?;
+    let mut prepared = Vec::with_capacity(formats.len());
     for &(mime, bytes) in formats {
         match mime {
             "text/plain" if standard => {
-                raw::set_string_with(std::str::from_utf8(bytes).map_err(native_error)?, NoClear)
-                    .map_err(native_error)?
+                prepared.push((None, None, mime, bytes));
             }
-            "text/html" if standard => raw::set_html_with(
-                format_id("HTML Format")?,
-                std::str::from_utf8(bytes).map_err(native_error)?,
-                NoClear,
-            )
-            .map_err(native_error)?,
+            "text/html" if standard => {
+                prepared.push((Some(format_id("HTML Format")?), None, mime, bytes));
+            }
             _ => {
-                let payload = if bytes.is_empty() { &[0] } else { bytes };
-                raw::set_without_clear(format_id(mime)?, payload).map_err(native_error)?;
-                if standard && mime == "image/png" {
-                    raw::set_without_clear(format_id("PNG")?, payload).map_err(native_error)?;
-                }
-                lengths.extend(windows_mime::length_record(mime, bytes.len()));
+                let primary = format_id(mime)?;
+                let png = if standard && mime == "image/png" {
+                    Some(format_id("PNG")?)
+                } else {
+                    None
+                };
+                prepared.push((Some(primary), png, mime, bytes));
             }
         }
     }
-    // The offer has at most one custom MIME label (255 bytes) plus image/png.
-    if !lengths.is_empty() {
-        raw::set_without_clear(format_id(LENGTH_FORMAT)?, &lengths).map_err(native_error)?;
+    let length_format = (!lengths.is_empty())
+        .then(|| format_id(LENGTH_FORMAT))
+        .transpose()?;
+
+    let owner = HWND::GetActiveWindow().map_or_else(std::ptr::null_mut, |owner| owner.ptr());
+    let _opened = Clipboard::new_attempts_for(owner, 10).map_err(native_error)?;
+    raw::empty().map_err(native_error)?;
+    for (primary, png, mime, bytes) in prepared {
+        match mime {
+            "text/plain" if standard => {
+                let text = std::str::from_utf8(bytes).map_err(native_error)?;
+                raw::set_string_with(text, NoClear).map_err(native_error)?;
+            }
+            "text/html" if standard => {
+                let html = std::str::from_utf8(bytes).map_err(native_error)?;
+                raw::set_html_with(primary.unwrap(), html, NoClear).map_err(native_error)?;
+            }
+            _ => {
+                let payload = if bytes.is_empty() { &[0] } else { bytes };
+                raw::set_without_clear(primary.unwrap(), payload).map_err(native_error)?;
+                if let Some(png_id) = png {
+                    raw::set_without_clear(png_id, payload).map_err(native_error)?;
+                }
+            }
+        }
+    }
+    if let Some(length_id) = length_format {
+        raw::set_without_clear(length_id, &lengths).map_err(native_error)?;
     }
     Ok(())
 }

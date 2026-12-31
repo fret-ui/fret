@@ -499,4 +499,24 @@ mod tests {
         release.wait();
         assert!(now.elapsed() < crate::worker::SHUTDOWN_TIMEOUT + Duration::from_secs(1));
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cancelling_provider_ticket_forwards_to_linux_portal_cancel_token() {
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let mut provider = NativeFileDialogProvider::new();
+        provider.runner = Some(Arc::new(move |_, ticket| {
+            let portal = lock_recover(ticket).portal.clone();
+            started_tx.send(()).unwrap();
+            let result = pollster::block_on(portal.wait_cancelled());
+            done_tx.send(result).unwrap();
+            Outcome::Cancelled
+        }));
+        let mut service = FileDialogService::new(provider);
+        let id = service.open(&Request::open_file()).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(service.cancel(id));
+        done_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    }
 }

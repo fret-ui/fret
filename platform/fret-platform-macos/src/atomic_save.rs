@@ -54,6 +54,10 @@ impl AtomicSaveWatch {
                         }
                         _ if event.ident == Ident::Fd(stopped.as_raw_fd()) => break,
                         kqueue::Event {
+                            data: EventData::Error(error),
+                            ..
+                        } if error.kind() == io::ErrorKind::Interrupted => continue,
+                        kqueue::Event {
                             data: EventData::Error(_),
                             ..
                         } => break,

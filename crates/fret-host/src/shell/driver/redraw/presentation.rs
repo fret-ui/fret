@@ -88,10 +88,10 @@ impl<A: HostApp> Driver<A> {
         id: HostWindowId,
         surface: SurfaceId,
         siblings: Vec<SurfaceId>,
-        presentation: PresentedFrame,
+        presentation: PresentedStats,
     ) {
         #[cfg(feature = "backend-cpu")]
-        if matches!(presentation, PresentedFrame::Cpu(None))
+        if matches!(presentation.cpu, Some(None))
             && self
                 .session
                 .windows
@@ -148,7 +148,7 @@ impl<A: HostApp> Driver<A> {
             return;
         }
         #[cfg(feature = "backend-wgpu")]
-        if matches!(presentation, PresentedFrame::Wgpu(_))
+        if presentation.wgpu.is_some()
             && let Some(window) = live_window(&mut self.session.windows, id)
         {
             window.publish_compositor_layers(id, &mut self.app);
@@ -161,18 +161,15 @@ impl<A: HostApp> Driver<A> {
             window.publish_accessibility(ui, &mut self.app, &mut self.session.text, Instant::now());
         }
         self.sync_popups(event_loop, id);
-        let mut commands = match presentation {
-            #[cfg(feature = "backend-wgpu")]
-            PresentedFrame::Wgpu(stats) => {
-                let commands = self.app.presented(surface, id, *stats);
-                self.session.spare_frame_stats = Some(stats);
-                commands
-            }
-            #[cfg(feature = "backend-cpu")]
-            PresentedFrame::Cpu(Some(stats)) => self.app.cpu_presented(surface, id, stats),
-            #[cfg(feature = "backend-cpu")]
-            PresentedFrame::Cpu(None) => Vec::new(),
-        };
+        let mut commands = Vec::new();
+        #[cfg(feature = "backend-wgpu")]
+        if let Some(stats) = presentation.wgpu {
+            commands = self.app.presented(surface, id, stats);
+        }
+        #[cfg(feature = "backend-cpu")]
+        if let Some(Some(stats)) = presentation.cpu {
+            commands = self.app.cpu_presented(surface, id, stats);
+        }
         for sibling in siblings {
             // A dock request can target the window's active pane from another pane.
             if sibling == surface && (id != HostWindowId::PRIMARY || self.session.dock.is_none()) {

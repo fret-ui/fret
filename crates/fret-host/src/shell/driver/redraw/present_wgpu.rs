@@ -621,8 +621,13 @@ impl<A: HostApp> Driver<A> {
         if redraw_after_frame(ui, redraw, result) || continuous {
             window.request_redraw();
         }
-        let presentation = PresentedFrame::wgpu(host, stats);
-        self.finish_window_frame(event_loop, id, surface, siblings, presentation);
+        self.finish_window_frame(
+            event_loop,
+            id,
+            surface,
+            siblings,
+            PresentedStats::wgpu(stats),
+        );
         Ok(())
     }
 

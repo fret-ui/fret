@@ -5,6 +5,7 @@ use fret_platform_windows::modal_redraw::{
     arm_thread_timer, cancel_thread_timer, in_move_size_loop,
 };
 use std::{
+    rc::Rc,
     sync::{Arc, Condvar, Mutex, Weak},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -32,7 +33,7 @@ impl ModalRedraw {
         let mut state = crate::worker::lock_recover(lock);
         state.schedule(window, deadline);
         if state.update_timer(
-            |at| arm_timer(at, &worker.shared),
+            |at| arm_timer(at, &worker.on_timer),
             |id| {
                 cancel_thread_timer(id);
             },
@@ -101,7 +102,17 @@ impl<T: ?Sized> Schedule<T> {
 
 type Shared = (Mutex<Schedule<dyn Window>>, Condvar);
 
-fn arm_timer(at: Instant, shared: &Arc<Shared>) -> Option<usize> {
+fn on_timer_fired(shared: &Weak<Shared>, id: usize) {
+    if let Some(shared) = shared.upgrade() {
+        let mut state = crate::worker::lock_recover(&shared.0);
+        if state.timer.is_some_and(|(active, _)| active == id) {
+            state.timer = None;
+            shared.1.notify_one();
+        }
+    }
+}
+
+fn arm_timer(at: Instant, on_timer: &Rc<dyn Fn(usize)>) -> Option<usize> {
     // During tracking use the waiter to avoid WM_TIMER's 10 ms minimum.
     if in_move_size_loop() {
         return None;
@@ -110,25 +121,22 @@ fn arm_timer(at: Instant, shared: &Arc<Shared>) -> Option<usize> {
         .saturating_duration_since(Instant::now())
         .as_nanos()
         .div_ceil(1_000_000);
-    let weak = Arc::downgrade(shared);
-    arm_thread_timer(
-        ms.try_into().ok()?,
-        Box::new(move || {
-            if let Some(shared) = weak.upgrade() {
-                let mut state = crate::worker::lock_recover(&shared.0);
-                if state.timer.is_some_and(|(_, deadline)| deadline == at) {
-                    state.timer = None;
-                    shared.1.notify_one();
-                }
-            }
-        }),
-    )
+    arm_thread_timer(ms.try_into().ok()?, Rc::clone(on_timer))
 }
 
-#[derive(Debug)]
 struct Worker {
     shared: Arc<Shared>,
+    on_timer: Rc<dyn Fn(usize)>,
     thread: JoinHandle<()>,
+}
+
+impl std::fmt::Debug for Worker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Worker")
+            .field("shared", &self.shared)
+            .field("thread", &self.thread)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Worker {
@@ -142,6 +150,8 @@ impl Worker {
             }),
             Condvar::new(),
         ));
+        let weak = Arc::downgrade(&shared);
+        let on_timer: Rc<dyn Fn(usize)> = Rc::new(move |id| on_timer_fired(&weak, id));
         let waiter = shared.clone();
         let thread = thread::spawn(move || {
             let (lock, changed) = &*waiter;
@@ -174,7 +184,11 @@ impl Worker {
                 };
             }
         });
-        Self { shared, thread }
+        Self {
+            shared,
+            on_timer,
+            thread,
+        }
     }
 }
 
@@ -204,10 +218,27 @@ mod tests {
         assert!(redraw.worker.is_none());
         let worker = redraw.worker.insert(Worker::start());
         let due = Instant::now() + Duration::from_secs(60);
-        let pending = arm_timer(due, &worker.shared).unwrap();
+        let pending = arm_timer(due, &worker.on_timer).unwrap();
         worker.shared.0.lock().unwrap().timer = Some((pending, due));
         drop(redraw);
         assert!(!cancel_thread_timer(pending));
+    }
+
+    #[test]
+    fn firing_timer_callback_clears_matching_schedule_timer_only() {
+        let worker = Worker::start();
+        let due = Instant::now() + Duration::from_secs(60);
+        worker.shared.0.lock().unwrap().timer = Some((42, due));
+        // Stale timer IDs leave the active schedule timer intact.
+        (worker.on_timer)(7);
+        assert_eq!(worker.shared.0.lock().unwrap().timer, Some((42, due)));
+        // Matching timer ID clears Schedule.timer so the waiter can service due windows.
+        (worker.on_timer)(42);
+        assert_eq!(worker.shared.0.lock().unwrap().timer, None);
+        drop(ModalRedraw {
+            worker: Some(worker),
+            event_thread: std::marker::PhantomData,
+        });
     }
 
     #[test]

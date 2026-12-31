@@ -59,6 +59,7 @@ impl MimeClipboard {
 
     /// Read one named format within the logical byte limit.
     pub fn get(&mut self, mime: &str, limit: usize) -> Result<Vec<u8>, ReadError> {
+        super::validate_mime_name(mime)?;
         match self.backend()? {
             Backend::X11(clipboard) => {
                 clipboard.reap_writer();
@@ -99,6 +100,9 @@ impl MimeClipboard {
         &mut self,
         candidates: &[std::borrow::Cow<'_, str>],
     ) -> Result<Vec<String>, ReadError> {
+        for candidate in candidates {
+            super::validate_mime_name(candidate)?;
+        }
         match self.backend()? {
             Backend::Wayland => super::snapshot_formats(
                 candidates,
@@ -137,6 +141,12 @@ impl MimeClipboard {
 
     /// Publish all representations under one ownership change.
     pub fn set_all(&mut self, formats: &[(&str, &[u8])]) -> Result<(), ReadError> {
+        if formats.is_empty() {
+            return Err(ReadError::ContentUnavailable);
+        }
+        for &(mime, _) in formats {
+            super::validate_mime_name(mime)?;
+        }
         match self.backend()? {
             Backend::X11(clipboard) => clipboard.write(formats),
             Backend::Wayland => {

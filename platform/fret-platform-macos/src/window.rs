@@ -41,20 +41,46 @@ pub fn drop_target_window(candidates: &[NonZeroIsize]) -> Option<(usize, [f64; 2
         let address = std::ptr::from_ref(&*view).addr() as isize;
         if let Some(index) = candidates.iter().position(|id| id.get() == address) {
             let point = view.convertPoint_fromView(native.convertPointFromScreen(cursor), None);
-            let y = top_left_y(point.y, view.isFlipped(), view.bounds().size.height);
-            return Some((index, [point.x, y]));
+            let bounds = view.bounds();
+            let coords = top_left_point(
+                [point.x, point.y],
+                view.isFlipped(),
+                [bounds.origin.x, bounds.origin.y],
+                bounds.size.height,
+            );
+            return Some((index, coords));
         }
         views.extend(view.subviews().iter());
     }
     None
 }
 
-fn top_left_y(y: f64, flipped: bool, height: f64) -> f64 {
-    if flipped { y } else { height - y }
+fn top_left_point(point: [f64; 2], flipped: bool, origin: [f64; 2], height: f64) -> [f64; 2] {
+    let x = point[0] - origin[0];
+    let y = if flipped {
+        point[1] - origin[1]
+    } else {
+        origin[1] + height - point[1]
+    };
+    [x, y]
 }
 
 #[test]
 fn only_unflipped_views_need_a_vertical_reflection() {
-    assert_eq!(top_left_y(12.5, true, 100.), 12.5);
-    assert_eq!(top_left_y(12.5, false, 100.), 87.5);
+    assert_eq!(
+        top_left_point([20.0, 12.5], true, [0.0, 0.0], 100.),
+        [20.0, 12.5]
+    );
+    assert_eq!(
+        top_left_point([20.0, 12.5], false, [0.0, 0.0], 100.),
+        [20.0, 87.5]
+    );
+    assert_eq!(
+        top_left_point([15.0, 25.0], true, [10.0, 20.0], 100.),
+        [5.0, 5.0]
+    );
+    assert_eq!(
+        top_left_point([15.0, 25.0], false, [10.0, 20.0], 100.),
+        [5.0, 95.0]
+    );
 }

@@ -1,8 +1,8 @@
 //! One-shot timers owned by the calling Win32 message loop.
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 use winsafe::{HWND, co, prelude::Handle};
 
-type Callback = Box<dyn FnOnce()>;
+type Callback = Rc<dyn Fn(usize)>;
 thread_local! {
     static TIMERS: RefCell<Vec<(usize, Callback)>> = const { RefCell::new(Vec::new()) };
 }
@@ -14,18 +14,31 @@ pub fn in_move_size_loop() -> bool {
 }
 
 /// Schedule one callback on this thread. Cancel its ID only on this thread.
-/// Panics in a callback are contained at the system callback boundary.
-pub fn arm_thread_timer(delay_ms: u32, on_fire: Box<dyn FnOnce()>) -> Option<usize> {
+/// Reusing a shared [`Rc`] callback avoids per-frame heap allocations on steady redraws.
+/// Panics in a callback (or its panic payload destructor) are contained at the system boundary.
+pub fn arm_thread_timer(delay_ms: u32, on_fire: Rc<dyn Fn(usize)>) -> Option<usize> {
     let id = HWND::NULL.SetTimer(0, delay_ms, Some(timer_elapsed)).ok()?;
-    TIMERS.with_borrow_mut(|timers| timers.push((id, on_fire)));
+    let stored = TIMERS
+        .try_with(|timers| {
+            timers.borrow_mut().push((id, on_fire));
+        })
+        .is_ok();
+    if !stored {
+        let _ = HWND::NULL.KillTimer(id);
+        return None;
+    }
     Some(id)
 }
 
 fn take_timer(id: usize) -> Option<Callback> {
-    let callback = TIMERS.with_borrow_mut(|timers| {
-        let index = timers.iter().position(|entry| entry.0 == id)?;
-        Some(timers.swap_remove(index).1)
-    })?;
+    let callback = TIMERS
+        .try_with(|timers| {
+            let mut timers = timers.borrow_mut();
+            let index = timers.iter().position(|entry| entry.0 == id)?;
+            Some(timers.swap_remove(index).1)
+        })
+        .ok()
+        .flatten()?;
     let _ = HWND::NULL.KillTimer(id);
     Some(callback)
 }
@@ -35,24 +48,38 @@ pub fn cancel_thread_timer(id: usize) -> bool {
     take_timer(id).is_some()
 }
 
+fn drop_panic_payload(payload: Box<dyn std::any::Any + Send>) {
+    // Guard against custom panic payloads whose Drop impl panics again at the extern "system" boundary.
+    if let Err(secondary) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        drop(payload);
+    })) {
+        std::mem::forget(secondary);
+    }
+}
+
 extern "system" fn timer_elapsed(_: HWND, _: co::WM, id: usize, _: u32) {
     // Pop first. Both invocation and destruction may cancel another timer.
-    if let Some(callback) = take_timer(id) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
+    if let Some(callback) = take_timer(id)
+        && let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            callback(id);
+            drop(callback);
+        }))
+    {
+        drop_panic_payload(payload);
     }
 }
 
 #[test]
 fn native_timer_cancellation_and_late_dispatch_are_one_shot() {
-    use std::{cell::Cell, rc::Rc};
+    use std::cell::Cell;
     let late = Rc::new(Cell::new(false));
     let late_flag = late.clone();
-    let cancelled = arm_thread_timer(60_000, Box::new(move || late_flag.set(true))).unwrap();
+    let cancelled = arm_thread_timer(60_000, Rc::new(move |_| late_flag.set(true))).unwrap();
     let fired = Rc::new(Cell::new(false));
     let flag = fired.clone();
     let id = arm_thread_timer(
         60_000,
-        Box::new(move || flag.set(cancel_thread_timer(cancelled))),
+        Rc::new(move |_| flag.set(cancel_thread_timer(cancelled))),
     )
     .unwrap();
     timer_elapsed(HWND::NULL, co::WM::TIMER, id, 0);
@@ -62,4 +89,17 @@ fn native_timer_cancellation_and_late_dispatch_are_one_shot() {
     assert!(!late.get());
     assert!(!cancel_thread_timer(id));
     assert!(!cancel_thread_timer(cancelled));
+}
+
+#[test]
+fn native_timer_contains_secondary_drop_panic_at_system_boundary() {
+    struct PanicOnDrop;
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("secondary panic while dropping panic payload");
+        }
+    }
+    let id = arm_thread_timer(60_000, Rc::new(|_| std::panic::panic_any(PanicOnDrop))).unwrap();
+    timer_elapsed(HWND::NULL, co::WM::TIMER, id, 0);
+    assert!(!cancel_thread_timer(id));
 }

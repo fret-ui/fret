@@ -16,12 +16,52 @@ pub(super) fn registration_name(name: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-pub(super) fn length_record(mime: &str, len: usize) -> Vec<u8> {
+pub(super) fn length_record(mime: &str, len: usize) -> Result<Vec<u8>, ReadError> {
+    if mime.is_empty() || mime.bytes().any(|b| b == 0) {
+        return Err(ReadError::Unsupported);
+    }
+    let name_len = u8::try_from(mime.len()).map_err(|_| ReadError::PayloadTooLarge)?;
     // Each representation carries a byte-counted MIME label and logical size.
-    let mut record = vec![mime.len() as u8];
+    let mut record = Vec::with_capacity(1 + size_of::<u64>() + mime.len());
+    record.push(name_len);
     record.extend_from_slice(&(len as u64).to_le_bytes());
     record.extend_from_slice(mime.as_bytes());
-    record
+    Ok(record)
+}
+
+pub(super) fn build_length_records(
+    formats: &[(&str, &[u8])],
+    standard: bool,
+) -> Result<Vec<u8>, ReadError> {
+    if formats.is_empty() {
+        return Err(ReadError::ContentUnavailable);
+    }
+    let mut lengths = Vec::new();
+    let mut seen = Vec::with_capacity(formats.len());
+    for &(mime, bytes) in formats {
+        if mime.is_empty() || mime.bytes().any(|b| b == 0) {
+            return Err(ReadError::Unsupported);
+        }
+        if seen
+            .iter()
+            .any(|prev: &&str| prev.eq_ignore_ascii_case(mime))
+        {
+            return Err(ReadError::Unsupported);
+        }
+        seen.push(mime);
+        match mime {
+            "text/plain" | "text/html" if standard => {
+                std::str::from_utf8(bytes).map_err(|error| ReadError::Native(error.to_string()))?;
+            }
+            _ => {
+                lengths.extend(length_record(mime, bytes.len())?);
+                if lengths.len() > LENGTH_RECORD_MAX {
+                    return Err(ReadError::PayloadTooLarge);
+                }
+            }
+        }
+    }
+    Ok(lengths)
 }
 
 pub(super) fn read_padding_record(
@@ -95,8 +135,8 @@ mod tests {
 
     #[test]
     fn windows_secondary_png_uses_its_own_exact_length() {
-        let mut record = length_record("application/x-color", 2);
-        record.extend(length_record("image/png", 3));
+        let mut record = length_record("application/x-color", 2).unwrap();
+        record.extend(length_record("image/png", 3).unwrap());
         record.extend([0; 8]);
         assert_eq!(
             windows_read("application/x-color", &record, &[3, 0, 0, 0], 2).unwrap(),
@@ -112,16 +152,16 @@ mod tests {
     #[test]
     fn windows_length_preserves_binary_zeroes_and_ignores_unrelated_records() {
         let name = "application/vnd.fret";
-        let mut record = length_record(name, 2);
+        let mut record = length_record(name, 2).unwrap();
         record.extend([0; 3]);
         let padded = [42, 0, 0, 0];
         let read = |mime, record: &[u8]| windows_read(mime, record, &padded, usize::MAX).unwrap();
         assert_eq!(read("application/vnd.fret.other", &record), padded);
-        assert_eq!(read(name, &length_record(name, 10)), padded);
-        assert_eq!(read(name, &length_record(name, 0)), padded);
+        assert_eq!(read(name, &length_record(name, 10).unwrap()), padded);
+        assert_eq!(read(name, &length_record(name, 0).unwrap()), padded);
         assert_eq!(read(name, &record), [42, 0]);
         assert!(
-            windows_read(name, &length_record(name, 0), &[0], usize::MAX)
+            windows_read(name, &length_record(name, 0).unwrap(), &[0], usize::MAX)
                 .unwrap()
                 .is_empty()
         );
@@ -146,7 +186,7 @@ mod tests {
             "b".repeat(MIME_LABEL_MAX)
         );
         assert_eq!(name.len(), u8::MAX as usize);
-        let mut record = length_record(&name, 2);
+        let mut record = length_record(&name, 2).unwrap();
         record.resize(record.len().next_multiple_of(16), 0);
         let payload = [0x0f, 0, 0, 0];
         assert_eq!(
@@ -173,7 +213,7 @@ mod tests {
             .unwrap();
             assert_eq!(read, payload);
         }
-        let mut record = length_record(mime, 2);
+        let mut record = length_record(mime, 2).unwrap();
         record.resize(512, 0);
         assert_eq!(
             windows_read(mime, &record, &payload, usize::MAX).unwrap(),
@@ -201,10 +241,10 @@ mod tests {
     #[test]
     fn windows_mime_checks_limits_after_validating_bounded_zero_padding() {
         let mime = "application/octet-stream";
-        let empty = length_record(mime, 0);
+        let empty = length_record(mime, 0).unwrap();
         assert!(windows_read(mime, &empty, &[0; 16], 0).unwrap().is_empty());
 
-        let record = length_record(mime, 2);
+        let record = length_record(mime, 2).unwrap();
         let padded = [42, 0, 0, 0];
         assert_eq!(windows_read(mime, &record, &padded, 2).unwrap(), [42, 0]);
         for attempt in [
@@ -219,6 +259,56 @@ mod tests {
                 panic!("unbounded padding must not be copied");
             }),
             Err(ReadError::PayloadTooLarge)
+        ));
+    }
+
+    #[test]
+    fn windows_publish_validation_rejects_empty_oversized_duplicate_and_invalid_utf8_before_mutating()
+     {
+        assert_eq!(
+            build_length_records(&[], true),
+            Err(ReadError::ContentUnavailable)
+        );
+        assert_eq!(
+            build_length_records(&[("", b"x")], false),
+            Err(ReadError::Unsupported)
+        );
+        assert_eq!(
+            build_length_records(&[("application/x\0bad", b"x")], false),
+            Err(ReadError::Unsupported)
+        );
+        assert_eq!(
+            build_length_records(
+                &[
+                    ("application/vnd.test", b"a"),
+                    ("APPLICATION/VND.TEST", b"b"),
+                ],
+                true
+            ),
+            Err(ReadError::Unsupported)
+        );
+        let over_255 = format!("application/{}", "x".repeat(250));
+        assert_eq!(
+            build_length_records(&[(over_255.as_str(), b"x")], false),
+            Err(ReadError::PayloadTooLarge)
+        );
+        let max_a = format!(
+            "{}/{}",
+            "a".repeat(MIME_LABEL_MAX),
+            "b".repeat(MIME_LABEL_MAX)
+        );
+        let max_b = format!(
+            "{}/{}",
+            "c".repeat(MIME_LABEL_MAX),
+            "d".repeat(MIME_LABEL_MAX)
+        );
+        assert_eq!(
+            build_length_records(&[(max_a.as_str(), b"1"), (max_b.as_str(), b"2")], true),
+            Err(ReadError::PayloadTooLarge)
+        );
+        assert!(matches!(
+            build_length_records(&[("text/plain", &[0xff])], true),
+            Err(ReadError::Native(_))
         ));
     }
 }

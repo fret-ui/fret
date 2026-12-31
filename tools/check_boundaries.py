@@ -192,12 +192,17 @@ KIT_DEPS: dict[str, set[str]] = {
     "fret-ui-assets": {"fret-base", "fret-data", "fret-syntax"},
 }
 
+HOST_RAW_OS_DEPS = {
+    "objc2", "objc2-app-kit", "objc2-foundation", "kqueue",
+    "windows", "windows-core", "windows-sys", "windows-registry", "winsafe", "clipboard-win",
+    "wl-clipboard-rs", "x11rb", "zbus",
+}
+
 PROC_MACRO_DEPS = {"syn", "quote", "proc-macro2"}
 HOST_DEPS = {
-    "winit", "wgpu", "accesskit", "accesskit_winit", "accesskit_xplat", "notify", "arboard", "zbus",
-    "x11rb", "objc2", "objc2-app-kit", "objc2-foundation", "kqueue", "windows", "windows-core", "windows-sys", "windows-registry",
-    "wl-clipboard-rs", "clipboard-win", "wasm-bindgen", "web-sys", "softbuffer", "fonttide",
-}
+    "winit", "wgpu", "accesskit", "accesskit_winit", "accesskit_xplat", "notify", "arboard",
+    "wasm-bindgen", "web-sys", "softbuffer", "fonttide",
+} | HOST_RAW_OS_DEPS
 
 HOSTLESS_RUNTIME = {
     "fret-syntax",
@@ -226,12 +231,6 @@ FORBIDDEN_EXTERNAL_DEPS: dict[str, set[str]] = {
     "fret-wgpu": {"winit", "accesskit", "taffy", "parley"} | PROC_MACRO_DEPS,
     "fret-a11y": {"wgpu", "winit", "notify", "taffy", "parley"} | PROC_MACRO_DEPS,
     "fret-host": set(PROC_MACRO_DEPS),
-}
-
-HOST_RAW_OS_DEPS = {
-    "objc2", "objc2-app-kit", "objc2-foundation", "kqueue",
-    "windows", "windows-sys", "windows-registry", "winsafe", "clipboard-win",
-    "wl-clipboard-rs", "x11rb", "zbus",
 }
 
 ALLOWED_EXTERNAL_DEPS = {
@@ -457,11 +456,7 @@ def check_hardened_seams(sources: dict[Path, str], errors: list[str]) -> None:
 
 
 PRIVATE_API_DEPENDENCIES = {"notify", "slotmap"}
-PLATFORM_PRIVATE_OS_DEPS = frozenset({
-    "objc2", "objc2_app_kit", "objc2_foundation", "kqueue",
-    "windows", "windows_sys", "windows_core", "windows_registry", "winsafe", "clipboard_win",
-    "wl_clipboard_rs", "x11rb", "zbus",
-})
+PLATFORM_PRIVATE_OS_DEPS = frozenset(name.replace("-", "_") for name in HOST_RAW_OS_DEPS)
 
 
 def rust_decl_end(tokens: list[str], groups: dict[int, int], start: int, stops: set[str]) -> int:
@@ -563,6 +558,8 @@ def parse_use_into(
 def public_dependency_uses(
     source: str,
     private_deps: Container[str] = PRIVATE_API_DEPENDENCIES,
+    *,
+    check_trait_impls: bool = False,
 ) -> Iterator[tuple[int, str]]:
     """Scan public declarations and re-exports per lexical scope without inspecting bodies or private fields."""
     lexed = list(rust_tokens(source))
@@ -579,25 +576,66 @@ def public_dependency_uses(
             return True, groups.get(index + 1, index + 1) + 1
         return True, index + 1
 
-    def collect_scope_items(start: int, end: int) -> tuple[list[tuple[int, int]], set[str]]:
+    def skip_test_item(index: int, end: int) -> int:
+        semicolon_item = tokens[index] in {"use", "static", "let"} or (
+            tokens[index] == "const" and tokens[index + 1:index + 2] not in (["fn"], ["unsafe"], ["extern"])
+        )
+        if not semicolon_item and tokens[index] in {
+            "impl", "fn", "struct", "enum", "trait", "union", "type", "extern", "const", "unsafe", "async",
+        }:
+            delimiter = rust_decl_end(tokens, groups, index, {"{", ";"})
+            return min(groups.get(delimiter, delimiter) + 1, end)
+        while index < end and tokens[index] not in {";", ",", "}", ")", "]"}:
+            if index in groups:
+                if tokens[index] == "{" and not semicolon_item:
+                    return groups[index] + 1
+                index = groups[index]
+            index += 1
+        return index if index < end and tokens[index] in {"}", ")", "]"} else index + 1
+
+    def collect_scope_items(start: int, end: int) -> tuple[list[tuple[int, int]], set[str], dict[str, tuple[str, bool]]]:
         uses: list[tuple[int, int]] = []
         local_types: set[str] = set()
+        extern_aliases: dict[str, tuple[str, bool]] = {}
         index = start
+        item_test = False
         while index < end:
             tok = tokens[index]
             if tok == "#" and tokens[index + 1:index + 2] in (["["], ["!"]):
                 bracket = index + 1 if tokens[index + 1] == "[" else index + 2
-                index = groups.get(bracket, bracket) + 1
+                attr_end = groups.get(bracket, bracket)
+                attr = tokens[bracket + 1:attr_end]
+                is_test_attr = attr == ["test"] or (
+                    attr[:2] == ["cfg", "("] and production_cfg(attr[2:-1]) is False
+                )
+                if tokens[index + 1] == "!" and is_test_attr:
+                    return [], set(), {}
+                if tokens[index + 1] == "[":
+                    item_test |= is_test_attr
+                index = attr_end + 1
                 continue
             head = index
             if tok == "pub":
                 _, head = is_public_vis(index)
             if head >= end:
                 break
+            if item_test:
+                item_test = False
+                index = skip_test_item(head, end)
+                continue
             kind = tokens[head]
             if kind == "use":
                 stop = rust_decl_end(tokens, groups, head + 1, {";", "}"})
                 uses.append((head + 1, stop))
+                index = stop + 1
+                continue
+            if kind == "extern" and tokens[head + 1:head + 2] == ["crate"] and head + 2 < end:
+                stop = rust_decl_end(tokens, groups, head + 2, {";", "}"})
+                crate_name = tokens[head + 2]
+                if crate_name in private_deps:
+                    alias = tokens[head + 4] if tokens[head + 3:head + 4] == ["as"] and head + 4 < stop else crate_name
+                    if alias != "_":
+                        extern_aliases[alias] = (crate_name, True)
                 index = stop + 1
                 continue
             if kind in {"struct", "enum", "trait", "type", "union"} and head + 1 < end:
@@ -613,7 +651,7 @@ def public_dependency_uses(
                 index = groups[index] + 1
             else:
                 index += 1
-        return uses, local_types
+        return uses, local_types, extern_aliases
 
     def scan_scope(
         start: int,
@@ -623,7 +661,8 @@ def public_dependency_uses(
     ) -> None:
         aliases = dict(inherited_aliases)
         globs = set(inherited_globs)
-        uses, local_types = collect_scope_items(start, end)
+        uses, local_types, extern_aliases = collect_scope_items(start, end)
+        aliases.update(extern_aliases)
         for _ in range(len(uses) + 1):
             changed = False
             for u_start, u_end in uses:
@@ -675,23 +714,40 @@ def public_dependency_uses(
                     found.update(globs)
             return found
 
+        def item_kind(d_start: int, limit: int) -> tuple[str, int]:
+            pos = d_start
+            while pos < limit:
+                tok = tokens[pos]
+                if tok in {"unsafe", "async", "default"}:
+                    pos += 1
+                elif tok == "const" and tokens[pos + 1:pos + 2] in (["fn"], ["unsafe"], ["extern"]):
+                    pos += 1
+                elif tok == "extern" and tokens[pos + 1:pos + 2] != ["crate"]:
+                    pos += 1
+                    if pos < limit and tokens[pos].startswith('"'):
+                        pos += 1
+                else:
+                    break
+            return (tokens[pos] if pos < limit else ""), pos
+
         def declaration(d_start: int) -> tuple[int, set[str]]:
-            kind = tokens[d_start]
-            reexport = kind == "use" or tokens[d_start:d_start + 2] == ["extern", "crate"]
+            kind, k_pos = item_kind(d_start, end)
+            reexport = kind == "use" or tokens[k_pos:k_pos + 2] == ["extern", "crate"]
             stops = {";", "}"} if reexport else {"{", "}", ";", ",", ")"}
             if kind in {"struct", "union"}:
                 stops.add("(")  # Tuple fields have their own visibility.
-            if kind in {"const", "static"} and tokens[d_start + 1:d_start + 2] != ["fn"]:
+            if kind in {"const", "static"} and tokens[k_pos + 1:k_pos + 2] != ["fn"]:
                 stops.add("=")
             d_end = rust_decl_end(tokens, groups, d_start, stops)
             skip_name = kind in {"struct", "enum", "trait", "type", "union", "fn", "const", "static", "mod"}
-            found = referenced(d_start, d_end, reexport, skip_name)
+            found = referenced(k_pos, d_end, reexport, skip_name)
             if d_end in groups and kind == "enum":
                 found.update(referenced(d_end + 1, groups[d_end], False, False))
             if d_end in groups and kind == "trait":
                 t_idx = d_end + 1
                 while t_idx < groups[d_end]:
-                    if tokens[t_idx] in {"fn", "type", "const"}:
+                    t_kind, _ = item_kind(t_idx, groups[d_end])
+                    if t_kind in {"fn", "type", "const"}:
                         t_idx, dependencies = declaration(t_idx)
                         found.update(dependencies)
                     t_idx = groups.get(t_idx, t_idx) + 1
@@ -717,20 +773,28 @@ def public_dependency_uses(
             is_pub, head = is_public_vis(index)
             if head >= end:
                 break
-            kind = tokens[head]
+            kind, k_pos = item_kind(head, end)
             if item_test:
                 item_test = False
-                stop = rust_decl_end(tokens, groups, head, {";", "{"})
-                if stop < end and tokens[stop] == "{" and stop in groups:
-                    index = groups[stop] + 1
-                else:
-                    index = stop + 1
+                index = skip_test_item(head, end)
                 continue
             if kind == "mod":
                 stop = rust_decl_end(tokens, groups, head, {";", "{"})
                 if stop < end and tokens[stop] == "{" and stop in groups:
                     # Inline `mod name { ... }` starts a fresh Rust module scope (no inherited imports).
                     scan_scope(stop + 1, groups[stop], {}, set())
+                    index = groups[stop] + 1
+                else:
+                    index = stop + 1
+                continue
+            if kind == "impl":
+                stop = rust_decl_end(tokens, groups, head, {";", "{"})
+                if check_trait_impls and "for" in tokens[k_pos:stop]:
+                    for dependency in sorted(referenced(k_pos, stop, False, False)):
+                        hits.append((source.count("\n", 0, lexed[index][1]) + 1, dependency))
+                if stop < end and tokens[stop] == "{" and stop in groups:
+                    # Recurse into impl blocks so inherent `pub fn`/`pub const`/`pub type` items are checked.
+                    scan_scope(stop + 1, groups[stop], aliases, globs)
                     index = groups[stop] + 1
                 else:
                     index = stop + 1
@@ -743,7 +807,20 @@ def public_dependency_uses(
                     # Scan public fields inside struct/tuple definitions in the same module scope.
                     f_idx = d_end + 1
                     f_end = groups[d_end]
+                    f_test = False
                     while f_idx < f_end:
+                        if tokens[f_idx] == "#" and tokens[f_idx + 1:f_idx + 2] == ["["]:
+                            attr_end = groups.get(f_idx + 1, f_idx + 1)
+                            attr = tokens[f_idx + 2:attr_end]
+                            f_test |= attr == ["test"] or (
+                                attr[:2] == ["cfg", "("] and production_cfg(attr[2:-1]) is False
+                            )
+                            f_idx = attr_end + 1
+                            continue
+                        if f_test:
+                            f_test = False
+                            f_idx = skip_test_item(f_idx, f_end)
+                            continue
                         f_pub, f_head = is_public_vis(f_idx)
                         if f_pub and f_head < f_end:
                             stop, f_deps = declaration(f_head)
@@ -758,7 +835,7 @@ def public_dependency_uses(
                 else:
                     index = d_end + 1
                 continue
-            if kind in {"fn", "struct", "enum", "trait", "union", "impl"}:
+            if kind in {"fn", "struct", "enum", "trait", "union"}:
                 stop = rust_decl_end(tokens, groups, head, {";", "{"})
                 if stop < end and tokens[stop] == "{" and stop in groups:
                     index = groups[stop] + 1
@@ -799,7 +876,9 @@ def check_platform_public_os_types(sources: Mapping[Path, str], errors: list[str
             continue
         if not any(name in source for name in PLATFORM_PRIVATE_OS_DEPS):
             continue
-        for line, dependency in public_dependency_uses(source, PLATFORM_PRIVATE_OS_DEPS):
+        for line, dependency in public_dependency_uses(
+            source, PLATFORM_PRIVATE_OS_DEPS, check_trait_impls=True,
+        ):
             errors.append(
                 f"{path.relative_to(ROOT).as_posix()}:{line}: keep raw OS dependency {dependency} out of public platform API declarations"
             )
@@ -851,7 +930,7 @@ def _missing_docs_lint_items(attr: list[str], *, levels: set[str]) -> list[str]:
 
 
 def has_crate_missing_docs_lint(source: str) -> bool:
-    """Return True if the crate root enables unconditional #![warn/deny/forbid(missing_docs)]."""
+    """Return True if the crate root enables unconditional built-in #![warn/deny/forbid(missing_docs)]."""
     lexed = list(rust_tokens(source))
     tokens = [token for token, _ in lexed]
     groups = rust_groups(tokens)
@@ -862,11 +941,10 @@ def has_crate_missing_docs_lint(source: str) -> bool:
         if end is None:
             break
         attr = tokens[bracket + 1:end]
-        if attr[:1] != ["cfg_attr"] and any(
-            item.endswith("(missing_docs)") or "::missing_docs)" in item
-            for item in _missing_docs_lint_items(attr, levels={"warn", "deny", "forbid"})
-        ):
-            return True
+        if len(attr) >= 3 and attr[0] in {"warn", "deny", "forbid"} and attr[1] == "(" and attr[-1] == ")":
+            for entry in _split_top_level_commas(attr[2:-1]):
+                if entry == ["missing_docs"]:
+                    return True
         index = end + 1
     return False
 
@@ -889,13 +967,13 @@ def missing_docs_suppression_lines(source: str) -> list[tuple[int, str]]:
         }:
             delimiter = rust_decl_end(tokens, groups, index, {"{", ";"})
             return min(groups.get(delimiter, delimiter) + 1, end)
-        while index < end and tokens[index] not in {";", ","}:
+        while index < end and tokens[index] not in {";", ",", "}", ")", "]"}:
             if index in groups:
                 if tokens[index] == "{" and not semicolon_item:
                     return groups[index] + 1
                 index = groups[index]
             index += 1
-        return index + 1
+        return index if index < end and tokens[index] in {"}", ")", "]"} else index + 1
 
     def collect_attrs(index: int, end: int, marker: list[str]) -> tuple[int, bool, list[tuple[int, list[str]]]]:
         test_only = False
@@ -921,6 +999,13 @@ def missing_docs_suppression_lines(source: str) -> list[tuple[int, str]]:
                 for hit in _missing_docs_lint_items(attr, levels={"allow", "expect"}):
                     violations.append((offset, f"#![{hit}]"))
         while index < end:
+            if tokens[index:index + 3] == ["#", "!", "["]:
+                index, block_inner_test, block_inner_attrs = collect_attrs(index, end, ["#", "!", "["])
+                if not test_only and not block_inner_test:
+                    for offset, attr in block_inner_attrs:
+                        for hit in _missing_docs_lint_items(attr, levels={"allow", "expect"}):
+                            violations.append((offset, f"#![{hit}]"))
+                continue
             index, item_test, outer_attrs = collect_attrs(index, end, ["#", "["])
             if index >= end:
                 break
@@ -990,7 +1075,7 @@ def check_publishable_missing_docs(
             if publish is not None and not publish:
                 continue
             for target in pkg.get("targets", ()):
-                if not (set(target.get("kind", ())) & {"lib", "proc-macro"}):
+                if not (set(target.get("kind", ())) & {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}):
                     continue
                 raw_src = target.get("src_path")
                 if not raw_src:
@@ -1098,13 +1183,13 @@ def scan_production_rust_file(
             # Generics in an item header can contain commas and const-expression braces.
             delimiter = rust_decl_end(tokens, groups, index, {"{", ";"})
             return min(groups.get(delimiter, delimiter) + 1, end)
-        while index < end and tokens[index] not in {";", ","}:
+        while index < end and tokens[index] not in {";", ",", "}", ")", "]"}:
             if index in groups:
                 if tokens[index] == "{" and not semicolon_item:
                     return groups[index] + 1
                 index = groups[index]
             index += 1
-        return index + 1
+        return index if index < end and tokens[index] in {"}", ")", "]"} else index + 1
 
     def scan(start: int, end: int, module_dir: Path, path_dir: Path, test_only: bool = False) -> None:
         index, inner_test, _ = attributes(start, ["#", "!", "["])
@@ -6613,7 +6698,9 @@ def check_rust_sources(files: SourceFiles, errors: list[str]) -> None:
     check_compiler_type_labels(compiler_sources, errors)
     errors.extend(check_gpu_debug_labels(ROOT, files))
     host_sources = files.rust_sources(ROOT / "crates/fret-host/src")
-    platform_sources = files.rust_sources(ROOT / "platform")
+    platform_sources = {}
+    for directory in sorted((ROOT / "platform").glob("*/src")):
+        platform_sources.update(files.rust_sources(directory))
     check_host_sources(host_sources, errors)
     check_host_concurrency_hygiene({**host_sources, **platform_sources}, errors)
     check_platform_public_os_types(platform_sources, errors)

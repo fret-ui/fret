@@ -327,7 +327,12 @@ fn multi_target_scrub_commits_once_or_discards_all_provisional_writes() {
             *session.baseline().unwrap(),
             *session.draft().unwrap(),
         );
-        assert!(!begin.clone().into_parts().4.spilled());
+        let inline_check = batch(
+            EditPhase::Begin,
+            *session.baseline().unwrap(),
+            *session.draft().unwrap(),
+        );
+        assert!(!inline_check.into_parts().4.spilled());
         assert!(!document.apply(begin).unwrap().undo_recorded());
         for (delta, expected_preview) in [(2.0, [12.0, 32.0]), (5.0, [15.0, 35.0])] {
             assert!(session.update_live(tx, delta));

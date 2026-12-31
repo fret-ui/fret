@@ -200,7 +200,14 @@ impl CompiledModule {
                     .into());
                 }
             }
-            for (&ty, fields) in &bindings.record_fields {
+            let super::BundleHostBindings {
+                externs: _,
+                actions: _,
+                token_schemas: _,
+                record_fields,
+                host_schema_hash: _,
+            } = &bindings;
+            for (&ty, fields) in record_fields {
                 if bundle.nominal_kind(ty) != Some(fret_loader::NominalTypeKind::Struct)
                     || bundle.child_count(ty).map(usize::from) != Some(fields.len())
                     || fields.iter().collect::<FxHashSet<_>>().len() != fields.len()

@@ -1110,11 +1110,7 @@ pub(crate) fn bundle_gpu_bounds() -> ValidationIssue {
 }
 
 pub(crate) fn intersect_parse_limits(left: ParseLimits, right: ParseLimits) -> ParseLimits {
-    ParseLimits::new(
-        left.max_bytes.min(right.max_bytes),
-        left.max_depth.min(right.max_depth),
-        left.max_errors.min(right.max_errors),
-    )
+    left.intersect(right)
 }
 impl BlueprintDraft {
     accessors! {

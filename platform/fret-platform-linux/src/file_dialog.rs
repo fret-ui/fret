@@ -23,6 +23,18 @@ impl PortalCancelToken {
         }
     }
 
+    /// Resolve once [`Self::cancel`] has been called on this token.
+    pub async fn wait_cancelled(&self) {
+        std::future::poll_fn(|cx| {
+            if self.poll_cancelled(cx) {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+    }
+
     fn poll_cancelled(&self, cx: &Context<'_>) -> bool {
         // Check under the registration lock to avoid losing a concurrent cancel.
         let mut waiter = lock_recover(&self.waiter);

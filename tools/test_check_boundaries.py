@@ -2869,8 +2869,9 @@ class BoundaryReportTests(unittest.TestCase):
                 self.assertIn("third-party/fret-host/Cargo.toml: dockspace", stderr)
 
     def test_host_bans_raw_os_packages_even_when_renamed_or_target_specific(self):
-        names = ("objc2", "objc2-app-kit", "objc2-foundation", "kqueue", "windows", "windows-sys",
-                 "windows-registry", "winsafe", "clipboard-win", "wl-clipboard-rs", "x11rb", "zbus")
+        names = ("objc2", "objc2-app-kit", "objc2-foundation", "kqueue", "windows", "windows-core",
+                 "windows-sys", "windows-registry", "winsafe", "clipboard-win", "wl-clipboard-rs",
+                 "x11rb", "zbus")
         for kind in (None, "build", "dev"):
             with self.subTest(kind=kind):
                 status, _, stderr, _ = self.report(dependencies={"fret-host": [
@@ -3848,6 +3849,8 @@ class PublishableDocsAndPlatformApiTests(unittest.TestCase):
     def test_missing_docs_root_lint_and_production_suppression_detection(self):
         self.assertTrue(check_boundaries.has_crate_missing_docs_lint("#![warn(missing_docs)]\npub struct A;"))
         self.assertTrue(check_boundaries.has_crate_missing_docs_lint("//! Docs.\n#![deny(clippy::all, missing_docs)]\n"))
+        self.assertFalse(check_boundaries.has_crate_missing_docs_lint("#![warn(rustfmt::missing_docs)]\npub struct A;"))
+        self.assertFalse(check_boundaries.has_crate_missing_docs_lint("#![warn(clippy::missing_docs)]\npub struct A;"))
         self.assertFalse(check_boundaries.has_crate_missing_docs_lint("#![cfg_attr(feature = \"docs\", warn(missing_docs))]\n"))
         self.assertFalse(check_boundaries.has_crate_missing_docs_lint("pub struct Undocumented;"))
 
@@ -3860,6 +3863,16 @@ pub fn a() {}
 pub fn b() {}
 #[cfg_attr(feature = "extra", allow(warnings))]
 pub fn c() {}
+pub struct S {
+    #[cfg(test)]
+    pub test_field: u32
+}
+#[allow(missing_docs)]
+pub fn after_unterminated_test_field() {}
+impl S {
+    #![allow(missing_docs)]
+    pub fn undocumented(&self) {}
+}
 #[cfg(test)]
 #[allow(missing_docs)]
 mod tests {
@@ -3878,28 +3891,50 @@ fn test_helper() {}
                 (3, "#[allow(missing_docs)]"),
                 (5, "#[expect(rustdoc::missing_docs)]"),
                 (7, "#[allow(warnings)]"),
+                (13, "#[allow(missing_docs)]"),
+                (16, "#![allow(missing_docs)]"),
             ],
         )
 
     def test_platform_public_os_type_leak_ratchet_passes_repo_and_catches_leaks(self):
         files = check_boundaries.SourceFiles()
         errors = []
-        check_boundaries.check_platform_public_os_types(
-            files.rust_sources(check_boundaries.ROOT / "platform"),
-            errors,
-        )
+        platform_sources = {}
+        for directory in sorted((check_boundaries.ROOT / "platform").glob("*/src")):
+            platform_sources.update(files.rust_sources(directory))
+        check_boundaries.check_platform_public_os_types(platform_sources, errors)
         self.assertEqual(errors, [])
 
         path = check_boundaries.ROOT / "platform/fret-platform-linux/src/x11.rs"
         source = """\
+extern crate winsafe as win_alias;
 use x11rb::protocol::xproto::Window;
 use zbus::Connection;
+#[cfg(test)]
+use objc2::*;
+pub struct LocalSafe;
+pub fn safe_fn() -> LocalSafe { LocalSafe }
 pub struct PrivateWrapper(Window);
 pub fn leaked_window() -> Window { todo!() }
 pub use zbus::Error;
 pub struct BadStruct {
     pub conn: Connection,
+    #[cfg(test)]
+    pub test_only_win: Window,
 }
+impl BadStruct {
+    pub fn inherent_leak(&self) -> Connection { todo!() }
+    pub fn alias_leak(&self) -> win_alias::HWND { todo!() }
+}
+impl From<win_alias::HWND> for BadStruct {
+    fn from(_: win_alias::HWND) -> Self { todo!() }
+}
+pub unsafe trait BadTrait {
+    fn leak(&self) -> Connection;
+}
+#[cfg(test)]
+const LESS: bool = 1 < 2;
+pub fn after_test_const() -> Connection { todo!() }
 #[cfg(test)]
 mod tests {
     use x11rb::protocol::xproto::Window;
@@ -3911,9 +3946,14 @@ mod tests {
         self.assertEqual(
             leak_errors,
             [
-                "platform/fret-platform-linux/src/x11.rs:4: keep raw OS dependency x11rb out of public platform API declarations",
-                "platform/fret-platform-linux/src/x11.rs:5: keep raw OS dependency zbus out of public platform API declarations",
-                "platform/fret-platform-linux/src/x11.rs:7: keep raw OS dependency zbus out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:9: keep raw OS dependency x11rb out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:10: keep raw OS dependency zbus out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:12: keep raw OS dependency zbus out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:17: keep raw OS dependency zbus out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:18: keep raw OS dependency winsafe out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:20: keep raw OS dependency winsafe out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:23: keep raw OS dependency zbus out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:28: keep raw OS dependency zbus out of public platform API declarations",
             ],
         )
 

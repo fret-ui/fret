@@ -24,6 +24,18 @@ pub use native::*;
 
 mod x11_selection;
 
+const MIME_NAME_MAX: usize = 255;
+
+pub(crate) fn validate_mime_name(mime: &str) -> Result<(), ReadError> {
+    if mime.is_empty() || mime.bytes().any(|b| b == 0) {
+        return Err(ReadError::Unsupported);
+    }
+    if mime.len() > MIME_NAME_MAX {
+        return Err(ReadError::PayloadTooLarge);
+    }
+    Ok(())
+}
+
 fn snapshot_formats<T>(
     candidates: &[std::borrow::Cow<'_, str>],
     snapshot: impl FnOnce() -> Result<T, ReadError>,
@@ -116,5 +128,27 @@ mod tests {
             .is_err()
         );
         assert_eq!(reads, 2);
+    }
+
+    #[test]
+    fn mime_name_validation_rejects_empty_nul_and_oversized_names() {
+        assert_eq!(validate_mime_name("text/plain"), Ok(()));
+        assert_eq!(
+            validate_mime_name(&format!("application/{}", "a".repeat(243))),
+            Ok(())
+        );
+        assert_eq!(validate_mime_name(""), Err(ReadError::Unsupported));
+        assert_eq!(
+            validate_mime_name("text/plain\0bad"),
+            Err(ReadError::Unsupported)
+        );
+        assert_eq!(
+            validate_mime_name(&"a".repeat(256)),
+            Err(ReadError::PayloadTooLarge)
+        );
+        assert_eq!(
+            validate_mime_name(&"a".repeat(70_000)),
+            Err(ReadError::PayloadTooLarge)
+        );
     }
 }
