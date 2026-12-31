@@ -4,7 +4,8 @@ import {
     GameViewportTokens,
     HudButton,
     HudLabel,
-    HudTypography,
+    HudPanelSkin,
+    hud_backing,
     hud_fade_in,
     hud_fade_out,
 } from "@fret_ui/game"
@@ -34,15 +35,14 @@ export component DialogBox(
     event choose(RowKey)
     event advance()
     event cancel()
+    let has_actions = len(choices) > 0 || show_advance || show_cancel || has_slot(actions)
 
     col &dialog_box(
-        skin: HudTypography,
+        skin: HudPanelSkin,
         w: clamp(0dp, 100%, 560dp * $GameViewportTokens.scale),
-        pad: $GameTokens.space_md,
-        gap: $GameTokens.space_sm,
-        bg: $GameTokens.panel,
-        border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
-        radius: $GameTokens.radius,
+        bg: $env.prefers_reduced_transparency || $GameTokens.high_contrast ? $GameTokens.curtain : hud_backing(
+            $GameTokens.panel,
+        ),
         role: .group,
         a11y_label: label,
         ...root,
@@ -66,58 +66,114 @@ export component DialogBox(
                 emit self::cancel()
             }
         }
-        if speaker != "" {
-            HudLabel(
-                label: speaker,
-                color: $GameTokens.accent,
-                font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
-                font_weight: 700,
-            ) as export part speaker: Skin<Paint, Typography>
+        col(w: .fill, gap: $GameTokens.space_xs * $GameViewportTokens.scale) {
+            if speaker != "" {
+                HudLabel(
+                    label: speaker,
+                    color: $GameTokens.accent,
+                    font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+                    font_weight: 700,
+                    line_height: $GameTokens.leading_tight,
+                    letter_spacing: $GameTokens.tracking_wide,
+                ) as export part speaker: Skin<Paint, Typography>
+            }
+            col(w: .fill, gap: 0dp) {
+                text(
+                    line,
+                    w: .fill,
+                    font_size: $GameTokens.font_size.body * $GameViewportTokens.scale,
+                    line_height: $GameTokens.line_height,
+                    overflow_wrap: .anywhere,
+                    visible_ratio: $env.prefers_reduced_motion ? 1.0 : clamp(
+                        0.0,
+                        reveal_progress,
+                        1.0,
+                    ),
+                ) as export part line: Skin<Paint, Typography>
+                frame(
+                    size: 0dp,
+                    role: .status,
+                    aria_live: .polite,
+                    aria_label: speaker == "" ? line : f"{speaker}: {line}",
+                ) as export part announcement: Skin<A11y>
+            }
         }
-        text(
-            line,
-            w: .fill,
-            font_size: $GameTokens.font_size.body * $GameViewportTokens.scale,
-            overflow_wrap: .anywhere,
-            visible_ratio: $env.prefers_reduced_motion ? 1.0 : clamp(0.0, reveal_progress, 1.0),
-        ) as export part line: Skin<Paint, Typography>
-        col(
-            w: .fill,
-            gap: $GameTokens.space_xs,
-            role: .status,
-            aria_live: .polite,
-            aria_label: speaker == "" ? line : f"{speaker}: {line}",
-        ) as export part announcement: Skin<A11y>
-        flow(dir: .row, wrap: true, gap: $GameTokens.space_xs) as export part actions: Skin<Paint> {
-            for choice in choices key choice.id {
-                HudButton(
-                    label: choice.label,
-                    disabled: choice.disabled,
-                    cue_asset: feedback?.asset,
-                    cue_haptic: feedback?.haptic ?? .light,
-                ) as export part choice = trigger: Skin<Paint, Typography, Motion> {
-                    on press => emit self::choose(choice.id)
+        if has_actions {
+            col(
+                w: .fill,
+                gap: $GameTokens.space_sm * $GameViewportTokens.scale,
+                pad_top: $GameTokens.space_sm * $GameViewportTokens.scale,
+                border_top_width: $GameTokens.outline_width,
+                border_top_color: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+                    $GameTokens.outline,
+                    0.65,
+                ),
+            ) as export part actions: Skin<Paint> {
+                if len(choices) > 0 {
+                    flow(
+                        dir: .row,
+                        wrap: true,
+                        w: .fill,
+                        gap: $GameTokens.space_sm * $GameViewportTokens.scale,
+                    ) {
+                        for choice in choices key choice.id {
+                            HudButton(
+                                label: choice.label,
+                                disabled: choice.disabled,
+                                pad_x: $GameTokens.space_md * $GameViewportTokens.scale,
+                                line_height: $GameTokens.leading_snug,
+                                cue_asset: feedback?.asset,
+                                cue_haptic: feedback?.haptic ?? .light,
+                            ) as export part choice = trigger: Skin<Paint, Typography, Motion> {
+                                on press => emit self::choose(choice.id)
+                            }
+                        }
+                    }
                 }
-            }
-            if show_advance {
-                HudButton(
-                    label: advance_label,
-                    w: clamp(96dp * $GameViewportTokens.scale, .fit, .unbounded),
-                    cue_asset: feedback?.asset,
-                    cue_haptic: feedback?.haptic ?? .light,
-                    color: cue == HudCueProfile::Click ? $HudCueTokens.click : $GameTokens.ink,
-                ) as export part advance = trigger: Skin<Paint, Typography, Motion> {
-                    on press => emit self::advance()
-                }
-            }
-            if show_cancel {
-                HudButton(
-                    label: cancel_label,
-                    w: clamp(96dp * $GameViewportTokens.scale, .fit, .unbounded),
-                    cue_asset: feedback?.asset,
-                    cue_haptic: feedback?.haptic ?? .light,
-                ) as export part cancel = trigger: Skin<Paint, Typography, Motion> {
-                    on press => emit self::cancel()
+                if show_advance || show_cancel || has_slot(actions) {
+                    flow(
+                        dir: .row,
+                        wrap: true,
+                        w: .fill,
+                        distribute: .end,
+                        gap: $GameTokens.space_sm * $GameViewportTokens.scale,
+                    ) {
+                        if show_advance {
+                            HudButton(
+                                label: advance_label,
+                                w: clamp(96dp * $GameViewportTokens.scale, .fit, .unbounded),
+                                pad_x: $GameTokens.space_md * $GameViewportTokens.scale,
+                                font_weight: 600,
+                                line_height: $GameTokens.leading_snug,
+                                border: {
+                                    width: $GameTokens.outline_width,
+                                    color: $GameTokens.high_contrast ? $GameTokens.accent : mix_color(
+                                        $GameTokens.outline,
+                                        $GameTokens.accent,
+                                        0.5,
+                                    ),
+                                },
+                                cue_asset: feedback?.asset,
+                                cue_haptic: feedback?.haptic ?? .light,
+                                color: cue == HudCueProfile::Click ? $HudCueTokens.click : $GameTokens.ink,
+                            ) as export part advance = trigger: Skin<Paint, Typography, Motion> {
+                                on press => emit self::advance()
+                            }
+                        }
+                        if show_cancel {
+                            HudButton(
+                                label: cancel_label,
+                                w: clamp(96dp * $GameViewportTokens.scale, .fit, .unbounded),
+                                pad_x: $GameTokens.space_md * $GameViewportTokens.scale,
+                                line_height: $GameTokens.leading_snug,
+                                cue_asset: feedback?.asset,
+                                cue_haptic: feedback?.haptic ?? .light,
+                            ) as export part cancel = trigger: Skin<Paint, Typography, Motion> {
+                                on press => emit self::cancel()
+                            }
+                        }
+                        slot actions {}
+                    }
                 }
             }
         }

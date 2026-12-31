@@ -14,6 +14,7 @@ export component SubtitleOverlay(
     scrim_opacity: Number = 0.98,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    let suppress_outline = $GameTokens.high_contrast || $GameTokens.halo_blur == 0dp
     col &subtitles(
         skin: HudPanelSkin,
         w: clamp(0dp, 100%, 640dp * $GameViewportTokens.scale),
@@ -33,16 +34,24 @@ export component SubtitleOverlay(
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
         if speaker != "" {
-            text(speaker, w: .fill, color: $GameTokens.accent, font_weight: 700)
-                as export part speaker: Skin<Paint, Typography>
+            text(
+                speaker,
+                w: .fill,
+                color: $GameTokens.accent,
+                font_size: compact ? $GameTokens.font_size.caption : $GameTokens.label_size * $GameViewportTokens.scale,
+                font_weight: 700,
+                line_height: $GameTokens.leading_tight,
+                letter_spacing: $GameTokens.tracking_wide,
+                text_outline: { width: suppress_outline ? 0px : 0.5px, color: $GameTokens.halo },
+            ) as export part speaker: Skin<Paint, Typography>
         }
         text(
             caption,
-            text_outline: { width: $GameTokens.high_contrast ? 0px : 1px, color: $GameTokens.halo },
+            text_outline: { width: suppress_outline ? 0px : 1px, color: $GameTokens.halo },
             aria_live: .polite,
             w: .fill,
             font_size: compact ? $GameTokens.font_size.subtitle : $GameTokens.title_size * $GameViewportTokens.scale,
-            line_height: compact ? 1.2x : $GameTokens.line_height,
+            line_height: compact ? $GameTokens.leading_snug : $GameTokens.line_height,
         ) as export part caption: Skin<Paint, Typography> {
             when compact {
                 max_lines: 2

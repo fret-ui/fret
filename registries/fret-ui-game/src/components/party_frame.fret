@@ -45,8 +45,13 @@ export component PartyFrame(
                 pad: compact ? 4dp : $GameTokens.space_sm * $GameViewportTokens.scale,
                 gap: $GameTokens.space_xs * $GameViewportTokens.scale,
                 bg: $GameTokens.band,
-                border_start_width: 2dp,
-                border_color: member.downed ? $GameTokens.signal.danger : $GameTokens.faction.friendly,
+                bg_clip: .padding_box,
+                border: {
+                    width: $GameTokens.outline_width,
+                    color: member.downed ? $GameTokens.signal.danger : $GameTokens.outline,
+                },
+                radius: $GameTokens.radius / 2,
+                corner_smoothing: $GameTokens.radius_smoothing,
             ) as export part member = game_party_frame_member: Skin<Paint, Typography, Motion> {
                 if !compact {
                     PartyFrameName(w: .fill, color: $GameTokens.ink)

@@ -36,7 +36,7 @@ export component HudSafeFrame(
     )
         @theme(
             apply: [
-                viewport == HudViewport::Desktop ? desktop : viewport == HudViewport::Handheld ? handheld : viewport == HudViewport::Tv ? tv : null,
+                match viewport { .Desktop => desktop, .Handheld => handheld, .Tv => tv, _ => null },
                 (high_contrast ?? $env.prefers_high_contrast) ? hud_high_contrast : null,
             ],
         )
@@ -58,11 +58,15 @@ export component HudSafeFrame(
                 key: "game-safe-inner",
                 size: pct(
                     100.0 - 200.0 * (
-                        band == .Title ? $GameViewportTokens.title_inset : $GameViewportTokens.action_inset
+                        match band {
+                            .Title => $GameViewportTokens.title_inset,
+                            .Action => $GameViewportTokens.action_inset,
+                        }
                     ),
                 ),
                 anchor: .center,
                 hit: .passthrough,
+                font_family: $GameTokens.font,
                 color: $GameTokens.ink,
             ) as export part content: Skin<Paint, Typography> {
                 slot content {}

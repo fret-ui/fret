@@ -7,6 +7,24 @@ import { HudLabel, HudTypography, hud_fade_out } from "./primitives.fret"
 
 keyframes cover_scene { from { opacity: 0.0 } to { opacity: 1.0 } }
 
+skin CurtainMotionSkin {
+    when !.high_contrast && !.reduced_motion {
+        @animation(
+            frames: cover_scene,
+            track: "cover",
+            duration: $GameTokens.motion.curtain,
+            phase: .enter,
+        )
+        @animation(
+            frames: hud_fade_out,
+            track: "uncover",
+            duration: $GameTokens.motion.curtain,
+            curve: .ease_out,
+            phase: .exit,
+        )
+    }
+}
+
 export component TransitionCurtain(
     covered: Bool = false,
     label: String = t("fret-ui-game-loading"),
@@ -14,6 +32,10 @@ export component TransitionCurtain(
     loading_text: String? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    let measure = min(
+        $GameTokens.banner_width * $GameViewportTokens.scale,
+        32rem * $GameViewportTokens.scale,
+    )
     stack &curtain(w: .fill, h: .fill, ...root, hit: .passthrough)
         @portal_host(space: .local, clip: .surface, modal: .surface)
         as export part root: Skin<Paint, Typography, Motion> {
@@ -32,7 +54,7 @@ export component TransitionCurtain(
             if covered {
                 col &cover(
                     key: "game-curtain",
-                    skin: HudTypography,
+                    skin: [HudTypography, CurtainMotionSkin],
                     size: .fill,
                     pad: $GameTokens.space_lg * $GameViewportTokens.scale,
                     gap: $GameTokens.space_md * $GameViewportTokens.scale,
@@ -42,42 +64,70 @@ export component TransitionCurtain(
                     role: .group,
                     a11y_label: label,
                     aria_busy: true,
-                )
-                    @animation(
-                        frames: cover_scene,
-                        track: "cover",
-                        duration: $GameTokens.motion.curtain,
-                        phase: .enter,
-                    )
-                    @animation(
-                        frames: hud_fade_out,
-                        track: "uncover",
-                        duration: $GameTokens.motion.curtain,
-                        curve: .ease_out,
-                        phase: .exit,
-                    )
-                    as export part cover: Skin<Paint, Typography, Motion> {
+                ) as export part cover: Skin<Paint, Typography, Motion> {
+                    slot loading {
+                        col(
+                            w: clamp(0dp, 100%, measure),
+                            gap: max($GameTokens.space_md * $GameViewportTokens.scale, 0.75rem),
+                            align_x: .center,
+                        ) {
+                            text(
+                                loading_text ?? label,
+                                key: "game-curtain-loading",
+                                w: .fill,
+                                color: $GameTokens.ink,
+                                font_size: $GameTokens.title_size * $GameViewportTokens.scale,
+                                line_height: $GameTokens.line_height,
+                                letter_spacing: $GameTokens.tracking_tight,
+                                font_weight: 600,
+                                text_align: .center,
+                                overflow_wrap: .anywhere,
+                            )
+                            row(
+                                gap: $GameTokens.space_xs,
+                                align_x: .center,
+                                align_y: .center,
+                                hit: .none,
+                                a11y: .decorative,
+                            ) {
+                                frame(
+                                    w: 16dp * $GameViewportTokens.scale,
+                                    h: 2dp,
+                                    bg: $GameTokens.outline,
+                                    radius: $GameTokens.round_radius,
+                                    corner_smoothing: 0.0,
+                                    hit: .none,
+                                    a11y: .decorative,
+                                )
+                                frame(
+                                    w: 32dp * $GameViewportTokens.scale,
+                                    h: 2dp,
+                                    bg: $GameTokens.accent,
+                                    radius: $GameTokens.round_radius,
+                                    corner_smoothing: 0.0,
+                                    hit: .none,
+                                    a11y: .decorative,
+                                )
+                                frame(
+                                    w: 16dp * $GameViewportTokens.scale,
+                                    h: 2dp,
+                                    bg: $GameTokens.outline,
+                                    radius: $GameTokens.round_radius,
+                                    corner_smoothing: 0.0,
+                                    hit: .none,
+                                    a11y: .decorative,
+                                )
+                            }
+                        }
+                    }
                     if tip != "" {
                         HudLabel(
                             label: tip,
-                            w: clamp(
-                                0dp,
-                                100%,
-                                $GameTokens.banner_width * $GameViewportTokens.scale,
-                            ),
+                            w: clamp(0dp, 100%, measure),
+                            color: $GameTokens.muted,
+                            line_height: $GameTokens.leading_relaxed,
                             text_align: .center,
                             truncate: false,
-                        )
-                    }
-                    slot loading {
-                        text(
-                            loading_text ?? label,
-                            key: "game-curtain-loading",
-                            color: $GameTokens.ink,
-                            font_size: $GameTokens.title_size * $GameViewportTokens.scale,
-                            font_weight: 600,
-                            text_align: .center,
-                            overflow_wrap: .anywhere,
                         )
                     }
                 }

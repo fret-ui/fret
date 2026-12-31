@@ -14,6 +14,19 @@ export struct GameToast {
     detail: String = ""
 }
 
+export skin ToastNoticeSkin {
+    ...HudTypography
+    pad_x: $GameTokens.space_md * $GameViewportTokens.scale
+    pad_y: $GameTokens.space_sm * $GameViewportTokens.scale
+    gap: $GameTokens.space_xs
+    bg: hud_backing($GameTokens.panel)
+    bg_clip: .padding_box
+    border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
+    radius: $GameTokens.radius
+    corner_smoothing: $GameTokens.radius_smoothing
+    when .high_contrast { bg_clip: .border_box }
+}
+
 export component ToastQueue(
     notifications: List<GameToast> = [],
     label: String = t("fret-ui-game-notifications"),
@@ -52,18 +65,7 @@ export component ToastQueue(
                         $GameTokens.motion.spring_smooth_damping,
                     ),
                 ) {
-                col &notice_card(
-                    w: .fill,
-                    h: .fit,
-                    gap: $GameTokens.space_xs,
-                    pad: $GameTokens.space_sm * $GameViewportTokens.scale,
-                    bg: hud_backing($GameTokens.panel),
-                    border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
-                    border_start_color: ink,
-                    border_start_width: 3dp,
-                    radius: $GameTokens.radius,
-                    role: .listitem,
-                )
+                col &notice_card(skin: ToastNoticeSkin, w: .fill, h: .fit, role: .listitem)
                     @animation(
                         frames: hud_fade_in,
                         track: "arrival",
@@ -78,10 +80,41 @@ export component ToastQueue(
                         phase: .exit,
                     )
                     as export part notice: Skin<Paint, Typography, Motion> {
-                    HudLabel(label: category, color: ink)
-                    HudLabel(label: notice.title, font_weight: 700)
+                    row(w: .fill, align_y: .center, gap: $GameTokens.space_xs) {
+                        frame(
+                            size: 6dp,
+                            radius: $GameTokens.round_radius,
+                            corner_smoothing: 0.0,
+                            bg: ink,
+                            hit: .none,
+                            a11y: .decorative,
+                        )
+                        HudLabel(
+                            label: category,
+                            w: 1fr,
+                            color: ink,
+                            font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+                            letter_spacing: $GameTokens.tracking_wide,
+                            font_weight: 700,
+                            line_height: $GameTokens.leading_snug,
+                        )
+                    }
+                    HudLabel(
+                        label: notice.title,
+                        w: .fill,
+                        color: $GameTokens.ink,
+                        font_weight: 700,
+                        truncate: false,
+                        line_height: $GameTokens.leading_snug,
+                    )
                     if notice.detail != "" {
-                        text(notice.detail, color: $GameTokens.muted, overflow_wrap: .anywhere)
+                        text(
+                            notice.detail,
+                            w: .fill,
+                            color: $GameTokens.muted,
+                            line_height: $GameTokens.leading_snug,
+                            overflow_wrap: .anywhere,
+                        )
                     }
                 }
             }

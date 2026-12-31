@@ -18,7 +18,7 @@ export component PromptLegend(
         as export part root = game_prompt_legend_root: Skin<Paint> {
         for prompt in prompts key prompt.id {
             PromptLegendBinding(prompt: prompt) {
-                PromptLegendKeycap(align_y: .start)
+                PromptLegendKeycap()
                 PromptLegendLabel()
             }
         }

@@ -26,6 +26,8 @@ export component Scoreboard(
         ScoreboardHeading(label: title, h: .fit)
             as export part heading = game_scoreboard_title: Skin<Paint, Typography> {
             ScoreboardRow(header: true) {
+                // Keep the facade rank header single-line so extreme long-locale stress strings
+                // cannot inflate the narrow rank column (compound ScoreboardHeading stays un-truncated).
                 ScoreboardCell(label: rank_label, column: .Rank, truncate: true, max_lines: 1)
                 ScoreboardCell(label: callsign_label)
                 ScoreboardCell(label: kda_label, column: .Record)

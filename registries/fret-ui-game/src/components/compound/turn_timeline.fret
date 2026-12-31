@@ -13,6 +13,28 @@ export struct TurnUnit {
     faction: Faction = .Neutral
 }
 
+export skin TurnTimelineCardSkin(current: Bool = false, faction: Faction = .Neutral) {
+    ...HudTypography
+    let ink = faction_ink(faction)
+    pad: $GameTokens.space_sm * $GameViewportTokens.scale
+    gap: $GameTokens.space_xs
+    bg: current ? $GameTokens.local_row : hud_backing($GameTokens.panel)
+    bg_clip: .padding_box
+    border: {
+        width: $GameTokens.outline_width,
+        color: current ? $GameTokens.accent : mix_color(ink, $GameTokens.outline, 0.55),
+    }
+    border_top_width: current ? 3dp : $GameTokens.outline_width
+    border_top_color: current ? $GameTokens.accent : ink
+    radius: $GameTokens.radius
+    corner_smoothing: $GameTokens.radius_smoothing
+    line_height: $GameTokens.leading_snug
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: current ? $GameTokens.accent : ink
+    }
+}
+
 context turn_active: RowKey? = null
 
 context turn_current: Bool = false
@@ -40,6 +62,8 @@ export(package) component TurnTimelineList(
     flow &timeline(
         dir: .row,
         wrap: true,
+        align_y: .stretch,
+        w: clamp(0dp, .fit, 100%),
         skin: HudTypography,
         gap: $GameTokens.space_xs * $GameViewportTokens.scale,
         role: .list,
@@ -83,6 +107,7 @@ export(package) component TurnTimelineEntry(
 ) {
     consume turn_active as active
     let current = unit.id == active
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
     let side = match unit.faction {
         .Enemy => enemy_label,
         .Neutral => neutral_label,
@@ -90,26 +115,39 @@ export(package) component TurnTimelineEntry(
     }
     let ink = faction_ink(unit.faction)
     col &turn(
-        w: clamp(106dp * $GameViewportTokens.scale, .fit, .unbounded),
-        pad: $GameTokens.space_sm * $GameViewportTokens.scale,
-        gap: $GameTokens.space_xs,
-        bg: current ? $GameTokens.local_row : hud_backing($GameTokens.panel),
-        border: { width: $GameTokens.outline_width, color: current ? $GameTokens.accent : ink },
-        border_top_width: current ? 3dp : $GameTokens.outline_width,
-        radius: $GameTokens.radius,
+        skin: TurnTimelineCardSkin(current: current, faction: unit.faction),
+        w: clamp(106dp * $GameViewportTokens.scale, .fit, 100%),
         role: .listitem,
         aria_current: current,
         key: unit.id,
         ...root,
     )
-        @flip(duration: $GameTokens.motion.spring_smooth_response, curve: .ease_out)
+        @flip(
+            duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.spring_smooth_response,
+            curve: .ease_out,
+        )
         as export part game_turn_timeline_unit: Skin<Paint, Typography, Motion> {
 
         provide turn_current: current
         provide turn_name: unit.label
-        row(align_y: .baseline, gap: $GameTokens.space_xs) {
+        row(w: .fill, align_y: .center, gap: $GameTokens.space_xs) {
+            frame(
+                size: 6dp,
+                radius: $GameTokens.round_radius,
+                corner_smoothing: 0.0,
+                bg: ink,
+                hit: .none,
+                a11y: .decorative,
+            )
             slot ordinal {}
-            HudLabel(label: side, color: ink)
+            HudLabel(
+                label: side,
+                color: ink,
+                font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+                font_weight: 600,
+                line_height: $GameTokens.leading_snug,
+                w: clamp(0dp, .fit, 100%),
+            )
         }
         slot {
             TurnTimelinePortrait()
@@ -120,10 +158,17 @@ export(package) component TurnTimelineEntry(
 
 export component TurnTimelinePortrait(...root: Props<Layout, Paint, Typography, A11y>) {
     consume turn_name as name
-    row(align_y: .center, gap: $GameTokens.space_xs, ...root)
+    row(w: .fill, align_y: .center, gap: $GameTokens.space_xs, ...root)
         as export part game_turn_timeline_portrait: Skin<Paint, Typography> {
         slot {}
-        HudLabel(label: name, color: $GameTokens.ink, font_weight: 700)
+        HudLabel(
+            label: name,
+            color: $GameTokens.ink,
+            font_weight: 700,
+            max_lines: 1,
+            line_height: $GameTokens.leading_snug,
+            w: clamp(0dp, .fit, 100%),
+        )
     }
 }
 
@@ -132,6 +177,15 @@ export component TurnTimelineIndicator(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     consume turn_current as current
-    HudLabel(label: label, visible: current, color: $GameTokens.accent, ...root)
-        as export part game_turn_timeline_indicator: Skin<Paint, Typography>
+    HudLabel(
+        label: label,
+        visible: current,
+        color: $GameTokens.accent,
+        font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+        font_weight: 700,
+        letter_spacing: $GameTokens.tracking_wide,
+        line_height: $GameTokens.leading_snug,
+        w: clamp(0dp, .fit, 100%),
+        ...root,
+    ) as export part game_turn_timeline_indicator: Skin<Paint, Typography>
 }
