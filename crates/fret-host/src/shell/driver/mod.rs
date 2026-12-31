@@ -699,11 +699,16 @@ pub(super) fn drain_actions<'a, 'event>(
     // Dispatch can enqueue actions, cues or edits even on a clean surface.
     // Recheck after dispatch and always deliver the event to on_actions.
     let effects = if matches!(event, ActionEvent::Input(Some(sample)) if ui.can_defer_input_flush(surface, sample, app))
+        && !ui.tree.has_pending_dismiss_attempt(ui.root)
+        && !ui.tree.has_pending_drag_events()
     {
         let epoch = ui.join_frame_epoch(None);
         ui.tree
             .flush_diagnostics(epoch, FrameStage::InputArbitration);
-        PostPublishHostEffects::default()
+        PostPublishHostEffects {
+            cues: ui.tree.drain_cues().collect(),
+            ..PostPublishHostEffects::default()
+        }
     } else {
         match publish_host_effects(app, surface, ui, response, text, None) {
             Ok(effects) => effects,
