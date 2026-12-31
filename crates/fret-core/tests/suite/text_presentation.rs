@@ -967,3 +967,63 @@ fn overflowing_effect_and_modifier_components_fall_back_independently() {
     assert_eq!(scale[1], 1.);
     assert_eq!(scale[3], 2.);
 }
+
+#[test]
+fn scratch_and_authoritative_updates_share_the_fixed_box_proof() {
+    use fret_core::layout::{AlignItems, Overflow};
+    for (fixed, clipped, wrap, baseline) in [
+        (true, true, false, false),
+        (false, true, false, false),
+        (true, false, false, false),
+        (true, true, true, false),
+        (true, true, false, true),
+    ] {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                if baseline {
+                    s.align_items = AlignItems::BASELINE;
+                }
+            }),
+        );
+        let id = tree
+            .spawn_child(
+                root,
+                NodeKind::Text("A".into()),
+                NodeStyle::default().with(|s| {
+                    if fixed {
+                        s.width = Length::Px(80.);
+                        s.height = Length::Px(24.);
+                    }
+                    if clipped {
+                        s.overflow_x = Overflow::Clip;
+                        s.overflow_y = Overflow::Clip;
+                    }
+                    s.text_color = Color::WHITE;
+                }),
+            )
+            .unwrap();
+        style(&mut tree, id, TextStyle::default().with(|s| s.wrap = wrap));
+        let mut text = cache(AHEM);
+        solve(&mut tree, &mut text);
+        assert_eq!(draw(&tree, id, &mut text).glyphs().len(), 1);
+        for value in ["AB", "ABC"] {
+            tree.clear_dirty();
+            if value.len() == 2 {
+                let handle = tree.push_scratch_str(value).unwrap();
+                assert!(tree.set_node_text_from_str_ref(id, &[], handle));
+            } else {
+                tree.set_text_authoritative(id, value).unwrap();
+            }
+            let dirty = tree.dirty_flags(id);
+            assert!(dirty.contains(DirtyFlags::PAINT | DirtyFlags::A11Y));
+            assert_eq!(
+                dirty.contains(DirtyFlags::LAYOUT),
+                !fixed || !clipped || wrap || baseline
+            );
+            solve(&mut tree, &mut text);
+            assert_eq!(draw(&tree, id, &mut text).glyphs().len(), value.len());
+        }
+    }
+}

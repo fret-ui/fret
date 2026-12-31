@@ -77,8 +77,40 @@ pub(super) enum SingleLineFit {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Metrics {
+    pub(super) same_lines: Option<(SameLines, MeasuredText)>,
     pub(super) single_line: Option<(SingleLineFit, MeasuredText)>,
     pub(super) intrinsic: [Option<MeasuredText>; 2],
+}
+
+/// With non-negative advances, greedy breaks cannot move when narrowing
+/// the limit while every previous line (including trailing spaces) still fits.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SameLines {
+    widest: f32,
+    limit: f32,
+}
+
+impl SameLines {
+    pub(super) fn new(
+        layout: &super::TextLayout,
+        width: super::WidthKey,
+        style: ResolvedTextStyle<'_>,
+    ) -> Option<Self> {
+        let limit = f32::from_bits(width?);
+        let widest = layout.full_width();
+        (style.alignment == crate::text::Alignment::Start
+            && style.wraps()
+            && !layout.is_rtl()
+            && !style.text_overflow.is_ellipsis()
+            && widest > 0.
+            && widest <= limit
+            && super::monotone_advances(layout))
+        .then_some(Self { widest, limit })
+    }
+
+    pub(super) fn fits(self, width: f32) -> bool {
+        (self.widest..=self.limit).contains(&width)
+    }
 }
 
 impl Metrics {
@@ -87,8 +119,13 @@ impl Metrics {
             AvailableSpace::MinContent => self.intrinsic[0],
             AvailableSpace::MaxContent => self.intrinsic[1],
             AvailableSpace::Definite(width) => {
-                let (fit, size) = self.single_line?;
                 let width = width * scale;
+                if let Some((range, size)) = self.same_lines
+                    && range.fits(width)
+                {
+                    return Some(size);
+                }
+                let (fit, size) = self.single_line?;
                 (match fit {
                     SingleLineFit::Unwrapped => true,
                     SingleLineFit::AtLeast(min) => {
@@ -269,7 +306,7 @@ mod tests {
                         text.into(),
                         style,
                         (width, scale),
-                        (TextPresentation::default(), None, false),
+                        (TextPresentation::default(), None, false, false),
                     );
                     let context = (text, style.alignment, style.direction, width, scale);
                     assert_eq!(size, expected.size, "{context:?}");
@@ -386,7 +423,12 @@ mod tests {
 
         actual.measure_intrinsic(key, alternate, style, width, scale);
         assert!(actual.measured.get(key).is_some());
-        let editor = (TextPresentation::default(), Some("placeholder"), true);
+        let editor = (
+            TextPresentation::default(),
+            Some("placeholder"),
+            true,
+            false,
+        );
         let with_editor = |cache: &mut TextLayoutCache| {
             cache
                 .measure_leaf(key, "".into(), style, (width, scale), editor)

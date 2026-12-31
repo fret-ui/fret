@@ -210,7 +210,7 @@ impl ExtractionHooks<'_> {
 #[derive(Debug)]
 enum Visit {
     Node(NodeId, (i32, bool, usize)),
-    Exit(usize),
+    Exit(usize, usize),
 }
 
 /// Reusable paint extraction state owned by the caller.
@@ -235,6 +235,8 @@ pub struct PaintCache {
     damage: Option<Box<PaintDamage>>,
     scroll: Option<Box<ScrollPaint>>,
     last_stats: PaintExtractionStats,
+    retained: Option<RetainedFrame>,
+    retained_culled: usize,
     #[cfg(any(test, feature = "test-support"))]
     verifier: Option<Box<Verifier>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -451,8 +453,18 @@ impl ScrollPaint {
     }
 }
 
+#[derive(Debug, Copy, Clone, PartialEq)]
+struct RetainedFrame {
+    owner: (TreeId, NodeId),
+    inputs: FrameInputs,
+    paint: u64,
+    layout: u64,
+    list: fret_render::DrawListCacheKey,
+}
+
 #[derive(Debug, Default)]
 struct PaintOrder {
+    root_order: u64,
     bands: subtree_cache::ranges::ClipChildBands,
     disable_culling: bool,
     revision: Option<u64>,
@@ -562,9 +574,15 @@ impl PaintOrder {
         }
 
         stack.clear();
-        self.nodes.clear();
+        // Compare the root preorder (including subtree boundaries) as it is
+        // overwritten. Opening a separate layer only changes the suffix.
+        let old_end = self.nodes.first().map_or(0, |node| node.end);
+        let mut root_end = None;
+        let mut len = 0;
+        let mut same = true;
         self.revision = revision;
         if tree.has_presentation_flag(root, SemanticsFlags::HIDDEN) {
+            self.nodes.clear();
             return;
         }
         if layers {
@@ -576,26 +594,48 @@ impl PaintOrder {
         while let Some(visit) = stack.pop() {
             let id = match visit {
                 Visit::Node(id, _) => id,
-                Visit::Exit(start) => {
-                    self.nodes[start].end = self.nodes.len();
+                Visit::Exit(start, previous_end) => {
+                    self.nodes[start].end = len;
+                    if root_end.is_none() {
+                        same &= previous_end == len;
+                    }
+                    if start == 0 {
+                        root_end = Some(len);
+                    }
                     continue;
                 }
             };
             if !tree.eligibility(id).is_painted() {
                 continue;
             }
-            let start = self.nodes.len();
+            let start = len;
+            len += 1;
             let has_children = !tree.children(id).is_empty();
-            self.nodes.push(PaintNode {
+            let node = PaintNode {
                 id,
                 end: start + 1,
                 has_children,
                 cache_candidate: false,
-            });
+            };
+            let previous_end = if let Some(previous) = self.nodes.get_mut(start) {
+                if root_end.is_none() {
+                    same &= previous.id == id && previous.has_children == has_children;
+                }
+                std::mem::replace(previous, node).end
+            } else {
+                if root_end.is_none() {
+                    same = false;
+                }
+                self.nodes.push(node);
+                0
+            };
             if !has_children {
+                if start == 0 {
+                    root_end = Some(len);
+                }
                 continue;
             }
-            stack.push(Visit::Exit(start));
+            stack.push(Visit::Exit(start, previous_end));
             let start = stack.len();
             let mut previous_key = (Reverse(i32::MAX), false);
             let mut sorted = true;
@@ -610,12 +650,17 @@ impl PaintOrder {
             if !sorted {
                 stack[start..].sort_unstable_by_key(|visit| match *visit {
                     Visit::Node(_, (z, exiting, sibling)) => (Reverse(z), exiting, sibling),
-                    Visit::Exit(_) => unreachable!("sorting only siblings"),
+                    Visit::Exit(..) => unreachable!("sorting only siblings"),
                 });
             }
         }
-        if layers {
-            SubtreeCache::select(&mut self.nodes);
+        self.nodes.truncate(len);
+        let root_end = root_end.unwrap_or(0);
+        if !same || old_end != root_end {
+            self.root_order = tree.paint_order_revision();
+        }
+        if layers && self.nodes.first().is_some_and(|node| node.id == root) {
+            SubtreeCache::select(&mut self.nodes[..root_end]);
         }
     }
 }
@@ -1198,6 +1243,8 @@ fn extract<const PUBLIC: bool>(
         .flatten();
     #[cfg(any(test, feature = "test-support"))]
     if let Some(verify) = &mut verifier {
+        // Verification exercises subtree replay against an independent walk.
+        paint_cache.retained = None;
         verify.begin(tree, root, paint_cache.damage.as_deref(), out);
     }
     extract_impl::<PUBLIC>(
@@ -1285,8 +1332,50 @@ fn extract_impl<const PUBLIC: bool>(
 ) {
     paint_cache.last_stats = PaintExtractionStats::default();
     let mut scroll_paint = hooks.scroll_paint.take();
-    out.recycle_frame();
     let mapping = tree.surface_mapping(root);
+    let owner = (tree.id(), root);
+    let eligible = !PUBLIC
+        && scroll_paint.is_none()
+        && hooks.overlay.is_none()
+        && hooks.text_spans.is_none()
+        && paint_cache.damage.is_none()
+        && !out.debug_labels_enabled()
+        && tree.material_paint_leases.is_empty()
+        && tree.text_glyph_modifiers.is_empty()
+        && tree.text_effect_nodes.is_empty()
+        && tree.drag_subtree_previews(root).next().is_none()
+        && tree.kind(root).is_some();
+    #[cfg(any(test, feature = "test-support"))]
+    let eligible = eligible && !paint_cache.bypass_subtrees;
+    let retained = eligible.then(|| RetainedFrame {
+        owner,
+        inputs: FrameInputs::new(
+            tree,
+            root,
+            mapping,
+            tree.screen_snap(root),
+            scale_factor,
+            text_cache.font_scope(),
+            [
+                paint_cache
+                    .orders
+                    .get(&owner)
+                    .is_some_and(|order| order.disable_culling),
+                false,
+            ],
+        ),
+        paint: tree.paint_mutation_revision(),
+        layout: tree.settled_layout_revision(),
+        list: out.cache_key(),
+    });
+    if retained.is_some() && retained == paint_cache.retained {
+        paint_cache
+            .last_stats
+            .account(0, paint_cache.retained_culled, 0);
+        return;
+    }
+    paint_cache.retained = None;
+    out.recycle_frame();
     let scale_factor = mapping.map_or(scale_factor, SurfaceMapping::scale);
     text_cache.bind_tree(tree, scale_factor);
     out.set_font_scope(text_cache.font_scope());
@@ -1339,6 +1428,7 @@ fn extract_impl<const PUBLIC: bool>(
     let bands = &order.bands;
     cursors.clear();
     let (mut visited, mut culled) = (0, 0);
+    let root_order = order.root_order;
     let (mut order, subtrees) = (order.nodes.as_slice(), &mut order.subtrees);
     previews.refresh(tree, root, stack);
     if let Some(scroll) = &mut scroll_paint
@@ -1421,8 +1511,6 @@ fn extract_impl<const PUBLIC: bool>(
         || out.debug_labels_enabled()
         || scroll_paint.is_some()
         || track_focus_clips
-        || !scrims.is_empty()
-        || tree.layers().len() != 0
         || tree.layers().contains(root)
         || tree.portal_host(root).is_some()
         || tree.exit_snapshot_portal_space(root).is_some()
@@ -1432,15 +1520,18 @@ fn extract_impl<const PUBLIC: bool>(
         None
     };
     if !*bypass_subtrees && subtree_block.is_none() {
-        subtrees.begin(FrameInputs::new(
-            tree,
-            root,
-            mapping,
-            grid,
-            scale_factor,
-            out.font_scope(),
-            [plain_geometry, has_quad_details],
-        ));
+        subtrees.begin(
+            FrameInputs::new(
+                tree,
+                root,
+                mapping,
+                grid,
+                scale_factor,
+                out.font_scope(),
+                [plain_geometry, has_quad_details],
+            )
+            .for_subtrees(root_order),
+        );
     }
     let plain_subtrees =
         plain_geometry && !has_quad_details && !has_clip_paths && !has_layer_effects;
@@ -1545,7 +1636,14 @@ fn extract_impl<const PUBLIC: bool>(
         };
         visited += 1;
         let PaintNode { id, end, .. } = node;
-        if node.cache_candidate && !*bypass_subtrees && preview.is_none() && capture.is_none() {
+        if node.cache_candidate
+            && !*bypass_subtrees
+            && preview.is_none()
+            && capture.is_none()
+            && !backdrops
+                .iter()
+                .any(|effect| tree.is_within(effect.extent.unwrap_or(root), id))
+        {
             if let Some(reason) = subtree_block {
                 last_stats.miss(reason);
             } else {
@@ -2461,6 +2559,11 @@ fn extract_impl<const PUBLIC: bool>(
     if let Some(damage) = damage {
         last_stats.damage = damage.finish(key, out, text_cache, scale_factor);
     }
+    paint_cache.retained_culled = culled;
+    paint_cache.retained = retained.map(|frame| RetainedFrame {
+        list: out.cache_key(),
+        ..frame
+    });
 }
 
 fn overlay_bounds(overlay: Option<&dyn PaintOverlay>, node: NodeId, bounds: Rect) -> Option<Rect> {

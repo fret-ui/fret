@@ -1172,7 +1172,7 @@ impl UiTree {
         /// Replaces a node's text and retires its current composition and undo branch,
         /// including when the draft already has the supplied bytes.
         pub fn set_text_authoritative(&mut self, id: NodeId, text: impl Into<SmolStr>) -> Result<(), TreeError> =
-            self.set_kind(id, NodeKind::Text(text.into()));
+            self.update_display_text(id, text.into(), false);
         pub(crate) fn has_visual_transforms(&self) -> bool = !self.transforms.is_empty() || !self.scroll_offsets.is_empty() || !self.scroll_scene_origins.is_empty() || !self.layer_projections.is_empty() || self.has_sticky_nodes() || self.scroll_motion.has_overshoot() || self.motion.flips.running() || self.has_frozen_exit_transforms();
         pub(crate) fn paint_order_revision(&self) -> u64 = self.paint_order_revision;
         pub(crate) fn invalidate_paint_order(&mut self) -> () = {
@@ -1943,12 +1943,16 @@ impl UiTree {
         id: NodeId,
         text: impl Into<SmolStr>,
     ) -> Result<(), TreeError> {
+        self.update_display_text(id, text.into(), true)
+    }
+
+    fn text_change_preserves_layout(&self, id: NodeId, next: &str, decorative: bool) -> bool {
         use crate::layout::{AlignItems, AxisSizing, Length, Overflow};
         use crate::text::WhiteSpace;
-        let text = text.into();
+
         use crate::text::TextContent;
         if self.kind(id).is_none() {
-            return Err(TreeError::MissingNode);
+            return false;
         }
         let flags = &self.styles.flags[id];
         let style = TextStyle::defaulted(self.text_styles.get(id));
@@ -1987,21 +1991,30 @@ impl UiTree {
             matches!(axis, Overflow::Hidden | Overflow::Clip)
                 || (axis == Overflow::Visible && flags.clip_children())
         };
-        if !matches!(self.text_content(id), Some(TextContent::Plain(old)) if single_line(old))
-            || !single_line(&text)
-            || !fixed_axis(w, width)
-            || !fixed_axis(h, height)
-            || !hides_axis(flags.overflow_x)
-            || !hides_axis(flags.overflow_y)
-            || !capped_to_one_line
-                && style.wrap
-                && !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre)
-            || baseline
-            || self.text_edits.contains_key(id)
-            || !self.children(id).is_empty()
-            || flags.display() == Display::Contents
-        {
-            return self.set_text_authoritative(id, text);
+        matches!(self.text_content(id), Some(TextContent::Plain(old)) if single_line(old))
+            && single_line(next)
+            && fixed_axis(w, width)
+            && fixed_axis(h, height)
+            && hides_axis(flags.overflow_x)
+            && hides_axis(flags.overflow_y)
+            && (decorative && capped_to_one_line
+                || !style.wrap
+                || matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre))
+            && !baseline
+            && !self.layout.text_baseline_dependency(id)
+            && !self.text_edits.contains_key(id)
+            && self.children(id).is_empty()
+            && flags.display() != Display::Contents
+    }
+
+    fn update_display_text(
+        &mut self,
+        id: NodeId,
+        text: SmolStr,
+        decorative: bool,
+    ) -> Result<(), TreeError> {
+        if !self.text_change_preserves_layout(id, &text, decorative) {
+            return self.set_kind(id, NodeKind::Text(text));
         }
         if matches!(self.text_content(id), Some(TextContent::Plain(old)) if old == text.as_str()) {
             return Ok(());
@@ -2011,14 +2024,17 @@ impl UiTree {
             unreachable!()
         };
         *current = text;
+
+        self.invalidate_fixed_text(id);
+        Ok(())
+    }
+
+    fn invalidate_fixed_text(&mut self, id: NodeId) {
         self.layout.invalidate_text_envelope(id);
         if self.text_may_restore_trimmed_ink(id) {
             self.ink_extent_changed(id);
         }
-        let mut dirty = Dirty::PAINT;
-        dirty.set(Dirty::A11Y, self.eligibility(id).is_a11y_projected());
-        self.mark_dirty(id, dirty);
-        Ok(())
+        self.mark_dirty(id, PAINT_A11Y);
     }
 
     pub(crate) fn set_kind(&mut self, id: NodeId, kind: NodeKind) -> Result<(), TreeError> {
@@ -2719,6 +2735,11 @@ impl UiTree {
         self.subtree_paint_rev[id]
     }
 
+    pub(crate) fn paint_mutation_revision(&self) -> u64 {
+        self.paint_rev_observed.store(true, Ordering::Relaxed);
+        self.paint_mutation_rev
+    }
+
     pub(crate) fn global_paint_revision(&self) -> u64 {
         self.global_paint_rev
     }
@@ -3003,7 +3024,7 @@ impl UiTree {
     fn transform_geometry_changed(&mut self, id: NodeId, changed: bool, projective: bool) -> bool {
         let updated = self.spatial_changed(id, changed);
         if updated {
-            self.refresh_sticky_offsets();
+            self.refresh_transform_sticky_offsets(id);
             if projective {
                 let mut stack: SmallVec<[NodeId; 16]> = self.children(id).iter().copied().collect();
                 while let Some(child) = stack.pop() {
@@ -3387,7 +3408,7 @@ impl UiTree {
     }
 
     pub(crate) fn publish_spatial_change(&mut self, id: NodeId) {
-        self.invalidate_affines();
+        self.invalidate_affine_branch(id);
         self.mark_semantic_geometry(id);
         self.invalidate(id, PAINT_HIT, InvalidationCause::Transform);
     }

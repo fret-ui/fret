@@ -1148,6 +1148,9 @@ pub(crate) struct SpatialCache {
     transformed: SparseSecondaryMap<NodeId, TransformSpace>,
     paint_transforms: SparseSecondaryMap<NodeId, Affine2d>,
     dirty_transforms: bool,
+    // Dirty with no roots denotes a full invalidation (topology or layout).
+    dirty_affine_roots: smallvec::SmallVec<[NodeId; 16]>,
+    affine_work: Vec<NodeId>,
 }
 
 impl SpatialCache {
@@ -1650,10 +1653,24 @@ impl UiTree {
     }
 
     fn cached_world_space(&self, id: NodeId) -> Option<TransformSpace> {
-        if self.spatial.dirty_transforms {
+        let world = self.spatial.transformed.get(id).copied()?;
+        let roots = &self.spatial.dirty_affine_roots;
+        if self.spatial.dirty_transforms && (roots.is_empty() || self.affected_by_affines(id)) {
             return None;
         }
-        self.spatial.transformed.get(id).copied()
+        Some(world)
+    }
+
+    fn affected_by_affines(&self, id: NodeId) -> bool {
+        let mut next = Some(id);
+        for _ in 0..self.len() {
+            let Some(node) = next else { return false };
+            if self.spatial.dirty_affine_roots.contains(&node) {
+                return true;
+            }
+            next = self.route_parent(node).or_else(|| self.portal_parent(node));
+        }
+        next.is_some()
     }
 
     fn compute_world_space(&self, id: NodeId, domain: ProjectionDomain) -> Option<TransformSpace> {
@@ -1774,18 +1791,61 @@ impl UiTree {
     }
 
     pub(crate) fn invalidate_affines(&mut self) {
+        self.spatial.dirty_affine_roots.clear();
         self.spatial.dirty_transforms = !self.transforms.is_empty();
+    }
+
+    pub(crate) fn invalidate_affine_branch(&mut self, id: NodeId) {
+        if self.transforms.is_empty()
+            || self.spatial.dirty_transforms
+                && (self.spatial.dirty_affine_roots.is_empty() || self.affected_by_affines(id))
+        {
+            return;
+        }
+        let roots = &mut self.spatial.dirty_affine_roots;
+        if roots.len() == roots.inline_size() {
+            self.invalidate_affines();
+        } else {
+            roots.push(id);
+            self.spatial.dirty_transforms = true;
+        }
     }
 
     pub(crate) fn refresh_affines(&mut self) {
         if !self.spatial.dirty_transforms {
             return;
         }
-        for id in self.transforms.keys() {
-            if let Some(world) = self.compute_world_space(id, ProjectionDomain::Border) {
-                self.spatial.transformed.insert(id, world);
+        let mut work = std::mem::take(&mut self.spatial.affine_work);
+        let full = self.spatial.dirty_affine_roots.is_empty();
+        if full {
+            work.extend(self.transforms.keys());
+        } else {
+            // A portal inherits its host panel's world transform without being
+            // one of its structural children. Include nested portal routes too.
+            work.extend(self.layers().paint_order().filter_map(|layer| {
+                let panel = self.portal_parent(layer.root)?;
+                self.affected_by_affines(panel).then_some(layer.root)
+            }));
+            work.extend(self.spatial.dirty_affine_roots.drain(..));
+        }
+        while let Some(id) = work.pop() {
+            if !full {
+                work.extend(
+                    self.children(id)
+                        .iter()
+                        .copied()
+                        .filter(|&child| !self.layers().is_layer_root(child)),
+                );
+            }
+            if self.transforms.contains_key(id) {
+                if let Some(world) = self.compute_world_space(id, ProjectionDomain::Border) {
+                    self.spatial.transformed.insert(id, world);
+                } else {
+                    self.spatial.transformed.remove(id);
+                }
             }
         }
+        self.spatial.affine_work = work;
         self.spatial.dirty_transforms = false;
         self.track_observation(|stats| stats.affine_refreshes += 1);
     }
@@ -2683,6 +2743,52 @@ mod tests {
 
     thread_local! {
         pub(super) static PARENT_SPACE_VISITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn affine_refresh_only_visits_changed_routes_and_their_sticky_descendants() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let branch = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let child = tree
+            .spawn_child(branch, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let sibling = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let sticky = tree
+            .spawn_child(
+                sibling,
+                NodeKind::Box,
+                NodeStyle::default().with(|style| {
+                    style.position = crate::layout::Position::Sticky;
+                }),
+            )
+            .unwrap();
+        let translation = |x| Transform2d {
+            translate: [x, 0.],
+            ..Default::default()
+        };
+        for node in [root, branch, child, sibling, sticky] {
+            tree.set_bounds(node, Rect::new(0., 0., 20., 20.));
+            tree.set_transform(node, translation(1.)).unwrap();
+        }
+        tree.refresh_affines();
+        let old = tree.cached_world_space(child).unwrap();
+        let passes = tree.sticky_pass_count();
+        tree.set_transform(branch, translation(5.)).unwrap();
+        assert_eq!(tree.sticky_pass_count(), passes);
+        assert_eq!(&tree.spatial.dirty_affine_roots[..], &[branch]);
+        assert!(tree.cached_world_space(child).is_none());
+        assert!(tree.cached_world_space(sibling).is_some());
+        let updated = tree.world_space(child).unwrap();
+        assert_ne!(updated, old);
+        tree.refresh_affines();
+        assert_eq!(tree.cached_world_space(child), Some(updated));
+        tree.set_transform(sibling, translation(6.)).unwrap();
+        assert_eq!(tree.sticky_pass_count(), passes + 1);
     }
 
     #[test]

@@ -742,6 +742,11 @@ impl Default for FixedResults {
 /// Taffy's nine intrinsic probe slots. Equal results share storage after each leaf is measured.
 #[derive(Debug, Default)]
 pub(super) struct LayoutCaches {
+    #[cfg(test)]
+    pub(super) reference_flex: bool,
+    #[cfg(test)]
+    pub(super) fast_flex: usize,
+    flex_lines: Vec<Vec<single_line::Item>>,
     fixed: SecondaryMap<NodeId, FixedResults>,
     results: Interned<LeafResult>,
     entries: Pool<LayoutCache>,
@@ -755,6 +760,7 @@ impl LayoutCaches {
         self,
         record: &mut dyn FnMut(&'static str, &mut dyn FnMut()),
     ) {
+        release_column(record, "layout.caches.flex_lines", self.flex_lines);
         release_column(record, "layout.caches.single_lines", self.single_lines);
         release_column(record, "layout.caches.entries", self.entries);
         release_column(record, "layout.caches.fixed", self.fixed);
@@ -1773,6 +1779,17 @@ impl Solve<'_> {
             // The intrinsic algorithm accounts for content contributions above a grow item's basis.
             *available = AvailableSpace::MaxContent;
         }
+        #[cfg(test)]
+        if self.caches.reference_flex {
+            return compute_flexbox_layout(self, id, input);
+        }
+        if let Some(output) = single_line::compute(self, id, input) {
+            #[cfg(test)]
+            {
+                self.caches.fast_flex += 1;
+            }
+            return output;
+        }
         compute_flexbox_layout(self, id, input)
     }
 
@@ -1906,7 +1923,7 @@ impl Solve<'_> {
         parent_affected
     }
 
-    fn is_boundary(&self, node: NodeId, input: LayoutInput) -> bool {
+    fn is_boundary(&self, node: NodeId, input: LayoutInput, axes: [bool; 2]) -> bool {
         if self.split.contains(node) {
             return false;
         }
@@ -1920,17 +1937,56 @@ impl Solve<'_> {
         if self.nodes.baseline_dependency(node)
             || self.flags[node].auto_scroll_axes().contains(&true)
             || !self.reveals_absent(node)
-            || !fixed_size(style)
             || input.known_dimensions.width.is_none()
             || input.known_dimensions.height.is_none()
         {
             return false;
         }
-        style.position.is_out_of_flow()
-            || self.flags[parent].display() == Display::Flex
-                && style.flex_shrink == 0.0
-                && style.flex_grow == 0.0
-                && style.flex_basis.is_auto()
+        if fixed_size(style)
+            && (style.position.is_out_of_flow()
+                || self.flags[parent].display() == Display::Flex
+                    && style.flex_shrink == 0.0
+                    && style.flex_grow == 0.0
+                    && style.flex_basis.is_auto())
+        {
+            return true;
+        }
+        // A final flex allocation alone is not proof: both the basis and
+        // automatic minimum can depend on descendants. Use the same supply
+        // proof as container queries and exclude intrinsic minimums.
+        if axes != [true; 2]
+            || style.aspect_ratio.is_some()
+            || self.children(taffy_id(node)).is_empty()
+        {
+            return false;
+        }
+        let parent_style = self.container_style(parent);
+        let clipped = self.flags[node].clip_axes() == [true; 2];
+        match parent_style.display {
+            TaffyDisplay::Flex => {
+                let row = super::horizontal(parent_style.flex_direction);
+                let (min, overflow) = if row {
+                    (style.min_size.width, style.overflow.x)
+                } else {
+                    (style.min_size.height, style.overflow.y)
+                };
+                let independent = !min.is_auto() || overflow.is_scroll_container();
+                independent
+                    && (clipped || style.flex_basis.into_option().is_some() || fixed_size(style))
+            }
+            TaffyDisplay::Grid => {
+                fixed_size(style)
+                    || matches!(
+                        self.flags[parent].topology,
+                        Some(
+                            ContainerTopology::Stack
+                                | ContainerTopology::Frame
+                                | ContainerTopology::Grid
+                        )
+                    ) && self.parent_supplies(node, Some(parent)) == [true; 2]
+            }
+            _ => false,
+        }
     }
 
     fn cache_key(&self, node: NodeId, input: LayoutInput) -> LayoutInput {
@@ -1966,6 +2022,851 @@ fn fixed_size(style: &Style) -> bool {
     [style.size.width, style.size.height]
         .into_iter()
         .all(|dim| dim.into_option().is_some_and(f32::is_finite))
+}
+
+// Single-line subset of the Taffy 0.17 flex algorithm. Keep arithmetic in
+// solver order (notably gap sums and fractional flex factors). All admission
+// checks precede child probes, so fallback never repeats a measurement.
+mod single_line {
+    use super::*;
+    use taffy::tree::OofPositioningArea;
+    use taffy::{
+        AlignContent as Pack, AlignItems as Align, Baselines, FlexDirection, MaybeMath,
+        MaybeResolve, Point, RequestedAxis,
+    };
+
+    #[derive(Debug)]
+    pub(super) struct Item {
+        id: TaffyId,
+        basis: f32,
+        inner: f32,
+        grow: f32,
+        shrink: f32,
+        minimum: f32,
+        maximum: Option<f32>,
+        main: f32,
+        cross: f32,
+        margin: f32,
+        violation: f32,
+        frozen: bool,
+        definite_height: bool,
+        stretch: bool,
+    }
+
+    impl Item {
+        fn occupied(&self) -> f32 {
+            (if self.frozen { self.main } else { self.basis }) + self.margin
+        }
+    }
+
+    // Freeze the items violating the active bound and redistribute only the
+    // remaining space. A grow/shrink sum below one leaves some space unused.
+    fn distribute(items: &mut [Item], space: f32, gaps: f32) -> f32 {
+        let total = gaps + items.iter().map(|i| i.main + i.margin).sum::<f32>();
+        if total == space {
+            return 0.;
+        }
+        let grow = total < space;
+        for i in items.iter_mut() {
+            i.frozen = i.grow == 0. && i.shrink == 0.
+                || if grow {
+                    i.basis > i.main
+                } else {
+                    i.basis < i.main
+                };
+        }
+        let initial = space - (gaps + items.iter().map(Item::occupied).sum::<f32>());
+        loop {
+            let mut live = false;
+            let (mut used, mut factor, mut scaled) = (0., 0., 0.);
+            for i in items.iter() {
+                used += i.occupied();
+                if !i.frozen {
+                    live = true;
+                    factor += if grow { i.grow } else { i.shrink };
+                    scaled += i.inner * i.shrink;
+                }
+            }
+            let mut free = space - (gaps + used);
+            if !live {
+                return free;
+            }
+            if factor < 1. {
+                free = if grow {
+                    (initial * factor).min(free)
+                } else {
+                    (initial * factor).max(free)
+                };
+            }
+            let mut violation = 0.;
+            for i in items.iter_mut().filter(|i| !i.frozen) {
+                if free.is_normal() && factor > 0. && (grow || scaled > 0.) {
+                    let share = if grow {
+                        i.grow / factor
+                    } else {
+                        (i.inner * i.shrink) / scaled
+                    };
+                    i.main = i.basis + free * share;
+                }
+                let target = i.main.maybe_clamp(Some(i.minimum), i.maximum).max(0.);
+                i.violation = target - i.main;
+                i.main = target;
+                violation += i.violation;
+            }
+            for i in items.iter_mut().filter(|i| !i.frozen) {
+                i.frozen = if violation > 0. {
+                    i.violation > 0.
+                } else if violation < 0. {
+                    i.violation < 0.
+                } else {
+                    true
+                };
+            }
+        }
+    }
+
+    // Width is the main dimension inside this module. Transpose only at the
+    // adapter boundary; child layout inputs and all physical edges stay XY.
+    #[derive(Clone, Copy)]
+    struct Axis {
+        row: bool,
+        rtl: bool,
+    }
+    impl Axis {
+        fn size<T: Copy>(self, size: Size<T>) -> Size<T> {
+            if self.row {
+                size
+            } else {
+                Size {
+                    width: size.height,
+                    height: size.width,
+                }
+            }
+        }
+        fn edges(self, edges: Edges<f32>) -> Edges<f32> {
+            if self.row { edges } else { edges.transpose() }
+        }
+        fn main(self) -> RequestedAxis {
+            if self.row {
+                RequestedAxis::Horizontal
+            } else {
+                RequestedAxis::Vertical
+            }
+        }
+    }
+
+    fn supported_align(align: Align) -> bool {
+        matches!(
+            align,
+            Align::START
+                | Align::FLEX_START
+                | Align::END
+                | Align::FLEX_END
+                | Align::CENTER
+                | Align::STRETCH
+                | Align::NORMAL
+        )
+    }
+
+    fn simple(tree: &Solve<'_>, id: NodeId, style: &Style) -> bool {
+        style.aspect_ratio.is_none()
+            && tree.authored.layout_aspect_ratio(id).is_none()
+            && !tree.layout_calcs.contains_key(id)
+            && tree.reveals_absent(id)
+            && !tree.split.contains(id)
+            && !tree.queries.is_host(id)
+            && [style.size.width, style.size.height, style.flex_basis]
+                .into_iter()
+                .all(|v| !v.dimension().is_sizing_keyword())
+            && (style.scrollbar_width == 0.
+                || style.overflow.x != Overflow::Scroll && style.overflow.y != Overflow::Scroll)
+    }
+
+    fn child_supported(tree: &Solve<'_>, id: NodeId) -> bool {
+        let s = tree.outer_style(id);
+        s.display != TaffyDisplay::None
+            && s.position == taffy::Position::Relative
+            && s.align_self.is_none_or(supported_align)
+            && simple(tree, id, s)
+            && [s.margin.left, s.margin.right, s.margin.top, s.margin.bottom]
+                .into_iter()
+                .all(|v| !v.is_auto())
+            && [s.inset.left, s.inset.right, s.inset.top, s.inset.bottom]
+                .into_iter()
+                .all(LengthData::is_auto)
+    }
+
+    fn no_calc(_: CalcHandle, _: f32) -> f32 {
+        unreachable!("mixed-unit lengths use the full solver")
+    }
+
+    struct Line {
+        axis: Axis,
+        inner: Size<Option<f32>>,
+        // Percentage edges resolve before the intrinsic main size is known.
+        edge_basis: Option<f32>,
+        basis_parent: Size<Option<f32>>,
+        available: Size<AvailableSpace>,
+        align: Align,
+        definite_main: bool,
+    }
+
+    impl Line {
+        fn align(&self, s: &Style) -> Align {
+            match s.align_self.unwrap_or(self.align) {
+                Align::NORMAL => Align::STRETCH,
+                v => v,
+            }
+        }
+
+        fn item(&self, tree: &mut Solve<'_>, child: NodeId) -> Item {
+            let a = self.axis;
+            let id = taffy_id(child);
+            let s = tree.outer_style(child);
+            let parent = a.size(self.basis_parent);
+            let size = a.size(s.size().maybe_resolve(parent, no_calc));
+            let min = a.size(s.min_size().maybe_resolve(parent, no_calc));
+            let max = a.size(s.max_size().maybe_resolve(parent, no_calc));
+            let width = self.edge_basis;
+            let padding = s.padding().resolve_or_zero(width, no_calc);
+            let border = s.border().resolve_or_zero(width, no_calc);
+            let margin = a.size(s.margin().resolve_or_zero(width, no_calc).sum_axes());
+            let floor = a.size((padding + border).sum_axes()).width;
+            let pb = a.size(padding.sum_axes()).width + a.size(border.sum_axes()).width;
+            let stretch = self.align(s) == Align::STRETCH && a.size(s.size).height.is_auto();
+            let cross_space = match self.available.height {
+                AvailableSpace::Definite(v) => AvailableSpace::Definite(
+                    (self.inner.height.unwrap_or(v) - margin.height)
+                        .max(0.)
+                        .maybe_clamp(min.height, max.height),
+                ),
+                AvailableSpace::MinContent => min
+                    .height
+                    .map_or(AvailableSpace::MinContent, AvailableSpace::Definite),
+                AvailableSpace::MaxContent => max
+                    .height
+                    .map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),
+            };
+            let basis = s
+                .flex_basis
+                .maybe_resolve(self.basis_parent.width, no_calc)
+                .or(size.width.filter(|_| s.flex_basis.is_auto()));
+            let grow = s.flex_grow;
+            let shrink = s.flex_shrink;
+            let scroll = s.overflow.map(Overflow::is_scroll_container);
+            let scroll_main = if a.row { scroll.x } else { scroll.y };
+            let align = self.align(s);
+            let mut probe = |main, cross: AvailableSpace, parent| {
+                let known = size.height.maybe_clamp(min.height, max.height).or_else(|| {
+                    (align == Align::STRETCH)
+                        .then(|| cross.into_option())
+                        .flatten()
+                });
+                let output = tree.compute_child_layout(
+                    id,
+                    LayoutInput {
+                        run_mode: RunMode::ComputeSize,
+                        sizing_mode: SizingMode::ContentSize,
+                        axis: a.main(),
+                        known_dimensions: a.size(Size {
+                            width: None,
+                            height: known,
+                        }),
+                        known_dimensions_are_definite: Size {
+                            width: true,
+                            height: true,
+                        },
+                        parent_size: a.size(parent),
+                        available_space: a.size(Size {
+                            width: main,
+                            height: cross,
+                        }),
+                        vertical_margins_are_collapsible: taffy::Line::FALSE,
+                    },
+                );
+                a.size(output.size).width
+            };
+            let parent = Size {
+                width: None,
+                height: self.inner.height,
+            };
+            let natural = if self.available.width == AvailableSpace::MinContent {
+                AvailableSpace::MinContent
+            } else {
+                AvailableSpace::MaxContent
+            };
+            let base = basis
+                .unwrap_or_else(|| probe(natural, cross_space, parent))
+                .max(pb);
+            let minimum = min.width.or(scroll_main.then_some(0.)).unwrap_or_else(|| {
+                probe(AvailableSpace::MinContent, cross_space, parent)
+                    .maybe_min(size.width)
+                    .maybe_min(max.width)
+                    .max(floor)
+            });
+            let main = base.maybe_clamp(Some(minimum.max(floor)), max.width);
+            let mut item = Item {
+                id,
+                basis: base,
+                inner: base - pb,
+                grow,
+                shrink,
+                minimum,
+                maximum: max.width,
+                main,
+                cross: 0.,
+                margin: margin.width,
+                violation: 0.,
+                frozen: false,
+                stretch,
+                definite_height: if a.row {
+                    stretch || size.height.is_some()
+                } else {
+                    self.definite_main || basis.is_some()
+                },
+            };
+            if self.inner.width.is_none() {
+                // Reuse the cross-size slot for the intrinsic main contribution
+                // until the line has its main size and can measure cross sizes.
+                item.cross = if self.available.width.is_definite() {
+                    (base.maybe_max(min.width) + margin.width).max(floor)
+                } else {
+                    let bound = if a.row {
+                        base.maybe_max(size.width)
+                    } else {
+                        base
+                    };
+                    let lo = if shrink == 0. {
+                        minimum.max(bound)
+                    } else {
+                        minimum
+                    };
+                    let hi = if grow == 0. {
+                        bound.maybe_min(max.width)
+                    } else {
+                        max.width.unwrap_or(f32::INFINITY)
+                    };
+                    let contribution = match size.width {
+                        Some(pref) if hi <= lo || hi <= pref => pref.min(hi).max(lo) + margin.width,
+                        _ if hi <= lo => lo + margin.width,
+                        _ if scroll.x || scroll.y => base + margin.width,
+                        pref => {
+                            let value = pref.map_or_else(
+                                || {
+                                    let cross = self
+                                        .available
+                                        .height
+                                        .map_definite_value(|v| {
+                                            (self.inner.height.unwrap_or(v) - margin.height).max(0.)
+                                        })
+                                        .maybe_clamp(min.height, max.height);
+                                    probe(self.available.width, cross, self.inner)
+                                },
+                                |v| v.max(pb),
+                            );
+                            ((if a.row { value } else { value.max(base) }) + margin.width)
+                                .maybe_clamp(min.width, max.width)
+                        }
+                    };
+                    let delta = contribution - margin.width - base;
+                    let factor = if delta > 0. {
+                        grow.max(1.)
+                    } else {
+                        shrink.max(1.) * item.inner
+                    };
+                    let change = if factor == 0. || delta > 0. && grow == 0. {
+                        0.
+                    } else {
+                        factor * (delta / factor)
+                    };
+                    (base + change).maybe_clamp(Some(minimum), max.width) + margin.width
+                };
+            }
+            item
+        }
+
+        fn cross(
+            &self,
+            tree: &mut Solve<'_>,
+            i: &mut Item,
+            outer_main: f32,
+            known: Option<f32>,
+        ) -> f32 {
+            let a = self.axis;
+            let s = tree.outer_style(node_id(i.id));
+            let parent = a.size(self.basis_parent);
+            let width = self.edge_basis;
+            let min = a.size(s.min_size().maybe_resolve(parent, no_calc)).height;
+            let max = a.size(s.max_size().maybe_resolve(parent, no_calc)).height;
+            let margin = a
+                .size(s.margin().resolve_or_zero(width, no_calc).sum_axes())
+                .height;
+            if let Some(line) = known
+                && i.stretch
+            {
+                let max = a
+                    .size(s.max_size().maybe_resolve(a.size(self.inner), no_calc))
+                    .height;
+                i.cross = (line - margin).max(0.).maybe_clamp(min, max);
+            } else {
+                let floor = a
+                    .size(
+                        (s.padding().resolve_or_zero(width, no_calc)
+                            + s.border().resolve_or_zero(width, no_calc))
+                        .sum_axes(),
+                    )
+                    .height;
+                let cross = a.size(s.size().maybe_resolve(parent, no_calc)).height;
+                let value = cross.unwrap_or_else(|| {
+                    let available = self
+                        .available
+                        .height
+                        .map_definite_value(|v| (v - margin).max(0.))
+                        .maybe_clamp(min, max)
+                        .maybe_max(floor);
+                    let output = tree.compute_child_layout(
+                        i.id,
+                        LayoutInput {
+                            run_mode: RunMode::ComputeSize,
+                            sizing_mode: SizingMode::ContentSize,
+                            axis: if a.row {
+                                RequestedAxis::Vertical
+                            } else {
+                                RequestedAxis::Horizontal
+                            },
+                            known_dimensions: a.size(Size {
+                                width: Some(i.main),
+                                height: None,
+                            }),
+                            known_dimensions_are_definite: Size {
+                                width: true,
+                                height: i.definite_height,
+                            },
+                            parent_size: a.size(self.inner),
+                            available_space: a.size(Size {
+                                width: AvailableSpace::Definite((outer_main - i.margin).max(0.)),
+                                height: available,
+                            }),
+                            vertical_margins_are_collapsible: taffy::Line::FALSE,
+                        },
+                    );
+                    a.size(output.size).height
+                });
+                i.cross = value.maybe_clamp(min, max).max(floor);
+            }
+            i.cross + margin
+        }
+    }
+
+    struct Container {
+        line: Line,
+        border: Edges<f32>,
+        inset: Edges<f32>,
+        min: Size<Option<f32>>,
+        max: Size<Option<f32>>,
+        gap: f32,
+        pack: Pack,
+        scroll: bool,
+        suppress: bool,
+    }
+
+    impl Container {
+        fn solve(
+            &mut self,
+            tree: &mut Solve<'_>,
+            id: TaffyId,
+            input: LayoutInput,
+            items: &mut Vec<Item>,
+            known: Size<Option<f32>>,
+        ) -> LayoutOutput {
+            let a = self.line.axis;
+            let insets = a.size(self.inset.sum_axes());
+            let n = tree.children(id).len();
+            items.reserve(n);
+            for index in 0..n {
+                let child = tree.children(id)[index];
+                items.push(self.line.item(tree, child));
+            }
+            let mut gaps = self.gap * (n - 1) as f32;
+            let main = known.width.unwrap_or_else(|| {
+                let sum = items.iter().map(|i| i.cross).sum::<f32>() + gaps;
+                let size = if self.line.available.width.is_definite() {
+                    sum
+                } else {
+                    sum.max(0.)
+                };
+                let outer = (size + insets.width)
+                    .maybe_clamp(self.min.width, self.max.width)
+                    .max(insets.width);
+                let inner = (outer - insets.width).max(0.);
+                self.line.inner.width = Some(inner);
+                self.gap = a
+                    .size(tree.container_style(node_id(id)).gap)
+                    .width
+                    .resolve_or_zero(Some(inner), no_calc);
+                gaps = self.gap * (n - 1) as f32;
+                outer
+            });
+            if input.run_mode == RunMode::ComputeSize && input.axis == a.main() {
+                return LayoutOutput::from_outer_size(a.size(Size {
+                    width: main,
+                    height: 0.,
+                }));
+            }
+            let free = distribute(items, self.line.inner.width.unwrap_or_default(), gaps);
+            let specified = known.height.maybe_clamp(self.min.height, self.max.height);
+            let line = specified.map(|h| (h - insets.height).max(0.));
+            let mut largest = 0f32;
+            for i in items.iter_mut() {
+                largest = largest.max(self.line.cross(tree, i, main, line));
+            }
+            let cross = line.unwrap_or_else(|| {
+                largest
+                    .maybe_clamp(
+                        self.min.height.maybe_sub(insets.height),
+                        self.max.height.maybe_sub(insets.height),
+                    )
+                    .max(0.)
+            });
+            let height = known
+                .height
+                .unwrap_or(cross + insets.height)
+                .maybe_clamp(self.min.height, self.max.height)
+                .max(insets.height);
+            let size = a.size(Size {
+                width: main,
+                height,
+            });
+            if input.run_mode == RunMode::ComputeSize {
+                return LayoutOutput::from_outer_size(size);
+            }
+            if line.is_none() {
+                for i in items.iter_mut().filter(|i| i.stretch) {
+                    self.line.cross(tree, i, main, Some(cross));
+                }
+            }
+            self.place(tree, items, size, free, cross)
+        }
+
+        fn place(
+            &self,
+            tree: &mut Solve<'_>,
+            items: &[Item],
+            size: Size<f32>,
+            free: f32,
+            cross: f32,
+        ) -> LayoutOutput {
+            let a = self.line.axis;
+            let insets = a.edges(self.inset);
+            let reverse_main = a.row && a.rtl;
+            let reverse_cross = !a.row && a.rtl;
+            let mut cursor = if reverse_main {
+                size.width - insets.right
+            } else {
+                insets.left
+            };
+            let origin = if reverse_cross {
+                size.width - insets.bottom - cross
+            } else {
+                insets.top
+            };
+            let mut offset = match self.pack {
+                Pack::END | Pack::FLEX_END => free,
+                Pack::CENTER => free / 2.,
+                _ => 0.,
+            };
+            let gap = if self.pack == Pack::SPACE_BETWEEN && items.len() > 1 {
+                self.gap + free.max(0.) / (items.len() - 1) as f32
+            } else {
+                self.gap
+            };
+            let area = size - self.border.sum_axes();
+            let mut output = LayoutOutput::from_outer_size(size);
+            output.oof_positioning_area = Some(OofPositioningArea {
+                size: area,
+                offset: Point {
+                    x: self.border.left,
+                    y: self.border.top,
+                },
+            });
+            let mut overflow = Edges::ZERO;
+            for (order, i) in items.iter().enumerate() {
+                let s = tree.outer_style(node_id(i.id));
+                let parent = a.size(self.line.inner);
+                let width = self.line.edge_basis;
+                let padding = s.padding().resolve_or_zero(width, no_calc);
+                let border = s.border().resolve_or_zero(width, no_calc);
+                let margin = s.margin().resolve_or_zero(width, no_calc);
+                let edges = a.edges(margin);
+                let axes = s.overflow;
+                let propagate = !s.contain.contains_scrollable_overflow()
+                    && !axes.x.is_scroll_container()
+                    && !axes.y.is_scroll_container();
+                let remaining = cross - (i.cross + (edges.top + edges.bottom));
+                let shift = match self.line.align(s) {
+                    Align::CENTER => remaining / 2.,
+                    Align::END | Align::FLEX_END if !reverse_cross => remaining,
+                    Align::END | Align::FLEX_END => 0.,
+                    _ if reverse_cross => remaining,
+                    _ => 0.,
+                };
+                let mut result = tree.compute_child_layout(
+                    i.id,
+                    LayoutInput {
+                        run_mode: RunMode::PerformLayout,
+                        sizing_mode: SizingMode::ContentSize,
+                        axis: RequestedAxis::Both,
+                        known_dimensions: a.size(Size {
+                            width: Some(i.main),
+                            height: Some(i.cross),
+                        }),
+                        known_dimensions_are_definite: Size {
+                            width: true,
+                            height: i.definite_height,
+                        },
+                        parent_size: parent,
+                        available_space: (size - margin.sum_axes())
+                            .map(|v| AvailableSpace::Definite(v.max(0.))),
+                        vertical_margins_are_collapsible: taffy::Line::FALSE,
+                    },
+                );
+                let main = if reverse_main {
+                    cursor - offset - edges.right - result.size.width
+                } else {
+                    cursor + offset + edges.left
+                };
+                let cross = origin + shift + edges.top;
+                let location = if a.row {
+                    Point { x: main, y: cross }
+                } else {
+                    Point { x: cross, y: main }
+                };
+                if order == 0 && !self.suppress {
+                    let h = result.size.height;
+                    let baseline = result.baselines.first.unwrap_or(h);
+                    let baseline = if axes.y.is_scroll_container() {
+                        baseline.min(h).max(0.)
+                    } else {
+                        baseline
+                    };
+                    output.baselines = Baselines::from_first(Some(location.y + baseline));
+                }
+                let layout = Layout {
+                    order: order as u32,
+                    size: result.size,
+                    scrollable_overflow_rect: result.scrollable_overflow_rect,
+                    location,
+                    margin,
+                    padding,
+                    border,
+                    scrollbar_size: Size::ZERO,
+                };
+                tree.set_unrounded_layout(i.id, &layout);
+                if !result.oof_candidates.is_empty() {
+                    result.oof_candidates.translate(location);
+                    output.oof_candidates.append(&mut result.oof_candidates);
+                }
+                let advance = offset + i.margin + a.size(result.size).width;
+                if reverse_main {
+                    cursor -= advance;
+                } else {
+                    cursor += advance;
+                }
+                offset = gap;
+                let visible = axes.map(|axis| propagate && axis == Overflow::Visible);
+                overflow = overflow.union(self.contribution(layout, visible, area.width));
+            }
+            let width = area.width.max(0.);
+            if a.rtl {
+                overflow.right = overflow.right.max(width);
+            }
+            if self.scroll {
+                if a.rtl {
+                    overflow.left = overflow
+                        .left
+                        .min(width - (self.inset.left - self.border.left));
+                    overflow.right = width;
+                } else {
+                    overflow.left = 0.;
+                    overflow.right = overflow.right.max(self.inset.right - self.border.right);
+                }
+                overflow.top = 0.;
+                overflow.bottom = overflow.bottom.max(self.inset.bottom - self.border.bottom);
+            }
+            output.scrollable_overflow_rect = ScrollableOverflow::new(
+                overflow,
+                Point {
+                    x: self.scroll && a.rtl,
+                    y: false,
+                },
+            );
+            output
+        }
+
+        fn contribution(&self, layout: Layout, visible: Point<bool>, width: f32) -> Edges<f32> {
+            let x = layout.location.x - self.border.left;
+            let y = layout.location.y - self.border.top;
+            let mut rect = Edges {
+                left: 0.,
+                top: 0.,
+                right: layout.size.width,
+                bottom: layout.size.height,
+            };
+            let ink = layout.scrollable_overflow_rect.rect();
+            if visible.x {
+                rect.left = rect.left.min(ink.left + layout.border.left);
+                rect.right = rect.right.max(ink.right + layout.border.left);
+            }
+            if visible.y {
+                rect.top = rect.top.min(ink.top + layout.border.top);
+                rect.bottom = rect.bottom.max(ink.bottom + layout.border.top);
+            }
+            if rect.right <= 0. || rect.bottom <= 0. {
+                return Edges::ZERO;
+            }
+            rect.left += x;
+            rect.right += x;
+            rect.top += y;
+            rect.bottom += y;
+            if self.scroll {
+                if rect.bottom <= 0.
+                    || if self.line.axis.rtl {
+                        rect.left >= width
+                    } else {
+                        rect.right <= 0.
+                    }
+                {
+                    return Edges::ZERO;
+                }
+                if self.line.axis.rtl {
+                    rect.left = rect
+                        .left
+                        .min(x - (self.inset.left - self.border.left + layout.margin.left).max(0.));
+                } else {
+                    rect.right = rect.right.max(
+                        x + layout.size.width
+                            + (self.inset.right - self.border.right + layout.margin.right).max(0.),
+                    );
+                }
+                rect.bottom = rect.bottom.max(
+                    y + layout.size.height
+                        + (self.inset.bottom - self.border.bottom + layout.margin.bottom).max(0.),
+                );
+            }
+            rect
+        }
+    }
+
+    pub(super) fn compute(
+        tree: &mut Solve<'_>,
+        id: TaffyId,
+        input: LayoutInput,
+    ) -> Option<LayoutOutput> {
+        let node = node_id(id);
+        let s = tree.container_style(node);
+        if s.flex_wrap != FlexWrap::NoWrap
+            || !matches!(s.flex_direction, FlexDirection::Row | FlexDirection::Column)
+            || !simple(tree, node, s)
+            || !supported_align(s.align_items)
+            || !matches!(
+                s.align_content,
+                Pack::NORMAL | Pack::STRETCH | Pack::START | Pack::FLEX_START
+            )
+            || !matches!(
+                s.justify_content,
+                Pack::NORMAL
+                    | Pack::START
+                    | Pack::FLEX_START
+                    | Pack::END
+                    | Pack::FLEX_END
+                    | Pack::CENTER
+                    | Pack::SPACE_BETWEEN
+            )
+            || !tree
+                .children(id)
+                .iter()
+                .all(|&child| child_supported(tree, child))
+        {
+            return None;
+        }
+        let axis = Axis {
+            row: s.flex_direction == FlexDirection::Row,
+            rtl: s.direction.is_rtl(),
+        };
+        let padding = s
+            .padding()
+            .resolve_or_zero(input.parent_size.width, no_calc);
+        let border = s.border().resolve_or_zero(input.parent_size.width, no_calc);
+        let inset = padding + border;
+        let min = s.min_size().maybe_resolve(input.parent_size, no_calc);
+        let max = s.max_size().maybe_resolve(input.parent_size, no_calc);
+        let preferred = if input.sizing_mode == SizingMode::InherentSize {
+            s.size()
+                .maybe_resolve(input.parent_size, no_calc)
+                .maybe_clamp(min, max)
+        } else {
+            Size::NONE
+        };
+        let fixed = min.zip_map(max, |lo, hi| lo.filter(|&lo| hi.is_some_and(|hi| hi <= lo)));
+        let known = input.known_dimensions.or(fixed
+            .or(preferred)
+            .maybe_max(padding.sum_axes() + border.sum_axes()));
+        let min = axis.size(min);
+        let max = axis.size(max);
+        if input.run_mode == RunMode::ComputeSize
+            && known.width.is_some()
+            && (known.height.is_some() || input.axis == RequestedAxis::Horizontal)
+        {
+            let mut size = axis.size(known);
+            size.height = size
+                .height
+                .maybe_clamp(min.height, max.height)
+                .maybe_max(axis.size(inset.sum_axes()).height);
+            return Some(LayoutOutput::from_outer_size(
+                axis.size(size).unwrap_or(Size::ZERO),
+            ));
+        }
+        let definite = input
+            .known_dimensions_are_definite
+            .zip_map(input.known_dimensions, |def, v| def || v.is_none());
+        let inner = known.maybe_sub(inset.sum_axes());
+        let available = known
+            .zip_map(input.available_space, |v, space| {
+                v.map_or(space, AvailableSpace::Definite)
+            })
+            .maybe_sub(inset.sum_axes())
+            .maybe_max(Size::ZERO);
+        let gap = axis
+            .size(s.gap)
+            .width
+            .resolve_or_zero(Some(axis.size(inner).width.unwrap_or(0.)), no_calc);
+        let mut container = Container {
+            line: Line {
+                axis,
+                inner: axis.size(inner),
+                edge_basis: inner.width,
+                basis_parent: axis.size(inner.zip_map(definite, |v, def| v.filter(|_| def))),
+                align: s.align_items,
+                available: axis.size(available),
+                definite_main: axis.size(definite).width && axis.size(known).width.is_some(),
+            },
+            border,
+            inset,
+            min,
+            max,
+            gap,
+            pack: s.justify_content,
+            scroll: s.overflow.x.is_scroll_container() || s.overflow.y.is_scroll_container(),
+            suppress: s.contain.suppresses_baseline(),
+        };
+        // A recursive child takes the next buffer. On unwind the widest outer
+        // line returns to the top, ready for the next viewport change.
+        let mut items = tree.caches.flex_lines.pop().unwrap_or_default();
+        let result = container.solve(tree, id, input, &mut items, axis.size(known));
+        items.clear();
+        tree.caches.flex_lines.push(items);
+        Some(result)
+    }
 }
 
 impl TraversePartialTree for Solve<'_> {
@@ -2311,7 +3212,7 @@ impl Solve<'_> {
             });
         }
         if input.run_mode == RunMode::PerformLayout && self.nodes[node].parent.is_some() {
-            if self.is_boundary(node, input) {
+            if self.is_boundary(node, input, axes) {
                 self.caches.contained.insert(node, input);
             } else if !self.caches.contained.is_empty() {
                 self.caches.contained.remove(node);
@@ -2550,5 +3451,198 @@ mod reveal_tests {
             assert_eq!(tree.paint_bounds(icon), Some(bounds));
             assert_eq!(tree.hit_test(root, [bounds.x + 8., 16.]), Some(icon));
         }
+    }
+}
+
+#[cfg(test)]
+mod flex_parity {
+    use crate::{
+        NodeKind, NodeStyle, UiTree,
+        layout::{
+            AlignItems, Direction, EdgeInsets, FlexDirection, JustifyContent, LayoutPass, Length,
+            Overflow, RootSizing, ViewportMetrics,
+        },
+        text::TextLayoutCache,
+    };
+
+    #[test]
+    fn single_line_matches_clean_taffy() {
+        let mut texts = [TextLayoutCache::new(), TextLayoutCache::new()];
+        for text in &mut texts {
+            text.register_font_bytes(ttf_noto_sans::REGULAR);
+        }
+        for seed in 0..768u32 {
+            let mut random = seed + 1;
+            let mut sample = || {
+                random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+                ((random >> 12) % 3000) as f32 / 47.
+            };
+            let axis = if seed & 1 == 0 {
+                FlexDirection::Row
+            } else {
+                FlexDirection::Column
+            };
+            let direction = if seed & 2 == 0 {
+                Direction::Ltr
+            } else {
+                Direction::Rtl
+            };
+            let scale = [1., 1.25, 1.5, 1.75][seed as usize % 4];
+            let sizing = match seed / 256 {
+                0 => RootSizing::Surface,
+                1 => RootSizing::Pane,
+                _ => RootSizing::Intrinsic { max: None },
+            };
+            let root_style = NodeStyle::default().with(|s| {
+                s.flex_direction = axis;
+                s.width = Length::Px(40. + sample() * 5.);
+                s.height = Length::Px(40. + sample() * 3.);
+                if seed >= 512 {
+                    s.width = Length::Auto;
+                    s.height = Length::Auto;
+                }
+                s.gap = Length::Px(sample() / 8.);
+                s.padding = EdgeInsets::all(Length::Px(sample() / 10.));
+                s.border_width = sample() / 24.;
+                s.align_items = [
+                    AlignItems::START,
+                    AlignItems::END,
+                    AlignItems::CENTER,
+                    AlignItems::STRETCH,
+                ][(seed as usize >> 2) % 4];
+                s.justify_content = [
+                    JustifyContent::START,
+                    JustifyContent::END,
+                    JustifyContent::CENTER,
+                    JustifyContent::SPACE_BETWEEN,
+                ][(seed as usize >> 4) % 4];
+                if seed & 64 != 0 {
+                    s.overflow_y = Overflow::Hidden;
+                }
+            });
+            let mut fast = UiTree::new();
+            let mut reference = UiTree::new();
+            reference.layout.caches.reference_flex = true;
+            let roots = [
+                fast.spawn(NodeKind::Box, root_style.clone()),
+                reference.spawn(NodeKind::Box, root_style),
+            ];
+            for n in 0..5 {
+                let style = NodeStyle::default().with(|s| {
+                    if n != 1 {
+                        s.width = Length::Px(sample());
+                    }
+                    if n != 1 && n != 3 {
+                        s.height = Length::Px(sample());
+                    }
+                    s.flex_grow = if seed & 128 != 0 { sample() / 32. } else { 0. };
+                    s.flex_shrink = sample() / 37.;
+                    s.margin = EdgeInsets::all(Length::Px(sample() / 17.));
+                    s.padding = EdgeInsets::all(Length::Px(sample() / 25.));
+                    s.border_width = sample() / 40.;
+                    if n == 2 {
+                        s.padding.left = Some(Length::Percent(2.));
+                        s.margin.bottom = Length::Percent(1.);
+                    }
+                    if n % 2 == 0 {
+                        s.flex_basis = Length::Px(sample());
+                        s.min_width = Length::Px(sample() / 2.);
+                        s.max_height = Length::Px(sample());
+                    }
+                    if n == 3 {
+                        s.min_height = Length::Px(sample() / 3.);
+                        s.max_width = Length::Px(sample());
+                    }
+                });
+                let kind = if n == 1 {
+                    NodeKind::Text(
+                        "Some long words here
+and here"
+                            .into(),
+                    )
+                } else {
+                    NodeKind::Box
+                };
+                fast.spawn_child(roots[0], kind.clone(), style.clone())
+                    .unwrap();
+                reference.spawn_child(roots[1], kind, style).unwrap();
+            }
+            for ((tree, text), root) in [&mut fast, &mut reference]
+                .into_iter()
+                .zip(&mut texts)
+                .zip(roots)
+            {
+                tree.layout(
+                    LayoutPass::new(ViewportMetrics::new([370., 230.]))
+                        .for_root(root, sizing)
+                        .with_direction(direction)
+                        .with_text(text, scale),
+                );
+            }
+            assert!(fast.layout.caches.fast_flex > 0, "fallback at seed {seed}");
+            for (a, b) in fast.node_ids().zip(reference.node_ids()) {
+                let left = fast.layout.nodes[a].measured;
+                let right = reference.layout.nodes[b].measured;
+                assert_eq!(left, right, "seed {seed}, {a:?}");
+                assert_eq!(fast.bounds(a), reference.bounds(b));
+            }
+        }
+    }
+
+    #[test]
+    fn warmed_flex_list_resizes_without_allocations() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.width = Length::Percent(100.);
+                s.height = Length::Percent(100.);
+                s.align_items = AlignItems::STRETCH;
+            }),
+        );
+        for _ in 0..200 {
+            let row = tree
+                .spawn_child(
+                    root,
+                    NodeKind::Box,
+                    NodeStyle::default().with(|s| {
+                        s.height = Length::Px(18.);
+                        s.min_height = Length::Px(0.);
+                        s.gap = Length::Px(2.);
+                    }),
+                )
+                .unwrap();
+            for _ in 0..3 {
+                tree.spawn_child(
+                    row,
+                    NodeKind::Box,
+                    NodeStyle::default().with(|s| {
+                        s.width = Length::Px(20.);
+                        s.height = Length::Px(15.);
+                        s.flex_grow = 1.;
+                        s.min_width = Length::Px(0.);
+                    }),
+                )
+                .unwrap();
+            }
+        }
+        let mut resize = |width| {
+            tree.layout(LayoutPass::new(ViewportMetrics::new([width, 3600.])));
+            assert_eq!(tree.bounds(root).unwrap().width, width);
+            tree.clear_dirty();
+        };
+        // Warm all nine retained intrinsic probe slots before measuring a
+        // sequence of previously unseen widths (not an A/B cache toggle).
+        for step in 0..12 {
+            resize(310. + 10. * step as f32);
+        }
+        let report = allocation_counter::measure(|| {
+            for width in [450., 460., 470., 480.] {
+                resize(width);
+            }
+        });
+        assert!(tree.layout.caches.fast_flex >= 16 * 201);
+        assert_eq!(report.count_total, 0, "{report:?}");
     }
 }

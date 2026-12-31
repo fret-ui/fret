@@ -9,10 +9,24 @@ use crate::{
     text::{ResolvedTextStyle, TextContent, TextDirection},
 };
 
+impl super::FrameInputs {
+    /// Geometry is published on the changed node's path. Replay additionally
+    /// checks the inherited origin, clip and transform. Overlay order belongs
+    /// to the surface walk, outside every admitted root slice.
+    pub(in super::super) fn for_subtrees(mut self, root_order: u64) -> Self {
+        self.layout = 0;
+        self.order = root_order;
+        self
+    }
+}
+
 /// The inputs inherited across a paint subtree boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in super::super) struct InheritedPaint {
     anchor: [u32; 4],
+    // Content geometry sums ancestors before rounding. Equal rounded anchors
+    // alone cannot prove equality of descendant coordinates.
+    ancestors: [[u32; 2]; 8],
     clip: Option<[u32; 4]>,
     layout_origin: Option<[u32; 2]>,
     world: [[u32; 4]; 4],
@@ -32,7 +46,18 @@ impl InheritedPaint {
         {
             return None;
         }
+        let mut ancestors = [[0; 2]; 8];
+        let mut parent_id = tree.layout_parent(node.id);
+        let mut slots = ancestors.iter_mut();
+        while let Some(id) = parent_id {
+            let rect = tree.local_bounds(id)?;
+            if rect.x != 0. || rect.y != 0. {
+                *slots.next()? = [rect.x.to_bits(), rect.y.to_bits()];
+            }
+            parent_id = tree.layout_parent(id);
+        }
         Some(Self {
+            ancestors,
             anchor: rect_bits(node.rect(tree, parent.layout_origin)?),
             clip: parent.clip.map(rect_bits),
             layout_origin: parent.layout_origin.map(|origin| origin.map(f32::to_bits)),
