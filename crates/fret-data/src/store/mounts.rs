@@ -410,6 +410,30 @@ impl DataStore {
             })
     }
 
+    pub(crate) fn retire_bundle_paths(
+        &mut self,
+        tree: &UiTree,
+        token: MountToken,
+        paths: Vec<PathId>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let pending = self.queued_projections(tree);
+        for path in paths {
+            if pending.contains(&path)
+                && self
+                    .mounts
+                    .get_mut(&token)
+                    .is_some_and(|mount| mount.owned_paths.remove(&path))
+            {
+                self.hold_projection(tree.id(), path);
+            } else {
+                self.retire_instance_path(token, path);
+            }
+        }
+    }
+
     pub(crate) fn retire_instance_path(&mut self, token: MountToken, path: PathId) {
         if self
             .mounts

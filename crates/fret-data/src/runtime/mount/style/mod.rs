@@ -622,7 +622,7 @@ impl<'a> Inputs<'a> {
                     self.mount
                         .bundle
                         .secret_targets
-                        .contains(&target)
+                        .contains_key(&target)
                         .then_some(SecretSource::Cold(target))?
                 }
             }
@@ -651,7 +651,7 @@ impl<'a> Inputs<'a> {
                                 self.mount
                                     .bundle
                                     .secret_targets
-                                    .contains(&other)
+                                    .contains_key(&other)
                                     .then_some(SecretSource::Cold(other))?
                             }
                         }
@@ -669,7 +669,7 @@ impl<'a> Inputs<'a> {
                     self.mount
                         .bundle
                         .secret_targets
-                        .contains(&target)
+                        .contains_key(&target)
                         .then_some(SecretSource::Cold(target))?
                 } else {
                     return None;

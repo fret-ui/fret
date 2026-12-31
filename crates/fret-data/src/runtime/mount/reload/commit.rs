@@ -562,7 +562,7 @@ impl MountedBundle {
             None,
         )?;
         self.clear_event_routes(tree, store);
-        for scope in &mut candidate.bundle.scopes {
+        for scope in candidate.bundle.scopes.iter_mut() {
             if let Some(keyed) = &mut scope.keyed {
                 let parent = scope
                     .parent
@@ -571,7 +571,7 @@ impl MountedBundle {
                     parent,
                     tree.children(parent),
                     &candidate.bundle.nodes,
-                    scope.expansion.nodes.start,
+                    scope.first_node,
                     scope.parent,
                 );
             }

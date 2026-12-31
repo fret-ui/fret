@@ -140,16 +140,30 @@ impl ScrollQueries {
         if !mount.bundle.program.reads_scroll_queries() {
             return queries;
         }
-        for (index, node) in mount.bundle.nodes.indexed() {
+        queries.link_nodes(mount, mount.bundle.nodes.indexed().map(|(i, _)| i));
+
+        queries.rebind(tree);
+        queries.revision = tree.scroll_revision();
+        queries.topology = Some(tree.scroll_topology_revision());
+        for reader in queries.readers.values_mut() {
+            reader.sample = ScrollSample::read(tree, reader.host);
+        }
+        queries.pending.extend(queries.readers.keys().copied());
+        queries
+    }
+
+    fn link_nodes(&mut self, mount: &MountedBundle, indices: impl Iterator<Item = usize>) {
+        for index in indices {
+            let node = &mount.bundle.nodes[index];
             let fields = |dag| fields(&mount.bundle.program, dag);
             let mut reads = 0;
             for prop in &node.props {
                 match mount.bundle.program.string(prop.binding.name) {
                     Some("@scroll_scope:") => {
-                        queries.scopes.insert(node.node, None);
+                        self.scopes.insert(node.node, None);
                     }
                     Some("@portal:to") => {
-                        queries.portals.insert(node.node);
+                        self.portals.insert(node.node);
                     }
                     _ => {}
                 }
@@ -181,7 +195,7 @@ impl ScrollQueries {
                 }
             }
             if reads != 0 {
-                queries.readers.insert(
+                self.readers.insert(
                     index,
                     Reader {
                         node: node.node,
@@ -193,19 +207,21 @@ impl ScrollQueries {
                 );
             }
         }
-        if queries.readers.is_empty() {
-            return Self::default();
-        }
-        queries.rebind(tree);
-        queries.revision = tree.scroll_revision();
-        queries.topology = Some(tree.scroll_topology_revision());
-        for reader in queries.readers.values_mut() {
-            reader.sample = ScrollSample::read(tree, reader.host);
-        }
-        queries.pending.extend(queries.readers.keys().copied());
-        queries
     }
-
+    pub(super) fn unlink(&mut self, nodes: &super::Slots<super::Retained>, removed: &[usize]) {
+        for &i in removed {
+            let id = nodes[i].node;
+            self.scopes.remove(&id);
+            self.portals.remove(&id);
+            self.readers.remove(&i);
+        }
+        self.pending.retain(|i| self.readers.contains_key(i));
+        self.topology = None;
+    }
+    pub(super) fn attach(&mut self, mount: &MountedBundle, tree: &UiTree, indices: &[usize]) {
+        self.link_nodes(mount, indices.iter().copied());
+        self.collect(tree);
+    }
     pub(super) fn inputs(&self, index: usize, tree: &UiTree) -> Option<(ScrollSample, &Values)> {
         let reader = self.readers.get(&index)?;
         Some((ScrollSample::read(tree, reader.host), &reader.values))

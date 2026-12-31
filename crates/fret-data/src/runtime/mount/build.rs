@@ -267,6 +267,7 @@ struct Build<'a> {
     branches: Vec<Branch>,
     loop_dags: Vec<LoopRead>,
     scopes: Vec<StructureScope>,
+    expansions: Vec<Expansion>,
     ports: BTreeMap<(usize, u16), super::ports::Read>,
     controller_scopes: BTreeMap<usize, usize>,
     slot_theme_roots: BTreeMap<usize, SlotThemeRoot>,
@@ -321,25 +322,42 @@ pub(super) struct Expansion {
     pub(super) scopes: Range<usize>,
 }
 
-impl Expansion {
-    pub(super) fn ranges(&self) -> [&Range<usize>; 5] {
-        [
-            &self.nodes,
-            &self.frames,
-            &self.branches,
-            &self.loops,
-            &self.scopes,
-        ]
-    }
+// Each slot belongs directly to one anchor. Descendant anchors are traversed
+// only when their enclosing expansion is selected for replacement.
+#[derive(Clone, Default)]
+pub(super) struct Members {
+    pub(super) nodes: Vec<usize>,
+    pub(super) frames: Vec<usize>,
+    pub(super) branches: Vec<usize>,
+    pub(super) loops: Vec<usize>,
+    pub(super) scopes: Vec<usize>,
+}
 
-    pub(super) fn ranges_mut(&mut self) -> [&mut Range<usize>; 5] {
-        [
-            &mut self.nodes,
-            &mut self.frames,
-            &mut self.branches,
-            &mut self.loops,
-            &mut self.scopes,
-        ]
+// Authored child offsets distinguish adjacent empty scopes even when physical
+// slots are allocated in reverse order.
+#[derive(Clone, Copy)]
+pub(super) struct Boundary {
+    pub(super) scope: usize,
+    pub(super) offset: usize,
+    pub(super) open: bool,
+}
+pub(super) type Boundaries = rustc_hash::FxHashMap<Option<usize>, Vec<Boundary>>;
+
+impl MountedBundle {
+    pub(super) fn scope_members(&self, index: usize) -> Members {
+        let mut all = Members::default();
+        all.scopes.push(index);
+        let mut i = 0;
+        while i < all.scopes.len() {
+            let direct = &self.bundle.scopes[all.scopes[i]].members;
+            all.nodes.extend_from_slice(&direct.nodes);
+            all.frames.extend_from_slice(&direct.frames);
+            all.branches.extend_from_slice(&direct.branches);
+            all.loops.extend_from_slice(&direct.loops);
+            all.scopes.extend_from_slice(&direct.scopes);
+            i += 1;
+        }
+        all
     }
 }
 
@@ -353,7 +371,8 @@ pub(crate) struct ScopeSelection<'a> {
 #[derive(Clone)]
 pub(super) struct StructureScope {
     pub(super) parent: Option<usize>,
-    pub(super) expansion: Expansion,
+    pub(super) members: Members,
+    pub(super) first_node: usize,
     pub(super) local: bool,
     pub(super) keyed: Option<Box<super::reload::RetainedKeyedLoop>>,
     record: usize,
@@ -965,6 +984,7 @@ impl<'a> Build<'a> {
             branches: Vec::new(),
             loop_dags: Vec::new(),
             scopes: Vec::new(),
+            expansions: Vec::new(),
             ports: BTreeMap::new(),
             controller_scopes: BTreeMap::new(),
             slot_theme_roots: BTreeMap::new(),
@@ -1019,14 +1039,40 @@ impl<'a> Build<'a> {
 
     fn finish(self) -> Result<(), BundleError> {
         let mount = self.mount;
-        mount.bundle.scopes = self.scopes;
-        mount.bundle.branches = self.branches;
-        mount.bundle.loop_dags = self.loop_dags;
+        // Dense ranges exist only during the ROM walk. Subtract direct child
+        // intervals once so even deeply nested expansions have linear storage.
+        for (mut scope, range) in self.scopes.into_iter().zip(&self.expansions) {
+            let mut start = range.clone();
+            let mut child = range.scopes.start + 1;
+            let owned = &mut scope.members;
+            while child < range.scopes.end {
+                let next = &self.expansions[child];
+                owned.scopes.push(child);
+                owned.nodes.extend(start.nodes.start..next.nodes.start);
+                owned.frames.extend(start.frames.start..next.frames.start);
+                owned
+                    .branches
+                    .extend(start.branches.start..next.branches.start);
+                owned.loops.extend(start.loops.start..next.loops.start);
+                start.nodes.start = next.nodes.end;
+                start.frames.start = next.frames.end;
+                start.branches.start = next.branches.end;
+                start.loops.start = next.loops.end;
+                child = next.scopes.end;
+            }
+            owned.nodes.extend(start.nodes);
+            owned.frames.extend(start.frames);
+            owned.branches.extend(start.branches);
+            owned.loops.extend(start.loops);
+            mount.bundle.scopes.push(scope);
+        }
+        mount.bundle.branches.extend(self.branches);
+        mount.bundle.loop_dags.extend(self.loop_dags);
 
         // Scoped builds link once, after their lexical context is joined to the live mount.
         if !self.scoped {
             mount.link_structure()?;
-        } else if self.entering.is_some() {
+        } else {
             mount.rebuild_selector_schemas();
         }
         mount.reindex_nodes();
@@ -1085,6 +1131,8 @@ impl<'a> Build<'a> {
         self.branches.clear();
         self.loop_dags.clear();
         self.scopes.clear();
+        self.expansions.clear();
+        self.mount.bundle.boundaries.clear();
         self.controller_scopes.clear();
         self.slot_theme_roots.clear();
         self.public_parts.clear();
@@ -1427,12 +1475,23 @@ impl<'a> Build<'a> {
                 }
                 Step::FinishScope(index) => {
                     let end = self.scopes.len();
-                    let scope = &mut self.scopes[index];
-                    scope.expansion.nodes.end = self.mount.bundle.nodes.len();
-                    scope.expansion.frames.end = self.mount.bundle.instances.len();
-                    scope.expansion.branches.end = self.branches.len();
-                    scope.expansion.loops.end = self.loop_dags.len();
-                    scope.expansion.scopes.end = end;
+                    let scope = &self.scopes[index];
+                    self.mount
+                        .bundle
+                        .boundaries
+                        .entry(scope.parent)
+                        .or_default()
+                        .push(Boundary {
+                            scope: index,
+                            offset: self.tree.children(scope.site.parent_node).len(),
+                            open: false,
+                        });
+                    let range = &mut self.expansions[index];
+                    range.nodes.end = self.mount.bundle.nodes.len();
+                    range.frames.end = self.mount.bundle.instances.len();
+                    range.branches.end = self.branches.len();
+                    range.loops.end = self.loop_dags.len();
+                    range.scopes.end = end;
                 }
             }
         }
@@ -1482,13 +1541,25 @@ impl<'a> Build<'a> {
                 site: site.clone(),
                 local,
                 keyed: None,
-                expansion: Expansion {
-                    nodes: self.mount.bundle.nodes.len()..self.mount.bundle.nodes.len(),
-                    frames: self.mount.bundle.instances.len()..self.mount.bundle.instances.len(),
-                    branches: self.branches.len()..self.branches.len(),
-                    loops: self.loop_dags.len()..self.loop_dags.len(),
-                    scopes: scope..scope,
-                },
+                first_node: self.mount.bundle.nodes.len(),
+                members: Members::default(),
+            });
+            self.mount
+                .bundle
+                .boundaries
+                .entry(site.parent)
+                .or_default()
+                .push(Boundary {
+                    scope,
+                    offset: self.tree.children(site.parent_node).len(),
+                    open: true,
+                });
+            self.expansions.push(Expansion {
+                nodes: self.mount.bundle.nodes.len()..self.mount.bundle.nodes.len(),
+                frames: self.mount.bundle.instances.len()..self.mount.bundle.instances.len(),
+                branches: self.branches.len()..self.branches.len(),
+                loops: self.loop_dags.len()..self.loop_dags.len(),
+                scopes: scope..scope,
             });
             site.scope = Some(scope);
         }
@@ -2232,7 +2303,7 @@ impl<'a> Build<'a> {
             // The caller binds its handle and wrapped events to the first
             // retained root, including when the component currently has none.
             for scope in &mut self.scopes[first_scope..] {
-                scope.local &= scope.expansion.nodes.start != before;
+                scope.local &= scope.first_node != before;
             }
         }
         if let Some(body) = body
@@ -2694,7 +2765,7 @@ impl<'a> Build<'a> {
             for scope in &mut self.scopes[first_scope..] {
                 // Forwarding and overrides can see any callee endpoint. A
                 // direct part or command context is attached to the root.
-                scope.local &= !links_parts && scope.expansion.nodes.start != root;
+                scope.local &= !links_parts && scope.first_node != root;
             }
         }
         for (index, record) in records {
@@ -3300,6 +3371,7 @@ impl<'a> Build<'a> {
             self.scopes[scope].keyed = Some(Box::new(super::reload::RetainedKeyedLoop::new(
                 site.instance,
                 site.parent_node,
+                loop_identity,
                 self.tree.children(site.parent_node).len(),
                 [source, key],
                 [item_slot, index_slot],
@@ -3873,7 +3945,7 @@ pub(super) fn virtual_row_identity(
     Some(row_identity(loop_id, key, 0))
 }
 
-fn row_identity(loop_id: SiteIdentity, key: u64, duplicate: u32) -> SiteIdentity {
+pub(super) fn row_identity(loop_id: SiteIdentity, key: u64, duplicate: u32) -> SiteIdentity {
     let mut bytes = [0; 24];
     bytes[..8].copy_from_slice(&loop_id.reload.to_le_bytes());
     bytes[8..16].copy_from_slice(&key.to_le_bytes());

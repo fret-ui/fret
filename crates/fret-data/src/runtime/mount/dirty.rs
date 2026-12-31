@@ -238,6 +238,56 @@ impl OrderedBits {
     }
 }
 
+// A percentage on a size is resolved by layout. The general dependency
+// walker also covers text properties, where the percentage follows the font.
+pub(super) fn unit_mask(
+    bundle: &FretBundle,
+    base: u32,
+    op: &[u8; 8],
+    ty: u16,
+    layout_size: bool,
+) -> u8 {
+    if !matches!(
+        ty & !fret_loader::NULLABLE_TYPE_BIT,
+        TY_LENGTH_ID | TY_SIZE_SPEC_ID
+    ) {
+        return 0;
+    }
+    match op[0] {
+        fret_loader::OP_CONST_SCALAR => {
+            let constant = base + u32::from(u16::from_le_bytes([op[2], op[3]]));
+            match bundle.constant(constant).map(|value| value.value) {
+                Some(crate::runtime::bundle::ConstantValue::Bits(bits)) => {
+                    if ty == TY_SIZE_SPEC_ID && matches!(bits >> 32, 0..=2 | 7 | 8)
+                        || layout_size && bits >> 32 == u64::from(vm::LengthUnit::Percent.tag())
+                    {
+                        0
+                    } else {
+                        length_units(bits)
+                    }
+                }
+                _ => ALL_UNITS,
+            }
+        }
+        fret_loader::OP_PURE_ARITH
+            if !layout_size && u16::from_le_bytes([op[6], op[7]]) == fret_loader::ARITH_PCT =>
+        {
+            FONT
+        }
+        fret_loader::OP_CONSTRUCT_SIZE
+        | fret_loader::OP_PURE_ARITH
+        | fret_loader::OP_PHI_MERGE
+        | fret_loader::OP_SELECT
+        | fret_loader::OP_PURE_CLAMP
+        | fret_loader::OP_UNWRAP_OPT
+        | OP_LOAD_CONTAINER => 0,
+        // Builtins have their own lanes. User lengths follow the
+        // current cascade, which may change units between flushes.
+        OP_LOAD_TOKEN => 0,
+        _ => ALL_UNITS,
+    }
+}
+
 type Watches = SmallVec<[(crate::KeyedTableId, u64, u64); 2]>;
 
 fn watch(watches: &mut Watches, id: crate::KeyedTableId, revision: u64, bucket: u64) {
@@ -490,7 +540,7 @@ type Edges = EdgeSet<Target>;
 // Keep tiny fan-outs inline. Wide lists also index the position of each
 // reader so removing a row never scans the remaining subscribers.
 #[derive(Clone)]
-struct EdgeSet<T> {
+pub(super) struct EdgeSet<T> {
     values: SmallVec<[T; 2]>,
     positions: Option<Box<FxHashMap<T, usize>>>,
 }
@@ -519,7 +569,13 @@ impl<T: Copy + Eq + std::hash::Hash> EdgeSet<T> {
     fn new() -> Self {
         Self::default()
     }
-    fn push(&mut self, value: T) {
+    pub(super) fn clear(&mut self) {
+        self.values.clear();
+        if let Some(positions) = &mut self.positions {
+            positions.clear();
+        }
+    }
+    pub(super) fn push(&mut self, value: T) {
         if let Some(positions) = &mut self.positions {
             if positions.contains_key(&value) {
                 return;
@@ -540,7 +596,7 @@ impl<T: Copy + Eq + std::hash::Hash> EdgeSet<T> {
             ));
         }
     }
-    fn remove(&mut self, value: T) {
+    pub(super) fn remove(&mut self, value: T) {
         let index = match &mut self.positions {
             Some(positions) => positions.remove(&value),
             None => self.values.iter().position(|v| *v == value),
@@ -619,6 +675,74 @@ pub(super) fn length_units(bits: u64) -> u8 {
 }
 
 impl Readers {
+    fn patch(&mut self, delta: &mut Readers, add: bool) {
+        fn patch_map<K: Eq + std::hash::Hash + Copy, T: Copy + Eq + std::hash::Hash>(
+            live: &mut FxHashMap<K, EdgeSet<T>>,
+            delta: &mut FxHashMap<K, EdgeSet<T>>,
+            add: bool,
+        ) {
+            for (key, edges) in delta.drain() {
+                let entries = live.entry(key).or_default();
+                entries.patch(&edges, add);
+                if entries.is_empty() {
+                    live.remove(&key);
+                }
+            }
+        }
+        patch_map(&mut self.paths, &mut delta.paths, add);
+        let live = self;
+        if add {
+            live.keyed.targets.extend(delta.keyed.targets.drain());
+            live.keyed.unseeded.patch(&delta.keyed.unseeded, true);
+        } else {
+            for (t, _) in delta.keyed.targets.drain() {
+                live.keyed.targets.remove(&t);
+                live.keyed.unseeded.remove(t);
+            }
+        }
+        delta.keyed.unseeded.clear();
+        for index in delta.direction_writers.drain() {
+            if add {
+                live.direction_writers.insert(index);
+            } else {
+                live.direction_writers.remove(&index);
+            }
+        }
+        fn patch_list(live: &mut Edges, delta: &mut Edges, add: bool) {
+            live.patch(delta, add);
+            delta.clear();
+        }
+        for (old, new) in live.units.iter_mut().zip(&mut delta.units) {
+            patch_list(old, new, add);
+        }
+        macro_rules! edges {($($name:ident),*)=>{$(patch_list(&mut live.$name,&mut delta.$name,add);)*}}
+        macro_rules! maps {($($name:ident),*)=>{$(patch_map(&mut live.$name,&mut delta.$name,add);)*}}
+        edges!(
+            contrast_preference,
+            motion_preference,
+            transparency_preference,
+            surface_motion,
+            tokens,
+            locale,
+            prompts,
+            materials,
+            handles
+        );
+        maps!(
+            outputs,
+            token_units,
+            environment_tokens,
+            theme,
+            scale,
+            token_readers,
+            direction,
+            layout,
+            pseudo,
+            editor_readers,
+            parameters
+        );
+    }
+
     fn add_units(&mut self, mask: u8, target: Target) {
         for (index, edges) in self.units.iter_mut().enumerate() {
             if mask & (1 << index) != 0 {
@@ -771,7 +895,7 @@ impl Link<'_> {
     fn link_nodes(
         &mut self,
         indices: impl Iterator<Item = usize>,
-        part_nodes: &mut FxHashMap<(u64, u64), SmallVec<[u32; 1]>>,
+        part_nodes: &mut FxHashMap<(u64, u64), EdgeSet<u32>>,
         mut admission: impl FnMut(usize),
     ) {
         let mount = self.mount;
@@ -927,6 +1051,29 @@ impl Link<'_> {
         }
     }
 
+    fn value_edges(&mut self, step: ports::ValueStep, target: Target) {
+        let mount = self.mount;
+        for (frame, node, dag) in step.inputs(mount) {
+            // Component arguments can consume density ahead of node projection.
+            if self.link_dag(
+                &mount.bundle.program,
+                None,
+                dag,
+                frame,
+                (node, node),
+                target,
+            ) && let Some(provider) = mount.scale_provider(node)
+            {
+                push(self.readers.scale.entry(provider).or_default(), target);
+            }
+        }
+        if let Some(slot) = step.output_slot(mount) {
+            self.slot(slot, target);
+        }
+        for path in step.native_paths(mount) {
+            self.path(Some(path), target);
+        }
+    }
     fn lexical_selectors(&mut self, steps: &super::Slots<ports::ValueStep>, target: Target) {
         let mount = self.mount;
         // A provider may read another provider or a theme selector. Link each
@@ -988,7 +1135,7 @@ impl Link<'_> {
         steps: &super::Slots<ports::ValueStep>,
         dags: impl IntoIterator<Item = (Option<usize>, Option<usize>, u32)>,
         target: Target,
-    ) {
+    ) -> [u64; 4] {
         let mut pending: SmallVec<[_; 8]> = dags.into_iter().collect();
         let origins = self.mount.walk_property_reads(
             &mut pending
@@ -1043,6 +1190,7 @@ impl Link<'_> {
                 }
             }
         }
+        origins.theme_schemas
     }
 
     fn path(&mut self, path: Option<PathId>, target: Target) {
@@ -1340,7 +1488,7 @@ impl Link<'_> {
         matched
     }
 
-    fn mod_parts(&mut self, part_nodes: &FxHashMap<(u64, u64), SmallVec<[u32; 1]>>) {
+    fn mod_parts(&mut self, part_nodes: &FxHashMap<(u64, u64), EdgeSet<u32>>) {
         let mount = self.mount;
         for layer in mount.host.mods.iter().filter(|layer| layer.active) {
             for entry in &layer.overrides {
@@ -1553,41 +1701,8 @@ impl Link<'_> {
                 ) {
                     continue;
                 }
-                let mask = match op[0] {
-                    fret_loader::OP_CONST_SCALAR => {
-                        let constant =
-                            dag.const_base + u32::from(u16::from_le_bytes([op[2], op[3]]));
-                        match bundle.constant(constant).map(|value| value.value) {
-                            Some(crate::runtime::bundle::ConstantValue::Bits(bits)) => {
-                                if ty == TY_SIZE_SPEC_ID && matches!(bits >> 32, 0..=2 | 7 | 8) {
-                                    0
-                                } else {
-                                    length_units(bits)
-                                }
-                            }
-                            _ => ALL_UNITS,
-                        }
-                    }
-                    fret_loader::OP_PURE_ARITH
-                        if u16::from_le_bytes([op[6], op[7]]) == fret_loader::ARITH_PCT =>
-                    {
-                        FONT
-                    }
-                    fret_loader::OP_CONSTRUCT_SIZE
-                    | fret_loader::OP_PURE_ARITH
-                    | fret_loader::OP_PHI_MERGE
-                    | fret_loader::OP_SELECT
-                    | fret_loader::OP_PURE_CLAMP
-                    | fret_loader::OP_UNWRAP_OPT
-                    | OP_LOAD_CONTAINER => 0,
-                    // Builtins have their own lanes. User lengths follow the
-                    // current cascade, which may change units between flushes.
-                    OP_LOAD_TOKEN => {
-                        reads_density |= u16::from_le_bytes([op[2], op[3]]) >= 2;
-                        0
-                    }
-                    _ => ALL_UNITS,
-                };
+                reads_density |= op[0] == OP_LOAD_TOKEN && u16::from_le_bytes([op[2], op[3]]) >= 2;
+                let mask = unit_mask(bundle, dag.const_base, op, ty, false);
                 reads_density |= mask & (FONT | DENSITY) != 0;
                 self.readers.add_units(mask, target);
             }
@@ -1681,7 +1796,12 @@ impl Link<'_> {
                             if frame == Some(owner)
                                 && let Some(retiring) = &mut self.retiring
                             {
-                                retiring.parameters.remove(&key);
+                                if let Some(edges) = retiring.parameters.get_mut(&key) {
+                                    edges.remove(target);
+                                    if edges.is_empty() {
+                                        retiring.parameters.remove(&key);
+                                    }
+                                }
                             } else {
                                 push(self.readers.parameters.entry(key).or_default(), target);
                             }
@@ -1986,10 +2106,10 @@ type View = (Option<SurfaceEnvironment>, Direction, u64, ShortcutPlatform);
 
 struct BranchInputs {
     readers: Readers,
-    probes: Option<Vec<BranchSelection>>,
+    probes: Option<FxHashMap<usize, BranchSelection>>,
     direction: Directions,
     layout: u64,
-    samples: Vec<(usize, [Option<f32>; 2])>,
+    samples: FxHashMap<usize, [Option<f32>; 2]>,
     view: View,
     locale: Option<LocaleKey>,
     prompts: PromptSamples,
@@ -2001,6 +2121,36 @@ struct BranchSelection {
     selected: Option<u32>,
 }
 
+// The selector sentinel, branch slots and loop slots never share an ordinal,
+// including when a different scope adds a branch after loops have been linked.
+const SELECTORS: usize = 0;
+fn branch_target(i: usize) -> usize {
+    2 * i + 1
+}
+fn loop_target(i: usize) -> usize {
+    2 * i + 2
+}
+fn structure_capacity(mount: &MountedBundle) -> usize {
+    1 + 2 * mount
+        .bundle
+        .branches
+        .len()
+        .max(mount.bundle.loop_dags.len())
+}
+
+impl BranchSelection {
+    fn new(mount: &MountedBundle, index: usize) -> Result<Self, BundleError> {
+        let branch = mount.bundle.branches[index];
+        let dags = branch
+            .dags(mount)
+            .map(|dag| (branch.instance, dag))
+            .collect::<SmallVec<[_; 4]>>();
+        Ok(Self {
+            probe: ports::BranchProbe::new(mount, &dags)?,
+            selected: Some(branch.selected),
+        })
+    }
+}
 impl BranchInputs {
     fn new(
         mount: &MountedBundle,
@@ -2025,24 +2175,23 @@ impl BranchInputs {
             },
             virtual_rows: BTreeSet::new(),
         };
-        for (index, &branch) in mount.bundle.branches.iter().enumerate() {
+        for (index, &branch) in mount.bundle.branches.indexed() {
             link.structural_dags(
                 steps,
                 branch
                     .dags(mount)
                     .map(|dag| (Some(branch.instance), branch.theme_parent, dag)),
-                Target::structure(index),
+                Target::structure(branch_target(index)),
             );
         }
-        for (index, read) in mount.bundle.loop_dags.iter().enumerate() {
+        for (index, read) in mount.bundle.loop_dags.indexed() {
             link.structural_dags(
                 steps,
                 [(Some(read.instance), read.theme_parent, read.dag)],
-                Target::structure(mount.bundle.branches.len() + index),
+                Target::structure(loop_target(index)),
             );
         }
-        let theme_selection = mount.bundle.branches.len() + mount.bundle.loop_dags.len();
-        link.lexical_selectors(steps, Target::structure(theme_selection));
+        link.lexical_selectors(steps, Target::structure(SELECTORS));
         virtual_rows.append(&mut link.virtual_rows);
         let readers = link.readers;
         let samples = readers
@@ -2055,18 +2204,9 @@ impl BranchInputs {
         let probes = mount
             .bundle
             .branches
-            .iter()
-            .map(|branch| {
-                let dags = branch
-                    .dags(mount)
-                    .map(|dag| (branch.instance, dag))
-                    .collect::<SmallVec<[_; 4]>>();
-                Ok(BranchSelection {
-                    probe: ports::BranchProbe::new(mount, &dags)?,
-                    selected: Some(branch.selected),
-                })
-            })
-            .collect::<Result<Vec<_>, BundleError>>()
+            .indexed()
+            .map(|(i, _)| Ok((i, BranchSelection::new(mount, i)?)))
+            .collect::<Result<_, BundleError>>()
             .ok();
         Self {
             direction,
@@ -2077,7 +2217,7 @@ impl BranchInputs {
             prompts: SmallVec::new(),
             probes,
             readers,
-            queue: OrderedBits::new(theme_selection + 1),
+            queue: OrderedBits::new(structure_capacity(mount)),
         }
     }
 
@@ -2170,24 +2310,27 @@ impl BranchInputs {
             false
         });
         let mut start = 0;
-        while let Some(index) = self.queue.first(0, start)
-            && index < mount.bundle.branches.len()
-        {
-            self.queue.pop_from(index);
+        while let Some(index) = self.queue.first(0, start) {
             start = index + 1;
+            if index.is_multiple_of(2) {
+                continue;
+            }
+            self.queue.remove(index);
             let Some(probes) = &mut self.probes else {
                 if !mount
                     .scratch
                     .branch_probe
                     .matches(mount, store, tree, environment)
                 {
-                    self.queue
-                        .insert(mount.bundle.branches.len() + mount.bundle.loop_dags.len());
+                    self.queue.insert(SELECTORS);
                 }
                 break;
             };
-            let branch = mount.bundle.branches[index];
-            let selection = &mut probes[index];
+            let branch = mount.bundle.branches[index / 2];
+            let Some(selection) = probes.get_mut(&(index / 2)) else {
+                self.queue.insert(SELECTORS);
+                break;
+            };
             let _capture = self.readers.keyed.capture(mount, Target::structure(index));
             selection.selected = selection.probe.with_values(
                 mount,
@@ -2263,6 +2406,7 @@ struct Effects {
     placement_lengths: EdgeSet<u32>,
     placement_viewport: Option<fret_render::Rect>,
     linked_nodes: FxHashSet<usize>,
+    linked_frames: FxHashSet<usize>,
     attachment_handles: FxHashSet<(usize, u64)>,
     dynamic_attachment: bool,
     seat_inputs: FxHashMap<SeatId, (u64, EdgeSet<u32>, EdgeSet<u32>)>,
@@ -2271,12 +2415,34 @@ struct Effects {
     portal_queue: OrderedBits,
     focus_queue: OrderedBits,
     portals: Vec<usize>,
-    focus: Vec<u32>,
+    focus: EdgeSet<u32>,
 }
 
 impl Effects {
     fn new(mount: &MountedBundle, tree: &UiTree) -> Self {
         let mut effects = Self::default();
+        let sites = &mount.bundle.lifecycle.structure;
+        effects.linked_nodes.extend(
+            sites
+                .portal_sites
+                .iter()
+                .chain(&sites.decorator_sites)
+                .copied(),
+        );
+        effects
+            .linked_nodes
+            .extend(sites.focus_policy_sites.iter().map(|&i| i as usize));
+        effects.linked_nodes.extend(
+            sites
+                .decorators
+                .iter()
+                .flat_map(|link| [link.primary, link.decorator])
+                .filter_map(|node| mount.node_index(node)),
+        );
+        mount
+            .bundle
+            .port_schedule
+            .index_links(&mut effects.linked_nodes, &mut effects.linked_frames);
         if !mount.bundle.lifecycle.structure.portal_sites.is_empty() {
             effects.portal_queue = OrderedBits::new(mount.bundle.nodes.len());
             effects
@@ -2287,6 +2453,7 @@ impl Effects {
             effects.focus_queue = OrderedBits::new(mount.bundle.nodes.len());
             effects
                 .focus
+                .values
                 .reserve(mount.bundle.lifecycle.structure.focus_sites.len());
         }
         for &index in &mount.bundle.lifecycle.structure.portal_sites {
@@ -2537,10 +2704,10 @@ pub(super) struct Invalidation {
     theme_generation: u64,
     material_revision: u64,
     removals: Mutex<Removals>,
-    part_nodes: FxHashMap<(u64, u64), SmallVec<[u32; 1]>>,
+    part_nodes: FxHashMap<(u64, u64), EdgeSet<u32>>,
     mods_changed: bool,
     spacers: SpacerInputs,
-    control_readers: FxHashMap<PathId, Vec<(NodeId, smol_str::SmolStr)>>,
+    control_readers: FxHashMap<PathId, BTreeSet<(NodeId, smol_str::SmolStr)>>,
     control_work: Mutex<SmallVec<[ControlWork; 1]>>,
 }
 
@@ -2818,16 +2985,13 @@ impl super::ScratchBuffer for ControlWork {
 
 impl Invalidation {
     fn loop_target(mount: &MountedBundle, scope: usize, target: usize) -> bool {
-        target
-            .checked_sub(mount.bundle.branches.len())
-            .is_some_and(|index| {
-                mount.bundle.scopes[scope].expansion.loops.contains(&index)
-                    && mount
-                        .bundle
-                        .loop_dags
-                        .get(index)
-                        .is_some_and(|read| read.scope == Some(scope))
-            })
+        target != SELECTORS
+            && target.is_multiple_of(2)
+            && mount
+                .bundle
+                .loop_dags
+                .get(target / 2 - 1)
+                .is_some_and(|r| r.scope == Some(scope))
     }
 
     pub(super) fn has_pending_nested_structure(&self, mount: &MountedBundle, scope: usize) -> bool {
@@ -2858,104 +3022,238 @@ impl Invalidation {
     }
 }
 
-impl MountedBundle {
-    // Only direct copies from the iteration or a preceding component in the
-    // same row are independent of external paths, ports and surface units.
-    fn row_argument(
-        &self,
-        actual: super::ParameterBinding,
-        preceding: &[usize],
-        slots: [Option<u16>; 2],
-    ) -> Option<u16> {
-        let dag = self.bundle.program.dag(actual.binding.dag)?;
-        let source = dag.sources().next()?;
-        let local = if actual.source == preceding[0] {
-            slots.contains(&Some(source.a))
-        } else {
-            preceding.contains(&actual.source)
-                && self.bundle.instances[actual.source]
-                    .actuals
-                    .iter()
-                    .any(|arg| arg.slot == source.a)
-        };
-        (local
-            && dag.ops.len() == 8
-            && source.opcode == OP_LOAD_PARAM
-            && !matches!(
-                dag.reg_types[0] & !fret_loader::NULLABLE_TYPE_BIT,
-                TY_LENGTH_ID | TY_SIZE_SPEC_ID
-            ))
-        .then_some(source.a)
-    }
-
-    pub(super) fn patch_row_arguments(
-        &mut self,
-        frames: &[usize],
-        slots: [Option<u16>; 2],
-        entering: bool,
-    ) -> bool {
-        let mut arguments = SmallVec::<[_; 4]>::new();
-        for (position, &frame) in frames.iter().enumerate().skip(1) {
-            let instance = &self.bundle.instances[frame];
-            if !instance.live_bindings.is_empty() {
-                return false;
-            }
-            for &actual in &instance.actuals {
-                let Some(source) = self.row_argument(actual, &frames[..position], slots) else {
-                    return false;
-                };
-                arguments.push((frame, actual, source));
-            }
-        }
-        let image = &mut self.bundle;
-        let Some(dirty) = &mut image.lifecycle.invalidation else {
-            return false;
-        };
-        let root = frames[0];
-        if entering {
-            // The free list is shared by rows of different shapes. Sort just the
-            // reused suffix so each producer precedes its consumers in OrderedBits.
-            let first = dirty.vacant_values.len().saturating_sub(arguments.len());
-            dirty.vacant_values[first..].sort_unstable_by(|a, b| b.cmp(a));
-            let high = dirty.steps.len();
-            for (frame, actual, source) in arguments {
-                let step = ports::ValueStep::argument(frame, actual);
-                let index = dirty.steps.insert(&mut dirty.vacant_values, step);
-                dirty.slots.insert(step.target, index);
-                let readers = if actual.source == root {
-                    dirty.readers.parameters.entry((root, source)).or_default()
-                } else {
-                    let producer = dirty.slots[&(Some(actual.source), OP_LOAD_PARAM, source)];
-                    debug_assert!(producer < index);
-                    dirty.readers.outputs.entry(producer).or_default()
-                };
-                push(readers, Target::value(index));
-                image.port_schedule.append_argument(frame, actual);
-            }
-            if high != dirty.steps.len() {
-                dirty.work.values.grow(dirty.steps.len());
-            }
-        } else {
-            for (frame, actual, source) in arguments.into_iter().rev() {
-                let Some(index) = dirty
-                    .slots
-                    .remove(&(Some(frame), OP_LOAD_PARAM, actual.slot))
-                else {
-                    return false;
-                };
-                if actual.source == root {
-                    dirty.readers.parameters.remove(&(root, source));
-                }
-                dirty.readers.outputs.remove(&index);
-                dirty.work.values.remove(index);
-                dirty.steps.remove(&mut dirty.vacant_values, index);
-            }
-        }
-        true
-    }
-}
-
 impl Invalidation {
+    #[cfg(all(test, feature = "source"))]
+    pub(super) fn value_step_address(&self, frame: usize, slot: u16) -> *const ports::ValueStep {
+        let i = self.slots[&(Some(frame), OP_LOAD_PARAM, slot)];
+        std::ptr::from_ref(&self.steps[i])
+    }
+    pub(super) fn patch_values(
+        &mut self,
+        mount: &mut MountedBundle,
+        tree: &UiTree,
+        store: &mut DataStore,
+        frames: impl Iterator<Item = usize>,
+        add: bool,
+    ) {
+        let values: SmallVec<[_; 8]> = frames.flat_map(|i| mount.frame_steps(i)).collect();
+        if values.is_empty() {
+            return;
+        }
+        mount.bundle.port_schedule.patch_steps(&values, add);
+        if add {
+            let first = self.vacant_values.len().saturating_sub(values.len());
+            self.vacant_values[first..].sort_unstable_by(|a, b| b.cmp(a));
+            for &step in &values {
+                let index = self.steps.insert(&mut self.vacant_values, step);
+                self.slots.insert(step.target, index);
+            }
+            self.work.values.grow(self.steps.len());
+        }
+        let mut link = Link {
+            retiring: None,
+            mount,
+            tree: Some(tree),
+            store: None,
+            slots: &self.slots,
+            readers: Default::default(),
+            virtual_rows: Default::default(),
+        };
+        for &step in &values {
+            let i = self.slots[&step.target];
+            link.value_edges(step, Target::value(i));
+        }
+        let delta = link.readers;
+        if add {
+            self.ensure_paths(store, &delta);
+            if !delta.locale.is_empty() && self.locale.is_none() {
+                self.locale = Some(LocaleKey::sample(store));
+            }
+            self.direction.add(
+                tree,
+                delta
+                    .direction
+                    .keys()
+                    .copied()
+                    .filter(|id| !self.readers.direction.contains_key(id)),
+            );
+        } else {
+            for (&id, removed) in &delta.direction {
+                if self
+                    .readers
+                    .direction
+                    .get(&id)
+                    .is_some_and(|live| live.len() == removed.len())
+                {
+                    self.direction.remove(tree, id);
+                }
+            }
+        }
+        self.patch_edges(delta, add);
+        for step in values {
+            let Some(frame) = step.target.0 else {
+                continue;
+            };
+            if add {
+                let index = self.slots[&step.target];
+                let target = Target::value(index);
+                if self.readers.keyed.targets.contains_key(&target) {
+                    KeyedReaders::index_target(&mut self.readers.keyed.rows, mount, frame, target);
+                }
+                self.work.values.insert(index);
+            } else if let Some(index) = self.slots.remove(&step.target) {
+                self.readers.keyed.rows.remove(&frame);
+                self.readers.outputs.remove(&index);
+                self.work.values.remove(index);
+                self.steps.remove(&mut self.vacant_values, index);
+            }
+        }
+    }
+
+    pub(super) fn patch_structure(
+        &mut self,
+        mount: &mut MountedBundle,
+        tree: &UiTree,
+        store: &mut DataStore,
+        members: &super::build::Members,
+        add: bool,
+    ) {
+        let mut link = Link {
+            retiring: None,
+            mount,
+            store: add.then_some(store),
+            tree: Some(tree),
+            slots: &self.slots,
+            readers: Default::default(),
+            virtual_rows: Default::default(),
+        };
+        let mut schemas = [0u64; 4];
+        let mut include = |next: [u64; 4]| {
+            for (live, mask) in schemas.iter_mut().zip(next) {
+                *live |= mask;
+            }
+        };
+        for &i in &members.branches {
+            let branch = mount.bundle.branches[i];
+            include(
+                link.structural_dags(
+                    &self.steps,
+                    branch
+                        .dags(mount)
+                        .map(|dag| (Some(branch.instance), branch.theme_parent, dag)),
+                    Target::structure(branch_target(i)),
+                ),
+            );
+        }
+        for &i in &members.loops {
+            let read = mount.bundle.loop_dags[i];
+            include(link.structural_dags(
+                &self.steps,
+                [(Some(read.instance), read.theme_parent, read.dag)],
+                Target::structure(loop_target(i)),
+            ));
+        }
+        let mut delta = link.readers;
+        if add {
+            mount.extend_structural_theme_schemas(schemas);
+        }
+        // Pooled rows share an input mount whose watches are managed by the
+        // pool. Standalone images and source mounts own their subscriptions.
+        let owner = mount
+            .binding_owner()
+            .filter(|_| mount.host.binding_mount.is_none() || mount.registered_source().is_some());
+        if add {
+            self.ensure_paths(store, &delta);
+        }
+        let Some(inputs) = &mut self.branches else {
+            debug_assert!(members.branches.is_empty() && members.loops.is_empty());
+            return;
+        };
+        let inputs = inputs.get_mut().unwrap_or_else(PoisonError::into_inner);
+        inputs.queue.grow(structure_capacity(mount));
+        for &i in &members.branches {
+            inputs.queue.remove(branch_target(i));
+            if let Some(probes) = &mut inputs.probes {
+                if add {
+                    if let Ok(probe) = BranchSelection::new(mount, i) {
+                        probes.insert(i, probe);
+                    } else {
+                        inputs.probes = None;
+                    }
+                } else {
+                    probes.remove(&i);
+                }
+            }
+        }
+        for &i in &members.loops {
+            inputs.queue.remove(loop_target(i));
+        }
+        if add {
+            inputs.direction.add(
+                tree,
+                delta
+                    .direction
+                    .keys()
+                    .copied()
+                    .filter(|id| !inputs.readers.direction.contains_key(id)),
+            );
+            if !delta.locale.is_empty() && inputs.locale.is_none() {
+                inputs.locale = Some(LocaleKey::sample(store));
+            }
+            for &i in delta.layout.keys() {
+                inputs
+                    .samples
+                    .insert(i, mount.bundle.lifecycle.queries.extents(i, tree));
+            }
+            for &path in delta.paths.keys() {
+                if mount.bundle.structural_paths.insert(path)
+                    && let Some(owner) = owner
+                {
+                    store.patch_watch(owner, path, true);
+                }
+            }
+        } else {
+            for (&id, removed) in &delta.direction {
+                if inputs
+                    .readers
+                    .direction
+                    .get(&id)
+                    .is_some_and(|live| live.len() == removed.len())
+                {
+                    inputs.direction.remove(tree, id);
+                }
+            }
+            for (&i, removed) in &delta.layout {
+                if inputs
+                    .readers
+                    .layout
+                    .get(&i)
+                    .is_some_and(|live| live.len() == removed.len())
+                {
+                    inputs.samples.remove(&i);
+                }
+            }
+            for (&path, removed) in &delta.paths {
+                if inputs
+                    .readers
+                    .paths
+                    .get(&path)
+                    .is_some_and(|live| live.len() == removed.len())
+                    && !mount
+                        .bundle
+                        .port_schedule
+                        .structural_native_paths()
+                        .any(|p| p == path)
+                {
+                    mount.bundle.structural_paths.remove(&path);
+                    if let Some(owner) = owner {
+                        store.patch_watch(owner, path, false);
+                    }
+                }
+            }
+        }
+        inputs.readers.patch(&mut delta, add);
+    }
     pub(super) fn link_nodes(
         &mut self,
         mount: &MountedBundle,
@@ -2967,7 +3265,7 @@ impl Invalidation {
         if mount.bundle.lifecycle.queries.has_subscribers() {
             self.work.queries.grow(mount.bundle.nodes.len());
         }
-        let delta = self.node_edges(mount, tree, indices.iter().copied(), false);
+        let delta = self.node_edges(mount, tree, indices, false);
         if !delta.locale.is_empty() && self.locale.is_none() {
             self.locale = Some(LocaleKey::sample(store));
         }
@@ -2982,19 +3280,7 @@ impl Invalidation {
                 .copied()
                 .filter(|id| !self.readers.direction.contains_key(id)),
         );
-        if self.subscription.is_none() && !delta.paths.is_empty() {
-            let mut paths: Vec<_> = delta.paths.keys().copied().collect();
-            paths.sort_unstable();
-            self.path_readers.resize_with(paths.len(), Edges::new);
-            self.subscription = store.bundle_changes.subscribe(paths);
-        }
-        if let Some(subscription) = &mut self.subscription {
-            for &path in delta.paths.keys() {
-                if subscription.ensure_path(store, path) == Some(self.path_readers.len()) {
-                    self.path_readers.push(Edges::new());
-                }
-            }
-        }
+        self.ensure_paths(store, &delta);
         self.patch_edges(delta, true);
         for &i in indices {
             let frame = mount.bundle.nodes[i].instance;
@@ -3004,12 +3290,33 @@ impl Invalidation {
                     KeyedReaders::index_target(&mut keyed.rows, mount, frame, target);
                 }
             }
+            let node = &mount.bundle.nodes[i];
+            if node.features.has(Features::FOCUS_REQUEST) {
+                self.effects.focus_queue.grow(mount.bundle.nodes.len());
+                self.effects.focus_queue.insert(i);
+                let seat = mount.site_seat(i);
+                let (_, _, readers) = self.effects.seat_inputs.entry(seat).or_insert_with(|| {
+                    (
+                        tree.input_seat_generation(seat),
+                        EdgeSet::new(),
+                        EdgeSet::new(),
+                    )
+                });
+                push(readers, i as u32);
+            }
+            if node.tag == "spacer" {
+                let parent = tree.layout_box_parent(node.node);
+                self.spacers.nodes.insert(node.node, (i as u32, parent));
+                if let Some(parent) = parent {
+                    self.spacers.watch(tree, parent, i as u32);
+                }
+            }
             self.mark_node(i);
         }
     }
 
     pub(super) fn unlink_nodes(&mut self, mount: &MountedBundle, tree: &UiTree, indices: &[usize]) {
-        let delta = self.node_edges(mount, tree, indices.iter().copied(), true);
+        let delta = self.node_edges(mount, tree, indices, true);
         for (&id, removed) in &delta.direction {
             if self
                 .readers
@@ -3030,12 +3337,23 @@ impl Invalidation {
             self.work.nodes.remove(i);
             self.work.queries.remove(i);
             missing.remove(&i);
+            let node = &mount.bundle.nodes[i];
+            if node.features.has(Features::FOCUS_REQUEST) {
+                self.effects.focus_queue.remove(i);
+                if let Some((_, _, edges)) = self.effects.seat_inputs.get_mut(&mount.site_seat(i)) {
+                    edges.remove(i as u32);
+                }
+            }
+            if let Some((_, Some(parent))) = self.spacers.nodes.remove(&node.node)
+                && let Some((_, edges)) = self.spacers.parents.get_mut(&parent)
+            {
+                edges.remove(i as u32);
+            }
+
             for target in [Target::node(i), Target::query(i)] {
                 let keyed = &mut self.readers.keyed;
                 let frame = mount.bundle.nodes[i].instance;
-                if keyed.targets.remove(&target).is_some()
-                    && let Some(row) = keyed.rows.get_mut(&frame)
-                {
+                if let Some(row) = keyed.rows.get_mut(&frame) {
                     row.remove(target);
                     if row.is_empty() {
                         keyed.rows.remove(&frame);
@@ -3052,7 +3370,7 @@ impl Invalidation {
         &mut self,
         mount: &MountedBundle,
         tree: &UiTree,
-        indices: impl Iterator<Item = usize>,
+        indices: &[usize],
         retiring: bool,
     ) -> Readers {
         let mut link = Link {
@@ -3068,24 +3386,52 @@ impl Invalidation {
             readers: std::mem::take(self.edge_scratch.get_or_insert_with(Box::default).as_mut()),
             virtual_rows: Default::default(),
         };
-        link.link_nodes(indices, &mut Default::default(), |_| {});
-        link.readers
-    }
-
-    fn patch_edges(&mut self, mut delta: Readers, add: bool) {
-        fn patch_map<K: Eq + std::hash::Hash + Copy, T: Copy + Eq + std::hash::Hash>(
-            live: &mut FxHashMap<K, EdgeSet<T>>,
-            delta: &mut FxHashMap<K, EdgeSet<T>>,
-            add: bool,
-        ) {
-            for (key, edges) in delta.drain() {
-                let entries = live.entry(key).or_default();
-                entries.patch(&edges, add);
-                if entries.is_empty() {
-                    live.remove(&key);
+        let mut parts = FxHashMap::default();
+        link.link_nodes(indices.iter().copied(), &mut parts, |_| {});
+        if !parts.is_empty() {
+            link.mod_parts(&parts);
+            for (key, delta) in parts {
+                let sites = self.part_nodes.entry(key).or_default();
+                sites.patch(&delta, !retiring);
+                if sites.is_empty() {
+                    self.part_nodes.remove(&key);
                 }
             }
         }
+        for (path, delta) in
+            mount.control_binding_readers(indices.iter().map(|&i| &mount.bundle.nodes[i]))
+        {
+            let readers = self.control_readers.entry(path).or_default();
+            if retiring {
+                for reader in delta {
+                    readers.remove(&reader);
+                }
+                if readers.is_empty() {
+                    self.control_readers.remove(&path);
+                }
+            } else {
+                readers.extend(delta);
+            }
+        }
+        link.readers
+    }
+
+    fn ensure_paths(&mut self, store: &mut DataStore, delta: &Readers) {
+        if self.subscription.is_none() && !delta.paths.is_empty() {
+            let mut paths: Vec<_> = delta.paths.keys().copied().collect();
+            paths.sort_unstable();
+            self.path_readers.resize_with(paths.len(), Edges::new);
+            self.subscription = store.bundle_changes.subscribe(paths);
+        }
+        if let Some(subscription) = &mut self.subscription {
+            for &path in delta.paths.keys() {
+                if subscription.ensure_path(store, path) == Some(self.path_readers.len()) {
+                    self.path_readers.push(Edges::new());
+                }
+            }
+        }
+    }
+    fn patch_edges(&mut self, mut delta: Readers, add: bool) {
         if let Some(subscription) = &self.subscription {
             for (path, edges) in delta.paths.drain() {
                 if let Some(i) = subscription.index(path) {
@@ -3093,55 +3439,7 @@ impl Invalidation {
                 }
             }
         }
-        let live = &mut self.readers;
-        if add {
-            live.keyed.targets.extend(delta.keyed.targets.drain());
-        } else {
-            delta.keyed.targets.clear();
-        }
-        for index in delta.direction_writers.drain() {
-            if add {
-                live.direction_writers.insert(index);
-            } else {
-                live.direction_writers.remove(&index);
-            }
-        }
-        fn patch_list(live: &mut Edges, delta: &mut Edges, add: bool) {
-            live.patch(delta, add);
-            delta.values.clear();
-            if let Some(positions) = &mut delta.positions {
-                positions.clear();
-            }
-        }
-        for (old, new) in live.units.iter_mut().zip(&mut delta.units) {
-            patch_list(old, new, add);
-        }
-        macro_rules! edges {($($name:ident),*)=>{$(patch_list(&mut live.$name,&mut delta.$name,add);)*}}
-        macro_rules! maps {($($name:ident),*)=>{$(patch_map(&mut live.$name,&mut delta.$name,add);)*}}
-        edges!(
-            contrast_preference,
-            motion_preference,
-            transparency_preference,
-            surface_motion,
-            tokens,
-            locale,
-            prompts,
-            materials,
-            handles
-        );
-        maps!(
-            outputs,
-            token_units,
-            environment_tokens,
-            theme,
-            scale,
-            token_readers,
-            direction,
-            layout,
-            pseudo,
-            editor_readers,
-            parameters
-        );
+        self.readers.patch(&mut delta, add);
         if let Some(scratch) = &mut self.edge_scratch {
             **scratch = delta;
         }
@@ -3181,28 +3479,9 @@ impl Invalidation {
         };
         for (index, &step) in steps.indexed() {
             let target = Target::value(index);
-            for (frame, node, dag) in step.inputs(mount) {
-                // Component arguments can consume density ahead of node projection.
-                if link.link_dag(
-                    &mount.bundle.program,
-                    None,
-                    dag,
-                    frame,
-                    (node, node),
-                    target,
-                ) && let Some(provider) = mount.scale_provider(node)
-                {
-                    push(link.readers.scale.entry(provider).or_default(), target);
-                }
-            }
-            if let Some(slot) = step.output_slot(mount) {
-                link.slot(slot, target);
-            }
-            for path in step.native_paths(mount) {
-                link.path(Some(path), target);
-            }
+            link.value_edges(step, target);
         }
-        let mut part_nodes: FxHashMap<_, SmallVec<[u32; 1]>> = FxHashMap::default();
+        let mut part_nodes: FxHashMap<_, EdgeSet<u32>> = FxHashMap::default();
         let mut effects = Effects::new(mount, tree);
         let mut sandbox = mount
             .bundle
@@ -3307,7 +3586,7 @@ impl Invalidation {
         });
         // Some targets allocate their OS lock on first use.
         drop(removals.lock().unwrap_or_else(PoisonError::into_inner));
-        let control_readers = mount.control_binding_readers();
+        let control_readers = mount.control_binding_readers(mount.bundle.nodes.iter());
         let control_capacity = control_readers.len();
         let invalidation = Self {
             work: Work {
@@ -3404,12 +3683,13 @@ impl Invalidation {
         let mut start = 0;
         while let Some(target) = inputs.queue.first(0, start) {
             start = target + 1;
-            let scope = match target.checked_sub(mount.bundle.branches.len()) {
-                None => {
-                    inputs.probes.as_ref()?.get(target)?.selected?;
-                    mount.bundle.branches[target].scope
-                }
-                Some(index) => mount.bundle.loop_dags.get(index)?.scope,
+            let scope = if target == SELECTORS {
+                return None;
+            } else if target.is_multiple_of(2) {
+                mount.bundle.loop_dags.get(target / 2 - 1)?.scope
+            } else {
+                inputs.probes.as_ref()?.get(&(target / 2))?.selected?;
+                mount.bundle.branches[target / 2].scope
             };
             let index =
                 std::iter::successors(scope, |&index| mount.bundle.scopes[index].enclosing())
@@ -3420,15 +3700,15 @@ impl Invalidation {
         }
         scopes.sort_unstable();
         scopes.dedup();
-        let mut end = 0;
-        scopes.retain(|index| {
-            let index = *index;
-            if index < end {
-                return false;
-            }
-            end = mount.bundle.scopes[index].expansion.scopes.end;
-            true
-        });
+        if scopes.len() > 1 {
+            let selected = scopes.clone();
+            scopes.retain(|&mut index| {
+                !std::iter::successors(mount.bundle.scopes[index].enclosing(), |&i| {
+                    mount.bundle.scopes[i].enclosing()
+                })
+                .any(|i| selected.binary_search(&i).is_ok())
+            });
+        }
         (!scopes.is_empty()).then_some(scopes)
     }
 
@@ -3449,16 +3729,12 @@ impl Invalidation {
         scopes
             .iter()
             .filter_map(|&index| {
-                let ordinal = mount.bundle.scopes[index]
-                    .expansion
-                    .branches
-                    .clone()
-                    .next()?;
+                let &ordinal = mount.bundle.scopes[index].members.branches.first()?;
                 let branch = mount.bundle.branches[ordinal];
                 if branch.scope != Some(index) {
                     return None;
                 }
-                Some((branch.selection_key(mount), probes[ordinal].selected?))
+                Some((branch.selection_key(mount), probes[&ordinal].selected?))
             })
             .collect()
     }
@@ -3549,12 +3825,28 @@ impl Invalidation {
                     .is_some_and(|s| s.any_pending(store, native)))
     }
 
-    pub(super) fn linked_nodes(&self) -> impl Iterator<Item = usize> + '_ {
-        self.effects.linked_nodes.iter().copied()
+    pub(super) fn has_external_links(&self) -> bool {
+        !self.effects.linked_nodes.is_empty()
+            || !self.effects.linked_frames.is_empty()
+            || !self.effects.portal_inputs.is_empty()
     }
 
-    pub(super) fn portal_dependencies(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.effects.portal_inputs.keys().copied()
+    pub(super) fn links_touch(
+        &self,
+        mount: &MountedBundle,
+        members: &super::build::Members,
+    ) -> bool {
+        members
+            .frames
+            .iter()
+            .any(|i| self.effects.linked_frames.contains(i))
+            || members.nodes.iter().any(|i| {
+                self.effects.linked_nodes.contains(i)
+                    || self
+                        .effects
+                        .portal_inputs
+                        .contains_key(&mount.bundle.nodes[*i].node)
+            })
     }
 
     pub(super) fn attachment_reads_handle(&self, frame: usize, hash: u64) -> bool {
@@ -3988,6 +4280,14 @@ impl Invalidation {
                 mount.queue_event_value(step.target);
                 if let Some(targets) = self.readers.outputs.get(&index) {
                     self.work.extend(targets);
+                    // A newly linked consumer may occupy an earlier vacancy.
+                    if targets
+                        .iter()
+                        .any(|t| t.kind() == TargetKind::Value && t.index() < index)
+                    {
+                        next = 0;
+                        continue;
+                    }
                 }
             }
             next = index + 1;
