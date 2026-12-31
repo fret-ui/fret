@@ -10,8 +10,9 @@ use std::{
 
 use super::virtual_window::EditPins;
 use super::{
-    BundleError, BundleMountOptions, DataStore, FretBundle, Instance, MountedBundle, NodeId,
-    UiTree, UiValue, VirtualAdapters, WriteTarget, build::ScopeSelection, rom, tree_error,
+    BundleError, BundleMountOptions, DataStore, FretBundle, Instance, MountLimitResource,
+    MountedBundle, NodeId, UiTree, UiValue, VirtualAdapters, WriteTarget, build::ScopeSelection,
+    rom, tree_error,
 };
 use crate::liveops::{LiveOpsReceipt, LiveOpsReloadPlan};
 
@@ -704,6 +705,7 @@ impl MountedBundle {
                 }),
             virtual_adapters: Some(adapters),
             virtual_measured_capacity: self.host.inputs.virtual_measured_capacity,
+            max_mount_nodes: self.host.inputs.max_mount_nodes,
             textures: &self
                 .host
                 .inputs

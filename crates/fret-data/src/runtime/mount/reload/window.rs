@@ -372,12 +372,11 @@ impl MountedBundle {
                 scratch.spare_windows.push(update);
                 return Err(error);
             }
-            if scratch.occupants.len() as u64 > window.max_items {
+            if let Err(error) =
+                super::MountLimitResource::check_bounded(scratch.occupants.len(), window.max_items)
+            {
                 scratch.spare_windows.push(update);
-                return Err(super::super::mount_error(
-                    "W603",
-                    "loop exceeds its @bounded maximum",
-                ));
+                return Err(error);
             }
             // Keyed row diffing into persistent scratch buffers (0 B steady state).
             scratch.previous.clear();

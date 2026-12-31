@@ -10,7 +10,8 @@ use fret_loader::{OP_LOAD_PSEUDO_STATE, OP_LOAD_TOKEN, schema::BuiltinProp};
 use crate::{UiValue, motion::Effects, patch::configuration::DragConfig};
 
 use super::super::{
-    Binding, BundleError, DataStore, FretBundle, LiveBinding, MountedBundle, QUOTA, Retained,
+    Binding, BundleError, DataStore, FretBundle, LiveBinding, MountLimitResource, MountedBundle,
+    Retained,
     dirty::{Features, Invalidation},
     inspection::{ControlProperty, PropertyReads, PropertySample, PublishedValue, StyleOrigin},
     material, motion, paint, rom, tree_error, typography, vm,
@@ -167,6 +168,9 @@ fn style_gates_pass(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Refresh<'a> {
+    // Full publication can replace static declarations on retained nodes. Only
+    // an incremental frame may patch the dynamic slots in isolation.
+    Full,
     Frame,
     Bindings,
     Scroll,
@@ -273,7 +277,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<(), BundleError> {
-        self.publish_projection(tree, store, None, Refresh::Frame)?;
+        self.publish_projection(tree, store, None, Refresh::Full)?;
         self.refresh_event_inputs();
         Ok(())
     }
@@ -1050,8 +1054,10 @@ impl MountedBundle {
             self.record_control_node(node, index, false);
             return Ok(());
         }
-        if matches!(refresh, Refresh::Frame | Refresh::Streaming(_))
-            && self.bundle.nodes[index].features.has(Features::PORTAL)
+        if matches!(
+            refresh,
+            Refresh::Full | Refresh::Frame | Refresh::Streaming(_)
+        ) && self.bundle.nodes[index].features.has(Features::PORTAL)
         {
             self.settle_portal_presence(index, tree, store)?;
         }
@@ -1489,9 +1495,7 @@ impl MountedBundle {
                         next.push(name);
                     }
                     if let Some(n) = value.len() {
-                        if n > 254 {
-                            return Err(QUOTA.into());
-                        }
+                        MountLimitResource::Themes.check(n, 254)?;
                         next.extend((0..n).filter_map(|i| value.field(i)?.as_u64()));
                     }
                     Ok::<_, BundleError>(next)
@@ -3021,9 +3025,7 @@ impl<'a> Projection<'a> {
         tree: &mut vm::Scratch<'_>,
         depth: usize,
     ) -> Result<(), BundleError> {
-        if depth >= 64 {
-            return Err(QUOTA.into());
-        }
+        MountLimitResource::SkinDepth.check(depth + 1, 64)?;
         let skin = &input.image.rom.skins[&call.id];
         let owner = &input.image.rom.owners[&skin.owner];
         let params = &call.params;
@@ -3074,9 +3076,7 @@ impl<'a> Projection<'a> {
         tree: &mut vm::Scratch<'_>,
         depth: usize,
     ) -> Result<(), BundleError> {
-        if depth >= 128 {
-            return Err(QUOTA.into());
-        }
+        MountLimitResource::StyleDepth.check(depth + 1, 128)?;
         let (bundle, _) = input.image();
         let pools = input.layer.map_or(input.image.pools, |layer| &layer.pools);
         if let Some(&geometry) = pools.contrast_bodies.get(&(owner.id, parent))

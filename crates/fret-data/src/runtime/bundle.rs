@@ -76,11 +76,63 @@ impl fmt::Display for EntryParameterError {
     }
 }
 
+/// A runtime expansion limit, independent of ABI pool indices and Mod admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MountLimitResource {
+    /// Retained primitive nodes.
+    Nodes,
+    /// Component, projection and loop instances.
+    Frames,
+    /// Nested template records.
+    ExpansionDepth,
+    /// Forwarded slot fills.
+    SlotRelayDepth,
+    /// Declared capacity of a virtual window.
+    VirtualCapacity,
+    /// Items admitted by an authored `@bounded(max: ...)` directive.
+    BoundedLoopItems,
+    /// Nested skin spreads.
+    SkinDepth,
+    /// Nested style bodies.
+    StyleDepth,
+    /// Themes selected by one binding.
+    Themes,
+    /// Distinct breakpoints in a container query mask.
+    ContainerBreakpoints,
+}
+
+impl MountLimitResource {
+    pub(super) fn check(self, attempted: usize, limit: usize) -> Result<(), BundleError> {
+        if attempted > limit || (self == Self::VirtualCapacity && attempted == 0) {
+            return Err(BundleError::MountLimit {
+                resource: self,
+                attempted,
+                limit,
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_bounded(count: usize, max: u64) -> Result<(), BundleError> {
+        Self::BoundedLoopItems.check(count, usize::try_from(max).unwrap_or(usize::MAX))
+    }
+}
+
 /// Failure while loading or using a Fret bundle.
 #[derive(Debug)]
 pub enum BundleError {
     /// An ABI v1 binary or admission check failed.
     Load(LoadError),
+    /// Expansion would exceed a runtime or authored limit (W603).
+    MountLimit {
+        /// Resource that prevented publication.
+        resource: MountLimitResource,
+        /// Requested count or depth, including the rejected addition.
+        attempted: usize,
+        /// Inclusive upper bound for this operation.
+        limit: usize,
+    },
     /// Source compilation did not produce a loadable bundle.
     #[cfg(feature = "source")]
     Compile(Vec<fret_compiler::CompilerDiagnostic>),
@@ -135,6 +187,7 @@ impl BundleError {
     pub fn diagnostic_code(&self) -> &str {
         match self {
             Self::Load(error) => error.diagnostic_code(),
+            Self::MountLimit { .. } => "W603",
             #[cfg(feature = "source")]
             Self::Compile(diagnostics) => diagnostics
                 .iter()
@@ -161,6 +214,56 @@ impl fmt::Display for BundleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Load(error) => error.fmt(f),
+            Self::MountLimit {
+                resource,
+                attempted,
+                limit,
+            } => {
+                use MountLimitResource::*;
+                write!(f, "{}: ", self.diagnostic_code())?;
+                let (reason, advice) = match resource {
+                    Nodes | Frames => (
+                        if *resource == Nodes {
+                            "mount retained node limit exceeded"
+                        } else {
+                            "mount component/loop frame limit exceeded"
+                        },
+                        "raise BundleMountOptions::max_mount_nodes for large trusted apps or use @virtual for large collections",
+                    ),
+                    ExpansionDepth => (
+                        "mount template expansion depth limit exceeded",
+                        "check for deeply nested or cyclic component expansion",
+                    ),
+                    SlotRelayDepth => (
+                        "slot relay depth limit exceeded",
+                        "reduce nested slot forwarding",
+                    ),
+                    VirtualCapacity => {
+                        return write!(
+                            f,
+                            "@virtual capacity {attempted} is outside allowed range 1..={limit}. Reduce @virtual(capacity:) or raise BundleMountOptions::max_mount_nodes for trusted apps"
+                        );
+                    }
+                    BoundedLoopItems => (
+                        "loop exceeds its @bounded maximum",
+                        "reduce the item count or review @bounded(max:)",
+                    ),
+                    SkinDepth => (
+                        "skin expansion depth limit exceeded",
+                        "reduce nested skin spreads",
+                    ),
+                    StyleDepth => (
+                        "style body depth limit exceeded",
+                        "reduce nested style rules",
+                    ),
+                    Themes => ("theme list limit exceeded", "select fewer themes"),
+                    ContainerBreakpoints => (
+                        "container breakpoint limit exceeded",
+                        "use fewer distinct breakpoints per container",
+                    ),
+                };
+                write!(f, "{reason} ({attempted} > {limit}). {advice}")
+            }
             #[cfg(feature = "source")]
             Self::Compile(diagnostics) => match diagnostics
                 .iter()

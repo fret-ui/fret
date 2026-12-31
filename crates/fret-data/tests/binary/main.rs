@@ -13,6 +13,7 @@ mod host_abi;
 #[cfg(feature = "source")]
 mod localization;
 mod mount;
+mod mount_limits;
 mod publication;
 mod reload;
 #[cfg(feature = "hot-reload")]

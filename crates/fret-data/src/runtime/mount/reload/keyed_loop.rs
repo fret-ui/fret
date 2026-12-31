@@ -1,7 +1,7 @@
 //! Same-image loop reconciliation. The prepared delta owns scratch until publication.
 //! Retained frame parameters are the authoritative item and index samples.
 use super::super::{
-    build::{MAX_MOUNT_NODES, SiteIdentity, site_identity},
+    build::{SiteIdentity, site_identity},
     dirty::Features,
     resources, scroll_queries, style,
     style::PropKey,
@@ -365,18 +365,13 @@ impl MountedBundle {
             return Ok(None);
         }
         let input = style::Inputs::app(self, store, Some(live.outer), anchor.parent, Some(tree));
-        let Some(items) = style::loop_items(&self.bundle.program, source, &input, tree) else {
+        let Some(items) = style::loop_items(&self.bundle.program, source, &input, tree, |count| {
+            MountLimitResource::check_bounded(count, live.max)?;
+            self.check_mount_nodes(count)
+        })?
+        else {
             return Ok(None);
         };
-        if items.len() as u64 > live.max {
-            return Err(super::super::mount_error(
-                "W603",
-                "loop exceeds its @bounded maximum",
-            ));
-        }
-        if items.len() > MAX_MOUNT_NODES {
-            return Err(rom::QUOTA.into());
-        }
         let mut lease = self.scratch.keyed.checkout();
         let scratch = lease.buffer.as_deref_mut().ok_or(rom::INVALID)?;
         scratch.before.clear();
@@ -600,22 +595,21 @@ impl MountedBundle {
         scratch: &KeyedLoopScratch,
         count: usize,
     ) -> Result<bool, BundleError> {
-        if self.bundle.nodes.live_len() - scratch.removed.len() + count > MAX_MOUNT_NODES
-            || self.bundle.instances.live_len() - scratch.leaving.len() + scratch.entering.len()
-                > MAX_MOUNT_NODES
-        {
-            return Err(rom::QUOTA.into());
-        }
+        let limit = self.max_mount_nodes();
+        MountLimitResource::Nodes.check(
+            (self.bundle.nodes.live_len() - scratch.removed.len()).saturating_add(count),
+            limit,
+        )?;
+        MountLimitResource::Frames.check(
+            self.bundle.instances.live_len() - scratch.leaving.len() + scratch.entering.len(),
+            limit,
+        )?;
         // Compact through normal reconciliation if different loops have
         // traded enough capacity to exhaust the bounded ordinal space.
-        if self.bundle.nodes.len() + count
-            > MAX_MOUNT_NODES + scratch.removed.len() + live.vacant_nodes.len()
-            || self.bundle.instances.len() + scratch.entering.len()
-                > MAX_MOUNT_NODES + scratch.leaving.len() + live.vacant_frames.len()
-        {
-            return Ok(false);
-        }
-        Ok(true)
+        Ok(self.bundle.nodes.len() + count
+            <= limit + scratch.removed.len() + live.vacant_nodes.len()
+            && self.bundle.instances.len() + scratch.entering.len()
+                <= limit + scratch.leaving.len() + live.vacant_frames.len())
     }
 
     fn keyed_template(&self, live: &RetainedKeyedLoop) -> Option<SiteIdentity> {

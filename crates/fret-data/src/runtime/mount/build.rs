@@ -25,16 +25,16 @@ use crate::{
 
 use super::rom::{NO_REF, Owner};
 use super::{
-    Binding, BundleError, DataStore, FretBundle, Guard, Instance, LiveBinding, MountedBundle,
-    NodeDefaults, ParameterBinding, QUOTA, Retained, UiValue, WriteChannel, WriteTarget, rom,
-    style, tree_error,
+    Binding, BundleError, DataStore, FretBundle, Guard, Instance, LiveBinding, MountLimitResource,
+    MountedBundle, NodeDefaults, ParameterBinding, QUOTA, Retained, UiValue, WriteChannel,
+    WriteTarget, rom, style, tree_error,
     virtual_window::{
         AdmittedItems, EditPin, EditPins, Occupant, WindowGeometry, admit_window, occupant_value,
     },
     vm,
 };
 
-pub(super) const MAX_MOUNT_NODES: usize = 32_768;
+const MAX_SLOT_RELAY_DEPTH: usize = 64;
 const MAX_SETTLE_PASSES: usize = 96;
 const MAX_EXPANSION_DEPTH: usize = 256;
 
@@ -1134,9 +1134,7 @@ impl<'a> Build<'a> {
         provided: &[(&str, UiValue)],
     ) -> Result<usize, BundleError> {
         let id = self.mount.bundle.instances.len();
-        if id >= MAX_MOUNT_NODES {
-            return Err(QUOTA.into());
-        }
+        MountLimitResource::Frames.check(id + 1, self.mount.max_mount_nodes())?;
         let definition = self
             .mount
             .bundle
@@ -1386,9 +1384,7 @@ impl<'a> Build<'a> {
         mut site: Site,
         stack: &mut Vec<Step>,
     ) -> Result<(), BundleError> {
-        if site.depth >= MAX_EXPANSION_DEPTH {
-            return Err(QUOTA.into());
-        }
+        MountLimitResource::ExpansionDepth.check(site.depth + 1, MAX_EXPANSION_DEPTH)?;
         let (tag, flags) = {
             let owner = self.owner(&site)?;
             let record = owner.records.get(index).ok_or(rom::INVALID)?;
@@ -1899,9 +1895,7 @@ impl<'a> Build<'a> {
         actuals: &[ParameterBinding],
     ) -> Result<usize, BundleError> {
         let id = self.mount.bundle.instances.len();
-        if id >= MAX_MOUNT_NODES {
-            return Err(QUOTA.into());
-        }
+        MountLimitResource::Frames.check(id + 1, self.mount.max_mount_nodes())?;
         let original = self
             .mount
             .bundle
@@ -1980,9 +1974,7 @@ impl<'a> Build<'a> {
                 return Ok(false);
             };
             depth += 1;
-            if depth > 64 {
-                return Err(QUOTA.into());
-            }
+            MountLimitResource::SlotRelayDepth.check(depth, MAX_SLOT_RELAY_DEPTH)?;
             let slot_record = owner.records.get(slot_index).ok_or(rom::INVALID)?;
             let upstream_name = self.mount.bundle.program.string(slot_record.symbol);
             site = Site {
@@ -2226,9 +2218,8 @@ impl<'a> Build<'a> {
             .program
             .string(record.handle)
             .map(SmolStr::new);
-        if self.mount.bundle.nodes.len() >= MAX_MOUNT_NODES {
-            return Err(QUOTA.into());
-        }
+        self.mount
+            .check_mount_nodes(self.mount.bundle.nodes.len() + 1)?;
         let bundle = self.mount.bundle.program.clone();
         let symbol = bundle.string(record.symbol).ok_or(rom::INVALID)?;
         let controller = site.controller.map(|(tag, _)| tag);
@@ -3170,6 +3161,10 @@ impl<'a> Build<'a> {
             reload: loop_identity,
             streaming: scoped_identity(streaming_loop_identity, record.streaming_site),
         };
+        let check_count = |mount: &MountedBundle, count| {
+            MountLimitResource::check_bounded(count, max)?;
+            mount.check_mount_nodes(mount.bundle.nodes.len().saturating_add(count))
+        };
         let (items, window) = if virtualized {
             let Some((
                 adapter,
@@ -3187,6 +3182,7 @@ impl<'a> Build<'a> {
             else {
                 return Ok(None);
             };
+            check_count(self.mount, occupants.len())?;
             (
                 None,
                 Some((
@@ -3217,7 +3213,10 @@ impl<'a> Build<'a> {
                 site.theme_parent,
                 Some(self.tree),
             );
-            let Some(items) = style::loop_items(&bundle, source, &inputs, self.tree) else {
+            let Some(items) = style::loop_items(&bundle, source, &inputs, self.tree, |count| {
+                check_count(self.mount, count)
+            })?
+            else {
                 return Ok(None);
             };
             (Some(items), None)
@@ -3226,15 +3225,6 @@ impl<'a> Build<'a> {
             || items.as_ref().map_or(0, |items| items.len()),
             |(_, _, _, occupants)| occupants.len(),
         );
-        if count as u64 > max {
-            return Err(super::mount_error(
-                "W603",
-                "loop exceeds its @bounded maximum",
-            ));
-        }
-        if count > MAX_MOUNT_NODES.saturating_sub(self.mount.bundle.nodes.len()) {
-            return Err(QUOTA.into());
-        }
         if !virtualized && let Some(scope) = site.scope {
             self.scopes[scope].keyed = Some(Box::new(super::reload::RetainedKeyedLoop::new(
                 site.instance,
@@ -3355,9 +3345,7 @@ impl<'a> Build<'a> {
                     UiValue::I64(i64::try_from(ordinal).map_err(|_| rom::INVALID)?),
                 )
             };
-        if id >= MAX_MOUNT_NODES {
-            return Err(QUOTA.into());
-        }
+        MountLimitResource::Frames.check(id + 1, self.mount.max_mount_nodes())?;
         let outer = self
             .mount
             .bundle
@@ -3483,10 +3471,9 @@ impl<'a> Build<'a> {
             };
             usize::try_from(n as i64).map_err(|_| rom::INVALID.into())
         };
-        let capacity = integer("@virtual:capacity", MAX_MOUNT_NODES)?;
-        if !(1..=MAX_MOUNT_NODES).contains(&capacity) {
-            return Err(QUOTA.into());
-        }
+        let limit = self.mount.max_mount_nodes();
+        let capacity = integer("@virtual:capacity", limit)?;
+        MountLimitResource::VirtualCapacity.check(capacity, limit)?;
         let grid = binding("@virtual:col_extent").is_some();
         let budget = WindowBudget {
             rows: integer("@virtual:rows", capacity)?,

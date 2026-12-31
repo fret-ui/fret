@@ -322,20 +322,27 @@ fn display_growth_matches_staged_events_and_rejects_invalid_preparations() {
         );
     }
     let before = fast.tree.children(parent).to_vec();
+    // Seven nodes per display row, plus the column, result and scroll view.
+    let limit = crate::runtime::DEFAULT_MAX_MOUNT_NODES;
+    let rows = limit / 7 + 1;
+    let items = int_items(&(0..rows as i64).collect::<Vec<_>>());
+    assert!(fast.store.set(fast.path, items));
+    let error = fast
+        .mount
+        .prepare_structure(
+            &mut fast.tree,
+            &mut fast.store,
+            None,
+            None,
+            Default::default(),
+        )
+        .err()
+        .expect("display growth exceeds the retained node budget");
     assert!(
-        fast.store
-            .set(fast.path, int_items(&(0..5000).collect::<Vec<_>>()))
-    );
-    assert!(
-        fast.mount
-            .prepare_structure(
-                &mut fast.tree,
-                &mut fast.store,
-                None,
-                None,
-                Default::default()
-            )
-            .is_err()
+        matches!(error, BundleError::MountLimit {
+        resource: MountLimitResource::Nodes, attempted, limit: actual,
+    } if attempted == rows * 7 + 3 && actual == limit),
+        "{error}"
     );
     assert_eq!(fast.tree.children(parent), before);
 }

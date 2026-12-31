@@ -1407,17 +1407,14 @@ pub(super) fn loop_items(
     id: u32,
     input: &Inputs<'_>,
     tree: &mut UiTree,
-) -> Option<std::sync::Arc<[UiValue]>> {
-    let dag = bundle.dag(id)?;
-    if dag.ops.len() == 8
+    check_count: impl Fn(usize) -> Result<(), BundleError>,
+) -> Result<Option<std::sync::Arc<[UiValue]>>, BundleError> {
+    if let Some(dag) = bundle.dag(id)
+        && dag.ops.len() == 8
         && dag.ops[0] == OP_LOAD_EXTERN
         && let Some(src) = dag.sources().next()
         && let Some(ty) = bundle.child_type(src.ty, 0)
-        && matches!(
-            ty,
-            fret_loader::TY_INT_ID | fret_loader::TY_U64_ID | fret_loader::TY_STRING_ID
-        )
-        && let vm::Input::Ui(UiValue::List(items)) = vm::VmInputs::load(
+        && let Some(vm::Input::Ui(UiValue::List(items))) = vm::VmInputs::load(
             input,
             vm::Source {
                 dag_id: id,
@@ -1428,24 +1425,31 @@ pub(super) fn loop_items(
                 b: src.b,
                 ty: src.ty,
             },
-        )?
-        .value
-        && items.len() <= super::build::MAX_MOUNT_NODES
-        && items.iter().all(|v| {
+        )
+        .map(|loaded| loaded.value)
+    {
+        // Reject oversized externs before the VM's independent stored-value budget
+        // can turn a failed conversion into an absent loop source.
+        check_count(items.len())?;
+        if matches!(
+            ty,
+            fret_loader::TY_INT_ID | fret_loader::TY_U64_ID | fret_loader::TY_STRING_ID
+        ) && items.iter().all(|v| {
             matches!(
                 (ty, v),
                 (fret_loader::TY_INT_ID, UiValue::I64(_))
                     | (fret_loader::TY_U64_ID, UiValue::U64(_))
                     | (fret_loader::TY_STRING_ID, UiValue::Str(_))
             )
-        })
-    {
-        return Some(items.clone());
+        }) {
+            return Ok(Some(items.clone()));
+        }
     }
-    match owned_dag(bundle, id, input, tree)? {
-        UiValue::List(items) => Some(items),
-        _ => None,
-    }
+    let Some(UiValue::List(items)) = owned_dag(bundle, id, input, tree) else {
+        return Ok(None);
+    };
+    check_count(items.len())?;
+    Ok(Some(items))
 }
 
 pub(super) fn owned_dag(

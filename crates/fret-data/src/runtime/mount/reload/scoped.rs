@@ -488,11 +488,9 @@ impl MountedBundle {
                 .map(|edit| edit.old.frames.len())
                 .sum::<usize>();
         let staged_frames = candidate.bundle.instances.len() - selection.frames.len();
-        let quota = super::super::build::MAX_MOUNT_NODES;
-        if self.bundle.nodes.len() - removed + added > quota || saved_frames + staged_frames > quota
-        {
-            return Err(rom::QUOTA.into());
-        }
+        let limit = self.max_mount_nodes();
+        MountLimitResource::Nodes.check(self.bundle.nodes.len() - removed + added, limit)?;
+        MountLimitResource::Frames.check(saved_frames + staged_frames, limit)?;
         let mut plan = self.plan_reload(&mut candidate, &staging, tree, store, reconcile)?;
         if !plan.reset_sessions.is_empty() || !plan.rebind_parts.is_empty() {
             return Ok(None);

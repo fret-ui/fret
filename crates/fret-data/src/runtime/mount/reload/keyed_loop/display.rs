@@ -282,10 +282,7 @@ impl MountedBundle {
         {
             return Ok(None);
         }
-        let count = template
-            .len()
-            .checked_mul(scratch.entering.len())
-            .ok_or(rom::QUOTA)?;
+        let count = template.len().saturating_mul(scratch.entering.len());
         if !self.check_row_capacity(live, scratch, count)? {
             return Ok(None);
         }

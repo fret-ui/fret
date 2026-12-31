@@ -670,6 +670,7 @@ impl MountedBundle {
             materials,
             virtual_adapters,
             virtual_measured_capacity,
+            max_mount_nodes,
             profile,
             sandbox,
             namespace,
@@ -721,6 +722,7 @@ impl MountedBundle {
                 }
             })
             && self.host.inputs.virtual_measured_capacity == virtual_measured_capacity
+            && self.host.inputs.max_mount_nodes == max_mount_nodes
             && self.host.inputs.profile == profile
             && self.host.environment == environment
             && self.host.inputs.input_roles == input_roles
