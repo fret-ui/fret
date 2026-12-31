@@ -244,6 +244,29 @@ impl ComputedLengths {
         self.axes[0].is_some()
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.axes.iter().all(Option::is_none) && self.offsets.iter().all(Option::is_none)
+    }
+
+    fn prune_trailing_ops(&mut self) {
+        let mut end = 0usize;
+        let mut visit = |length: DeferredLength| {
+            if let DeferredLength::Program { end: op_end, .. } = length {
+                end = end.max(op_end);
+            }
+        };
+        for (_, size) in self.axes.into_iter().flatten() {
+            let _ = size.try_map(|length| {
+                visit(length);
+                Some(())
+            });
+        }
+        for length in self.offsets.into_iter().flatten() {
+            visit(length);
+        }
+        self.ops.truncate(end);
+    }
+
     pub(super) fn project_axes(
         &mut self,
         style: &mut NodeStyle,
@@ -252,6 +275,13 @@ impl ComputedLengths {
         density: vm::UnitScale,
         faults: &mut PropertyFaults<'_>,
     ) {
+        if width {
+            self.axes[0] = None;
+        }
+        if height {
+            self.axes[1] = None;
+        }
+        self.prune_trailing_ops();
         let (axis, deferred) = match simple_sizing(value, density) {
             SimpleSizing::Ready(axis) => (axis, None),
             SimpleSizing::Deferred(size) => {
@@ -286,6 +316,8 @@ impl ComputedLengths {
         density: vm::UnitScale,
         faults: &mut PropertyFaults<'_>,
     ) {
+        self.offsets[index] = None;
+        self.prune_trailing_ops();
         let input = value.as_length();
         if input.is_none() && value.is_null() != Ok(true) {
             faults.record(LowerFaultKind::InvalidLength);
@@ -312,7 +344,7 @@ impl ComputedLengths {
         node: NodeId,
         faults: &mut LowerFaults,
     ) -> NodeStyle {
-        if *self == Self::default() {
+        if self.is_empty() {
             return style;
         }
         let mut resolved = style;
@@ -360,7 +392,7 @@ impl ComputedLengths {
     ) -> Result<(), BundleError> {
         // A projected table already owns reusable storage. Append computed
         // sizes in place instead of cloning that table into the sizing cache.
-        if self == Self::default() || style.has_calc_lengths() {
+        if self.is_empty() || style.has_calc_lengths() {
             cache.remove(&node.id());
             let resolved = self.resolve_style(style, density, node.id(), faults);
             return node.set_style(resolved).map_err(tree_error);
@@ -570,5 +602,28 @@ mod tests {
         assert_eq!(faults.samples[0].kind(), LowerFaultKind::InvalidSize);
         assert_eq!(faults.samples[1].property(), "offset_y");
         assert_eq!(faults.samples[1].kind(), LowerFaultKind::InvalidLength);
+    }
+
+    #[test]
+    fn pruning_trailing_ops_resets_empty_computed_lengths() {
+        let mut lengths = ComputedLengths::default();
+        lengths.ops.push(CalcOp::Length(Length::Px(24.0)));
+        lengths.ops.push(CalcOp::Length(Length::Rem(1.0)));
+        lengths
+            .ops
+            .push(CalcOp::Operator(fret_core::layout::CalcOperator::Max));
+        lengths.axes[1] = Some((
+            BuiltinProp::H,
+            vm::SizeValue::Simple(vm::SizeAtom::Length(DeferredLength::Program {
+                start: 0,
+                end: 3,
+            })),
+        ));
+        assert!(!lengths.is_empty());
+        lengths.axes[1] = None;
+        lengths.prune_trailing_ops();
+        assert!(lengths.is_empty());
+        assert!(lengths.ops.is_empty());
+        assert!(lengths == ComputedLengths::default());
     }
 }

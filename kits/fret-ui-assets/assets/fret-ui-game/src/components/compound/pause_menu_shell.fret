@@ -34,15 +34,12 @@ skin PauseMenuExitMotionSkin {
 export skin PauseMenuStatusSkin {
     bg: hud_backing($GameTokens.band)
     bg_clip: .padding_box
-    border: {
-        width: $GameTokens.outline_width,
-        color: mix_color($GameTokens.accent, $GameTokens.outline, 0.45),
-    }
+    border: { width: $GameTokens.outline_width, color: .transparent }
     radius: $GameTokens.radius / 2
     corner_smoothing: $GameTokens.radius_smoothing
     pad_x: $GameTokens.space_sm * $GameViewportTokens.scale
     pad_y: $GameTokens.space_xs * $GameViewportTokens.scale
-    color: $GameTokens.ink
+    color: $GameTokens.muted
     line_height: $GameTokens.leading_snug
     when .high_contrast {
         bg_clip: .border_box
@@ -107,6 +104,7 @@ export(package) component PauseMenuShellHost(
                 bg: opaque_scrim ? $GameTokens.curtain : scrim_surface ? $GameTokens.scrim : null,
                 hit: .opaque,
                 layer: .modal,
+                typography_boundary: .reset,
                 open: true,
                 dismiss_on_escape: dismiss_on_escape,
                 dismiss_on_backdrop: false,
@@ -190,6 +188,7 @@ export component PauseMenuShellTitle(...root: Props<Layout, Paint, Typography, A
         color: $GameTokens.ink,
         heading: true,
         role: .heading,
+        heading_level: 2,
         line_height: $GameTokens.leading_snug,
         letter_spacing: $GameTokens.tracking_tight,
         ...root,

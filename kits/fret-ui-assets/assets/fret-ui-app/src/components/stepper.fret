@@ -223,8 +223,12 @@ export skin StepperIndicatorSkin(status: StepperItemState = .Upcoming, disabled:
             border_color: .transparent
         },
         .Completed => {
-            bg: $AppTokens.status.success_tint
-            border_color: $AppTokens.status.success_border
+            bg: $AppTokens.surface.muted_subtle
+            border_color: .transparent
+            when .high_contrast {
+                bg: $AppTokens.status.success_tint
+                border_color: $AppTokens.status.success_border
+            }
         },
         .Error => {
             bg: $AppTokens.status.danger_tint
@@ -337,7 +341,7 @@ export component StepperSeparator(completed: Bool = false, ...root: Props<Layout
     // The trigger's start padding and border precede the indicator.
     frame(
         key: "stepper_separator",
-        w: vertical ? 1px : 24dp,
+        w: vertical ? 1px : 18dp,
         h: vertical ? 20dp : 1px,
         margin_start: vertical ? $AppTokens.space.xs + (indicator_size() + 1px) * 0.5 : 0dp,
         skin: StepperSeparatorSkin(completed: completed || step_state == .Completed),

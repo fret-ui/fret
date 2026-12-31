@@ -3007,7 +3007,8 @@ fn host_value_inner(
         Some(vm::SizeValue::Simple(vm::SizeAtom::Auto)) => {
             return Some(UiValue::Length(Length::Auto));
         }
-        _ => {}
+        Some(_) => return None,
+        None => {}
     }
     if let Some(color) = value.as_color() {
         return Some(UiValue::Color(color));

@@ -7,7 +7,13 @@ import "@fret_ui/app" as app
 export import "./support/themes/index.fret"
 
 export component Story() {
-    scroll_view(w: 100%, h: 100vh, axis: .y, a11y_label: "Surfaces and feedback") {
+    scroll_view(
+        w: 100%,
+        h: 100vh,
+        axis: .y,
+        bg: $app::AppTokens.surface.base,
+        a11y_label: "Surfaces and feedback",
+    ) {
         FeedbackSamples()
     }
 }

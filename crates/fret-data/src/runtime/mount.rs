@@ -1146,6 +1146,7 @@ struct Retained {
     positional: bool,
     keyed_row: bool,
     structural_branch: bool,
+    row_structural_branch: bool,
     defaults: std::sync::Arc<NodeDefaults>,
     writebacks: NodeWritebacks,
     instance: usize,
@@ -2265,6 +2266,10 @@ impl MountedBundle {
 
     fn max_mount_nodes(&self) -> usize {
         self.host.inputs.effective_max_mount_nodes
+    }
+
+    pub(super) fn staging_sandbox_max_mount_nodes(&self) -> usize {
+        mount_node_limit(self.host.inputs.max_mount_nodes, None).min(MAX_SANDBOX_MOUNT_NODES)
     }
 
     fn check_mount_nodes(&self, attempted: usize) -> Result<(), BundleError> {

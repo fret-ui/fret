@@ -38,6 +38,7 @@ export(package) skin InteractiveSurfaceMotionSkin {
 
 // Safe to forward through Props that grant layout, paint and typography only.
 export(package) skin OverlaySurfaceSkin {
+    typography_boundary: .reset
     bg: $AppTokens.surface.overlay
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body

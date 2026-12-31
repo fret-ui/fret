@@ -924,30 +924,42 @@ impl UiTree {
         }
     }
 
-    /// Returns a tree-local font family ID, reusing registrations for the same name.
-    pub fn intern_theme_font_family(&mut self, name: &str) -> Option<u32> {
-        let families = &mut self.theme_scopes.fonts;
-        if let Some((&id, _)) = families
+    /// Looks up a previously registered tree-local font family ID without allocating.
+    pub fn theme_font_family_id(&self, name: &str) -> Option<u32> {
+        self.theme_scopes
+            .fonts
             .iter()
             .find(|(_, existing)| existing.as_str() == name)
-        {
+            .map(|(&id, _)| id)
+    }
+
+    /// Returns a tree-local font family ID, reusing registrations for the same name.
+    pub fn intern_theme_font_family(&mut self, name: &str) -> Option<u32> {
+        if let Some(id) = self.theme_font_family_id(name) {
             return Some(id);
         }
+        let families = &mut self.theme_scopes.fonts;
         let id = families.keys().copied().max().unwrap_or(0).checked_add(1)?;
         families.insert(id, name.into());
         self.invalidate_global_paint();
         Some(id)
     }
 
-    /// Returns a tree-local locale ID, reusing registrations for the same language.
-    pub fn intern_theme_locale(&mut self, name: &str) -> Option<u16> {
-        let locales = &mut self.theme_scopes.locales;
-        if let Some((&id, _)) = locales
+    /// Looks up a previously registered tree-local locale ID without allocating.
+    pub fn theme_locale_id(&self, name: &str) -> Option<u16> {
+        self.theme_scopes
+            .locales
             .iter()
             .find(|(_, existing)| existing.as_str() == name)
-        {
+            .map(|(&id, _)| id)
+    }
+
+    /// Returns a tree-local locale ID, reusing registrations for the same language.
+    pub fn intern_theme_locale(&mut self, name: &str) -> Option<u16> {
+        if let Some(id) = self.theme_locale_id(name) {
             return Some(id);
         }
+        let locales = &mut self.theme_scopes.locales;
         let id = locales.keys().copied().max().unwrap_or(0).checked_add(1)?;
         locales.insert(id, name.into());
         self.invalidate_global_paint();

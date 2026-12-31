@@ -69,7 +69,7 @@ export skin StudioOutlinerRowSkin(selected: Bool = false, compact: Bool = false)
     )
     pad_start: $StudioTokens.space.sm
     pad_end: compact ? $StudioTokens.space.xs : $StudioTokens.space.lg
-    pad_y: 0.25rem
+    pad_y: 0dp
     gap: 0dp
     color: $StudioTokens.text.primary
     cursor: .default
@@ -79,7 +79,7 @@ export skin StudioOutlinerRowSkin(selected: Bool = false, compact: Bool = false)
     when .hover { bg: $StudioTokens.surface.hover }
     when (.selected || selected) && !.drop_target {
         bg: $StudioTokens.surface.selected_secondary
-        border_color: $StudioTokens.border.strong
+        when .high_contrast { border_start_color: $StudioTokens.border.strong }
         when .hover {
             bg: mix_color(
                 $StudioTokens.surface.selected_secondary,
@@ -89,7 +89,7 @@ export skin StudioOutlinerRowSkin(selected: Bool = false, compact: Bool = false)
         }
         when .focused {
             bg: $StudioTokens.accent.subtle
-            border_color: $StudioTokens.accent.text
+            when .high_contrast { border_start_color: $StudioTokens.accent.text }
             when .hover {
                 bg: mix_color($StudioTokens.accent.subtle, $StudioTokens.surface.hover, 0.35)
             }

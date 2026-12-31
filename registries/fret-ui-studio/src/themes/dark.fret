@@ -28,7 +28,7 @@ export tokens StudioTokens as studio {
         primary: Color = #3B82F6
         hover: Color = #60A5FA
         active: Color = #3178EE
-        text: Color = #80BAFF
+        text: Color = #A6D0FF
         subtle: Color = #243A58
     }
     scrub {

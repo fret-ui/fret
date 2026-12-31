@@ -5,7 +5,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
-import { FocusSkin } from "./chrome.fret"
+import { FocusSkin, selection_wash } from "./chrome.fret"
 
 import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
@@ -22,7 +22,7 @@ export skin ListRowSkin(selected: Bool = false, disabled: Bool = false) {
     text_align: .start
     ...InteractiveSurfaceMotionSkin
     when selected || .selected {
-        bg: $AppTokens.accent.selection_subtle
+        bg: selection_wash()
         border_color: $AppTokens.border.subtle
         when .high_contrast && !.focus_visible { border_color: $AppTokens.accent.selection_mark }
     }
@@ -31,12 +31,16 @@ export skin ListRowSkin(selected: Bool = false, disabled: Bool = false) {
         bg: $AppTokens.surface.dark ? mix_color(
             $AppTokens.surface.pressed,
             $AppTokens.surface.hover,
-            0.3,
+            0.7,
         ) : $AppTokens.surface.pressed
     }
     else when .hover && !disabled && !selected && !.selected { bg: $AppTokens.surface.hover }
     when disabled || .disabled {
         color: $AppTokens.text.disabled
+        // Disabled ink needs the darker surface in the dark palette.
+        when (selected || .selected) && $AppTokens.surface.dark {
+            bg: $AppTokens.accent.selection_subtle
+        }
         when .high_contrast && !.focus_visible {
             border_color: $AppTokens.text.primary
             border_style: .dashed
@@ -123,7 +127,10 @@ export component ListRow(
             skin: ListRowSkin(selected: selected ?? false, disabled: disabled)
             hit: .opaque
             when .active && !.focus_visible {
-                outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
+                outline: { width: 1px, offset: -2px, color: $AppTokens.border.strong }
+                when .high_contrast {
+                    outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
+                }
             }
         }
         if item_key != null {

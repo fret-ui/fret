@@ -143,7 +143,11 @@ export component Rating(
                         @visual_from(&star, .indeterminate) {
                         when &star.checked || &star.indeterminate { visible: true }
                         text("★", skin: RatingItemSkin, anchor: .start, a11y: .decorative)
-                            @visual_from(&star, .indeterminate, .disabled)
+                            @visual_from(&star, .indeterminate, .disabled) {
+                            when &star.selected && !&star.checked {
+                                color: $AppTokens.accent.selection_mark
+                            }
+                        }
                     }
                 }
             }

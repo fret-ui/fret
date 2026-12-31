@@ -116,9 +116,9 @@ export component Rating(
                     when container.w < $AppTokens.font.size_3xl {
                         font_size: $AppTokens.font.size_sm
                     }
-                    // Only the cursor moves. Preview color follows the filled range.
+                    // The controller previews filled stars on non-hit-testable items.
+                    when .selected { transform: { scale: 1.08 } }
                     when !.high_contrast && !.reduced_motion {
-                        when .active { transform: { scale: 1.04 } }
                         @transition(
                             prop: .scale,
                             duration: $AppTokens.motion.border,
@@ -144,7 +144,9 @@ export component Rating(
                         when &star.checked || &star.indeterminate { visible: true }
                         text("★", skin: RatingItemSkin, anchor: .start, a11y: .decorative)
                             @visual_from(&star, .indeterminate, .disabled) {
-                            when &star.selected { color: $AppTokens.accent.selection_mark }
+                            when &star.selected && !&star.checked {
+                                color: $AppTokens.accent.selection_mark
+                            }
                         }
                     }
                 }

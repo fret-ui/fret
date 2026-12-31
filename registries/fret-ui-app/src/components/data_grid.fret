@@ -54,14 +54,8 @@ export skin GridTileSkin {
             border_color: $AppTokens.surface.dark && !$AppTokens.contrast.high ? $AppTokens.border.choice : $AppTokens.accent.selection_mark
         }
     }
-    // Keep the drop cue inside the focus edge when both states are present.
-    when .drop_target {
-        when .focus_visible {
-            box_shadow: { inset: true, spread: 2px, color: $AppTokens.status.info }
-        }
-        else { border_color: $AppTokens.status.info }
-    }
     ...FocusSkin
+    when .drop_target { border_color: $AppTokens.status.info }
     when .active && !.focus_visible && !.drop_target {
         outline: { width: 1px, offset: -2px, color: $AppTokens.border.strong }
     }

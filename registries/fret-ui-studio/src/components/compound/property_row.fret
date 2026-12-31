@@ -147,13 +147,12 @@ export component PropertyRowActions(
         h: extent,
         align_x: .end,
         align_y: .center,
-        hit: show_actions ? .passthrough : .none,
+        hit: .passthrough,
         opacity: show_actions ? 1.0 : 0.0,
         ...root,
     ) as export part studio_property_row_actions: Skin<Paint> {
         when scope::property_row.hover || scope::property_row.focus_within || scope::property_row.selected || scope::property_row.active || .hover || .focus_within {
             opacity: 1.0
-            hit: .passthrough
         }
         slot {
             PropertyActionButton(

@@ -70,7 +70,7 @@ component BreadcrumbLabel(label: String) {
     if label != "" {
         text(label, w: clamp(0dp, .fit, 1fr), overflow_wrap: .anywhere)
             as export part caption: Skin<Paint, Typography> {
-            when !wrap { max_lines: 1; truncate: true }
+            when !wrap { max_lines: 1; truncate: .middle }
         }
     }
 }

@@ -34,7 +34,7 @@ export struct TimePickerView {
     invalid: Bool = false
 }
 
-export skin DateTimeSegmentSkin(in_field: Bool = false) {
+export skin DateTimeSegmentSkin {
     h: clamp(22dp, .fit, 78dp)
     pad_x: $AppTokens.space.xs
     radius: radii::radius_xs()
@@ -48,7 +48,7 @@ export skin DateTimeSegmentSkin(in_field: Bool = false) {
     when .focused {
         bg: selection_wash()
         color: $AppTokens.text.primary
-        when !in_field { outline: { width: 2px, offset: -2px, color: $AppTokens.focus.edge_color } }
+        outline: { width: 2px, offset: -2px, color: $AppTokens.focus.edge_color }
         when .high_contrast {
             outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
             when .invalid { outline: { width: 2px, offset: -2px, color: $AppTokens.status.danger } }
@@ -59,7 +59,7 @@ export skin DateTimeSegmentSkin(in_field: Bool = false) {
 }
 
 skin TimeDigitSkin {
-    ...DateTimeSegmentSkin(in_field: true)
+    ...DateTimeSegmentSkin
     w: clamp(0dp, .fit, 1fr)
 }
 
@@ -232,7 +232,7 @@ export component TimeSegments(
             for segment in view.segments key segment.key {
                 if segment.key == "meridiem" {
                     frame(
-                        skin: DateTimeSegmentSkin(in_field: true),
+                        skin: DateTimeSegmentSkin,
                         a11y_label: meridiem_label,
                         aria_invalid: is_invalid,
                     ) as export part meridiem: Skin<Paint, Typography> {

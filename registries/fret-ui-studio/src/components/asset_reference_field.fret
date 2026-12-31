@@ -34,7 +34,7 @@ export skin StudioReferenceFieldSkin(
     }
     border: {
         width: $StudioTokens.border.control_width,
-        color: empty ? $StudioTokens.border.strong : $StudioTokens.border.control,
+        color: $StudioTokens.border.strong,
     }
     when compact {
         pad: 0px

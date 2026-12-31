@@ -12,6 +12,13 @@ export(package) fn action_button_height(coarse: Bool) -> Length = app_target(
     $AppDensityTokens.control.height,
 )
 
+// Keep selection distinct from hover without changing the palette of other controls.
+export(package) fn selection_wash() -> Color = $AppTokens.contrast.high ? $AppTokens.accent.selection_subtle : mix_color(
+    $AppTokens.accent.selection_subtle,
+    $AppTokens.surface.pressed,
+    0.8,
+)
+
 export(package) skin AppTextSkin {
     color: $AppTokens.text.primary
 }

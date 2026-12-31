@@ -87,12 +87,12 @@ export component PropertyGroup(
             w: 1fr,
             pad_start: $StudioTokens.space.sm,
             pad_end: $StudioTokens.space.sm,
-            bg: $StudioTokens.surface.section,
+            bg: .transparent,
             font_weight: 600,
             line_height: $StudioTokens.font.leading_snug,
             letter_spacing: $StudioTokens.font.tracking_tight,
             truncate: true,
-            color: $StudioTokens.text.primary,
+            color: $StudioTokens.text.secondary,
         ) as export part group_label: Skin<Paint, Typography>
         slot
     }
@@ -283,7 +283,7 @@ export component PropertyRow(
                     h: action_extent - $StudioTokens.space.sm,
                     w: .fit,
                     gap: $StudioTokens.space.sm,
-                    hit: show_actions ? .passthrough : .none,
+                    hit: .passthrough,
                     opacity: show_actions ? 1.0 : 0.0,
                 ) @visual_from(&property, .hover, .focused, .selected, .active) {
                     when channels == 3 { anchor: .top_end }
@@ -294,8 +294,7 @@ export component PropertyRow(
                         when large_text && container.w < 380dp { anchor: .top_end }
                     }
                     when .hover || .focused || .selected || .active || scope::property_row.focus_within {
-                        opacity: 1.0;
-                        hit: .passthrough
+                        opacity: 1.0
                     }
                     if read_only {
                         if can_copy {

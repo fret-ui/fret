@@ -160,6 +160,7 @@ export component Story() {
                     view: time_view ?? sample_time,
                     label: "Visit time",
                     show_slots: show_slots,
+                    embedded: true,
                 ) {
                     on select_slot(time) => emit choose_time(time)
                 }
@@ -175,6 +176,7 @@ export component Story() {
                         error: null,
                     },
                     label: "Visit date and time",
+                    embedded: true,
                 )
             }
         }

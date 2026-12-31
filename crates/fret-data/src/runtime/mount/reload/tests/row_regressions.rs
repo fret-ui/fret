@@ -830,3 +830,109 @@ export component Main() {
         );
     }
 }
+
+#[test]
+fn virtual_window_inside_outer_if_let_recycles_with_zero_allocations() {
+    let image = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>?
+export component Main() {
+    scroll_view &list(w: 160px, h: 80px) {
+        if let window = rows {
+            for item in @virtual(window, extent: 20px, capacity: 8, overscan: 0) {
+                row(h: 20px) { text(f"Item {item}") }
+            }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut adapters = VirtualAdapters::default();
+    adapters
+        .insert("rows", window_snapshot(1, 64, 0..4))
+        .unwrap();
+    let mut mount = image
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
+        )
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([160., 80.])));
+    // Warm the steady-state recycling path at the same 2-row stride before measuring.
+    for step in 1..=6usize {
+        let next = window_snapshot(step as u64 + 1, 64, (step * 2)..(step * 2 + 4));
+        recycle_rows(&mut mount, &mut tree, &mut store, next);
+        tree.layout(LayoutPass::new(ViewportMetrics::new([160., 80.])));
+    }
+    let next = window_snapshot(99, 64, 14..18);
+    let measured = allocation_counter::measure(|| {
+        mount.stage_virtual_adapter("rows", next).unwrap();
+        mount.flush(&mut tree, &mut store).unwrap();
+    });
+    assert_eq!(measured.count_total, 0, "{measured:?}");
+}
+
+#[test]
+fn virtual_rows_with_theme_fonts_and_overridden_clamped_skin_height_recycle_with_zero_allocations()
+{
+    let image = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+extern readonly family: String
+skin BaseRowSkin {
+    h: clamp(max(20dp, 0.8125rem * 1.4), .fit, 64dp)
+    pad_y: 0.125rem
+    corner_smoothing: 0.6
+}
+skin OptionSkin {
+    ...BaseRowSkin
+    when .hover { bg: #222222 }
+}
+export component Main() {
+    scroll_view &list(w: 240px, h: 80px) {
+        for item in @virtual(rows, extent: 20px, capacity: 8, overscan: 0) {
+            row(skin: OptionSkin, w: 1fr, h: 20px) as export part option: Skin<Paint> {
+                text(f"Row {item}", font_family: family, lang: "en-US-x-custom-long-locale")
+            }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let family = store.path("family");
+    assert!(store.set(family, "CustomLongFontFamilyNameForTest".into()));
+    let mut adapters = VirtualAdapters::default();
+    adapters
+        .insert("rows", window_snapshot(1, 64, 0..4))
+        .unwrap();
+    let mut mount = image
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[family])
+                .with_virtual_adapters(&adapters),
+        )
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([240., 80.])));
+    for step in 1..=6usize {
+        let next = window_snapshot(step as u64 + 1, 64, (step * 2)..(step * 2 + 4));
+        recycle_rows(&mut mount, &mut tree, &mut store, next);
+        tree.layout(LayoutPass::new(ViewportMetrics::new([240., 80.])));
+    }
+    let next = window_snapshot(99, 64, 14..18);
+    let measured = allocation_counter::measure(|| {
+        mount.stage_virtual_adapter("rows", next).unwrap();
+        mount.flush(&mut tree, &mut store).unwrap();
+    });
+    assert_eq!(measured.count_total, 0, "{measured:?}");
+    let feedback = allocation_counter::measure(|| {
+        mount.flush(&mut tree, &mut store).unwrap();
+    });
+    assert_eq!(feedback.count_total, 0, "{feedback:?}");
+}

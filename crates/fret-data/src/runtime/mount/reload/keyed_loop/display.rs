@@ -182,7 +182,7 @@ impl MountedBundle {
                 || node.instance != row.frames[0]
                 || !node.plain_display()
                 || !node.positional
-                || node.structural_branch
+                || node.row_structural_branch
                 || !node.keyed_row
                 || node.theme_parent != node.parent
                 || tree.text_edit(node.node).is_some()

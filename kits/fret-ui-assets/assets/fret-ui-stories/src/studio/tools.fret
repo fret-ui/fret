@@ -112,7 +112,7 @@ export component Story() {
         text(f"Last action: {selection}", role: .status, selectable: true)
         studio::SplitPanel(h: 140dp) {
             fill first {
-                studio::CanvasEditors()
+                studio::CanvasEditors(framed: false)
             }
             fill second {
                 text("Preview", font_size: $studio::StudioTokens.font.size_sm)
@@ -124,7 +124,7 @@ export component Story() {
             fill {
                 studio::LogRow(entry: { level: .Info, message: "Scene loaded", time: "00:00" })
                 studio::LogRow(entry: { level: .Info, message: "Preview ready", time: "00:01" })
-                studio::LogRow(entry: { level: .Info, message: "Saved", time: "00:02" })
+                studio::LogRow(entry: { level: .Success, message: "Saved", time: "00:02" })
             }
         }
     }

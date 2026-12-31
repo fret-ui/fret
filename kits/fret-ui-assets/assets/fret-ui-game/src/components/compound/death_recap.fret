@@ -18,10 +18,7 @@ skin DeathRecapSummarySkin {
     gap: 2dp
     bg: $GameTokens.band
     bg_clip: .padding_box
-    border: {
-        width: $GameTokens.outline_width,
-        color: mix_color($GameTokens.signal.danger, $GameTokens.outline, 0.45),
-    }
+    border: { width: $GameTokens.outline_width, color: .transparent }
     radius: $GameTokens.radius / 2
     corner_smoothing: $GameTokens.radius_smoothing
     when .high_contrast {
@@ -38,10 +35,7 @@ skin DeathRecapCountdownSkin {
     pad_y: $GameTokens.space_xs * $GameViewportTokens.scale
     bg: hud_backing($GameTokens.band)
     bg_clip: .padding_box
-    border: {
-        width: $GameTokens.outline_width,
-        color: mix_color($GameTokens.signal.warning, $GameTokens.outline, 0.5),
-    }
+    border: { width: $GameTokens.outline_width, color: .transparent }
     radius: $GameTokens.radius
     corner_smoothing: $GameTokens.radius_smoothing
     when .high_contrast {
@@ -98,7 +92,7 @@ export(package) component DeathRecapPanel(
                 phase: .enter,
             )
         }
-        HudLabel(label: title, heading: true, role: .heading)
+        HudLabel(label: title, heading: true, role: .heading, heading_level: 2)
         if killer != "" || lethal_source != "" {
             col(skin: DeathRecapSummarySkin) {
                 if killer != "" {

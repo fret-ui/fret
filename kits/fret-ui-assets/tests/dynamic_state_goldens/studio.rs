@@ -83,7 +83,8 @@ export component Scene() {
     assert_eq!(ui.tree.state_attr(row, "data-tree-focused"), None);
     let unfocused = ui.tree.style(row).unwrap();
     assert_ne!(focused.background, unfocused.background);
-    assert_ne!(focused.border_color, unfocused.border_color);
+    assert_eq!(focused.border_color, fret_render::Color::TRANSPARENT);
+    assert_eq!(unfocused.border_color, fret_render::Color::TRANSPARENT);
     assert_eq!(unfocused.decoration.map_or(0.0, |d| d.ring_width), 0.0);
     assert_gpu_and_cpu_parity(
         "dynamic_studio_unfocused_outliner",

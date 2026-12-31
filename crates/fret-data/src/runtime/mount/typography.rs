@@ -138,6 +138,25 @@ impl Typography {
     }
 
     fn name(&mut self, index: usize, name: Option<&str>, tree: &mut vm::Scratch<'_>) {
+        if index == 0 {
+            if let Some(id) = name.and_then(|name| tree.tree().theme_font_family_id(name)) {
+                self.metrics.font_family = Literal(id);
+                self.overrides.insert(Flags::OVERRIDE_FONT_FAMILY);
+                return;
+            }
+        } else {
+            let non_empty = name.filter(|name| !name.is_empty());
+            if let Some(id) = non_empty.and_then(|name| tree.tree().theme_locale_id(name)) {
+                self.metrics.lang = Literal(Some(id));
+                self.overrides.insert(Flags::OVERRIDE_LANG);
+                return;
+            }
+            if non_empty.is_none() {
+                self.metrics.lang = Literal(None);
+                self.overrides.insert(Flags::OVERRIDE_LANG);
+                return;
+            }
+        }
         let Some(tree) = tree.live() else {
             self.names[usize::from(index != 0)] = Some(name.map(Into::into));
             return;
@@ -299,15 +318,32 @@ impl Typography {
         };
         let pair = match index {
             0 | 8 => {
-                return self.name(
-                    index,
-                    value
-                        .as_text()
-                        .and_then(|text| text.resolve(tree, bundle.text_bytes()))
-                        .map(smol_str::SmolStr::new)
-                        .as_deref(),
-                    tree,
-                );
+                let resolved = value
+                    .as_text()
+                    .and_then(|text| text.resolve(tree, bundle.text_bytes()));
+                if index == 0 {
+                    if let Some(id) =
+                        resolved.and_then(|name| tree.tree().theme_font_family_id(name))
+                    {
+                        self.metrics.font_family = Literal(id);
+                        self.overrides.insert(Flags::OVERRIDE_FONT_FAMILY);
+                        return;
+                    }
+                } else {
+                    let non_empty = resolved.filter(|name| !name.is_empty());
+                    if let Some(id) = non_empty.and_then(|name| tree.tree().theme_locale_id(name)) {
+                        self.metrics.lang = Literal(Some(id));
+                        self.overrides.insert(Flags::OVERRIDE_LANG);
+                        return;
+                    }
+                    if non_empty.is_none() {
+                        self.metrics.lang = Literal(None);
+                        self.overrides.insert(Flags::OVERRIDE_LANG);
+                        return;
+                    }
+                }
+                let owned = resolved.map(smol_str::SmolStr::new);
+                return self.name(index, owned.as_deref(), tree);
             }
             1 | 7 => {
                 let Some(length) = value.as_length() else {

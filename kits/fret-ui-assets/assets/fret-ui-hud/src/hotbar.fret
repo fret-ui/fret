@@ -11,6 +11,8 @@ import {
     hud_backing,
 } from "@fret_ui/game"
 
+import { click_ink } from "./cue_profiles.fret"
+
 export import { HudCueProfile, HudCueTokens, HudFeedback, accessible } from "./cue_profiles.fret"
 
 export skin HotbarSlotSkin {
@@ -22,6 +24,11 @@ export skin HotbarSlotSkin {
         )
     }
     when .high_contrast { border_gradient: null }
+}
+
+skin HotbarBindingSkin {
+    border: { width: $GameTokens.outline_width, color: .transparent }
+    when .high_contrast { border_color: $GameTokens.outline }
 }
 
 export struct HotbarSlot {
@@ -129,13 +136,11 @@ component HotbarTrigger(
                                 pad_x: $GameTokens.space_xs,
                                 pad_y: 1dp,
                                 bg: hud_backing($GameTokens.curtain),
-                                border: {
-                                    width: $GameTokens.outline_width,
-                                    color: !activation.enabled ? $GameTokens.outline : selected ? $GameTokens.accent : $GameTokens.outline,
-                                },
+                                skin: HotbarBindingSkin,
+                                font_numeric: .tabular,
                                 radius: $GameTokens.radius / 2,
                                 corner_smoothing: $GameTokens.radius_smoothing,
-                                color: !activation.enabled ? $GameTokens.muted : selected && cue == HudCueProfile::Click ? $HudCueTokens.click : $GameTokens.accent,
+                                color: !activation.enabled || !selected ? $GameTokens.muted : cue == HudCueProfile::Click ? click_ink() : $GameTokens.accent,
                                 font_weight: 700,
                                 truncate: true,
                             ) as export part binding: Skin<Paint, Typography>

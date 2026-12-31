@@ -1011,6 +1011,11 @@ impl MountedBundle {
         })
         .map_err(tree_error)?;
         candidate.check_sandbox_expansion()?;
+        candidate.check_mount_nodes(candidate.bundle.nodes.live_len())?;
+        super::super::MountLimitResource::Frames.check(
+            candidate.bundle.instances.len(),
+            candidate.max_mount_nodes(),
+        )?;
         candidate.bundle.sandbox_gpu = candidate.preflight_sandbox_gpu()?;
         candidate.check_sandbox_scope_replacement(tree, self.bundle.root, openings, |node| {
             plan.removed_openings.contains(&node) || plan.released_openings.contains(&node)

@@ -36,7 +36,6 @@ export skin StudioCommandOptionSkin {
     cursor: .default
     radius: $StudioTokens.radius.md
     corner_smoothing: $StudioTokens.radius.smoothing
-    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
     when .active || .selected {
         bg: $StudioTokens.surface.hover
         color: $StudioTokens.text.primary
@@ -44,9 +43,7 @@ export skin StudioCommandOptionSkin {
     }
     when .pressed {
         bg: $StudioTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
 }
 
 export skin StudioCommandSearchSkin {

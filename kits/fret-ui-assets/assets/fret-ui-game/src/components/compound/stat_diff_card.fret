@@ -55,6 +55,7 @@ export(package) component StatDiffCardTable(
     let large_text = $view.text_a11y_scale > 1.0
     col &comparison(
         skin: HudPanelSkin,
+        typography_boundary: .reset,
         w: clamp(0dp, max(432dp, 22rem) * $GameViewportTokens.scale, 100%),
         line_height: large_text ? $GameTokens.leading_snug : $GameTokens.line_height,
         hit: .none,
@@ -87,6 +88,7 @@ export component StatDiffCardHeading(
             color: $GameTokens.ink,
             heading: true,
             role: .heading,
+            heading_level: 3,
             truncate: false,
             overflow_wrap: .anywhere,
         )

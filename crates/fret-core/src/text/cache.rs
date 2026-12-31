@@ -410,14 +410,14 @@ impl CachedTextLayout {
     }
 
     // Editable inputs retain full lines for editing. Read-only selectable labels
-    // also retain full multi-line layout when not ellipsized (unless explicit
-    // cap trim makes the expanded scissor unreliable), while ellipsized selectable
-    // labels (`truncate: true` / `truncate: .middle`) honor display ellipsis
-    // without losing full-text selection/copy.
+    // also retain full multi-line layout (including `max_lines` + end `Ellipsis`,
+    // clipped by scissor, unless explicit cap trim makes the expanded scissor
+    // unreliable), while single-line `MiddleEllipsis` (`truncate: .middle`) honors
+    // middle display ellipsis without losing full-text selection/copy.
     fn preserve_lines(&self, has_edit: bool, editable: bool) -> bool {
         has_edit
             && (editable
-                || (!self.style.text_overflow.is_ellipsis()
+                || (self.style.text_overflow != TextOverflow::MiddleEllipsis
                     && (self.style.max_lines.is_none()
                         || !matches!(
                             self.style.text_box_trim,

@@ -113,7 +113,6 @@ export skin StudioTableRowSkin(selected: Bool = false) {
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
     when selected || .selected {
         bg: $StudioTokens.accent.subtle
-        border_start_color: $StudioTokens.accent.text
         when .hover {
             bg: mix_color($StudioTokens.accent.subtle, $StudioTokens.surface.hover, 0.35)
         }
@@ -276,6 +275,7 @@ component ColumnPicker(labels: ColumnLabels, options: List<TableColumnOption>, i
             h: clamp(0dp, .fit, 296dp),
             axis: .y,
             overscroll: .contain,
+            typography_boundary: .reset,
             skin: StudioPopupSkin,
             a11y_label: labels.settings == "" ? t("fret-ui-studio-column-settings") : labels.settings,
         )

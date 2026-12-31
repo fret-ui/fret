@@ -345,8 +345,7 @@ impl MountedBundle {
             index,
             style: projection.style,
             density: projection.units.density,
-            computed: (projection.computed != ComputedLengths::default())
-                .then(|| Box::new(projection.computed)),
+            computed: (!projection.computed.is_empty()).then(|| Box::new(projection.computed)),
             typography: projection.typography,
             text: projection.staged_text.flatten(),
             properties: projection.properties.unwrap_or_default(),
@@ -2834,7 +2833,13 @@ impl<'a> Projection<'a> {
                 properties
                     .iter()
                     .find(|property| property_matches(&node.tag, name, &property.key))
-                    .and_then(|property| property.published.value.as_ref())
+                    .and_then(|property| {
+                        property
+                            .previous
+                            .as_ref()
+                            .and_then(Option::as_ref)
+                            .or(property.published.value.as_ref())
+                    })
             });
             let public_value = (!node.secret)
                 .then(|| {

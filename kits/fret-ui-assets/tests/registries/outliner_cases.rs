@@ -226,7 +226,7 @@ fn studio_outliner_applies_hover_styles_to_resident_rows() {
     let (fill, _, quad) = visual_qa::quad(&tester, tester.tree.visual_bounds(selected).unwrap());
     assert_ne!(fill, selected_fill);
     assert_ne!(fill, paint("$surface.hover"));
-    assert_eq!(quad.unwrap().border_color, paint("$accent.text"));
+    assert_eq!(quad.unwrap().border_color, fret_render::Color::TRANSPARENT);
     let state = tester.tree.pseudo_state(selected);
     assert!(state.contains(PseudoState::SELECTED));
 

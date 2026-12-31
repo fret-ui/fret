@@ -58,12 +58,16 @@ export skin StudioLogTimeSkin {
 }
 
 export skin StudioLogSeveritySkin(level: LogSeverity = .Info) {
-    color: level_ink(level)
+    color: match level {
+        .Info => $StudioTokens.text.muted,
+        .Success => mix_color($StudioTokens.status.success, $StudioTokens.text.secondary, 0.35),
+        _ => level_ink(level),
+    }
     bg: match level {
-        .Info => $StudioTokens.status.info_tint,
+        .Info => .transparent,
         .Warning => $StudioTokens.status.warning_tint,
         .Error => $StudioTokens.status.danger_tint,
-        .Success => $StudioTokens.status.success_tint,
+        .Success => .transparent,
     }
     bg_clip: .padding_box
     pad_y: 2px
@@ -76,6 +80,7 @@ export skin StudioLogSeveritySkin(level: LogSeverity = .Info) {
     font_weight: 600
     when .high_contrast {
         bg_clip: .border_box
+        color: level_ink(level)
         border_color: level_ink(level)
     }
 }
@@ -91,11 +96,9 @@ export skin StudioLogRepeatSkin {
 export skin StudioLogSelectionSkin(selected: Bool = false) {
     bg: selected ? $StudioTokens.accent.subtle : .transparent
     bg_clip: .padding_box
-    border_start: { width: 2px, color: selected ? $StudioTokens.accent.text : .transparent }
-    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    border_start: { width: 2px, color: .transparent }
     when .pressed {
         bg: $StudioTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     else when .hover && !selected { bg: $StudioTokens.surface.hover }
     when .focus_visible {
@@ -109,7 +112,6 @@ export skin StudioLogSelectionSkin(selected: Bool = false) {
         bg_clip: .border_box
         when selected { border_start: { width: 3px, color: $StudioTokens.accent.text } }
     }
-    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
 }
 
 export skin StudioLogDetailsSkin {
@@ -238,7 +240,7 @@ export component LogRow(
                         w: 100%,
                         h: clamp(max(16dp, 1rem), .fit, .unbounded),
                         font_size: $StudioTokens.font.size_sm,
-                        line_height: $StudioTokens.font.line_height,
+                        line_height: 1.4545455x,
                         color: $StudioTokens.text.secondary,
                         overflow_wrap: .anywhere,
                         selectable: selectable,

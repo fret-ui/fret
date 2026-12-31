@@ -16,11 +16,11 @@ import {
     TimelineMarker,
 } from "./timeline_editor_model.fret"
 
-export skin StudioTimelineTrackRowSkin(selected: Bool = false, group: Bool = false) {
+export(package) skin StudioTrackStateSkin(selected: Bool = false, group: Bool = false) {
     bg: selected ? $StudioTokens.accent.subtle : group ? $StudioTokens.surface.section : $StudioTokens.surface.panel
     border_bottom_width: $StudioTokens.border.divider_width
     border_bottom_color: $StudioTokens.border.hairline
-    border_start: { width: 2px, color: selected ? $StudioTokens.accent.text : .transparent }
+    border_start: { width: 2px, color: .transparent }
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
     when .hover && !selected { bg: $StudioTokens.surface.hover }
     when .high_contrast {
@@ -28,6 +28,10 @@ export skin StudioTimelineTrackRowSkin(selected: Bool = false, group: Bool = fal
         when selected { border_start_color: $StudioTokens.accent.primary }
     }
     when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
+
+export skin StudioTimelineTrackRowSkin(selected: Bool = false, group: Bool = false) {
+    ...StudioTrackStateSkin(selected: selected, group: group)
 }
 
 skin TrackDisclosureSkin {

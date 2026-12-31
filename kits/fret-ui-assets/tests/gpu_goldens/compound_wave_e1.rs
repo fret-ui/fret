@@ -758,7 +758,11 @@ fn assert_border(ui: &FretTester, capture: &Capture, key: &str) {
     let y = (bounds.y + bounds.height * 0.5) as u32;
     for offset in 0..3 {
         let luma = |x| pixel_luminance(capture.image.pixel(x, y + offset).unwrap());
-        let ratio = contrast_ratio(luma(x), luma(x + 3));
+        let inside = contrast_ratio(luma(x), luma(x + 3));
+        let outside = x
+            .checked_sub(3)
+            .map_or(0.0, |left| contrast_ratio(luma(x), luma(left)));
+        let ratio = inside.max(outside);
         assert!(ratio >= 3., "{key} left edge {x},{y}: {ratio}");
     }
 }

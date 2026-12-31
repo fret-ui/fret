@@ -164,6 +164,7 @@ impl DisplayTemplate {
             positional: true,
             keyed_row: true,
             structural_branch: false,
+            row_structural_branch: false,
             writebacks: Default::default(),
             local_hud_scale: 1.0,
             effective_hud_scale: 1.0,
@@ -281,6 +282,7 @@ struct Build<'a> {
     scoped: bool,
     non_isolated: bool,
     seeded_entry: bool,
+    deferred_sandbox_admission: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -524,6 +526,7 @@ struct Site {
     projection: Option<Projection>,
     keyed_row: bool,
     structural_branch: bool,
+    row_structural_branch: bool,
     controller: Option<(&'static str, usize)>,
     wrapped_symbol: Option<u32>,
     root_directives: SmallVec<[(usize, usize); 2]>,
@@ -713,6 +716,7 @@ impl MountedBundle {
                 projection: None,
                 keyed_row: false,
                 structural_branch: false,
+                row_structural_branch: false,
                 controller: build.controller(entry).map(|tag| (tag, instance)),
                 wrapped_symbol: build.wrapped_symbol(entry),
                 root_directives: SmallVec::new(),
@@ -948,13 +952,15 @@ impl<'a> Build<'a> {
             retained_output: _,
             controller_outputs: _,
             input_seats: _,
-            admission: _,
+            admission,
             restricted_interaction: _,
             edit_pins,
             window_only: _,
             prior_tree,
             scopes,
         } = reconcile.unwrap_or_default();
+        let deferred_sandbox_admission = admission == super::reload::ReconcileAdmission::Deferred
+            && mount.bundle.sandbox.is_some();
         Self {
             mount,
             tree,
@@ -978,6 +984,23 @@ impl<'a> Build<'a> {
             scoped: scopes.is_some(),
             non_isolated: false,
             seeded_entry: scopes.is_some(),
+            deferred_sandbox_admission,
+        }
+    }
+
+    fn staging_node_limit(&self) -> usize {
+        if self.deferred_sandbox_admission {
+            self.mount.staging_sandbox_max_mount_nodes()
+        } else {
+            self.mount.max_mount_nodes()
+        }
+    }
+
+    fn check_staging_nodes(&self, attempted: usize) -> Result<(), BundleError> {
+        if self.deferred_sandbox_admission {
+            MountLimitResource::Nodes.check(attempted, self.staging_node_limit())
+        } else {
+            self.mount.check_mount_nodes(attempted)
         }
     }
 
@@ -1178,7 +1201,7 @@ impl<'a> Build<'a> {
         provided: &[(&str, UiValue)],
     ) -> Result<usize, BundleError> {
         let id = self.mount.bundle.instances.len();
-        MountLimitResource::Frames.check(id + 1, self.mount.max_mount_nodes())?;
+        MountLimitResource::Frames.check(id + 1, self.staging_node_limit())?;
         let definition = self
             .mount
             .bundle
@@ -1555,6 +1578,7 @@ impl<'a> Build<'a> {
                 self.branches.push(branch);
                 if branch.selected != NO_REF {
                     site.structural_branch = true;
+                    site.row_structural_branch = true;
                     stack.push(Step::Record {
                         index: branch.selected as usize,
                         site,
@@ -1942,7 +1966,7 @@ impl<'a> Build<'a> {
         actuals: &[ParameterBinding],
     ) -> Result<usize, BundleError> {
         let id = self.mount.bundle.instances.len();
-        MountLimitResource::Frames.check(id + 1, self.mount.max_mount_nodes())?;
+        MountLimitResource::Frames.check(id + 1, self.staging_node_limit())?;
         let original = self
             .mount
             .bundle
@@ -2265,8 +2289,7 @@ impl<'a> Build<'a> {
             .program
             .string(record.handle)
             .map(SmolStr::new);
-        self.mount
-            .check_mount_nodes(self.mount.bundle.nodes.len() + 1)?;
+        self.check_staging_nodes(self.mount.bundle.nodes.len() + 1)?;
         let bundle = self.mount.bundle.program.clone();
         let symbol = bundle.string(record.symbol).ok_or(rom::INVALID)?;
         let controller = site.controller.map(|(tag, _)| tag);
@@ -2576,6 +2599,7 @@ impl<'a> Build<'a> {
             positional: handle.is_none(),
             keyed_row: site.keyed_row,
             structural_branch: site.structural_branch,
+            row_structural_branch: site.row_structural_branch,
             writebacks: writebacks.into_boxed_slice(),
             theme_parent: site.theme_parent,
             visual_sources,
@@ -3215,14 +3239,16 @@ impl<'a> Build<'a> {
             reload: loop_identity,
             streaming: scoped_identity(streaming_loop_identity, record.streaming_site),
         };
+        let staging_limit = self.staging_node_limit();
+        let deferred_sandbox = self.deferred_sandbox_admission;
         let check_count = |mount: &MountedBundle, count| {
             MountLimitResource::check_bounded(count, max)?;
             // Every iteration creates a frame, but its body may emit zero or many nodes.
             let frames = mount.bundle.instances.len().saturating_add(count);
-            if frames > mount.max_mount_nodes() {
+            if !deferred_sandbox && frames > staging_limit {
                 mount.check_sandbox_limit(crate::sandbox::SandboxLimit::Nodes, frames)?;
             }
-            MountLimitResource::Frames.check(frames, mount.max_mount_nodes())
+            MountLimitResource::Frames.check(frames, staging_limit)
         };
         let (items, window) = if virtualized {
             let Some((
@@ -3404,7 +3430,7 @@ impl<'a> Build<'a> {
                     UiValue::I64(i64::try_from(ordinal).map_err(|_| rom::INVALID)?),
                 )
             };
-        MountLimitResource::Frames.check(id + 1, self.mount.max_mount_nodes())?;
+        MountLimitResource::Frames.check(id + 1, self.staging_node_limit())?;
         let outer = self
             .mount
             .bundle
@@ -3487,6 +3513,7 @@ impl<'a> Build<'a> {
         let row_site = Site {
             instance: id,
             keyed_row: true,
+            row_structural_branch: false,
             ..frame.site.clone()
         };
         Ok(Some((frame.body, row_site)))
@@ -3530,7 +3557,7 @@ impl<'a> Build<'a> {
             };
             usize::try_from(n as i64).map_err(|_| rom::INVALID.into())
         };
-        let limit = self.mount.max_mount_nodes();
+        let limit = self.staging_node_limit();
         let capacity = integer("@virtual:capacity", limit)?;
         MountLimitResource::VirtualCapacity.check(capacity, limit)?;
         let grid = binding("@virtual:col_extent").is_some();

@@ -69,7 +69,7 @@ export skin StudioOutlinerRowSkin(selected: Bool = false, compact: Bool = false)
     )
     pad_start: $StudioTokens.space.sm
     pad_end: compact ? $StudioTokens.space.xs : $StudioTokens.space.lg
-    pad_y: 0.25rem
+    pad_y: 0dp
     gap: 0dp
     color: $StudioTokens.text.primary
     cursor: .default

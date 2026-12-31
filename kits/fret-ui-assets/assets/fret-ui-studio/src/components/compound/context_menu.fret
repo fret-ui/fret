@@ -162,6 +162,7 @@ export(package) component MenuPopupSurface(
         h: clamp(0dp, .fit, 296dp),
         axis: .y,
         overscroll: .contain,
+        typography_boundary: .reset,
         skin: StudioMenuSurfaceSkin,
         focusable: false,
         a11y_label: label,

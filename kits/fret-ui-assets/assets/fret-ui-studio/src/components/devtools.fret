@@ -78,7 +78,6 @@ export skin StudioDevToolsRowSkin(selected: Bool = false) {
         64dp,
     )
     border_start: { width: 2px, color: .transparent }
-    when selected || .selected { border_start_color: $StudioTokens.accent.text }
     when .high_contrast {
         when selected || .selected { border_start_color: $StudioTokens.accent.primary }
     }
