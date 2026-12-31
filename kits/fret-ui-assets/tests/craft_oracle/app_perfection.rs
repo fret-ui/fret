@@ -753,7 +753,7 @@ export component Scene() {{
                 }
                 let style = ui.tree.style(row).unwrap();
                 assert_eq!(
-                    style.corners.top_left,
+                    ui.tree.resolved_corners(row).top_left,
                     if control == "CommandPalette" { 10. } else { 6. }
                 );
                 assert!(

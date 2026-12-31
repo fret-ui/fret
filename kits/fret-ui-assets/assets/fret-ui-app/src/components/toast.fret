@@ -19,32 +19,44 @@ import { ElevatedSurfaceBaseSkin } from "./overlay_motion.fret"
 
 import { Spinner } from "./progress.fret"
 
-skin ToastSurfaceSkin {
+export skin ToastSurfaceSkin(
+    surface: Color = $AppTokens.surface.overlay,
+    edge: Color = $AppTokens.border.subtle,
+    hc_edge: Color = $AppTokens.border.strong,
+) {
     ...ElevatedSurfaceBaseSkin
     pad: 16dp
-    radius: radii::radius_lg()
+    radius: $radii::AppRadiusTokens.enabled ? $radii::AppRadiusTokens.radius["2xl"] : $AppTokens.radius["2xl"]
+    corner_smoothing: radii::radius_smoothing()
     font_size: $AppTokens.font.size_sm
+    bg: surface
+    border_color: edge
+    when .high_contrast { border_color: hc_edge }
 }
 
 keyframes toast_enter { from { transform: { y: 8dp } } to { transform: { y: 0dp } } }
 
 keyframes toast_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 
-skin ToastMotionSkin {
-    @animation(
-        frames: toast_enter,
-        duration: $AppTokens.motion.edge_enter,
-        track: "toast.enter",
-        curve: .ease_out,
-        phase: .enter,
-    )
-    @animation(
-        frames: toast_exit,
-        duration: $AppTokens.motion.slide,
-        track: "toast.exit",
-        curve: .cubic_bezier(0.4, 0.0, 1.0, 1.0),
-        phase: .exit,
-    )
+export skin ToastMotionSkin(enabled: Bool = true) {
+    when !.reduced_motion && !.high_contrast {
+        when enabled {
+            @animation(
+                frames: toast_enter,
+                duration: $AppTokens.motion.edge_enter,
+                track: "toast.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: toast_exit,
+                duration: $AppTokens.motion.slide,
+                track: "toast.exit",
+                curve: .cubic_bezier(0.4, 0.0, 1.0, 1.0),
+                phase: .exit,
+            )
+        }
+    }
 }
 
 export enum ToastPlacement { TopStart, TopCenter, TopEnd, BottomStart, BottomCenter, BottomEnd }
@@ -61,12 +73,19 @@ fn resolve_slot_tone(raw: String?, fallback: StatusTone) -> StatusTone {
     }
 }
 
+fn toast_bg(tone: StatusTone) -> Color {
+    match tone { .Neutral => $AppTokens.surface.overlay, _ => status_tint(tone) }
+}
+
 fn toast_ink(tone: StatusTone) -> Color {
     match tone { .Neutral => $AppTokens.text.primary, _ => status_ink(tone) }
 }
 
-fn toast_border(tone: StatusTone) -> Color {
-    match tone { .Neutral => $AppTokens.border.subtle, _ => status_border(tone) }
+fn toast_hc_border(tone: StatusTone) -> Color {
+    match tone {
+        .Neutral | StatusTone::Custom(_) => $AppTokens.border.strong,
+        _ => status_border(tone),
+    }
 }
 
 export(package) component ToastCard(
@@ -80,18 +99,21 @@ export(package) component ToastCard(
         w: 100%,
         h: clamp(48dp, .fit, .unbounded),
         grid_row: row_index,
-        skin: ToastSurfaceSkin,
+        skin: ToastSurfaceSkin(
+            surface: toast_bg(tone),
+            edge: status_border(tone),
+            hc_edge: toast_hc_border(tone),
+        ),
         gap: $AppTokens.space.sm,
-        align_y: .center,
-        bg: tone == .Neutral ? $AppTokens.surface.overlay : status_tint(tone),
-        border_color: toast_border(tone),
+        align_y: .start,
         ...root,
     ) as export part item: Skin<Paint, Typography> {
-        StatusIcon(tone: tone) as export part indicator = icon
+        StatusIcon(tone: tone, size: 1rem, margin_top: 0.125rem) as export part indicator = icon
         text(
             "",
             w: 1fr,
             color: toast_ink(tone),
+            line_height: 1.5x,
             overflow_wrap: .anywhere,
             max_lines: 4,
             selectable: true,
@@ -106,7 +128,7 @@ export(package) component ToastCard(
             skin: CloseButtonSkin(coarse: $env.pointer_coarse),
             a11y_label: dismiss_label,
         ) @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss: Skin<Paint> {
-            icon($Icons.close, size: 14dp, anchor: .center, a11y: .decorative)
+            icon($Icons.close, size: 0.875rem, stroke_width: 2.5px, anchor: .center)
         }
     }
 }
@@ -116,10 +138,12 @@ export component ToastViewport(
     dismiss_label: String = t("fret-ui-app-toast-dismiss"),
     action_label: String = t("fret-ui-app-open"),
     expand_label: String = t("fret-ui-app-toast-toggle"),
-    inout expanded: Bool = state(false),
+    inout? expanded: Bool,
+    default_expanded: Bool = false,
     placement: ToastPlacement = .BottomEnd,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ToastViewport {
+    event expanded_change(Bool)
     grid &toast_deck(
         key: "toast_viewport",
         w: clamp(0dp, 356dp, 100%),
@@ -137,11 +161,13 @@ export component ToastViewport(
         },
         hit: .passthrough,
         expanded <=>? expanded,
+        default_expanded: default_expanded,
         queue_capacity: 8,
         visible_count: 3,
         peek_size: 6,
         swipe_motion: true,
     ) {
+        on expanded_change(value) => emit self::expanded_change(value)
         frame(
             grid_row: 1,
             skin: AppControl(coarse: $env.pointer_coarse),
@@ -163,71 +189,17 @@ export component ToastViewport(
     }
 }
 
-component ToastPanel(
-    title: String,
-    tone: StatusTone,
-    loading: Bool,
-    has_description: Bool = true,
-    ...root: Props<Layout, Paint, Composite, Typography, Transform, Motion, A11y>,
-) {
-    row(
-        w: 100%,
-        skin: ToastSurfaceSkin,
-        gap: $AppTokens.space.sm,
-        bg: tone == .Neutral ? $AppTokens.surface.overlay : status_tint(tone),
-        border_color: toast_border(tone),
-        align_y: .start,
-        ...root,
-        role: match tone { .Danger => .alert, _ => .status },
-        labelled_by: &title,
-        described_by: has_description ? &message : null,
-    ) as export part panel: Skin<Paint, Typography> {
-        frame(w: 16dp, h: 16dp, a11y: .decorative) as export part indicator: Skin<Paint> {
-            if loading {
-                Spinner(size: 16dp, label: title)
-            } else {
-                StatusIcon(tone: tone)
-            }
-        }
-        col(w: 1fr, gap: $AppTokens.space.xs) as export part content: Skin<Paint, Typography> {
-            text &title(title, color: toast_ink(tone), font_weight: 600, overflow_wrap: .anywhere)
-                as export part title: Skin<Paint, Typography>
-            col &message(w: 100%, gap: $AppTokens.space.xs) {
-                slot body
-            }
-        }
-        slot actions
-    }
-}
-
-component ToastDismiss(label: String) wraps headless::Button {
-    event dismiss()
-    frame(skin: CloseButtonSkin(coarse: $env.pointer_coarse), a11y_label: label)
-        @wire(headless::Button::Trigger)
-        as export part trigger: Skin<Paint> {
-        on click => emit self::dismiss()
-        icon($Icons.close, size: 14dp, anchor: .center, a11y: .decorative)
-    }
-}
-
-export component Toast(
-    open: Bool = false,
-    presentation: ToastPresentation = .Embedded,
-    placement: ToastPlacement = .BottomEnd,
-    title: String = t("fret-ui-app-notification"),
-    message: String = "",
-    tone: StatusTone = .Neutral,
-    loading: Bool = false,
-    dismiss_label: String = t("fret-ui-app-toast-dismiss"),
-    show_dismiss: Bool = false,
+component ToastHost(
+    open: Bool,
+    floating: Bool,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    event dismiss()
-    col &host(w: 100%, ...root)
+    // Floating notifications live entirely in the portal and reserve no inline space.
+    col &host(w: 100%, h: floating ? 0dp : .fit, ...root)
         as export part root: Skin<Paint>
         @portal_host(space: .local, clip: .surface, modal: .surface) {
         if open {
-            if presentation == .Floating {
+            if floating {
                 // Shift along each edge in turn so the viewport stack starts at the surface origin.
                 frame &inline_axis(w: 100vw, h: 1dp, hit: .passthrough)
                     @portal(to: &host)
@@ -246,58 +218,87 @@ export component Toast(
                         collision: .shift,
                         hide_when_clipped: .keep,
                     ) {
-                    ToastPanel(
-                        title: title,
-                        tone: tone,
-                        loading: loading,
-                        has_description: message != "",
-                        w: clamp(0dp, 356dp, 100%),
-                        anchor: match placement {
-                            .TopStart => .top_start,
-                            .TopCenter => .top_center,
-                            .TopEnd => .top_end,
-                            .BottomStart => .bottom_start,
-                            .BottomCenter => .bottom_center,
-                            .BottomEnd => .bottom_end,
-                        },
-                        skin: [ToastSurfaceSkin, ToastMotionSkin],
-                    ) as export part panel = panel {
-                        export part { title, indicator, content }
-                        fill body(relay: true) {
-                            slot body {
-                                if message != "" {
-                                    text(
-                                        message,
-                                        color: $AppTokens.text.secondary,
-                                        overflow_wrap: .anywhere,
-                                        selectable: true,
-                                    ) as export part message: Skin<Paint, Typography>
-                                }
-                            }
-                        }
-                        fill actions(relay: true) {
-                            slot actions {
-                                if show_dismiss {
-                                    ToastDismiss(label: dismiss_label)
-                                        as export part close = trigger {
-                                        on dismiss => emit self::dismiss()
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    slot
                 }
             } else {
-                ToastPanel(
-                    title: title,
-                    tone: tone,
-                    loading: loading,
-                    has_description: message != "",
-                ) as export part panel = panel {
-                    export part { title, indicator, content }
-                    fill body(relay: true) {
-                        slot body {
-                            if message != "" {
+                slot
+            }
+        }
+    }
+}
+
+component ToastDismiss(label: String) wraps headless::Button {
+    event dismiss()
+    frame(skin: CloseButtonSkin(coarse: $env.pointer_coarse), a11y_label: label)
+        @wire(headless::Button::Trigger)
+        as export part trigger: Skin<Paint> {
+        on click => emit self::dismiss()
+        icon($Icons.close, size: 0.875rem, stroke_width: 2.5px, anchor: .center)
+    }
+}
+
+export component Toast(
+    open: Bool = false,
+    presentation: ToastPresentation = .Embedded,
+    placement: ToastPlacement = .BottomEnd,
+    title: String = t("fret-ui-app-notification"),
+    message: String = "",
+    tone: StatusTone = .Neutral,
+    loading: Bool = false,
+    dismiss_label: String = t("fret-ui-app-toast-dismiss"),
+    show_dismiss: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event dismiss()
+    let floating = presentation == .Floating
+    let has_description = message != "" || has_slot(body)
+    let has_actions = has_slot(actions)
+    ToastHost(open: open, floating: floating, ...root) as export part root = root {
+        row(
+            w: floating ? clamp(0dp, 356dp, 100%) : 100%,
+            anchor: match placement {
+                .TopStart => .top_start,
+                .TopCenter => .top_center,
+                .TopEnd => .top_end,
+                .BottomStart => .bottom_start,
+                .BottomCenter => .bottom_center,
+                .BottomEnd => .bottom_end,
+            },
+            skin: [
+                ToastSurfaceSkin(
+                    surface: toast_bg(tone),
+                    edge: status_border(tone),
+                    hc_edge: toast_hc_border(tone),
+                ),
+                ToastMotionSkin(enabled: floating),
+            ],
+            gap: $AppTokens.space.sm,
+            align_y: .start,
+            role: match tone { .Danger => .alert, _ => .status },
+            labelled_by: &title,
+            described_by: has_description ? &message : null,
+        ) as export part panel: Skin<Paint, Typography> {
+            frame(size: 1rem, margin_top: 0.125rem, a11y: .decorative)
+                as export part indicator: Skin<Paint> {
+                if loading {
+                    Spinner(size: 1rem, label: title)
+                } else {
+                    StatusIcon(tone: tone, size: 1rem)
+                }
+            }
+            flow(dir: .row, wrap: true, w: 1fr, gap: $AppTokens.space.sm, align_y: .start) {
+                col(w: has_actions ? clamp(min(9rem, 100%), 1fr, 100%) : 1fr, gap: 0.125rem)
+                    as export part content: Skin<Paint, Typography> {
+                    text &title(
+                        title,
+                        color: toast_ink(tone),
+                        font_weight: 500,
+                        line_height: 1.5x,
+                        overflow_wrap: .anywhere,
+                    ) as export part title: Skin<Paint, Typography>
+                    if has_description {
+                        col &message(w: 100%, gap: $AppTokens.space.xs) {
+                            slot body {
                                 text(
                                     message,
                                     color: $AppTokens.text.secondary,
@@ -307,13 +308,11 @@ export component Toast(
                             }
                         }
                     }
-                    fill actions(relay: true) {
-                        slot actions {
-                            if show_dismiss {
-                                ToastDismiss(label: dismiss_label) as export part close = trigger {
-                                    on dismiss => emit self::dismiss()
-                                }
-                            }
+                }
+                if show_dismiss || has_actions {
+                    slot actions {
+                        ToastDismiss(label: dismiss_label) as export part close = trigger {
+                            on dismiss => emit self::dismiss()
                         }
                     }
                 }
@@ -353,20 +352,9 @@ export component UndoToast(
         dismiss_label: dismiss_label,
         ...root,
     ) {
-        export part { root, panel, title, content, indicator }
+        export part { root, panel, title, content, indicator, message }
         on dismiss => emit self::dismiss()
-        fill body(relay: true) {
-            slot body {
-                if message != "" {
-                    text(
-                        message,
-                        color: $AppTokens.text.secondary,
-                        overflow_wrap: .anywhere,
-                        selectable: true,
-                    ) as export part message: Skin<Paint, Typography>
-                }
-            }
-        }
+        export slot { body }
         fill actions {
             col(gap: $AppTokens.space.xs) {
                 row(gap: $AppTokens.space.xs, align_y: .center) {
@@ -397,6 +385,7 @@ export component UndoToast(
                         w: 100%,
                         h: 2px,
                         radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
+                        corner_smoothing: 0.0,
                         overflow: .clip,
                         key: "remaining_track",
                         bg: $AppTokens.border.default,
@@ -408,6 +397,7 @@ export component UndoToast(
                             w: pct(clamp(0.0, fraction, 1.0) * 100.0),
                             h: 100%,
                             radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
+                            corner_smoothing: 0.0,
                             bg: brand::solid_selection(),
                             a11y: .decorative,
                         )

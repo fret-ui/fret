@@ -9,6 +9,8 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
+import { FocusOutlineSkin } from "./chrome.fret"
+
 import { EditorInk, Field, FieldMessageMode } from "./field.fret"
 
 import { InstantPressMotionSkin } from "./overlay_motion.fret"
@@ -62,76 +64,66 @@ export(package) fn choice_results_limit(height: Length, grouped: Bool = false) -
     max(grouped ? choice_rich_row_extent() : choice_row_extent(), height),
 )
 
-// Trigger chrome mirrors shadcn/ui v4: keyboard focus-visible halo without a sticky ring on pointer click.
 export skin SelectTriggerSkin(invalid: Bool = false) {
     ...EditorInk
-    h: clamp($AppDensityTokens.control.height, .fit, 88dp)
-    // The popup and trigger share a border. Include the popup inset before the option text.
+    h: clamp(max($AppDensityTokens.control.height, 1.75rem), .fit, 88dp)
+    // Align the value with option text across density and spacing themes.
     pad_x: $AppDensityTokens.control.pad_x + $AppTokens.space.xs
-    pad_y: $AppTokens.space.xs
-    gap: $AppTokens.space.sm
+    pad_y: 0.25rem
+    gap: 6dp
     radius: radii::radius_lg()
+    corner_smoothing: radii::radius_smoothing()
     bg: $AppTokens.surface.input
     bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     border: { width: 1px, color: $AppTokens.border.input }
-    when !.focus_visible && !.high_contrast {
-        box_shadow: [{ offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }]
-    }
     @transition(prop: .border_color, duration: $AppTokens.motion.border, curve: .ease_out)
-    when .hover && !.pressed && !.focus_visible {
-        bg: $AppTokens.surface.hover
-        border_color: mix_color($AppTokens.border.input, $AppTokens.border.strong, 0.25)
-        when .high_contrast && !invalid && !.invalid { border_color: $AppTokens.border.strong }
-    }
+    when .readonly { bg: mix_color($AppTokens.surface.input, $AppTokens.surface.hover, 0.65) }
+    else when .pressed { bg: $AppTokens.surface.pressed }
+    else when .hover && !.focus_visible { bg: $AppTokens.surface.hover }
+
+    // Use FieldSkin's validation halo, but return to rest after pointer selection.
+    ...FocusOutlineSkin(invalid: invalid)
     when invalid || .invalid {
         border_color: $AppTokens.status.danger
-        @transition(prop: .border_color, duration: 0ms, curve: .linear)
-    }
-    when .readonly { bg: mix_color($AppTokens.surface.input, $AppTokens.surface.hover, 0.65) }
-    when .pressed && !.readonly {
-        bg: $AppTokens.surface.pressed
-        when !invalid && !.invalid { border_color: $AppTokens.border.strong }
-        @transition(prop: .border_color, duration: 0ms, curve: .linear)
-        box_shadow: null
-    }
-    when .focus_visible {
-        @transition(prop: .border_color, duration: 0ms, curve: .linear)
-        border_color: $AppTokens.focus.edge_color
-        outline: {
-            width: $AppTokens.focus.halo_width,
-            color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
-        }
-        when .high_contrast {
-            outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
-        }
-        when invalid || .invalid {
-            border_color: $AppTokens.status.danger
-            outline: {
-                width: $AppTokens.focus.halo_width,
-                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha),
+        when !.high_contrast {
+            when .focus_visible {
+                // The soft halo alone cannot distinguish focus on an already invalid field.
+                border_color: mix_color($AppTokens.status.danger, $AppTokens.text.primary, 0.25)
             }
-            when .high_contrast {
-                outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.status.danger }
+            else {
+                box_shadow: {
+                    spread: $AppTokens.focus.halo_width - $AppTokens.space.hairline,
+                    color: with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha),
+                }
             }
         }
+    }
+    else when .focus_visible { border_color: $AppTokens.focus.edge_color }
+    else when .pressed && !.readonly { border_color: $AppTokens.border.strong }
+    else when .hover {
+        border_color: mix_color($AppTokens.border.input, $AppTokens.border.strong, 0.25)
+        when .high_contrast { border_color: $AppTokens.border.strong }
+    }
+    when .pressed || .focus_visible || invalid || .invalid || .high_contrast || .reduced_motion {
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
     }
     when .disabled {
-        bg: mix_color($AppTokens.surface.input, $AppTokens.surface.elevated, 0.25)
+        bg: mix_color($AppTokens.surface.input, $AppTokens.surface.elevated, 0.8)
         when .high_contrast { border_style: .dashed }
     }
 }
 
 // Single-cursor option chrome: outline-hidden outside high contrast, driven solely by controller `.active`.
-export(package) skin OptionSkin {
+export skin OptionSkin {
     ...InstantPressMotionSkin
     when .high_contrast {
-        border: { width: 1px, color: #00000000 }
+        border: { width: 1px, color: .transparent }
         border_start_width: 2px
     }
     h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
     pad_x: $AppDensityTokens.control.pad_x
-    pad_y: $AppTokens.space.xs
-    gap: $AppTokens.space.sm
+    pad_y: 0.25rem
+    gap: 6dp
     radius: radii::radius_sm()
     corner_smoothing: radii::radius_smoothing()
     color: $AppTokens.text.primary
@@ -152,6 +144,7 @@ export(package) skin OptionSkin {
 export component SelectRoot<K>(
     label: String = t("fret-ui-app-option"),
     inout? value: K?,
+    default_value: K? = null,
     query: String? = null,
     disabled: Bool = false,
     read_only: Bool = false,
@@ -160,20 +153,25 @@ export component SelectRoot<K>(
     close_on_select: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Select {
+    event change(K?)
+    event open_change(Bool)
     col(
         key: "select",
         w: 100%,
         ...root,
         value <=>? value,
+        default_value: default_value,
         open <=>? open,
         multiple: multiple,
         close_on_select: close_on_select,
-        placement_gap: 6dp,
+        placement_gap: 4dp,
         query: query,
         disabled: disabled,
         read_only: read_only,
         a11y_label: label,
     ) {
+        on change(value: next) => emit self::change(next)
+        on open_change(open: next) => emit self::open_change(next)
         slot
     }
 }
@@ -213,7 +211,7 @@ export component SelectTrigger(
         if show_icon {
             Icon(
                 glyph: $Icons.chevron_down,
-                size: 16dp,
+                size: min(1rem, 20dp),
                 color: $AppTokens.text.secondary,
                 a11y: .decorative,
             ) @visual_from(&trigger, .disabled) {
@@ -228,29 +226,32 @@ export component SelectContent(
     max_height: Length = 220dp,
     grouped: Bool = false,
     virtualized: Bool = false,
-    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+    pad: Length = $AppTokens.space.xs,
+    ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) wraps headless::Select::Content {
     event dismiss()
-    let results_limit = choice_results_limit(max_height, grouped)
+    // Preserve the row budget inside the inset and the two 1px panel edges.
+    let panel_limit = choice_results_limit(max_height, grouped) + 2 * pad + 2px
     col(
         key: "select_options",
         w: clamp(0dp, .fit, 100vw),
+        h: virtualized ? panel_limit : clamp(0dp, .fit, panel_limit),
         skin: PopupPanelSkin(menu: true),
-        pad: $AppTokens.space.xs,
+        pad: 0dp,
         ...root,
     ) as export part content: Skin<Paint, Typography> {
         on dismiss => emit self::dismiss()
         scroll_view(
             key: "scroll_area_viewport",
             w: 100%,
-            h: clamp(0dp, .fit, 480dp),
+            h: virtualized ? 1fr : clamp(0dp, .fit, 1fr),
+            pad: pad,
+            radius: .parent_radius,
             axis: .y,
             overscroll: .contain,
             focusable: false,
             a11y_label: label,
         ) {
-            when !virtualized && results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
-            when virtualized { h: results_limit }
             slot
         }
     }
@@ -272,13 +273,12 @@ export(package) component ChoiceLabel(
     text(
         label,
         w: 100%,
-        pad_x: $AppTokens.space.sm,
-        pad_top: 4dp,
-        pad_bottom: 2dp,
+        pad_x: $AppDensityTokens.control.pad_x,
+        pad_y: 0.25rem,
         color: $AppTokens.text.muted,
         font_size: $AppTokens.font.size_xs,
         line_height: 1.4x,
-        font_weight: 560,
+        font_weight: 500,
         truncate: true,
         ...root,
     ) as export part group_label: Skin<Paint, Typography>
@@ -373,8 +373,12 @@ export(package) component ChoiceRow<K>(
     ) as export part option: Skin<Paint, Typography> {
         slot icon {
             if let glyph = icon {
-                Icon(glyph: glyph, size: 16dp, color: $AppTokens.text.secondary, a11y: .decorative)
-                    @visual_from(&option, .disabled) {
+                Icon(
+                    glyph: glyph,
+                    size: min(1rem, 20dp),
+                    color: $AppTokens.text.secondary,
+                    a11y: .decorative,
+                ) @visual_from(&option, .disabled) {
                     when .disabled { color: $AppTokens.text.disabled }
                 }
             }
@@ -382,7 +386,7 @@ export(package) component ChoiceRow<K>(
         slot {
             col(
                 w: 1fr,
-                gap: $AppTokens.space.xs,
+                gap: 0.375rem,
                 pad_y: description != null && description != "" ? 2dp : 0dp,
             ) {
                 slot caption
@@ -410,13 +414,12 @@ export(package) component ChoiceRow<K>(
         icon(
             $Icons.check,
             key: "choice_checkmark",
-            size: 16dp,
+            size: min(1rem, 20dp),
             color: $AppTokens.accent.selection_mark,
             opacity: 0.0,
             a11y: .decorative,
         ) @visual_from(&option, .selected, .disabled) {
-            when .selected { opacity: 1.0 };
-            when .disabled && .selected { opacity: 1.0 }
+            when .selected { opacity: 1.0 }
             when .disabled { color: $AppTokens.text.disabled }
         }
     }
@@ -468,6 +471,7 @@ export component Select<K>(
     label: String = t("fret-ui-app-option"),
     show_label: Bool = true,
     inout? value: K?,
+    default_value: K? = null,
     options: List<ChoiceItem> = [],
     groups: List<ChoiceGroupSection> = [],
     query: String? = null,
@@ -479,6 +483,7 @@ export component Select<K>(
     placeholder: String = t("fret-ui-app-choose-option"),
     description: String = "",
     error: String = "",
+    invalid: Bool = false,
     disabled: Bool = false,
     read_only: Bool = false,
     multiple: Bool = false,
@@ -492,22 +497,24 @@ export component Select<K>(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event dismiss()
-    let option_pad_x = $AppDensityTokens.control.pad_x
     let grouped = (len(groups) > 0 && !virtualized) || (virtualized && rich_adapter != null)
     Field(
         label: show_label ? label : "",
         description: description,
         error: error,
+        invalid: invalid,
         disabled: disabled,
         required: required,
         required_message: required_message,
         message_mode: message_mode,
         ...root,
     ) as export part root = root: Skin<Paint> {
-        fill(invalid) {
+        export part { label, description, error }
+        fill(invalid: field_invalid) {
             SelectRoot::<K>(
                 label: label,
                 value <=>? value,
+                default_value: default_value,
                 query: query,
                 disabled: disabled,
                 read_only: read_only,
@@ -515,10 +522,11 @@ export component Select<K>(
                 open <=>? open,
                 close_on_select: close_on_select,
             ) {
+                export on { change, open_change }
                 SelectTrigger(
                     label: label,
                     placeholder: placeholder,
-                    invalid: invalid,
+                    invalid: field_invalid,
                     disabled: disabled,
                     read_only: read_only,
                 ) {
@@ -544,7 +552,6 @@ export component Select<K>(
                                 value: item.id,
                                 label: item.label,
                                 disabled: item.disabled,
-                                pad_x: option_pad_x,
                                 icon: item.icon,
                                 description: item.description,
                                 variable_height: variable_height,
@@ -563,7 +570,6 @@ export component Select<K>(
                                 value: item.id,
                                 label: item.label,
                                 disabled: item.disabled,
-                                pad_x: option_pad_x,
                                 variable_height: variable_height,
                                 h: variable_height ? clamp(
                                     $AppDensityTokens.control.row_height,
@@ -583,7 +589,6 @@ export component Select<K>(
                                         value: item.id,
                                         label: item.label,
                                         disabled: item.disabled,
-                                        pad_x: option_pad_x,
                                         icon: item.icon,
                                         description: item.description,
                                     ) {
@@ -593,19 +598,14 @@ export component Select<K>(
                             }
                         }
                         fill flat(choice: item) {
-                            SelectItem(
-                                value: item.id,
-                                label: item.label,
-                                disabled: item.disabled,
-                                pad_x: option_pad_x,
-                            ) {
+                            SelectItem(value: item.id, label: item.label, disabled: item.disabled) {
                                 export part { option, option_label }
                             }
                         }
                     }
                     if !virtualized {
                         for item in items key item {
-                            SelectItem(value: item, label: item, pad_x: option_pad_x) {
+                            SelectItem(value: item, label: item) {
                                 export part { option, option_label }
                             }
                         }

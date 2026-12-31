@@ -627,16 +627,16 @@ fn compound_menus_light_dark_high_contrast_anatomy_and_captures() {
             Some(dd_png),
             &format!("{theme_name} DropdownMenu"),
         );
-        // Sample indicator, blank interior fill, label text, and destructive hue regions separately!
+        // Sample indicator (trailing in Nova), blank interior fill, label text, and destructive hue regions separately!
         let status_fill = sample_blank_fill_luma(&capture, status_rect);
         let status_indicator = Rect {
-            x: status_rect.x + 8.0,
+            x: status_rect.x + status_rect.width - 28.0,
             y: status_rect.y + 4.0,
             width: 22.0,
             height: status_rect.height - 8.0,
         };
         let status_label = Rect {
-            x: status_rect.x + 34.0,
+            x: status_rect.x + 8.0,
             y: status_rect.y + 4.0,
             width: 90.0,
             height: status_rect.height - 8.0,
@@ -652,13 +652,13 @@ fn compound_menus_light_dark_high_contrast_anatomy_and_captures() {
 
         let radio_fill = sample_blank_fill_luma(&capture, radio_rect);
         let radio_indicator = Rect {
-            x: radio_rect.x + 8.0,
+            x: radio_rect.x + radio_rect.width - 28.0,
             y: radio_rect.y + 4.0,
             width: 22.0,
             height: radio_rect.height - 8.0,
         };
         let radio_label = Rect {
-            x: radio_rect.x + 34.0,
+            x: radio_rect.x + 8.0,
             y: radio_rect.y + 4.0,
             width: 70.0,
             height: radio_rect.height - 8.0,
@@ -674,7 +674,7 @@ fn compound_menus_light_dark_high_contrast_anatomy_and_captures() {
 
         let unchecked_fill = sample_blank_fill_luma(&capture, top_radio_rect);
         let unchecked_indicator = Rect {
-            x: top_radio_rect.x + 8.0,
+            x: top_radio_rect.x + top_radio_rect.width - 28.0,
             y: top_radio_rect.y + 4.0,
             width: 22.0,
             height: top_radio_rect.height - 8.0,
