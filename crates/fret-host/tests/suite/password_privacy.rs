@@ -311,6 +311,10 @@ impl FontResolver for CountingFonts<'_> {
         self.misses.set(self.misses.get() + 1);
         self.fonts.resolve_font(id)
     }
+
+    fn resolve_font_key(&self, id: u32) -> Option<fret_render::FontInstanceKey> {
+        self.fonts.resolve_font_key(id)
+    }
 }
 
 fn public_misses(renderer: &mut CpuUiRenderer, draw: &DrawList, fonts: &TextLayoutCache) -> usize {

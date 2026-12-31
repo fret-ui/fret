@@ -29,7 +29,7 @@ pub(super) type GlyphCollection<'a> = (
     Option<&'a mut GlyphAtlas>,
 );
 use crate::TextureSamplerDesc;
-use crate::atlas::{AtlasRasterSource, GlyphAtlas, GlyphInkCache, GlyphPagePin};
+use crate::atlas::{AtlasRasterSource, GlyphAtlas, GlyphInkCache, GlyphMissHandler, GlyphPagePin};
 
 pub(super) fn quad_pipeline(
     effects: [f32; 4],
@@ -143,7 +143,7 @@ impl WgpuUiRenderer {
         list: &DrawList,
         pass: &mut PreparedPass,
         revisions: &mut ResourceRevisions,
-        fonts: &impl Fn(u32) -> Option<FontSource<'a>>,
+        (fonts, on_glyph_miss): (&impl Fn(u32) -> Option<FontSource<'a>>, GlyphMissHandler),
         mut glyph_collection: Option<GlyphCollection<'_>>,
     ) -> Result<FrameStats, RenderError> {
         let (width, height) = pass.signature.logical_size;
@@ -798,11 +798,11 @@ impl WgpuUiRenderer {
                                 };
                                 let mut clipped = None;
                                 ink.position = Some(run_start + index);
-                                let tile = atlas.tile(
+                                let tile = atlas.tile_with_miss(
                                     &self.device,
                                     (font_scope, glyph, tile_paint),
                                     (raster, distance, snap_mode),
-                                    fonts,
+                                    (fonts, on_glyph_miss),
                                     (pins, ink),
                                     |bounds| {
                                         let bounds =

@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     FrameRingUpload,
-    atlas::{AtlasRasterSource, GlyphAtlas},
+    atlas::{AtlasRasterSource, GlyphAtlas, GlyphMissHandler},
     batch::BatchBreak,
 };
 use fret_render::{
@@ -67,10 +67,10 @@ pub(super) struct FrameStyle {
 
 /// Borrowed inputs shared by queued, belt and ring preparation.
 /// By default, preparation uses cached glyphs and derives the extent from the surface.
-#[derive(Default)]
 #[must_use]
 pub struct PrepareConfig<'a> {
     fonts: Option<&'a dyn FontResolver>,
+    on_glyph_miss: GlyphMissHandler,
     glyphs: GlyphOptions,
     runs: Option<Arc<[GlyphRunPaint]>>,
     style: FrameStyle,
@@ -79,8 +79,24 @@ pub struct PrepareConfig<'a> {
     profiler: Option<&'a mut dyn ProfilerSink>,
 }
 
+impl Default for PrepareConfig<'_> {
+    fn default() -> Self {
+        Self {
+            fonts: None,
+            on_glyph_miss: GlyphAtlas::missing_font_only,
+            glyphs: GlyphOptions::default(),
+            runs: None,
+            style: FrameStyle::default(),
+            scroll_offsets: &[],
+            attachment_extent: None,
+            profiler: None,
+        }
+    }
+}
+
 struct PrepareInputs<'a> {
     fonts: Option<&'a dyn FontResolver>,
+    on_glyph_miss: GlyphMissHandler,
     glyphs: GlyphOptions,
     runs: Option<Arc<[GlyphRunPaint]>>,
     style: FrameStyle,
@@ -111,6 +127,7 @@ impl<'a> PrepareConfig<'a> {
     fn enter_prepare(self) -> (PrepareInputs<'a>, ProfileGuard<'a>) {
         let Self {
             fonts,
+            on_glyph_miss,
             glyphs,
             runs,
             style,
@@ -120,6 +137,7 @@ impl<'a> PrepareConfig<'a> {
         } = self;
         let inputs = PrepareInputs {
             fonts,
+            on_glyph_miss,
             glyphs,
             runs,
             style,
@@ -136,6 +154,7 @@ impl<'a> PrepareConfig<'a> {
     {
         PrepareConfig {
             fonts: self.fonts,
+            on_glyph_miss: self.on_glyph_miss,
             glyphs: self.glyphs,
             runs: self.runs,
             style: self.style,
@@ -203,6 +222,7 @@ impl<'a> PrepareConfig<'a> {
     {
         PrepareConfig {
             fonts: Some(fonts),
+            on_glyph_miss: GlyphAtlas::rasterize_miss,
             ..self.shorten()
         }
     }
@@ -908,6 +928,7 @@ impl WgpuUiRenderer {
     ) -> Result<(FrameStats, PaintUploads), RenderError> {
         let PrepareInputs {
             fonts,
+            on_glyph_miss,
             glyphs,
             runs,
             style,
@@ -1296,7 +1317,7 @@ impl WgpuUiRenderer {
             }
         }
         let (admitted, mut admitted_pins) = if offsets.is_empty() {
-            match self.preflight_compositing(state, list, &mut pass, &resolve)? {
+            match self.preflight_compositing(state, list, &mut pass, (&resolve, on_glyph_miss))? {
                 Some((stats, pins)) => (Some(stats), Some(pins)),
                 None => (None, None),
             }
@@ -1381,7 +1402,7 @@ impl WgpuUiRenderer {
                 list,
                 &mut pass,
                 &mut state.revisions,
-                &resolve,
+                (&resolve, on_glyph_miss),
                 Some((
                     pins,
                     state.sandbox.as_deref_mut(),
@@ -1791,7 +1812,10 @@ impl WgpuUiRenderer {
         state: &mut UiPassState,
         list: &DrawList,
         pass: &mut PreparedPass,
-        fonts: &impl Fn(u32) -> Option<fret_render::FontSource<'a>>,
+        fonts: (
+            &impl Fn(u32) -> Option<fret_render::FontSource<'a>>,
+            GlyphMissHandler,
+        ),
     ) -> Result<Option<(FrameStats, Vec<crate::atlas::GlyphPagePin>)>, RenderError> {
         if pass.signature.sandbox.is_none()
             && !super::admission::needs_compositing_preflight(

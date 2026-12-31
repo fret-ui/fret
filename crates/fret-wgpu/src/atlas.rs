@@ -446,6 +446,23 @@ impl fmt::Debug for GlyphAtlas {
     }
 }
 
+pub(crate) struct TileMiss {
+    variant: Variant,
+    placement: GlyphPlacement,
+    projected: Option<(GlyphPlacement, Variant)>,
+    font_scope: FontScope,
+    font_id: u32,
+}
+
+pub(crate) type GlyphMissHandler = for<'a> fn(
+    &mut GlyphAtlas,
+    &wgpu::Device,
+    TileMiss,
+    &dyn Fn(u32) -> Option<FontSource<'a>>,
+    (&mut Vec<GlyphPagePin>, &mut ClippedInk),
+    &mut dyn FnMut(Rect) -> bool,
+) -> Result<Option<Tile>, RenderError>;
+
 impl GlyphAtlas {
     pub fn new(
         layout: &wgpu::BindGroupLayout,
@@ -949,6 +966,25 @@ impl GlyphAtlas {
         (raster, distance, snap): (GlyphRaster, GlyphDistance, fret_render::SnapMode),
         fonts: &impl Fn(u32) -> Option<FontSource<'a>>,
         (pins, ink): (&mut Vec<GlyphPagePin>, &mut ClippedInk),
+        visible: impl FnMut(Rect) -> bool,
+    ) -> Result<Option<Tile>, RenderError> {
+        self.tile_with_miss(
+            device,
+            (font_scope, glyph, paint),
+            (raster, distance, snap),
+            (fonts, Self::rasterize_miss),
+            (pins, ink),
+            visible,
+        )
+    }
+
+    pub(crate) fn tile_with_miss<'a>(
+        &mut self,
+        device: &wgpu::Device,
+        (font_scope, glyph, paint): (FontScope, PositionedGlyph, GlyphTilePaint),
+        (raster, distance, snap): (GlyphRaster, GlyphDistance, fret_render::SnapMode),
+        (fonts, on_miss): (&impl Fn(u32) -> Option<FontSource<'a>>, GlyphMissHandler),
+        (pins, ink): (&mut Vec<GlyphPagePin>, &mut ClippedInk),
         mut visible: impl FnMut(Rect) -> bool,
     ) -> Result<Option<Tile>, RenderError> {
         let size_px_q4 = glyph.key.size_px_q4;
@@ -1055,29 +1091,79 @@ impl GlyphAtlas {
         if self.skip_raster(variant, placement, ink, &mut visible) {
             return Ok(None);
         }
-        let key = variant.raster.glyph;
-        let Some(source) = fonts(font_id) else {
-            // With no face to query, keep a generous margin around a potentially visible pen.
-            let margin =
-                f32::from(key.size_px_q4) / 4.0 + f32::from(variant.raster.stroke_q4) / 32.0 + 2.0;
-            return if visible(placement.bounds(Rect::new(
-                -margin,
-                -margin,
-                2.0 * margin,
-                2.0 * margin,
-            ))) {
-                Err(RenderError::MissingFont(font_id))
-            } else {
-                Ok(None)
-            };
+        on_miss(
+            self,
+            device,
+            TileMiss {
+                variant,
+                placement,
+                projected,
+                font_scope,
+                font_id,
+            },
+            fonts,
+            (pins, ink),
+            &mut visible,
+        )
+    }
+
+    fn missing_font_bounds(
+        miss: &TileMiss,
+        visible: &mut dyn FnMut(Rect) -> bool,
+    ) -> Result<Option<Tile>, RenderError> {
+        // With no face to query, keep a generous margin around a potentially visible pen.
+        let key = miss.variant.raster.glyph;
+        let margin =
+            f32::from(key.size_px_q4) / 4.0 + f32::from(miss.variant.raster.stroke_q4) / 32.0 + 2.0;
+        if visible(
+            miss.placement
+                .bounds(Rect::new(-margin, -margin, 2.0 * margin, 2.0 * margin)),
+        ) {
+            Err(RenderError::MissingFont(miss.font_id))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Cold-miss handler for passes without a font resolver; keeps font rasterization
+    /// unreachable in font-free binaries while preserving missing-font culling and tracking.
+    pub(crate) fn missing_font_only<'a>(
+        &mut self,
+        _device: &wgpu::Device,
+        miss: TileMiss,
+        fonts: &dyn Fn(u32) -> Option<FontSource<'a>>,
+        (_pins, _ink): (&mut Vec<GlyphPagePin>, &mut ClippedInk),
+        visible: &mut dyn FnMut(Rect) -> bool,
+    ) -> Result<Option<Tile>, RenderError> {
+        let _ = fonts(miss.font_id);
+        Self::missing_font_bounds(&miss, visible)
+    }
+
+    pub(crate) fn rasterize_miss<'a>(
+        &mut self,
+        device: &wgpu::Device,
+        miss: TileMiss,
+        fonts: &dyn Fn(u32) -> Option<FontSource<'a>>,
+        (pins, ink): (&mut Vec<GlyphPagePin>, &mut ClippedInk),
+        visible: &mut dyn FnMut(Rect) -> bool,
+    ) -> Result<Option<Tile>, RenderError> {
+        let Some(source) = fonts(miss.font_id) else {
+            return Self::missing_font_bounds(&miss, visible);
         };
+        let TileMiss {
+            mut variant,
+            mut placement,
+            projected,
+            font_scope,
+            font_id,
+        } = miss;
         if let Some((projected, projected_variant)) = projected
             && projected.variant.stroke_q4 == 0
             && GlyphRasterizer::has_color_source(source, projected.variant.glyph)
         {
             variant = projected_variant;
             placement = projected;
-            if self.skip_raster(variant, placement, ink, &mut visible) {
+            if self.skip_raster(variant, placement, ink, &mut *visible) {
                 return Ok(None);
             }
         }
@@ -1114,7 +1200,7 @@ impl GlyphAtlas {
                 }
                 return Ok(result);
             }
-            if self.skip_raster(variant, placement, ink, &mut visible) {
+            if self.skip_raster(variant, placement, ink, &mut *visible) {
                 if self.empty.contains(&variant) {
                     self.remember_empty(requested);
                 }
@@ -1216,7 +1302,7 @@ impl GlyphAtlas {
         variant: Variant,
         placement: GlyphPlacement,
         ink: &mut ClippedInk,
-        visible: &mut impl FnMut(Rect) -> bool,
+        visible: &mut (impl FnMut(Rect) -> bool + ?Sized),
     ) -> bool {
         if self.empty.contains(&variant) {
             ink.remember_empty_position();

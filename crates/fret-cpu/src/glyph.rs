@@ -2,7 +2,7 @@
 
 mod mask;
 
-use std::fmt;
+use std::{collections::VecDeque, fmt};
 
 #[cfg(test)]
 use fret_render::FontSource;
@@ -62,6 +62,7 @@ impl GlyphGradient {
 }
 
 const DEFAULT_MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_FONT_KEYS: usize = 4096;
 const ENTRY_OVERHEAD: usize = size_of::<(MaskKey, Entry)>() + 2 * size_of::<usize>();
 const MAX_CLIPPED_INK: usize = 256;
 pub(super) const CLIPPED_INK_ENTRY_BYTES: usize =
@@ -132,6 +133,8 @@ pub struct CpuGlyphCache {
     mask_bytes: usize,
     rasterizer: GlyphRasterizer,
     text_mode: fret_render::TextRenderMode,
+    font_keys: FxHashMap<(FontScope, u32), fret_render::FontInstanceKey>,
+    font_order: VecDeque<(FontScope, u32)>,
     last_font: Option<(FontScope, u32, fret_render::FontInstanceKey)>,
     icon_rasterizer: IconRasterizer,
     scratch: RasterImage,
@@ -169,6 +172,8 @@ impl CpuGlyphCache {
             mask_bytes: 0,
             rasterizer: GlyphRasterizer::default(),
             text_mode: Default::default(),
+            font_keys: FxHashMap::default(),
+            font_order: VecDeque::new(),
             last_font: None,
             icon_rasterizer: IconRasterizer::default(),
             scratch: RasterImage::new(),
@@ -191,6 +196,12 @@ impl CpuGlyphCache {
     pub fn set_max_bytes(&mut self, max_bytes: usize) {
         if max_bytes < self.max_bytes {
             self.trim_to(max_bytes);
+            if max_bytes == 0 {
+                self.font_keys.clear();
+                self.font_order.clear();
+                self.font_keys.shrink_to_fit();
+                self.font_order.shrink_to_fit();
+            }
             self.entries.shrink_to_fit();
             self.clipped_ink.shrink_to_fit();
         }
@@ -211,7 +222,26 @@ impl CpuGlyphCache {
         self.newest = None;
         self.mask_bytes = 0;
         self.rasterizer = GlyphRasterizer::default();
+        self.font_keys.clear();
+        self.font_order.clear();
         self.last_font = None;
+    }
+
+    fn remember_font(&mut self, scope: FontScope, id: u32, key: fret_render::FontInstanceKey) {
+        if self.max_bytes == 0 {
+            return;
+        }
+        if let Some(existing) = self.font_keys.get_mut(&(scope, id)) {
+            *existing = key;
+            return;
+        }
+        if self.font_order.len() == MAX_FONT_KEYS
+            && let Some(old) = self.font_order.pop_front()
+        {
+            self.font_keys.remove(&old);
+        }
+        self.font_keys.insert((scope, id), key);
+        self.font_order.push_back((scope, id));
     }
 
     #[cfg(test)]
@@ -324,7 +354,12 @@ impl CpuGlyphCache {
             })
         };
         let precomputed = fonts.resolve_font_key(glyph.key.font_id);
-        let font = precomputed.map_or(MaskFont::Scoped(scope), MaskFont::Instance);
+        if let Some(key) = precomputed {
+            self.remember_font(scope, glyph.key.font_id, key);
+        }
+        let resolved_key =
+            precomputed.or_else(|| self.font_keys.get(&(scope, glyph.key.font_id)).copied());
+        let font = resolved_key.map_or(MaskFont::Scoped(scope), MaskFont::Instance);
         let mut representation = match (nominal, mode) {
             (None, _) => BakedGlyphRepresentation::Coverage,
             (_, TextRenderMode::Mtsdf) => BakedGlyphRepresentation::Mtsdf,
@@ -417,7 +452,7 @@ impl CpuGlyphCache {
                 .with_stroke_q4(variant.stroke_q4)
                 .with_hint_mode(variant.hint_mode)
                 .with_subpixel_x(variant.subpixel_x);
-            let instance = precomputed
+            let instance = resolved_key
                 .or_else(|| {
                     self.last_font
                         .filter(|&(s, id, _)| (s, id) == (scope, font_id))

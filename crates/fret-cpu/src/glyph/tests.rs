@@ -514,3 +514,57 @@ fn pixel_grid_reuses_content_across_font_namespaces_and_skips_optical_transfer()
     cache.set_max_bytes(0);
     assert_eq!(cache.resident_bytes(), 0);
 }
+
+#[test]
+fn content_keyed_glyph_hits_no_font_probe_within_same_scope() {
+    struct KeyedFonts;
+    impl FontResolver for KeyedFonts {
+        fn resolve_font(&self, _: u32) -> Option<FontSource<'_>> {
+            Some(source(AHEM))
+        }
+        fn resolve_font_key(&self, _: u32) -> Option<fret_render::FontInstanceKey> {
+            Some(fret_render::FontInstanceKey::from_font_source(&source(
+                AHEM,
+            )))
+        }
+    }
+    let mut cache = CpuGlyphCache::default();
+    let glyph = positioned(AHEM, 'A', 24, [12.0, 32.0]);
+    let transform = (Affine2d::IDENTITY, 1.0, SnapMode::Pixel, [0.0; 2]);
+    let warm = cache
+        .glyph(SCOPE, glyph, ([0.0; 2], 0.0), transform, &KeyedFonts)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cache.rasterizations, 1);
+
+    let no_fonts = font_resolver(|_| None);
+    let probed = cache
+        .glyph(SCOPE, glyph, ([0.0; 2], 0.0), transform, &no_fonts)
+        .unwrap()
+        .unwrap();
+    assert_eq!(probed.bounds, warm.bounds);
+    assert_eq!(cache.rasterizations, 1);
+
+    // An unrelated scope without a remembered key must still miss rather than guessing.
+    assert_eq!(
+        cache
+            .glyph(
+                FontScope::new(SCOPE.namespace, SCOPE.revision + 1),
+                glyph,
+                ([0.0; 2], 0.0),
+                transform,
+                &no_fonts,
+            )
+            .unwrap_err(),
+        GlyphError::MissingFont(FONT_ID)
+    );
+
+    // Clearing or zeroing the budget drops remembered font keys too.
+    cache.clear();
+    assert_eq!(
+        cache
+            .glyph(SCOPE, glyph, ([0.0; 2], 0.0), transform, &no_fonts)
+            .unwrap_err(),
+        GlyphError::MissingFont(FONT_ID)
+    );
+}

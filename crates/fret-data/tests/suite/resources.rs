@@ -782,14 +782,12 @@ entry = "src/main.fret"
         ("typ1", typ1),
         ("amplification_bomb", bomb),
     ] {
-        assert_eq!(
-            fret_render::extract_ttc_face(&bad_bytes, 0).is_ok(),
-            false,
+        assert!(
+            fret_render::extract_ttc_face(&bad_bytes, 0).is_err(),
             "{label}: extractor must reject"
         );
-        assert_eq!(
-            compile_single_face(bad_bytes, 0),
-            false,
+        assert!(
+            !compile_single_face(bad_bytes, 0),
             "{label}: compiler must reject in parity with extractor"
         );
     }

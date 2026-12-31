@@ -412,23 +412,58 @@ fn rechecks_hdr_colors_and_environment_reads_even_without_the_header_hint()
 }
 
 fn synth_sfnt(units: u16, ascender: i16, descender: i16, line_gap: i16) -> Vec<u8> {
-    let mut bytes = vec![0u8; 136];
-    bytes[..12].copy_from_slice(b"\0\x01\0\0\0\x02\0\x20\0\x01\0\0");
-    bytes[12..16].copy_from_slice(b"head");
-    bytes[20..24].copy_from_slice(&44u32.to_be_bytes());
-    bytes[24..28].copy_from_slice(&54u32.to_be_bytes());
-    bytes[28..32].copy_from_slice(b"hhea");
-    bytes[36..40].copy_from_slice(&100u32.to_be_bytes());
-    bytes[40..44].copy_from_slice(&36u32.to_be_bytes());
-    bytes[44..52].copy_from_slice(b"\0\x01\0\0\0\x01\0\0");
-    bytes[56..60].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
-    bytes[62..64].copy_from_slice(&units.to_be_bytes());
-    bytes[100..104].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-    bytes[104..106].copy_from_slice(&ascender.to_be_bytes());
-    bytes[106..108].copy_from_slice(&descender.to_be_bytes());
-    bytes[108..110].copy_from_slice(&line_gap.to_be_bytes());
-    bytes[134..136].copy_from_slice(&1u16.to_be_bytes());
+    let mut bytes = Vec::with_capacity(136);
+    bytes.extend_from_slice(b"\0\x01\0\0\0\x02\0\x20\0\x01\0\0");
+    // head table record (offset 44, length 54)
+    bytes.extend_from_slice(b"head");
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    bytes.extend_from_slice(&44u32.to_be_bytes());
+    bytes.extend_from_slice(&54u32.to_be_bytes());
+    // hhea table record (offset 100, length 36)
+    bytes.extend_from_slice(b"hhea");
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    bytes.extend_from_slice(&100u32.to_be_bytes());
+    bytes.extend_from_slice(&36u32.to_be_bytes());
+    // head payload (54 bytes + 2 bytes alignment padding)
+    bytes.extend_from_slice(b"\0\x01\0\0\0\x01\0\0");
+    bytes.extend_from_slice(&[0u8; 4]);
+    bytes.extend_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+    bytes.extend_from_slice(&[0u8; 2]);
+    bytes.extend_from_slice(&units.to_be_bytes());
+    bytes.extend_from_slice(&[0u8; 36]);
+    // hhea payload (36 bytes)
+    bytes.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    bytes.extend_from_slice(&ascender.to_be_bytes());
+    bytes.extend_from_slice(&descender.to_be_bytes());
+    bytes.extend_from_slice(&line_gap.to_be_bytes());
+    bytes.extend_from_slice(&[0u8; 24]);
+    bytes.extend_from_slice(&1u16.to_be_bytes());
+    debug_assert_eq!(bytes.len(), 136);
     bytes
+}
+
+fn read_be_u16(bytes: &[u8], offset: usize) -> u16 {
+    let raw: [u8; 2] = bytes
+        .get(offset..offset + 2)
+        .and_then(|slice| slice.try_into().ok())
+        .expect("be u16 in range");
+    u16::from_be_bytes(raw)
+}
+
+fn read_be_u32(bytes: &[u8], offset: usize) -> u32 {
+    let raw: [u8; 4] = bytes
+        .get(offset..offset + 4)
+        .and_then(|slice| slice.try_into().ok())
+        .expect("be u32 in range");
+    u32::from_be_bytes(raw)
+}
+
+fn write_le_u32(bytes: &mut [u8], offset: usize, value: u32) -> Result<(), LoadError> {
+    bytes
+        .get_mut(offset..offset + 4)
+        .ok_or(INVALID)?
+        .copy_from_slice(&value.to_le_bytes());
+    Ok(())
 }
 
 fn synth_ttc(faces: &[&[u8]]) -> Vec<u8> {
@@ -437,7 +472,7 @@ fn synth_ttc(faces: &[&[u8]]) -> Vec<u8> {
     let mut dir_cursor = header_len;
     let mut dir_offsets = Vec::with_capacity(faces.len());
     for face in faces {
-        let num_tables = u16::from_be_bytes([face[4], face[5]]) as usize;
+        let num_tables = read_be_u16(face, 4) as usize;
         dir_offsets.push(dir_cursor as u32);
         dir_cursor += 12 + num_tables * 16;
     }
@@ -445,17 +480,19 @@ fn synth_ttc(faces: &[&[u8]]) -> Vec<u8> {
     let mut dirs = Vec::new();
     let mut payloads = Vec::new();
     for face in faces {
-        let num_tables = u16::from_be_bytes([face[4], face[5]]) as usize;
-        dirs.extend_from_slice(&face[..12]);
+        let num_tables = read_be_u16(face, 4) as usize;
+        dirs.extend_from_slice(face.get(..12).expect("sfnt header"));
         for i in 0..num_tables {
-            let rec = &face[12 + i * 16..12 + (i + 1) * 16];
-            let src_off = u32::from_be_bytes(rec[8..12].try_into().unwrap()) as usize;
-            let len = u32::from_be_bytes(rec[12..16].try_into().unwrap()) as usize;
+            let rec = face
+                .get(12 + i * 16..12 + (i + 1) * 16)
+                .expect("table record");
+            let src_off = read_be_u32(rec, 8) as usize;
+            let len = read_be_u32(rec, 12) as usize;
             let abs_off = (payload_base + payloads.len()) as u32;
-            dirs.extend_from_slice(&rec[0..8]);
+            dirs.extend_from_slice(rec.get(..8).expect("table tag and checksum"));
             dirs.extend_from_slice(&abs_off.to_be_bytes());
             dirs.extend_from_slice(&(len as u32).to_be_bytes());
-            payloads.extend_from_slice(&face[src_off..src_off + len]);
+            payloads.extend_from_slice(face.get(src_off..src_off + len).expect("table payload"));
             let pad = (4 - (len & 3)) & 3;
             payloads.resize(payloads.len() + pad, 0);
         }
@@ -586,7 +623,7 @@ fn asset_and_font_table_rejects_unknown_flags_reserved_and_truncated_face_indice
     // Unknown flag bits in bytes 8..12 must be rejected.
     for bad_flags in [2u32, 3, 1 << 31] {
         let mut mutated = raw_section.to_vec();
-        mutated[8..12].copy_from_slice(&bad_flags.to_le_bytes());
+        write_le_u32(&mut mutated, 8, bad_flags)?;
         assert_eq!(
             pools::AssetPool::decode(Some((&mutated, asset_count)), strings).err(),
             Some(LoadError::InvalidHeaderOrDigest)
@@ -595,7 +632,7 @@ fn asset_and_font_table_rejects_unknown_flags_reserved_and_truncated_face_indice
 
     // Non-zero reserved bytes 12..16 must be rejected.
     let mut bad_reserved = raw_section.to_vec();
-    bad_reserved[12] = 1;
+    *bad_reserved.get_mut(12).ok_or(INVALID)? = 1;
     assert_eq!(
         pools::AssetPool::decode(Some((&bad_reserved, asset_count)), strings).err(),
         Some(LoadError::InvalidHeaderOrDigest)
@@ -603,7 +640,7 @@ fn asset_and_font_table_rejects_unknown_flags_reserved_and_truncated_face_indice
 
     // Clearing flags without removing face_indices leaves trailing bytes -> rejected.
     let mut cleared_flags = raw_section.to_vec();
-    cleared_flags[8..12].copy_from_slice(&0u32.to_le_bytes());
+    write_le_u32(&mut cleared_flags, 8, 0)?;
     assert_eq!(
         pools::AssetPool::decode(Some((&cleared_flags, asset_count)), strings).err(),
         Some(LoadError::InvalidHeaderOrDigest)
@@ -611,7 +648,9 @@ fn asset_and_font_table_rejects_unknown_flags_reserved_and_truncated_face_indice
 
     // Truncating face_indices bytes must be rejected.
     for trim in [1usize, 4, 8] {
-        let truncated = &raw_section[..raw_section.len() - trim];
+        let truncated = raw_section
+            .get(..raw_section.len().checked_sub(trim).ok_or(INVALID)?)
+            .ok_or(INVALID)?;
         assert_eq!(
             pools::AssetPool::decode(Some((truncated, asset_count)), strings).err(),
             Some(LoadError::InvalidHeaderOrDigest)
@@ -624,7 +663,7 @@ fn asset_and_font_table_rejects_unknown_flags_reserved_and_truncated_face_indice
         .section_entry(SectionKind::AssetAndFontTable)
         .ok_or(INVALID)?;
     let flag_off = entry.byte_offset as usize + 8;
-    fretb[flag_off..flag_off + 4].copy_from_slice(&3u32.to_le_bytes());
+    write_le_u32(&mut fretb, flag_off, 3)?;
     reseal(&mut fretb)?;
     assert!(matches!(
         FretBundle::from_fretb(&fretb, &MountProfile::default()),
@@ -636,12 +675,11 @@ fn asset_and_font_table_rejects_unknown_flags_reserved_and_truncated_face_indice
     // header(16) + 1*asset(32) + 2*metrics(32) + font_hdr(12) + 1*file_id(4) = offset 96.
     let face_idx_off = 16 + 32 + 32 + 12 + 4;
     let mut max_valid = raw_section.to_vec();
-    max_valid[face_idx_off..face_idx_off + 4]
-        .copy_from_slice(&(fret_loader::MAX_TTC_FONTS - 1).to_le_bytes());
+    write_le_u32(&mut max_valid, face_idx_off, fret_loader::MAX_TTC_FONTS - 1)?;
     assert!(pools::AssetPool::decode(Some((&max_valid, asset_count)), strings).is_ok());
     for bad_face_index in [fret_loader::MAX_TTC_FONTS, u32::MAX] {
         let mut oob_face = raw_section.to_vec();
-        oob_face[face_idx_off..face_idx_off + 4].copy_from_slice(&bad_face_index.to_le_bytes());
+        write_le_u32(&mut oob_face, face_idx_off, bad_face_index)?;
         assert_eq!(
             pools::AssetPool::decode(Some((&oob_face, asset_count)), strings).err(),
             Some(LoadError::ModPolicyOrBoundsViolation)
@@ -650,7 +688,9 @@ fn asset_and_font_table_rejects_unknown_flags_reserved_and_truncated_face_indice
 
     // P1-1: Stale/old ABI fingerprint triggers IncompatibleAbiFingerprint (`E609`) for PsoCache recompile.
     let mut stale_fp = bundle.as_fretb().ok_or(INVALID)?.to_vec();
-    stale_fp[fret_loader::FRETB_ABI_FINGERPRINT_OFFSET] ^= 0x01;
+    *stale_fp
+        .get_mut(fret_loader::FRETB_ABI_FINGERPRINT_OFFSET)
+        .ok_or(INVALID)? ^= 0x01;
     reseal(&mut stale_fp)?;
     let err = FretBundle::from_fretb(&stale_fp, &MountProfile::default()).unwrap_err();
     assert!(matches!(
