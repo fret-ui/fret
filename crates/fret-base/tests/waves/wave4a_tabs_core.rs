@@ -764,11 +764,10 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            fret_data::patch::MountOptions {
-                namespace: Some(namespace),
-                track_changes: true,
-                ..Default::default()
-            },
+            fret_data::patch::MountOptions::default().with(|options| {
+                options.namespace = Some(namespace);
+                options.track_changes = true;
+            }),
             &policy,
             fret_base::CONTROL_TAGS,
         )
