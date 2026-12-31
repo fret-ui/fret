@@ -439,7 +439,7 @@ export component Main() {
             ui.tree.visual_bounds(close)
         );
         assert_eq!(
-            ui.base.part_owner(close).unwrap().control,
+            ui.base.part_owner(close).unwrap().control(),
             ui.base.control(ui.node("dock")).unwrap()
         );
         ui.click(close);
@@ -490,8 +490,7 @@ export component Main() {
     );
     let root = ui.node("outline");
     let control = ui.base.control(root).unwrap();
-    let mut child = TreeRow::new_typed(2u64, "Child");
-    child.parent = Some(RowKey::Uint(1));
+    let child = TreeRow::new_typed(2u64, "Child").with_parent(Some(RowKey::Uint(1)));
     ui.base
         .set_tree_view_rows_by_key(
             &mut ui.tree,
@@ -652,7 +651,7 @@ export component Main() {
         ("context", "child_content"),
     ] {
         assert_eq!(
-            ui.base.part_owner(ui.node(node)).unwrap().control,
+            ui.base.part_owner(ui.node(node)).unwrap().control(),
             ui.base.control(ui.node(owner)).unwrap(),
             "{node}"
         );
@@ -1070,11 +1069,7 @@ export component Main(){s::TreeOutlinerRoot(w:400px,view_height:144px,swipe_togg
             &mut ui.tree,
             &mut ui.store,
             id,
-            (1..56u64).map(|k| {
-                let mut r = TreeRow::new_typed(k, "Mesh");
-                r.disabled = k == 2;
-                r
-            }),
+            (1..56u64).map(|k| TreeRow::new_typed(k, "Mesh").with_disabled(k == 2)),
         )
         .unwrap();
     ui.flush();

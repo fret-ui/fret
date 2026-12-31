@@ -25,23 +25,51 @@ pub use reactive::{
 /// blocker identity even if the node has since been removed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InputDiagnostic<'a> {
-    /// Sequence number locating this entry in the recorded input history.
-    pub sequence: u64,
-    /// Original hit test, routing decisions, and dispatch outcome.
-    pub route: &'a RoutingTraceEntry,
-    /// Human-readable reason for the recorded routing outcome.
-    pub explanation: &'static str,
-    /// Current pointer policy of the blocking node, when still available.
-    pub blocker_pointer_filter: Option<PointerFilter>,
-    /// Horizontal and vertical clipping flags read from the live blocker.
-    pub blocker_clip_axes: Option<[bool; 2]>,
-    /// Layer category when the blocking node is a current layer root.
-    pub blocker_layer: Option<LayerKind>,
-    /// A recorded blocker or skipped candidate belongs to a currently exiting branch.
-    pub blocker_exiting: bool,
+    pub(crate) sequence: u64,
+    pub(crate) route: &'a RoutingTraceEntry,
+    pub(crate) explanation: &'static str,
+    pub(crate) blocker_pointer_filter: Option<PointerFilter>,
+    pub(crate) blocker_clip_axes: Option<[bool; 2]>,
+    pub(crate) blocker_layer: Option<LayerKind>,
+    pub(crate) blocker_exiting: bool,
 }
 
 impl<'a> InputDiagnostic<'a> {
+    /// Sequence number locating this entry in the recorded input history.
+    pub const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    /// Original hit test, routing decisions, and dispatch outcome.
+    pub const fn route(&self) -> &'a RoutingTraceEntry {
+        self.route
+    }
+
+    /// Human-readable reason for the recorded routing outcome.
+    pub const fn explanation(&self) -> &'static str {
+        self.explanation
+    }
+
+    /// Current pointer policy of the blocking node, when still available.
+    pub const fn blocker_pointer_filter(&self) -> Option<PointerFilter> {
+        self.blocker_pointer_filter
+    }
+
+    /// Horizontal and vertical clipping flags read from the live blocker.
+    pub const fn blocker_clip_axes(&self) -> Option<[bool; 2]> {
+        self.blocker_clip_axes
+    }
+
+    /// Layer category when the blocking node is a current layer root.
+    pub const fn blocker_layer(&self) -> Option<LayerKind> {
+        self.blocker_layer
+    }
+
+    /// A recorded blocker or skipped candidate belongs to a currently exiting branch.
+    pub const fn blocker_exiting(&self) -> bool {
+        self.blocker_exiting
+    }
+
     fn new(sequence: u64, route: &'a RoutingTraceEntry, tree: &UiTree) -> Self {
         let blocker = route.blocked_by;
         let exiting = |node| exiting_in_route(tree, route.surface, node);
@@ -245,34 +273,92 @@ impl InputTrace {
 /// Geometry and style for one retained node, read after layout. Axes are horizontal and vertical.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayoutBlame {
+    pub(crate) node: NodeId,
+    pub(crate) bounds: Rect,
+    pub(crate) parent: Option<NodeId>,
+    pub(crate) parent_bounds: Option<Rect>,
+    pub(crate) content_bounds: Option<Rect>,
+    pub(crate) parent_content_bounds: Option<Rect>,
+    pub(crate) layout_metrics: [f32; 4],
+    pub(crate) available_size: Option<[f32; 2]>,
+    pub(crate) overflow: [Overflow; 2],
+    pub(crate) clip_axes: [bool; 2],
+    pub(crate) display: Display,
+    pub(crate) flex_shrink: f32,
+    pub(crate) scroll_limit: [f32; 2],
+    pub(crate) issues: Vec<LayoutIssue>,
+}
+
+impl LayoutBlame {
     /// Retained element whose settled layout was inspected.
-    pub node: NodeId,
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
     /// Computed layout box of the inspected element.
-    pub bounds: Rect,
+    pub const fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
     /// The nearest ancestor with a layout box. `Display::Contents` wrappers are skipped.
-    pub parent: Option<NodeId>,
+    pub const fn parent(&self) -> Option<NodeId> {
+        self.parent
+    }
+
     /// Layout box of the nearest box-generating ancestor, if present.
-    pub parent_bounds: Option<Rect>,
+    pub const fn parent_bounds(&self) -> Option<Rect> {
+        self.parent_bounds
+    }
+
     /// Available content box before scrolling and visual transforms.
-    pub content_bounds: Option<Rect>,
+    pub const fn content_bounds(&self) -> Option<Rect> {
+        self.content_bounds
+    }
+
     /// Parent's available content area used to diagnose overflow.
-    pub parent_content_bounds: Option<Rect>,
+    pub const fn parent_content_bounds(&self) -> Option<Rect> {
+        self.parent_content_bounds
+    }
+
     /// Settled `self.width`, `self.height`, `self.content-width` and `self.content-height`.
-    pub layout_metrics: [f32; 4],
+    pub const fn layout_metrics(&self) -> [f32; 4] {
+        self.layout_metrics
+    }
+
     /// Placement constraint for `self.available-width` and `self.available-height`, when present.
-    pub available_size: Option<[f32; 2]>,
+    pub const fn available_size(&self) -> Option<[f32; 2]> {
+        self.available_size
+    }
+
     /// Horizontal and vertical overflow policies on the inspected element.
-    pub overflow: [Overflow; 2],
+    pub const fn overflow(&self) -> [Overflow; 2] {
+        self.overflow
+    }
+
     /// Axes on which this element clips descendants, horizontal first.
-    pub clip_axes: [bool; 2],
+    pub const fn clip_axes(&self) -> [bool; 2] {
+        self.clip_axes
+    }
+
     /// Display mode determining whether this element generates a box.
-    pub display: Display,
+    pub const fn display(&self) -> Display {
+        self.display
+    }
+
     /// Shrink factor used to diagnose collapse on a flex container's main axis.
-    pub flex_shrink: f32,
+    pub const fn flex_shrink(&self) -> f32 {
+        self.flex_shrink
+    }
+
     /// Signed far-edge offsets measured from the layout origin.
-    pub scroll_limit: [f32; 2],
+    pub const fn scroll_limit(&self) -> [f32; 2] {
+        self.scroll_limit
+    }
+
     /// Layout conditions that may explain missing or clipped content.
-    pub issues: Vec<LayoutIssue>,
+    pub fn issues(&self) -> &[LayoutIssue] {
+        &self.issues
+    }
 }
 
 /// Evidence from settled geometry and styles that can explain a visibility problem.
@@ -651,19 +737,39 @@ impl PaneWakeStats {
 /// Effective scheduling demand and its producers for the inspected surface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeDiagnostics {
-    /// Root node of the surface whose scheduling state was sampled.
-    pub surface: NodeId,
-    /// Monotonic sample time in nanoseconds.
-    pub monotonic_ns: u64,
-    /// Combined wake requirement presented to the host scheduler.
-    pub demand: WakeDemand,
-    /// Producers contributing to the effective wake requirement.
-    pub sources: Vec<EffectiveWakeSource>,
-    /// Snapshot of wake leases associated with the surface.
-    pub leases: Vec<WakeLeaseSnapshot>,
+    pub(crate) surface: NodeId,
+    pub(crate) monotonic_ns: u64,
+    pub(crate) demand: WakeDemand,
+    pub(crate) sources: Vec<EffectiveWakeSource>,
+    pub(crate) leases: Vec<WakeLeaseSnapshot>,
 }
 
 impl WakeDiagnostics {
+    /// Root node of the surface whose scheduling state was sampled.
+    pub const fn surface(&self) -> NodeId {
+        self.surface
+    }
+
+    /// Monotonic sample time in nanoseconds.
+    pub const fn monotonic_ns(&self) -> u64 {
+        self.monotonic_ns
+    }
+
+    /// Combined wake requirement presented to the host scheduler.
+    pub const fn demand(&self) -> WakeDemand {
+        self.demand
+    }
+
+    /// Producers contributing to the effective wake requirement.
+    pub fn sources(&self) -> &[EffectiveWakeSource] {
+        &self.sources
+    }
+
+    /// Snapshot of wake leases associated with the surface.
+    pub fn leases(&self) -> &[WakeLeaseSnapshot] {
+        &self.leases
+    }
+
     /// Samples wake demand and its producers at the supplied monotonic time, if available.
     pub fn inspect(tree: &UiTree, surface: NodeId, monotonic_ns: u64) -> Option<Self> {
         let snapshot = tree.surface_wake_snapshot(surface, monotonic_ns)?;

@@ -155,7 +155,7 @@ fn package_root_interfaces(package: &ProjectCompilation, root: &Path) -> RootInt
                 std::str::from_utf8(bytes).ok()?,
                 Some(&Default::default()),
             );
-            relative(&anchor.join(dir).join(manifest?.controls?.catalog))
+            relative(&anchor.join(dir).join(manifest?.controls()?.catalog()))
         })
         .collect();
     for (path, bytes) in inputs {
@@ -568,7 +568,7 @@ impl Project {
         let mut packages = BTreeMap::<&str, EditorPackage<'_>>::new();
         let (root, entry_path) = self.files.source_package(entry).map_or_else(
             || ("editor", format!("src/{}", entry.rel_path())),
-            |(package, path)| (package.name.as_str(), path),
+            |(package, path)| (package.name(), path),
         );
         for uri in self.index.dependencies(entry) {
             let Some(source) = self.index.source(&uri) else {
@@ -576,7 +576,7 @@ impl Project {
             };
             let (name, path) = self.files.source_package(&uri).map_or_else(
                 || ("editor", format!("src/{}", uri.rel_path())),
-                |(package, path)| (package.name.as_str(), path),
+                |(package, path)| (package.name(), path),
             );
             let file = format!("packages/{name}/{path}");
             fs.insert_text(&file, source.text());
@@ -594,11 +594,11 @@ impl Project {
                 let Some((package, path)) = self
                     .files
                     .source_package(&target)
-                    .filter(|(package, _)| package.name == id)
+                    .filter(|(package, _)| package.name() == id)
                 else {
                     continue;
                 };
-                let id = package.name.as_str();
+                let id = package.name();
                 packages.entry(name).or_default().dependencies.insert(id);
                 packages.entry(id).or_default().exports.insert(export, path);
             }

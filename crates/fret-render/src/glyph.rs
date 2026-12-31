@@ -286,6 +286,7 @@ impl GlyphMaskMeta {
 
 /// DirectWrite-derived GPUI calibration coefficients. `Default` is neutral.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct GammaParams {
     /// Display gamma used to choose the calibration coefficients.
     pub gamma: f32,

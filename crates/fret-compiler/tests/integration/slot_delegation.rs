@@ -40,14 +40,14 @@ export component Main() {
     let slot = result.component_contracts["main.fret"]
         .values()
         .flat_map(|component| &component.slots)
-        .find(|slot| slot.name == "editor")
+        .find(|slot| slot.name() == "editor")
         .unwrap();
-    assert_eq!(slot.cardinality, SlotCardinality::ExactOne);
-    assert!(slot.anchored && slot.repeatable && slot.has_fallback && !slot.required);
+    assert_eq!(slot.cardinality(), SlotCardinality::ExactOne);
+    assert!(slot.anchored() && slot.repeatable() && slot.has_fallback() && !slot.required());
     assert_eq!(
-        slot.fields
+        slot.fields()
             .iter()
-            .map(|field| (field.name.as_str(), field.ty.as_str()))
+            .map(|field| (field.name(), field.ty()))
             .collect::<Vec<_>>(),
         [("count", "Int"), ("label", "String")],
     );
@@ -173,10 +173,10 @@ export component Main() {
         let slot = output.component_contracts["main.fret"]
             .values()
             .flat_map(|component| &component.slots)
-            .find(|slot| slot.name == "editor")
+            .find(|slot| slot.name() == "editor")
             .unwrap();
-        assert_eq!(slot.fields[0].ty, "Int");
-        assert!(slot.has_fallback);
+        assert_eq!(slot.fields()[0].ty(), "Int");
+        assert!(slot.has_fallback());
     }
     for bad in [
         source.replace("body(value: v)", "body(unknown: v)"),

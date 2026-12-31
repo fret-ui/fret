@@ -284,8 +284,8 @@ fn compare_effect_frames(scale: f32) {
                 style.border_width = 4.25;
                 let decoration = style.decoration.as_mut().unwrap();
                 decoration.ring_offset = 4.0;
-                decoration.shadows[0].offset = [-5.25, 1.5];
-                decoration.shadows[0].blur = 2.25;
+                *decoration.shadows[0].offset_mut() = [-5.25, 1.5];
+                *decoration.shadows[0].blur_mut() = 2.25;
             }),
             4 => {
                 set_bounds(&mut tree, glass, Rect::new(80.75, 45.25, 91.5, 69.5));
@@ -406,13 +406,13 @@ fn decorated_card(ring_offset: f32) -> NodeStyle {
             decoration.ring_width = 2.0;
             decoration.ring_offset = ring_offset;
             decoration.ring_color = Color::from_srgb8(56, 225, 220, 240);
-            decoration.shadows = [BoxShadow {
-                offset: [3.25, 4.5],
-                blur: 3.75,
-                spread: 0.75,
-                color: Color::from_srgb8(12, 17, 34, 185),
-                inset: false,
-            }]
+            decoration.shadows = [BoxShadow::new(
+                [3.25, 4.5],
+                3.75,
+                0.75,
+                Color::from_srgb8(12, 17, 34, 185),
+                false,
+            )]
             .into_iter()
             .collect();
         }));

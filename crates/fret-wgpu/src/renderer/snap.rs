@@ -216,14 +216,14 @@ pub(super) fn glyph_raster(scale: f32, transform: Matrix, world_space: bool) -> 
     };
     let zoom = planar_affine(transform)
         .and_then(|affine| GlyphRaster::screen(scale, affine))
-        .map_or(1.0, |raster| raster.zoom);
+        .map_or(1.0, |raster| raster.zoom());
     let translation = translation_xy(transform).filter(|_| !world_space && zoom == 1.0);
-    GlyphRaster {
+    GlyphRaster::new(
         scale,
         zoom,
-        offset: translation.map_or([0.0; 2], |offset| offset.map(|value| value * scale)),
-        snap: translation.is_some(),
-    }
+        translation.map_or([0.0; 2], |offset| offset.map(|value| value * scale)),
+        translation.is_some(),
+    )
 }
 
 pub(super) fn glyph_distance(transform: Matrix, world_space: bool) -> GlyphDistance {
@@ -332,9 +332,9 @@ fn glyph_scale_animation_preserves_resting_gpu_raster_size_and_snapping() {
         let placement = glyph_raster(dpr, IDENTITY, false)
             .placement(glyph, 0.0)
             .unwrap();
-        assert_eq!(placement.variant.glyph, glyph.key, "DPR {dpr}");
-        assert_eq!(placement.variant.subpixel_x, subpixel_x, "DPR {dpr}");
-        assert!(!placement.variant.hint_mode, "display size at DPR {dpr}");
+        assert_eq!(placement.variant.glyph(), glyph.key, "DPR {dpr}");
+        assert_eq!(placement.variant.subpixel_x(), subpixel_x, "DPR {dpr}");
+        assert!(!placement.variant.hint_mode(), "display size at DPR {dpr}");
         let bounds = placement.bounds(Rect::new(0.0, 0.0, 1.0, 1.0));
         assert_eq!(bounds.y, (glyph.y * dpr).round() / dpr, "DPR {dpr}");
     }
@@ -411,8 +411,8 @@ fn world_glyph_raster_rejects_invalid_density_and_keeps_fractional_baselines() {
         let placement = glyph_raster(scale, IDENTITY, true)
             .placement(glyph, 0.0)
             .unwrap();
-        assert_eq!(placement.variant.glyph, glyph.key);
-        assert!(!placement.variant.hint_mode);
+        assert_eq!(placement.variant.glyph(), glyph.key);
+        assert!(!placement.variant.hint_mode());
         let bounds = placement.bounds(Rect::new(0.0, 0.0, 1.0, 1.0));
         assert_eq!([bounds.x, bounds.y], [glyph.x, glyph.y]);
     }
@@ -441,13 +441,7 @@ fn glyph_scale_animation_reuses_one_distance_field_per_glyph() {
             x,
             y: 40.0,
         });
-    let source = FontSource {
-        data: font,
-        index: 0,
-        normalized_coords: &[],
-        embolden: false,
-        skew_degrees: None,
-    };
+    let source = FontSource::new(font, 0, &[], false, None);
     let (_, device, queue) = super::noop_device();
     let layout = texture_layout(&device);
     let sampler = TextureSamplerDesc::LINEAR.create(&device);

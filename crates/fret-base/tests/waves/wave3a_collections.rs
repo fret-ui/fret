@@ -306,10 +306,10 @@ fn listbox_shift_range_keeps_its_anchor_when_a_new_selection_is_rejected() {
         &mut scene.tree,
         &mut scene.store,
         rejected,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "locked".into(),
-            message: "Selection is locked".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new(
+            "locked".into(),
+            "Selection is locked".into()
+        )),
     ));
     scene.selection(&["a"]);
 
@@ -357,10 +357,8 @@ fn tree_scene(rows: impl IntoIterator<Item = TreeRow>) -> Scene {
 
 #[test]
 fn tree_selection_follows_preorder_when_model_rows_arrive_out_of_order() {
-    let mut branch = TreeRow::new("branch", "Branch");
-    branch.expanded = true;
-    let mut child = TreeRow::new("child", "Child");
-    child.parent = Some(branch.key.clone());
+    let branch = TreeRow::new("branch", "Branch").with_expanded(true);
+    let child = TreeRow::new("child", "Child").with_parent(Some(branch.key().clone()));
     let mut scene = tree_scene([child, branch, TreeRow::new("peer", "Peer")]);
     let root = scene.control_node();
     assert!(scene.tree.set_focus_in(scene.mount.root(), root));
@@ -431,10 +429,8 @@ fn tree_drag_arms_and_hovers_while_an_unrelated_transfer_is_active() {
 
 #[test]
 fn concurrent_tree_drags_keep_their_own_targets_and_cycle_policy() {
-    let mut branch = TreeRow::new("branch", "Branch");
-    branch.expanded = true;
-    let mut child = TreeRow::new("child", "Child");
-    child.parent = Some(branch.key.clone());
+    let branch = TreeRow::new("branch", "Branch").with_expanded(true);
+    let child = TreeRow::new("child", "Child").with_parent(Some(branch.key().clone()));
     let mut scene = tree_scene([branch, child, TreeRow::new("peer", "Peer")]);
     let target = scene.tree_row("child");
     let branch = scene.tree_row("branch");

@@ -94,24 +94,16 @@ fn wave3c_keeps_independent_uploads_through_geometry_edits_and_growth() {
 fn alternating_draw_lists_keep_distinct_static_paint_rows_resident() {
     let (mut renderer, queue) = setup(wgpu::Limits::default());
     let mut state = renderer.create_pass_state();
-    let gradient = GradientRomTemplate {
-        kind: 0,
-        stop_count: 2,
-        flags: 0,
-        angle_or_from_rad: 0.0,
-        center: [0.5; 2],
-        stops_ink: [PaintInkRef(0); 8],
-        stops_pos: [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    };
-    let image = BgImageRomTemplate {
-        asset_id: ASSET.0,
-        tint: PaintInkRef(0),
-        fit: 0,
-        repeat: 0,
-        sampling: 0,
-        flags: 0,
-        slice_insets: [0.0; 4],
-    };
+    let gradient = GradientRomTemplate::new(
+        0,
+        2,
+        0,
+        0.0,
+        [0.5; 2],
+        [PaintInkRef::new(0); 8],
+        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    );
+    let image = BgImageRomTemplate::new(ASSET.0, PaintInkRef::new(0), 0, 0, 0, 0, [0.0; 4]);
     let extract = |list: &mut DrawList, order: [u32; 2]| {
         list.clear();
         for id in order {

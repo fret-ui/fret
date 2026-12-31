@@ -997,8 +997,8 @@ export component Row() { row { slot control(anchor: true) } }
         let LibrarySymbol::Component { slots, .. } = &api.exports["."]["Row"] else {
             panic!("{api:#?}")
         };
-        assert_eq!(slots["control"].capability_mask, 0);
-        assert_eq!(slots["control"].cardinality, SlotCardinality::ExactOne);
+        assert_eq!(slots["control"].capability_mask(), 0);
+        assert_eq!(slots["control"].cardinality(), SlotCardinality::ExactOne);
     }
 }
 
@@ -1032,13 +1032,18 @@ fn library_snapshot_records_resolved_types_and_reexported_signatures() {
     assert_eq!(events["choose"][1].ty, "Bool");
     assert_eq!(parts["surface"], root_capability_mask.unwrap());
     let control = &slots["control"];
-    assert!(control.anchored && control.has_fallback && !control.required && !control.repeatable);
-    assert_eq!(control.cardinality, SlotCardinality::ExactOne);
+    assert!(
+        control.anchored()
+            && control.has_fallback()
+            && !control.required()
+            && !control.repeatable()
+    );
+    assert_eq!(control.cardinality(), SlotCardinality::ExactOne);
     assert_eq!(
         control
-            .fields
+            .fields()
             .iter()
-            .map(|field| (field.name.as_str(), field.ty.as_str()))
+            .map(|field| (field.name(), field.ty()))
             .collect::<Vec<_>>(),
         [("label", "String"), ("reason", "String")]
     );
@@ -1051,7 +1056,7 @@ fn library_snapshot_records_resolved_types_and_reexported_signatures() {
         panic!("{snapshot:?}");
     };
     assert_eq!(*type_parameters, 1);
-    assert_eq!(slots["payload"].fields[0].ty, "#0");
+    assert_eq!(slots["payload"].fields()[0].ty(), "#0");
     for name in ["Data", "Tone", "Palette", "dark", "Face"] {
         assert!(snapshot.exports["./data"].contains_key(name));
     }

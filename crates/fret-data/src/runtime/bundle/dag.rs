@@ -122,7 +122,7 @@ impl DagTable {
             .as_chunks::<DESC_WIDTH>()
             .0;
         let index = descriptors.partition_point(|raw| {
-            SafeBytes(raw)
+            SafeBytes::new(raw)
                 .u32_le(12)
                 .is_some_and(|base| base <= constant)
         });
@@ -205,7 +205,9 @@ impl DagTable {
             return None;
         }
         let offset = id.checked_mul(DESC_WIDTH)?.checked_add(HEADER_WIDTH)?;
-        SafeBytes(bytes).slice(offset, DESC_WIDTH).map(SafeBytes)
+        SafeBytes::new(bytes)
+            .slice(offset, DESC_WIDTH)
+            .map(SafeBytes::new)
     }
 
     pub(super) fn get<'a>(
@@ -224,7 +226,7 @@ impl DagTable {
             return None;
         }
         Some(Dag {
-            ops: SafeBytes(bytes).slice(offset, len)?,
+            ops: SafeBytes::new(bytes).slice(offset, len)?,
             reg_types: self.reg_types.get(start..start.checked_add(count)?)?,
             const_base: desc.u32_le(12)?,
             result_ty: desc.u16_le(6)?,
@@ -262,12 +264,7 @@ impl Verification<'_> {
         };
         let register_types = verify_single_flat_expr_dag(
             dag.ops,
-            DagVerification {
-                role: self.role,
-                owner_kind: dag.kind,
-                allow_mod_hdr_headroom: self.allow_mod_hdr,
-                expected_result_ty_id: dag.result_ty,
-            },
+            DagVerification::new(self.role, dag.kind, self.allow_mod_hdr, dag.result_ty),
             types,
             |opcode, a, b| match opcode {
                 OP_CONST_SCALAR | OP_CONST_COLOR => constant_ty(a, opcode == OP_CONST_COLOR),

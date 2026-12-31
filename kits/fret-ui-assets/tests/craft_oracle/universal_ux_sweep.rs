@@ -492,10 +492,10 @@ fn apply_story_output(ui: &mut FretTester, story: &Story<'_>, output: Output) {
                     Err(err) => {
                         let _ = ui.acknowledge_base_write(
                             &action,
-                            WriteOutcome::Rejected(WriteRejection {
-                                code: "projection_rejected".into(),
-                                message: err.to_string().into(),
-                            }),
+                            WriteOutcome::Rejected(WriteRejection::new(
+                                "projection_rejected".into(),
+                                err.to_string().into(),
+                            )),
                         );
                     }
                 }

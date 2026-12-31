@@ -62,46 +62,163 @@ pub struct HostBusHeader {
 /// Table 1 (`32 B`): Host `extern` slot descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExternSlotDesc {
+    pub(crate) key_hash: u64,
+    pub(crate) type_layout_hash: u64,
+    pub(crate) slot_id: u32,
+    pub(crate) byte_size: u32,
+    pub(crate) byte_align: u16,
+    pub(crate) flags: u16,
+}
+
+impl ExternSlotDesc {
+    /// Describes the layout and access flags of a host slot.
+    pub const fn new(
+        key_hash: u64,
+        type_layout_hash: u64,
+        slot_id: u32,
+        byte_size: u32,
+        byte_align: u16,
+        flags: u16,
+    ) -> Self {
+        Self {
+            key_hash,
+            type_layout_hash,
+            slot_id,
+            byte_size,
+            byte_align,
+            flags,
+        }
+    }
+
     /// Hash of the external data key.
-    pub key_hash: u64,
+    pub const fn key_hash(&self) -> u64 {
+        self.key_hash
+    }
+
     /// Fingerprint of the slot’s value layout.
-    pub type_layout_hash: u64,
+    pub const fn type_layout_hash(&self) -> u64 {
+        self.type_layout_hash
+    }
+
     /// Host data slot identifier.
-    pub slot_id: u32,
+    pub const fn slot_id(&self) -> u32 {
+        self.slot_id
+    }
+
     /// Storage required by the slot in bytes.
-    pub byte_size: u32,
+    pub const fn byte_size(&self) -> u32 {
+        self.byte_size
+    }
+
     /// Required power-of-two alignment in bytes.
-    pub byte_align: u16,
+    pub const fn byte_align(&self) -> u16 {
+        self.byte_align
+    }
+
     /// Access flags, with exported tables restricted to read-only access.
-    pub flags: u16,
+    pub const fn flags(&self) -> u16 {
+        self.flags
+    }
 }
 
 /// Table 2 (`32 B`): Host `action` dispatch descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActionDesc {
+    pub(crate) key_hash: u64,
+    pub(crate) payload_layout_hash: u64,
+    pub(crate) action_id: u32,
+    pub(crate) payload_byte_size: u32,
+    pub(crate) flags: u32,
+}
+
+impl ActionDesc {
+    /// Describes an action and its payload layout on the host bus.
+    pub const fn new(
+        key_hash: u64,
+        payload_layout_hash: u64,
+        action_id: u32,
+        payload_byte_size: u32,
+        flags: u32,
+    ) -> Self {
+        Self {
+            key_hash,
+            payload_layout_hash,
+            action_id,
+            payload_byte_size,
+            flags,
+        }
+    }
+
     /// Hash of the action’s host key.
-    pub key_hash: u64,
+    pub const fn key_hash(&self) -> u64 {
+        self.key_hash
+    }
+
     /// Fingerprint of the action argument layout.
-    pub payload_layout_hash: u64,
+    pub const fn payload_layout_hash(&self) -> u64 {
+        self.payload_layout_hash
+    }
+
     /// Dispatch identifier for this host action.
-    pub action_id: u32,
+    pub const fn action_id(&self) -> u32 {
+        self.action_id
+    }
+
     /// Encoded argument size in bytes.
-    pub payload_byte_size: u32,
+    pub const fn payload_byte_size(&self) -> u32 {
+        self.payload_byte_size
+    }
+
     /// Reserved by ABI v1 and required to be zero.
-    pub flags: u32,
+    pub const fn flags(&self) -> u32 {
+        self.flags
+    }
 }
 
 /// Table 3 (`32 B`): Headless controller wrapper descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlWrapDesc {
+    pub(crate) controller_tag_hash: u64,
+    pub(crate) protocol_hash: u64,
+    pub(crate) tag_id: u32,
+    pub(crate) flags: u32,
+}
+
+impl ControlWrapDesc {
+    /// Identifies a controller tag and its expected protocol.
+    pub const fn new(
+        controller_tag_hash: u64,
+        protocol_hash: u64,
+        tag_id: u32,
+        flags: u32,
+    ) -> Self {
+        Self {
+            controller_tag_hash,
+            protocol_hash,
+            tag_id,
+            flags,
+        }
+    }
+
     /// Hash of the wrapped controller’s nominal tag.
-    pub controller_tag_hash: u64,
+    pub const fn controller_tag_hash(&self) -> u64 {
+        self.controller_tag_hash
+    }
+
     /// Fingerprint of the controller protocol.
-    pub protocol_hash: u64,
+    pub const fn protocol_hash(&self) -> u64 {
+        self.protocol_hash
+    }
+
     /// Numeric tag used to resolve the controller.
-    pub tag_id: u32,
+    pub const fn tag_id(&self) -> u32 {
+        self.tag_id
+    }
+
     /// Reserved by ABI v1 and required to be zero.
-    pub flags: u32,
+    pub const fn flags(&self) -> u32 {
+        self.flags
+    }
 }
 
 /// Table 4 (`32 B`): Custom material UBO layout descriptor (`<= 64 B`, 16 B aligned).
@@ -120,18 +237,79 @@ pub struct MaterialParamLayout {
 /// Table 5 (`32 B`): Root entry component parameter/event/out port descriptor (`§3.5`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntryPortDesc {
+    pub(crate) comp_name_hash: u64,
+    pub(crate) port_name_hash: u64,
+    pub(crate) type_layout_hash: u64,
+    pub(crate) port_kind: EntryPortKind,
+    pub(crate) flags: u8,
+    pub(crate) port_id: u16,
+}
+
+impl EntryPortDesc {
+    /// Assigns the hashes and table index resolved by the host bus encoder.
+    #[must_use]
+    pub const fn with_identity(
+        self,
+        comp_name_hash: u64,
+        port_name_hash: u64,
+        port_id: u16,
+    ) -> Self {
+        Self {
+            comp_name_hash,
+            port_name_hash,
+            port_id,
+            ..self
+        }
+    }
+
+    /// Describes a typed port on a component entry.
+    pub const fn new(
+        comp_name_hash: u64,
+        port_name_hash: u64,
+        type_layout_hash: u64,
+        port_kind: EntryPortKind,
+        flags: u8,
+        port_id: u16,
+    ) -> Self {
+        Self {
+            comp_name_hash,
+            port_name_hash,
+            type_layout_hash,
+            port_kind,
+            flags,
+            port_id,
+        }
+    }
+
     /// Hash of the owning entry component name.
-    pub comp_name_hash: u64,
+    pub const fn comp_name_hash(&self) -> u64 {
+        self.comp_name_hash
+    }
+
     /// Hash of the port name within its component.
-    pub port_name_hash: u64,
+    pub const fn port_name_hash(&self) -> u64 {
+        self.port_name_hash
+    }
+
     /// Fingerprint of the port value or payload layout.
-    pub type_layout_hash: u64,
+    pub const fn type_layout_hash(&self) -> u64 {
+        self.type_layout_hash
+    }
+
     /// Distinguishes parameters, events and outputs.
-    pub port_kind: EntryPortKind,
+    pub const fn port_kind(&self) -> EntryPortKind {
+        self.port_kind
+    }
+
     /// Required and inout bits, with inout restricted to parameters.
-    pub flags: u8,
+    pub const fn flags(&self) -> u8 {
+        self.flags
+    }
+
     /// Numeric port identifier on the entry component.
-    pub port_id: u16,
+    pub const fn port_id(&self) -> u16 {
+        self.port_id
+    }
 }
 
 /// Zero-copy verified view over the 5 descriptor tables in `0x0A HostBusBindings`.

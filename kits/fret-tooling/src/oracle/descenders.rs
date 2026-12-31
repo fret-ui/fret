@@ -73,7 +73,7 @@ pub fn inspect_glyph_descenders(
             else {
                 continue;
             };
-            let ink = placement.bounds(bitmap.bounds);
+            let ink = placement.bounds(bitmap.bounds());
             if !run.reaches_clip(ink) {
                 continue;
             }

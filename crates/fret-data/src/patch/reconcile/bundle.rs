@@ -43,7 +43,7 @@ impl CompiledModule {
         let mut actions = bundle.actions();
         for action in &mut actions {
             action.name = names
-                .get(&action.descriptor.key_hash)
+                .get(&action.descriptor.key_hash())
                 .copied()
                 .or(action.name);
             if let Some(name) = action.name {
@@ -117,7 +117,7 @@ impl CompiledModule {
             .and_then(|compilation| compilation.host_types.nominal.get(&base))
         {
             return Some(HostTypeView {
-                nominal: Some((&ty.name, &ty.members)),
+                nominal: Some((ty.name(), ty.members())),
                 ..view
             });
         }
@@ -260,13 +260,13 @@ impl MountedBundle {
         self.entry_ports()
             .iter()
             .copied()
-            .find(|port| port.port_name_hash == hash && port.port_kind == kind)
+            .find(|port| port.port_name_hash() == hash && port.port_kind() == kind)
     }
 
     /// Reads the last projected value of a named entry output.
     pub fn named_output(&self, name: &str) -> Option<&UiValue> {
         let port = self.entry_port(name, EntryPortKind::Out)?;
-        self.output(port.port_id)
+        self.output(port.port_id())
     }
 }
 
@@ -287,12 +287,13 @@ pub(super) fn with_options<T>(
             continue;
         };
         let hash = fret_loader::blake3_64(name.as_bytes());
-        let Some(descriptor) = (0..bus.header.extern_count as usize)
-            .find_map(|index| bus.extern_slot(index).filter(|desc| desc.key_hash == hash))
-        else {
+        let Some(descriptor) = (0..bus.header.extern_count as usize).find_map(|index| {
+            bus.extern_slot(index)
+                .filter(|desc| desc.key_hash() == hash)
+        }) else {
             continue;
         };
-        let read_only = descriptor.flags & fret_loader::EXTERN_FLAG_READONLY != 0;
+        let read_only = descriptor.flags() & fret_loader::EXTERN_FLAG_READONLY != 0;
         if let Some(sandbox) = program.sandbox.as_ref()
             && sandbox
                 .access(
@@ -324,11 +325,11 @@ pub(super) fn with_options<T>(
                 .as_ref()
                 .into_iter()
                 .flat_map(|compiled| &compiled.host_types.nominal)
-                .filter(|(_, ty)| ty.kind == NominalTypeKind::Struct)
+                .filter(|(_, ty)| ty.kind() == NominalTypeKind::Struct)
                 .map(|(&id, ty)| {
                     (
                         id,
-                        ty.members.iter().map(|(name, _)| name.as_str()).collect(),
+                        ty.members().iter().map(|(name, _)| name.as_str()).collect(),
                     )
                 }),
         )

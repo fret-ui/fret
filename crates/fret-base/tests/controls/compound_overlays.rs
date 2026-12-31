@@ -1338,10 +1338,7 @@ export component Main() {
         &mut tree,
         &mut store,
         close_key,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Stay open".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new("veto".into(), "Stay open".into())),
     ));
     flush_all(&mut base, &mut tree, &mut store, &mut mounted);
     assert!(base.overlay_state(&tree, dlg).unwrap().presented);
@@ -1799,10 +1796,7 @@ export component Main() {
         &mut tree,
         &mut store,
         key,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Stay open".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new("veto".into(), "Stay open".into())),
     ));
     flush_all(&mut base, &mut tree, &mut store, &mut mounted);
     assert!(base.overlay_state(&tree, dlg).unwrap().presented);

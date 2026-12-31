@@ -956,7 +956,7 @@ fn underlying(lane: MotionProperty, style: &NodeStyle, transform: Transform2d) -
         let shadow = style
             .decoration
             .as_ref()
-            .and_then(|paint| paint.shadows.iter().find(|shadow| shadow.inset == inset))
+            .and_then(|paint| paint.shadows.iter().find(|shadow| shadow.inset() == inset))
             .copied()
             .unwrap_or_default();
         return shadow_sample(lane, shadow);
@@ -994,7 +994,7 @@ fn sample(
     if let Some(inset) = shadow_inset(lane) {
         let shadow = paint::box_shadows(value, units, mod_blur_limit)
             .into_iter()
-            .find(|shadow| shadow.inset == inset)
+            .find(|shadow| shadow.inset() == inset)
             .unwrap_or_default();
         return Some(shadow_sample(lane, shadow));
     }
@@ -1151,11 +1151,11 @@ fn shadow_inset(lane: MotionProperty) -> Option<bool> {
 fn shadow_sample(lane: MotionProperty, shadow: BoxShadow) -> UiValue {
     use MotionProperty as P;
     let value = match lane {
-        P::ShadowOffsetX | P::InsetShadowOffsetX => shadow.offset[0],
-        P::ShadowOffsetY | P::InsetShadowOffsetY => shadow.offset[1],
-        P::ShadowBlur | P::InsetShadowBlur => shadow.blur,
-        P::ShadowSpread | P::InsetShadowSpread => shadow.spread,
-        P::ShadowColor | P::InsetShadowColor => return UiValue::Color(shadow.color),
+        P::ShadowOffsetX | P::InsetShadowOffsetX => shadow.offset()[0],
+        P::ShadowOffsetY | P::InsetShadowOffsetY => shadow.offset()[1],
+        P::ShadowBlur | P::InsetShadowBlur => shadow.blur(),
+        P::ShadowSpread | P::InsetShadowSpread => shadow.spread(),
+        P::ShadowColor | P::InsetShadowColor => return UiValue::Color(shadow.color()),
         _ => return UiValue::Null,
     };
     UiValue::F64(f64::from(value))

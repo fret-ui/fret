@@ -699,7 +699,7 @@ impl FretBundle {
         take(&mut bytes, assets.asset_count as usize, 32)?;
         take(&mut bytes, assets.font_count as usize, 16)?;
         for index in 0..=id {
-            let header = SafeBytes(take(&mut bytes, 1, 12)?);
+            let header = SafeBytes::new(take(&mut bytes, 1, 12)?);
             let family_str_id = header.u32_le(0)?;
             let files = header.u32_le(4)? as usize;
             let fallbacks = header.u32_le(8)? as usize;
@@ -762,7 +762,7 @@ impl FretBundle {
         take(&mut bytes, assets.asset_count as usize, 32)?;
         let table = take(&mut bytes, assets.font_count as usize, 16)?;
         let offset = (id as usize).checked_mul(16)?;
-        let row = SafeBytes(table.get(offset..offset.checked_add(16)?)?);
+        let row = SafeBytes::new(table.get(offset..offset.checked_add(16)?)?);
         Some([
             row.f32_le(0)?,
             row.f32_le(4)?,
@@ -778,14 +778,14 @@ impl FretBundle {
 
     pub(super) fn solid_ink(&self, id: u32) -> Option<[f32; 4]> {
         let mut bytes = self.section(SectionKind::InkAndGradient)?;
-        let header = SafeBytes(take(&mut bytes, 1, 16)?);
+        let header = SafeBytes::new(take(&mut bytes, 1, 16)?);
         let inks = header.u32_le(0)?;
         if id >= inks {
             return None;
         }
         let table = take(&mut bytes, inks as usize, 16)?;
         let offset = usize::try_from(id).ok()?.checked_mul(16)?;
-        let row = SafeBytes(table.get(offset..offset + 16)?);
+        let row = SafeBytes::new(table.get(offset..offset + 16)?);
         Some([
             row.f32_le(0)?,
             row.f32_le(4)?,
@@ -796,7 +796,7 @@ impl FretBundle {
 
     pub(super) fn gradient_first_ink(&self, id: u32) -> Option<[f32; 4]> {
         let mut bytes = self.section(SectionKind::InkAndGradient)?;
-        let header = SafeBytes(take(&mut bytes, 1, 16)?);
+        let header = SafeBytes::new(take(&mut bytes, 1, 16)?);
         let inks = header.u32_le(0)?;
         let gradients = header.u32_le(4)?;
         if id >= gradients {
@@ -811,13 +811,14 @@ impl FretBundle {
         let offset = usize::try_from(id)
             .ok()?
             .checked_mul(fret_loader::GRADIENT_TEMPLATE_LEN)?;
-        let gradient = SafeBytes(table.get(offset..offset + fret_loader::GRADIENT_TEMPLATE_LEN)?);
+        let gradient =
+            SafeBytes::new(table.get(offset..offset + fret_loader::GRADIENT_TEMPLATE_LEN)?);
         self.solid_ink(gradient.u32_le(16)?)
     }
 
     pub(super) fn bg_image_template(&self, id: u32) -> Option<fret_loader::BgImageTemplateDesc> {
         let mut bytes = self.section(SectionKind::InkAndGradient)?;
-        let header = SafeBytes(take(&mut bytes, 1, 16)?);
+        let header = SafeBytes::new(take(&mut bytes, 1, 16)?);
         let inks = header.u32_le(0)?;
         let gradients = header.u32_le(4)?;
         let images = header.u32_le(8)?;
@@ -1016,32 +1017,32 @@ fn verify_bus(bytes: &[u8], count: u32) -> Result<VerifiedHostBusBindings<'_>, L
             let key = match table {
                 0 => {
                     let record = view.extern_slot(index).ok_or(INVALID)?;
-                    if record.slot_id != id {
+                    if record.slot_id() != id {
                         return Err(INVALID);
                     }
-                    (record.key_hash, 0)
+                    (record.key_hash(), 0)
                 }
                 1 => {
                     let record = view.action(index).ok_or(INVALID)?;
-                    if record.action_id != id {
+                    if record.action_id() != id {
                         return Err(INVALID);
                     }
-                    (record.key_hash, 0)
+                    (record.key_hash(), 0)
                 }
                 2 => {
                     let record = view.control_wrap(index).ok_or(INVALID)?;
-                    if record.tag_id != id {
+                    if record.tag_id() != id {
                         return Err(INVALID);
                     }
-                    (record.controller_tag_hash, 0)
+                    (record.controller_tag_hash(), 0)
                 }
                 3 => (view.material(index).ok_or(INVALID)?.material_name_hash, 0),
                 _ => {
                     let record = view.entry_port(index).ok_or(INVALID)?;
-                    if u32::from(record.port_id) != id {
+                    if u32::from(record.port_id()) != id {
                         return Err(INVALID);
                     }
-                    (record.comp_name_hash, record.port_name_hash)
+                    (record.comp_name_hash(), record.port_name_hash())
                 }
             };
             keys.push(key);
@@ -1103,7 +1104,7 @@ impl FretBundle {
             let files: BTreeMap<_, _> = output
                 .emit_sources
                 .iter()
-                .map(|source| source.path.as_str())
+                .map(|source| source.path())
                 .chain(
                     output
                         .node_sources
@@ -1118,10 +1119,10 @@ impl FretBundle {
                 .emit_sources
                 .iter()
                 .filter_map(|source| {
-                    let (start, end) = source.span;
-                    let file_id = *files.get(source.path.as_str())?;
+                    let (start, end) = source.span();
+                    let file_id = *files.get(source.path())?;
                     Some((
-                        source.dag,
+                        source.dag(),
                         crate::blueprint::source_span(
                             file_id,
                             start as usize,

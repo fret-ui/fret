@@ -137,16 +137,55 @@ pub enum RouteKind {
 /// Fixed-size routing metadata supplied by the host at its dispatch or action boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RouteTrace {
+    pub(crate) surface: SurfaceOrigin,
+    pub(crate) target: Option<NodeId>,
+    pub(crate) seat: SeatId,
+    pub(crate) kind: RouteKind,
+    pub(crate) consumed: bool,
+}
+
+impl RouteTrace {
+    /// Records the outcome of routing an event on a surface.
+    pub const fn new(
+        surface: SurfaceOrigin,
+        target: Option<NodeId>,
+        seat: SeatId,
+        kind: RouteKind,
+        consumed: bool,
+    ) -> Self {
+        Self {
+            surface,
+            target,
+            seat,
+            kind,
+            consumed,
+        }
+    }
+
     /// Surface that dispatched the event.
-    pub surface: SurfaceOrigin,
+    pub const fn surface(&self) -> SurfaceOrigin {
+        self.surface
+    }
+
     /// Selected target if the route has one.
-    pub target: Option<NodeId>,
+    pub const fn target(&self) -> Option<NodeId> {
+        self.target
+    }
+
     /// Seat from which the event originated.
-    pub seat: SeatId,
+    pub const fn seat(&self) -> SeatId {
+        self.seat
+    }
+
     /// Dispatch stage that supplied the observation.
-    pub kind: RouteKind,
+    pub const fn kind(&self) -> RouteKind {
+        self.kind
+    }
+
     /// Whether dispatch consumed the event.
-    pub consumed: bool,
+    pub const fn consumed(&self) -> bool {
+        self.consumed
+    }
 }
 
 /// An event observation contains identities and enum metadata only.

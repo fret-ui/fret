@@ -255,7 +255,7 @@ PropertyInspector(
         selection
             .shadows
             .iter()
-            .any(|shadow| shadow.inset && shadow.spread > 0.0)
+            .any(|shadow| shadow.inset() && shadow.spread() > 0.0)
     );
     assert!(both.border_color.a > 0.0);
     press(&mut ui, KeyCode::Arrow(NavDirection::Down));

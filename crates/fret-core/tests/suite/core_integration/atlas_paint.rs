@@ -267,20 +267,10 @@ fn rotated_trim_uses_original_fit_and_mirrors_uv_and_caps_in_the_packed_axis() {
         ..Default::default()
     };
     tree.node_mut(sprite).unwrap().set_corners(corners).unwrap();
-    let slices = NineSliceStyle {
-        horizontal_stretch: AxisStretchMode::TileFit,
-        ..Default::default()
-    };
+    let slices = NineSliceStyle::default().with_horizontal_stretch(AxisStretchMode::TileFit);
     tree.set_nine_slice_style(sprite, slices).unwrap();
-    tree.set_sprite_radial_fill(
-        sprite,
-        Some(SpriteRadialFill {
-            amount: 0.25,
-            start_angle: 0.0,
-            clockwise: true,
-        }),
-    )
-    .unwrap();
+    tree.set_sprite_radial_fill(sprite, Some(SpriteRadialFill::new(0.25, 0.0, true)))
+        .unwrap();
     frame.extract(&tree, sprite);
     let [
         DrawCmd::PushClip(ClipShape::Box(clip)),
@@ -315,7 +305,7 @@ fn rotated_trim_uses_original_fit_and_mirrors_uv_and_caps_in_the_packed_axis() {
         AxisStretchMode::Stretch
     );
     assert_eq!(
-        paint.radial_fill.unwrap().start_angle,
+        paint.radial_fill.unwrap().start_angle(),
         std::f32::consts::FRAC_PI_2
     );
     let uv_at = |point| tree.sprite_point_to_uv(sprite, point, [32.0, 16.0], None);

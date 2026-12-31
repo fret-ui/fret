@@ -64,27 +64,27 @@ pub(crate) fn encode(bus: &HostBus) -> Result<(Section, [u8; 16]), LoadError> {
     for (index, (name, slot)) in bus.externs.iter().enumerate() {
         let id = u32::try_from(index).map_err(|_| InvalidHeaderOrDigest)?;
         bytes.extend_from_slice(&blake3_64(name.as_bytes()).to_le_bytes());
-        bytes.extend_from_slice(&slot.type_layout_hash.to_le_bytes());
+        bytes.extend_from_slice(&slot.type_layout_hash().to_le_bytes());
         bytes.extend_from_slice(&id.to_le_bytes());
-        bytes.extend_from_slice(&slot.byte_size.to_le_bytes());
-        bytes.extend_from_slice(&slot.byte_align.to_le_bytes());
-        bytes.extend_from_slice(&slot.flags.to_le_bytes());
+        bytes.extend_from_slice(&slot.byte_size().to_le_bytes());
+        bytes.extend_from_slice(&slot.byte_align().to_le_bytes());
+        bytes.extend_from_slice(&slot.flags().to_le_bytes());
         bytes.extend_from_slice(&[0; 4]);
     }
     for (index, (name, action)) in bus.actions.iter().enumerate() {
         let id = u32::try_from(index).map_err(|_| InvalidHeaderOrDigest)?;
         bytes.extend_from_slice(&blake3_64(name.as_bytes()).to_le_bytes());
-        bytes.extend_from_slice(&action.payload_layout_hash.to_le_bytes());
+        bytes.extend_from_slice(&action.payload_layout_hash().to_le_bytes());
         bytes.extend_from_slice(&id.to_le_bytes());
-        bytes.extend_from_slice(&action.payload_byte_size.to_le_bytes());
-        bytes.extend_from_slice(&action.flags.to_le_bytes());
+        bytes.extend_from_slice(&action.payload_byte_size().to_le_bytes());
+        bytes.extend_from_slice(&action.flags().to_le_bytes());
         bytes.extend_from_slice(&[0; 4]);
     }
     let mut control_id = 0u32;
     for (tag, wraps) in &bus.control_wraps {
         // Keep the controller name addressable, favoring the more capable contract
         // when multiple components share a controller name.
-        let Some((primary, wrap)) = wraps.iter().max_by_key(|(_, wrap)| wrap.flags) else {
+        let Some((primary, wrap)) = wraps.iter().max_by_key(|(_, wrap)| wrap.flags()) else {
             continue;
         };
         let others =
@@ -99,9 +99,9 @@ pub(crate) fn encode(bus: &HostBus) -> Result<(Section, [u8; 16]), LoadError> {
                 });
         for (key, wrap) in std::iter::once((blake3_64(tag.as_bytes()), wrap)).chain(others) {
             bytes.extend_from_slice(&key.to_le_bytes());
-            bytes.extend_from_slice(&wrap.protocol_hash.to_le_bytes());
+            bytes.extend_from_slice(&wrap.protocol_hash().to_le_bytes());
             bytes.extend_from_slice(&control_id.to_le_bytes());
-            bytes.extend_from_slice(&wrap.flags.to_le_bytes());
+            bytes.extend_from_slice(&wrap.flags().to_le_bytes());
             bytes.extend_from_slice(&[0; 8]);
             control_id = control_id.checked_add(1).ok_or(InvalidHeaderOrDigest)?;
         }
@@ -117,8 +117,8 @@ pub(crate) fn encode(bus: &HostBus) -> Result<(Section, [u8; 16]), LoadError> {
         let id = u16::try_from(index).map_err(|_| InvalidHeaderOrDigest)?;
         bytes.extend_from_slice(&blake3_64(component.as_bytes()).to_le_bytes());
         bytes.extend_from_slice(&blake3_64(name.as_bytes()).to_le_bytes());
-        bytes.extend_from_slice(&port.type_layout_hash.to_le_bytes());
-        bytes.extend_from_slice(&[port.port_kind as u8, port.flags]);
+        bytes.extend_from_slice(&port.type_layout_hash().to_le_bytes());
+        bytes.extend_from_slice(&[port.port_kind() as u8, port.flags()]);
         bytes.extend_from_slice(&id.to_le_bytes());
         bytes.extend_from_slice(&[0; 4]);
     }
@@ -143,14 +143,7 @@ mod tests {
 
     #[test]
     fn entry_ports_use_component_then_port_name_order_for_dense_ids() -> Result<(), LoadError> {
-        let port = EntryPortDesc {
-            comp_name_hash: 0,
-            port_name_hash: 0,
-            type_layout_hash: 47,
-            port_kind: EntryPortKind::Out,
-            flags: 0,
-            port_id: 99,
-        };
+        let port = EntryPortDesc::new(0, 0, 47, EntryPortKind::Out, 0, 99);
         let mut bus = HostBus::default();
         bus.entry_ports.extend([
             (("Z".into(), "a".into()), port),
@@ -165,12 +158,11 @@ mod tests {
         {
             assert_eq!(
                 parsed.entry_port(id),
-                Some(EntryPortDesc {
-                    comp_name_hash: blake3_64(component.as_bytes()),
-                    port_name_hash: blake3_64(name.as_bytes()),
-                    port_id: u16::try_from(id).map_err(|_| InvalidHeaderOrDigest)?,
-                    ..port
-                })
+                Some(port.with_identity(
+                    blake3_64(component.as_bytes()),
+                    blake3_64(name.as_bytes()),
+                    u16::try_from(id).map_err(|_| InvalidHeaderOrDigest)?
+                ))
             );
         }
         Ok(())

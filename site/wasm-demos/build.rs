@@ -381,10 +381,10 @@ entry = "src/main.fret"
         .host_types
         .nominal
         .iter()
-        .filter(|(_, ty)| ty.kind == fret_loader::NominalTypeKind::Struct)
+        .filter(|(_, ty)| ty.kind() == fret_loader::NominalTypeKind::Struct)
         .map(|(id, ty)| {
             let fields = ty
-                .members
+                .members()
                 .iter()
                 .map(|(field, _)| field)
                 .collect::<Vec<_>>();

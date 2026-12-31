@@ -14,7 +14,19 @@ pub(super) const ARABIC_OVERFLOW: &str = "هذا نص عربي طويل لاخت
 
 /// A copyable encoding of all Chaos Bench switches and the latency in frames.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct ChaosSeed(pub u64);
+pub struct ChaosSeed(pub(crate) u64);
+
+impl ChaosSeed {
+    /// Restores a seed from its encoded switches and latency.
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// Encoded switches and latency for replay.
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+}
 
 impl fmt::Display for ChaosSeed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -70,6 +82,7 @@ impl ChaosGlyphs {
 
 /// Repeatable faults for a hostless preview. The default accepts writes in the same frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ChaosBench {
     /// Inject zero-valued numeric fixtures into the preview.
     pub zero_numbers: bool,
@@ -88,19 +101,27 @@ pub struct ChaosBench {
 impl ChaosBench {
     /// Reproduce this configuration in a fresh preview with the same inputs and frame samples.
     pub fn seed(self) -> ChaosSeed {
-        let glyphs = match self.glyphs {
+        let Self {
+            zero_numbers,
+            arabic_rtl,
+            glyphs,
+            elevated_hdr,
+            reject_writes,
+            latency_frames,
+        } = self;
+        let glyphs = match glyphs {
             None => 0,
             Some(ChaosGlyphs::Keyboard) => 1,
             Some(ChaosGlyphs::Ps5) => 2,
             Some(ChaosGlyphs::Xbox) => 3,
         };
         ChaosSeed(
-            u64::from(self.zero_numbers)
-                | u64::from(self.arabic_rtl) << 1
-                | u64::from(self.elevated_hdr) << 2
-                | u64::from(self.reject_writes) << 3
+            u64::from(zero_numbers)
+                | u64::from(arabic_rtl) << 1
+                | u64::from(elevated_hdr) << 2
+                | u64::from(reject_writes) << 3
                 | glyphs << 4
-                | u64::from(self.latency_frames) << 6,
+                | u64::from(latency_frames) << 6,
         )
     }
 

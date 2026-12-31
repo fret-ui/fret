@@ -33,11 +33,7 @@ fn copies_post_phase_b_geometry_into_the_isolated_pass() {
     let rect = Rect::new(7., 15., 24., 12.);
     let mut snapshot = InspectorSnapshot::new(1, viewport);
     snapshot.record_damage(DamageRegion::FULL);
-    snapshot.record_batches([BatchTrace {
-        rect,
-        instance_start: 41,
-        reason: BatchBreakReason::OverlapOrder,
-    }]);
+    snapshot.record_batches([BatchTrace::new(rect, 41, BatchBreakReason::OverlapOrder)]);
     let mut draw = DrawList::new();
     draw.push_transform(Affine2d::translation([10., 3.]).matrix());
     draw.push(DrawCmd::PushLayer {
@@ -61,26 +57,26 @@ fn copies_post_phase_b_geometry_into_the_isolated_pass() {
     let marks = session.overlay_primitives().to_vec();
     assert_eq!(marks.len(), 6);
     assert_eq!(
-        (marks[0].kind, marks[0].bounds),
+        (marks[0].kind(), marks[0].bounds()),
         (FrameOverlayKind::Damage, viewport)
     );
     assert_eq!(
-        marks[1].kind,
+        marks[1].kind(),
         FrameOverlayKind::BatchBreak {
             reason: BatchBreakReason::OverlapOrder,
             instance_start: 41
         }
     );
-    assert_eq!(marks[2].bounds, Rect::new(17., 18., 24., 12.));
+    assert_eq!(marks[2].bounds(), Rect::new(17., 18., 24., 12.));
     assert_eq!(
-        marks[3].kind,
+        marks[3].kind(),
         FrameOverlayKind::Container(ContainerAxisProof::Inline)
     );
-    assert_eq!(marks[4].kind, FrameOverlayKind::NodeBytes(528));
-    assert_eq!(marks[5].bounds, Rect::new(7., 15., 16., 12.));
+    assert_eq!(marks[4].kind(), FrameOverlayKind::NodeBytes(528));
+    assert_eq!(marks[5].bounds(), Rect::new(7., 15., 16., 12.));
     let pass = session.render(1.0);
-    assert_eq!(pass.frame, Some(1));
-    assert!(!pass.geometry.commands().is_empty());
+    assert_eq!(pass.frame(), Some(1));
+    assert!(!pass.geometry().commands().is_empty());
     assert_eq!(
         draw.commands().len(),
         4,
@@ -102,27 +98,27 @@ fn loads_the_portable_panel_and_keeps_rollback_visible_until_a_successful_reload
         parse_blueprint("@fret(1)\nexport component Main() { frame(w: \"wide\") }").unwrap_err();
     session.record_rollback(&error.to_string());
     assert!(
-        session.render(1.0).geometry.commands().is_empty(),
+        session.render(1.0).geometry().commands().is_empty(),
         "no frame geometry is available yet"
     );
     assert!(session.publish(InspectorSnapshot::new(25, viewport)));
     let pass = session.render(1.0);
-    let banner = pass.rollback.unwrap();
-    assert_eq!(banner.message, error.to_string());
-    assert_eq!(banner.bounds.y, viewport.y);
+    let banner = pass.rollback().unwrap();
+    assert_eq!(banner.message(), error.to_string());
+    assert_eq!(banner.bounds().y, viewport.y);
     assert_eq!(
-        banner.bounds.x + banner.bounds.width,
+        banner.bounds().x + banner.bounds().width,
         viewport.x + viewport.width
     );
-    assert!(!pass.geometry.commands().is_empty());
+    assert!(!pass.geometry().commands().is_empty());
     assert!(!session.is_open());
     assert!(session.route_input(key(KeyCode::Escape)).is_none());
     assert!(session.publish(InspectorSnapshot::new(26, viewport)));
-    assert!(session.render(1.0).rollback.is_some());
+    assert!(session.render(1.0).rollback().is_some());
     session.clear_rollback();
     let cleared = session.render(1.0);
-    assert!(cleared.rollback.is_none());
-    assert!(cleared.geometry.commands().is_empty());
+    assert!(cleared.rollback().is_none());
+    assert!(cleared.geometry().commands().is_empty());
 
     assert!(
         session
@@ -130,7 +126,7 @@ fn loads_the_portable_panel_and_keeps_rollback_visible_until_a_successful_reload
             .unwrap()
             .consumed
     );
-    assert!(!session.render(1.0).panel.commands().is_empty());
+    assert!(!session.render(1.0).panel().commands().is_empty());
     let panel_point = [
         viewport.x + viewport.width - 4.0,
         viewport.y + viewport.height - 4.0,
@@ -160,7 +156,7 @@ fn loads_the_portable_panel_and_keeps_rollback_visible_until_a_successful_reload
     let resized = Rect::new(5., 10., 300., 120.);
     assert!(session.publish(InspectorSnapshot::new(27, resized)));
     session.set_open(true);
-    assert!(!session.render(2.0).panel.commands().is_empty());
+    assert!(!session.render(2.0).panel().commands().is_empty());
     assert!(session.route_input(down(panel_point)).is_none());
     let resized_panel_point = [
         resized.x + resized.width - 4.0,
@@ -257,10 +253,10 @@ fn copies_survivor_telemetry_without_retaining_subject_state() {
     let [mark] = session.overlay_primitives() else {
         panic!("expected one survivor")
     };
-    assert_eq!(mark.node, node.semantics_id());
-    assert_eq!(mark.bounds, bounds);
+    assert_eq!(mark.node(), node.semantics_id());
+    assert_eq!(mark.bounds(), bounds);
     assert_eq!(
-        mark.kind,
+        mark.kind(),
         FrameOverlayKind::Survivor(ReloadDecision::Preserve)
     );
 }

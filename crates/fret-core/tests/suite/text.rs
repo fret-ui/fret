@@ -607,7 +607,7 @@ fn canonical_layout_remeasures_with_new_fonts_and_exposes_prepaint_geometry() {
     );
     assert!(!list.glyphs().is_empty());
     let source = cache.resolve_font(list.glyphs()[0].key.font_id).unwrap();
-    assert_eq!(source.data, AHEM);
+    assert_eq!(source.data(), AHEM);
 }
 
 #[test]

@@ -1937,10 +1937,10 @@ impl HostApp for GalleryApp {
                     .map_or_else(
                         || {
                             self.status = format!("{selection} was rejected by the host Store");
-                            WriteOutcome::Rejected(WriteRejection {
-                                code: "gallery.selection.invalid".into(),
-                                message: self.status.as_str().into(),
-                            })
+                            WriteOutcome::Rejected(WriteRejection::new(
+                                "gallery.selection.invalid".into(),
+                                self.status.as_str().into(),
+                            ))
                         },
                         |(canonical, revision)| WriteOutcome::Accepted {
                             canonical,
@@ -4939,7 +4939,7 @@ mod tests {
             || style.decoration.as_ref().is_some_and(|d| {
                 d.gradient.is_some()
                     || (d.ring_width > 0.0 && d.ring_color.a > 0.0)
-                    || d.shadows.iter().any(|s| s.color.a > 0.0)
+                    || d.shadows.iter().any(|s| s.color().a > 0.0)
             });
         if box_paint {
             return true;
@@ -5870,7 +5870,7 @@ export component Story() {
             .live_nodes()
             .find_map(|node| {
                 let owner = ui.controls.part_owner(node)?;
-                let control = ui.controls.state(owner.control)?;
+                let control = ui.controls.state(owner.control())?;
                 (ui.tree.semantic_node(node)?.label.as_deref() == Some("Saturation"))
                     .then(|| control.part(fret_base::PartId("handle")))
                     .flatten()
@@ -7905,9 +7905,9 @@ export component Story() {
         let control = ui.controls.control(outline).unwrap();
         let stage_key = StoryFixture::outliner_rows()
             .into_iter()
-            .find(|row| row.label == "Stage")
+            .find(|row| row.label() == "Stage")
             .unwrap()
-            .key;
+            .into_key();
         let stage = ui
             .controls
             .tree_view(control)

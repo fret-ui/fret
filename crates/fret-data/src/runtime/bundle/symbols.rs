@@ -45,7 +45,7 @@ pub(super) struct SymbolPool {
 impl SymbolPool {
     pub(super) fn decode(section: &[u8], count: u32) -> Result<Self, LoadError> {
         let mut remaining = section;
-        let header = SafeBytes(take(&mut remaining, 1, 32).ok_or(INVALID)?);
+        let header = SafeBytes::new(take(&mut remaining, 1, 32).ok_or(INVALID)?);
         if header.u32_le(0) != Some(count) || !header.is_all_zero(24, 32) {
             return Err(INVALID);
         }
@@ -78,7 +78,7 @@ impl SymbolPool {
         let text = std::str::from_utf8(text).map_err(|_| INVALID)?;
         let mut cursor = 0;
         for raw in strings.as_chunks::<8>().0 {
-            let r = SafeBytes(raw);
+            let r = SafeBytes::new(raw);
             let offset = r.u32_le(0).ok_or(INVALID)?;
             let len = r.u32_le(4).ok_or(INVALID)?;
             if offset as usize != cursor || StrRef::from_rom(offset, len).is_none() {
@@ -123,7 +123,7 @@ impl SymbolPool {
 
         let mut cursor = 0usize;
         for raw in directory.as_chunks::<SOURCE_WIDTH>().0 {
-            let r = SafeBytes(raw);
+            let r = SafeBytes::new(raw);
             let start = r.u32_le(0).ok_or(DAG_ERROR)? as usize;
             let count = r.u32_le(4).ok_or(DAG_ERROR)? as usize;
             if start != cursor || count > fret_loader::MAX_DAG_LEN {
@@ -151,7 +151,7 @@ impl SymbolPool {
     pub(super) fn string<'a>(&self, section: &'a [u8], id: u32) -> Option<&'a str> {
         let handle = self.str_ref(section, id)?;
         let bytes =
-            SafeBytes(self.text(section)).slice(handle.byte_offset(), handle.len as usize)?;
+            SafeBytes::new(self.text(section)).slice(handle.byte_offset(), handle.len as usize)?;
         std::str::from_utf8(bytes).ok()
     }
 
@@ -228,7 +228,7 @@ impl SymbolPool {
             .ok_or(INVALID)?;
         let mut hdr = false;
         for bytes in raw.as_chunks::<CONSTANT_WIDTH>().0 {
-            let r = SafeBytes(bytes);
+            let r = SafeBytes::new(bytes);
             if !r.is_all_zero(3, 8) {
                 return Err(DAG_ERROR);
             }
@@ -268,14 +268,16 @@ impl SymbolPool {
         let span = record(directory, dag, SOURCE_WIDTH)?;
         let offset = (span.u32_le(0)? as usize).checked_mul(SOURCE_WIDTH)?;
         let len = (span.u32_le(4)? as usize).checked_mul(SOURCE_WIDTH)?;
-        let table = SafeBytes(section.get(self.directory_end..)?).slice(offset, len)?;
+        let table = SafeBytes::new(section.get(self.directory_end..)?).slice(offset, len)?;
         Some(table.as_chunks::<SOURCE_WIDTH>().0)
     }
 }
 
 fn record(bytes: &[u8], id: u32, width: usize) -> Option<SafeBytes<'_>> {
     let offset = (id as usize).checked_mul(width)?;
-    SafeBytes(bytes).slice(offset, width).map(SafeBytes)
+    SafeBytes::new(bytes)
+        .slice(offset, width)
+        .map(SafeBytes::new)
 }
 
 pub(super) fn valid_locale(locale: &str) -> bool {

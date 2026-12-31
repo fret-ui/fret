@@ -25,7 +25,7 @@ impl TypeTable {
             return Ok(Self::default());
         };
         let mut remaining = bytes;
-        let header = SafeBytes(take(&mut remaining, 1, 16).ok_or(INVALID)?);
+        let header = SafeBytes::new(take(&mut remaining, 1, 16).ok_or(INVALID)?);
         if header.u32_le(0) != Some(count) {
             return Err(INVALID);
         }
@@ -62,7 +62,7 @@ impl TypeTable {
             .try_reserve_exact(raw_units.len())
             .map_err(|_| CAPACITY)?;
         for raw in raw_headers.as_chunks::<12>().0 {
-            let r = SafeBytes(raw);
+            let r = SafeBytes::new(raw);
             if r.u8_at(1) != Some(0) {
                 return Err(INVALID);
             }
@@ -102,7 +102,7 @@ impl TypeTable {
                     return Err(INVALID);
                 }
             }
-            let raw = SafeBytes(raw);
+            let raw = SafeBytes::new(raw);
             let symbol = u32::from(raw.u16_le(2).ok_or(INVALID)?)
                 | (u32::from(raw.u16_le(10).ok_or(INVALID)?) << 16);
             if let Some(symbol) = symbol.checked_sub(1) {

@@ -425,7 +425,7 @@ impl Page {
         image: &RasterImage,
         upload_serial: &mut u64,
     ) -> [u32; 2] {
-        let (width, height) = (image.placement.width, image.placement.height);
+        let (width, height) = (image.placement().width, image.placement().height);
         let size = wgpu::Extent3d {
             width: width + 2 * PADDING,
             height: height + 2 * PADDING,
@@ -434,7 +434,7 @@ impl Page {
         let bpp = self.kind.bytes_per_texel() as usize;
         let stride = size.width as usize * bpp;
         let row_bytes = width as usize * bpp;
-        debug_assert_eq!(image.data.len(), row_bytes * height as usize);
+        debug_assert_eq!(image.data().len(), row_bytes * height as usize);
         let pad_bytes = PADDING as usize * bpp;
         let offset = self.uploads.bytes.len();
         // Include a transparent filter border when overwriting a recycled tile.
@@ -444,7 +444,7 @@ impl Page {
         let top = offset + stride * PADDING as usize;
         let rows = &mut self.uploads.bytes[top..top + stride * height as usize];
         for (src, dst) in image
-            .data
+            .data()
             .chunks_exact(row_bytes)
             .zip(rows.chunks_exact_mut(stride))
         {

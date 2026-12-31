@@ -51,16 +51,19 @@ export component Main(layers: List<Layer> = [{ offset_y: 7px, color: #fff, blur:
     let layers = shadows(&tree, stacked);
     assert_eq!(layers.len(), 4);
     assert_eq!(
-        (layers[0].offset, layers[0].blur, layers[0].color.r),
+        (layers[0].offset(), layers[0].blur(), layers[0].color().r),
         ([0.0, 1.0], 2.0, 1.0)
     );
-    assert!(layers[1].inset);
-    assert_eq!((layers[1].offset, layers[1].color.g), ([-3.0, 0.0], 1.0));
-    assert_eq!((layers[2].spread, layers[2].color.b), (4.0, 1.0));
-    assert_eq!(layers[3].blur, 8.0);
+    assert!(layers[1].inset());
+    assert_eq!(
+        (layers[1].offset(), layers[1].color().g),
+        ([-3.0, 0.0], 1.0)
+    );
+    assert_eq!((layers[2].spread(), layers[2].color().b), (4.0, 1.0));
+    assert_eq!(layers[3].blur(), 8.0);
     let named = shadows(&tree, typed);
     assert_eq!(named.len(), 1);
-    assert_eq!((named[0].offset, named[0].blur), ([0.0, 7.0], 5.0));
+    assert_eq!((named[0].offset(), named[0].blur()), ([0.0, 7.0], 5.0));
     assert_eq!(shadows(&tree, single).len(), 1);
     assert_eq!(shadows(&tree, mixed).len(), 2);
     assert!(store.set(clear, true.into()));
@@ -92,7 +95,10 @@ export component Main(layers: List<Layer>? = [
     let style = tree.style(mount.named_node("panel").unwrap()).unwrap();
     let layers = style.decoration.unwrap().shadows;
     assert_eq!(
-        layers.iter().map(|layer| layer.spread).collect::<Vec<_>>(),
+        layers
+            .iter()
+            .map(|layer| layer.spread())
+            .collect::<Vec<_>>(),
         [1.0, 2.0, 3.0, 4.0]
     );
     mount.flush(&mut tree, &mut store).unwrap();
@@ -187,7 +193,7 @@ export component Repeated() { col { Main(); Main() } }"#,
     let style = tree.style(mount.named_node("panel").unwrap()).unwrap();
     let layers = style.decoration.unwrap().shadows;
     assert_eq!(
-        layers.iter().map(|s| s.blur).collect::<Vec<_>>(),
+        layers.iter().map(|s| s.blur()).collect::<Vec<_>>(),
         [2.0, 0.0, 7.0]
     );
 
@@ -209,7 +215,7 @@ export component Repeated() { col { Main(); Main() } }"#,
         .find_map(|node| tree.style(node)?.decoration.map(|d| d.shadows))
         .unwrap();
     assert_eq!(
-        layers.iter().map(|s| s.blur).collect::<Vec<_>>(),
+        layers.iter().map(|s| s.blur()).collect::<Vec<_>>(),
         [7.0, 0.0, 7.0]
     );
 
@@ -263,21 +269,21 @@ export component Main(primary: List<Layer>? = null, secondary: List<Layer>? = nu
     assert_eq!(layers.len(), 2);
     assert_eq!(
         (
-            layers[0].offset,
-            layers[0].spread,
-            layers[0].blur,
-            layers[0].color.r,
-            layers[0].inset
+            layers[0].offset(),
+            layers[0].spread(),
+            layers[0].blur(),
+            layers[0].color().r,
+            layers[0].inset()
         ),
         ([4., 1.], 2., 3., 1., true)
     );
     assert_eq!(
         (
-            layers[1].offset,
-            layers[1].spread,
-            layers[1].blur,
-            layers[1].color.b,
-            layers[1].inset
+            layers[1].offset(),
+            layers[1].spread(),
+            layers[1].blur(),
+            layers[1].color().b,
+            layers[1].inset()
         ),
         ([8., 5.], 6., 7., 1., false)
     );
@@ -313,8 +319,8 @@ export component Main() {
     let [fixed, moving] = ["fixed", "moving"].map(|name| mount.named_node(name).unwrap());
     let shadows = tree.style(fixed).unwrap().decoration.unwrap().shadows;
     assert_eq!(shadows.len(), 2);
-    assert_eq!(shadows[0].offset, [6., 24.]);
-    assert_eq!(shadows[1].offset, [0., 80.]);
+    assert_eq!(shadows[0].offset(), [6., 24.]);
+    assert_eq!(shadows[1].offset(), [0., 80.]);
     assert!(tree.tick_animations(0.5));
     assert_eq!(
         tree.motion_sample(moving, MotionProperty::ShadowOffsetX)
@@ -392,7 +398,7 @@ export component Main() {
                 }
             );
             if !empty {
-                assert_eq!(shadows[0].color.r, if light { 1. } else { 0. });
+                assert_eq!(shadows[0].color().r, if light { 1. } else { 0. });
             }
         }
     };

@@ -163,9 +163,9 @@ export component Scene() {
         .unwrap()
         .shadows
         .into_iter()
-        .find(|shadow| shadow.inset)
+        .find(|shadow| shadow.inset())
         .unwrap();
-    assert_eq!(inset.spread, 1.0);
+    assert_eq!(inset.spread(), 1.0);
 
     mouse(&mut ui, PointerPhase::Move([0.0; 2]), source);
     mouse(&mut ui, PointerPhase::Down(PointerButton::Primary), source);

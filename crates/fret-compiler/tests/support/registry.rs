@@ -32,5 +32,5 @@ pub(super) fn compile_clean_with_options(
 pub(super) fn take_record<'a>(remaining: &mut &'a [u8], len: usize) -> SafeBytes<'a> {
     let (record, rest) = remaining.split_at(len);
     *remaining = rest;
-    SafeBytes(record)
+    SafeBytes::new(record)
 }

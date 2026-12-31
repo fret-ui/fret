@@ -191,11 +191,7 @@ fn nine_slice_stretch_tile_tile_fit_and_omit_center_sample_the_atlas() {
             Color::WHITE,
             TexturePaint::default().with(|paint| {
                 paint.nine_slice = Some(NineSliceInsets::all(1.0));
-                paint.nine_slice_style = NineSliceStyle {
-                    horizontal_stretch: mode,
-                    vertical_stretch: mode,
-                    omit_center: i == 3,
-                };
+                paint.nine_slice_style = NineSliceStyle::new(mode, mode, i == 3);
             }),
         );
     }
@@ -255,13 +251,8 @@ fn texture_fit_and_radial_fill_restrict_the_sampled_area() {
         TextureId(1),
         UvRect::FULL,
         Color::WHITE,
-        TexturePaint::default().with(|paint| {
-            paint.radial_fill = Some(SpriteRadialFill {
-                amount: 0.25,
-                start_angle: 0.0,
-                clockwise: true,
-            })
-        }),
+        TexturePaint::default()
+            .with(|paint| paint.radial_fill = Some(SpriteRadialFill::new(0.25, 0.0, true))),
     );
     let size = [12, 12];
     let mut pixels = blank(size);
@@ -585,28 +576,20 @@ fn indexed_oklab_gradient_clamps_negative_rgb_before_compositing() {
 }
 
 fn bg_image_template() -> BgImageRomTemplate {
-    BgImageRomTemplate {
-        asset_id: 1,
-        tint: PaintInkRef(0),
-        fit: 0,
-        repeat: 0,
-        sampling: 1,
-        flags: 0,
-        slice_insets: [0.0; 4],
-    }
+    BgImageRomTemplate::new(1, PaintInkRef::new(0), 0, 0, 1, 0, [0.0; 4])
 }
 
 #[test]
 fn indexed_paint_isolated_between_themes_after_one_theme_changes() {
-    let gradient = GradientRomTemplate {
-        kind: 0,
-        stop_count: 2,
-        flags: 0,
-        angle_or_from_rad: 0.0,
-        center: [0.5; 2],
-        stops_ink: [PaintInkRef(0); MAX_GRADIENT_STOPS],
-        stops_pos: [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    };
+    let gradient = GradientRomTemplate::new(
+        0,
+        2,
+        0,
+        0.0,
+        [0.5; 2],
+        [PaintInkRef::new(0); MAX_GRADIENT_STOPS],
+        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    );
     let (light, dark) = (PaintThemeContextId(1), PaintThemeContextId(2));
     let template_id = PaintTemplateId(0);
     let mut list = DrawList::new();
@@ -685,14 +668,8 @@ fn indexed_background_image_uses_each_fit_mode() {
     renderer.register_texture(TextureId(1), grid_texture(4, 2));
     let mut list = DrawList::new();
     for fit in 0..4 {
-        let index = resolve_white_bg_image(
-            &mut list,
-            fit.into(),
-            BgImageRomTemplate {
-                fit,
-                ..bg_image_template()
-            },
-        );
+        let index =
+            resolve_white_bg_image(&mut list, fit.into(), bg_image_template().with_fit(fit));
         let bounds = Rect::new(f32::from(fit) * 8.0, 0.0, 8.0, 8.0);
         assert!(list.push_bg_image(bounds, index, Corners::default(), 1.0, false));
     }
@@ -747,10 +724,7 @@ fn indexed_background_image_clamps_nine_slice_insets_proportionally_in_both_dire
     let index = resolve_white_bg_image(
         &mut list,
         0,
-        BgImageRomTemplate {
-            slice_insets: [6.0, 3.0, 3.0, 6.0],
-            ..bg_image_template()
-        },
+        bg_image_template().with_slice_insets([6.0, 3.0, 3.0, 6.0]),
     );
     for (x, rtl) in [(0.0, false), (3.0, true)] {
         assert!(list.push_bg_image(
@@ -784,11 +758,9 @@ fn indexed_background_image_repeats_only_the_middle_of_each_requested_axis() {
         let index = resolve_white_bg_image(
             &mut list,
             repeat.into(),
-            BgImageRomTemplate {
-                repeat,
-                slice_insets: [1.0; 4],
-                ..bg_image_template()
-            },
+            bg_image_template()
+                .with_repeat(repeat)
+                .with_slice_insets([1.0; 4]),
         );
         let bounds = Rect::new(f32::from(repeat) * 7.0, 0.0, 7.0, 7.0);
         assert!(list.push_bg_image(bounds, index, Corners::default(), 1.0, false));
@@ -837,10 +809,7 @@ fn indexed_background_image_uses_payload_sampler_and_premultiplied_tint() {
         .resolve_bg_image(
             PaintTemplateId(0),
             PaintThemeContextId(0),
-            &BgImageRomTemplate {
-                sampling: 0,
-                ..bg_image_template()
-            },
+            &bg_image_template().with_sampling(0),
             |_, _| [1.0, 0.25, 0.0, 0.5],
         )
         .unwrap();
@@ -1157,7 +1126,7 @@ fn missing_paint_rows_are_rejected_even_outside_the_target() {
             let mut list = DrawList::new();
             list.push_gradient_quad(
                 bounds,
-                GradientPayloadIndex(0),
+                GradientPayloadIndex::new(0),
                 Default::default(),
                 1.0,
                 Default::default(),

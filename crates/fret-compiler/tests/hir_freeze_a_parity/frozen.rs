@@ -479,18 +479,18 @@ keyframes unused_frames { to { opacity: 0.5 } }
         blake3_128_domain(fret_loader::DOMAIN_HOSTABI, &[], bus)
     );
     assert_eq!(
-        fret_loader::SafeBytes(bus).u32_le(8),
+        fret_loader::SafeBytes::new(bus).u32_le(8),
         Some(2),
         "both wrap descriptors must survive"
     );
     assert_eq!(
-        fret_loader::SafeBytes(section(SectionKind::AssetAndFontTable)?).u32_le(0),
+        fret_loader::SafeBytes::new(section(SectionKind::AssetAndFontTable)?).u32_le(0),
         Some(0)
     );
     for site in &output.projected_sources {
-        if site.path == "widgets/src/library.fret" {
-            let source = super::PackageFs::read_utf8(&fs, &site.path).unwrap();
-            let decl = &source[site.span.0 as usize..site.span.1 as usize];
+        if site.path() == "widgets/src/library.fret" {
+            let source = super::PackageFs::read_utf8(&fs, site.path()).unwrap();
+            let decl = &source[site.span().0 as usize..site.span().1 as usize];
             for unused in [
                 "skin Unused",
                 "keyframes unused_frames",
@@ -503,11 +503,11 @@ keyframes unused_frames { to { opacity: 0.5 } }
     }
     assert_eq!(
         output.row_templates,
-        [fret_compiler::RowTemplateEntry {
-            path: "widgets/src/library.fret".into(),
-            reference: "InternalRow".into(),
-            rom_entry: "widgets::InternalRow".into()
-        }]
+        [fret_compiler::RowTemplateEntry::new(
+            "widgets/src/library.fret".into(),
+            "InternalRow".into(),
+            "widgets::InternalRow".into()
+        )]
     );
     assert_eq!(output.internal_row_entries, ["widgets::InternalRow"]);
     let snapshot = output.abi_snapshot.ok_or("missing ABI snapshot")?;

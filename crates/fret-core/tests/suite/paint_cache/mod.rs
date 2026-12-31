@@ -247,7 +247,7 @@ fn clean_extraction_preserves_only_the_matching_list() {
     text.register_font_bytes(font_test_data::AHEM);
     assert_ne!(scaled, draw(&tree, &mut text, &mut list, 1.25));
     assert_ne!(
-        scaled.id,
-        draw(&tree, &mut text, &mut DrawList::new(), 1.25).id
+        scaled.id(),
+        draw(&tree, &mut text, &mut DrawList::new(), 1.25).id()
     );
 }

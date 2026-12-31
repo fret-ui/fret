@@ -74,10 +74,10 @@ fn settle_single(
             tree,
             store,
             key,
-            WriteOutcome::Rejected(WriteRejection {
-                code: "locked".into(),
-                message: "Selection is locked".into(),
-            }),
+            WriteOutcome::Rejected(WriteRejection::new(
+                "locked".into(),
+                "Selection is locked".into()
+            )),
         ));
     }
     value.clone()

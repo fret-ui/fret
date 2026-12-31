@@ -340,10 +340,10 @@ fn rejection_retires_the_whole_pending_scrub() {
         &mut ui.tree,
         &mut ui.store,
         b,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "blocked".into(),
-            message: "Host rejected the group".into(),
-        })
+        WriteOutcome::Rejected(WriteRejection::new(
+            "blocked".into(),
+            "Host rejected the group".into()
+        ))
     ));
     assert!(!ui.base.acknowledge_write(
         &mut ui.tree,

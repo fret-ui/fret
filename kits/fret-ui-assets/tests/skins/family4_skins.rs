@@ -768,9 +768,9 @@ fn replay(source: &'static str, orientation: &str, ops: &[UiOp]) -> Result<(), &
                     .unwrap()
                     .parts()
                     .iter()
-                    .find(|part| part.owner.part.0 == "indicator")
+                    .find(|part| part.owner().part().0 == "indicator")
                     .ok_or("missing projected indicator")?
-                    .node;
+                    .node();
                 if ui
                     .tree
                     .pseudo_state(indicator)
@@ -1090,7 +1090,7 @@ export component Main() {
             && matches!(
                 ui.tree.kind(node),
                 Some(fret_core::NodeKind::Icon(icon))
-                    if icon.paths().iter().any(|path| path.style == fret_render::IconStyle::Fill)
+                    if icon.paths().iter().any(|path| path.style() == fret_render::IconStyle::Fill)
             )
     });
     assert!(

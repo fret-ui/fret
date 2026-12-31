@@ -19,13 +19,21 @@ pub use prelude::{FRAME_SHADER_PRELUDE, GLYPH_SHADER_PRELUDE, QUAD_SHADER_PRELUD
 /// An injected shader module. Paths use `package::module` notation.
 #[derive(Debug, Clone, Copy)]
 pub struct ShaderModuleSource<'a> {
-    /// Qualified module name used by imports.
-    pub path: &'a str,
-    /// Shader source with optional imports and feature guards.
-    pub source: &'a str,
+    pub(crate) path: &'a str,
+    pub(crate) source: &'a str,
 }
 
 impl<'a> ShaderModuleSource<'a> {
+    /// Qualified module name used by imports.
+    pub const fn path(&self) -> &'a str {
+        self.path
+    }
+
+    /// Shader source with optional imports and feature guards.
+    pub const fn source(&self) -> &'a str {
+        self.source
+    }
+
     /// Associates source text with its qualified module name.
     pub const fn new(path: &'a str, source: &'a str) -> Self {
         Self { path, source }

@@ -18,10 +18,10 @@ pub(crate) const IMPORTED_SCHEMA_ID: u16 = 2;
 pub(crate) fn builtin_token(root: QueryRoot, key: &str) -> Option<Expr> {
     let field = AuthoringSchema::query_field(root, key.strip_prefix('.')?)?;
     Some(load(
-        field.type_id,
+        field.type_id(),
         OP_LOAD_TOKEN,
         root.token_binding()?,
-        field.slot,
+        field.slot(),
     ))
 }
 

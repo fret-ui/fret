@@ -508,11 +508,10 @@ impl HostInspector {
         root: NodeId,
         trace: &[fret_wgpu::BatchBreak],
     ) {
-        let batches = trace.iter().take(512).map(|batch| BatchTrace {
-            rect: batch.bounds,
-            instance_start: batch.instance_start,
-            reason: batch.reason,
-        });
+        let batches = trace
+            .iter()
+            .take(512)
+            .map(|batch| BatchTrace::new(batch.bounds, batch.instance_start, batch.reason));
         if !self.batches.iter().copied().eq(batches.clone()) {
             self.batches.clear();
             self.batches.extend(batches);
@@ -526,7 +525,7 @@ impl HostInspector {
         if !self.batches.is_empty() {
             self.batches.clear();
             self.marks
-                .retain(|mark| !matches!(mark.kind, fret_devtools::OverlayKind::Batch { .. }));
+                .retain(|mark| !matches!(mark.kind(), fret_devtools::OverlayKind::Batch { .. }));
             tree.mark_dirty(root, DirtyFlags::PAINT);
         }
     }
@@ -596,7 +595,7 @@ pub(super) fn renderer_prepare_attribution(
 }
 
 fn cpu_timing(cpu: Option<Duration>) -> StageTiming {
-    StageTiming { cpu, gpu: None }
+    StageTiming::new(cpu, None)
 }
 
 #[cfg(test)]
@@ -701,10 +700,7 @@ mod tests {
         let paint = |inspector: &HostInspector, painter: &mut Painter2D| {
             let history = inspector.tools.perf_history().unwrap();
             assert!(history.paint_sparkline(
-                TimingSeries {
-                    stage: TimingStage::Paint,
-                    device: TimingDevice::Cpu
-                },
+                TimingSeries::new(TimingStage::Paint, TimingDevice::Cpu),
                 fret_render::Rect::new(0.0, 0.0, 256.0, 32.0),
                 Stroke {
                     width: 1.0,
@@ -736,10 +732,7 @@ mod tests {
         ] {
             assert!(
                 history
-                    .latest(TimingSeries {
-                        stage,
-                        device: TimingDevice::Cpu
-                    })
+                    .latest(TimingSeries::new(stage, TimingDevice::Cpu))
                     .is_some()
             );
         }
@@ -768,7 +761,7 @@ mod tests {
                 TimingStage::Paint,
                 TimingStage::Upload,
             ]
-            .map(|stage| frame.stages.get(&stage).and_then(|sample| sample.cpu))
+            .map(|stage| frame.stages().get(&stage).and_then(|sample| sample.cpu))
         }
 
         let mut tree = UiTree::new();
@@ -834,21 +827,20 @@ mod tests {
         ui.inspector
             .open(&mut ui.tree, &mut ui.store, root)
             .unwrap();
-        ui.inspector
-            .tools
-            .set_overlays(fret_devtools::OverlayToggles {
-                batches: true,
-                ..Default::default()
-            });
-        let trace = BatchTrace {
-            rect: fret_render::Rect::new(10.0, 10.0, 32.0, 18.0),
-            instance_start: 1,
-            reason: fret_render::BatchBreakReason::PipelineKind,
-        };
+        ui.inspector.tools.set_overlays({
+            let mut toggles = fret_devtools::OverlayToggles::default();
+            toggles.batches = true;
+            toggles
+        });
+        let trace = BatchTrace::new(
+            fret_render::Rect::new(10.0, 10.0, 32.0, 18.0),
+            1,
+            fret_render::BatchBreakReason::PipelineKind,
+        );
         ui.inspector.batches.push(trace);
         ui.inspector.tools.record_batches([trace]);
         let is_batch = |mark: &OverlayDescriptor| {
-            matches!(mark.kind, fret_devtools::OverlayKind::Batch { .. })
+            matches!(mark.kind(), fret_devtools::OverlayKind::Batch { .. })
         };
         ui.inspector.marks = ui.inspector.tools.overlay_descriptors(&ui.tree, &ui.store);
         assert!(ui.inspector.marks.iter().any(is_batch));
@@ -1001,7 +993,7 @@ mod tests {
         let number = ui.tree.find_by_key(root, "number").unwrap();
         let control = ui.controls.control(number).unwrap();
         let handle = ui.tree.find_by_key(root, "handle").unwrap();
-        assert_eq!(ui.controls.part_owner(handle).unwrap().control, control);
+        assert_eq!(ui.controls.part_owner(handle).unwrap().control(), control);
         let bounds = ui.tree.bounds(handle).unwrap();
         let point = [
             bounds.x + bounds.width / 2.0,

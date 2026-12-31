@@ -390,7 +390,7 @@ impl ProjectCompilation {
     pub fn package_role(&self) -> Option<PackageRole> {
         self.manifests
             .get(&self.anchor.join(&self.package))
-            .map(|manifest| manifest.role)
+            .map(|manifest| manifest.role())
     }
 
     /// A checked library's public source API.
@@ -426,9 +426,9 @@ impl ProjectCompilation {
             .iter()
             .map(|site| {
                 self.sources
-                    .get(&self.anchor.join(&site.path))
-                    .map(|source| (source, site.span))
-                    .ok_or(site.path.as_str())
+                    .get(&self.anchor.join(site.path()))
+                    .map(|source| (source, site.span()))
+                    .ok_or(site.path())
             })
             .collect()
     }
@@ -474,9 +474,10 @@ impl ProjectCompilation {
         let (root, manifest) = self
             .manifests
             .iter()
-            .find(|(_, manifest)| manifest.name == package)?;
+            .find(|(_, manifest)| manifest.name() == package)?;
         let (_, export) = package_import(uri.as_str())?;
-        self.sources.get(&root.join(manifest.exports.get(&export)?))
+        self.sources
+            .get(&root.join(manifest.exports().get(&export)?))
     }
 
     /// Builds a source-backed adapter for consumers needing `MountedBundle` and bindgen metadata.
@@ -543,7 +544,7 @@ impl ProjectCompilation {
         self.manifests
             .get(&self.anchor.join(root))
             .into_iter()
-            .flat_map(move |manifest| manifest.exports.values().map(move |path| root.join(path)))
+            .flat_map(move |manifest| manifest.exports().values().map(move |path| root.join(path)))
     }
 
     pub(crate) fn schema_source_uri(&self, path: &str, source: &Source) -> String {
@@ -554,11 +555,11 @@ impl ProjectCompilation {
     pub(crate) fn schema_module_uri(&self, path: &str) -> Option<String> {
         let module = self.module_link(path)?;
         let relative = Path::new(path)
-            .strip_prefix(&module.package_root)
+            .strip_prefix(module.package_root())
             .ok()
             .and_then(Path::to_str)
             .unwrap_or(path);
-        Some(self.schema_uri(&module.package_root, &module.package, relative))
+        Some(self.schema_uri(module.package_root(), module.package(), relative))
     }
 
     pub(crate) fn schema_asset_uris(&self) -> impl Iterator<Item = String> + '_ {
@@ -569,7 +570,7 @@ impl ProjectCompilation {
                 .flat_map(move |manifest| {
                     paths
                         .iter()
-                        .map(move |path| self.schema_uri(root, &manifest.name, path))
+                        .map(move |path| self.schema_uri(root, manifest.name(), path))
                 })
         })
     }
@@ -684,7 +685,7 @@ impl ProjectCompilation {
         if let Some(module) = self.module_link(path) {
             return self
                 .sources
-                .get(&self.anchor.join(module.imports.get(authored)?));
+                .get(&self.anchor.join(module.imports().get(authored)?));
         }
         let directory = source.parent()?;
         let (root, manifest) = directory
@@ -697,25 +698,25 @@ impl ProjectCompilation {
                 .then(|| self.sources.get(&target))?;
         }
         let (id, export) = package_import(authored)?;
-        let dependency = manifest.dependencies.get(id);
-        if dependency.is_none() && manifest.mod_target.as_ref()?.target != id {
+        let dependency = manifest.dependencies().get(id);
+        if dependency.is_none() && manifest.mod_target()?.target() != id {
             return None;
         }
-        let (root, manifest) = if let Some(path) = dependency.and_then(|spec| spec.path.as_deref())
-        {
+        let (root, manifest) = if let Some(path) = dependency.and_then(|spec| spec.path()) {
             self.manifests.get_key_value(&join_relative(root, path)?)?
         } else {
             let mut candidates = self
                 .manifests
                 .iter()
-                .filter(|(_, manifest)| manifest.name == id);
+                .filter(|(_, manifest)| manifest.name() == id);
             let candidate = candidates.next()?;
             if candidates.next().is_some() {
                 return None;
             }
             candidate
         };
-        self.sources.get(&root.join(manifest.exports.get(&export)?))
+        self.sources
+            .get(&root.join(manifest.exports().get(&export)?))
     }
 
     fn package_files(&self) -> impl Iterator<Item = (&String, &Vec<u8>)> {
@@ -1035,7 +1036,7 @@ fn compile_project_in(
         normalize_contained_path(&MemoryPackageFs::new(), "", "", &package).unwrap_or(package);
     let entry = manifests
         .get(&path(&package))
-        .and_then(|manifest| manifest.entry.as_ref())
+        .and_then(|manifest| manifest.entry())
         .map(|entry| {
             Path::new(&package)
                 .join(entry)
@@ -1329,9 +1330,9 @@ mod tests {
         let inherited = format!("{PACKAGE}[lints]\nworkspace = true\n");
         assert!(read_workspace_manifest(&inherited).unwrap().is_none());
         let package = read_manifest_with_workspace(&inherited, Some(&workspace)).unwrap();
-        assert_eq!(package.lints, workspace.lints);
+        assert_eq!(package.lints(), &workspace.lints);
         assert!(read_workspace_manifest(PACKAGE).unwrap().is_none());
-        assert_eq!(read_manifest(PACKAGE).unwrap().name, "widgets");
+        assert_eq!(read_manifest(PACKAGE).unwrap().name(), "widgets");
     }
 
     #[test]

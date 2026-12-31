@@ -902,9 +902,9 @@ impl Workspace {
                 .read_manifest(base, &text)
                 .map_err(Error::invalid_params)?;
             if manifest
-                .entry
-                .iter()
-                .chain(manifest.exports.values())
+                .entry()
+                .into_iter()
+                .chain(manifest.exports().values().map(String::as_str))
                 .any(|relative| canonical_path(&base.join(relative)).as_ref() == Some(&path))
             {
                 return Err(Error::invalid_params(

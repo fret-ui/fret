@@ -3136,10 +3136,7 @@ export component Main() {
         &mut scene.tree,
         &mut scene.store,
         pending_reject,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Vetoed by host".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new("veto".into(), "Vetoed by host".into())),
     ));
     scene.flush();
     let reject_delta = scene.base.take_delta();
@@ -3400,10 +3397,10 @@ export component Main() {
         &mut b_tree,
         &mut b_store,
         b_pending,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Vetoed in bundle".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new(
+            "veto".into(),
+            "Vetoed in bundle".into()
+        )),
     ));
     let _ = flush_bundle(&mut b_base, &mut b_tree, &mut b_store, &mut b_mount);
     assert!(

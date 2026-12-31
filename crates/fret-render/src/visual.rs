@@ -97,19 +97,105 @@ pub enum BackgroundClip {
 /// Shadow cast by a quad or painted inside it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct BoxShadow {
-    /// Logical displacement `[x, y]` of the shadow.
-    pub offset: [f32; 2],
-    /// Non-negative Gaussian blur radius in logical pixels. `0.0` produces a crisp shadow or bevel.
-    pub blur: f32,
-    /// Signed expansion of the shadow shape in logical pixels.
-    pub spread: f32,
-    /// Straight linear shadow color.
-    pub color: Color,
-    /// Whether the shadow paints inside the quad's padding contour.
-    pub inset: bool,
+    pub(crate) offset: [f32; 2],
+    pub(crate) blur: f32,
+    pub(crate) spread: f32,
+    pub(crate) color: Color,
+    pub(crate) inset: bool,
 }
 
 impl BoxShadow {
+    /// Borrows the shadow offset for an in-place style update.
+    pub fn offset_mut(&mut self) -> &mut [f32; 2] {
+        &mut self.offset
+    }
+
+    /// Borrows the shadow blur for an in-place style update.
+    pub fn blur_mut(&mut self) -> &mut f32 {
+        &mut self.blur
+    }
+
+    /// Borrows the shadow spread for an in-place style update.
+    pub fn spread_mut(&mut self) -> &mut f32 {
+        &mut self.spread
+    }
+
+    /// Borrows the shadow color for an in-place style update.
+    pub fn color_mut(&mut self) -> &mut Color {
+        &mut self.color
+    }
+
+    /// Describes a shadow in logical pixels with a straight linear color.
+    pub const fn new(offset: [f32; 2], blur: f32, spread: f32, color: Color, inset: bool) -> Self {
+        Self {
+            offset,
+            blur,
+            spread,
+            color,
+            inset,
+        }
+    }
+
+    /// Logical displacement `[x, y]` of the shadow.
+    pub const fn offset(&self) -> [f32; 2] {
+        self.offset
+    }
+
+    /// Sets the logical displacement.
+    #[must_use]
+    pub const fn with_offset(mut self, offset: [f32; 2]) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// Non-negative Gaussian blur radius in logical pixels. `0.0` produces a crisp shadow or bevel.
+    pub const fn blur(&self) -> f32 {
+        self.blur
+    }
+
+    /// Sets the blur radius in logical pixels.
+    #[must_use]
+    pub const fn with_blur(mut self, blur: f32) -> Self {
+        self.blur = blur;
+        self
+    }
+
+    /// Signed expansion of the shadow shape in logical pixels.
+    pub const fn spread(&self) -> f32 {
+        self.spread
+    }
+
+    /// Sets the signed expansion in logical pixels.
+    #[must_use]
+    pub const fn with_spread(mut self, spread: f32) -> Self {
+        self.spread = spread;
+        self
+    }
+
+    /// Straight linear shadow color.
+    pub const fn color(&self) -> Color {
+        self.color
+    }
+
+    /// Sets the shadow color.
+    #[must_use]
+    pub const fn with_color(mut self, color: Color) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// Whether the shadow paints inside the quad's padding contour.
+    pub const fn inset(&self) -> bool {
+        self.inset
+    }
+
+    /// Sets whether the shadow paints inside the padding contour.
+    #[must_use]
+    pub const fn with_inset(mut self, inset: bool) -> Self {
+        self.inset = inset;
+        self
+    }
+
     /// Resolves a shadow's physical contour before paint. Hard inset strokes
     /// share the border's width rule and keep both edges on the pixel grid.
     pub fn resolve(self, snap: Option<PixelSnap>) -> ResolvedShadow {
@@ -160,16 +246,38 @@ impl BoxShadow {
 /// Shadow parameters after resolving the contour against the pixel grid.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ResolvedShadow {
+    pub(crate) offset: [f32; 2],
+    pub(crate) blur: f32,
+    pub(crate) spread: [f32; 2],
+    pub(crate) color: Color,
+    pub(crate) inset: bool,
+}
+
+impl ResolvedShadow {
     /// Resolved logical displacement along X and Y.
-    pub offset: [f32; 2],
+    pub const fn offset(&self) -> [f32; 2] {
+        self.offset
+    }
+
     /// Gaussian blur radius in logical pixels.
-    pub blur: f32,
+    pub const fn blur(&self) -> f32 {
+        self.blur
+    }
+
     /// Resolved signed expansion in logical pixels along X and Y.
-    pub spread: [f32; 2],
+    pub const fn spread(&self) -> [f32; 2] {
+        self.spread
+    }
+
     /// Straight linear shadow color.
-    pub color: Color,
+    pub const fn color(&self) -> Color {
+        self.color
+    }
+
     /// Whether the shadow paints inside the padding contour.
-    pub inset: bool,
+    pub const fn inset(&self) -> bool {
+        self.inset
+    }
 }
 
 /// Color space used to interpolate between gradient stops.

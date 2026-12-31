@@ -504,47 +504,106 @@ pub(crate) const COMMAND_PALETTE: ControlSpec = ControlSpec {
 /// An option in a caller-supplied collection, addressed by a unique stable key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectionItem<Key = SmolStr> {
-    /// Stable identity used for selection across changes in presentation order.
-    pub key: Key,
-    /// Text shown for the option and used for matching.
-    pub label: SmolStr,
-    /// Whether this option is unavailable for user selection.
-    pub disabled: bool,
+    pub(crate) key: Key,
+    pub(crate) label: SmolStr,
+    pub(crate) disabled: bool,
 }
 
-impl CollectionItem {
-    /// Creates an enabled option with a text key.
-    pub fn new(key: impl Into<SmolStr>, label: impl Into<SmolStr>) -> Self {
+impl<Key> CollectionItem<Key> {
+    /// Consumes the row and returns its key without cloning it.
+    pub fn into_key(self) -> Key {
+        self.key
+    }
+
+    /// Replaces the display label without changing the row identity.
+    pub fn set_label(&mut self, label: impl Into<SmolStr>) {
+        self.label = label.into();
+    }
+
+    /// Changes whether this row accepts interaction.
+    pub fn set_disabled(&mut self, disabled: bool) {
+        self.disabled = disabled;
+    }
+
+    /// Creates a row with a key in the caller’s key domain.
+    pub fn from_key(key: Key, label: impl Into<SmolStr>) -> Self {
         Self {
-            key: key.into(),
+            key,
             label: label.into(),
             disabled: false,
         }
     }
 
+    /// Stable identity used for selection across changes in presentation order.
+    pub const fn key(&self) -> &Key {
+        &self.key
+    }
+
+    /// Text shown for the option and used for matching.
+    pub const fn label(&self) -> &SmolStr {
+        &self.label
+    }
+
+    /// Whether this option is unavailable for user selection.
+    pub const fn disabled(&self) -> bool {
+        self.disabled
+    }
+
+    /// Sets whether the row is disabled.
+    #[must_use]
+    pub const fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl CollectionItem {
+    /// Creates an enabled option with a text key.
+    pub fn new(key: impl Into<SmolStr>, label: impl Into<SmolStr>) -> Self {
+        Self::from_key(key.into(), label)
+    }
+
     /// Creates an enabled option in the typed key domain, including numeric identities.
     pub fn new_typed(key: impl Into<RowKey>, label: impl Into<SmolStr>) -> CollectionItem<RowKey> {
-        CollectionItem {
-            key: key.into(),
-            label: label.into(),
-            disabled: false,
-        }
+        CollectionItem::from_key(key.into(), label)
     }
 }
 
 /// A command result as evaluated against the palette's opening context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandMatch {
+    pub(crate) action: ActionId,
+    pub(crate) label: SmolStr,
+    pub(crate) availability: CommandAvailability,
+    pub(crate) shortcut: Option<SmolStr>,
+    pub(crate) matched: FuzzyMatch,
+}
+
+impl CommandMatch {
     /// Registered action to invoke for this result.
-    pub action: ActionId,
+    pub const fn action(&self) -> ActionId {
+        self.action
+    }
+
     /// Display label from the command registration.
-    pub label: SmolStr,
+    pub const fn label(&self) -> &SmolStr {
+        &self.label
+    }
+
     /// Whether the command can execute in the palette's captured context.
-    pub availability: CommandAvailability,
+    pub const fn availability(&self) -> &CommandAvailability {
+        &self.availability
+    }
+
     /// Label of the effective shortcut for the context and platform, if bound.
-    pub shortcut: Option<SmolStr>,
+    pub const fn shortcut(&self) -> Option<&SmolStr> {
+        self.shortcut.as_ref()
+    }
+
     /// Match score and display-label highlight ranges for the current query.
-    pub matched: FuzzyMatch,
+    pub const fn matched(&self) -> &FuzzyMatch {
+        &self.matched
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

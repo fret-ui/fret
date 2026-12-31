@@ -377,7 +377,7 @@ fn directive_schema(node: &SyntaxNode) -> Option<&'static DirectiveSchema> {
 
 fn directive_completion(directive: &DirectiveSchema) -> Completion {
     Completion {
-        label: format!("@{}", directive.name),
+        label: format!("@{}", directive.name()),
         kind: CompletionKind::Directive,
         detail: directive_signature(directive),
     }
@@ -394,12 +394,12 @@ fn directive_available(
         .skip(1)
         .find(|node| node.kind() != K::Directive)
         .map(SyntaxNode::kind);
-    if (position == Some(K::Actuals) && !matches!(schema.name, "scroll_scope" | "flip"))
-        || (position == Some(K::NodeBody) && schema.name == "flip")
+    if (position == Some(K::Actuals) && !matches!(schema.name(), "scroll_scope" | "flip"))
+        || (position == Some(K::NodeBody) && schema.name() == "flip")
     {
         return false;
     }
-    match schema.target {
+    match schema.target() {
         DirectiveTarget::Node | DirectiveTarget::Decorator => owner == Some("node"),
         DirectiveTarget::Container => {
             owner == Some("node")
@@ -466,7 +466,7 @@ fn scroll_context(field: &SyntaxNode) -> bool {
                     .all(|property| scroll_property(&property));
             }
             K::DirectiveAttachment => {
-                return directive_schema(node).is_some_and(|d| d.name == "material")
+                return directive_schema(node).is_some_and(|d| d.name() == "material")
                     && parents(field).any(|arg| {
                         arg.kind() == K::Arg && key(arg).is_some_and(|k| trimmed(&k).0 == "params")
                     });
@@ -589,7 +589,7 @@ fn anchor_list_completions(
     }
     let replace = value_span(active, byte, &[K::DotEnum])?;
     let items = argument
-        .keywords
+        .keywords()
         .iter()
         .filter(|value| {
             AnchorSizeKeyword::from_name(value)
@@ -605,7 +605,7 @@ fn argument_value(argument: &DirectiveArgument, label: String) -> Completion {
     Completion {
         label,
         kind: CompletionKind::Value,
-        detail: format!("{}: {}", argument.name, argument.kind),
+        detail: format!("{}: {}", argument.name(), argument.kind()),
     }
 }
 
@@ -635,9 +635,9 @@ impl DocumentIndex {
                 };
                 let items = AuthoringSchema::DIRECTIVE_SCHEMAS
                     .iter()
-                    .filter(|d| matches!(d.name, "scroll_scope" | "flip"))
+                    .filter(|d| matches!(d.name(), "scroll_scope" | "flip"))
                     .filter(|d| {
-                        d.target != DirectiveTarget::Container
+                        d.target() != DirectiveTarget::Container
                             || name(parent)
                                 .is_some_and(|tag| AuthoringSchema::is_layout_container(&tag))
                     })
@@ -663,7 +663,7 @@ impl DocumentIndex {
         let payload = parents(&context).find(|node| node.kind() == K::DirectivePayload)?;
         let directive = directive_schema(attachment)?;
         if matches!(
-            directive.target,
+            directive.target(),
             DirectiveTarget::VirtualSource | DirectiveTarget::Declaration
         ) {
             return None;
@@ -705,13 +705,13 @@ impl DocumentIndex {
                 .flatten()
         }) {
             let value = value.and_then(ungroup);
-            if argument.keyword_list
+            if argument.keyword_list()
                 && let Some(ast::Expr::List(list)) = &value
             {
                 let (span, items) = anchor_list_completions(list, byte, argument)?;
                 return Some((span, items, ""));
             }
-            let (span, items) = if argument.kind == "Handle" {
+            let (span, items) = if argument.kind() == "Handle" {
                 let span = value_span(value, byte, &[K::Ref])?;
                 let items = self
                     .symbols
@@ -722,19 +722,19 @@ impl DocumentIndex {
                     .map(|symbol| argument_value(argument, format!("&{}", symbol.name)))
                     .collect();
                 (span, items)
-            } else if !directive_keywords(argument).is_empty() || argument.example.is_some() {
+            } else if !directive_keywords(argument).is_empty() || argument.example().is_some() {
                 let span = value_span(value, byte, &[K::DotEnum])?;
                 let items = directive_keywords(argument)
                     .iter()
                     .map(|value| argument_value(argument, format!(".{value}")))
                     .chain(
                         argument
-                            .example
+                            .example()
                             .map(|example| argument_value(argument, example.into())),
                     )
                     .collect();
                 (span, items)
-            } else if argument.kind == "Bool" {
+            } else if argument.kind() == "Bool" {
                 let span = value_span(value, byte, &[K::NameExpr, K::LiteralExpr])?;
                 let items = ["true", "false"]
                     .into_iter()
@@ -760,13 +760,13 @@ impl DocumentIndex {
             .filter(|key| bytes(key.range()) != replace)
             .collect::<Vec<_>>();
         let items = directive
-            .arguments
+            .arguments()
             .iter()
-            .filter(|arg| !arg.positional && names.iter().all(|key| key.text() != arg.name))
+            .filter(|arg| !arg.is_positional() && names.iter().all(|key| key.text() != arg.name()))
             .map(|arg| Completion {
-                label: arg.name.into(),
+                label: arg.name().into(),
                 kind: CompletionKind::Property,
-                detail: format!("{}: {}", arg.name, arg.kind),
+                detail: format!("{}: {}", arg.name(), arg.kind()),
             })
             .collect();
         Some((replace, items, if colon.is_some() { "" } else { ": " }))
@@ -825,7 +825,7 @@ impl DocumentIndex {
         }
         let items = AuthoringSchema::QUERY_FIELDS
             .iter()
-            .filter(|field| field.root == QueryRoot::Scroll)
+            .filter(|field| field.root() == QueryRoot::Scroll)
             .collect();
         Some((replace, items))
     }
@@ -882,8 +882,8 @@ impl DocumentIndex {
                             .find_map(|node| ast::DotEnum::cast(node.clone()))
                         && let Some(member) = choice.member()
                         && (directive_keywords(argument).contains(&member.text())
-                            || argument.aliases.contains(&member.text())
-                            || argument.example.is_some())
+                            || argument.aliases().contains(&member.text())
+                            || argument.example().is_some())
                     {
                         let range = trimmed(choice.syntax()).1;
                         if hits(bytes(range), byte) {
@@ -892,7 +892,7 @@ impl DocumentIndex {
                                 contents: format!(
                                     "{}\n\n{}",
                                     directive_argument_docs(directive, argument),
-                                    directive.description
+                                    directive.description()
                                 ),
                             });
                         }
@@ -1028,7 +1028,7 @@ pub fn complete(
         return fields
             .into_iter()
             .filter_map(|field| {
-                let label = format!("{}.{}", field.root.prefix(), field.name);
+                let label = format!("{}.{}", field.root().prefix(), field.name());
                 label.starts_with(prefix).then(|| Completion {
                     label,
                     kind: CompletionKind::Property,
@@ -1154,7 +1154,7 @@ pub fn complete(
         })
     {
         result.push(Completion {
-            label: directive.name.to_owned(),
+            label: directive.name().to_owned(),
             kind: C::Directive,
             detail: directive_signature(directive),
         });

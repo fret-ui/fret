@@ -228,7 +228,7 @@ impl Hierarchy {
             RowChange::Remove(ids) => {
                 for &id in ids {
                     if let Some(row) = self.view().row(&key(id).focus_key()) {
-                        self.expansion.insert(id, row.expanded);
+                        self.expansion.insert(id, row.expanded());
                     }
                 }
                 TreeDelta::Remove(key(ids[0]))
@@ -240,9 +240,9 @@ impl Hierarchy {
                 name,
                 branch,
             } => {
-                let mut row = TreeRow::new_typed(key(*id), name.as_str());
-                row.parent = parent.map(key);
-                row.expanded = self.expansion.get(id).copied().unwrap_or(*branch);
+                let row = TreeRow::new_typed(key(*id), name.as_str())
+                    .with_parent(parent.map(key))
+                    .with_expanded(self.expansion.get(id).copied().unwrap_or(*branch));
                 TreeDelta::Insert(row, *index)
             }
         }
@@ -267,9 +267,9 @@ impl Hierarchy {
                 .get(&id)
                 .copied()
                 .unwrap_or(!object.children.is_empty());
-            let mut row = TreeRow::new_typed(key, object.name.as_str());
-            row.parent = object.parent.map(|id| RowKey::Uint(id as u64));
-            row.expanded = expanded;
+            let row = TreeRow::new_typed(key, object.name.as_str())
+                .with_parent(object.parent.map(|id| RowKey::Uint(id as u64)))
+                .with_expanded(expanded);
             rows.push(row);
             pending.extend(object.children.iter().rev().copied());
         }
@@ -288,9 +288,11 @@ impl Hierarchy {
         for (id, object) in document.targets.objects.iter().enumerate() {
             // An expanded row may be a temporary leaf until undo restores its children.
             if let Some(row) = self.view().row(&RowKey::Uint(id as u64).focus_key())
-                && (row.expanded || !object.children.is_empty() || self.expansion.contains_key(&id))
+                && (row.expanded()
+                    || !object.children.is_empty()
+                    || self.expansion.contains_key(&id))
             {
-                self.expansion.insert(id, row.expanded);
+                self.expansion.insert(id, row.expanded());
             }
         }
         document.expansion = std::mem::take(&mut self.expansion);
@@ -689,11 +691,11 @@ impl Hierarchy {
                         ..Default::default()
                     });
                     if !matches!(tree.kind(node), Some(NodeKind::RichText(old))
-                        if old.text == info.row.label && old.spans.iter().cloned().eq(spans.clone()))
+                        if &old.text == info.row.label() && old.spans.iter().cloned().eq(spans.clone()))
                     {
                         tree.node_mut(node)?
                             .set_kind(NodeKind::RichText(Arc::new(RichText {
-                                text: info.row.label.clone(),
+                                text: info.row.label().clone(),
                                 spans: spans.collect(),
                                 inline_boxes: Vec::new(),
                             })))?;
@@ -706,7 +708,7 @@ impl Hierarchy {
                     // Keep the authored rich-text node kind so pooled rows remain compatible.
                     tree.node_mut(node)?
                         .set_kind(NodeKind::RichText(Arc::new(RichText {
-                            text: info.row.label.clone(),
+                            text: info.row.label().clone(),
                             spans: Vec::new(),
                             inline_boxes: Vec::new(),
                         })))?;
@@ -715,10 +717,10 @@ impl Hierarchy {
         }
         if let Some(sticky) = view.sticky_parent() {
             tree.node_mut(self.sticky_label)?
-                .set_text(sticky.label.as_str())?;
-            let top = Length::Px(sticky.offset as f32);
+                .set_text(sticky.label().as_str())?;
+            let top = Length::Px(sticky.offset() as f32);
             let hud_scale = store.surface_hud_scale(tree.id(), self.surface);
-            let start = Length::Px((16.0 + INDENT * sticky.depth as f32) * hud_scale);
+            let start = Length::Px((16.0 + INDENT * sticky.depth() as f32) * hud_scale);
             if tree.style(self.sticky).is_some_and(|style| {
                 style.inset.top != top || style.padding.start != start || style.opacity != 1.0
             }) {
@@ -764,7 +766,7 @@ impl PaintOverlay for GuidePaint {
         let bounds = context.bounds;
         let step = bounds.width / *depth as f32;
         for guide in &guides.spans {
-            let from_start = (step * (guide.depth as f32 + 0.5)).clamp(0.0, bounds.width - 1.0);
+            let from_start = (step * (guide.depth() as f32 + 0.5)).clamp(0.0, bounds.width - 1.0);
             let x = if self.rtl {
                 bounds.x + bounds.width - from_start - 1.0
             } else {
@@ -773,9 +775,9 @@ impl PaintOverlay for GuidePaint {
             out.push_quad(
                 Rect::new(
                     x,
-                    bounds.y + bounds.height * guide.span.start,
+                    bounds.y + bounds.height * guide.span().start,
                     1.0,
-                    bounds.height * (guide.span.end - guide.span.start),
+                    bounds.height * (guide.span().end - guide.span().start),
                 ),
                 self.color,
                 Default::default(),

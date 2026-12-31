@@ -291,17 +291,17 @@ fn subpixel_gradient_and_inner_shadow_outsets_match_cpu() {
             .resolve_gradient(
                 PaintTemplateId(0),
                 PaintThemeContextId(0),
-                &GradientRomTemplate {
-                    kind: 0,
-                    flags: 1,
-                    stop_count: 2,
-                    angle_or_from_rad: std::f32::consts::FRAC_PI_2,
-                    center: [0.5; 2],
-                    stops_ink: std::array::from_fn(|i| PaintInkRef(i as u32)),
-                    stops_pos: [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-                },
+                &GradientRomTemplate::new(
+                    0,
+                    2,
+                    1,
+                    std::f32::consts::FRAC_PI_2,
+                    [0.5; 2],
+                    std::array::from_fn(|i| PaintInkRef::new(i as u32)),
+                    [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ),
                 |_, ink| {
-                    if ink.0 == 0 {
+                    if ink.bits() == 0 {
                         [1.0, 0.0, 0.0, 1.0]
                     } else {
                         [0.0, 1.0, 0.0, 0.5]
@@ -311,12 +311,10 @@ fn subpixel_gradient_and_inner_shadow_outsets_match_cpu() {
             .unwrap();
         list.push_gradient_quad(rect(44.0), row, Default::default(), 1.0, Default::default());
         let inset = list.push_decoration(&QuadDecoration::default().with(|decoration| {
-            decoration.shadows = [BoxShadow {
-                offset: [-3.0 / dpi, 0.0],
-                color: GREEN,
-                inset: true,
-                ..Default::default()
-            }]
+            decoration.shadows = [BoxShadow::default()
+                .with_offset([-3.0 / dpi, 0.0])
+                .with_color(GREEN)
+                .with_inset(true)]
             .into_iter()
             .collect();
         }));
@@ -396,28 +394,20 @@ fn stacked_outer_shadows_and_one_logical_pixel_inset_bevels_are_sharp_at_each_dp
         let decoration = list.push_decoration(&QuadDecoration::default().with(|decoration| {
             decoration.background_clip = BackgroundClip::PaddingBox;
             decoration.shadows = [
-                BoxShadow {
-                    offset: [0.0, 3.0],
-                    color: Color::BLACK.modulate_alpha(0.5),
-                    ..Default::default()
-                },
-                BoxShadow {
-                    offset: [0.0, 1.0],
-                    color: BLUE,
-                    inset: true,
-                    ..Default::default()
-                },
-                BoxShadow {
-                    offset: [0.0, 2.0],
-                    color: RED.modulate_alpha(0.5),
-                    ..Default::default()
-                },
-                BoxShadow {
-                    offset: [0.0, -1.0],
-                    color: RED,
-                    inset: true,
-                    ..Default::default()
-                },
+                BoxShadow::default()
+                    .with_offset([0.0, 3.0])
+                    .with_color(Color::BLACK.modulate_alpha(0.5)),
+                BoxShadow::default()
+                    .with_offset([0.0, 1.0])
+                    .with_color(BLUE)
+                    .with_inset(true),
+                BoxShadow::default()
+                    .with_offset([0.0, 2.0])
+                    .with_color(RED.modulate_alpha(0.5)),
+                BoxShadow::default()
+                    .with_offset([0.0, -1.0])
+                    .with_color(RED)
+                    .with_inset(true),
             ]
             .into_iter()
             .collect();
@@ -720,11 +710,9 @@ fn abutting_ring_keeps_edge_coverage_without_a_shadow_contact_band() {
         (
             48.5,
             QuadDecoration::default().with(|decoration| {
-                decoration.shadows = [BoxShadow {
-                    color: BLUE,
-                    offset: [12.0, 0.0],
-                    ..Default::default()
-                }]
+                decoration.shadows = [BoxShadow::default()
+                    .with_color(BLUE)
+                    .with_offset([12.0, 0.0])]
                 .into_iter()
                 .collect();
             }),
@@ -732,11 +720,9 @@ fn abutting_ring_keeps_edge_coverage_without_a_shadow_contact_band() {
         (
             80.5,
             QuadDecoration::default().with(|decoration| {
-                decoration.shadows = [BoxShadow {
-                    color: BLUE,
-                    offset: [12.0, 0.0],
-                    ..Default::default()
-                }]
+                decoration.shadows = [BoxShadow::default()
+                    .with_color(BLUE)
+                    .with_offset([12.0, 0.0])]
                 .into_iter()
                 .collect();
                 decoration.ring_color = BLUE;
@@ -789,12 +775,10 @@ fn blurred_outer_shadows_scale_with_alpha_and_vanish_for_a_collapsed_caster() {
         (112.0, 0.5, -8.01),
     ] {
         let decoration = list.push_decoration(&QuadDecoration::default().with(|decoration| {
-            decoration.shadows = [BoxShadow {
-                blur: 2.0,
-                spread,
-                color: Color::BLACK.modulate_alpha(alpha),
-                ..Default::default()
-            }]
+            decoration.shadows = [BoxShadow::default()
+                .with_blur(2.0)
+                .with_spread(spread)
+                .with_color(Color::BLACK.modulate_alpha(alpha))]
             .into_iter()
             .collect();
         }));
@@ -882,13 +866,13 @@ fn offset_shadow_preserves_its_tint_and_the_last_clipped_pixel_without_contact()
     let mut list = DrawList::new();
     let shadow = |list: &mut DrawList, bounds, offset, blur, spread, inset| {
         let decoration = list.push_decoration(&QuadDecoration::default().with(|decoration| {
-            decoration.shadows = [BoxShadow {
+            decoration.shadows = [BoxShadow::new(
                 offset,
                 blur,
                 spread,
+                BLUE.modulate_alpha(0.5),
                 inset,
-                color: BLUE.modulate_alpha(0.5),
-            }]
+            )]
             .into_iter()
             .collect();
         }));
@@ -969,13 +953,11 @@ fn inset_shadow_only_tints_the_covered_interior_of_a_translucent_border() {
     list.push_transform(Affine2d::from_cols([1.0, 1.0 / 32.0], [0.0, 1.0], [0.0; 2]).matrix());
     let decoration = list.push_decoration(&QuadDecoration::default().with(|decoration| {
         decoration.background_clip = BackgroundClip::PaddingBox;
-        decoration.shadows = [BoxShadow {
-            offset: [16.0, 0.0],
-            blur: 1.0,
-            color: BLUE.modulate_alpha(0.5),
-            inset: true,
-            ..Default::default()
-        }]
+        decoration.shadows = [BoxShadow::default()
+            .with_offset([16.0, 0.0])
+            .with_blur(1.0)
+            .with_color(BLUE.modulate_alpha(0.5))
+            .with_inset(true)]
         .into_iter()
         .collect();
     }));

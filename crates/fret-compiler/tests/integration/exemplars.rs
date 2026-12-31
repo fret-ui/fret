@@ -280,9 +280,10 @@ fn inventory_workspace() -> (MemoryPackageFs, WorkspaceManifest) {
     fs.insert_text("workshop/obsidian/fret.toml", MOD_MANIFEST);
     fs.insert_text("workshop/obsidian/src/override.fret", mod_source);
     fs.insert_bytes("workshop/obsidian/assets/frames/obsidian.png", PNG.to_vec());
-    let workspace = WorkspaceManifest {
-        members: ["inventory", "obsidian", "game"].map(str::to_owned).into(),
-        ..WorkspaceManifest::default()
+    let workspace = {
+        let mut workspace = WorkspaceManifest::default();
+        workspace.members = ["inventory", "obsidian", "game"].map(str::to_owned).into();
+        workspace
     };
     (fs, workspace)
 }
@@ -325,7 +326,7 @@ impl<'a> TypeTable<'a> {
             verify_type_table(&[], &[], bundle.header.role).unwrap();
             return Self::default();
         };
-        let bytes = SafeBytes(section);
+        let bytes = SafeBytes::new(section);
         let count = bytes.u32_le(0).expect("nominal count") as usize;
         let child_count = bytes.u32_le(4).expect("child TypeId count") as usize;
         assert!(count <= usize::from(NULLABLE_TYPE_BIT - FIRST_NOMINAL_TYPE_ID));
@@ -337,7 +338,7 @@ impl<'a> TypeTable<'a> {
             .0
             .iter()
             .map(|record| {
-                let record = SafeBytes(record);
+                let record = SafeBytes::new(record);
                 if bundle.header.role == BundleRole::App
                     || record.u8_at(0) != Some(NominalTypeKind::Enum as u8)
                 {
@@ -459,7 +460,7 @@ struct DagPools<'a> {
 impl<'a> DagPools<'a> {
     fn decode(bundle: &Bundle<'a>, types: &TypeTable<'_>, expected_dag_count: usize) -> Self {
         let raw = bundle.require_section(SectionKind::StringAndSymPool);
-        let bytes = SafeBytes(raw);
+        let bytes = SafeBytes::new(raw);
         let string_count = bytes.u32_le(0).expect("string count") as usize;
         let string_bytes = bytes.u32_le(4).expect("UTF-8 pool length") as usize;
         let locale_count = bytes.u32_le(8).expect("locale count") as usize;
@@ -475,9 +476,9 @@ impl<'a> DagPools<'a> {
         let sources_dir_off = constants_off + constant_count * 24;
         let sources_off = sources_dir_off + dag_count * 8;
         assert_eq!(raw.len(), sources_off + source_count * 8);
-        let strings = SafeBytes(&raw[strings_off..locales_off]);
+        let strings = SafeBytes::new(&raw[strings_off..locales_off]);
         for record in raw[32..strings_off].as_chunks::<8>().0 {
-            let record = SafeBytes(record);
+            let record = SafeBytes::new(record);
             let text = strings
                 .slice(
                     record.u32_le(0).unwrap() as usize,
@@ -487,12 +488,12 @@ impl<'a> DagPools<'a> {
             assert!(std::str::from_utf8(text).is_ok());
         }
         for locale in raw[locales_off..constants_off].as_chunks::<4>().0 {
-            assert!((SafeBytes(locale).u32_le(0).unwrap() as usize) < string_count);
+            assert!((SafeBytes::new(locale).u32_le(0).unwrap() as usize) < string_count);
         }
 
         let constants = &raw[constants_off..sources_dir_off];
         for record in constants.as_chunks::<24>().0 {
-            let record = SafeBytes(record);
+            let record = SafeBytes::new(record);
             assert!(record.is_all_zero(3, 8));
             let ty = record.u16_le(0).unwrap();
             assert!(types.coarse(ty).is_some());
@@ -524,7 +525,7 @@ impl<'a> DagPools<'a> {
             .0
             .iter()
             .map(|record| {
-                let record = SafeBytes(record);
+                let record = SafeBytes::new(record);
                 assert_eq!(record.u32_le(0).unwrap() as usize, first);
                 let count = record.u32_le(4).unwrap() as usize;
                 let records = bytes
@@ -533,7 +534,7 @@ impl<'a> DagPools<'a> {
                 first += count;
                 let mut previous = None;
                 for source in records.as_chunks::<8>().0 {
-                    let source = SafeBytes(source);
+                    let source = SafeBytes::new(source);
                     let key = source_key(source);
                     assert!(previous.is_none_or(|previous| previous < key));
                     assert_eq!(source.u8_at(1), Some(0));
@@ -552,7 +553,7 @@ impl<'a> DagPools<'a> {
     }
 
     fn const_ty(&self, slot: usize, color: bool) -> Option<u16> {
-        let bytes = SafeBytes(self.constants);
+        let bytes = SafeBytes::new(self.constants);
         let off = slot * 24;
         let kind = bytes.u8_at(off + 2)?;
         if color == (kind == 2) {
@@ -567,7 +568,7 @@ impl<'a> DagPools<'a> {
             .as_chunks::<8>()
             .0
             .iter()
-            .map(|record| SafeBytes(record))
+            .map(|record| SafeBytes::new(record))
             .find(|&record| source_key(record) == (opcode, a, b))?
             .u16_le(6)
     }
@@ -591,10 +592,10 @@ fn verify_dags<'a>(bundle: &Bundle<'a>, types: &TypeTable<'_>) -> Vec<Dag<'a>> {
     let (count, ops_start) =
         verify_flat_expr_dag_directory(raw, role).expect("valid DAG directory");
     let pools = DagPools::decode(bundle, types, count);
-    let bytes = SafeBytes(raw);
+    let bytes = SafeBytes::new(raw);
     (0..count)
         .map(|index| {
-            let desc = SafeBytes(bytes.slice(16 + index * 16, 16).unwrap());
+            let desc = SafeBytes::new(bytes.slice(16 + index * 16, 16).unwrap());
             let ops_off = desc.u32_le(0).unwrap() as usize;
             let ops_len = usize::from(desc.u16_le(4).unwrap());
             let result = desc.u16_le(6).unwrap();
@@ -619,12 +620,12 @@ fn verify_dags<'a>(bundle: &Bundle<'a>, types: &TypeTable<'_>) -> Vec<Dag<'a>> {
             };
             verify_single_flat_expr_dag(
                 raw_ops,
-                DagVerification {
+                DagVerification::new(
                     role,
-                    owner_kind: owner,
-                    allow_mod_hdr_headroom: MountProfile::default().allow_mod_hdr_headroom,
-                    expected_result_ty_id: result,
-                },
+                    owner,
+                    MountProfile::default().allow_mod_hdr_headroom,
+                    result,
+                ),
                 types,
                 |opcode, a, b| match opcode {
                     OP_CONST_COLOR | OP_CONST_SCALAR => const_ty(a, opcode == OP_CONST_COLOR),
@@ -659,12 +660,15 @@ fn frozen_studio_workbench_links_recursive_scene_types() {
         .enumerate()
     {
         assert_eq!(
-            bus.extern_slot(index).unwrap().key_hash,
+            bus.extern_slot(index).unwrap().key_hash(),
             blake3_64(key.as_bytes())
         );
     }
     assert_eq!(bus.header.action_count, 1);
-    assert_eq!(bus.action(0).unwrap().key_hash, blake3_64(b"studio.select"));
+    assert_eq!(
+        bus.action(0).unwrap().key_hash(),
+        blake3_64(b"studio.select")
+    );
     bundle.require_section(SectionKind::AssetAndFontTable);
     assert!(output.usage.used_font_families.contains("Inter"));
     assert!(output.usage.used_font_families.contains("JetBrains Mono"));
@@ -795,7 +799,7 @@ struct SkinLut<'a> {
 impl<'a> SkinLut<'a> {
     fn decode_one(bundle: &Bundle<'a>) -> Self {
         let raw = bundle.require_section(SectionKind::SkinAndKeyframe);
-        let bytes = SafeBytes(raw);
+        let bytes = SafeBytes::new(raw);
         assert_eq!(bytes.u32_le(12), Some(1));
         let mut offset = 16;
         let mut owners = std::collections::BTreeMap::new();
@@ -986,7 +990,7 @@ fn verify_archive(pak: &[u8]) -> &[u8] {
         blake3_128,
     )
     .expect("valid Mod .fretpak envelope");
-    let bytes = SafeBytes(pak);
+    let bytes = SafeBytes::new(pak);
     let entry_count = bytes.u32_le(12).unwrap() as usize;
     assert_eq!(
         entry_count, 2,
@@ -1015,10 +1019,7 @@ fn verify_inventory_mod(bytes: &[u8], hash: [u8; 16]) {
     assert_eq!(declared.target_max_excl_semver, [2, 0, 0]);
     let profile = MountProfile::default();
     let used = StaticAdmissionSummary::default();
-    let derived = StaticAdmissionSummary {
-        texture_atlas_bytes: 4, // one decoded RGBA pixel
-        ..StaticAdmissionSummary::default()
-    };
+    let derived = StaticAdmissionSummary::default().with_texture_atlas_bytes(4); // one decoded RGBA pixel
     for version in [declared.target_min_semver, INVENTORY_VERSION] {
         check_mod_admission_and_semver(version, &used, &declared, &derived, &profile)
             .expect("compatible inventory Mod admitted");
@@ -1069,7 +1070,7 @@ fn frozen_phantom_hud_links_motion_hdr_and_localized_rich_text() {
     assert_eq!(bus.header.action_count, 1);
     assert_eq!(bus.header.entry_port_count, 0);
     assert_eq!(
-        bus.action(0).unwrap().key_hash,
+        bus.action(0).unwrap().key_hash(),
         blake3_64(b"phantom.ultimate")
     );
     assert!(decode_admission(&bundle).concurrent_anim_tracks > 0);
@@ -1086,7 +1087,7 @@ fn frozen_phantom_hud_links_motion_hdr_and_localized_rich_text() {
         dag.ops().any(|op| op[0] == OP_PURE_COLOR_OP)
             && dag
                 .ops()
-                .any(|op| op[0] == OP_LOAD_TOKEN && SafeBytes(&op).u16_le(2) == Some(1))
+                .any(|op| op[0] == OP_LOAD_TOKEN && SafeBytes::new(&op).u16_le(2) == Some(1))
     }));
 }
 
@@ -1110,16 +1111,16 @@ fn phantom_hud_readout_checks_secret_format_rich_text_and_root_ports() {
     assert_eq!(bus.header.entry_port_count as usize, ports.len());
     for (index, (name, kind)) in ports.into_iter().enumerate() {
         let port = bus.entry_port(index).expect("readout entry port");
-        assert_eq!(port.comp_name_hash, blake3_64(b"PhantomHudReadout"));
-        assert_eq!(port.port_name_hash, blake3_64(name.as_bytes()));
-        assert_eq!(port.port_kind, kind);
+        assert_eq!(port.comp_name_hash(), blake3_64(b"PhantomHudReadout"));
+        assert_eq!(port.port_name_hash(), blake3_64(name.as_bytes()));
+        assert_eq!(port.port_kind(), kind);
     }
-    assert_eq!(bus.action(0).unwrap().flags, 0);
+    assert_eq!(bus.action(0).unwrap().flags(), 0);
     let types = TypeTable::verify(&bundle);
     let dags = verify_dags(&bundle, &types);
     let all_ops = || dags.iter().flat_map(Dag::ops);
     assert!(all_ops().any(|op| {
-        op[0] == OP_FORMAT && SafeBytes(&op).u16_le(6) == Some(FMT_PRECISION_FLAG | 2)
+        op[0] == OP_FORMAT && SafeBytes::new(&op).u16_le(6) == Some(FMT_PRECISION_FLAG | 2)
     }));
     assert!(all_ops().any(|op| op[0] == OP_BUILD_RICH_TEXT && op[1] & 0b010 != 0));
     assert!(dags.iter().any(|dag| {
@@ -1156,7 +1157,7 @@ export component App(public_values: Inbox<String>, count_values: Inbox<Int>, fal
     let _ = verify_dags(&bundle, &types);
 
     const COMPONENT: u16 = 1 << 0;
-    let rom = SafeBytes(bundle.require_section(SectionKind::TemplateRom));
+    let rom = SafeBytes::new(bundle.require_section(SectionKind::TemplateRom));
     assert_eq!(rom.u32_le(0), Some(3));
     let mut offset = 16;
     let mut targets = Vec::new();
@@ -1242,7 +1243,7 @@ export theme alert for Hud { tone = .Urgent }
     let table = TypeTable::verify(&bundle);
     verify_dags(&bundle, &table);
     let raw = bundle.require_section(SectionKind::TypeAndSchemaTable);
-    let header = SafeBytes(raw);
+    let header = SafeBytes::new(raw);
     assert_eq!(header.u32_le(8), Some(0)); // No defined schemas in the patch.
     assert_eq!(header.u32_le(12), Some(2));
     let offset =
@@ -1268,7 +1269,7 @@ export theme alert for Hud { tone = .Urgent }
         )
         .unwrap();
     }
-    let raw = SafeBytes(bundle.require_section(SectionKind::RawTokenTables));
+    let raw = SafeBytes::new(bundle.require_section(SectionKind::RawTokenTables));
     assert_eq!(raw.u32_le(0), Some(0));
     assert_eq!(raw.u32_le(4), Some(1));
     assert_eq!(raw.u16_le(20), Some(2)); // Imported slots form schema 2 in Mods.

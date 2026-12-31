@@ -2348,17 +2348,14 @@ impl HostApp for Editor {
             self.frames += 1;
             if let Some(history) = self.workspace.diagnostics.tools.perf_tap() {
                 use fret_devtools::{FrameTiming, StageTiming, TimingStage};
-                history.record(FrameTiming {
-                    frame: self.frames,
-                    stages: [(
+                history.record(FrameTiming::new(
+                    self.frames,
+                    [(
                         TimingStage::Present,
-                        StageTiming {
-                            cpu: Some(started.elapsed()),
-                            gpu: None,
-                        },
+                        StageTiming::new(Some(started.elapsed()), None),
                     )]
                     .into(),
-                });
+                ));
             }
         }
         if surface == SCENE

@@ -1321,7 +1321,7 @@ fn multiselect_validation_keeps_the_working_color_and_allows_a_corrected_commit(
         )
         .unwrap();
     let issue = result.issue.unwrap();
-    assert_eq!(issue.code, "tint.red_limit");
+    assert_eq!(issue.code(), "tint.red_limit");
     assert!(result.refresh && !result.changed && !result.closed);
     let draft = inspector.draft("tint", None).unwrap();
     assert_eq!(draft.mode(), &fret_core::EditMode::RelativeDelta(1.0));
@@ -1391,7 +1391,7 @@ fn accepted_alpha_supersedes_the_rejected_exposure_row() {
         let row = &view.sections[0].fields()[0];
         if editor == "amp" {
             let issue = result.issue.unwrap();
-            assert_eq!(issue.code, "tint.red_limit");
+            assert_eq!(issue.code(), "tint.red_limit");
             assert_eq!(row.draft().unwrap().issue(), Some(&issue));
         } else {
             assert!(result.changed && result.issue.is_none());

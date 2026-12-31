@@ -372,7 +372,7 @@ fn atlas_globs_and_descriptors_preserve_sprite_identity() {
     );
     assert_eq!(output.fretb, app(&fs).fretb);
     let bundle = bundle(&output, BundleRole::App);
-    let descriptors = SafeBytes(bundle.require_section(SectionKind::AssetAndFontTable));
+    let descriptors = SafeBytes::new(bundle.require_section(SectionKind::AssetAndFontTable));
     assert_eq!(descriptors.u32_le(0), Some(2));
     assert_eq!(texture_bytes(&bundle), 2 * 8 * 6 * 4);
     for (offset, sprite) in [(16, TILE), (48, OTHER)] {
@@ -403,7 +403,7 @@ fn atlas_globs_and_descriptors_preserve_sprite_identity() {
     let edited = app(&fs);
     clean(&edited);
     let edited = Bundle::verify(edited.fretb.as_deref().unwrap(), BundleRole::App, None);
-    let edited = SafeBytes(edited.require_section(SectionKind::AssetAndFontTable));
+    let edited = SafeBytes::new(edited.require_section(SectionKind::AssetAndFontTable));
     assert_ne!(
         descriptors.bytes16(16).unwrap(),
         edited.bytes16(16).unwrap()
@@ -431,9 +431,11 @@ fn atlas_reference_uses_package_identity_independent_of_its_location() {
     let moved = compile("relocated/workspace/project", "project", "1.0.0");
     assert_eq!(original.fretb, moved.fretb);
     let digest = |output: &CompileOutput| {
-        SafeBytes(bundle(output, BundleRole::App).require_section(SectionKind::AssetAndFontTable))
-            .bytes16(16)
-            .unwrap()
+        SafeBytes::new(
+            bundle(output, BundleRole::App).require_section(SectionKind::AssetAndFontTable),
+        )
+        .bytes16(16)
+        .unwrap()
     };
     assert_ne!(
         digest(&original),
@@ -647,8 +649,9 @@ fn atlas_mod_cannot_bypass_texture_quota_or_archive_validation() {
     let packed = check(&fs, 4, true);
     clean(&packed);
     assert_eq!(texture_bytes(&bundle(&packed, BundleRole::Mod)), 4);
-    let descriptor =
-        SafeBytes(bundle(&packed, BundleRole::Mod).require_section(SectionKind::AssetAndFontTable));
+    let descriptor = SafeBytes::new(
+        bundle(&packed, BundleRole::Mod).require_section(SectionKind::AssetAndFontTable),
+    );
     assert_eq!(
         descriptor.bytes16(16),
         Some(blake3_128(super::exemplars::PNG))
@@ -826,7 +829,7 @@ export component App() {
     );
 
     let b = bundle(&output, BundleRole::App);
-    let section = SafeBytes(b.require_section(SectionKind::AssetAndFontTable));
+    let section = SafeBytes::new(b.require_section(SectionKind::AssetAndFontTable));
     assert_eq!(
         section.u32_le(0),
         Some(1),
@@ -883,7 +886,7 @@ export component App() {
     zero_fs.insert_bytes("app/fonts/cjk.OTC", ttc);
     let zero_out = app(&zero_fs);
     clean(&zero_out);
-    let zero_sec = SafeBytes(
+    let zero_sec = SafeBytes::new(
         bundle(&zero_out, BundleRole::App).require_section(SectionKind::AssetAndFontTable),
     );
     assert_eq!(zero_sec.u32_le(0), Some(1));
@@ -1054,5 +1057,5 @@ entry = "main.fret"
         None,
     );
     assert!(diags.is_empty(), "{diags:#?}");
-    assert_eq!(manifest.unwrap().font_families["Mixed"], spec);
+    assert_eq!(manifest.unwrap().font_families()["Mixed"], spec);
 }

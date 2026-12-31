@@ -114,7 +114,7 @@ impl StaticPool {
             return None;
         };
         self.static_entries
-            .get(&(key, v.raster.glyph.glyph_id, static_recipe(v.recipe())))
+            .get(&(key, v.raster.glyph().glyph_id, static_recipe(v.recipe())))
             .copied()
     }
     pub(super) fn binding(&self, id: u32) -> Option<(&wgpu::BindGroup, bool)> {

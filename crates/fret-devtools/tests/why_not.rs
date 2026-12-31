@@ -132,15 +132,15 @@ fn wheel_diagnostic_reports_containment_and_zero_overflow_on_the_exact_path() {
     assert!(scene.tree.set_scroll_offset(viewport, [0.0, 30.0]));
     assert!(scene.wheel(Modifiers::default()));
     let input = scene.latest();
-    assert_eq!(input.route.event, RoutingEvent::Wheel);
-    assert_eq!(input.route.hit_target, Some(row));
-    assert_eq!(input.route.hit_path, [row, viewport, root]);
-    assert_eq!(input.route.final_target, Some(viewport));
-    assert_eq!(input.route.blocked_by, Some(viewport));
-    assert_eq!(input.route.reason, RoutingReason::Contained);
-    assert_eq!(input.route.outcome, RoutingOutcome::Blocked);
+    assert_eq!(input.route().event, RoutingEvent::Wheel);
+    assert_eq!(input.route().hit_target, Some(row));
+    assert_eq!(input.route().hit_path, [row, viewport, root]);
+    assert_eq!(input.route().final_target, Some(viewport));
+    assert_eq!(input.route().blocked_by, Some(viewport));
+    assert_eq!(input.route().reason, RoutingReason::Contained);
+    assert_eq!(input.route().outcome, RoutingOutcome::Blocked);
     assert_eq!(
-        input.route.scroll_candidates,
+        input.route().scroll_candidates,
         [ScrollCandidate {
             hit: viewport,
             scroll_target: viewport,
@@ -149,7 +149,7 @@ fn wheel_diagnostic_reports_containment_and_zero_overflow_on_the_exact_path() {
             axes: [None, Some(ScrollDecision::Contained)],
         }]
     );
-    assert!(input.explanation.contains("containment"));
+    assert!(input.explanation().contains("containment"));
     scene
         .tree
         .node_mut(row)
@@ -159,17 +159,17 @@ fn wheel_diagnostic_reports_containment_and_zero_overflow_on_the_exact_path() {
     scene.layout();
     assert!(!scene.wheel(Modifiers::default()));
     let input = scene.latest();
-    assert_eq!(input.route.hit_path, [row, viewport, root]);
-    assert_eq!(input.route.blocked_by, None);
-    assert_eq!(input.route.outcome, RoutingOutcome::Passed);
-    assert_eq!(input.route.reason, RoutingReason::NoHandler);
-    assert_eq!(input.route.scroll_candidates[0].scroll_target, viewport);
-    assert_eq!(input.route.scroll_candidates[0].scroll_limit, [0.0; 2]);
+    assert_eq!(input.route().hit_path, [row, viewport, root]);
+    assert_eq!(input.route().blocked_by, None);
+    assert_eq!(input.route().outcome, RoutingOutcome::Passed);
+    assert_eq!(input.route().reason, RoutingReason::NoHandler);
+    assert_eq!(input.route().scroll_candidates[0].scroll_target, viewport);
+    assert_eq!(input.route().scroll_candidates[0].scroll_limit, [0.0; 2]);
     assert_eq!(
-        input.route.scroll_candidates[0].axes,
+        input.route().scroll_candidates[0].axes,
         [None, Some(ScrollDecision::Chained)]
     );
-    assert!(input.explanation.contains("no overflow"));
+    assert!(input.explanation().contains("no overflow"));
 }
 
 #[test]
@@ -187,11 +187,11 @@ fn overlay_and_ctrl_wheel_report_their_own_routing_decisions() {
     scene.layout();
     assert!(scene.wheel(Modifiers::default()));
     let input = scene.latest();
-    assert_eq!(input.route.hit_path, [layer]);
-    assert_eq!(input.route.blocked_by, Some(layer));
-    assert_eq!(input.blocker_layer, Some(LayerKind::Popover));
-    assert_eq!(input.route.reason, RoutingReason::OverlayBoundary);
-    assert!(input.explanation.contains("underlying surface"));
+    assert_eq!(input.route().hit_path, [layer]);
+    assert_eq!(input.route().blocked_by, Some(layer));
+    assert_eq!(input.blocker_layer(), Some(LayerKind::Popover));
+    assert_eq!(input.route().reason, RoutingReason::OverlayBoundary);
+    assert!(input.explanation().contains("underlying surface"));
 
     assert!(scene.tree.close_layer(layer));
     let viewport = scene.child(
@@ -206,11 +206,11 @@ fn overlay_and_ctrl_wheel_report_their_own_routing_decisions() {
     };
     assert!(!scene.wheel(ctrl));
     let input = scene.latest();
-    assert_eq!(input.route.hit_path, [row, viewport, root]);
-    assert_eq!(input.route.reason, RoutingReason::CtrlWheel);
-    assert_eq!(input.route.blocked_by, None);
-    assert!(input.route.scroll_candidates.is_empty());
-    assert!(input.explanation.contains("bypasses default scrolling"));
+    assert_eq!(input.route().hit_path, [row, viewport, root]);
+    assert_eq!(input.route().reason, RoutingReason::CtrlWheel);
+    assert_eq!(input.route().blocked_by, None);
+    assert!(input.route().scroll_candidates.is_empty());
+    assert!(input.explanation().contains("bypasses default scrolling"));
 
     scene
         .tree
@@ -220,11 +220,11 @@ fn overlay_and_ctrl_wheel_report_their_own_routing_decisions() {
         .unwrap();
     let _ = scene.wheel(ctrl);
     let input = scene.latest();
-    assert_eq!(input.route.hit_path, [row, viewport, root]);
-    assert_eq!(input.route.reason, RoutingReason::CtrlWheel);
-    assert_eq!(input.route.blocked_by, Some(viewport));
+    assert_eq!(input.route().hit_path, [row, viewport, root]);
+    assert_eq!(input.route().reason, RoutingReason::CtrlWheel);
+    assert_eq!(input.route().blocked_by, Some(viewport));
     assert_eq!(
-        input.blocker_pointer_filter,
+        input.blocker_pointer_filter(),
         Some(PointerFilter::StopScroll)
     );
     assert_eq!(scene.tree.scroll_offset(viewport), [0.0; 2]);
@@ -260,11 +260,11 @@ fn retired_gesture_owner_remains_the_blocker_through_the_terminal_phase() {
                 .consumed
         );
         let input = scene.latest();
-        assert_eq!(input.route.event, RoutingEvent::TrackpadScroll(phase));
-        assert_eq!(input.route.reason, RoutingReason::SwallowingUntilEnded);
-        assert_eq!(input.route.blocked_by, Some(layer));
-        assert_eq!(input.blocker_layer, None);
-        assert!(input.explanation.contains("until it ends"));
+        assert_eq!(input.route().event, RoutingEvent::TrackpadScroll(phase));
+        assert_eq!(input.route().reason, RoutingReason::SwallowingUntilEnded);
+        assert_eq!(input.route().blocked_by, Some(layer));
+        assert_eq!(input.blocker_layer(), None);
+        assert!(input.explanation().contains("until it ends"));
     }
     // Immediate post-Ended ticks stay swallowed during the macOS momentum handoff window.
     scene.tree.tick_caret(0.03);
@@ -275,7 +275,7 @@ fn retired_gesture_owner_remains_the_blocker_through_the_terminal_phase() {
             .consumed
     );
     assert_eq!(
-        scene.latest().route.reason,
+        scene.latest().route().reason,
         RoutingReason::SwallowingUntilEnded
     );
     scene.tree.tick_caret(0.2);
@@ -283,7 +283,7 @@ fn retired_gesture_owner_remains_the_blocker_through_the_terminal_phase() {
         .tree
         .dispatch(root, event(ScrollPhase::Moved), Default::default());
     assert_ne!(
-        scene.latest().route.reason,
+        scene.latest().route().reason,
         RoutingReason::SwallowingUntilEnded
     );
 }
@@ -311,7 +311,7 @@ fn exiting_layer_is_attributed_when_its_latched_gesture_is_blocked() {
             .dispatch(root, event(ScrollPhase::Started), Default::default())
             .consumed
     );
-    assert!(!scene.latest().blocker_exiting);
+    assert!(!scene.latest().blocker_exiting());
     scene.tree.set_exit_transition(layer, true);
     assert!(scene.tree.retire_layer(layer));
     assert!(
@@ -327,9 +327,9 @@ fn exiting_layer_is_attributed_when_its_latched_gesture_is_blocked() {
             .consumed
     );
     let input = scene.latest();
-    assert_eq!(input.route.blocked_by, Some(layer));
-    assert!(input.blocker_exiting);
-    assert!(input.explanation.contains("scroll owner retired"));
+    assert_eq!(input.route().blocked_by, Some(layer));
+    assert!(input.blocker_exiting());
+    assert!(input.explanation().contains("scroll owner retired"));
     let trace = scene.model("events").as_object().unwrap()["input_trace"]
         .as_list()
         .unwrap();
@@ -362,29 +362,29 @@ fn exiting_branch_is_reported_for_skipped_hits_and_descendant_blockers() {
     }
     let probe = PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, [20.0; 2]);
     let _ = scene.tree.dispatch(root, probe.clone(), Default::default());
-    assert!(!scene.latest().blocker_exiting);
+    assert!(!scene.latest().blocker_exiting());
     scene.tree.set_exit_transition(front, true);
     assert!(scene.tree.start_branch_exit(front));
     let _ = scene.tree.dispatch(root, probe, Default::default());
     let input = scene.latest();
-    assert_eq!(input.route.hit_target, Some(underlay));
-    assert_eq!(input.route.blocked_by, None);
+    assert_eq!(input.route().hit_target, Some(underlay));
+    assert_eq!(input.route().blocked_by, None);
     assert_eq!(
-        input.route.skipped_hits,
+        input.route().skipped_hits,
         [SkippedHit {
             node: front,
             reason: RoutingReason::PointerFilter
         }]
     );
-    assert!(input.blocker_exiting);
-    assert!(input.explanation.contains("skipped"));
-    assert!(input.explanation.contains("pointer filter"));
+    assert!(input.blocker_exiting());
+    assert!(input.explanation().contains("skipped"));
+    assert!(input.explanation().contains("pointer filter"));
 
     assert!(!scene.tree.set_focus_in(root, nested));
     let input = scene.latest();
-    assert_eq!(input.route.blocked_by, Some(nested));
-    assert!(input.blocker_exiting);
-    assert!(input.explanation.contains("ineligible"));
+    assert_eq!(input.route().blocked_by, Some(nested));
+    assert!(input.blocker_exiting());
+    assert!(input.explanation().contains("ineligible"));
 }
 
 #[test]
@@ -408,14 +408,19 @@ fn entering_exit_does_not_rewrite_a_recorded_hit_or_scroll_decision() {
     let probe = PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, [20.0; 2]);
     let _ = scene.tree.dispatch(root, probe, Default::default());
     let hit = scene.latest();
-    assert!(hit.route.skipped_hits.iter().any(|hit| hit.node == skipped));
-    assert!(hit.explanation.contains("pointer filter"));
-    let (hit_sequence, hit_explanation) = (hit.sequence, hit.explanation);
+    assert!(
+        hit.route()
+            .skipped_hits
+            .iter()
+            .any(|hit| hit.node == skipped)
+    );
+    assert!(hit.explanation().contains("pointer filter"));
+    let (hit_sequence, hit_explanation) = (hit.sequence(), hit.explanation());
     assert!(scene.wheel(Modifiers::default()));
     let wheel = scene.latest();
-    assert_eq!(wheel.route.reason, RoutingReason::OverlayBoundary);
-    assert_eq!(wheel.route.blocked_by, Some(layer));
-    let (wheel_sequence, wheel_explanation) = (wheel.sequence, wheel.explanation);
+    assert_eq!(wheel.route().reason, RoutingReason::OverlayBoundary);
+    assert_eq!(wheel.route().blocked_by, Some(layer));
+    let (wheel_sequence, wheel_explanation) = (wheel.sequence(), wheel.explanation());
 
     scene.tree.set_exit_transition(layer, true);
     assert!(scene.tree.retire_layer(layer));
@@ -427,10 +432,10 @@ fn entering_exit_does_not_rewrite_a_recorded_hit_or_scroll_decision() {
         let input = scene
             .tools
             .input_diagnostics(&scene.tree)
-            .find(|input| input.sequence == sequence)
+            .find(|input| input.sequence() == sequence)
             .unwrap();
-        assert!(input.blocker_exiting);
-        assert_eq!(input.explanation, expected);
+        assert!(input.blocker_exiting());
+        assert_eq!(input.explanation(), expected);
     }
 }
 
@@ -459,10 +464,10 @@ fn why_not_explains_a_locked_edge_without_claiming_overscroll_containment() {
         );
     }
     let input = scene.latest();
-    assert_eq!(input.route.hit_target, Some(root));
-    assert_eq!(input.route.gesture_owner, Some(viewport));
-    assert_eq!(input.route.reason, RoutingReason::LockedScrollBoundary);
-    assert!(input.explanation.contains("reached its scroll boundary"));
+    assert_eq!(input.route().hit_target, Some(root));
+    assert_eq!(input.route().gesture_owner, Some(viewport));
+    assert_eq!(input.route().reason, RoutingReason::LockedScrollBoundary);
+    assert!(input.explanation().contains("reached its scroll boundary"));
 }
 
 #[test]
@@ -489,10 +494,10 @@ fn why_not_separates_skipped_hits_from_modal_and_ime_blockers() {
         DispatchOptions::default().with_hit_filter(&|node, _| node != front),
     );
     let input = scene.latest();
-    assert_eq!(input.route.hit_path, [underlay, root]);
-    assert_eq!(input.route.blocked_by, None);
+    assert_eq!(input.route().hit_path, [underlay, root]);
+    assert_eq!(input.route().blocked_by, None);
     assert_eq!(
-        input.route.skipped_hits,
+        input.route().skipped_hits,
         [SkippedHit {
             node: front,
             reason: RoutingReason::PointerFilter
@@ -513,9 +518,9 @@ fn why_not_separates_skipped_hits_from_modal_and_ime_blockers() {
         .unwrap();
     let _ = scene.tree.dispatch(root, probe, Default::default());
     let input = scene.latest();
-    assert_eq!(input.route.blocked_by, None);
+    assert_eq!(input.route().blocked_by, None);
     assert_eq!(
-        input.route.skipped_hits,
+        input.route().skipped_hits,
         [SkippedHit {
             node: front,
             reason: RoutingReason::Clip
@@ -524,7 +529,7 @@ fn why_not_separates_skipped_hits_from_modal_and_ime_blockers() {
     assert!(
         LayoutBlame::inspect(&scene.tree, front)
             .unwrap()
-            .issues
+            .issues()
             .contains(&LayoutIssue::ClipPath { by: front })
     );
 
@@ -547,11 +552,11 @@ fn why_not_separates_skipped_hits_from_modal_and_ime_blockers() {
     assert!(scene.tree.set_focus_in(root, editor));
     assert!(!scene.tree.set_focus_in(root, underlay));
     let input = scene.latest();
-    assert!(matches!(input.route.event, RoutingEvent::Focus(_)));
-    assert_eq!(input.route.final_target, Some(editor));
-    assert_eq!(input.route.blocked_by, Some(front));
-    assert_eq!(input.route.reason, RoutingReason::ModalTrap);
-    assert_eq!(input.blocker_layer, Some(LayerKind::Modal));
+    assert!(matches!(input.route().event, RoutingEvent::Focus(_)));
+    assert_eq!(input.route().final_target, Some(editor));
+    assert_eq!(input.route().blocked_by, Some(front));
+    assert_eq!(input.route().reason, RoutingReason::ModalTrap);
+    assert_eq!(input.blocker_layer(), Some(LayerKind::Modal));
 
     let _ = scene.tree.dispatch(
         root,
@@ -574,10 +579,10 @@ fn why_not_separates_skipped_hits_from_modal_and_ime_blockers() {
         Default::default(),
     );
     let input = scene.latest();
-    assert_eq!(input.route.event, RoutingEvent::Key);
-    assert_eq!(input.route.blocked_by, Some(editor));
-    assert_eq!(input.route.reason, RoutingReason::ImePreedit);
-    assert!(input.explanation.contains("IME composition"));
+    assert_eq!(input.route().event, RoutingEvent::Key);
+    assert_eq!(input.route().blocked_by, Some(editor));
+    assert_eq!(input.route().reason, RoutingReason::ImePreedit);
+    assert!(input.explanation().contains("IME composition"));
 }
 
 #[test]
@@ -602,24 +607,24 @@ fn layout_blame_reports_contents_wrappers_overflow_clipping_and_flex_shrink() {
     scene.layout();
 
     let blame = LayoutBlame::inspect(&scene.tree, wrapper).unwrap();
-    assert_eq!(blame.display, Display::Contents);
-    assert_eq!(blame.issues, [LayoutIssue::DisplayContents]);
+    assert_eq!(blame.display(), Display::Contents);
+    assert_eq!(blame.issues(), [LayoutIssue::DisplayContents]);
     let blame = LayoutBlame::inspect(&scene.tree, viewport).unwrap();
-    assert_eq!(blame.overflow, [Overflow::Visible, Overflow::Scroll]);
-    assert_eq!(blame.scroll_limit, [0.0, 30.0]);
+    assert_eq!(blame.overflow(), [Overflow::Visible, Overflow::Scroll]);
+    assert_eq!(blame.scroll_limit(), [0.0, 30.0]);
     assert_eq!(
-        blame.issues,
+        blame.issues(),
         [LayoutIssue::ContentOverflow {
             axes: [false, true]
         }]
     );
 
     let blame = LayoutBlame::inspect(&scene.tree, row).unwrap();
-    assert_eq!(blame.parent, Some(viewport));
-    assert_eq!(blame.parent_bounds.unwrap().height, 50.0);
-    assert_eq!(blame.bounds.height, 80.0);
+    assert_eq!(blame.parent(), Some(viewport));
+    assert_eq!(blame.parent_bounds().unwrap().height, 50.0);
+    assert_eq!(blame.bounds().height, 80.0);
     assert_eq!(
-        blame.issues,
+        blame.issues(),
         [
             LayoutIssue::ParentOverflow {
                 parent: viewport,
@@ -637,10 +642,10 @@ fn layout_blame_reports_contents_wrappers_overflow_clipping_and_flex_shrink() {
         .select(&mut scene.tree, &mut scene.store, &mut [], Some(shrunk))
         .unwrap();
     let blame = scene.tools.layout_blame(&scene.tree).unwrap();
-    assert_eq!(blame.bounds.width, 0.0);
-    assert_eq!(blame.flex_shrink, 1.0);
+    assert_eq!(blame.bounds().width, 0.0);
+    assert_eq!(blame.flex_shrink(), 1.0);
     assert_eq!(
-        blame.issues,
+        blame.issues(),
         [
             LayoutIssue::ZeroSize {
                 axes: [true, false]
@@ -700,26 +705,20 @@ fn reactive_edges_follow_computed_chains_and_redact_private_paths_in_both_views(
     let readout = mount.named_node("readout").unwrap();
     let private_readout = mount.named_node("private_readout").unwrap();
     let edges = [
-        ReactiveEdge {
-            source,
-            dependent: doubled,
-        },
-        ReactiveEdge {
-            source: doubled,
-            dependent: result,
-        },
+        ReactiveEdge::new(source, doubled),
+        ReactiveEdge::new(doubled, result),
     ];
     let forward = scene.tools.reactive_edges(&scene.store, source).unwrap();
-    assert_eq!(forward.roots, [source]);
-    assert!(forward.upstream.is_empty());
-    assert_eq!(forward.downstream, edges);
-    assert!(!forward.truncated);
+    assert_eq!(forward.roots(), [source]);
+    assert!(forward.upstream().is_empty());
+    assert_eq!(forward.downstream(), edges);
+    assert!(!forward.truncated());
     assert_eq!(
         scene
             .tools
             .reactive_edges(&scene.store, result)
             .unwrap()
-            .upstream,
+            .upstream(),
         edges
     );
     scene
@@ -735,19 +734,19 @@ fn reactive_edges_follow_computed_chains_and_redact_private_paths_in_both_views(
         .tools
         .node_dependencies(&scene.tree, &scene.store, &[&mount])
         .unwrap();
-    assert_eq!(backward.node, readout);
-    assert_eq!(backward.graph.roots, [source]);
-    assert_eq!(backward.graph.downstream, edges);
+    assert_eq!(backward.node(), readout);
+    assert_eq!(backward.graph().roots(), [source]);
+    assert_eq!(backward.graph().downstream(), edges);
     assert!(
         backward
-            .bindings
+            .bindings()
             .iter()
-            .any(|binding| binding.path == source
-                && binding.tree == scene.tree.id()
-                && binding.node == readout
-                && binding.property == "text")
+            .any(|binding| binding.path() == source
+                && binding.tree() == scene.tree.id()
+                && binding.node() == readout
+                && binding.property() == "text")
     );
-    assert!(!backward.graph.truncated);
+    assert!(!backward.graph().truncated());
     assert!(scene.store.set(source, 11.into()));
     mount.flush(&mut scene.tree, &mut scene.store).unwrap();
     assert_eq!(scene.tree.text_content(readout).unwrap().as_str(), "22");
@@ -766,11 +765,11 @@ fn reactive_edges_follow_computed_chains_and_redact_private_paths_in_both_views(
     mount.flush(&mut scene.tree, &mut scene.store).unwrap();
     let assert_redacted = |graph: &ReactiveEdgeDiagnostic| {
         for path in [secret, private_mirror, private_result] {
-            let info = graph.paths.iter().find(|info| info.id == path).unwrap();
-            assert!(info.redacted);
-            assert!(info.name.is_none());
+            let info = graph.paths().iter().find(|info| info.id() == path).unwrap();
+            assert!(info.redacted());
+            assert!(info.name().is_none());
         }
-        assert!(!graph.truncated);
+        assert!(!graph.truncated());
         for private in [
             "private_credential_path",
             "private_mirror",
@@ -801,15 +800,15 @@ fn reactive_edges_follow_computed_chains_and_redact_private_paths_in_both_views(
         .tools
         .node_dependencies(&scene.tree, &scene.store, &[&mount])
         .unwrap();
-    assert_redacted(&backward.graph);
-    assert_eq!(backward.graph.roots, [secret]);
+    assert_redacted(backward.graph());
+    assert_eq!(backward.graph().roots(), [secret]);
     assert!(
         backward
-            .bindings
+            .bindings()
             .iter()
-            .any(|binding| binding.path == secret
-                && binding.node == private_readout
-                && binding.property == "text")
+            .any(|binding| binding.path() == secret
+                && binding.node() == private_readout
+                && binding.property() == "text")
     );
     assert!(scene.store.set(secret, "x".into()));
     mount.flush(&mut scene.tree, &mut scene.store).unwrap();
@@ -860,7 +859,7 @@ fn reactive_edges_follow_computed_chains_and_redact_private_paths_in_both_views(
         .unwrap();
     for path in [secret, private_mirror, private_result] {
         let action = UiAction::Trigger {
-            source: scene.tools.parts().unwrap().panel,
+            source: scene.tools.parts().unwrap().panel(),
             action: scene
                 .store
                 .action_interner_mut()
@@ -923,16 +922,16 @@ fn reactive_graph_traversal_is_bounded_and_deduplicates_shared_paths() {
         ])
         .unwrap();
     let graph = ReactiveEdgeDiagnostic::inspect(&store, source).unwrap();
-    assert_eq!(graph.paths.len(), 4);
-    assert_eq!(graph.downstream.len(), 4);
+    assert_eq!(graph.paths().len(), 4);
+    assert_eq!(graph.downstream().len(), 4);
     for (source, dependent) in [(source, left), (source, right), (left, tail), (right, tail)] {
         assert!(
             graph
-                .downstream
-                .contains(&ReactiveEdge { source, dependent })
+                .downstream()
+                .contains(&ReactiveEdge::new(source, dependent))
         );
     }
-    assert!(!graph.truncated);
+    assert!(!graph.truncated());
     let aliases: Vec<_> = (0..512)
         .map(|i| store.path(&format!("alias_{i}")))
         .collect();
@@ -944,11 +943,16 @@ fn reactive_graph_traversal_is_bounded_and_deduplicates_shared_paths() {
         )
         .unwrap();
     let graph = ReactiveEdgeDiagnostic::inspect(&store, source).unwrap();
-    assert!(graph.truncated);
-    assert!(graph.paths.len() < aliases.len());
-    for edge in &graph.downstream {
-        assert!(graph.paths.iter().any(|path| path.id == edge.source));
-        assert!(graph.paths.iter().any(|path| path.id == edge.dependent));
+    assert!(graph.truncated());
+    assert!(graph.paths().len() < aliases.len());
+    for edge in graph.downstream() {
+        assert!(graph.paths().iter().any(|path| path.id() == edge.source()));
+        assert!(
+            graph
+                .paths()
+                .iter()
+                .any(|path| path.id() == edge.dependent())
+        );
     }
     assert!(ReactiveEdgeDiagnostic::inspect(&store, PathId(u32::MAX)).is_none());
 }
@@ -1010,36 +1014,36 @@ fn split_pane_container_diagnostics_track_settled_metrics_collapse_and_clip() {
     };
     settle(&mut scene, &mut mount);
     let wide: Vec<_> = scene.tools.container_diagnostics(&scene.tree).collect();
-    assert_eq!(wide[0].node, content);
-    assert_eq!(wide[1].node, pane);
-    assert_eq!(wide[2].node, split);
-    assert_eq!(wide[1].layout_metrics[..2], [140.0, 60.0]);
-    assert_eq!(wide[0].parent_content_bounds.unwrap().width, 140.0);
-    assert!(wide[0].issues.is_empty());
-    assert!(wide[1].issues.is_empty());
+    assert_eq!(wide[0].node(), content);
+    assert_eq!(wide[1].node(), pane);
+    assert_eq!(wide[2].node(), split);
+    assert_eq!(wide[1].layout_metrics()[..2], [140.0, 60.0]);
+    assert_eq!(wide[0].parent_content_bounds().unwrap().width, 140.0);
+    assert!(wide[0].issues().is_empty());
+    assert!(wide[1].issues().is_empty());
 
     assert!(scene.store.set(span, UiValue::Length(Length::Px(100.0))));
     settle(&mut scene, &mut mount);
     let narrow: Vec<_> = scene.tools.container_diagnostics(&scene.tree).collect();
-    assert_eq!(narrow[1].layout_metrics[..2], [0.0, 40.0]);
-    assert_eq!(narrow[1].clip_axes, [true, true]);
-    assert_eq!(narrow[0].parent_content_bounds.unwrap().width, 0.0);
-    assert!(narrow[1].issues.contains(&LayoutIssue::ZeroSize {
+    assert_eq!(narrow[1].layout_metrics()[..2], [0.0, 40.0]);
+    assert_eq!(narrow[1].clip_axes(), [true, true]);
+    assert_eq!(narrow[0].parent_content_bounds().unwrap().width, 0.0);
+    assert!(narrow[1].issues().contains(&LayoutIssue::ZeroSize {
         axes: [true, false]
     }));
-    assert_eq!(narrow[1].flex_shrink, 1.0);
-    assert!(narrow[1].issues.contains(&LayoutIssue::FlexShrink {
+    assert_eq!(narrow[1].flex_shrink(), 1.0);
+    assert!(narrow[1].issues().contains(&LayoutIssue::FlexShrink {
         parent: split,
         axis: 0
     }));
-    assert!(narrow[1].issues.contains(&LayoutIssue::ContentOverflow {
+    assert!(narrow[1].issues().contains(&LayoutIssue::ContentOverflow {
         axes: [true, false]
     }));
-    assert!(narrow[0].issues.contains(&LayoutIssue::ParentOverflow {
+    assert!(narrow[0].issues().contains(&LayoutIssue::ParentOverflow {
         parent: pane,
         axes: [true, false]
     }));
-    assert!(narrow[0].issues.contains(&LayoutIssue::Clipped {
+    assert!(narrow[0].issues().contains(&LayoutIssue::Clipped {
         by: pane,
         axes: [true, false]
     }));
@@ -1079,17 +1083,17 @@ fn unplaced_layer_keeps_its_containing_box_in_layout_diagnostics() {
 
     let trace: Vec<_> = LayoutBlame::inspect_containers(&scene.tree, layer).collect();
     assert_eq!(
-        trace.iter().map(|entry| entry.node).collect::<Vec<_>>(),
+        trace.iter().map(|entry| entry.node()).collect::<Vec<_>>(),
         [layer, pane, scene.root]
     );
-    assert_eq!(trace[0].parent_content_bounds.unwrap().width, 60.0);
-    assert!(trace[0].issues.contains(&LayoutIssue::ParentOverflow {
+    assert_eq!(trace[0].parent_content_bounds().unwrap().width, 60.0);
+    assert!(trace[0].issues().contains(&LayoutIssue::ParentOverflow {
         parent: pane,
         axes: [true, false]
     }));
     assert!(
         trace[0]
-            .issues
+            .issues()
             .iter()
             .all(|issue| !matches!(issue, LayoutIssue::Clipped { by, .. } if *by == pane))
     );
@@ -1112,9 +1116,9 @@ fn wake_diagnostics_report_live_leases_and_drop_retired_occupants() {
     );
 
     let initial = scene.tools.wake_diagnostics(&scene.tree, 0).unwrap();
-    assert_eq!(initial.surface, scene.root);
-    assert_eq!(initial.demand, WakeDemand::Parked);
-    assert!(initial.leases.is_empty());
+    assert_eq!(initial.surface(), scene.root);
+    assert_eq!(initial.demand(), WakeDemand::Parked);
+    assert!(initial.leases().is_empty());
 
     let lease = scene.tree.acquire_wake_lease(
         scene.root,
@@ -1127,15 +1131,15 @@ fn wake_diagnostics_report_live_leases_and_drop_retired_occupants() {
     scene.sync();
     let scheduled = scene.tools.wake_diagnostics(&scene.tree, 500_000).unwrap();
     assert_eq!(
-        scheduled.demand,
+        scheduled.demand(),
         WakeDemand::OneShotDeadline {
             deadline_ns: deadline,
         }
     );
-    assert_eq!(scheduled.leases.len(), 1);
-    assert_eq!(scheduled.leases[0].id(), lease);
-    assert_eq!(scheduled.leases[0].lease().reason(), WakeReason::Toast);
-    assert_eq!(scheduled.leases[0].lease().owner(), Some(occupant));
+    assert_eq!(scheduled.leases().len(), 1);
+    assert_eq!(scheduled.leases()[0].id(), lease);
+    assert_eq!(scheduled.leases()[0].lease().reason(), WakeReason::Toast);
+    assert_eq!(scheduled.leases()[0].lease().owner(), Some(occupant));
 
     let events = scene.model("events").as_object().unwrap();
     let wake_model = events["wake"].as_object().unwrap();
@@ -1146,8 +1150,8 @@ fn wake_diagnostics_report_live_leases_and_drop_retired_occupants() {
     let _ = scene.tree.retire_occupant(owner);
     scene.sync();
     let parked = scene.tools.wake_diagnostics(&scene.tree, 500_000).unwrap();
-    assert_eq!(parked.demand, WakeDemand::Parked);
-    assert!(parked.leases.is_empty());
+    assert_eq!(parked.demand(), WakeDemand::Parked);
+    assert!(parked.leases().is_empty());
 }
 
 #[test]

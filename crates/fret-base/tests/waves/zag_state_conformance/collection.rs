@@ -563,10 +563,7 @@ fn select_close_on_select_false_keeps_the_popup_open_through_selection_receipts(
     assert_option(&scene, "aster", true, false);
     assert_option(&scene, "birch", false, false);
     advance(&mut scene, 2);
-    let rejection = WriteRejection {
-        code: "locked".into(),
-        message: "Selection is locked".into(),
-    };
+    let rejection = WriteRejection::new("locked".into(), "Selection is locked".into());
     assert!(scene.base.acknowledge_write(
         &mut scene.tree,
         &mut scene.store,

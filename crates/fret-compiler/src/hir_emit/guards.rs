@@ -187,7 +187,7 @@ pub(super) fn axes(value: &Expr) -> u32 {
                 .iter()
                 .any(|name| {
                     schema::AuthoringSchema::query_field(schema::QueryRoot::Env, name)
-                        .is_some_and(|f| f.slot == b)
+                        .is_some_and(|f| f.slot() == b)
                 }) =>
             {
                 sema::lut::PREFERENCE

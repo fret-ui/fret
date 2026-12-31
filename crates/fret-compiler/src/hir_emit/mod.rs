@@ -376,10 +376,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
     let u = i.universe();
     let mut resolver = HirResolver::new(&u);
 
-    let mut admission = StaticAdmissionSummary {
-        pkg_semver: manifest.version,
-        ..Default::default()
-    };
+    let mut admission = StaticAdmissionSummary::default().with_pkg_semver(manifest.version);
     let mut order = Vec::new();
     let mut all = Vec::new();
 
@@ -985,14 +982,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             0
         } | if readonly { EXTERN_FLAG_READONLY } else { 0 };
         let id = short(globals.len())?;
-        let desc = ExternSlotDesc {
-            key_hash: 0,
-            type_layout_hash: hash,
-            slot_id: id.into(),
-            byte_size: size,
-            byte_align: align,
-            flags,
-        };
+        let desc = ExternSlotDesc::new(0, hash, id.into(), size, align, flags);
         image.bus.externs.insert(key.clone(), desc);
         let root = Expr::new(
             ty,

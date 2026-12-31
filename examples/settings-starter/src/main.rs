@@ -213,10 +213,7 @@ impl Settings {
                             revision,
                         },
                         Err(WriteRejection { code, message }) => {
-                            fret_base::WriteOutcome::Rejected(fret_base::WriteRejection {
-                                code,
-                                message,
-                            })
+                            fret_base::WriteOutcome::Rejected(fret_base::WriteRejection::new(code, message))
                         }
                     };
                     controls.acknowledge_write(tree, store, key, outcome);

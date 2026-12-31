@@ -195,7 +195,7 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
             let has_outer_shadow = decoration.is_some_and(|data| {
                 data.shadows
                     .iter()
-                    .any(|shadow| !shadow.inset && shadow.color.a > 0.0)
+                    .any(|shadow| !shadow.inset() && shadow.color().a > 0.0)
             });
             let [x, y] = center(rect);
             let right = rect.x + rect.width;
@@ -276,7 +276,7 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
         let has_outer_shadow = hover_decoration.is_some_and(|data| {
             data.shadows
                 .iter()
-                .any(|shadow| !shadow.inset && shadow.color.a > 0.0)
+                .any(|shadow| !shadow.inset() && shadow.color().a > 0.0)
         });
         let background_clip =
             hover_decoration.map_or(BackgroundClip::BorderBox, |paint| paint.background_clip);

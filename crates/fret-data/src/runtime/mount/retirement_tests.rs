@@ -45,7 +45,7 @@ export component Main() {
         )
         .unwrap();
     let badge = mount.named_node("badge").unwrap();
-    let port = mount.entry_ports()[0].port_id;
+    let port = mount.entry_ports()[0].port_id();
     let binding = *mount.bundle.bus.externs.keys().next().unwrap();
     let texture = store.find_path(&binding_path(&uri)).unwrap();
     assert_eq!(mount.extern_path(binding), Some(faded));

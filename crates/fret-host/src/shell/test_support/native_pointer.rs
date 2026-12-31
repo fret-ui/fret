@@ -146,7 +146,7 @@ fn touches_report_independent_scaled_deltas_and_drive_a_number_scrub() {
     assert!(response.consumed);
     assert_eq!(response.pointer_lock, None);
     let value = |ui: &HostedSurface| {
-        let id = ui.controls.part_owner(number).unwrap().control;
+        let id = ui.controls.part_owner(number).unwrap().control();
         ui.controls
             .state(id)
             .unwrap()

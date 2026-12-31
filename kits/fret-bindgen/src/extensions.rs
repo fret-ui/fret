@@ -113,7 +113,7 @@ pub(super) fn render<'a>(
                 .find(|slot| slot.name == key)
                 .ok_or(Error::InvalidHostMetadata("extern"))?
                 .descriptor
-                .type_layout_hash;
+                .type_layout_hash();
             let hash = if id & 0x8000 != 0 {
                 layout::hash(source, id & 0x7fff)
                     .ok_or(Error::InvalidHostMetadata("nullable override"))?
@@ -191,12 +191,12 @@ pub(super) fn render<'a>(
             let desc = port.descriptor;
             let name = port
                 .name
-                .map_or_else(|| format!("port_{}", desc.port_id), str::to_owned);
+                .map_or_else(|| format!("port_{}", desc.port_id()), str::to_owned);
             let key = default_identifier(&name, options.edition);
             let variant = format!("{prefix}{}", type_identifier(&key));
             let id = port
                 .type_id
-                .or_else(|| layout::lookup(source, desc.type_layout_hash));
+                .or_else(|| layout::lookup(source, desc.type_layout_hash()));
             let ty = if let Some(id) = id {
                 lenses.codecs.codec(id, &variant)?.rust
             } else if !port.event_fields.is_empty() {
@@ -205,18 +205,18 @@ pub(super) fn render<'a>(
                     let _ = write!(fields, "{},", lenses.codecs.codec(id, &variant)?.rust);
                 }
                 format!("({fields})")
-            } else if desc.type_layout_hash == 0 {
+            } else if desc.type_layout_hash() == 0 {
                 "()".into()
             } else {
                 "::fret_data::UiValue".into()
             };
-            let port_id = desc.port_id;
+            let port_id = desc.port_id();
             let _ = writeln!(fields, "    pub {key}: RootPort<{ty}>,");
             let _ = writeln!(
                 init,
                 "            {key}: RootPort {{ mount: mount.clone(), id: {port_id}, marker: ::core::marker::PhantomData }},"
             );
-            if desc.flags & 2 != 0 {
+            if desc.flags() & 2 != 0 {
                 let id = id.ok_or(Error::InvalidHostMetadata("inout type"))?;
                 let codec = lenses.codecs.codec(id, &variant)?;
                 let member = lenses.member(id, &variant, &codec, true, false)?;

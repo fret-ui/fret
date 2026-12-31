@@ -676,7 +676,7 @@ impl MenuPopupBridge {
         let mut exact = Vec::with_capacity(8);
         collect_node_keys(bar_ui, anchor, &mut exact);
         if let Some(owner) = bar_ui.controls.part_owner(anchor)
-            && let Some(state) = bar_ui.controls.state(owner.control)
+            && let Some(state) = bar_ui.controls.state(owner.control())
             && state.node() != anchor
         {
             collect_node_keys(bar_ui, state.node(), &mut exact);
@@ -692,7 +692,7 @@ impl MenuPopupBridge {
         let mut labels = Vec::with_capacity(3);
         collect_node_labels(bar_ui, anchor, &mut labels);
         if let Some(owner) = bar_ui.controls.part_owner(anchor)
-            && let Some(state) = bar_ui.controls.state(owner.control)
+            && let Some(state) = bar_ui.controls.state(owner.control())
             && state.node() != anchor
         {
             collect_node_labels(bar_ui, state.node(), &mut labels);
@@ -1765,7 +1765,7 @@ fn handoff_bar_menu_layer(bar_ui: &mut HostedSurface, layer_root: NodeId) -> Opt
     let menu_root = bar_ui
         .controls
         .control(layer_root)
-        .or_else(|| bar_ui.controls.part_owner(layer_root).map(|o| o.control))
+        .or_else(|| bar_ui.controls.part_owner(layer_root).map(|o| o.control()))
         .and_then(|id| bar_ui.controls.state(id))
         .filter(|state| {
             matches!(
@@ -1787,7 +1787,7 @@ fn close_bar_menu_layer_commit(bar_ui: &mut HostedSurface, layer_root: NodeId) {
     let target = bar_ui
         .controls
         .control(layer_root)
-        .or_else(|| bar_ui.controls.part_owner(layer_root).map(|o| o.control))
+        .or_else(|| bar_ui.controls.part_owner(layer_root).map(|o| o.control()))
         .and_then(|id| bar_ui.controls.state(id))
         .map_or(layer_root, |state| state.node());
     let _ = bar_ui.controls.handle(
@@ -1940,7 +1940,7 @@ fn node_within(tree: &UiTree, node: NodeId, root: NodeId) -> bool {
 
 fn collect_node_keys(ui: &HostedSurface, node: NodeId, out: &mut Vec<String>) {
     if let Some(owner) = ui.controls.part_owner(node)
-        && let Some(state) = ui.controls.state(owner.control)
+        && let Some(state) = ui.controls.state(owner.control())
         && let Some(key) = state.part_key(node)
     {
         out.push(key.to_owned());

@@ -368,7 +368,7 @@ fn keyboard_reveals_the_full_ordered_collection() {
         let id = ui
             .base
             .control(owner)
-            .or_else(|| ui.base.part_owner(owner).map(|part| part.control))
+            .or_else(|| ui.base.part_owner(owner).map(|part| part.control()))
             .unwrap();
         let items = (0..COUNT)
             .map(|index| {

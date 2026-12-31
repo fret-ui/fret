@@ -382,8 +382,8 @@ impl<'a> MatrixSession<'a> {
                 let value = key.to_value();
                 let mount = self.ui.mounted();
                 return Ok(control.parts().iter().find_map(|binding| {
-                    let node = binding.node;
-                    if binding.owner.part != PartId(part) {
+                    let node = binding.node();
+                    if binding.owner().part() != PartId(part) {
                         return None;
                     }
                     let matches_key = if let Some(text) = key.as_str() {
@@ -412,9 +412,9 @@ impl<'a> MatrixSession<'a> {
                 return Ok(control
                     .parts()
                     .iter()
-                    .filter(|binding| binding.owner.part == PartId(part))
+                    .filter(|binding| binding.owner().part() == PartId(part))
                     .nth(index)
-                    .map(|binding| binding.node));
+                    .map(|binding| binding.node()));
             }
             Locator::TreeRow { owner_key, row_key } => {
                 let Some(owner) = self.control_owner(owner_key)? else {

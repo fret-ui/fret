@@ -312,7 +312,7 @@ impl Scene {
             .iter()
             .filter(|part| {
                 self.mount
-                    .virtual_row_lease(&self.tree, part.node)
+                    .virtual_row_lease(&self.tree, part.node())
                     .is_some()
             })
             .count()
@@ -336,10 +336,8 @@ fn app_collections_reveal_and_commit_a_key_outside_the_window() {
                 id,
                 (0..ROW_COUNT)
                     .map(|index| {
-                        let mut item =
-                            CollectionItem::new_typed(RowKey::from(key(index)), label(index));
-                        item.disabled = index == 1;
-                        item
+                        CollectionItem::new_typed(RowKey::from(key(index)), label(index))
+                            .with_disabled(index == 1)
                     })
                     .collect(),
             )

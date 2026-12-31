@@ -2599,26 +2599,60 @@ impl DirectiveTarget {
 /// One argument in a built-in directive signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DirectiveArgument {
-    /// Named argument key or the documentation name of a positional argument.
-    pub name: &'static str,
-    /// Authored type or expression category.
-    pub kind: &'static str,
-    /// Whether the argument is positional.
-    pub positional: bool,
-    /// Whether the argument is required.
-    pub required: bool,
-    /// Admitted dot-enum spellings without the leading dot.
-    pub keywords: &'static [&'static str],
-    /// Additional accepted spellings retained by the compiler.
-    pub aliases: &'static [&'static str],
-    /// Whether this keyword domain can also be used in a list.
-    pub keyword_list: bool,
-    /// Example for a domain whose values are not closed by the language.
-    pub example: Option<&'static str>,
+    pub(crate) name: &'static str,
+    pub(crate) kind: &'static str,
+    pub(crate) positional: bool,
+    pub(crate) required: bool,
+    pub(crate) keywords: &'static [&'static str],
+    pub(crate) aliases: &'static [&'static str],
+    pub(crate) keyword_list: bool,
+    pub(crate) example: Option<&'static str>,
 }
 
 impl DirectiveArgument {
-    const fn named(name: &'static str, kind: &'static str) -> Self {
+    /// Named argument key or the documentation name of a positional argument.
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Authored type or expression category.
+    pub const fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    /// Whether the argument is positional.
+    pub const fn is_positional(&self) -> bool {
+        self.positional
+    }
+
+    /// Whether the argument is required.
+    pub const fn is_required(&self) -> bool {
+        self.required
+    }
+
+    /// Admitted dot-enum spellings without the leading dot.
+    pub const fn keywords(&self) -> &'static [&'static str] {
+        self.keywords
+    }
+
+    /// Additional accepted spellings retained by the compiler.
+    pub const fn aliases(&self) -> &'static [&'static str] {
+        self.aliases
+    }
+
+    /// Whether this keyword domain can also be used in a list.
+    pub const fn keyword_list(&self) -> bool {
+        self.keyword_list
+    }
+
+    /// Example for a domain whose values are not closed by the language.
+    pub const fn example(&self) -> Option<&'static str> {
+        self.example
+    }
+
+    /// Declares an optional argument addressed by name.
+    #[must_use]
+    pub const fn named(name: &'static str, kind: &'static str) -> Self {
         Self {
             name,
             kind,
@@ -2631,43 +2665,100 @@ impl DirectiveArgument {
         }
     }
 
-    const fn required(self) -> Self {
+    /// Marks a named argument as mandatory.
+    #[must_use]
+    pub const fn required(self) -> Self {
         Self {
             required: true,
             ..self
         }
     }
 
-    const fn positional(name: &'static str, kind: &'static str) -> Self {
+    /// Declares a required positional argument.
+    #[must_use]
+    pub const fn positional(name: &'static str, kind: &'static str) -> Self {
         Self {
             positional: true,
             ..Self::named(name, kind).required()
         }
     }
 
-    const fn keywords(self, keywords: &'static [&'static str]) -> Self {
+    /// Sets the accepted keyword spellings.
+    #[must_use]
+    pub const fn with_keywords(self, keywords: &'static [&'static str]) -> Self {
         Self { keywords, ..self }
     }
 
-    const fn aliases(self, aliases: &'static [&'static str]) -> Self {
+    /// Lists additional spellings recognized by the compiler.
+    #[must_use]
+    pub const fn with_aliases(self, aliases: &'static [&'static str]) -> Self {
         Self { aliases, ..self }
+    }
+
+    /// Allows the keyword domain to be used in a list.
+    #[must_use]
+    pub const fn with_keyword_list(self) -> Self {
+        Self {
+            keyword_list: true,
+            ..self
+        }
+    }
+
+    /// Supplies a sample value for an open domain.
+    #[must_use]
+    pub const fn with_example(self, example: &'static str) -> Self {
+        Self {
+            example: Some(example),
+            ..self
+        }
     }
 }
 
 /// A built-in directive and its language-defined attachment and argument contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DirectiveSchema {
-    /// Directive name without `@`.
-    pub name: &'static str,
-    /// Legal attachment target.
-    pub target: DirectiveTarget,
-    /// Positional and named parameters in signature order.
-    pub arguments: &'static [DirectiveArgument],
-    /// Summary of the directive and any scope restrictions.
-    pub description: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) target: DirectiveTarget,
+    pub(crate) arguments: &'static [DirectiveArgument],
+    pub(crate) description: &'static str,
 }
 
 impl DirectiveSchema {
+    /// Declares a directive and its argument contract for a target.
+    pub const fn new(
+        name: &'static str,
+        target: DirectiveTarget,
+        arguments: &'static [DirectiveArgument],
+        description: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            target,
+            arguments,
+            description,
+        }
+    }
+
+    /// Directive name without `@`.
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Legal attachment target.
+    pub const fn target(&self) -> DirectiveTarget {
+        self.target
+    }
+
+    /// Positional and named parameters in signature order.
+    pub const fn arguments(&self) -> &'static [DirectiveArgument] {
+        self.arguments
+    }
+
+    /// Summary of the directive and any scope restrictions.
+    pub const fn description(&self) -> &'static str {
+        self.description
+    }
+
     /// Looks up a named argument.
     pub fn argument(&self, name: &str) -> Option<&DirectiveArgument> {
         self.arguments
@@ -2711,7 +2802,7 @@ const DIRECTIVE_SCHEMAS: &[DirectiveSchema] = &[
         target: Target::Container,
         arguments: &[Arg::named("axis", "ContainerAxis")
             .required()
-            .keywords(ContainerAxisKeyword::NAMES)],
+            .with_keywords(ContainerAxisKeyword::NAMES)],
         description: "Expose the container's border-box size to `when` conditions. Each queried axis must have a definite size. `@portal` stops query lookup.",
     },
     DirectiveSchema {
@@ -2726,15 +2817,15 @@ const DIRECTIVE_SCHEMAS: &[DirectiveSchema] = &[
         arguments: &[
             Arg::named("space", "PortalSpace")
                 .required()
-                .keywords(PortalSpaceKeyword::NAMES),
+                .with_keywords(PortalSpaceKeyword::NAMES),
             Arg::named("clip", "PortalClip")
                 .required()
-                .keywords(PortalClipKeyword::NAMES)
-                .aliases(&["surface"]),
+                .with_keywords(PortalClipKeyword::NAMES)
+                .with_aliases(&["surface"]),
             Arg::named("modal", "PortalModal")
                 .required()
-                .keywords(PortalModalKeyword::NAMES)
-                .aliases(&["surface", "none"]),
+                .with_keywords(PortalModalKeyword::NAMES)
+                .with_aliases(&["surface", "none"]),
         ],
         description: "Provide an out-of-flow overlay plane for portal nodes.",
     },
@@ -2749,24 +2840,22 @@ const DIRECTIVE_SCHEMAS: &[DirectiveSchema] = &[
         target: Target::PortalNode,
         arguments: &[
             Arg::positional("target", "Handle"),
-            Arg::named("placement", "AnchorPlacement").keywords(AnchorPlacementKeyword::NAMES),
-            Arg::named("collision", "AnchorCollision").keywords(AnchorCollisionKeyword::NAMES),
-            Arg::named("behind", "AnchorBehind").keywords(AnchorBehindKeyword::NAMES),
+            Arg::named("placement", "AnchorPlacement").with_keywords(AnchorPlacementKeyword::NAMES),
+            Arg::named("collision", "AnchorCollision").with_keywords(AnchorCollisionKeyword::NAMES),
+            Arg::named("behind", "AnchorBehind").with_keywords(AnchorBehindKeyword::NAMES),
             Arg::named("offscreen", "AnchorOffscreen")
-                .keywords(AnchorOffscreenKeyword::NAMES)
-                .aliases(&["visible", "clamp_rect", "clamp_ellipse"]),
+                .with_keywords(AnchorOffscreenKeyword::NAMES)
+                .with_aliases(&["visible", "clamp_rect", "clamp_ellipse"]),
             Arg::named("gap", "Length"),
             Arg::named("cross_offset", "Length"),
             Arg::named("margin", "Length"),
-            DirectiveArgument {
-                keyword_list: true,
-                ..Arg::named("size", "AnchorSize | List<AnchorSize>")
-                    .keywords(AnchorSizeKeyword::NAMES)
-            },
-            Arg::named("fallback", "AnchorFallback").keywords(AnchorFallbackKeyword::NAMES),
+            Arg::named("size", "AnchorSize | List<AnchorSize>")
+                .with_keywords(AnchorSizeKeyword::NAMES)
+                .with_keyword_list(),
+            Arg::named("fallback", "AnchorFallback").with_keywords(AnchorFallbackKeyword::NAMES),
             Arg::named("limit_shift", "Bool"),
             Arg::named("hide_when_clipped", "AnchorVisibility")
-                .keywords(AnchorVisibilityKeyword::NAMES),
+                .with_keywords(AnchorVisibilityKeyword::NAMES),
         ],
         description: "Position a portal relative to an anchor. Sizing accepts one keyword or compatible flags in a list.",
     },
@@ -2815,10 +2904,12 @@ const DIRECTIVE_SCHEMAS: &[DirectiveSchema] = &[
             Arg::named("delay", "Duration"),
             Arg::named("restart", "Discrete"),
             Arg::named("iterations", "Number"),
-            Arg::named("direction", "AnimationDirection").keywords(AnimDirectionKeyword::NAMES),
-            Arg::named("fill", "AnimationFill").keywords(AnimFillKeyword::NAMES),
-            Arg::named("phase", "AnimationPhase").keywords(AnimPhaseKeyword::NAMES),
-            Arg::named("reduced_motion", "ReducedMotion").keywords(AnimReducedMotionKeyword::NAMES),
+            Arg::named("direction", "AnimationDirection")
+                .with_keywords(AnimDirectionKeyword::NAMES),
+            Arg::named("fill", "AnimationFill").with_keywords(AnimFillKeyword::NAMES),
+            Arg::named("phase", "AnimationPhase").with_keywords(AnimPhaseKeyword::NAMES),
+            Arg::named("reduced_motion", "ReducedMotion")
+                .with_keywords(AnimReducedMotionKeyword::NAMES),
         ],
         description: "Run static keyframes on a named track. Exit tracks may not animate layout.",
     },
@@ -2829,7 +2920,7 @@ const DIRECTIVE_SCHEMAS: &[DirectiveSchema] = &[
             Arg::named("duration", "Duration").required(),
             Arg::named("key", "String"),
             Arg::named("curve", "Curve"),
-            Arg::named("mode", "FlipMode").keywords(&["redraw", "scale"]),
+            Arg::named("mode", "FlipMode").with_keywords(&["redraw", "scale"]),
         ],
         description: "Animate layout changes on a node or hand off geometry between matching keys within a component instance. Honors reduced motion.",
     },
@@ -2842,11 +2933,11 @@ const DIRECTIVE_SCHEMAS: &[DirectiveSchema] = &[
             Arg::named("left", "Handle | .auto | .block"),
             Arg::named("right", "Handle | .auto | .block"),
             Arg::named("unavailable", "FocusUnavailable")
-                .keywords(FocusUnavailableKeyword::NAMES)
-                .aliases(&["auto", "block"]),
+                .with_keywords(FocusUnavailableKeyword::NAMES)
+                .with_aliases(&["auto", "block"]),
             Arg::named("scope", "FocusScope")
-                .keywords(FocusScopeKeyword::NAMES)
-                .aliases(&["roving"]),
+                .with_keywords(FocusScopeKeyword::NAMES)
+                .with_aliases(&["roving"]),
             Arg::named("remember", "Bool"),
             Arg::named("request", "Int"),
         ],
@@ -2855,10 +2946,7 @@ const DIRECTIVE_SCHEMAS: &[DirectiveSchema] = &[
     DirectiveSchema {
         name: "input_seat",
         target: Target::Container,
-        arguments: &[DirectiveArgument {
-            example: Some(".hud"),
-            ..Arg::positional("seat", "SeatRole")
-        }],
+        arguments: &[Arg::positional("seat", "SeatRole").with_example(".hud")],
         description: "Route input for the subtree to a seat role registered by the host, for example `.hud`.",
     },
     DirectiveSchema {
@@ -2877,8 +2965,8 @@ const DIRECTIVE_SCHEMAS: &[DirectiveSchema] = &[
             Arg::positional("chord", "String"),
             Arg::positional("action", "ActionRef"),
             Arg::named("route", "ShortcutRoute")
-                .keywords(ShortcutRouteKeyword::NAMES)
-                .aliases(&["focus", "hover_then_focus"]),
+                .with_keywords(ShortcutRouteKeyword::NAMES)
+                .with_aliases(&["focus", "hover_then_focus"]),
             Arg::named("allow_in_text_input", "Bool"),
         ],
         description: "Bind a key chord to an action within a keymap.",
@@ -2946,19 +3034,56 @@ impl QueryRoot {
 /// One read-only query field with its fixed ABI slot and type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueryField {
-    /// Query namespace.
-    pub root: QueryRoot,
-    /// Field name without the namespace.
-    pub name: &'static str,
-    /// Operand slot in the namespace's token table or axis projection.
-    pub slot: u16,
-    /// Built-in type ID in the expression ABI.
-    pub type_id: u16,
-    /// Meaning of the field and any availability constraint.
-    pub description: &'static str,
+    pub(crate) root: QueryRoot,
+    pub(crate) name: &'static str,
+    pub(crate) slot: u16,
+    pub(crate) type_id: u16,
+    pub(crate) description: &'static str,
 }
 
 impl QueryField {
+    /// Describes a typed field on a query root.
+    pub const fn new(
+        root: QueryRoot,
+        name: &'static str,
+        slot: u16,
+        type_id: u16,
+        description: &'static str,
+    ) -> Self {
+        Self {
+            root,
+            name,
+            slot,
+            type_id,
+            description,
+        }
+    }
+
+    /// Query namespace.
+    pub const fn root(&self) -> QueryRoot {
+        self.root
+    }
+
+    /// Field name without the namespace.
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Operand slot in the namespace's token table or axis projection.
+    pub const fn slot(&self) -> u16 {
+        self.slot
+    }
+
+    /// Built-in type ID in the expression ABI.
+    pub const fn type_id(&self) -> u16 {
+        self.type_id
+    }
+
+    /// Meaning of the field and any availability constraint.
+    pub const fn description(&self) -> &'static str {
+        self.description
+    }
+
     /// Type name displayed in source documentation.
     pub const fn type_name(self) -> &'static str {
         if matches!(self.root, QueryRoot::Env) && self.slot == 7 {

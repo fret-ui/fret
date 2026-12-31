@@ -55,7 +55,7 @@ export component Main() {
 
 fn collection(ui: &FretTester, part: NodeId) -> &Collection {
     ui.base
-        .collection(ui.base.part_owner(part).unwrap().control)
+        .collection(ui.base.part_owner(part).unwrap().control())
         .unwrap()
 }
 

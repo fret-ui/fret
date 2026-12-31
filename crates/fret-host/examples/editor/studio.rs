@@ -1488,7 +1488,7 @@ impl Preview {
                     self.refresh_reference(ui, catalog, document)?;
                 }
                 Err(issue) => {
-                    self.feedback(ui, issue.message.as_str());
+                    self.feedback(ui, issue.message().as_str());
                     if let Some(request) = request {
                         request.acknowledge(
                             &mut ui.tree,

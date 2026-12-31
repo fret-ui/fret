@@ -88,7 +88,7 @@ impl ShadowProperty {
                 ShadowValue::Scalar(scalar()?)
             }
             ShadowField::Color => ShadowValue::Color(if null {
-                default_shadow(self.inset).color
+                default_shadow(self.inset).color()
             } else {
                 value.as_color()?
             }),
@@ -97,15 +97,11 @@ impl ShadowProperty {
 }
 
 fn default_shadow(inset: bool) -> BoxShadow {
-    BoxShadow {
-        inset,
-        color: if inset {
-            Color::TRANSPARENT
-        } else {
-            Color::BLACK.modulate_alpha(0.5)
-        },
-        ..BoxShadow::default()
-    }
+    BoxShadow::default().with_inset(inset).with_color(if inset {
+        Color::TRANSPARENT
+    } else {
+        Color::BLACK.modulate_alpha(0.5)
+    })
 }
 
 pub(crate) fn has_primary_shadow(decoration: Option<&QuadDecoration>, inset: bool) -> bool {
@@ -114,7 +110,7 @@ pub(crate) fn has_primary_shadow(decoration: Option<&QuadDecoration>, inset: boo
             .shadows
             .iter()
             .take(MAX_BOX_SHADOWS)
-            .any(|s| s.inset == inset)
+            .any(|s| s.inset() == inset)
     })
 }
 
@@ -126,7 +122,7 @@ pub(crate) fn remove_primary_shadow(slot: &mut Option<QuadDecoration>, inset: bo
         .shadows
         .iter()
         .take(MAX_BOX_SHADOWS)
-        .position(|s| s.inset == inset)
+        .position(|s| s.inset() == inset)
     else {
         return false;
     };
@@ -144,7 +140,7 @@ pub(crate) fn primary_shadow(decoration: Option<&QuadDecoration>, inset: bool) -
                 .shadows
                 .iter()
                 .take(MAX_BOX_SHADOWS)
-                .find(|s| s.inset == inset)
+                .find(|s| s.inset() == inset)
         })
         .copied()
         .unwrap_or_else(|| default_shadow(inset))
@@ -159,7 +155,7 @@ pub(crate) fn edit_shadow(
         .shadows
         .iter_mut()
         .take(MAX_BOX_SHADOWS)
-        .find(|s| s.inset == inset)
+        .find(|s| s.inset() == inset)
     {
         return Some(edit(shadow));
     }
@@ -245,22 +241,22 @@ impl DecorationEdit {
                 edit_shadow(decoration, property.inset, |shadow| {
                     match (property.field, value) {
                         (ShadowField::Offset, ShadowValue::Offset(offset)) => {
-                            update(&mut shadow.offset, offset)
+                            update(shadow.offset_mut(), offset)
                         }
                         (ShadowField::OffsetX, ShadowValue::Scalar(offset)) => {
-                            update(&mut shadow.offset[0], offset)
+                            update(&mut shadow.offset_mut()[0], offset)
                         }
                         (ShadowField::OffsetY, ShadowValue::Scalar(offset)) => {
-                            update(&mut shadow.offset[1], offset)
+                            update(&mut shadow.offset_mut()[1], offset)
                         }
                         (ShadowField::Blur, ShadowValue::Scalar(blur)) => {
-                            update(&mut shadow.blur, blur)
+                            update(shadow.blur_mut(), blur)
                         }
                         (ShadowField::Spread, ShadowValue::Scalar(spread)) => {
-                            update(&mut shadow.spread, spread)
+                            update(shadow.spread_mut(), spread)
                         }
                         (ShadowField::Color, ShadowValue::Color(color)) => {
-                            update(&mut shadow.color, color)
+                            update(shadow.color_mut(), color)
                         }
                         _ => unreachable!("parsed shadow field and value disagree"),
                     }

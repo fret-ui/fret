@@ -71,8 +71,8 @@ fn vector_draw_list() -> DrawList {
 fn parse_paths(list: &DrawList) -> HashMap<&str, BezPath> {
     let mut paths = HashMap::new();
     for path in list.icons().iter().flat_map(Icon::paths) {
-        paths.entry(path.data.as_ref()).or_insert_with(|| {
-            BezPath::from_svg(&path.data).expect("fixture contains valid SVG path data")
+        paths.entry(path.data()).or_insert_with(|| {
+            BezPath::from_svg(path.data()).expect("fixture contains valid SVG path data")
         });
     }
     paths
@@ -97,13 +97,13 @@ fn encode_scene(scene: &mut Scene, list: &DrawList, paths: &HashMap<&str, BezPat
             f64::from(bounds.x),
             f64::from(bounds.y),
         )));
-        scene.set_fill_rule(match path.style {
+        scene.set_fill_rule(match path.style() {
             IconStyle::Fill => Fill::NonZero,
             IconStyle::EvenOddFill => Fill::EvenOdd,
             IconStyle::Stroke { .. } => panic!("expected a filled path"),
         });
         scene.set_paint(AlphaColor::<LinearSrgb>::new(color.to_array()).convert::<Srgb>());
-        scene.fill_path(&paths[path.data.as_ref()]);
+        scene.fill_path(&paths[path.data()]);
     }
 }
 

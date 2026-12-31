@@ -250,8 +250,8 @@ fn mask_path(list: &DrawList, color: Color) -> &str {
     let [path] = list.icons()[*index as usize].paths() else {
         panic!("expected one compound path");
     };
-    assert_eq!(path.style, fret_render::IconStyle::Fill);
-    &path.data
+    assert_eq!(path.style(), fret_render::IconStyle::Fill);
+    path.data()
 }
 
 #[test]

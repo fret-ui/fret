@@ -89,14 +89,32 @@ impl LintGroup {
 /// Descriptor for a registered Fret lint rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LintRuleSpec {
+    pub(crate) name: &'static str,
+    pub(crate) group: LintGroup,
+    pub(crate) default_level: LintLevel,
+    pub(crate) summary: &'static str,
+}
+
+impl LintRuleSpec {
     /// Canonical snake_case lint name used in `fret.toml [lints]`.
-    pub name: &'static str,
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
     /// Group to which this rule belongs.
-    pub group: LintGroup,
+    pub const fn group(&self) -> LintGroup {
+        self.group
+    }
+
     /// Default level when not overridden in `fret.toml`.
-    pub default_level: LintLevel,
+    pub const fn default_level(&self) -> LintLevel {
+        self.default_level
+    }
+
     /// Short summary explaining what the lint checks.
-    pub summary: &'static str,
+    pub const fn summary(&self) -> &'static str {
+        self.summary
+    }
 }
 
 /// Complete registry of built-in `@fret(1)` lint rules.
@@ -830,10 +848,25 @@ pub fn is_hard_error_code(code: &str) -> bool {
 /// Single entry in `[lints]` supporting Cargo's `level` + `priority` ordering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LintSetting {
+    pub(crate) level: LintLevel,
+    pub(crate) priority: i32,
+}
+
+impl LintSetting {
+    /// Sets a lint level and its precedence within the configuration.
+    pub const fn new(level: LintLevel, priority: i32) -> Self {
+        Self { level, priority }
+    }
+
     /// Configured lint level.
-    pub level: LintLevel,
+    pub const fn level(&self) -> LintLevel {
+        self.level
+    }
+
     /// Evaluation priority (higher priority wins, matching Cargo's `[lints]` semantics; default `0`).
-    pub priority: i32,
+    pub const fn priority(&self) -> i32 {
+        self.priority
+    }
 }
 
 /// Resolved lint configuration for a package (after `[workspace.lints]` inheritance).

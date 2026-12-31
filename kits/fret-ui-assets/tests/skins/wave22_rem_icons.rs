@@ -56,7 +56,7 @@ fn registered_svg_icons_keep_the_canonical_stroke_width() {
             .unwrap_or_else(|| panic!("invalid SVG {}", asset.uri));
         for path in icon.paths() {
             assert_eq!(
-                path.style,
+                path.style(),
                 IconStyle::Stroke { width: 1.5 },
                 "{}",
                 asset.uri
@@ -115,7 +115,7 @@ export component Fixture() {
                 panic!("{key} must have one SVG path");
             };
             assert_eq!(
-                path.style,
+                path.style(),
                 IconStyle::Stroke { width },
                 "{key} at {density}x"
             );
@@ -233,12 +233,12 @@ export component Fixture() {
         let [path] = icon.paths() else {
             panic!("{name} must have one SVG path");
         };
-        assert_eq!(path.style, IconStyle::Stroke { width: 2.25 }, "{name}");
-        assert_eq!(path.line_cap, StrokeLineCap::Round, "{name}");
-        assert_eq!(path.line_join, StrokeLineJoin::Round, "{name}");
-        validate_svg(&path.data)
+        assert_eq!(path.style(), IconStyle::Stroke { width: 2.25 }, "{name}");
+        assert_eq!(path.line_cap(), StrokeLineCap::Round, "{name}");
+        assert_eq!(path.line_join(), StrokeLineJoin::Round, "{name}");
+        validate_svg(path.data())
             .unwrap_or_else(|offset| panic!("{name} has invalid SVG at byte {offset}"));
-        let geometry = bounds(path.data.as_ref(), Fill::NonZero, None);
+        let geometry = bounds(path.data(), Fill::NonZero, None);
         assert!(
             geometry.width() > 0.0 && geometry.height() > 0.0,
             "{name} has empty geometry"
@@ -313,10 +313,10 @@ export component Fixture() {
         let icon = &ui.draw_list().icons()[index];
         assert_eq!(icon.paths().len(), if name == "brand" { 2 } else { 1 });
         for path in icon.paths() {
-            validate_svg(&path.data)
+            validate_svg(path.data())
                 .unwrap_or_else(|offset| panic!("{name} invalid at byte {offset}"));
             assert_eq!(
-                path.style,
+                path.style(),
                 if name == "brand" {
                     IconStyle::Fill
                 } else {

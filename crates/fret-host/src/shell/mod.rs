@@ -880,7 +880,7 @@ impl HostedSurface {
         }
         let part_owner = self.controls.part_owner(target);
         let control = part_owner
-            .map(|owner| owner.control)
+            .map(|owner| owner.control())
             .or_else(|| self.controls.control(target));
         let kind = control
             .and_then(|id| self.controls.state(id))
@@ -1547,7 +1547,7 @@ impl HostedSurface {
             if self
                 .controls
                 .part_owner(target)
-                .and_then(|owner| self.controls.state(owner.control))
+                .and_then(|owner| self.controls.state(owner.control()))
                 .is_some_and(|state| state.draft_phase() == Some(DraftPhase::Editing))
             {
                 let _ = self.controls.handle(

@@ -443,7 +443,7 @@ impl ScrollPaint {
             Some(Reason::DirtyOrder)
         } else if previous.layout != signature.layout {
             Some(Reason::DirtyLayout)
-        } else if signature.list.font_scope != fonts {
+        } else if signature.list.font_scope() != fonts {
             Some(Reason::FontScopeChanged)
         } else if previous.list != signature.list {
             Some(Reason::DrawListChanged)
@@ -3385,7 +3385,7 @@ fn paint_node_background(
     let mut inset = SmallVec::<[BoxShadow; fret_render::MAX_BOX_SHADOWS]>::new();
     if let Some(view) = view {
         for &shadow in view.shadows.iter().take(fret_render::MAX_BOX_SHADOWS) {
-            if shadow.inset {
+            if shadow.inset() {
                 inset.push(shadow);
             } else {
                 outer.push(shadow);
@@ -3786,26 +3786,18 @@ mod tests {
         let style = crate::NodeStyle::default().with(|style| {
             style.decoration = Some(QuadDecoration::default().with(|decoration| {
                 decoration.shadows = smallvec::smallvec![
-                    fret_render::BoxShadow {
-                        offset: [f32::INFINITY, 4.0],
-                        spread: f32::NAN,
-                        blur: 2.0,
-                        color: Color::BLACK,
-                        inset: false,
-                    },
-                    fret_render::BoxShadow {
-                        offset: [-7.0, 1.0],
-                        spread: -2.0,
-                        blur: 2.0,
-                        color: Color::WHITE,
-                        inset: false,
-                    },
-                    fret_render::BoxShadow {
-                        blur: 50.0,
-                        color: Color::WHITE,
-                        inset: true,
-                        ..Default::default()
-                    },
+                    fret_render::BoxShadow::new(
+                        [f32::INFINITY, 4.0],
+                        2.0,
+                        f32::NAN,
+                        Color::BLACK,
+                        false
+                    ),
+                    fret_render::BoxShadow::new([-7.0, 1.0], 2.0, -2.0, Color::WHITE, false),
+                    fret_render::BoxShadow::default()
+                        .with_blur(50.0)
+                        .with_color(Color::WHITE)
+                        .with_inset(true),
                 ];
                 decoration.ring_width = 2.0;
                 decoration.ring_offset = f32::INFINITY;

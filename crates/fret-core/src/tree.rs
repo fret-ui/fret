@@ -3382,7 +3382,7 @@ impl UiTree {
         }
         let fill = fill
             .map(SpriteRadialFill::sanitized)
-            .filter(|fill| fill.amount < 1.0);
+            .filter(|fill| fill.amount() < 1.0);
         if update_sparse(&mut self.sprite_radial_fills, id, fill) {
             self.mark_dirty(id, PAINT_HIT);
         }

@@ -489,7 +489,7 @@ export component Row() wraps headless::TreeView::Item {
         .map(|i| {
             let mut row = TreeRow::new(format!("r{i:03}"), format!("Row {i}"));
             if i == 5 || i == 60 {
-                row.disabled = true;
+                row.set_disabled(true);
             }
             row
         })
@@ -769,10 +769,10 @@ export component Main() {
         .expect("releasing scrub should emit Commit");
     assert!(ui.acknowledge_base_write(
         &commit,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "locked-keyframe".into(),
-            message: "Keyframe is locked".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new(
+            "locked-keyframe".into(),
+            "Keyframe is locked".into()
+        )),
     ));
     ui.pump(FRAME).unwrap();
     assert!(

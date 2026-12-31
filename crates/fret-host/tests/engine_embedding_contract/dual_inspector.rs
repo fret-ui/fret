@@ -528,13 +528,13 @@ fn keyed_part(
         .parts()
         .iter()
         .find(|part| {
-            part.owner.part == PartId(part_name)
+            part.owner().part() == PartId(part_name)
                 && pane
                     .mount
-                    .active_prop(&pane.ui.store, part.node, "item-key")
+                    .active_prop(&pane.ui.store, part.node(), "item-key")
                     == Some(UiValue::U64(key))
         })
-        .map(|part| part.node)
+        .map(|part| part.node())
 }
 
 fn collect_text(tree: &UiTree, root: NodeId, out: &mut String) {

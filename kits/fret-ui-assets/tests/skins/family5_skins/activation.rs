@@ -174,8 +174,8 @@ fn studio_parts_keep_activation_projection_styling_and_tab_order() {
     let mut native = Replay::new(&ui);
     let button = node(&ui, "icon_button");
     let wrapper = node(&ui, "icon_button_control");
-    assert_eq!(ui.base.part_owner(button).unwrap().part.0, "trigger");
-    assert_eq!(ui.base.part_owner(wrapper).unwrap().part.0, "item");
+    assert_eq!(ui.base.part_owner(button).unwrap().part().0, "trigger");
+    assert_eq!(ui.base.part_owner(wrapper).unwrap().part().0, "item");
     focus(&mut ui, button);
     tap(&mut ui, KeyCode::Space);
     assert_eq!(payloads(&mut ui, "press"), [Some("studio".into())]);

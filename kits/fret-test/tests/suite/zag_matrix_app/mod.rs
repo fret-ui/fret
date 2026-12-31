@@ -136,10 +136,9 @@ fn part(ui: &FretTester, tag: &str, name: &'static str) -> NodeId {
 }
 
 fn parts<'a>(state: &'a ControlState, name: &'static str) -> impl Iterator<Item = NodeId> + 'a {
-    state
-        .parts()
-        .iter()
-        .filter_map(move |binding| (binding.owner.part == PartId(name)).then_some(binding.node))
+    state.parts().iter().filter_map(move |binding| {
+        (binding.owner().part() == PartId(name)).then_some(binding.node())
+    })
 }
 
 fn focus(ui: &mut FretTester, target: NodeId) {
@@ -213,10 +212,10 @@ fn accept(ui: &mut FretTester, action: &UiAction, canonical: UiValue) -> WriteOu
 fn reject(ui: &mut FretTester, action: &UiAction) {
     assert!(ui.acknowledge_base_write(
         action,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "The host kept the previous value".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new(
+            "veto".into(),
+            "The host kept the previous value".into()
+        )),
     ));
     frame(ui);
 }

@@ -25,8 +25,8 @@ fn rom_string(pool: SafeBytes<'_>, id: u32) -> Option<&str> {
 
 fn node_flags_by_name(fretb: &[u8]) -> Vec<(String, u16)> {
     let bundle = Bundle::verify(fretb, BundleRole::App, None);
-    let strings = SafeBytes(bundle.require_section(SectionKind::StringAndSymPool));
-    let rom = SafeBytes(bundle.require_section(SectionKind::TemplateRom));
+    let strings = SafeBytes::new(bundle.require_section(SectionKind::StringAndSymPool));
+    let rom = SafeBytes::new(bundle.require_section(SectionKind::TemplateRom));
     let template_count = rom.u32_le(0).unwrap() as usize;
     let mut offset = 16;
     let mut nodes = Vec::new();

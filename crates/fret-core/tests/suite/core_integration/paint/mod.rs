@@ -306,10 +306,10 @@ fn decorated_frame_reuses_shadow_and_stop_storage_without_allocating() {
         NodeStyle::default().with(|style| {
             style.decoration = Some(QuadDecoration::default().with(|decoration| {
                 decoration.shadows = (0..5)
-                    .map(|index| BoxShadow {
-                        blur: index as f32,
-                        color: Color::BLACK,
-                        ..BoxShadow::default()
+                    .map(|index| {
+                        BoxShadow::default()
+                            .with_blur(index as f32)
+                            .with_color(Color::BLACK)
                     })
                     .collect();
                 decoration.gradient = Some(fret_render::Gradient::Linear {
@@ -986,12 +986,12 @@ fn clipped_scroll_view_culls_rows_and_keeps_visible_overflow() {
                 style.background = Color::BLACK;
                 style.decoration = shadow.map(|(blur, inset)| {
                     QuadDecoration::default().with(|decoration| {
-                        decoration.shadows = smallvec::smallvec![BoxShadow {
-                            blur,
-                            inset,
-                            color: Color::BLACK,
-                            ..Default::default()
-                        }];
+                        decoration.shadows = smallvec::smallvec![
+                            BoxShadow::default()
+                                .with_blur(blur)
+                                .with_inset(inset)
+                                .with_color(Color::BLACK)
+                        ];
                     })
                 });
                 style.border_width = border_width;
@@ -1265,11 +1265,9 @@ fn transformed_clips_layers_and_opacity_share_the_paint_order() {
         NodeStyle::default().with(|style| {
             style.clip_children = true;
             style.decoration = Some(QuadDecoration::default().with(|decoration| {
-                decoration.shadows = smallvec::smallvec![BoxShadow {
-                    blur: 2.0,
-                    color: Color::BLACK,
-                    ..Default::default()
-                }];
+                decoration.shadows = smallvec::smallvec![
+                    BoxShadow::default().with_blur(2.0).with_color(Color::BLACK)
+                ];
             }));
         }),
     );
@@ -1345,7 +1343,7 @@ fn transformed_clips_layers_and_opacity_share_the_paint_order() {
                     opacity: 1.0,
                     ..
                 },
-            ] if quad_shadows(&list, *paint).first().is_some_and(|shadow| shadow.blur == 2.0)
+            ] if quad_shadows(&list, *paint).first().is_some_and(|shadow| shadow.blur() == 2.0)
         ),
         "{:?}",
         list.commands()

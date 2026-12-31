@@ -39,15 +39,7 @@ fn straight_alpha_background_image_filters_without_transparent_color_bleed() {
         1.0,
         QuadPaint::default(),
     );
-    let template = BgImageRomTemplate {
-        asset_id: asset.0,
-        tint: PaintInkRef(0),
-        fit: 0,
-        repeat: 0,
-        sampling: 0,
-        flags: 0,
-        slice_insets: [0.0; 4],
-    };
+    let template = BgImageRomTemplate::new(asset.0, PaintInkRef::new(0), 0, 0, 0, 0, [0.0; 4]);
     let row = list
         .paint_payloads_mut()
         .resolve_bg_image(
@@ -143,15 +135,15 @@ fn indexed_paint_has_cpu_gpu_pixel_parity() {
     );
     for kind in 0..=2 {
         let template_id = PaintTemplateId(u32::from(kind));
-        let spec = GradientRomTemplate {
+        let spec = GradientRomTemplate::new(
             kind,
-            flags: 1,
-            stop_count: 3,
-            angle_or_from_rad: 0.8,
-            center: [0.40, 0.55],
-            stops_ink: std::array::from_fn(|index| PaintInkRef(index as u32)),
-            stops_pos: [0.0, 0.6, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        };
+            3,
+            1,
+            0.8,
+            [0.40, 0.55],
+            std::array::from_fn(|index| PaintInkRef::new(index as u32)),
+            [0.0, 0.6, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        );
         for context in 0..=1 {
             let row = list
                 .paint_payloads_mut()
@@ -159,7 +151,7 @@ fn indexed_paint_has_cpu_gpu_pixel_parity() {
                     template_id,
                     PaintThemeContextId(context),
                     &spec,
-                    |theme, ink| match (theme.0, ink.0) {
+                    |theme, ink| match (theme.0, ink.bits()) {
                         (0, 0) => [1.0, 0.05, 0.3, 0.7],
                         (0, 1) => [0.05, 0.8, 0.1, 1.0],
                         (1, 0) => [0.1, 0.7, 0.9, 0.7],
@@ -183,15 +175,15 @@ fn indexed_paint_has_cpu_gpu_pixel_parity() {
         }
     }
     for mode in 0..=3 {
-        let template = BgImageRomTemplate {
-            asset_id: texture_id.0,
-            tint: PaintInkRef(0),
-            fit: mode,
-            repeat: mode,
-            sampling: mode & 1,
-            flags: 0,
-            slice_insets: [2.0, 3.0, 1.0, 5.0],
-        };
+        let template = BgImageRomTemplate::new(
+            texture_id.0,
+            PaintInkRef::new(0),
+            mode,
+            mode,
+            mode & 1,
+            0,
+            [2.0, 3.0, 1.0, 5.0],
+        );
         let row = list
             .paint_payloads_mut()
             .resolve_bg_image(

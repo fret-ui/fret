@@ -54,12 +54,26 @@ impl FrameOverlayKind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct FrameOverlay {
+    pub(crate) bounds: Rect,
+    pub(crate) node: u64,
+    pub(crate) kind: FrameOverlayKind,
+}
+
+impl FrameOverlay {
     /// Logical mark bounds clipped to the inspected viewport.
-    pub bounds: Rect,
+    pub const fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
     /// Opaque diagnostic identity. Zero marks a surface-level event.
-    pub node: u64,
+    pub const fn node(&self) -> u64 {
+        self.node
+    }
+
     /// Diagnostic payload that determines how the mark is rendered.
-    pub kind: FrameOverlayKind,
+    pub const fn kind(&self) -> FrameOverlayKind {
+        self.kind
+    }
 }
 
 const EMPTY_MARK: FrameOverlay = FrameOverlay {

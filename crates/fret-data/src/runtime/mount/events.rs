@@ -1318,8 +1318,8 @@ impl MountedBundle {
             .filter_map(|index| {
                 let desc = bus.action(index)?;
                 Some((
-                    desc.key_hash,
-                    (*self.bundle.bus.actions.get(&desc.action_id)?, desc),
+                    desc.key_hash(),
+                    (*self.bundle.bus.actions.get(&desc.action_id())?, desc),
                 ))
             })
             .collect();
@@ -1528,7 +1528,7 @@ impl MountedBundle {
                 .bus
                 .externs
                 .iter()
-                .map(|(&slot, external)| (slot, (external.path, external.descriptor.flags)))
+                .map(|(&slot, external)| (slot, (external.path, external.descriptor.flags())))
                 .collect(),
             actions,
             fields: self.bundle.record_fields.clone(),
@@ -2577,7 +2577,8 @@ impl<'a> Script<'a> {
             else {
                 return Some(());
             };
-            if descriptor.flags != 0 || (descriptor.payload_layout_hash == 0) != args.is_empty() {
+            if descriptor.flags() != 0 || (descriptor.payload_layout_hash() == 0) != args.is_empty()
+            {
                 return None;
             }
             (Projection::Host, Some((action, descriptor)))

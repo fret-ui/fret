@@ -118,7 +118,11 @@ impl<'a> Group<'a> {
             arg_names,
             inline_names,
             rows: section.get(
-                16 + group_count * 4 + start + 16 + arg_names.0.len() + inline_names.0.len()..,
+                16 + group_count * 4
+                    + start
+                    + 16
+                    + arg_names.as_bytes().len()
+                    + inline_names.as_bytes().len()..,
             )?,
             locale_count: header.short(4).ok()?,
         })
@@ -131,7 +135,7 @@ impl<'a> Group<'a> {
         for _ in 0..self.locale_count {
             let row = reader.record(8).ok()?;
             let language = bundle.string(row.word(0).ok()?)?;
-            let bytes = reader.take(row.count(4).ok()?, 1).ok()?.0;
+            let bytes = reader.take(row.count(4).ok()?, 1).ok()?.as_bytes();
             let candidate = Pattern {
                 text: bytes,
                 locale: language,
@@ -305,7 +309,7 @@ fn read_names(
     names: &mut Vec<SmolStr>,
     catalog_text: &mut CatalogText,
 ) -> Option<()> {
-    let len = ids.0.len() / 4;
+    let len = ids.as_bytes().len() / 4;
     names.resize_with(len, SmolStr::default);
     for (index, name) in names.iter_mut().enumerate() {
         let text = bundle.string(ids.word(index * 4).ok()?)?;
@@ -390,7 +394,7 @@ fn pattern(
 
 fn read_pattern<'a>(reader: &mut Reader<'a>) -> Option<&'a [u8]> {
     let len = reader.record(4).ok()?.count(0).ok()?;
-    Some(reader.take(len, 1).ok()?.0)
+    Some(reader.take(len, 1).ok()?.as_bytes())
 }
 
 fn write_value(value: ValueRef<'_>, writer: &mut TextScratch<'_, '_>) -> Option<()> {

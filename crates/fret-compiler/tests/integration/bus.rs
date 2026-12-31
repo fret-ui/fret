@@ -115,9 +115,9 @@ export(package) bus StudioInspector {
     assert_eq!(bus.header.extern_count, 7);
     assert_eq!(bus.header.action_count, 2);
     let credential = bus.extern_slot(0).unwrap();
-    assert_eq!(credential.key_hash, blake3_64(b"legacy.credential"));
-    assert_eq!(credential.flags, EXTERN_FLAG_READONLY);
-    assert_eq!(bus.action(1).unwrap().key_hash, blake3_64(b"table.sort"));
+    assert_eq!(credential.key_hash(), blake3_64(b"legacy.credential"));
+    assert_eq!(credential.flags(), EXTERN_FLAG_READONLY);
+    assert_eq!(bus.action(1).unwrap().key_hash(), blake3_64(b"table.sort"));
 }
 
 #[test]

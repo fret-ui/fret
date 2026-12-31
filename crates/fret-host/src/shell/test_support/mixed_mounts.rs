@@ -579,7 +579,7 @@ fn lost_root_retires_controls_on_sibling_admission_failure() {
         let toggle = app.bundle.named_node("toggle").unwrap();
         let trigger = app.bundle.named_node("trigger").unwrap();
         let control = ui.controls.control(toggle).unwrap();
-        assert_eq!(ui.controls.part_owner(trigger).unwrap().control, control);
+        assert_eq!(ui.controls.part_owner(trigger).unwrap().control(), control);
         assert!(ui.tree.remove_subtree(root));
         assert!(
             ui.store

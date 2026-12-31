@@ -400,7 +400,7 @@ impl WorkbenchInspector {
                 self.color
                     .sync_inspector(&mut ui.tree, &mut ui.store, &self.session)?;
             }
-            Some(InspectorAction::Rejected(issue)) => self.feedback(ui, issue.message.as_str()),
+            Some(InspectorAction::Rejected(issue)) => self.feedback(ui, issue.message().as_str()),
         }
         self.flush(ui)?;
         Ok((changed, None))
@@ -727,7 +727,7 @@ impl WorkbenchInspector {
                     self.feedback(ui, "");
                 }
                 Ok(None) => {}
-                Err(issue) => self.feedback(ui, &issue.message),
+                Err(issue) => self.feedback(ui, issue.message()),
             }
         }
         self.cancel_color(ui)?;
@@ -755,7 +755,7 @@ impl WorkbenchInspector {
             )
         })?;
         if let Some(issue) = result.issue {
-            self.feedback(ui, &issue.message);
+            self.feedback(ui, issue.message());
         } else if result.changed {
             self.feedback(ui, "");
         }
@@ -1184,7 +1184,7 @@ mod tests {
                 })
                 .ok_or("Missing Position Y input")?;
             let owner = ui.controls.part_owner(input).unwrap();
-            let control = ui.controls.state(owner.control).unwrap();
+            let control = ui.controls.state(owner.control()).unwrap();
             let handle = control.part(PartId("handle")).unwrap();
             let path = inspector
                 .session

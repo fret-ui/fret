@@ -208,9 +208,9 @@ export component Main() {
         mounted
             .entry_ports()
             .iter()
-            .find(|port| port.port_name_hash == fret_loader::blake3_64(name.as_bytes()))
+            .find(|port| port.port_name_hash() == fret_loader::blake3_64(name.as_bytes()))
             .unwrap()
-            .port_id
+            .port_id()
     };
     let [initial, reduced] = [port("initial"), port("reduced")];
     assert_eq!(mounted.output(initial), Some(&UiValue::Bool(true)));

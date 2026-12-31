@@ -78,7 +78,7 @@ export component Scene() {{
                         decoration
                             .shadows
                             .into_iter()
-                            .find(|shadow| shadow.inset && shadow.spread == expected_spread)
+                            .find(|shadow| shadow.inset() && shadow.spread() == expected_spread)
                     })
             };
             let resting = ui.tree.style(row).unwrap().background;

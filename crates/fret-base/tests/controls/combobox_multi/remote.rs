@@ -213,8 +213,8 @@ impl Fixture {
             .unwrap()
             .parts()
             .iter()
-            .filter(|p| p.owner.part == PartId(part))
-            .map(|p| p.node)
+            .filter(|p| p.owner().part() == PartId(part))
+            .map(|p| p.node())
             .collect()
     }
 
@@ -551,10 +551,7 @@ fn t05_keyed_replacement_reanchors_and_announces_each_settled_batch_once() {
     let selection = f.proposal(&["D"]);
     assert!(f.receipt(
         selection,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "refresh".into(),
-            message: "Choose again".into(),
-        })
+        WriteOutcome::Rejected(WriteRejection::new("refresh".into(), "Choose again".into()))
     ));
     // Same count and revision, no intervening loading transition. A change
     // of keys alone must invalidate the active option and wake the live region.
@@ -591,10 +588,7 @@ fn t06_rejected_removal_survives_edit_and_refresh_and_forbidden_chip_is_explaine
     f.batch(1, &["B"], false, false);
     assert!(f.receipt(
         first,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "denied".into(),
-            message: "Try again".into()
-        })
+        WriteOutcome::Rejected(WriteRejection::new("denied".into(), "Try again".into()))
     ));
     f.flush();
     f.assert_open_query("B");

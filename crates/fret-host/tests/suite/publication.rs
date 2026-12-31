@@ -693,7 +693,7 @@ fn six_panels_share_the_registered_font_and_draw_list_namespace() {
         let input = SurfaceFrameInput::new(ui.root, viewport, 1.0 + (index % 2) as f32, 0.0);
         ui.step_with_app(id, input, &mut text, &mut ()).unwrap();
         let list = ui.draw_list();
-        assert_eq!(list.font_scope().namespace, namespace);
+        assert_eq!(list.font_scope().namespace(), namespace);
         assert_eq!(list.glyphs().len(), index + 1);
         let resolved_font = list.glyphs()[0].key.font_id;
         assert_eq!(*font_id.get_or_insert(resolved_font), resolved_font);

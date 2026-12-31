@@ -57,8 +57,7 @@ fn tree_skins_keep_leaf_semantics_and_retire_collapsed_rows() {
         let control = ui.base.control(outline).unwrap();
         ui.layout();
         ui.with_mount(|tree, store, base, _| {
-            let mut child = TreeRow::new_typed(2u64, "Camera");
-            child.parent = Some(1u64.into());
+            let child = TreeRow::new_typed(2u64, "Camera").with_parent(Some(1u64.into()));
             base.set_tree_view_rows_by_key(
                 tree,
                 store,
@@ -205,8 +204,7 @@ fn pooled_outliner_chevron_turns_toward_the_children_in_both_directions() {
         let control = ui.base.control(outline).unwrap();
         ui.layout();
         ui.with_mount(|tree, store, base, _| {
-            let mut child = TreeRow::new_typed("leaf", "Leaf");
-            child.parent = Some("branch".into());
+            let child = TreeRow::new_typed("leaf", "Leaf").with_parent(Some("branch".into()));
             base.set_tree_view_rows_by_key(
                 tree,
                 store,

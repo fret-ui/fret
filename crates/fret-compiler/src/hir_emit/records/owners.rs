@@ -47,14 +47,14 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                 if let Some(&ty) = ty {
                     owner.image.bus.entry_ports.insert(
                         (name.clone(), output),
-                        EntryPortDesc {
-                            comp_name_hash: 0,
-                            port_name_hash: 0,
-                            type_layout_hash: owner.image.types.abi_hash(ty),
-                            port_kind: EntryPortKind::Out,
-                            flags: 0,
-                            port_id: 0,
-                        },
+                        EntryPortDesc::new(
+                            0,
+                            0,
+                            owner.image.types.abi_hash(ty),
+                            EntryPortKind::Out,
+                            0,
+                            0,
+                        ),
                     );
                 }
             }
@@ -85,14 +85,14 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                 };
                 owner.image.bus.entry_ports.insert(
                     (name.clone(), event),
-                    EntryPortDesc {
-                        comp_name_hash: 0,
-                        port_name_hash: 0,
-                        type_layout_hash: ty.map_or(0, |t| owner.image.types.abi_hash(t)),
-                        port_kind: EntryPortKind::Event,
-                        flags: 0,
-                        port_id: 0,
-                    },
+                    EntryPortDesc::new(
+                        0,
+                        0,
+                        ty.map_or(0, |t| owner.image.types.abi_hash(t)),
+                        EntryPortKind::Event,
+                        0,
+                        0,
+                    ),
                 );
             }
         }
@@ -438,14 +438,14 @@ impl Owner<'_, '_> {
                 | (u8::from(p.inout.is_some()) * ENTRY_PORT_FLAG_INOUT);
             self.image.bus.entry_ports.insert(
                 (entry.clone(), name.into()),
-                EntryPortDesc {
-                    comp_name_hash: 0,
-                    port_name_hash: 0,
-                    type_layout_hash: self.image.types.abi_hash(ty),
-                    port_kind: EntryPortKind::CompParam,
+                EntryPortDesc::new(
+                    0,
+                    0,
+                    self.image.types.abi_hash(ty),
+                    EntryPortKind::CompParam,
                     flags,
-                    port_id: 0,
-                },
+                    0,
+                ),
             );
         }
         if let Some(e) = p.state_initializer.or(p.default) {

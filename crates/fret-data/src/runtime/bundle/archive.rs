@@ -59,7 +59,7 @@ impl ModArchive {
         )?;
         let bundle_range = start..start.checked_add(len).ok_or(INVALID)?;
         let inner = bytes.get(bundle_range.clone()).ok_or(INVALID)?;
-        if SafeBytes(inner).u8_at(8) != Some(BundleRole::Mod as u8) {
+        if SafeBytes::new(inner).u8_at(8) != Some(BundleRole::Mod as u8) {
             return Err(INVALID.into());
         }
         let verified = VerifiedBundle::decode(inner, profile, None, verify_ed25519)?;
@@ -84,7 +84,7 @@ impl ModArchive {
                 let footprint = match *cached {
                     Some(footprint) => footprint,
                     None => {
-                        let payload = SafeBytes(bytes)
+                        let payload = SafeBytes::new(bytes)
                             .slice(entry.offset, entry.len)
                             .ok_or(INVALID)?;
                         let footprint = image_footprint(payload).ok_or(BOUNDS)?;
@@ -145,7 +145,7 @@ impl ModArchive {
     /// Borrows a verified encoded payload by ABI kind and BLAKE3-128 digest.
     pub fn asset(&self, kind: u8, digest: &[u8; 16]) -> Option<&[u8]> {
         let record = self.entries.get(find_index(&self.entries, kind, digest)?)?;
-        SafeBytes(&self.bundle.0.bytes).slice(record.offset, record.len)
+        SafeBytes::new(&self.bundle.0.bytes).slice(record.offset, record.len)
     }
 
     /// Iterates verified icon payloads (`kind == 1`) paired with their BLAKE3-128 digests.
@@ -159,7 +159,7 @@ impl ModArchive {
     }
 
     fn assets_by_kind(&self, kind: u8) -> impl Iterator<Item = ([u8; 16], &[u8])> + '_ {
-        let raw = SafeBytes(&self.bundle.0.bytes);
+        let raw = SafeBytes::new(&self.bundle.0.bytes);
         self.entries
             .iter()
             .filter(move |entry| entry.kind == kind)
@@ -168,7 +168,7 @@ impl ModArchive {
 }
 
 fn verify_assets(bytes: &[u8], bundle: Range<usize>) -> Result<Vec<AssetEntry>, LoadError> {
-    let raw = SafeBytes(bytes);
+    let raw = SafeBytes::new(bytes);
     let count = (raw.u32_le(12).ok_or(INVALID)? as usize)
         .checked_sub(1)
         .ok_or(INVALID)?;
@@ -181,7 +181,7 @@ fn verify_assets(bytes: &[u8], bundle: Range<usize>) -> Result<Vec<AssetEntry>, 
     let mut entries = Vec::new();
     entries.try_reserve_exact(count).map_err(|_| CAPACITY)?;
     for entry in directory.as_chunks::<FRETPAK_ENTRY_LEN>().0 {
-        let entry = SafeBytes(entry);
+        let entry = SafeBytes::new(entry);
         let asset = AssetEntry {
             digest: entry.bytes16(0).ok_or(INVALID)?,
             offset: usize::try_from(entry.u64_le(16).ok_or(INVALID)?).map_err(|_| INVALID)?,
@@ -206,7 +206,7 @@ fn find_index(entries: &[AssetEntry], kind: u8, digest: &[u8; 16]) -> Option<usi
 
 // Match the compiler's texture footprint using only the archived format header.
 fn image_footprint(bytes: &[u8]) -> Option<ImageFootprint> {
-    let raw = SafeBytes(bytes);
+    let raw = SafeBytes::new(bytes);
     let (width, height) = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         if raw.slice(8, 8)? != b"\0\0\0\rIHDR" {
             return None;

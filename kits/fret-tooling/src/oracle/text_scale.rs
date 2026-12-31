@@ -227,12 +227,7 @@ fn sample_glyph_ink(
         let planar_raster = run
             .affine()
             .and_then(|affine| GlyphRaster::screen(dpi, affine));
-        let raster = planar_raster.unwrap_or(GlyphRaster {
-            scale: dpi,
-            zoom: 1.0,
-            offset: [0.0; 2],
-            snap: false,
-        });
+        let raster = planar_raster.unwrap_or(GlyphRaster::new(dpi, 1.0, [0.0; 2], false));
         let sample = primary
             && planar_raster.is_some()
             && tree.text_edit(node).is_none()
@@ -258,7 +253,7 @@ fn sample_glyph_ink(
             else {
                 continue;
             };
-            let ink = placement.bounds(bitmap.bounds);
+            let ink = placement.bounds(bitmap.bounds());
             if run.reaches_clip(ink) {
                 sizes.insert(size);
             }
@@ -270,10 +265,10 @@ fn sample_glyph_ink(
                     &run,
                     ink,
                     [
-                        image.placement.width as usize,
-                        image.placement.height as usize,
+                        image.placement().width as usize,
+                        image.placement().height as usize,
                     ],
-                    &image.data,
+                    image.data(),
                 )
             {
                 let glyphs = coverage.entry(node).or_default();

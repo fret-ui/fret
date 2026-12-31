@@ -851,11 +851,11 @@ pub(super) fn compatible_backing(
                 .ports
                 .iter()
                 .find(|port| {
-                    port.port_kind == fret_loader::EntryPortKind::CompParam
-                        && port.port_name_hash == hash
-                        && port.flags & fret_loader::ENTRY_PORT_FLAG_INOUT != 0
+                    port.port_kind() == fret_loader::EntryPortKind::CompParam
+                        && port.port_name_hash() == hash
+                        && port.flags() & fret_loader::ENTRY_PORT_FLAG_INOUT != 0
                 })
-                .map(|port| port.type_layout_hash)
+                .map(|port| port.type_layout_hash())
         };
         return (layout(old, old_owner)? == layout(new, new_owner)?).then_some(slot);
     }

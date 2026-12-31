@@ -881,10 +881,7 @@ fn tabbed_forms_isolate_unsubmitted_values_and_validation_through_reload() {
     );
     assert!(action_payloads(&mut ui, "project.save").is_empty());
     let check = ui.base.begin_field_validation(&mut ui.tree, title).unwrap();
-    let rejection = WriteRejection {
-        code: "duplicate".into(),
-        message: "Project already exists".into(),
-    };
+    let rejection = WriteRejection::new("duplicate".into(), "Project already exists".into());
     assert!(
         ui.base
             .resolve_field_validation(&mut ui.tree, check, Err(rejection.clone()))

@@ -17,11 +17,36 @@ pub const MAX_INDENT_WIDTH: usize = 32;
 
 /// Layout settings for a single formatting operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FormatOptions {
     /// Target line width in Unicode scalar values. Indivisible syntax can exceed it.
     pub line_width: usize,
     /// Spaces per indentation level, from zero through [`MAX_INDENT_WIDTH`].
     pub indent_width: usize,
+}
+
+impl FormatOptions {
+    /// Sets the target column width and spaces per indentation level.
+    pub const fn new(line_width: usize, indent_width: usize) -> Self {
+        Self {
+            line_width,
+            indent_width,
+        }
+    }
+
+    /// Sets the line width.
+    #[must_use]
+    pub const fn with_line_width(mut self, line_width: usize) -> Self {
+        self.line_width = line_width;
+        self
+    }
+
+    /// Sets the indent width.
+    #[must_use]
+    pub const fn with_indent_width(mut self, indent_width: usize) -> Self {
+        self.indent_width = indent_width;
+        self
+    }
 }
 
 impl Default for FormatOptions {
@@ -36,12 +61,40 @@ impl Default for FormatOptions {
 /// A replacement against the original source, addressed in UTF-8 bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextEdit {
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+    pub(crate) replacement: String,
+}
+
+impl TextEdit {
+    /// Transfers the replacement text to an editor without copying it.
+    pub fn into_replacement(self) -> String {
+        self.replacement
+    }
+
+    /// Describes a replacement in the original source.
+    pub const fn new(start: u32, end: u32, replacement: String) -> Self {
+        Self {
+            start,
+            end,
+            replacement,
+        }
+    }
+
     /// Inclusive start byte offset.
-    pub start: u32,
+    pub const fn start(&self) -> u32 {
+        self.start
+    }
+
     /// Exclusive end byte offset. Equal to `start` for an insertion.
-    pub end: u32,
+    pub const fn end(&self) -> u32 {
+        self.end
+    }
+
     /// Text to insert in place of the range.
-    pub replacement: String,
+    pub fn replacement(&self) -> &str {
+        &self.replacement
+    }
 }
 
 /// A source or layout that could not be formatted losslessly.

@@ -283,22 +283,24 @@ impl ProjectSchema {
         for shader in shaders {
             let entry = self
                 .material_shaders
-                .entry((shader.name.clone(), shader.abi(), shader.params.clone()))
-                .or_insert_with(|| MaterialShaderRef {
-                    name: shader.name.clone(),
-                    param_schema_hash: shader.param_schema_hash,
-                    byte_size: shader.byte_size,
-                    params: shader.params.clone(),
-                    sites: BTreeSet::new(),
+                .entry((
+                    shader.name().to_owned(),
+                    shader.abi(),
+                    shader.params().to_vec(),
+                ))
+                .or_insert_with(|| {
+                    MaterialShaderRef::new(
+                        shader.name().to_owned(),
+                        shader.param_schema_hash(),
+                        shader.byte_size(),
+                        shader.params().to_vec(),
+                        BTreeSet::new(),
+                    )
                 });
-            entry
-                .sites
-                .extend(shader.sites.iter().cloned().map(|mut site| {
-                    if let Some(path) = uri(&site.path) {
-                        site.path = path;
-                    }
-                    site
-                }));
+            entry.extend_sites(shader.sites().iter().map(|site| {
+                let path = uri(site.path()).unwrap_or_else(|| site.path().to_owned());
+                fret_compiler::MaterialShaderSite::new(path, site.span())
+            }));
         }
     }
 

@@ -413,7 +413,7 @@ struct Op {
 
 impl Op {
     fn at(ops: &[u8], index: usize) -> VmResult<Self> {
-        let reader = SafeBytes(ops);
+        let reader = SafeBytes::new(ops);
         let offset = index * OP_BYTES;
         let [code, flags, a0, a1, b0, b1, c0, c1] =
             reader.slice(offset, OP_BYTES).ok_or(VmFault::InvalidDag)?

@@ -41,7 +41,7 @@ export component App() { row }
             .find(|s| s.name == key)
             .unwrap()
             .descriptor
-            .type_layout_hash
+            .type_layout_hash()
     };
     assert_eq!(hash("rows"), Row::TYPE_LAYOUT_HASH);
     let options = fret_bindgen::Options::default().with(|o| {

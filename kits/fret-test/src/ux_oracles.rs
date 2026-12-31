@@ -1230,16 +1230,16 @@ impl SingleFocusOracle {
             // 2. Independently collect ALL visible inset-shadow focus rings on the same node
             //    (do not collapse an outline + inset shadow on one node via `.or_else`).
             for shadow in &decoration.shadows {
-                let is_ring_shape = shadow.inset
-                    && shadow.spread >= self.min_inset_spread
-                    && shadow.blur <= self.max_inset_blur
-                    && shadow.color.a >= self.min_ring_alpha;
+                let is_ring_shape = shadow.inset()
+                    && shadow.spread() >= self.min_inset_spread
+                    && shadow.blur() <= self.max_inset_blur
+                    && shadow.color().a >= self.min_ring_alpha;
                 if !is_ring_shape {
                     continue;
                 }
                 let counts_as_ring = focus_or_active
-                    || is_chromatic_accent(shadow.color, self.min_accent_chroma)
-                    || (focusable && shadow.spread >= 2.0);
+                    || is_chromatic_accent(shadow.color(), self.min_accent_chroma)
+                    || (focusable && shadow.spread() >= 2.0);
                 if counts_as_ring {
                     ring_hits.push(FocusRingHit {
                         node: id,
@@ -1249,9 +1249,9 @@ impl SingleFocusOracle {
                         pseudo_state,
                         bounds: visible_bounds,
                         kind: FocusRingKind::InsetShadowRing {
-                            spread: shadow.spread,
-                            blur: shadow.blur,
-                            color: shadow.color,
+                            spread: shadow.spread(),
+                            blur: shadow.blur(),
+                            color: shadow.color(),
                         },
                         layer_root,
                         node_high_contrast,
@@ -4853,12 +4853,12 @@ fn is_same_composite_widget(ui: &FretTester, a: &SnapshotNode, b: &SnapshotNode)
     let (Some(oa), Some(ob)) = (ui.base.part_owner(a.id), ui.base.part_owner(b.id)) else {
         return false;
     };
-    if oa.control != ob.control {
+    if oa.control() != ob.control() {
         return false;
     }
     // Distinct parts of one composite control (e.g., input + clear/trigger button) OR two thumbs
     // of the same RangeSlider intentionally share a bounding box.
-    oa.part != ob.part
+    oa.part() != ob.part()
         || (a.semantics.role == SemanticsRole::Slider && b.semantics.role == SemanticsRole::Slider)
 }
 
@@ -5192,8 +5192,8 @@ fn decoration_delta(a: Option<&QuadDecoration>, b: Option<&QuadDecoration>) -> f
     }
     let shadow_len = da.shadows.len().max(db.shadows.len());
     for i in 0..shadow_len {
-        let ca = da.shadows.get(i).map_or(Color::TRANSPARENT, |s| s.color);
-        let cb = db.shadows.get(i).map_or(Color::TRANSPARENT, |s| s.color);
+        let ca = da.shadows.get(i).map_or(Color::TRANSPARENT, |s| s.color());
+        let cb = db.shadows.get(i).map_or(Color::TRANSPARENT, |s| s.color());
         delta = delta.max(color_delta(ca, cb));
     }
     if let (Some(ba), Some(bb)) = (&da.border_colors, &db.border_colors) {

@@ -357,10 +357,10 @@ fn select_publishes_the_selected_label_and_field_validation_on_the_trigger() {
     assert!(ui.runtime.resolve_field_validation(
         &mut ui.tree,
         request,
-        Err(fret_base::WriteRejection {
-            code: "unavailable".into(),
-            message: "Choose another mineral.".into(),
-        }),
+        Err(fret_base::WriteRejection::new(
+            "unavailable".into(),
+            "Choose another mineral.".into()
+        )),
     ));
     consumer.update_and_process_changes(ui.publish(&mut bridge), &mut IgnoreChanges);
     assert_eq!(
@@ -561,10 +561,8 @@ fn roving_focus_publishes_a_disabled_menu_item_without_activation() {
 fn virtual_tree_view_projects_hierarchy_selection_and_active_descendant() {
     let mut ui = Cabinet::new();
     let id = ui.runtime.control(ui.node("archives")).unwrap();
-    let mut parent = TreeRow::new("shelf", "Shelf");
-    parent.expanded = true;
-    let mut child = TreeRow::new("ledger", "Ledger");
-    child.parent = Some("shelf".into());
+    let parent = TreeRow::new("shelf", "Shelf").with_expanded(true);
+    let child = TreeRow::new("ledger", "Ledger").with_parent(Some("shelf".into()));
     ui.runtime
         .set_tree_view_rows(&mut ui.tree, &mut ui.store, id, [parent, child])
         .unwrap();

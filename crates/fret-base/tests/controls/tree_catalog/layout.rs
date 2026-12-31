@@ -85,8 +85,7 @@ fn a_short_tree_below_a_header_settles_an_unreachable_reading_anchor() {
 fn only_branches_expose_expansion_semantics() {
     let mut scene = Scene::new();
     let branch = TreeRow::new("branch", "Branch");
-    let mut child = TreeRow::new("child", "Child");
-    child.parent = Some(branch.key.clone());
+    let child = TreeRow::new("child", "Child").with_parent(Some(branch.key().clone()));
     scene.set_rows([branch, child, TreeRow::new("leaf", "Leaf")]);
     scene.install_skin(4, None);
     let flags = |key| {

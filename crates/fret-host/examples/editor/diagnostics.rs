@@ -152,13 +152,13 @@ impl Diagnostics {
                 | InputEvent::ImePreedit { .. } => RouteKind::Focus,
                 _ => RouteKind::Host,
             };
-            tap.record_route(RouteTrace {
+            tap.record_route(RouteTrace::new(
                 surface,
-                target: Some(target),
-                seat: response.seat,
+                Some(target),
+                response.seat,
                 kind,
-                consumed: response.consumed,
-            });
+                response.consumed,
+            ));
         }
     }
 
@@ -180,12 +180,11 @@ impl Diagnostics {
         if !self.tools.wants_batch_trace() {
             return;
         }
-        self.tools
-            .record_batches(batches.into_iter().map(|batch| BatchTrace {
-                rect: batch.bounds,
-                instance_start: batch.instance_start,
-                reason: batch.reason,
-            }));
+        self.tools.record_batches(
+            batches
+                .into_iter()
+                .map(|batch| BatchTrace::new(batch.bounds, batch.instance_start, batch.reason)),
+        );
     }
 
     pub(super) fn handle_action(
@@ -226,7 +225,7 @@ impl Diagnostics {
 
     fn perf_plot(&self) -> Option<NodeId> {
         (!self.tools.is_picking() && self.tools.view() == Some(DevToolsView::Perf))
-            .then(|| self.tools.parts().map(|parts| parts.perf_plot))
+            .then(|| self.tools.parts().map(|parts| parts.perf_plot()))
             .flatten()
     }
 }
@@ -251,9 +250,9 @@ impl PaintOverlay for Diagnostics {
         {
             out.push(DrawCmd::PushClip(ClipShape::rect(bounds)));
             for mark in &self.marks {
-                if let Some(color) = mark.color {
+                if let Some(color) = mark.color() {
                     out.push_quad(
-                        mark.rect,
+                        mark.rect(),
                         Color::TRANSPARENT,
                         BorderWidths::all(1.0),
                         context.opacity,
@@ -270,7 +269,7 @@ impl PaintOverlay for Diagnostics {
             let height = bounds.height / series.len().max(1) as f32;
             self.painter.clear();
             for (index, series) in series.into_iter().enumerate() {
-                let color = match series.device {
+                let color = match series.device() {
                     TimingDevice::Cpu => style.text_color,
                     TimingDevice::Gpu => style.border_color,
                 };
@@ -425,7 +424,7 @@ mod tests {
         }
 
         fn rendered_event_count(&self) -> usize {
-            let root = self.diagnostics.tools.parts().unwrap().events;
+            let root = self.diagnostics.tools.parts().unwrap().events();
             let mut pending = vec![root];
             let mut count = 0;
             while let Some(node) = pending.pop() {
@@ -487,7 +486,7 @@ mod tests {
             let button = scene.ui.tree.find_by_key(row, "inspect_node").unwrap();
             let caption = scene.ui.tree.children(button)[0];
             assert_eq!(
-                scene.ui.tree.style(parts.panel).unwrap().background,
+                scene.ui.tree.style(parts.panel()).unwrap().background,
                 Color::from_hex(panel).unwrap()
             );
             assert_eq!(
@@ -560,9 +559,9 @@ mod tests {
             .collect();
         assert!(matches!(traces.as_slice(), [
             EventTrace::Input { kind: InputKind::PointerDown, target: Some(target), .. },
-            EventTrace::Route(RouteTrace { target: Some(route), kind: RouteKind::PointerCapture, .. }),
+            EventTrace::Route(route),
             EventTrace::Action { kind: ActionKind::Trigger(_), source: Some(source), .. },
-        ] if *target == subject && *route == subject && *source == subject));
+        ] if *target == subject && route.target() == Some(subject) && route.kind() == RouteKind::PointerCapture && *source == subject));
         assert_eq!(log.dropped(), 0);
         assert_eq!(scene.rendered_event_count(), 3);
         scene.click("filter_routing");

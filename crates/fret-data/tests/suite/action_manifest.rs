@@ -431,7 +431,7 @@ export component Main() { if false { Form() } }
                     .with_actions(actions),
             )
             .unwrap();
-        let action = mount.action(descriptor.action_id);
+        let action = mount.action(descriptor.action_id());
         assert_eq!(action.is_some(), admitted);
         if let Some(action) = action {
             assert_eq!(store.action_interner().resolve(action), Some("editor.save"));

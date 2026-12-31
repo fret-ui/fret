@@ -29,7 +29,7 @@ pub struct AssetDescriptor {
 
 impl AssetDescriptor {
     fn decode(raw: &[u8]) -> Option<Self> {
-        let bytes = SafeBytes(raw);
+        let bytes = SafeBytes::new(raw);
         let kind = bytes.u8_at(28)?;
         let byte_len = bytes.u32_le(20)?;
         if !(1..=5).contains(&kind) || byte_len == 0 || !bytes.is_all_zero(29, 32) {
@@ -81,7 +81,7 @@ impl AssetPool {
         let Some((mut remaining, count)) = section else {
             return Ok((Self::default(), minimum));
         };
-        let header = SafeBytes(take(&mut remaining, 1, 16).ok_or(INVALID)?);
+        let header = SafeBytes::new(take(&mut remaining, 1, 16).ok_or(INVALID)?);
         let flags = header.u32_le(8).ok_or(INVALID)?;
         if header.u32_le(0) != Some(count)
             || (flags & !ASSET_TABLE_FLAG_FACE_INDICES) != 0
@@ -110,7 +110,7 @@ impl AssetPool {
             *total = total.checked_add(asset.decoded_bytes).ok_or(CAPACITY)?;
         }
         for metric in metrics.as_chunks::<16>().0 {
-            let metric = SafeBytes(metric);
+            let metric = SafeBytes::new(metric);
             let units = metric.f32_le(12).ok_or(INVALID)?;
             if !(16.0..=16384.0).contains(&units)
                 || units.fract() != 0.0
@@ -122,7 +122,7 @@ impl AssetPool {
             }
         }
         for _ in 0..font_count {
-            let font = SafeBytes(take(&mut remaining, 1, 12).ok_or(INVALID)?);
+            let font = SafeBytes::new(take(&mut remaining, 1, 12).ok_or(INVALID)?);
             let files = font.u32_le(4).ok_or(INVALID)? as usize;
             let fallbacks = font.u32_le(8).ok_or(INVALID)? as usize;
             let file_ids = take(&mut remaining, files, 4).ok_or(INVALID)?;
@@ -144,7 +144,7 @@ impl AssetPool {
                 let asset = usize::try_from(id)
                     .ok()
                     .and_then(|id| id.checked_mul(ASSET_WIDTH));
-                if asset.and_then(|offset| SafeBytes(assets).u8_at(offset + 28)) != Some(4) {
+                if asset.and_then(|offset| SafeBytes::new(assets).u8_at(offset + 28)) != Some(4) {
                     return Err(INVALID);
                 }
             }
@@ -170,7 +170,7 @@ impl AssetPool {
             return None;
         }
         let offset = (id as usize).checked_mul(ASSET_WIDTH)?.checked_add(16)?;
-        AssetDescriptor::decode(SafeBytes(section).slice(offset, ASSET_WIDTH)?)
+        AssetDescriptor::decode(SafeBytes::new(section).slice(offset, ASSET_WIDTH)?)
     }
 }
 
@@ -191,7 +191,7 @@ impl CalcPool {
         let Some((mut remaining, count)) = section else {
             return Ok(Self::default());
         };
-        let header = SafeBytes(take(&mut remaining, 1, 16).ok_or(INVALID)?);
+        let header = SafeBytes::new(take(&mut remaining, 1, 16).ok_or(INVALID)?);
         let clamps = header.u32_le(0).ok_or(INVALID)?;
         let calcs = header.u32_le(4).ok_or(INVALID)?;
         if !header.is_all_zero(8, 16) || clamps.checked_add(calcs) != Some(count) {
@@ -224,7 +224,7 @@ impl CalcPool {
                 .as_chunks::<8>()
                 .0
             {
-                let term = SafeBytes(term);
+                let term = SafeBytes::new(term);
                 let unit = term.u32_le(0).ok_or(INVALID)?;
                 if unit <= previous
                     || !matches!(
@@ -248,7 +248,7 @@ impl CalcPool {
             return Err(INVALID);
         }
         for operand in operands.as_chunks::<8>().0 {
-            let operand = SafeBytes(operand);
+            let operand = SafeBytes::new(operand);
             let bits = operand.u32_le(0).ok_or(INVALID)?;
             match operand.u32_le(4).ok_or(INVALID)? {
                 TOKEN_LENGTH if valid_token_address(bits) => {}
@@ -281,7 +281,7 @@ pub(super) fn verify_ink(
     let Some((mut remaining, count)) = section else {
         return Ok(false);
     };
-    let header = SafeBytes(take(&mut remaining, 1, 16).ok_or(INVALID)?);
+    let header = SafeBytes::new(take(&mut remaining, 1, 16).ok_or(INVALID)?);
     let inks = header.u32_le(0).ok_or(INVALID)?;
     let gradients = header.u32_le(4).ok_or(INVALID)?;
     let images = header.u32_le(8).ok_or(INVALID)?;
@@ -306,7 +306,7 @@ pub(super) fn verify_ink(
     }
     let mut hdr = false;
     for rgba in rgba_table.as_chunks::<16>().0 {
-        let rgba = SafeBytes(rgba);
+        let rgba = SafeBytes::new(rgba);
         hdr |= verify_rgba(
             [
                 rgba.f32_le(0).ok_or(INVALID)?,
@@ -333,7 +333,7 @@ pub(super) fn verify_ink(
             local_token,
         )?;
         if raw_assets
-            .and_then(|raw| assets.get(raw, desc.asset_id))
+            .and_then(|raw| assets.get(raw, desc.asset_id()))
             .is_none_or(|asset| asset.kind != 2)
         {
             return Err(INVALID);
@@ -352,8 +352,9 @@ pub(super) fn verify_metrics(
     let Some((mut remaining, count)) = section else {
         return Ok(());
     };
-    let header =
-        SafeBytes(take(&mut remaining, 1, fret_loader::TEXT_METRICS_HEADER_LEN).ok_or(INVALID)?);
+    let header = SafeBytes::new(
+        take(&mut remaining, 1, fret_loader::TEXT_METRICS_HEADER_LEN).ok_or(INVALID)?,
+    );
     if header.u32_le(0) != Some(count)
         || !header.is_all_zero(4, fret_loader::TEXT_METRICS_HEADER_LEN)
     {
@@ -400,7 +401,7 @@ fn metric_literals(bytes: &[u8]) -> Result<[[u32; 4]; 4], LoadError> {
         .zip(&mut fields)
         .enumerate()
     {
-        let raw = SafeBytes(raw);
+        let raw = SafeBytes::new(raw);
         let provenance = raw.u8_at(0).ok_or(INVALID)?;
         let detail = raw.u8_at(1).ok_or(INVALID)?;
         let bits = raw.u32_le(4).ok_or(INVALID)?;

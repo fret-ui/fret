@@ -277,17 +277,13 @@ fn translucent_quad_decorations_composite_before_opacity() {
         decoration.ring_width = 2.0;
         decoration.ring_offset = 2.0;
         decoration.shadows = [
-            BoxShadow {
-                offset: [0.0, 1.0],
-                color: BLUE.modulate_alpha(0.5),
-                inset: true,
-                ..Default::default()
-            },
-            BoxShadow {
-                offset: [6.0, 0.0],
-                color: Color::WHITE.modulate_alpha(0.5),
-                ..Default::default()
-            },
+            BoxShadow::default()
+                .with_offset([0.0, 1.0])
+                .with_color(BLUE.modulate_alpha(0.5))
+                .with_inset(true),
+            BoxShadow::default()
+                .with_offset([6.0, 0.0])
+                .with_color(Color::WHITE.modulate_alpha(0.5)),
         ]
         .into_iter()
         .collect();

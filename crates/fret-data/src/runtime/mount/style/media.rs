@@ -458,29 +458,29 @@ impl MediaProjection {
         if let Some(binding) = binding.filter(|binding| binding.pool == 4)
             && let Some(desc) = bundle.bg_image_template(binding.handle)
         {
-            let sample = image_sample(input, desc.asset_id);
+            let sample = image_sample(input, desc.asset_id());
             if let Some(sample) = sample {
-                let premultiplied = if let Some((schema, slot)) = desc.tint.as_token() {
+                let premultiplied = if let Some((schema, slot)) = desc.tint().as_token() {
                     input
                         .token(u16::from(schema), slot)
                         .and_then(|(token, _, _)| token.packed())
                         .filter(|token| token.tag == 0)
                         .map(|token| token.words.map(f32::from_bits))
-                } else if desc.tint.0 & 0xC000_0000 == 0 {
-                    bundle.solid_ink(desc.tint.0)
+                } else if desc.tint().0 & 0xC000_0000 == 0 {
+                    bundle.solid_ink(desc.tint().0)
                 } else {
                     None
                 };
                 let image = BackgroundImage {
                     tint: premultiplied.map_or(Color::WHITE, straight_color),
-                    fit: desc.fit,
-                    repeat: desc.repeat,
-                    sampling: desc.sampling,
+                    fit: desc.fit(),
+                    repeat: desc.repeat(),
+                    sampling: desc.sampling(),
                     slice_insets: [
-                        desc.slice_top,
-                        desc.slice_bottom,
-                        desc.slice_start,
-                        desc.slice_end,
+                        desc.slice_top(),
+                        desc.slice_bottom(),
+                        desc.slice_start(),
+                        desc.slice_end(),
                     ],
                 };
                 self.textures.background = input.layer.is_none().then_some((sample, image));
@@ -655,11 +655,11 @@ impl MediaProjection {
                 let fill = amount
                     .filter(|amount| amount.is_finite() && *amount < 1.0)
                     .map(|amount| {
-                        fret_render::SpriteRadialFill {
+                        fret_render::SpriteRadialFill::new(
                             amount,
-                            start_angle: sprite.radial_start_angle,
-                            clockwise: sprite.radial_clockwise,
-                        }
+                            sprite.radial_start_angle,
+                            sprite.radial_clockwise,
+                        )
                         .sanitized()
                     });
                 if tree.sprite_radial_fill(id) != fill {

@@ -785,8 +785,8 @@ fn slot_fill_inherits_rendered_host_typography_while_keeping_lexical_theme_scope
     let mask = [1 << schema.0, 0, 0, 0];
 
     let ink_ref = InkSlotId::from_token(schema, ink_slot);
-    tree.set_themed_paint_ink(Some(light_ctx), PaintInkRef(ink_ref.0), DARK_INK);
-    tree.set_themed_paint_ink(Some(dark_ctx), PaintInkRef(ink_ref.0), WHITE);
+    tree.set_themed_paint_ink(Some(light_ctx), PaintInkRef::new(ink_ref.0), DARK_INK);
+    tree.set_themed_paint_ink(Some(dark_ctx), PaintInkRef::new(ink_ref.0), WHITE);
     assert!(tree.set_theme_metric_token(
         light_ctx,
         schema,
@@ -1576,7 +1576,11 @@ fn token_metrics() -> TextMetrics {
 fn projection() -> (UiTree, NodeId, NodeId, NodeId) {
     let mut tree = UiTree::new();
     for (ctx, size, color) in [(1, 12., DARK_INK), (2, 18., WHITE), (3, 26., ACCENT_INK)] {
-        tree.set_themed_paint_ink(Some(ThemeContextId(ctx)), PaintInkRef(token_ink().0), color);
+        tree.set_themed_paint_ink(
+            Some(ThemeContextId(ctx)),
+            PaintInkRef::new(token_ink().0),
+            color,
+        );
         assert!(tree.set_theme_metric_token(
             ThemeContextId(ctx),
             SCHEMA,

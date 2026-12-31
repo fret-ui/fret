@@ -79,7 +79,7 @@ fn load() -> Result<MemoryPackageFs> {
         .ok_or("missing App manifest")?;
     let (app, _, diagnostics) = fret_compiler::parse_manifest(&package, app_root, &manifest, None);
     let app = app.ok_or_else(|| format!("App manifest diagnostics: {diagnostics:?}"))?;
-    let facade = app.exports.get(".").ok_or("missing App facade")?;
+    let facade = app.exports().get(".").ok_or("missing App facade")?;
     package.insert_text(
         format!("{app_root}/{facade}"),
         include_str!("app_exports.fret"),

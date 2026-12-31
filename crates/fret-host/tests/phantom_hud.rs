@@ -195,7 +195,7 @@ fn deterministic_smoke() {
         hud.tree
             .sprite_radial_fill(hud.node("cooldown").unwrap())
             .unwrap()
-            .amount
+            .amount()
             > 0.7
     );
 
@@ -260,7 +260,7 @@ fn deterministic_smoke() {
         hud.tree
             .sprite_radial_fill(hud.node("cooldown").unwrap())
             .unwrap()
-            .amount
+            .amount()
             < 0.1
     );
     click(&mut hud, "relay");

@@ -799,13 +799,7 @@ mod parity {
         use fret_render::{FontSource, GlyphKey, PositionedGlyph};
         use skrifa::{FontRef, MetadataProvider};
         let data = font_test_data::CBDT;
-        let source = FontSource {
-            data,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        };
+        let source = FontSource::new(data, 0, &[], false, None);
         let glyph = PositionedGlyph {
             key: GlyphKey {
                 font_id: 0,

@@ -17,10 +17,9 @@ pub(super) fn attach_outliner(ui: &mut FretTester) {
                     panic!("expected an outliner row")
                 };
                 let key = fields["id"].as_u64().unwrap();
-                let mut row = fret_base::TreeRow::new_typed(key, fields["label"].as_str().unwrap());
-                row.parent = fields["parent"].as_u64().map(Into::into);
-                row.expanded = key == SCENE_KEY;
-                row
+                fret_base::TreeRow::new_typed(key, fields["label"].as_str().unwrap())
+                    .with_parent(fields["parent"].as_u64().map(Into::into))
+                    .with_expanded(key == SCENE_KEY)
             })
             .collect();
         base.set_tree_view_rows_by_key(tree, store, id, rows)

@@ -819,20 +819,20 @@ fn paint_shadows(
 ) -> Pixel {
     let mut color = CLEAR;
     for &shadow in shadows {
-        if shadow.inset != inset_coverage.is_some()
-            || shadow.color.a <= 0.0
-            || shadow.color.a.is_nan()
+        if shadow.inset() != inset_coverage.is_some()
+            || shadow.color().a <= 0.0
+            || shadow.color().a.is_nan()
         {
             continue;
         }
         let mask = shadow_mask(shadow, shape, point, footprint);
         let weight = match inset_coverage {
             // A sharp hole and its enclosing padding contour share the same edge coverage.
-            Some(coverage) if shadow.blur == 0.0 => (coverage - mask).max(0.0) / coverage,
+            Some(coverage) if shadow.blur() == 0.0 => (coverage - mask).max(0.0) / coverage,
             Some(_) => 1.0 - mask,
             None => mask,
         };
-        color = src_over(scale(premultiply(shadow.color), weight), color);
+        color = src_over(scale(premultiply(shadow.color()), weight), color);
     }
     color
 }
@@ -844,14 +844,14 @@ fn shadow_mask(
     footprint: Footprint,
 ) -> f32 {
     let outset = shadow
-        .spread
-        .map(|spread| if shadow.inset { -spread } else { spread });
+        .spread()
+        .map(|spread| if shadow.inset() { -spread } else { spread });
     let half = std::array::from_fn(|axis| shape.half[axis] + outset[axis]);
     let size = half.map(|side| 2.0 * side);
     if size.iter().any(|&side| side <= 0.0 || !side.is_finite()) {
         return 0.0;
     }
-    let point = [point[0] - shadow.offset[0], point[1] - shadow.offset[1]];
+    let point = [point[0] - shadow.offset()[0], point[1] - shadow.offset()[1]];
     let spread =
         |radii: [f32; 4], axis: usize| radii.map(|radius| (radius + outset[axis]).max(0.0));
     let radii = match shape.radii {
@@ -859,12 +859,12 @@ fn shadow_mask(
         Radii::Circular(radii) => Radii::Elliptical([spread(radii, 0), spread(radii, 1)]),
         Radii::Elliptical([x, y]) => Radii::Elliptical([spread(x, 0), spread(y, 1)]),
     };
-    if shadow.blur > 0.0 {
+    if shadow.blur() > 0.0 {
         let radii = match radii {
             Radii::Circular(radii) => radii,
             Radii::Elliptical([x, y]) => std::array::from_fn(|i| x[i].min(y[i])),
         };
-        return blurred_box(point, size, radii, shadow.blur, shape.exponent);
+        return blurred_box(point, size, radii, shadow.blur(), shape.exponent);
     }
     let radii = match radii {
         Radii::Elliptical(radii) if outset != [0.0; 2] => {

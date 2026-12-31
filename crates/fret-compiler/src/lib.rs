@@ -479,27 +479,74 @@ pub struct CompileOutput {
 /// Byte range of a handler emission argument in its source module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmitSource {
+    pub(crate) dag: u32,
+    pub(crate) path: String,
+    pub(crate) span: (u32, u32),
+}
+
+impl EmitSource {
+    /// Associates a compiled expression with its source span.
+    pub const fn new(dag: u32, path: String, span: (u32, u32)) -> Self {
+        Self { dag, path, span }
+    }
+
     /// Expression DAG index in the compiled bundle.
-    pub dag: u32,
+    pub const fn dag(&self) -> u32 {
+        self.dag
+    }
+
     /// Normalized compiler input path of the source module.
-    pub path: String,
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     /// Inclusive start and exclusive end byte offsets.
-    pub span: (u32, u32),
+    pub const fn span(&self) -> (u32, u32) {
+        self.span
+    }
 }
 
 /// Linker provenance for a source module, keyed by its normalized compiler input path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceModuleLink {
+    pub(crate) package: String,
+    pub(crate) package_root: String,
+    pub(crate) imports: std::collections::BTreeMap<String, String>,
+}
+
+impl SourceModuleLink {
+    /// Records the package and resolved imports of a source module.
+    pub const fn new(
+        package: String,
+        package_root: String,
+        imports: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            package,
+            package_root,
+            imports,
+        }
+    }
+
     /// The owning package's declared identity.
-    pub package: String,
+    pub fn package(&self) -> &str {
+        &self.package
+    }
+
     /// Normalized compiler input path of the owning package directory.
-    pub package_root: String,
+    pub fn package_root(&self) -> &str {
+        &self.package_root
+    }
+
     /// Authored import specifiers and the normalized compiler paths they resolve to.
-    pub imports: std::collections::BTreeMap<String, String>,
+    pub const fn imports(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.imports
+    }
 }
 
 /// Directory identities resolved from the package graph before module analysis.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct PackageResolution {
     /// Package manifests keyed by normalized directory.
     pub manifests: std::collections::BTreeMap<String, PackageManifest>,
@@ -518,12 +565,35 @@ pub fn resolve_packages(fs: &dyn PackageFs, package_root: &str) -> PackageResolu
 /// A lexically resolved `row_template` reference from an authored module to a ROM entry name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowTemplateEntry {
+    pub(crate) path: String,
+    pub(crate) reference: String,
+    pub(crate) rom_entry: String,
+}
+
+impl RowTemplateEntry {
+    /// Associates a row template reference with its compiled entry.
+    pub const fn new(path: String, reference: String, rom_entry: String) -> Self {
+        Self {
+            path,
+            reference,
+            rom_entry,
+        }
+    }
+
     /// Declaring source module path in the package filesystem.
-    pub path: String,
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     /// Authored string literal passed to `row_template`.
-    pub reference: String,
+    pub fn reference(&self) -> &str {
+        &self.reference
+    }
+
     /// Canonical entry name emitted in section `0x0B`.
-    pub rom_entry: String,
+    pub fn rom_entry(&self) -> &str {
+        &self.rom_entry
+    }
 }
 
 /// The authored location of an App template's retained node record.
@@ -549,14 +619,30 @@ pub struct NodeSource {
 /// Source declaration behind one emitted template, skin, keyframe, or override.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectedSource {
+    pub(crate) path: String,
+    pub(crate) span: (u32, u32),
+}
+
+impl ProjectedSource {
+    /// Locates a projected span in its source file.
+    pub const fn new(path: String, span: (u32, u32)) -> Self {
+        Self { path, span }
+    }
+
     /// Normalized compiler input path.
-    pub path: String,
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     /// Inclusive start and exclusive end byte offsets of the checked declaration.
-    pub span: (u32, u32),
+    pub const fn span(&self) -> (u32, u32) {
+        self.span
+    }
 }
 
 /// Source-side names indexed by the App's ABI v1 type and action identifiers.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HostTypes {
     /// Nominal types keyed by their relocated bundle-local type ID.
     pub nominal: std::collections::BTreeMap<u16, HostType>,
@@ -567,12 +653,39 @@ pub struct HostTypes {
 /// The names and member types associated with one ABI v1 nominal type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostType {
+    pub(crate) kind: fret_loader::NominalTypeKind,
+    pub(crate) name: String,
+    pub(crate) members: Vec<(String, Option<u16>)>,
+}
+
+impl HostType {
+    /// Records the ABI members of a nominal type in declaration order.
+    pub const fn new(
+        kind: fret_loader::NominalTypeKind,
+        name: String,
+        members: Vec<(String, Option<u16>)>,
+    ) -> Self {
+        Self {
+            kind,
+            name,
+            members,
+        }
+    }
+
     /// ABI v1 nominal kind.
-    pub kind: fret_loader::NominalTypeKind,
+    pub const fn kind(&self) -> fret_loader::NominalTypeKind {
+        self.kind
+    }
+
     /// The nominal name, empty for structural types.
-    pub name: String,
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Fields or variants in ABI order. A unit variant has no payload type.
-    pub members: Vec<(String, Option<u16>)>,
+    pub fn members(&self) -> &[(String, Option<u16>)] {
+        &self.members
+    }
 }
 
 /// Compiles one self-contained app module using a virtual manifest and no host I/O.

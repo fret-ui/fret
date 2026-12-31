@@ -176,7 +176,7 @@ export component Main() {
     );
     assert!(ui.controls.part_owner(narrow).is_none());
     assert_eq!(
-        ui.controls.part_owner(wide).unwrap().control,
+        ui.controls.part_owner(wide).unwrap().control(),
         ui.controls.control(toggle).unwrap()
     );
     assert!(ui.tree.has_input_output());

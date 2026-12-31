@@ -396,20 +396,23 @@ impl Pools {
         let resources = counters::<2>(bundle, SectionKind::AssetAndFontTable);
         let mut pools = Self {
             texture_paths: super::resources::TexturePaths::read(bundle),
-            counts: PoolRelocationBase {
-                static_ink_base: paint[0],
-                static_grad_base: paint[1],
-                bg_image_base: paint[2],
-                text_metrics_base: metrics[0],
-                sizing_clamp_base: sizing[0],
-                calc_base: sizing[1],
-                skin_lut_base: rom.skin_luts,
-                keyframe_base: rom.keyframes,
-                dag_base: counters::<1>(bundle, SectionKind::FlatExprDag)[0],
-                font_base: resources[1],
-                asset_base: resources[0],
-                type_base: u16::try_from(counters::<1>(bundle, SectionKind::TypeAndSchemaTable)[0])
-                    .map_err(|_| QUOTA)?,
+            counts: {
+                let mut bases = PoolRelocationBase::default();
+                bases.static_ink_base = paint[0];
+                bases.static_grad_base = paint[1];
+                bases.bg_image_base = paint[2];
+                bases.text_metrics_base = metrics[0];
+                bases.sizing_clamp_base = sizing[0];
+                bases.calc_base = sizing[1];
+                bases.skin_lut_base = rom.skin_luts;
+                bases.keyframe_base = rom.keyframes;
+                bases.dag_base = counters::<1>(bundle, SectionKind::FlatExprDag)[0];
+                bases.font_base = resources[1];
+                bases.asset_base = resources[0];
+                bases.type_base =
+                    u16::try_from(counters::<1>(bundle, SectionKind::TypeAndSchemaTable)[0])
+                        .map_err(|_| QUOTA)?;
+                bases
             },
             ..Self::default()
         };
@@ -610,8 +613,13 @@ impl Pools {
             }
             previous = id;
             let name = names.iter().find(|n| blake3_64(n.as_bytes()) == name_hash);
-            for raw in r.take(schema.count(28)?, 16)?.0.as_chunks::<16>().0 {
-                let field = SafeBytes(raw);
+            for raw in r
+                .take(schema.count(28)?, 16)?
+                .as_bytes()
+                .as_chunks::<16>()
+                .0
+            {
+                let field = SafeBytes::new(raw);
                 let path = bundle.string(field.word(0)?).ok_or(INVALID)?;
                 let slot = field.short(4)?;
                 let tag = field.byte(6)?;
@@ -636,7 +644,12 @@ impl Pools {
                 }
             }
         }
-        for raw in r.take(header.count(12)?, 24)?.0.as_chunks::<24>().0 {
+        for raw in r
+            .take(header.count(12)?, 24)?
+            .as_bytes()
+            .as_chunks::<24>()
+            .0
+        {
             let import = ImportedTokenSlotDesc::decode_24b(raw)?;
             if bundle.header().role != BundleRole::Mod
                 || self.imports.insert(import.local_slot, import).is_some()
@@ -664,8 +677,8 @@ impl Pools {
                     .externs
                     .iter()
                     .find(|(_, e)| {
-                        e.descriptor.key_hash == desc.slot_path_hash
-                            && e.descriptor.flags & EXTERN_FLAG_EXPORTED_TABLE != 0
+                        e.descriptor.key_hash() == desc.slot_path_hash
+                            && e.descriptor.flags() & EXTERN_FLAG_EXPORTED_TABLE != 0
                     })
                     .ok_or(TOKEN_ABI)?;
                 let ty = &external.contract.bundle_type;
@@ -686,7 +699,7 @@ impl Pools {
                 fret_loader::verify_imported_token_slot(
                     *desc,
                     SLOT_TYPE_TAG_KEYED_TABLE,
-                    external.descriptor.type_layout_hash,
+                    external.descriptor.type_layout_hash(),
                     |_| None,
                 )?;
                 Ok((id, slot))
@@ -828,35 +841,7 @@ fn read_token(
 
 fn counters<const N: usize>(bundle: &FretBundle, kind: SectionKind) -> [u32; N] {
     bundle.section(kind).map_or([0; N], |section| {
-        std::array::from_fn(|i| SafeBytes(section).u32_le(i * 4).unwrap_or(0))
-    })
-}
-
-pub(super) fn advance(
-    base: PoolRelocationBase,
-    counts: PoolRelocationBase,
-) -> Result<PoolRelocationBase, LoadError> {
-    macro_rules! add {
-        ($field:ident, $max:expr) => {
-            base.$field
-                .checked_add(counts.$field)
-                .filter(|&n| n <= $max)
-                .ok_or(QUOTA)?
-        };
-    }
-    Ok(PoolRelocationBase {
-        static_ink_base: add!(static_ink_base, 1 << 30),
-        static_grad_base: add!(static_grad_base, 1 << 29),
-        bg_image_base: add!(bg_image_base, u32::MAX),
-        text_metrics_base: add!(text_metrics_base, u32::MAX),
-        sizing_clamp_base: add!(sizing_clamp_base, fret_loader::CALC_POOL_INDEX_MASK + 1),
-        calc_base: add!(calc_base, fret_loader::CALC_POOL_INDEX_MASK + 1),
-        skin_lut_base: add!(skin_lut_base, u32::MAX),
-        keyframe_base: add!(keyframe_base, u32::MAX),
-        dag_base: add!(dag_base, u32::MAX),
-        font_base: add!(font_base, u32::MAX),
-        asset_base: add!(asset_base, u32::MAX),
-        type_base: add!(type_base, 0x8000 - fret_loader::FIRST_NOMINAL_TYPE_ID),
+        std::array::from_fn(|i| SafeBytes::new(section).u32_le(i * 4).unwrap_or(0))
     })
 }
 
@@ -883,16 +868,15 @@ pub(super) fn derive_mod_minimum(
     profile: &fret_loader::MountProfile,
 ) -> Result<(StaticAdmissionSummary, BTreeMap<u32, ModRuntimeUsage>), LoadError> {
     use fret_loader::*;
-    let mut minimum = StaticAdmissionSummary {
-        concurrent_anim_tracks: overrides
+    let mut minimum = StaticAdmissionSummary::default().with_concurrent_anim_tracks(
+        overrides
             .iter()
             .try_fold(
                 u16::try_from(rom.tracks).map_err(|_| QUOTA)?,
                 |sum, entry| sum.checked_add(u16::from(entry.peak)),
             )
             .ok_or(QUOTA)?,
-        ..Default::default()
-    };
+    );
     let mut dynamic = BTreeMap::new();
     let groups = || {
         rom.owners
@@ -972,7 +956,7 @@ pub(super) fn derive_mod_minimum(
 
 fn static_scalar(bundle: &FretBundle, binding: Binding) -> Option<(u16, u64)> {
     let dag = bundle.dag(binding.dag)?;
-    let op = SafeBytes(dag.ops.as_chunks::<8>().0.last()?);
+    let op = SafeBytes::new(dag.ops.as_chunks::<8>().0.last()?);
     if op.u8_at(0)? != fret_loader::OP_CONST_SCALAR {
         return None;
     }

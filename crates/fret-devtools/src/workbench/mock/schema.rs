@@ -33,24 +33,60 @@ impl MockNumber {
 /// One named member of a structured mock input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MockField {
+    pub(crate) name: SmolStr,
+    pub(crate) input: MockInput,
+}
+
+impl MockField {
+    /// Pairs a record field name with its mock editor.
+    pub const fn new(name: SmolStr, input: MockInput) -> Self {
+        Self { name, input }
+    }
+
     /// Declared field name used as the object key.
-    pub name: SmolStr,
+    pub const fn name(&self) -> &SmolStr {
+        &self.name
+    }
+
     /// Editor description for the field's linked type.
-    pub input: MockInput,
+    pub const fn input(&self) -> &MockInput {
+        &self.input
+    }
 }
 
 /// Enum case offered by the mock editor with its optional payload shape.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MockVariant {
-    /// Declared case name used in the action wire representation.
-    pub name: SmolStr,
-    /// Editor for the case argument, absent for a unit case.
-    pub payload: Option<MockInput>,
-    /// The case uses the `fields` wrapper around its payload object.
-    pub named_fields: bool,
+    pub(crate) name: SmolStr,
+    pub(crate) payload: Option<MockInput>,
+    pub(crate) named_fields: bool,
 }
 
 impl MockVariant {
+    /// Describes an enum case and its optional payload editor.
+    pub const fn new(name: SmolStr, payload: Option<MockInput>, named_fields: bool) -> Self {
+        Self {
+            name,
+            payload,
+            named_fields,
+        }
+    }
+
+    /// Declared case name used in the action wire representation.
+    pub const fn name(&self) -> &SmolStr {
+        &self.name
+    }
+
+    /// Editor for the case argument, absent for a unit case.
+    pub const fn payload(&self) -> Option<&MockInput> {
+        self.payload.as_ref()
+    }
+
+    /// The case uses the `fields` wrapper around its payload object.
+    pub const fn named_fields(&self) -> bool {
+        self.named_fields
+    }
+
     /// Supplies a named action-wire value for this choice when a payload fixture is available.
     pub fn sample(&self) -> Option<UiValue> {
         self.sample_for(SampleFormat::ActionWire, 0)
@@ -268,17 +304,43 @@ fn case(name: &str, value: UiValue) -> UiValue {
 /// Host input declaration projected into the preview's editable schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MockExtern {
-    /// Declared path used to locate the host binding.
-    pub path: SmolStr,
-    /// Editor derived from the extern's linked value type.
-    pub input: MockInput,
-    /// Indicates that the authored UI may only read this path.
-    pub read_only: bool,
-    /// Whether the mounted preview has a public host binding for this declaration.
-    pub bound: bool,
+    pub(crate) path: SmolStr,
+    pub(crate) input: MockInput,
+    pub(crate) read_only: bool,
+    pub(crate) bound: bool,
 }
 
 impl MockExtern {
+    /// Describes a mock store binding and its access policy.
+    pub const fn new(path: SmolStr, input: MockInput, read_only: bool, bound: bool) -> Self {
+        Self {
+            path,
+            input,
+            read_only,
+            bound,
+        }
+    }
+
+    /// Declared path used to locate the host binding.
+    pub const fn path(&self) -> &SmolStr {
+        &self.path
+    }
+
+    /// Editor derived from the extern's linked value type.
+    pub const fn input(&self) -> &MockInput {
+        &self.input
+    }
+
+    /// Indicates that the authored UI may only read this path.
+    pub const fn read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Whether the mounted preview has a public host binding for this declaration.
+    pub const fn bound(&self) -> bool {
+        self.bound
+    }
+
     /// Supplies a typed starting value in the v1 host binding representation.
     pub fn sample(&self) -> Option<UiValue> {
         self.input.sample_for(SampleFormat::Extern)
@@ -288,12 +350,35 @@ impl MockExtern {
 /// Declared host action with its preview registration and payload metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MockAction {
+    pub(crate) name: SmolStr,
+    pub(crate) payload: Option<MockInput>,
+    pub(crate) bound: bool,
+}
+
+impl MockAction {
+    /// Describes an action and the input needed to invoke it.
+    pub const fn new(name: SmolStr, payload: Option<MockInput>, bound: bool) -> Self {
+        Self {
+            name,
+            payload,
+            bound,
+        }
+    }
+
     /// Action name used for host dispatch and wire envelopes.
-    pub name: SmolStr,
+    pub const fn name(&self) -> &SmolStr {
+        &self.name
+    }
+
     /// Unit actions have no payload. Unavailable payload shapes use [`MockInput::Other`].
-    pub payload: Option<MockInput>,
+    pub const fn payload(&self) -> Option<&MockInput> {
+        self.payload.as_ref()
+    }
+
     /// Whether the host registered the action on the mounted preview.
-    pub bound: bool,
+    pub const fn bound(&self) -> bool {
+        self.bound
+    }
 }
 
 pub(super) fn scan(
@@ -317,7 +402,7 @@ pub(super) fn scan(
             Some(MockAction {
                 name: action.name?.into(),
                 bound: false,
-                payload: (action.descriptor.payload_layout_hash != 0).then(|| {
+                payload: (action.descriptor.payload_layout_hash() != 0).then(|| {
                     action
                         .payload_type
                         .map_or(MockInput::Other, |ty| MockInput::linked(module, ty))

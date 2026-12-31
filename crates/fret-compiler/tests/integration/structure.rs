@@ -774,7 +774,7 @@ fn mod_override_buckets_preserve_boolean_guard_semantics() {
     };
     let (dag_count, _) =
         verify_flat_expr_dag_directory(section(SectionKind::FlatExprDag), header.role).unwrap();
-    let overrides = SafeBytes(section(SectionKind::ModOverrides));
+    let overrides = SafeBytes::new(section(SectionKind::ModOverrides));
     assert_eq!(overrides.u32_le(0), Some(1));
     assert_eq!(overrides.u32_le(36), Some(2));
     assert_eq!(

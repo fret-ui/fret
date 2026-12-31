@@ -96,7 +96,7 @@ enum MaskFont {
 impl MaskFont {
     fn key(self, mut variant: GlyphVariant, representation: BakedGlyphRepresentation) -> MaskKey {
         if matches!(self, Self::Instance(_)) {
-            variant.glyph.font_id = 0;
+            variant = variant.without_font_id();
         }
         MaskKey::Text(self, variant, representation)
     }
@@ -315,8 +315,10 @@ impl CpuGlyphCache {
         let Some(mut raster) = GlyphRaster::screen(scale, transform) else {
             return Ok(None);
         };
-        raster.snap &= !self.world_space;
-        raster.offset = std::array::from_fn(|axis| raster.offset[axis] + origin[axis]);
+        raster = raster.with_snap(raster.snap() && !self.world_space);
+        raster = raster.with_offset(std::array::from_fn(|axis| {
+            raster.offset()[axis] + origin[axis]
+        }));
         let [a, b, c, d, ..] = transform.to_cols_array();
         let distance = if a > 0.0 && a == d && b == 0.0 && c == 0.0 {
             GlyphDistance::Upright
@@ -325,12 +327,11 @@ impl CpuGlyphCache {
         };
         let nominal = match mode {
             TextRenderMode::PixelCrisp { base_ppem, .. } => {
-                raster.snap = false;
-                raster.zoom = if base_ppem == 0 {
+                raster = raster.with_snap(false).with_zoom(if base_ppem == 0 {
                     1.0
                 } else {
                     f32::from(base_ppem) * 16.0 / f32::from(glyph.key.size_px_q4.max(1))
-                };
+                });
                 None
             }
             TextRenderMode::Sdf | TextRenderMode::Mtsdf => {
@@ -391,13 +392,13 @@ impl CpuGlyphCache {
         {
             return Ok(None);
         }
-        let font_id = placement.variant.glyph.font_id;
+        let font_id = placement.variant.glyph().font_id;
         let source = fonts
             .resolve_font(font_id)
             .ok_or(GlyphError::MissingFont(font_id))?;
         if let Some(projected) = projected
-            && projected.variant.stroke_q4 == 0
-            && GlyphRasterizer::has_color_source(source, projected.variant.glyph)
+            && projected.variant.stroke_q4() == 0
+            && GlyphRasterizer::has_color_source(source, projected.variant.glyph())
         {
             representation = BakedGlyphRepresentation::Coverage;
             placement = projected;
@@ -414,8 +415,8 @@ impl CpuGlyphCache {
             // Hinted outlines and skewed strokes can extend beyond the unhinted probe.
             if let Some(replay) = &replay
                 && known_ink.is_none()
-                && !placement.variant.hint_mode
-                && (placement.variant.stroke_q4 == 0 || source.skew_degrees.is_none())
+                && !placement.variant.hint_mode()
+                && (placement.variant.stroke_q4() == 0 || source.skew_degrees().is_none())
                 && (replay.probe_visible_pens
                     || !(replay.needed)(placement.bounds(Rect::new(0.0, 0.0, 1.0, 1.0))))
             {
@@ -448,10 +449,10 @@ impl CpuGlyphCache {
                 self.rasterizations += 1;
             }
             let variant = placement.variant;
-            let recipe = GlyphBakeRecipe::new(representation, variant.glyph.size_px_q4)
-                .with_stroke_q4(variant.stroke_q4)
-                .with_hint_mode(variant.hint_mode)
-                .with_subpixel_x(variant.subpixel_x);
+            let recipe = GlyphBakeRecipe::new(representation, variant.glyph().size_px_q4)
+                .with_stroke_q4(variant.stroke_q4())
+                .with_hint_mode(variant.hint_mode())
+                .with_subpixel_x(variant.subpixel_x());
             let instance = resolved_key
                 .or_else(|| {
                     self.last_font
@@ -462,7 +463,7 @@ impl CpuGlyphCache {
             self.last_font = Some((scope, font_id, instance));
             let mask = self
                 .rasterizer
-                .bake_glyph_with_key(&source, instance, variant.glyph.glyph_id, recipe)
+                .bake_glyph_with_key(&source, instance, variant.glyph().glyph_id, recipe)
                 .map_err(|_| GlyphError::InvalidFont(font_id))?
                 .map(PlacedMask::from_baked);
             if mask.as_ref().is_some_and(|mask| mask.hint_independent) {

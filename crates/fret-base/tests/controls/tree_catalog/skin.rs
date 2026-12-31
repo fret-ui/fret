@@ -348,12 +348,11 @@ fn a_pending_skin_retries_after_row_model_changes_at_fixed_viewport_size() {
     for change in ["replacement", "expansion", "filter", "height"] {
         let mut scene = Scene::from_source(&source);
         scene.layout();
-        let mut oak = TreeRow::new("oak", "Oak");
-        oak.expanded = true;
+        let oak = TreeRow::new("oak", "Oak").with_expanded(true);
         scene.set_rows(std::iter::once(oak).chain((1..8).map(|index| {
             let mut row = TreeRow::new(row_key(index), "Ash");
             if change == "expansion" {
-                row.parent = Some("oak".into());
+                row = row.with_parent(Some("oak".into()));
             }
             row
         })));
@@ -693,10 +692,9 @@ fn deep_tree_rows_keep_finite_indentation_through_compatible_reload() {
     ) + row_template_body();
     let mut scene = Scene::from_source(&source);
     scene.set_rows((0..3usize).map(|index| {
-        let mut row = TreeRow::new(row_key(index), format!("Level {index}"));
-        row.parent = index.checked_sub(1).map(row_key);
-        row.expanded = true;
-        row
+        TreeRow::new(row_key(index), format!("Level {index}"))
+            .with_parent(index.checked_sub(1).map(row_key))
+            .with_expanded(true)
     }));
     scene.layout();
     scene.refresh();

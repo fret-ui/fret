@@ -2966,7 +2966,7 @@ impl<'a> Build<'a> {
             OP_LOAD_PARAM | OP_LOAD_CONTEXT => self.mount.channel(instance, slot)?.clone(),
             OP_LOAD_EXTERN => {
                 let external = self.mount.bundle.bus.externs.get(&slot)?;
-                if external.descriptor.flags & fret_loader::EXTERN_FLAG_READONLY != 0 {
+                if external.descriptor.flags() & fret_loader::EXTERN_FLAG_READONLY != 0 {
                     return None;
                 }
                 let path = external.path;

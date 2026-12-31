@@ -14,20 +14,20 @@ use fret_render::{
 };
 
 const GRADIENT: PaintTemplateId = PaintTemplateId(0);
-const INK: PaintInkRef = PaintInkRef(0);
+const INK: PaintInkRef = PaintInkRef::new(0);
 
 fn register_gradient(tree: &mut UiTree) {
     tree.set_gradient_template(
         GRADIENT,
-        GradientRomTemplate {
-            kind: 0,
-            stop_count: 2,
-            flags: 0,
-            angle_or_from_rad: 0.0,
-            center: [0.5; 2],
-            stops_ink: [INK; 8],
-            stops_pos: [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        },
+        GradientRomTemplate::new(
+            0,
+            2,
+            0,
+            0.0,
+            [0.5; 2],
+            [INK; 8],
+            [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ),
     );
 }
 
@@ -67,18 +67,7 @@ fn extraction_resolves_lexical_paint_and_keeps_exiting_paint_frozen() {
     assert_eq!(tree.node_theme_context(light), Some(day));
     register_gradient(&mut tree);
     let image = PaintTemplateId(1);
-    tree.set_bg_image_template(
-        image,
-        BgImageRomTemplate {
-            asset_id: 1,
-            tint: INK,
-            fit: 0,
-            repeat: 0,
-            sampling: 0,
-            flags: 0,
-            slice_insets: [0.0; 4],
-        },
-    );
+    tree.set_bg_image_template(image, BgImageRomTemplate::new(1, INK, 0, 0, 0, 0, [0.0; 4]));
     for (node, image) in [(light, Some(image)), (dark, None)] {
         assert!(tree.set_node_themed_background(
             node,
@@ -129,7 +118,7 @@ fn extraction_resolves_lexical_paint_and_keeps_exiting_paint_frozen() {
         assert!(list.quad_gradient(*fill).is_some());
         assert!(list.quad_gradient(*border).is_none());
         let image = list.texture_bg_image(*image).unwrap();
-        assert_eq!(rows.bg_image(image.index).unwrap().tint_rgba, result[0]);
+        assert_eq!(rows.bg_image(image.index()).unwrap().tint_rgba, result[0]);
         result
     };
 
@@ -162,7 +151,7 @@ fn partial_themes_share_local_inks_and_resolve_each_ancestor_ink() {
     let [day, night, accent] = [1, 2, 3].map(ThemeContextId);
     let [local, inherited] = [2, 3].map(TokenSchemaId);
     let [local_ink, inherited_ink] = [local, inherited]
-        .map(|schema| PaintInkRef(InkSlotId::from_token(schema, TokenSlotId(0)).0));
+        .map(|schema| PaintInkRef::new(InkSlotId::from_token(schema, TokenSlotId(0)).0));
     let [red, green, blue] = [
         Color::from_linear(1.0, 0.0, 0.0, 1.0),
         Color::from_linear(0.0, 1.0, 0.0, 1.0),
@@ -174,27 +163,19 @@ fn partial_themes_share_local_inks_and_resolve_each_ancestor_ink() {
     let image = PaintTemplateId(1);
     tree.set_gradient_template(
         GRADIENT,
-        GradientRomTemplate {
-            kind: 0,
-            stop_count: 2,
-            flags: 0,
-            angle_or_from_rad: 0.0,
-            center: [0.5; 2],
-            stops_ink: [local_ink, inherited_ink, INK, INK, INK, INK, INK, INK],
-            stops_pos: [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        },
+        GradientRomTemplate::new(
+            0,
+            2,
+            0,
+            0.0,
+            [0.5; 2],
+            [local_ink, inherited_ink, INK, INK, INK, INK, INK, INK],
+            [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ),
     );
     tree.set_bg_image_template(
         image,
-        BgImageRomTemplate {
-            asset_id: 1,
-            tint: inherited_ink,
-            fit: 0,
-            repeat: 0,
-            sampling: 0,
-            flags: 0,
-            slice_insets: [0.0; 4],
-        },
+        BgImageRomTemplate::new(1, inherited_ink, 0, 0, 0, 0, [0.0; 4]),
     );
     let scopes = [day, night].map(|context| {
         let parent = tree
@@ -244,7 +225,7 @@ fn partial_themes_share_local_inks_and_resolve_each_ancestor_ink() {
                 paint: Some(id), ..
             } => list
                 .texture_bg_image(id)
-                .map(|image| rows.bg_image(image.index).unwrap().tint_rgba),
+                .map(|image| rows.bg_image(image.index()).unwrap().tint_rgba),
             _ => None,
         });
         let expected = expected.map(Color::to_array);
@@ -285,7 +266,7 @@ fn inherited_ink_and_font_size_are_projected_to_glyphs_and_frozen_during_exit() 
     let red = Color::from_linear(1.0, 0.0, 0.0, 1.0);
     let blue = Color::from_linear(0.0, 0.0, 1.0, 1.0);
     for (context, color) in [(light, red), (dark, blue), (inner, Color::BLACK)] {
-        tree.set_themed_paint_ink(Some(context), PaintInkRef(foreground.0), color);
+        tree.set_themed_paint_ink(Some(context), PaintInkRef::new(foreground.0), color);
         assert!(tree.set_theme_metric_token(
             context,
             schema,

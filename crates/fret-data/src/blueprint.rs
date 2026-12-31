@@ -295,7 +295,7 @@ impl UiBlueprint {
     #[cfg(feature = "source")]
     pub fn authored_type_member(&self, ty: u16, ordinal: u16) -> Option<&str> {
         let ty = self.compilation.as_ref()?.host_types.nominal.get(&ty)?;
-        let (name, _) = ty.members.get(usize::from(ordinal))?;
+        let (name, _) = ty.members().get(usize::from(ordinal))?;
         (!name.is_empty()).then_some(name.as_str())
     }
 

@@ -358,13 +358,13 @@ fn template_inks(bundle: &FretBundle) -> Option<FxHashSet<u32>> {
     };
     // FretBundle has verified the descriptor records. Use only the occupied stops.
     for gradient in gradients {
-        let gradient = SafeBytes(gradient);
+        let gradient = SafeBytes::new(gradient);
         for stop in 0..usize::from(gradient.u8_at(1)?) {
             record_ink(gradient.u32_le(16 + 4 * stop)?);
         }
     }
     for image in images {
-        record_ink(SafeBytes(image).u32_le(4)?);
+        record_ink(SafeBytes::new(image).u32_le(4)?);
     }
     Some(inks)
 }
@@ -1040,7 +1040,7 @@ fn same_constant(
 }
 
 fn literal_text<'a>(bundle: &'a FretBundle, raw: &[u8; 24]) -> Option<&'a str> {
-    bundle.string(SafeBytes(raw).u32_le(8)?)
+    bundle.string(SafeBytes::new(raw).u32_le(8)?)
 }
 
 #[derive(Clone, Copy)]
@@ -1067,17 +1067,22 @@ fn parse_solid_inks(section: Option<&[u8]>) -> Option<SolidInks<'_>> {
     if header.word(12).ok()? != 0 {
         return None;
     }
-    let rgba = reader.take(header.count(0).ok()?, 16).ok()?.0.as_chunks().0;
+    let rgba = reader
+        .take(header.count(0).ok()?, 16)
+        .ok()?
+        .as_bytes()
+        .as_chunks()
+        .0;
     let gradients = reader
         .take(header.count(4).ok()?, GRADIENT_TEMPLATE_LEN)
         .ok()?
-        .0
+        .as_bytes()
         .as_chunks()
         .0;
     let images = reader
         .take(header.count(8).ok()?, BG_IMAGE_TEMPLATE_LEN)
         .ok()?
-        .0
+        .as_bytes()
         .as_chunks()
         .0;
     reader.done().ok()?;
@@ -1099,7 +1104,7 @@ fn diff_template_rom_solid_inks(
     let mut old = rom::Reader::new(old_rom);
     let mut new = rom::Reader::new(new_rom);
     let header = old.record(16).ok()?;
-    if header.0 != new.record(16).ok()?.0 {
+    if header.as_bytes() != new.record(16).ok()?.as_bytes() {
         return None;
     }
     let check_unchanged = !after.rgba.starts_with(before.rgba);
@@ -1115,7 +1120,7 @@ fn diff_template_rom_solid_inks(
         )?;
     }
     let tables = header.count(4).ok()?.checked_add(header.count(8).ok()?)?;
-    if old.take(tables, 24).ok()?.0 != new.take(tables, 24).ok()?.0 {
+    if old.take(tables, 24).ok()?.as_bytes() != new.take(tables, 24).ok()?.as_bytes() {
         return None;
     }
     for _ in 0..header.count(12).ok()? {
@@ -1144,17 +1149,17 @@ fn diff_owner_solid_inks(
     edits: &mut InkEdits,
 ) -> Option<()> {
     let header = old.record(16).ok()?;
-    if header.0 != new.record(16).ok()?.0 {
+    if header.as_bytes() != new.record(16).ok()?.as_bytes() {
         return None;
     }
     let owner = header.short(0).ok()?;
     let records = mount.bundle.rom.owners.get(&owner)?.record_bytes;
-    if old.record(records).ok()?.0 != new.record(records).ok()?.0 {
+    if old.record(records).ok()?.as_bytes() != new.record(records).ok()?.as_bytes() {
         return None;
     }
     let count = header.count(8).ok()?;
-    let old_rows = old.take(count, 20).ok()?.0.as_chunks::<20>().0;
-    let new_rows = new.take(count, 20).ok()?.0.as_chunks::<20>().0;
+    let old_rows = old.take(count, 20).ok()?.as_bytes().as_chunks::<20>().0;
+    let new_rows = new.take(count, 20).ok()?.as_bytes().as_chunks::<20>().0;
     let mut by_old = FxHashMap::<u32, (u32, usize)>::default();
     let mut by_new = FxHashMap::<u32, u32>::default();
     const BLOCK: usize = 64;
@@ -1172,8 +1177,8 @@ fn diff_owner_solid_inks(
             if prior[..16] != next[..16] {
                 return None;
             }
-            let old_handle = SafeBytes(prior).u32_le(16)?;
-            let new_handle = SafeBytes(next).u32_le(16)?;
+            let old_handle = SafeBytes::new(prior).u32_le(16)?;
+            let new_handle = SafeBytes::new(next).u32_le(16)?;
             let old_ink = InkSlotId(old_handle);
             let new_ink = InkSlotId(new_handle);
             let old_sentinel = fret_loader::InkSlotId(old_handle).as_sentinel();
@@ -1220,7 +1225,7 @@ fn diff_owner_solid_inks(
                     && before_rgba.get(old_handle as usize)?
                         != after_rgba.get(new_handle as usize)?)
             {
-                changed.push(SafeBytes(prior).u32_le(4)?);
+                changed.push(SafeBytes::new(prior).u32_le(4)?);
             }
         }
     }

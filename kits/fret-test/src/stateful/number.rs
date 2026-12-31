@@ -698,8 +698,5 @@ fn value(number: u8) -> UiValue {
 }
 
 fn rejection() -> WriteRejection {
-    WriteRejection {
-        code: "locked".into(),
-        message: "The host rejected the write".into(),
-    }
+    WriteRejection::new("locked".into(), "The host rejected the write".into())
 }

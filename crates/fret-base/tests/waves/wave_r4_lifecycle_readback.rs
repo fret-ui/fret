@@ -335,7 +335,7 @@ fn reset_retires_pending_presses_and_preserves_mounted_tabs() {
     scene.reset(&["tabs"]);
     assert_eq!(scene.control("tabs"), tabs);
     assert_eq!(
-        scene.base.part_owner(scene.node("tab")).unwrap().control,
+        scene.base.part_owner(scene.node("tab")).unwrap().control(),
         tabs
     );
     scene.send(PointerPhase::Up(PointerButton::Middle).at(PointerId::Mouse, header));

@@ -343,7 +343,7 @@ export component Scene() {
                 let [x, y, z] = ["Position X", "Position Y", "Position Z"]
                     .map(|label| only(&ui, Finder::Label(label)));
                 let handle = |node| {
-                    let id = ui.base.part_owner(node).unwrap().control;
+                    let id = ui.base.part_owner(node).unwrap().control();
                     ui.base
                         .state(id)
                         .unwrap()
@@ -359,7 +359,7 @@ export component Scene() {
                 ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, start));
                 ui.dispatch(PointerPhase::Move([end[0] - start[0], 1.]).at(PointerId::Mouse, end));
                 for node in [x, y, z] {
-                    let id = ui.base.part_owner(node).unwrap().control;
+                    let id = ui.base.part_owner(node).unwrap().control();
                     assert_eq!(
                         ui.base.state(id).unwrap().edit_key().is_some(),
                         node == x,

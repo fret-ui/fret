@@ -200,7 +200,7 @@ impl Files {
                     return None;
                 };
                 let manifest = read_manifest(std::str::from_utf8(bytes.as_ref()).ok()?).ok()?;
-                (manifest.name == *name).then(|| (name.clone(), manifest))
+                (manifest.name() == *name).then(|| (name.clone(), manifest))
             })
             .collect();
         Self {
@@ -308,7 +308,7 @@ impl Files {
     pub(crate) fn package_name<'a>(&'a self, uri: &'a AssetUri) -> Option<&'a str> {
         self.disk_location(uri)
             .and_then(|(base, _)| self.manifests.get(base))
-            .map(|manifest| manifest.name.as_str())
+            .map(|manifest| manifest.name())
             .or_else(|| uri.package_id())
     }
 
@@ -359,7 +359,7 @@ impl Files {
             let Some((manifest, directory)) = self.import_package(from, name) else {
                 continue;
             };
-            for (export, source) in &manifest.exports {
+            for (export, source) in manifest.exports() {
                 let path = if export == "." {
                     name.clone()
                 } else if let Some(export) = export.strip_prefix("./") {
@@ -402,7 +402,7 @@ impl Files {
         } else if let Some(origin) = from
             .package_id()
             .and_then(|id| self.builtin_manifests.get(id))
-            && !origin.dependencies.contains_key(name)
+            && !origin.dependencies().contains_key(name)
         {
             return None;
         }
@@ -439,7 +439,7 @@ impl Files {
         }
         let (name, export) = package_import(authored)?;
         let (manifest, directory) = self.import_package(from, name)?;
-        self.export_uri(name, manifest.exports.get(&export)?, directory)
+        self.export_uri(name, manifest.exports().get(&export)?, directory)
     }
 
     fn disk_location(&self, uri: &AssetUri) -> Option<(&Path, PathBuf)> {

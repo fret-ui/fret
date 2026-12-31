@@ -136,15 +136,14 @@ fn projected_manifest(
     let mut manifest: Table = if let Some(bytes) = bytes {
         let text = std::str::from_utf8(bytes)?;
         let authored = read_manifest(text)?;
-        let [major, minor, patch] = authored.version;
-        if authored.name != recipe.id || format!("{major}.{minor}.{patch}") != recipe.version {
+        let [major, minor, patch] = authored.version();
+        if authored.name() != recipe.id || format!("{major}.{minor}.{patch}") != recipe.version {
             return Err(format!("{}: registry identity differs from fret.toml", recipe.id).into());
         }
         let entry = authored
-            .entry
-            .as_ref()
-            .or_else(|| authored.exports.get("."));
-        if entry != Some(&recipe.entry) {
+            .entry()
+            .or_else(|| authored.exports().get(".").map(String::as_str));
+        if entry != Some(recipe.entry.as_str()) {
             return Err(format!(
                 "{}: registry entry differs from the manifest entry or public facade",
                 recipe.id
@@ -152,7 +151,7 @@ fn projected_manifest(
             .into());
         }
         if !authored
-            .dependencies
+            .dependencies()
             .keys()
             .eq(recipe.dependencies.iter().map(|dep| &dep.recipe))
         {

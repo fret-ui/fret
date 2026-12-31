@@ -182,10 +182,10 @@ fn restore_initial_reuses_field_writers_and_survives_a_baseline_only_reset() {
     assert!(scene.base.resolve_field_validation(
         &mut scene.tree,
         validation,
-        Err(WriteRejection {
-            code: "invalid".into(),
-            message: "Host feedback".into(),
-        })
+        Err(WriteRejection::new(
+            "invalid".into(),
+            "Host feedback".into()
+        ))
     ));
     assert_eq!(
         scene
@@ -307,10 +307,7 @@ fn restore_initial_replaces_pending_edits_and_ignores_late_write_and_validation_
     assert!(!scene.base.resolve_field_validation(
         &mut scene.tree,
         stale_validation,
-        Err(WriteRejection {
-            code: "old".into(),
-            message: "Old result".into(),
-        })
+        Err(WriteRejection::new("old".into(), "Old result".into()))
     ));
     let path = scene.store.path("amount");
     let revision = scene.store.revision(path).unwrap();

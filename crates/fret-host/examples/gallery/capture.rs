@@ -274,7 +274,7 @@ fn hosted_table_text_and_resize_geometry_follow_the_skin() -> Result<()> {
                 .style(row)
                 .unwrap()
                 .decoration
-                .is_some_and(|d| d.shadows.iter().any(|s| s.inset && s.spread == 1.))
+                .is_some_and(|d| d.shadows.iter().any(|s| s.inset() && s.spread() == 1.))
         };
         assert_eq!(has_stroke(&ui, review), theme == GalleryTheme::HighContrast);
         assert!(!has_stroke(&ui, row));

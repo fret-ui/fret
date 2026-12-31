@@ -927,7 +927,7 @@ impl InspectorController {
         }
         if let Err(issue) = &result {
             if matches!(
-                issue.code.as_str(),
+                issue.code().as_str(),
                 "edit.conflict"
                     | "target.unavailable"
                     | "field.unavailable"

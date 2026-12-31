@@ -403,13 +403,13 @@ impl FretTester {
 
     fn driver_part(&self, node: NodeId) -> Option<(String, &'static str)> {
         let owner = self.base.part_owner(node)?;
-        let root = self.base.state(owner.control)?.node();
+        let root = self.base.state(owner.control())?.node();
         let semantics = self.tree.semantic_node(root)?;
         if semantics.flags.intersects(PRIVATE_ELEMENT) {
             return None;
         }
         let key = self.tree.key(root).or(semantics.test_id.as_deref())?;
-        Some((key.to_owned(), owner.part.0))
+        Some((key.to_owned(), owner.part().0))
     }
 
     fn claim_capture(&mut self, id: CaptureId) -> Result<CaptureLease, TestError> {
@@ -667,7 +667,7 @@ impl SemanticLocator<'_> {
         let base = &self.tester.base;
         let target = base
             .part_owner(node)
-            .and_then(|owner| base.state(owner.control))
+            .and_then(|owner| base.state(owner.control()))
             .filter(|state| state.spec().kind == ControlKind::DragNumber)
             .and_then(|state| state.part(PartId("handle")))
             .unwrap_or(node);

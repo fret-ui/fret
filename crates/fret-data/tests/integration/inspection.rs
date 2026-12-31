@@ -322,7 +322,7 @@ export component App() {
                 .unwrap()
                 .extern_slot(index)
                 .unwrap()
-                .key_hash;
+                .key_hash();
             if hash == fret_loader::blake3_64(b"alpha") {
                 alpha
             } else {
@@ -591,16 +591,16 @@ const params: Params = {a: 3.0, z: 4.0}
         .nominal
         .iter()
         .find(|(_, ty)| {
-            ty.kind == fret_loader::NominalTypeKind::Struct
+            ty.kind() == fret_loader::NominalTypeKind::Struct
                 && ty
-                    .members
+                    .members()
                     .iter()
                     .map(|(name, _)| name.as_str())
                     .eq(["z", "a"])
         })
         .unwrap();
     let fields: Vec<_> = record
-        .members
+        .members()
         .iter()
         .map(|(name, _)| name.as_str())
         .collect();

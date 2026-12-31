@@ -1005,7 +1005,7 @@ impl<'a> RunInk<'a> {
         font: &parley::layout::FontMetrics,
         scale: f32,
     ) -> Option<Self> {
-        let face = FontRef::from_index(source.data, source.index).ok()?;
+        let face = FontRef::from_index(source.data(), source.index()).ok()?;
         let metrics = face.glyph_metrics(Size::new(font_size), coords);
         Some(Self {
             face,
@@ -1014,7 +1014,7 @@ impl<'a> RunInk<'a> {
             descent: font.descent / scale,
             outset: font_size * source.embolden_outset_em(),
             skew: source
-                .skew_degrees
+                .skew_degrees()
                 .filter(|v| v.is_finite())
                 .map_or(0., |v| v.to_radians().tan()),
         })

@@ -18,9 +18,9 @@ pub fn format_edits_with_options(
         edits
             .into_iter()
             .map(|edit| TextEdit {
-                start: edit.start as usize,
-                end: edit.end as usize,
-                replacement: edit.replacement,
+                start: edit.start() as usize,
+                end: edit.end() as usize,
+                replacement: edit.into_replacement(),
             })
             .collect()
     })

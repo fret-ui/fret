@@ -277,7 +277,7 @@ fn angle_expression_rejects_unknown_units_references_and_nonfinite_arithmetic() 
             "{text:?}"
         );
         assert!(
-            matches!(ui.state().issue(), Some(WriteIssue::Rejected(issue)) if issue.code == "invalid-number"),
+            matches!(ui.state().issue(), Some(WriteIssue::Rejected(issue)) if issue.code() == "invalid-number"),
             "{text:?}"
         );
         assert_eq!(ui.state().accepted_value(), &20.0.into());

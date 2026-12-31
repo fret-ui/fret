@@ -195,12 +195,12 @@ fn non_finite_decoration_does_not_cull_a_visible_shadow() {
         .and_then(|mut node| {
             node.edit_style(|style| {
                 style.decoration = Some(QuadDecoration::default().with(|decoration| {
-                    decoration.shadows = smallvec::smallvec![BoxShadow {
-                        offset: [-16.0, f32::NAN],
-                        spread: f32::INFINITY,
-                        color: Color::BLACK,
-                        ..Default::default()
-                    }];
+                    decoration.shadows = smallvec::smallvec![
+                        BoxShadow::default()
+                            .with_offset([-16.0, f32::NAN])
+                            .with_spread(f32::INFINITY)
+                            .with_color(Color::BLACK)
+                    ];
                     decoration.ring_width = f32::INFINITY;
                     decoration.ring_color = Color::WHITE;
                 }));
@@ -681,11 +681,9 @@ fn pruning_a_layer_child_clip_preserves_the_scroll_scope_and_following_siblings(
             absolute(55.0, 20.0).with(|style| {
                 style.clip_children = true;
                 style.decoration = Some(QuadDecoration::default().with(|decoration| {
-                    decoration.shadows = smallvec::smallvec![BoxShadow {
-                        blur: 4.0,
-                        color: Color::BLACK,
-                        ..Default::default()
-                    }];
+                    decoration.shadows = smallvec::smallvec![
+                        BoxShadow::default().with_blur(4.0).with_color(Color::BLACK)
+                    ];
                 }));
                 style.opacity = 0.5;
             }),
@@ -728,5 +726,5 @@ fn pruning_a_layer_child_clip_preserves_the_scroll_scope_and_following_siblings(
         DrawCmd::SdfQuad { fill: Color::WHITE, opacity: 1.0, .. },
         DrawCmd::PopTransform, DrawCmd::PopClip, DrawCmd::PopLayer,
     ] if *bounds == Rect::new(55.0, 20.0, 20.0, 20.0) && list.transform(*scroll).unwrap()[3][..2] == [0.0, -10.0]
-        && super::quad_shadows(&list, *paint).first().is_some_and(|shadow| shadow.blur == 4.0)));
+        && super::quad_shadows(&list, *paint).first().is_some_and(|shadow| shadow.blur() == 4.0)));
 }

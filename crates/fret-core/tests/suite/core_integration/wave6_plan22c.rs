@@ -295,7 +295,7 @@ fn token_paint_hot_swap_does_not_change_layout_or_semantic_text() {
             } => draw
                 .texture_paint(paint)
                 .and_then(|paint| paint.radial_fill)
-                .is_some_and(|fill| fill.amount == 0.5),
+                .is_some_and(|fill| fill.amount() == 0.5),
             _ => false,
         }
     }));

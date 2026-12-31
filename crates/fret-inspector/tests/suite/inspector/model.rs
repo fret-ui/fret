@@ -227,7 +227,7 @@ impl StudioInspector {
         let owner = ui.base.part_owner(ui.input).unwrap();
         ui.handle = ui
             .base
-            .state(owner.control)
+            .state(owner.control())
             .unwrap()
             .part(PartId("handle"))
             .unwrap();
@@ -284,7 +284,7 @@ impl StudioInspector {
         let owner = self.base.part_owner(input).unwrap();
         self.handle = self
             .base
-            .state(owner.control)
+            .state(owner.control())
             .unwrap()
             .part(PartId("handle"))
             .unwrap();
@@ -864,7 +864,7 @@ fn studio_scrub_conflicts_on_a_target_changed_after_begin() {
         let InspectorAction::Rejected(issue) = ui.deliver(&commit) else {
             panic!("expected a Begin-baseline conflict");
         };
-        assert_eq!(issue.code, "edit.conflict");
+        assert_eq!(issue.code(), "edit.conflict");
         assert_eq!(
             ui.positions(),
             [
@@ -1542,7 +1542,7 @@ fn vector_validation_and_sink_rejection_preserve_axis_drafts_until_corrected() {
             panic!("expected vector rejection");
         };
         assert_eq!(
-            issue.code.as_str(),
+            issue.code().as_str(),
             if sink_rejects {
                 "position.rejected"
             } else {

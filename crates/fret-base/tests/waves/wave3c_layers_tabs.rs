@@ -345,10 +345,10 @@ fn rejected_bool_port_close_leaves_the_focus_and_opening_intact() {
     let edit = scene.base.edit_key_for_action(&actions[0]).unwrap();
     assert!(scene.acknowledge(
         edit,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "busy".into(),
-            message: "Save in progress".into(),
-        })
+        WriteOutcome::Rejected(WriteRejection::new(
+            "busy".into(),
+            "Save in progress".into()
+        ))
     ));
     assert_eq!(scene.value(dialog), &UiValue::Bool(true));
     assert_eq!(scene.tree.layer_open_generation(panel), Some(generation));
@@ -1076,10 +1076,10 @@ fn accessibility_tab_selection_replaces_the_rejected_draft_for_another_occupant(
     assert_eq!(scene.actions().len(), 1);
     assert!(scene.acknowledge(
         first,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "B is unavailable".into(),
-        })
+        WriteOutcome::Rejected(WriteRejection::new(
+            "veto".into(),
+            "B is unavailable".into()
+        ))
     ));
     assert_eq!(
         scene.base.state(tabs).unwrap().draft_phase(),

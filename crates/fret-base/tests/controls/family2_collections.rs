@@ -654,7 +654,7 @@ command_palette(key: "collection") {
             .runtime
             .refresh_command_palette(&mut fixture.tree, id)
     );
-    assert_eq!(fixture.collection().command_results()[0].action, locked);
+    assert_eq!(fixture.collection().command_results()[0].action(), locked);
     assert_eq!(fixture.collection().active_index(), None);
     assert_eq!(fixture.tree.state_attr(first, "data-label"), Some("Locked"));
     assert!(!fixture.tree.eligibility(second).is_painted());
@@ -911,8 +911,7 @@ export component Row() {
     .unwrap();
     let mut pool = VirtualRowPool::new(model, "Row", 1, std::iter::empty::<&str>());
     let aster = CollectionItem::new("aster", "Aster");
-    let mut birch = CollectionItem::new("birch", "Birch");
-    birch.disabled = true;
+    let birch = CollectionItem::new("birch", "Birch").with_disabled(true);
     let cedar = CollectionItem::new("cedar", "Cedar");
     let dogwood = CollectionItem::new("dogwood", "Dogwood");
     assert!(fixture.runtime.set_collection_items(
@@ -1607,13 +1606,13 @@ command_palette &collection(key: "collection", query: query) {
     assert_eq!(fixture.collection().inline_input_value(), "ab");
     let results = fixture.collection().command_results();
     assert_eq!(
-        results.iter().map(|item| item.action).collect::<Vec<_>>(),
+        results.iter().map(|item| item.action()).collect::<Vec<_>>(),
         [exact, alias, sparse]
     );
-    assert_eq!(results[0].matched.grapheme_ranges(), vec![0..2]);
-    assert!(results[1].matched.grapheme_ranges().is_empty());
-    assert!(results[1].matched.byte_ranges().is_empty());
-    assert_eq!(results[2].matched.grapheme_ranges(), vec![0..1, 2..3]);
+    assert_eq!(results[0].matched().grapheme_ranges(), vec![0..2]);
+    assert!(results[1].matched().grapheme_ranges().is_empty());
+    assert!(results[1].matched().byte_ranges().is_empty());
+    assert_eq!(results[2].matched().grapheme_ranges(), vec![0..1, 2..3]);
     assert!(fixture.store.set(query, UiValue::from("series")));
     fixture
         .runtime
@@ -1622,7 +1621,7 @@ command_palette &collection(key: "collection", query: query) {
     assert_eq!(fixture.collection().filter_query(), "series");
     assert_eq!(fixture.collection().inline_input_value(), "series");
     assert_eq!(fixture.collection().command_results().len(), 1);
-    assert_eq!(fixture.collection().command_results()[0].action, alias);
+    assert_eq!(fixture.collection().command_results()[0].action(), alias);
 }
 
 #[test]
@@ -2197,10 +2196,10 @@ listbox &collection(key: "collection", multiple: true, value <=> selection) {
         &mut fixture.tree,
         &mut fixture.store,
         second,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "rejected".into(),
-            message: "Rejected selection".into()
-        })
+        WriteOutcome::Rejected(WriteRejection::new(
+            "rejected".into(),
+            "Rejected selection".into()
+        ))
     ));
     fixture.event(InputEvent::KeyDown {
         stroke: KeyStroke::logical(

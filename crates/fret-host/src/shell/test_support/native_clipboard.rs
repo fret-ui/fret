@@ -271,7 +271,7 @@ fn native_clipboard_updates_a_typing_drag_numbers_live_edit_and_validation() {
             Some(value)
         );
         let issue = state.issue().and_then(|issue| match issue {
-            WriteIssue::Rejected(rejection) => Some(rejection.code.as_str()),
+            WriteIssue::Rejected(rejection) => Some(rejection.code().as_str()),
             _ => None,
         });
         assert_eq!(issue, error);

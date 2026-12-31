@@ -290,10 +290,7 @@ fn hover_grace_queues_one_close_per_leave_after_focus_release_and_host_veto() {
             &mut scene.tree,
             &mut scene.store,
             close,
-            WriteOutcome::Rejected(WriteRejection {
-                code: "busy".into(),
-                message: "Keep open".into(),
-            })
+            WriteOutcome::Rejected(WriteRejection::new("busy".into(), "Keep open".into()))
         ));
         scene.advance_to(500);
         assert_eq!(opening(&scene), Some(generation));
@@ -558,10 +555,7 @@ fn rejected_unavailable_close_recovers_when_the_original_trigger_reenables() {
             &mut scene.tree,
             &mut scene.store,
             close,
-            WriteOutcome::Rejected(WriteRejection {
-                code: "busy".into(),
-                message: "Keep open".into(),
-            }),
+            WriteOutcome::Rejected(WriteRejection::new("busy".into(), "Keep open".into())),
         ));
         assert_eq!(opening(&scene), None);
         assert!(scene.store.set(disabled, false.into()));
@@ -647,10 +641,7 @@ fn tooltip_peer_close_veto_blocks_handoff_without_scheduling_a_retry() {
         &mut scene.tree,
         &mut scene.store,
         close,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "busy".into(),
-            message: "Keep open".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new("busy".into(), "Keep open".into())),
     ));
     scene.flush();
     scene.tree.admit_anim_frame_requests(scene.mount.root());
@@ -713,10 +704,7 @@ fn controlled_tooltip_handoff_commits_instant_close_only_on_accept_and_rolls_bac
         &mut rejected_scene.tree,
         &mut rejected_scene.store,
         close,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "busy".into(),
-            message: "Keep open".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new("busy".into(), "Keep open".into())),
     ));
     rejected_scene.flush();
     assert_eq!(rejected_scene.tree.state_attr(first, "data-instant"), None);

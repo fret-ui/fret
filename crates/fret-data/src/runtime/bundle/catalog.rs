@@ -24,7 +24,7 @@ impl Catalog {
         let Some((mut records, count)) = section else {
             return Ok(Self::default());
         };
-        let header = SafeBytes(take(&mut records, 1, 16).ok_or(INVALID)?);
+        let header = SafeBytes::new(take(&mut records, 1, 16).ok_or(INVALID)?);
         if header.u32_le(0) != Some(count)
             || !header.is_all_zero(4, 16)
             || count > u32::from(u16::MAX)
@@ -83,7 +83,7 @@ struct CatalogReader<'a> {
 
 impl CatalogReader<'_> {
     fn verify_group(&self, mut remaining: &[u8]) -> Result<Signature, LoadError> {
-        let header = SafeBytes(take(&mut remaining, 1, 16).ok_or(INVALID)?);
+        let header = SafeBytes::new(take(&mut remaining, 1, 16).ok_or(INVALID)?);
         let locale_count = header.u16_le(4).ok_or(INVALID)?;
         let args = header.u16_le(6).ok_or(INVALID)?;
         let inline = header.u16_le(8).ok_or(INVALID)?;
@@ -116,7 +116,7 @@ impl CatalogReader<'_> {
         let mut previous = 0;
         let mut used = [false; MAX_PARTS];
         for index in 0..locale_count {
-            let row = SafeBytes(take(&mut remaining, 1, 8).ok_or(INVALID)?);
+            let row = SafeBytes::new(take(&mut remaining, 1, 8).ok_or(INVALID)?);
             let id = row.u32_le(0).ok_or(INVALID)?;
             let pos = self
                 .locales
@@ -192,9 +192,10 @@ impl CatalogReader<'_> {
                                 (0, u64::from(label))
                             }
                             1 => {
-                                let bits = SafeBytes(take(&mut remaining, 1, 8).ok_or(INVALID)?)
-                                    .u64_le(0)
-                                    .ok_or(INVALID)?;
+                                let bits =
+                                    SafeBytes::new(take(&mut remaining, 1, 8).ok_or(INVALID)?)
+                                        .u64_le(0)
+                                        .ok_or(INVALID)?;
                                 if !f64::from_bits(bits).is_finite() {
                                     return Err(INVALID);
                                 }
@@ -249,13 +250,13 @@ fn read_u8(remaining: &mut &[u8]) -> Result<u8, LoadError> {
 }
 
 fn read_u16(remaining: &mut &[u8]) -> Result<u16, LoadError> {
-    SafeBytes(take(remaining, 1, 2).ok_or(INVALID)?)
+    SafeBytes::new(take(remaining, 1, 2).ok_or(INVALID)?)
         .u16_le(0)
         .ok_or(INVALID)
 }
 
 fn read_u32(remaining: &mut &[u8]) -> Result<u32, LoadError> {
-    SafeBytes(take(remaining, 1, 4).ok_or(INVALID)?)
+    SafeBytes::new(take(remaining, 1, 4).ok_or(INVALID)?)
         .u32_le(0)
         .ok_or(INVALID)
 }

@@ -371,11 +371,7 @@ impl Hud {
         if update_charge {
             self.tree.set_sprite_radial_fill(
                 self.cooldown,
-                Some(SpriteRadialFill {
-                    amount: self.charge,
-                    start_angle: 0.0,
-                    clockwise: true,
-                }),
+                Some(SpriteRadialFill::new(self.charge, 0.0, true)),
             )?;
         }
         if let Some(count) = reveal {
@@ -744,11 +740,7 @@ impl Hud {
         let _ = self.store.set(self.paths.finisher_ready, false.into());
         let _ = self.tree.set_sprite_radial_fill(
             self.cooldown,
-            Some(SpriteRadialFill {
-                amount: self.charge,
-                start_angle: 0.0,
-                clockwise: true,
-            }),
+            Some(SpriteRadialFill::new(self.charge, 0.0, true)),
         );
         let _ = self
             .store

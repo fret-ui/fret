@@ -170,39 +170,96 @@ const TREE_LEAF: ControlSpec = ControlSpec {
 /// A row in caller-supplied sibling order. Keys are unique across the tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeRow<Key = TextRowKey> {
+    pub(crate) key: Key,
+    pub(crate) label: SmolStr,
+    pub(crate) parent: Option<Key>,
+    pub(crate) expanded: bool,
+    pub(crate) disabled: bool,
+}
+
+impl<Key> TreeRow<Key> {
+    /// Consumes the row and returns its key without cloning it.
+    pub fn into_key(self) -> Key {
+        self.key
+    }
+
+    /// Replaces the display label without changing the row identity.
+    pub fn set_label(&mut self, label: impl Into<SmolStr>) {
+        self.label = label.into();
+    }
+
+    /// Changes whether this row accepts interaction.
+    pub fn set_disabled(&mut self, disabled: bool) {
+        self.disabled = disabled;
+    }
+
+    /// Creates a row with a key in the caller’s key domain.
+    pub fn from_key(key: Key, label: impl Into<SmolStr>) -> Self {
+        Self {
+            key,
+            label: label.into(),
+            disabled: false,
+            parent: None,
+            expanded: false,
+        }
+    }
+
     /// Logical identity, stable when the retained node is recycled.
-    pub key: Key,
+    pub const fn key(&self) -> &Key {
+        &self.key
+    }
+
     /// Display label used for filtering and rendering.
-    pub label: SmolStr,
+    pub const fn label(&self) -> &SmolStr {
+        &self.label
+    }
+
     /// Parent row's key, or `None` for a top-level row.
-    pub parent: Option<Key>,
+    pub const fn parent(&self) -> Option<&Key> {
+        self.parent.as_ref()
+    }
+
+    /// Sets the parent key, or `None` for a root row.
+    #[must_use]
+    pub fn with_parent(mut self, parent: Option<Key>) -> Self {
+        self.parent = parent;
+        self
+    }
+
     /// Whether the branch is expanded in the unfiltered model.
-    pub expanded: bool,
+    pub const fn expanded(&self) -> bool {
+        self.expanded
+    }
+
+    /// Sets whether children are visible.
+    #[must_use]
+    pub const fn with_expanded(mut self, expanded: bool) -> Self {
+        self.expanded = expanded;
+        self
+    }
+
     /// Whether interactions such as selection and expansion are disabled.
-    pub disabled: bool,
+    pub const fn disabled(&self) -> bool {
+        self.disabled
+    }
+
+    /// Sets whether the row is disabled.
+    #[must_use]
+    pub const fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
 }
 
 impl TreeRow {
     /// Creates an enabled, collapsed top-level row with a text key.
     pub fn new(key: impl Into<TextRowKey>, label: impl Into<SmolStr>) -> Self {
-        Self {
-            key: key.into(),
-            label: label.into(),
-            parent: None,
-            expanded: false,
-            disabled: false,
-        }
+        Self::from_key(key.into(), label)
     }
 
     /// Builds a row whose key and parent use the typed row-key domain.
     pub fn new_typed(key: impl Into<RowKey>, label: impl Into<SmolStr>) -> TreeRow<RowKey> {
-        TreeRow {
-            key: key.into(),
-            label: label.into(),
-            parent: None,
-            expanded: false,
-            disabled: false,
-        }
+        TreeRow::from_key(key.into(), label)
     }
 }
 
@@ -406,16 +463,31 @@ impl From<fret_core::TreeError> for TreeViewError {
 /// A vertical guide segment in a row. Coordinates are fractions of the row's height.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndentGuideSpan {
+    pub(crate) ancestor: TextRowKey,
+    pub(crate) depth: usize,
+    pub(crate) span: Range<f32>,
+}
+
+impl IndentGuideSpan {
     /// Text address of the ancestor whose depth this guide follows.
-    pub ancestor: TextRowKey,
+    pub const fn ancestor(&self) -> &TextRowKey {
+        &self.ancestor
+    }
+
     /// Zero-based depth of the guide's ancestor.
-    pub depth: usize,
+    pub const fn depth(&self) -> usize {
+        self.depth
+    }
+
     /// Vertical interval within this row, in fractions of its height.
-    pub span: Range<f32>,
+    pub const fn span(&self) -> &Range<f32> {
+        &self.span
+    }
 }
 
 /// Indentation strokes for a visible row, ordered from outermost to innermost.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub struct IndentGuides {
     /// Ancestor guides that continue through or terminate in this row.
     pub spans: SmallVec<[IndentGuideSpan; 4]>,
@@ -444,14 +516,32 @@ pub struct TreeRowInfo<'a> {
 /// Viewport-relative metadata for a presentation-only sticky parent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StickyParent {
+    pub(crate) key: TextRowKey,
+    pub(crate) label: SmolStr,
+    pub(crate) depth: usize,
+    pub(crate) offset: f64,
+}
+
+impl StickyParent {
     /// Text address of the logical row represented by this header.
-    pub key: TextRowKey,
+    pub const fn key(&self) -> &TextRowKey {
+        &self.key
+    }
+
     /// Display label of the parent row.
-    pub label: SmolStr,
+    pub const fn label(&self) -> &SmolStr {
+        &self.label
+    }
+
     /// Zero-based nesting depth of the parent row.
-    pub depth: usize,
+    pub const fn depth(&self) -> usize {
+        self.depth
+    }
+
     /// Logical-pixel offset from the viewport top, negative while being pushed out.
-    pub offset: f64,
+    pub const fn offset(&self) -> f64 {
+        self.offset
+    }
 }
 
 /// Retained tree state and a bounded projection of its logical rows.

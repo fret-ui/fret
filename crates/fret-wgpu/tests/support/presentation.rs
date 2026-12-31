@@ -339,19 +339,17 @@ fn cpu_matches_hardware_srgb_on_decorated_cards_and_text() {
     ));
     let shadow = list.push_decoration(&QuadDecoration::default().with(|decoration| {
         decoration.shadows = [
-            BoxShadow {
-                offset: [1.0, 3.0],
-                blur: 2.0,
-                spread: 1.0,
-                color: Color::BLACK.modulate_alpha(0.5),
-                inset: false,
-            },
-            BoxShadow {
-                offset: [0.0, 2.0],
-                color: Color::BLACK.modulate_alpha(0.22),
-                inset: true,
-                ..Default::default()
-            },
+            BoxShadow::new(
+                [1.0, 3.0],
+                2.0,
+                1.0,
+                Color::BLACK.modulate_alpha(0.5),
+                false,
+            ),
+            BoxShadow::default()
+                .with_offset([0.0, 2.0])
+                .with_color(Color::BLACK.modulate_alpha(0.22))
+                .with_inset(true),
         ]
         .into_iter()
         .collect();
@@ -397,15 +395,7 @@ fn cpu_matches_hardware_srgb_on_decorated_cards_and_text() {
         x: [23.25, 35.25, 43.5, 55.0][i],
         y: 49.0,
     });
-    let fonts = font_resolver(|_| {
-        Some(FontSource {
-            data: font,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        })
-    });
+    let fonts = font_resolver(|_| Some(FontSource::new(font, 0, &[], false, None)));
     list.push_glyph_run(&glyphs, Color::from_srgb8(38, 68, 99, 255));
     gpu.prepare_with_resolver(&mut state, &queue, &list, key, SURFACE, &fonts)
         .unwrap();

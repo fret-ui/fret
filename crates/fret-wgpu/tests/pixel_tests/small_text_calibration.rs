@@ -61,15 +61,8 @@ fn windows_100_dpi_small_text_matches_software() {
     let context = headless_gpu();
     let mut gpu = WgpuUiRenderer::new(&context.1, &context.0).unwrap();
     let mut cpu = CpuUiRenderer::new();
-    let fonts = font_resolver(|id| {
-        (id == 0).then_some(FontSource {
-            data: INTER,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        })
-    });
+    let fonts =
+        font_resolver(|id| (id == 0).then_some(FontSource::new(INTER, 0, &[], false, None)));
     // Select the Windows parameters explicitly so the fixture is reproducible on other hosts.
     let gamma = GammaParams::from_gamma_and_contrast(1.8, 0.5);
     #[cfg(target_os = "windows")]

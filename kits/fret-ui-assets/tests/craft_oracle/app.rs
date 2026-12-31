@@ -595,7 +595,7 @@ fn check_pin_slot(ui: &FretTester, slot: NodeId, expected: &str) {
     let children = ui.tree.children(slot);
     assert_eq!(children.len(), 2);
     let (glyph, caret) = (children[0], children[1]);
-    assert_eq!(ui.base.part_owner(caret).unwrap().part.0, "caret");
+    assert_eq!(ui.base.part_owner(caret).unwrap().part().0, "caret");
     assert_eq!(ui.tree.state_attr(slot, "data-active"), Some("true"));
     let visible = expected.is_empty();
     assert_eq!(

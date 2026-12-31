@@ -37,7 +37,7 @@ fn mod_cannot_supply_navigation_actions_templates_or_app_expressions() {
     let bus = verify_host_bus_bindings(section(&entries, SectionKind::HostBusBindings)).unwrap();
     assert_eq!(bus.header.action_count, 2);
     assert_eq!(bus.header.extern_count, 1);
-    assert_eq!(bus.extern_slot(0).unwrap().flags, EXTERN_FLAG_READONLY);
+    assert_eq!(bus.extern_slot(0).unwrap().flags(), EXTERN_FLAG_READONLY);
     let admission = [0; STATIC_ADMISSION_LEN];
     for kind in [SectionKind::HostBusBindings, SectionKind::TemplateRom] {
         let entry = entries.iter().find(|e| e.kind == kind).unwrap();

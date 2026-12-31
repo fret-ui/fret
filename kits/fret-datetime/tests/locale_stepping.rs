@@ -302,10 +302,7 @@ component Clock() wraps headless::TimePicker {
         &tester.tree,
         &mut state,
         commit.key.unwrap(),
-        WriteOutcome::Rejected(WriteRejection {
-            code: "test".into(),
-            message: "Rejected".into()
-        })
+        WriteOutcome::Rejected(WriteRejection::new("test".into(), "Rejected".into()))
     ));
     assert_eq!(state.displayed(), initial);
 
@@ -339,10 +336,7 @@ component Clock() wraps headless::TimePicker {
                 &tester.tree,
                 &mut state,
                 commit.key.unwrap(),
-                WriteOutcome::Rejected(WriteRejection {
-                    code: "veto".into(),
-                    message: "Rejected".into()
-                })
+                WriteOutcome::Rejected(WriteRejection::new("veto".into(), "Rejected".into()))
             )
             .unwrap()
     );

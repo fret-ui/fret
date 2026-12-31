@@ -285,7 +285,7 @@ fn swap(replace: bool) {
     let mut old = shape(&mut cache, "ABC", style.clone());
     let id = old.glyphs()[0].key.font_id;
     let old_key = checked_key(&cache, id);
-    assert_eq!(cache.resolve_font(id).unwrap().data, AHEM);
+    assert_eq!(cache.resolve_font(id).unwrap().data(), AHEM);
     let latin = shape(&mut cache, "ABC", TextStyle::default());
     let latin_id = latin.glyphs()[0].key.font_id;
     let latin_key = checked_key(&cache, latin_id);
@@ -831,17 +831,17 @@ fn synthetic_ink_expands_before_skew_in_logical_space() {
             .unwrap()
             .resolve_font(run.font_id)
             .unwrap();
-        assert_eq!(source.embolden, weight == FontWeight::BOLD);
-        assert_eq!(source.skew_degrees.is_some(), style == FontStyle::Italic);
+        assert_eq!(source.embolden(), weight == FontWeight::BOLD);
+        assert_eq!(source.skew_degrees().is_some(), style == FontStyle::Italic);
         let ink = p.ink_bounds();
         let outset = run.font_size * source.embolden_outset_em();
         let expected_height = original.height + 2. * outset;
-        let slope = source.skew_degrees.unwrap_or_default().to_radians().tan();
+        let slope = source.skew_degrees().unwrap_or_default().to_radians().tan();
         let expected_width = original.width + 2. * outset + expected_height * slope.abs();
         assert!(ink.width > original.width);
         assert!((ink.width - expected_width).abs() < 0.001);
         assert!((ink.height - expected_height).abs() < 0.001);
-        if source.embolden {
+        if source.embolden() {
             assert!(ink.height > original.height && ink.y < original.y);
         }
     }

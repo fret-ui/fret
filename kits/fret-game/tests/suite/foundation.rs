@@ -2055,10 +2055,7 @@ export component Main() {
             tree,
             store,
             key,
-            WriteOutcome::Rejected(WriteRejection {
-                code: "veto".into(),
-                message: "Keep draft".into()
-            })
+            WriteOutcome::Rejected(WriteRejection::new("veto".into(), "Keep draft".into()))
         ));
         assert_eq!(tree.opening_id(panel), Some(opening));
         assert_eq!(store.get(open), Some(&true.into()));

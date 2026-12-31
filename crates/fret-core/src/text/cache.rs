@@ -2922,7 +2922,7 @@ impl TextLayoutCache {
         pub fn font_db_rev(&self) -> u64 = self.shaper.font_db_rev;
         /// Returns the font namespace and revision needed to interpret this cache's glyph keys.
         /// Interning more instances preserves this scope. Capture a fresh snapshot after extraction.
-        pub fn font_scope(&self) -> FontScope = FontScope { namespace: self.font_namespace, revision: self.shaper.font_db_rev };
+        pub fn font_scope(&self) -> FontScope = FontScope::new(self.font_namespace, self.shaper.font_db_rev);
         /// Resolves a font id issued by this cache for glyph rasterization.
         pub fn font(&self, font_id: u32) -> Option<&GlyphFont> = self.shaper.instances.get(font_id as usize);
         /// Releases the retained layout for this exact tree and node.
@@ -4267,13 +4267,13 @@ impl GlyphFont {
     }
 
     pub(super) fn source(&self) -> FontSource<'_> {
-        FontSource {
-            data: self.face.data.data(),
-            index: self.face.index,
-            normalized_coords: &self.normalized_coords,
-            embolden: self.synthesis.embolden(),
-            skew_degrees: self.synthesis.skew(),
-        }
+        FontSource::new(
+            self.face.data.data(),
+            self.face.index,
+            &self.normalized_coords,
+            self.synthesis.embolden(),
+            self.synthesis.skew(),
+        )
     }
 }
 

@@ -43,15 +43,70 @@ impl RasterPlacement {
 /// Reusable, tightly packed glyph or icon pixels.
 #[derive(Debug, Default)]
 pub struct RasterImage {
-    /// Encoding of the pixel data.
-    pub content: RasterContent,
-    /// Pixel dimensions and pen-relative origin.
-    pub placement: RasterPlacement,
-    /// Pixels in row-major order with no padding between rows.
-    pub data: Vec<u8>,
+    pub(crate) content: RasterContent,
+    pub(crate) placement: RasterPlacement,
+    pub(crate) data: Vec<u8>,
 }
 
 impl RasterImage {
+    /// Transfers the packed pixels to the caller without copying.
+    pub fn into_data(self) -> Vec<u8> {
+        self.data
+    }
+
+    /// Takes ownership of tightly packed pixels if their length matches the
+    /// dimensions and encoding. Oversized dimensions return `None`.
+    pub fn from_pixels(
+        content: RasterContent,
+        placement: RasterPlacement,
+        data: Vec<u8>,
+    ) -> Option<Self> {
+        let channels = match content {
+            RasterContent::Mask => 1,
+            RasterContent::Color => 4,
+        };
+        let size = (placement.width as usize)
+            .checked_mul(placement.height as usize)?
+            .checked_mul(channels)?;
+        (data.len() == size).then_some(Self {
+            content,
+            placement,
+            data,
+        })
+    }
+
+    /// Stages a baked tile for upload, reusing the pixel allocation. Distance
+    /// tiles retain their channel count and the caller supplies the atlas encoding.
+    pub fn copy_baked_pixels(&mut self, glyph: &super::BakedGlyph<'_>) {
+        use super::BakedPixelEncoding::*;
+        self.content = match glyph.encoding {
+            CoverageR8 | SdfR8 => RasterContent::Mask,
+            ColorRgba8 | MtsdfRgba8 => RasterContent::Color,
+        };
+        self.placement = RasterPlacement {
+            width: glyph.width,
+            height: glyph.height,
+            ..RasterPlacement::default()
+        };
+        self.data.clear();
+        self.data.extend_from_slice(glyph.pixels);
+    }
+
+    /// Encoding of the pixel data.
+    pub const fn content(&self) -> RasterContent {
+        self.content
+    }
+
+    /// Pixel dimensions and pen-relative origin.
+    pub const fn placement(&self) -> RasterPlacement {
+        self.placement
+    }
+
+    /// Pixels in row-major order with no padding between rows.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
     /// Creates an empty buffer.
     pub fn new() -> Self {
         Self::default()
@@ -139,6 +194,34 @@ fn encode_srgb(linear: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_pixels_require_an_exact_length_and_reuse_the_input_buffer() {
+        let placement = RasterPlacement {
+            width: 2,
+            height: 1,
+            ..Default::default()
+        };
+        for (content, bytes) in [(RasterContent::Mask, 2), (RasterContent::Color, 8)] {
+            for len in [bytes - 1, bytes + 1] {
+                assert!(RasterImage::from_pixels(content, placement, vec![0; len]).is_none());
+            }
+            let data = vec![255; bytes];
+            let ptr = data.as_ptr();
+            let image = RasterImage::from_pixels(content, placement, data).unwrap();
+            assert_eq!(image.placement(), placement);
+            assert_eq!(image.content(), content);
+            assert_eq!(image.data().as_ptr(), ptr);
+            let pixels = image.into_data();
+            assert_eq!(pixels.as_ptr(), ptr);
+        }
+        let huge = RasterPlacement {
+            width: u32::MAX,
+            height: u32::MAX,
+            ..placement
+        };
+        assert!(RasterImage::from_pixels(RasterContent::Color, huge, vec![]).is_none());
+    }
 
     #[test]
     fn oversized_color_strike_fits_a_page_with_its_channels_and_placement_intact() {

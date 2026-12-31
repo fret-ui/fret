@@ -136,12 +136,10 @@ fn root_offscreen_borders_and_hard_inset_rings_match_cpu_at_fractional_dpi() {
         let mut list = DrawList::new();
         for (row, spread) in [1.0, 2.0].into_iter().enumerate() {
             let decoration = list.push_decoration(&QuadDecoration::default().with(|decoration| {
-                decoration.shadows = [BoxShadow {
-                    spread,
-                    inset: true,
-                    color: BLUE,
-                    ..Default::default()
-                }]
+                decoration.shadows = [BoxShadow::default()
+                    .with_spread(spread)
+                    .with_inset(true)
+                    .with_color(BLUE)]
                 .into_iter()
                 .collect();
             }));

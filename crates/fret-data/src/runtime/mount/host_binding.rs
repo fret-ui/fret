@@ -205,12 +205,9 @@ impl HostBindableMount for MountedBundle {
 
     fn owns_extern(&self, tree: &UiTree, store: &DataStore, path: PathId) -> bool {
         self.check_owner(tree, store).is_ok()
-            && self
-                .bundle
-                .bus
-                .externs
-                .values()
-                .any(|slot| slot.path == path && slot.descriptor.flags & EXTERN_FLAG_READONLY == 0)
+            && self.bundle.bus.externs.values().any(|slot| {
+                slot.path == path && slot.descriptor.flags() & EXTERN_FLAG_READONLY == 0
+            })
     }
 
     fn owns_write_root(&self, tree: &UiTree, store: &DataStore, path: PathId) -> bool {
@@ -257,12 +254,12 @@ impl MountedBundle {
         if self
             .entry_ports()
             .iter()
-            .any(|port| port.flags & ENTRY_PORT_FLAG_INOUT != 0)
+            .any(|port| port.flags() & ENTRY_PORT_FLAG_INOUT != 0)
             && let Ok(ports) = self.reflected_entry_ports()
         {
             for port in ports {
                 let Some((slot, ty)) = self
-                    .entry_parameter_slot(port.descriptor.port_id)
+                    .entry_parameter_slot(port.descriptor.port_id())
                     .zip(port.type_id)
                 else {
                     continue;
@@ -275,7 +272,7 @@ impl MountedBundle {
                             bundle: self.bundle.program.clone(),
                             record_fields: self.bundle.record_fields.clone(),
                             ty,
-                            hash: port.descriptor.type_layout_hash,
+                            hash: port.descriptor.type_layout_hash(),
                         },
                     },
                 );
@@ -286,9 +283,9 @@ impl MountedBundle {
 
     fn entry_parameter_slot(&self, port_id: u16) -> Option<u16> {
         let descriptor = self.entry_ports().iter().find(|port| {
-            port.port_id == port_id
-                && port.port_kind == EntryPortKind::CompParam
-                && port.flags & ENTRY_PORT_FLAG_INOUT != 0
+            port.port_id() == port_id
+                && port.port_kind() == EntryPortKind::CompParam
+                && port.flags() & ENTRY_PORT_FLAG_INOUT != 0
         })?;
         let owner = self
             .bundle
@@ -300,7 +297,7 @@ impl MountedBundle {
             let (&[slot] | &[slot, _]) = owner.payload(record) else {
                 return None;
             };
-            (blake3_64(name.as_bytes()) == descriptor.port_name_hash)
+            (blake3_64(name.as_bytes()) == descriptor.port_name_hash())
                 .then(|| u16::try_from(slot).ok())
                 .flatten()
         })

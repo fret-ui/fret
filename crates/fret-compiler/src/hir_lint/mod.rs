@@ -851,12 +851,12 @@ impl Walk<'_> {
                     if let HirArg::Named(k, e) = *arg
                         && let Some(key) = b.text(k)
                         && let Some(spec) = schema.argument(key)
-                        && !spec.keywords.is_empty()
+                        && !spec.keywords().is_empty()
                         && let Some(dot) = sema::dot_member_name(b, e)
-                        && !spec.keywords.contains(&dot)
-                        && !spec.aliases.contains(&dot)
+                        && !spec.keywords().contains(&dot)
+                        && !spec.aliases().contains(&dot)
                     {
-                        self.keyword(e, key, dot, spec.keywords);
+                        self.keyword(e, key, dot, spec.keywords());
                     }
                 }
             }

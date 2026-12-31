@@ -841,11 +841,11 @@ export component RegistryApp() {
     assert_eq!(bus.header.extern_count, 1);
     assert_eq!(bus.header.action_count, 1);
     assert_eq!(
-        bus.extern_slot(0).unwrap().key_hash,
+        bus.extern_slot(0).unwrap().key_hash(),
         blake3_64(b"registry.enabled")
     );
     assert_eq!(
-        bus.action(0).unwrap().key_hash,
+        bus.action(0).unwrap().key_hash(),
         blake3_64(b"registry.apply")
     );
 }
@@ -888,14 +888,14 @@ fn linked_app_compiles_all_exports_and_preserves_secret_binding() {
     let bus = bundle.host_bus();
     let password = (0..bus.header.extern_count as usize)
         .filter_map(|index| bus.extern_slot(index))
-        .find(|slot| slot.key_hash == blake3_64(b"registry.password"))
+        .find(|slot| slot.key_hash() == blake3_64(b"registry.password"))
         .expect("PasswordInput host binding");
-    assert_eq!(password.flags & EXTERN_FLAG_READONLY, 0);
+    assert_eq!(password.flags() & EXTERN_FLAG_READONLY, 0);
     let text_input = (0..bus.header.control_wrap_count as usize)
         .filter_map(|index| bus.control_wrap(index))
-        .find(|wrap| wrap.controller_tag_hash == blake3_64(b"headless::TextInput"))
+        .find(|wrap| wrap.controller_tag_hash() == blake3_64(b"headless::TextInput"))
         .expect("secret text input controller");
-    assert_eq!(text_input.flags, 0);
+    assert_eq!(text_input.flags(), 0);
     for tag in [
         "headless::DataTable",
         "headless::DataGrid",
@@ -905,7 +905,7 @@ fn linked_app_compiles_all_exports_and_preserves_secret_binding() {
         assert!(
             (0..bus.header.control_wrap_count as usize)
                 .filter_map(|index| bus.control_wrap(index))
-                .any(|wrap| wrap.controller_tag_hash == hash),
+                .any(|wrap| wrap.controller_tag_hash() == hash),
             "missing Kit controller {tag}"
         );
     }
@@ -917,7 +917,7 @@ fn linked_app_compiles_all_exports_and_preserves_secret_binding() {
         .find(|owner| owner.name == "RegistryApp")
         .unwrap();
     assert_all_exports_instantiated(&rom, root);
-    assert_password_editor_binding(&bundle, &rom, root, password.slot_id);
+    assert_password_editor_binding(&bundle, &rom, root, password.slot_id());
 }
 
 const SECRET_TEXT_LOCK: u16 = ROM_NODE_SECRET | ROM_NODE_CLIP_X | ROM_NODE_CLIP_Y;
@@ -947,8 +947,8 @@ fn rom_string(pool: SafeBytes<'_>, id: u32) -> Option<&str> {
 
 impl<'a> TemplateRom<'a> {
     fn decode(bundle: &Bundle<'a>) -> Self {
-        let strings = SafeBytes(bundle.require_section(SectionKind::StringAndSymPool));
-        let raw = SafeBytes(bundle.require_section(SectionKind::TemplateRom));
+        let strings = SafeBytes::new(bundle.require_section(SectionKind::StringAndSymPool));
+        let raw = SafeBytes::new(bundle.require_section(SectionKind::TemplateRom));
         let mut offset = 16;
         let mut owners = BTreeMap::new();
         for _ in 0..raw.u32_le(0).unwrap() {
@@ -962,7 +962,7 @@ impl<'a> TemplateRom<'a> {
                     let refs = usize::from(raw.u16_le(offset + 2).unwrap());
                     let words = usize::from(raw.u16_le(offset + 18).unwrap());
                     let len = 20 + (refs + words) * 4;
-                    let record = SafeBytes(raw.slice(offset, len).unwrap());
+                    let record = SafeBytes::new(raw.slice(offset, len).unwrap());
                     offset += len;
                     record
                 })
@@ -1031,7 +1031,7 @@ impl<'a> Template<'a> {
     fn expression_binding(&self, record: usize) -> SafeBytes<'a> {
         let record = self.records[record];
         assert_eq!(record.u16_le(2), Some(1), "expected one expression");
-        SafeBytes(&self.bindings[record.u32_le(20).unwrap() as usize])
+        SafeBytes::new(&self.bindings[record.u32_le(20).unwrap() as usize])
     }
 
     fn value_binding(&self, rom: &TemplateRom<'_>, node: usize, source: &str) -> SafeBytes<'a> {
@@ -1165,12 +1165,12 @@ fn assert_password_editor_binding(
     let component = input.value_binding(rom, editor, "value");
     let text_value = wrapper.value_binding(rom, text, "value");
 
-    let dag = SafeBytes(bundle.require_section(SectionKind::FlatExprDag));
-    let (count, ops) = verify_flat_expr_dag_directory(dag.0, bundle.header.role).unwrap();
+    let dag = SafeBytes::new(bundle.require_section(SectionKind::FlatExprDag));
+    let (count, ops) = verify_flat_expr_dag_directory(dag.as_bytes(), bundle.header.role).unwrap();
     let load_slot = |owner: &Template<'_>, binding: SafeBytes<'_>, opcode| {
         let index = binding.u32_le(4).unwrap() as usize;
         assert!(index < count);
-        let desc = SafeBytes(dag.slice(16 + index * 16, 16).unwrap());
+        let desc = SafeBytes::new(dag.slice(16 + index * 16, 16).unwrap());
         assert_eq!(
             desc.u16_le(4),
             Some(1),
@@ -1180,7 +1180,7 @@ fn assert_password_editor_binding(
         assert_eq!(desc.u8_at(8), Some(0));
         assert_eq!(binding.u8_at(12), Some(0));
         assert_eq!(desc.u16_le(10), Some(owner.id));
-        let op = SafeBytes(
+        let op = SafeBytes::new(
             dag.slice(ops + desc.u32_le(0).unwrap() as usize * 8, 8)
                 .unwrap(),
         );

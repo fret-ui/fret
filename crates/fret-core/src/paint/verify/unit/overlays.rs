@@ -20,11 +20,9 @@ fn oracle_covers_clips_transforms_text_icons_themes_layers_and_side_payloads() {
                 style.clip_path =
                     ClipPath::parse("polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)").unwrap();
                 style.decoration = Some(QuadDecoration::default().with(|decoration| {
-                    decoration.shadows = smallvec::smallvec![BoxShadow {
-                        blur: 3.0,
-                        color: Color::BLACK,
-                        ..Default::default()
-                    }];
+                    decoration.shadows = smallvec::smallvec![
+                        BoxShadow::default().with_blur(3.0).with_color(Color::BLACK)
+                    ];
                     decoration.gradient = Some(Gradient::Linear {
                         angle: 0.5,
                         stops: smallvec::smallvec![
@@ -97,20 +95,20 @@ fn oracle_covers_clips_transforms_text_icons_themes_layers_and_side_payloads() {
     let day = ThemeContextId(1);
     let night = ThemeContextId(2);
     let tag = PaintTemplateId(4);
-    let ink = PaintInkRef(7);
+    let ink = PaintInkRef::new(7);
     tree.set_themed_paint_ink(Some(day), ink, Color::WHITE);
     tree.set_themed_paint_ink(Some(night), ink, Color::BLACK);
     tree.set_gradient_template(
         tag,
-        GradientRomTemplate {
-            kind: 0,
-            stop_count: 2,
-            flags: 0,
-            angle_or_from_rad: 0.0,
-            center: [0.5; 2],
-            stops_ink: [ink; 8],
-            stops_pos: [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        },
+        GradientRomTemplate::new(
+            0,
+            2,
+            0,
+            0.0,
+            [0.5; 2],
+            [ink; 8],
+            [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ),
     );
     let scope = tree.mount_theme_scope(root, day, [0; 4]).unwrap();
     for _ in 0..4 {

@@ -28,7 +28,7 @@ fn build_app(source: &str) -> Result<Vec<u8>, BundleError> {
 }
 
 fn reseal(bytes: &mut [u8]) -> Result<(), LoadError> {
-    let total = SafeBytes(bytes).u32_le(12).ok_or(INVALID)? as usize;
+    let total = SafeBytes::new(bytes).u32_le(12).ok_or(INVALID)? as usize;
     let digest = blake3_128_domain(
         DOMAIN_CONTENT,
         bytes.get(..FRETB_DIGEST_OFFSET).ok_or(INVALID)?,
@@ -69,7 +69,7 @@ fn i18n_catalog_rejects_invalid_empty_and_truncated_package_domains() {
         .unwrap()
         .copy_from_slice(&(u32::MAX - 1).to_le_bytes());
     assert!(decode(&changed).is_err());
-    let empty = (0..SafeBytes(raw_symbols).u32_le(0).unwrap())
+    let empty = (0..SafeBytes::new(raw_symbols).u32_le(0).unwrap())
         .find(|&id| symbols.string(raw_symbols, id) == Some(""))
         .unwrap();
     changed
@@ -133,7 +133,7 @@ fn round_trips_text_constants_and_exact_source_types() -> Result<(), BundleError
         })
         .ok_or(INVALID)?;
     assert_eq!(
-        SafeBytes(bundle.text_bytes()).slice(text.byte_offset(), text.len as usize),
+        SafeBytes::new(bundle.text_bytes()).slice(text.byte_offset(), text.len as usize),
         Some("λ".as_bytes())
     );
     Ok(())
@@ -163,7 +163,7 @@ fn standalone_and_runtime_reject_the_same_unused_rich_span_operands() -> Result<
         .ok_or(INVALID)?;
     let section = entry.slice(&bytes).ok_or(INVALID)?;
     let (_, ops_base) = verify_flat_expr_dag_directory(section, BundleRole::App)?;
-    let start_op = SafeBytes(section)
+    let start_op = SafeBytes::new(section)
         .u32_le(16 + id as usize * 16)
         .ok_or(INVALID)? as usize;
     let start = entry.byte_offset as usize + ops_base + start_op * 8;
@@ -178,12 +178,7 @@ fn standalone_and_runtime_reject_the_same_unused_rich_span_operands() -> Result<
     let verify_standalone = |candidate: &[u8]| {
         verify_single_flat_expr_dag(
             candidate.get(start..start + dag.ops.len()).ok_or(INVALID)?,
-            DagVerification {
-                role: BundleRole::App,
-                owner_kind: dag.kind,
-                allow_mod_hdr_headroom: false,
-                expected_result_ty_id: dag.result_ty,
-            },
+            DagVerification::new(BundleRole::App, dag.kind, false, dag.result_ty),
             &bundle.0.verified.types,
             |opcode, a, b| match opcode {
                 OP_CONST_SCALAR | OP_CONST_COLOR => Some(
@@ -275,7 +270,7 @@ fn reseal_bundle_only_archive(archive: &mut [u8]) -> Result<(), LoadError> {
     let (directory, bundle) = archive
         .split_at_mut_checked(ONLY_BUNDLE_OFFSET)
         .ok_or(INVALID)?;
-    if SafeBytes(directory).u32_le(12) != Some(1) {
+    if SafeBytes::new(directory).u32_le(12) != Some(1) {
         return Err(INVALID);
     }
     reseal(bundle)?;
@@ -340,7 +335,7 @@ fn verifies_asset_payloads_in_a_compiler_mod_archive() -> Result<(), BundleError
         ));
     }
 
-    let payload_offset = SafeBytes(&archive)
+    let payload_offset = SafeBytes::new(&archive)
         .u64_le(FRETPAK_HEADER_LEN + FRETPAK_ENTRY_LEN + 16)
         .ok_or(INVALID)? as usize;
     *archive.get_mut(payload_offset).ok_or(INVALID)? ^= 1;
@@ -578,7 +573,7 @@ fn ttc_bundle_round_trips_shared_asset_families_metrics_and_face_indices() -> Re
     let raw_non_ttc = non_ttc
         .section(SectionKind::AssetAndFontTable)
         .ok_or(INVALID)?;
-    assert_eq!(SafeBytes(raw_non_ttc).u32_le(8), Some(0));
+    assert_eq!(SafeBytes::new(raw_non_ttc).u32_le(8), Some(0));
     assert_eq!(non_ttc.font_family(0), Some("UI"));
     assert_eq!(
         non_ttc.font_asset_faces(0),
