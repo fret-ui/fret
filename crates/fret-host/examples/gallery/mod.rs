@@ -2642,9 +2642,10 @@ fn story_surface(story: &stories::Story) -> Result<Box<HostedSurface>> {
 }
 
 fn attach_outliner_rows(ui: &mut HostedSurface, mount: &MountedBundle) -> Result<()> {
-    let control = mount
-        .live_nodes()
-        .find(|&node| mount.tag(node) == Some("tree_view"))
+    let control = ui
+        .tree
+        .find_unique_by_key(ui.root, "outline")
+        .filter(|&node| mount.tag(node) == Some("tree_view"))
         .and_then(|node| ui.controls.control(node))
         .ok_or("Studio workspace is missing its TreeView")?;
     let outline = ui.controls.state(control).unwrap().node();

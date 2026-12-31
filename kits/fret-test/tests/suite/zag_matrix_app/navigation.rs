@@ -825,7 +825,12 @@ extern picked: RowKey?
             assert_ne!(style.background, pressed);
         }
         if theme == "high_contrast" {
-            assert!(contrast(style.border_color, style.background) >= 3.);
+            assert!(
+                contrast(style.border_color, style.background) >= 3.,
+                "{theme} {component} pressed border {:?} against {:?}",
+                style.border_color,
+                style.background,
+            );
         }
         assert!(contrast(style.background, style.text_color) >= 4.5);
         #[cfg(feature = "golden")]

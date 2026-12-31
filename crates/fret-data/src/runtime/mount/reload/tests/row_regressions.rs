@@ -273,6 +273,55 @@ export component Main() {
 }
 
 #[test]
+fn outer_adapter_guard_preserves_row_slots_across_rebind_and_parking() {
+    let image = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>?
+export component Main() {
+    scroll_view &list(w: 100px, h: 40px) {
+        if let window = rows {
+            for item in @virtual(window, extent: 20px, capacity: 2, overscan: 0) {
+                text(f"{item}")
+            }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("rows", snapshot(1, 10, 2)).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = image
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
+        )
+        .unwrap();
+    let list = mount.named_node("list").unwrap();
+    let slots = tree.children(list).to_vec();
+    recycle_rows(
+        &mut mount,
+        &mut tree,
+        &mut store,
+        window_snapshot(2, 10, 3..4),
+    );
+    assert_eq!(tree.text_content(slots[0]).unwrap().as_str(), "3");
+    assert_eq!(mount.bundle.parked_frames.len(), 1);
+    recycle_rows(
+        &mut mount,
+        &mut tree,
+        &mut store,
+        window_snapshot(3, 10, 5..7),
+    );
+    assert_eq!(tree.children(list), slots);
+    assert!(mount.bundle.parked_frames.is_empty());
+    assert_eq!(tree.text_content(slots[0]).unwrap().as_str(), "5");
+    assert_eq!(tree.text_content(slots[1]).unwrap().as_str(), "6");
+}
+
+#[test]
 fn component_rows_with_structure_or_local_state_require_staging() {
     for body in [
         r#"if order == 0 { text("first") } else { text("next") }"#,

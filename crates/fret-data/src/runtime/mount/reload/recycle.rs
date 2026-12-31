@@ -54,7 +54,9 @@ impl RecycleMode {
         if tree.kind(id).is_none()
             || node.secret
             || node.exiting
-            || node.structural_branch
+            // A branch enclosing @virtual does not vary between occupants. The
+            // window planner checks row-dependent structure at frame granularity.
+            || (self == Self::KeyedSwap && node.structural_branch)
             || node
                 .features
                 .has(Features::MOTION | Features::COMMAND_CONTEXT)

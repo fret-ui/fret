@@ -99,7 +99,10 @@ export skin TabsTriggerSkin(
     when .high_contrast { color: $AppTokens.text.primary }
     when .hover || .pressed { color: $AppTokens.text.primary }
     when .active || .selected { color: $AppTokens.text.primary }
-    when .high_contrast && .hover && !.pressed && !.selected { bg: $AppTokens.surface.hover }
+    when .hover && !.pressed && !.selected {
+        when variant == .Segmented { bg: tray_hover() }
+        when .high_contrast { bg: $AppTokens.surface.hover }
+    }
     when .pressed && !.selected { transform: { y: 1px } }
     when variant == .Segmented {
         radius: .parent_radius
@@ -560,7 +563,7 @@ export component TabsClose<K>(
     consume tabs_variant as variant
     consume tabs_close_prefix as close_prefix
     let underline = variant == .Underline
-    stack(
+    stack &close_button(
         key: "tab_close",
         skin: SolidFocusSkin,
         disabled: disabled,
@@ -591,7 +594,16 @@ export component TabsClose<K>(
         }
         when .disabled { color: $AppTokens.text.disabled }
         slot {
-            icon($Icons.close, key: "close_icon", size: min(0.75rem, 16dp), anchor: .center)
+            icon(
+                $Icons.close,
+                key: "close_icon",
+                size: min(0.75rem, 16dp),
+                anchor: .center,
+                a11y: .decorative,
+            ) {
+                when &close_button.hover || &close_button.pressed { color: $AppTokens.text.primary }
+                when &close_button.disabled { color: $AppTokens.text.disabled }
+            }
         }
     }
 }
