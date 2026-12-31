@@ -15,7 +15,10 @@ impl RecycleMode {
         // Only parked frames lose their input samples and skip value updates.
         frame.channels.is_empty()
             && (self == Self::VirtualRebind || frame.live_bindings.is_empty())
-            && (self != Self::VirtualPark || frame.actuals.is_empty())
+            && (self != Self::VirtualPark
+                || (frame.actuals.is_empty()
+                    && frame.values.is_empty()
+                    && frame.contexts.is_empty()))
     }
 
     pub(super) fn accepts_node(self, tree: &UiTree, node: &Retained) -> bool {

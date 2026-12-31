@@ -250,11 +250,15 @@ fn inline_direction_and_guarded_states_feed_skin_responses() {
     let image = FretBundle::compile_single_module(
         r#"@fret(1)
 skin RtlBadge(c: Color) { border_color: c; when .hover { bg: c } }
+skin SetLtr { direction: .ltr }
 skin Choice { when .hover { opacity: 0.25 } }
 skin Mark(c: Color) { when .disabled { bg: c } }
 export component Main() {
     col {
         row &badge(skin: RtlBadge(c: .rtl ? #ff0000 : #0000ff), direction: .rtl)
+        col(direction: .rtl) {
+            row &skin_ltr(skin: [RtlBadge(c: .rtl ? #ff0000 : #0000ff), SetLtr])
+        }
         row &choice(direction: .rtl) { when .rtl { skin: Choice } }
         row &mark(skin: Mark(c: .selected ? #00ff00 : #ff0000)) { when .hover { selected: true; disabled: true } }
     }
@@ -265,19 +269,23 @@ export component Main() {
     let mut mount = image
         .mount("Main", &mut tree, &mut store, Default::default())
         .unwrap();
-    let [badge, choice, mark] =
-        ["badge", "choice", "mark"].map(|name| mount.named_node(name).unwrap());
+    let [badge, skin_ltr, choice, mark] =
+        ["badge", "skin_ltr", "choice", "mark"].map(|name| mount.named_node(name).unwrap());
     assert_eq!(
         tree.style(badge).unwrap().border_color,
         Color::from_srgb8(255, 0, 0, 255)
     );
-    for node in [badge, choice, mark] {
+    for node in [badge, skin_ltr, choice, mark] {
         tree.set_pseudo_state(node, PseudoState::HOVERED, true);
     }
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(
         tree.style(badge).unwrap().background,
         Color::from_srgb8(255, 0, 0, 255)
+    );
+    assert_eq!(
+        tree.style(skin_ltr).unwrap().background,
+        Color::from_srgb8(0, 0, 255, 255)
     );
     assert_eq!(tree.style(choice).unwrap().opacity, 0.25);
     assert_eq!(

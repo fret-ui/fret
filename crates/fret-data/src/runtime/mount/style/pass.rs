@@ -1530,6 +1530,11 @@ impl MountedBundle {
         if matches!(tree.kind(node.node), Some(NodeKind::Text(_))) {
             tree.set_text_authoritative(node.node, "")
                 .map_err(tree_error)?;
+        } else if matches!(tree.kind(node.node), Some(NodeKind::RichText(_))) {
+            tree.node_mut(node.node)
+                .map_err(tree_error)?
+                .set_kind(node.defaults.kind.clone())
+                .map_err(tree_error)?;
         }
         self.bundle.nodes[index].restore_projection(tree, None, None, true, None);
         Ok(())
@@ -1816,6 +1821,12 @@ impl MountedBundle {
         let node = &self.bundle.nodes[index];
         let image = scope.image;
         let bundle = image.bundle;
+        let selectors =
+            |p: &Projection<'_>| (p.local_pseudo_mask, p.local_pseudo_bits, p.style.direction);
+        let before = node
+            .features
+            .has(Features::SKIN)
+            .then(|| selectors(projection));
         projection.property_origin = StyleOrigin::Skin;
         if node.features.has(Features::SKIN) {
             // Resolve each tuple at its declaration tier. Replay only the body
@@ -1876,13 +1887,6 @@ impl MountedBundle {
             }
         }
         skins.rebuild_before = 0;
-        let selectors =
-            |p: &Projection<'_>| (p.local_pseudo_mask, p.local_pseudo_bits, p.style.direction);
-        let before = (node.features.has(Features::SKIN)
-            && node
-                .features
-                .has(Features::DISABLED | Features::INVALID | Features::DIRECTION))
-        .then(|| selectors(projection));
         projection.property_origin = StyleOrigin::Inline;
         for (property, prop) in node.props.iter().enumerate() {
             if !scope.cascade.includes(property_tier(prop))
