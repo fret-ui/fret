@@ -15,6 +15,7 @@ mod localization;
 mod mount;
 mod mount_limits;
 mod publication;
+mod reconciliation;
 mod reload;
 #[cfg(feature = "hot-reload")]
 mod route_survivors;
@@ -45,6 +46,12 @@ fn cooked_regression_fixtures_match_the_compiler() {
     let gpu = include_str!("fixtures/gpu.fret");
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/binary/fixtures");
     for (name, file, source, bytes) in [
+        (
+            "reconciliation",
+            "reconciliation.fretb",
+            include_str!("fixtures/reconciliation.fret").to_owned(),
+            include_bytes!("fixtures/reconciliation.fretb").as_slice(),
+        ),
         (
             "rows",
             "row_pool.fretb",
