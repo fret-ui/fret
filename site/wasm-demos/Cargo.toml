@@ -9,7 +9,7 @@ publish = false
 [workspace]
 
 # The playground and source-driven demos need hot reload. Build the precompiled
-# graph separately without these target features (build dependencies stay native).
+# studios separately without these target features (build dependencies stay native).
 [features]
 default = ["source"]
 source = ["dep:fret-compiler", "dep:fret-syntax", "fret-data/hot-reload"]
@@ -45,11 +45,23 @@ path = "src/rich_editor/main.rs"
 name = "node_graph_web"
 path = "src/node_graph/main.rs"
 
+[[bin]]
+name = "dopesheet_web"
+path = "src/dopesheet/main.rs"
+
+[[bin]]
+name = "table_web"
+path = "src/table/main.rs"
+
 [build-dependencies]
+fret-loader = { path = "../../crates/fret-loader" }
 fret-base = { path = "../../crates/fret-base" }
 fret-compiler = { path = "../../crates/fret-compiler" }
 fret-data = { path = "../../crates/fret-data", features = ["source"] }
+fret-dopesheet = { path = "../../kits/fret-dopesheet", default-features = false }
 fret-graph = { path = "../../kits/fret-graph" }
+fret-table = { path = "../../kits/fret-table" }
+fret-grid = { path = "../../kits/fret-grid" }
 fret-ui-assets = { path = "../../kits/fret-ui-assets", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -65,7 +77,11 @@ fret-wgpu = { path = "../../crates/fret-wgpu" }
 fret-cpu = { path = "../../crates/fret-cpu" }
 fret-inspector = { path = "../../crates/fret-inspector" }
 fret-dockspace = { path = "../../kits/fret-dockspace" }
+fret-dopesheet = { path = "../../kits/fret-dopesheet", default-features = false }
 fret-graph = { path = "../../kits/fret-graph" }
+fret-table = { path = "../../kits/fret-table" }
+fret-grid = { path = "../../kits/fret-grid" }
+dopesheet = { version = "0.5.0", default-features = false }
 jellyflow = { version = "0.21.0", default-features = false }
 fret-editor = { path = "../../kits/fret-editor" }
 fret-rich-doc = { path = "../../kits/fret-rich-doc", features = ["serde", "html", "markdown", "stream"] }
@@ -81,6 +97,7 @@ web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "HtmlCanvas
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "webgpu", "wgsl"] }
 
 [dev-dependencies]
+fret-canvas = { path = "../../crates/fret-canvas" }
 png = "0.18"
 fret-base = { path = "../../crates/fret-base" }
 fret-compiler = { path = "../../crates/fret-compiler" }
@@ -89,7 +106,11 @@ fret-syntax = { path = "../../crates/fret-syntax" }
 fret-core = { path = "../../crates/fret-core" }
 fret-cpu = { path = "../../crates/fret-cpu" }
 fret-data = { path = "../../crates/fret-data", default-features = false, features = ["hot-reload"] }
+fret-dopesheet = { path = "../../kits/fret-dopesheet", default-features = false }
 fret-graph = { path = "../../kits/fret-graph" }
+fret-table = { path = "../../kits/fret-table" }
+fret-grid = { path = "../../kits/fret-grid" }
+dopesheet = { version = "0.5.0", default-features = false }
 jellyflow = { version = "0.21.0", default-features = false }
 fret-editor = { path = "../../kits/fret-editor" }
 fret-rich-doc = { path = "../../kits/fret-rich-doc", features = ["serde", "html", "markdown", "stream"] }

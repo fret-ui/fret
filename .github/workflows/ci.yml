@@ -170,6 +170,8 @@ jobs:
           cargo test --locked --manifest-path benches/fret-bench/Cargo.toml --features editor --bin editor-bench
           cargo clippy --locked --manifest-path benches/fret-bench/Cargo.toml --features graph --bin graph-bench --all-targets -- -D warnings
           cargo test --locked --manifest-path benches/fret-bench/Cargo.toml --features graph --bin graph-bench
+          cargo test --locked --manifest-path benches/fret-bench/Cargo.toml --features table --bin table-bench
+          cargo clippy --locked --manifest-path benches/fret-bench/Cargo.toml --features table --bin table-bench --all-targets -- -D warnings
           # The Zed extension does not commit its lockfile.
           cargo generate-lockfile --manifest-path editors/zed/Cargo.toml
           cargo check --locked --manifest-path editors/zed/Cargo.toml
@@ -231,6 +233,12 @@ jobs:
 
       - name: Test the node graph web wrapper natively
         run: cargo test --locked --manifest-path site/wasm-demos/Cargo.toml --bin node_graph_web
+
+      - name: Test the dopesheet web wrapper natively
+        run: cargo test --locked --manifest-path site/wasm-demos/Cargo.toml --bin dopesheet_web
+
+      - name: Test the table and grid web wrapper natively
+        run: cargo test --locked --manifest-path site/wasm-demos/Cargo.toml --bin table_web
 
       - uses: ./.github/actions/install-wasm-tools
 

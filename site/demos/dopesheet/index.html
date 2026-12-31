@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dopesheet &amp; Timeline · Fret</title>
+  <meta name="description" content="Edit keyframes, Bézier curves and overlapping clips in a live animation timeline with WebGPU or Canvas2D.">
+  <meta property="og:image" content="https://fret-ui.dev/media/dopesheet_showcase.png">
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <script>(function(){var t=null;try{t=localStorage.getItem('fret-site-theme');}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;})();</script>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <link rel="stylesheet" href="../../assets/flagship.css">
+  <link rel="stylesheet" href="./dopesheet.css">
+  <script src="../../assets/theme.js" defer></script>
+  <script type="module" src="./dopesheet.js"></script>
+</head>
+<body class="site-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap nav-bar">
+      <a class="brand" href="../../"><img src="../../assets/fret-icon.svg" alt=""><span>Fret</span></a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../../">Overview</a>
+        <a aria-current="page" href="../../demos/">Demos</a>
+        <a href="../../demos/gallery/">Gallery</a>
+        <a href="../../demos/playground/">Playground</a>
+        <a href="../../docs/">Docs</a>
+        <a href="https://docs.rs/fret">API Docs</a>
+        <a href="https://github.com/fret-ui/fret">GitHub</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap flagship dopesheet" id="main" tabindex="-1">
+    <header class="flagship-head">
+      <h1>Dopesheet &amp; Timeline</h1>
+      <p>Drag a keyframe to retime the camera move. Select a curve point to adjust its Bézier handles.</p>
+    </header>
+    <section class="flagship-frame" aria-label="Animation Studio">
+      <div class="flagship-status">
+        <span id="capability" class="badge badge-amber">Preview</span>
+        <span id="status" role="status">Live editing requires JavaScript and WebAssembly.</span>
+        <span id="telemetry"></span>
+      </div>
+      <figure class="flagship-capture" id="fallback">
+        <img src="../../media/dopesheet_showcase.png" width="1440" height="800" alt="Camera rig with eight animated channels, two cut cues, overlapping clips and color-coded F-curves">
+        <figcaption>Animation Studio · Camera Rig preview</figcaption>
+      </figure>
+      <div id="workbench" hidden>
+        <div class="flagship-toolbar" id="controls">
+          <div class="control-group" role="group" aria-label="Animation preset">
+            <label for="preset">Scene</label>
+            <select id="preset" aria-describedby="scene-note"><option value="camera">Camera Rig</option><option value="dense">Dense Curves · 10k keys</option></select>
+            <button class="btn btn-sm" type="button" id="reset" aria-describedby="scene-note">Reset</button>
+          </div>
+          <div class="control-group" role="group" aria-label="Timeline view">
+            <label for="mode">View</label>
+            <select id="mode"><option value="sheet">Dope Sheet</option><option value="curve">F-Curves</option><option value="split" selected>Split</option></select>
+            <button class="btn btn-sm" type="button" id="fit">Frame all</button>
+          </div>
+          <div class="control-group">
+            <label for="theme">Theme</label>
+            <select id="theme"><option value="dark">Dark</option><option value="light">Light</option><option value="contrast">High contrast</option></select>
+          </div>
+          <button class="btn btn-sm" type="button" id="backend-toggle">Switch renderer</button>
+        </div>
+        <div id="viewport">
+          <div class="flagship-canvas" id="surface" tabindex="0" role="application" aria-label="Interactive animation timeline and F-curves" aria-describedby="keys"></div>
+        </div>
+        <div id="a11y-announce" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+        <div class="flagship-hint" id="keys">
+          <span><kbd>Space</kbd> Play / pause</span>
+          <span><kbd>1</kbd> Dope Sheet · <kbd>2</kbd> F-Curves · <kbd>3</kbd> Split</span>
+          <span><kbd>Ctrl</kbd> or <kbd>⌘</kbd> + <kbd>Z</kbd> Undo · add <kbd>Shift</kbd> to redo</span>
+          <span><kbd>Esc</kbd> Leave canvas</span>
+          <span>Drag the ruler to scrub. Drag empty space to select keys. Scroll or pinch to zoom.</span>
+          <span id="scene-note">Changing or resetting the scene discards edits.</span>
+        </div>
+      </div>
+    </section>
+    <footer class="example-source">
+      <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/dopesheet_editor">View source ↗</a>
+      <code>cargo run -p fret-host --example dopesheet_editor</code>
+    </footer>
+  </main>
+</body>
+</html>

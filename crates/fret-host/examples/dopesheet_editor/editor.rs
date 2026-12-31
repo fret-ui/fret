@@ -1,5 +1,9 @@
 use dockspace::{Axis, DockLayout, DockNode, ItemKeyMap};
 use fret_base::{BaseRuntime, CONTROL_TAGS, UiSurfaceRuntime};
+use fret_canvas::{
+    CANVAS_CURVE_MATERIAL, CANVAS_SEGMENT_MATERIAL, CURVE_SDF_SHADER_WGSL, CanvasMaterials,
+    SEGMENT_SDF_SHADER_WGSL,
+};
 use fret_core::{
     DirtyFlags, InputDeviceId, InputEvent, NodeId, OccupantId, PointerId, SeatId, TransactionId,
     UiAction, UiTree, UiValue,
@@ -194,6 +198,7 @@ impl Gesture {
 struct Editor {
     session: DopesheetSession,
     panes: [Pane; 2],
+    gpu_attached: bool,
     input: DopesheetInput,
     painting: usize,
     intervals: PlaybackIntervals,
@@ -292,6 +297,7 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
         Editor {
             session,
             panes: [a, b],
+            gpu_attached: false,
             input: DopesheetInput::new(),
             painting: 0,
             intervals: PlaybackIntervals::default(),
@@ -885,15 +891,35 @@ impl HostApp for Editor {
             Vec::new()
         }
     }
+    fn on_gpu_recovered(&mut self, _: &mut SharedGpuContext) {
+        self.set_materials(None);
+    }
+
     fn before_frame(
         &mut self,
         id: SurfaceId,
         _ui: &mut HostedSurface,
-        _gpu: &mut SharedGpuContext,
+        gpu: &mut SharedGpuContext,
         _encoder: &mut wgpu::CommandEncoder,
         input: SurfaceFrameInput,
         _text: &mut TextLayoutCache,
     ) -> FrameRequests {
+        if !self.gpu_attached {
+            let mut materials = CanvasMaterials::default();
+            materials.segment = fret_wgpu::register_quad_material(
+                &gpu.device,
+                &mut gpu.renderer,
+                CANVAS_SEGMENT_MATERIAL,
+                SEGMENT_SDF_SHADER_WGSL,
+            );
+            materials.curve = fret_wgpu::register_quad_material(
+                &gpu.device,
+                &mut gpu.renderer,
+                CANVAS_CURVE_MATERIAL,
+                CURVE_SDF_SHADER_WGSL,
+            );
+            self.set_materials(Some(materials));
+        }
         self.prepare_frame(id, input)
     }
 
@@ -906,6 +932,7 @@ impl HostApp for Editor {
         input: SurfaceFrameInput,
         _text: &mut TextLayoutCache,
     ) -> FrameRequests {
+        self.set_materials(None);
         self.prepare_frame(id, input)
     }
 
@@ -920,7 +947,27 @@ impl HostApp for Editor {
 }
 
 impl Editor {
+    // Both panes share the device, but their retained lists and display scales are independent.
+    fn set_materials(&mut self, materials: Option<CanvasMaterials>) {
+        if materials.is_none() && !self.gpu_attached {
+            return;
+        }
+        self.gpu_attached = materials.is_some();
+        for pane in &mut self.panes {
+            let gpu = &mut pane.renderer.gpu;
+            *gpu = gpu
+                .with_materials(materials.unwrap_or_default())
+                .with_generation(gpu.generation.wrapping_add(1));
+            pane.dirty = true;
+        }
+    }
+
     fn prepare_frame(&mut self, id: SurfaceId, input: SurfaceFrameInput) -> FrameRequests {
+        let pane = &mut self.panes[index(id)];
+        if pane.renderer.gpu.scale_factor != input.scale_factor() {
+            pane.renderer.gpu.scale_factor = input.scale_factor();
+            pane.dirty = true;
+        }
         if let Err(err) = self.advance(id, f64::from(input.delta_seconds)) {
             self.session.pause();
             eprintln!("Playback failed: {err}");

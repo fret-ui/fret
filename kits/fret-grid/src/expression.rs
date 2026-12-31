@@ -17,6 +17,7 @@ pub struct GridSelectionExpr<K: Eq + Hash = RowKey> {
 }
 
 impl<K: Eq + Hash> GridSelectionExpr<K> {
+    /// Selects only the given keys in the specified collection epoch.
     pub fn explicit(scope: u64, keys: impl IntoIterator<Item = K>) -> Self {
         Self {
             scope,
@@ -25,6 +26,7 @@ impl<K: Eq + Hash> GridSelectionExpr<K> {
         }
     }
 
+    /// Selects every key in the epoch except the given exclusions.
     pub fn all_except(scope: u64, excluded: impl IntoIterator<Item = K>) -> Self {
         Self {
             all: true,
@@ -32,10 +34,12 @@ impl<K: Eq + Hash> GridSelectionExpr<K> {
         }
     }
 
+    /// Returns the host-defined collection epoch.
     pub fn scope(&self) -> u64 {
         self.scope
     }
 
+    /// Returns whether stored keys represent exclusions.
     pub fn is_all_except(&self) -> bool {
         self.all
     }
@@ -45,11 +49,13 @@ impl<K: Eq + Hash> GridSelectionExpr<K> {
         &self.keys
     }
 
+    /// Selects the whole scope and discards previously stored keys.
     pub fn select_all(&mut self) {
         self.all = true;
         self.keys = HashSet::new();
     }
 
+    /// Tests membership for a key belonging to this scope.
     pub fn is_selected(&self, key: &K) -> bool {
         self.all != self.keys.contains(key)
     }
@@ -72,6 +78,7 @@ impl<K: Eq + Hash> GridSelectionExpr<K> {
         self.all == removed
     }
 
+    /// Deselects each supplied key without enumerating the rest of the scope.
     pub fn subtract(&mut self, keys: impl IntoIterator<Item = K>) {
         if self.all {
             self.keys.extend(keys);

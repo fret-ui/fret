@@ -415,6 +415,7 @@ HARDENED_SEAM_STRUCTS = {
     "crates/fret-host/src/shell/mod.rs": ("FrameRequests", "HostConfig"),
     "crates/fret-host/src/hot_reload/fs.rs": ("AssetChanges",),
     "kits/fret-bindgen/src/lib.rs": ("Options",),
+    "kits/fret-dopesheet/src/paint.rs": ("DopesheetGpuConfig",),
     "kits/fret-grid/src/lib.rs": ("GridOptions",),
 }
 

@@ -16,6 +16,7 @@ pub struct RowMeasurementToken {
 }
 
 impl RowMeasurementToken {
+    /// Returns the slot generation captured before measuring the row.
     pub fn occupant_generation(&self) -> u64 {
         self.slot.generation()
     }

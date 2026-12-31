@@ -73,6 +73,13 @@ fn populated_flow_and_matrix_recycle_one_band_at_a_time() {
         let _overlay = tree
             .spawn_child(root, NodeKind::Box, Default::default())
             .unwrap();
+        // Warm the tree's bounded semantic history as well as the pool. The
+        // grid keeps its subscription live across the entire scroll sequence.
+        grid.sync_nodes_borrowed(&mut tree, root, &[], |_, _| {})
+            .unwrap();
+        for i in 0..4096 {
+            tree.set_pseudo_state(root, fret_core::PseudoState::SELECTED, i % 2 == 0);
+        }
         let mut sync = |offset| {
             grid.scroll_to([0., offset]);
             let mut recycled = 0;
@@ -120,4 +127,59 @@ fn populated_flow_and_matrix_recycle_one_band_at_a_time() {
             "{cross:?}"
         );
     }
+}
+
+#[test]
+fn sole_grid_subscriber_recycles_without_reallocating_semantic_history() {
+    use fret_grid::{GridItem, GridOptions, GridSection, PoolChange, RowKey};
+    let mut grid = Grid::new(GridLayout::Responsive {
+        tile_width: 20.,
+        tile_height: 20.,
+        header_height: 10.,
+    })
+    .unwrap();
+    grid.set_options(GridOptions::default().with_overscan(0));
+    grid.set_drag_payload_mapper(|_| None);
+    grid.set_viewport([20.; 2]).unwrap();
+    grid.set_sections(vec![GridSection {
+        items: (0..2)
+            .map(|id| GridItem {
+                key: RowKey::Uint(id),
+                value: fret_core::UiValue::Null,
+            })
+            .collect(),
+        ..Default::default()
+    }])
+    .unwrap();
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, Default::default());
+    grid.sync_nodes_borrowed(&mut tree, root, &[], |_, _| {})
+        .unwrap();
+    let mut recycle = || {
+        for offset in [20., 0.] {
+            grid.scroll_to([0., offset]);
+            let mut recycled = false;
+            grid.sync_nodes_borrowed(&mut tree, root, &[], |_, event| {
+                recycled |= matches!(
+                    event,
+                    PoolChange::Bind {
+                        previous: Some(_),
+                        ..
+                    }
+                );
+            })
+            .unwrap();
+            assert!(recycled);
+        }
+    };
+    // Fill the bounded history before measuring steady-state scrolling.
+    for _ in 0..1024 {
+        recycle();
+    }
+    let stats = allocation_counter::measure(|| {
+        for _ in 0..64 {
+            recycle();
+        }
+    });
+    assert_eq!(stats.count_total, 0, "{stats:?}");
 }

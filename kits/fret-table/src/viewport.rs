@@ -101,6 +101,11 @@ pub struct TableWindowBuffers {
 }
 
 impl TableWindowBuffers {
+    /// Borrows the last assembled window, if one has been projected into this storage.
+    pub fn current(&self) -> Option<&TableWindow> {
+        self.window.as_ref()
+    }
+
     pub(crate) fn update(
         &mut self,
         assemble: impl FnOnce(Option<TableWindow>) -> TableWindow,
@@ -241,21 +246,27 @@ pub struct VisibleRowRef<'a> {
 }
 
 impl<'a> VisibleRowRef<'a> {
+    /// Borrows the projected record or group header.
     pub fn row(self) -> &'a crate::TableRow {
         self.row
     }
+    /// Returns the zero-based position in the full projected body.
     pub fn index(self) -> usize {
         self.index
     }
+    /// Returns the top edge relative to the body viewport.
     pub fn y(self) -> f64 {
         self.y
     }
+    /// Returns the resolved height in logical pixels.
     pub fn height(self) -> f64 {
         self.height
     }
+    /// Whether this band is held at the top during scrolling.
     pub fn sticky(self) -> bool {
         self.sticky
     }
+    /// Whether the band intersects the visible body after clipping.
     pub fn visible(self) -> bool {
         self.visible
     }

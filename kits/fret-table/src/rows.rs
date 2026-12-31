@@ -15,12 +15,16 @@ use crate::{
 /// A record in source order. Parent keys refer to other records in the same dataset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
+    /// Unique identity of this record within the dataset.
     pub key: RowKey,
+    /// Parent record, or `None` for a root.
     pub parent: Option<RowKey>,
+    /// Sparse field values indexed by column key.
     pub cells: BTreeMap<ColumnKey, UiValue>,
 }
 
 impl Row {
+    /// Creates a root record with no field values.
     pub fn new(key: impl Into<RowKey>) -> Self {
         Self {
             key: key.into(),
@@ -29,27 +33,34 @@ impl Row {
         }
     }
 
+    /// Borrows a field value, distinguishing missing fields from explicit nulls.
     pub fn cell(&self, column: &str) -> Option<&UiValue> {
         self.cells.get(column)
     }
 }
 
+/// Ordering of comparable values within a sort key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortDirection {
+    /// Smaller values precede larger values.
     Ascending,
+    /// Larger values precede smaller values.
     Descending,
 }
 
 /// Earlier entries have higher priority. Ties preserve source order among siblings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SortColumn {
+    /// Field whose values break ties from earlier sort keys.
     pub column: ColumnKey,
+    /// Ordering to apply to comparable field values.
     pub direction: SortDirection,
 }
 
 /// Stable group identity. Values supported by Fret's selector keys use `Key`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GroupValue {
+    /// Canonical selector value for this group.
     Key(ValueKey),
     /// IEEE 754 bits for finite floats that do not fit an integer selector key.
     Float(u64),
@@ -70,9 +81,13 @@ impl GroupValue {
 /// A synthetic group header has a separate identity from every application row.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TableRowKey {
+    /// Application record identified by its source key.
     Data(RowKey),
+    /// Synthetic header for one distinct grouping value.
     Group {
+        /// Field used to group the records.
         column: ColumnKey,
+        /// Canonical value shared by the group members.
         value: GroupValue,
     },
 }
@@ -80,9 +95,13 @@ pub enum TableRowKey {
 /// A row in the filtered, sorted, and expanded order before virtualization.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableRow {
+    /// Stable identity of the projected band.
     pub key: TableRowKey,
+    /// Nesting level, starting at zero and including synthetic ancestors.
     pub depth: usize,
+    /// Whether the projection retains any children of this row.
     pub has_children: bool,
+    /// Whether retained children are exposed by this row.
     pub expanded: bool,
 }
 
@@ -115,10 +134,12 @@ impl crate::Table {
 /// Converts the prepared view to the borrowed slice exposed by the Fret API and returns the data-row count.
 pub(crate) fn bind_rows(
     rows: &mut Vec<TableRow>,
+    group_ranks: &mut Vec<usize>,
     source: &RowSource<'_>,
     view: &PreparedView,
 ) -> usize {
     let mut data_count = 0;
+    group_ranks.clear();
     rows.clear();
     rows.reserve(view.row_count() as usize);
     let lease = view
@@ -137,7 +158,10 @@ pub(crate) fn bind_rows(
                     .key
                     .clone(),
             ),
-            DisplayKey::Group(id) => group_key(source, view, id),
+            DisplayKey::Group(id) => {
+                group_ranks.push(rows.len());
+                group_key(source, view, id)
+            }
             _ => unreachable!("local table has no summary rows or gaps"),
         };
         data_count += usize::from(matches!(key, TableRowKey::Data(_)));

@@ -196,7 +196,12 @@ pub(super) fn media(
     }
 }
 
-pub(super) fn details(out: &mut DrawList, s: &TimelineViewSnapshot, style: DopesheetStyle) {
+pub(super) fn details(
+    out: &mut DrawList,
+    s: &TimelineViewSnapshot,
+    style: DopesheetStyle,
+    gpu: DopesheetGpuConfig,
+) {
     for c in &s.clips {
         let r = body(c, style);
         if !valid(r) {
@@ -224,7 +229,7 @@ pub(super) fn details(out: &mut DrawList, s: &TimelineViewSnapshot, style: Dopes
                 for i in 0..3 {
                     let x = seg.x0 + 9.0 + i as f32 * 5.0;
                     if x + 5.0 <= seg.x1 {
-                        line(out, [x, y], [x + dx, y - 6.0], style.warp_badge, 2.0);
+                        gpu.line(out, [x, y], [x + dx, y - 6.0], style.warp_badge, 2.0);
                     }
                 }
             }
@@ -251,8 +256,8 @@ pub(super) fn details(out: &mut DrawList, s: &TimelineViewSnapshot, style: Dopes
             Rect::new(a, top, b - a, bottom - top),
             faded(style.crossfade, 0.18),
         );
-        line(out, [a, top], [b, bottom], style.crossfade, 1.5);
-        line(out, [a, bottom], [b, top], style.crossfade, 1.5);
+        gpu.line(out, [a, top], [b, bottom], style.crossfade, 1.5);
+        gpu.line(out, [a, bottom], [b, top], style.crossfade, 1.5);
     }
 }
 

@@ -1,0 +1,85 @@
+@fret(1)
+import { AppTokens, dark, high_contrast, light } from "@fret_ui/app"
+import { Icons } from "@fret_ui/icons"
+
+extern readonly palette: String = "studio.theme"
+extern readonly title: String = "studio.title"
+extern readonly hint: String = "studio.hint"
+extern readonly facet: String = "studio.facet"
+extern readonly summary: String = "studio.summary"
+extern readonly selection: String = "studio.selection"
+
+action filter(String) = "studio.filter"
+
+skin FacetSkin(active: Bool) {
+    h: clamp(28dp, .fit, 48dp)
+    pad_x: 10dp
+    pad_y: 4dp
+    radius: $AppTokens.radius.md
+    font_size: $AppTokens.font.size_xs
+    font_weight: 500
+    color: active ? $AppTokens.text.on_accent : $AppTokens.text.secondary
+    bg: active ? $AppTokens.accent.primary : .transparent
+    when .pressed {
+        bg: $AppTokens.surface.pressed
+        color: $AppTokens.text.primary
+    } else when .hover && !.selected {
+        bg: $AppTokens.surface.hover
+        color: $AppTokens.text.primary
+    }
+    when .focus_visible { outline: { width: 2px, offset: 1px, color: $AppTokens.border.focus } }
+}
+
+component Facet(label: String) wraps headless::Button {
+    row(
+        skin: FacetSkin(active: facet == label),
+        selected: facet == label,
+        a11y_label: label,
+        align_y: .center,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
+        on press => emit filter(label)
+        text(label)
+    }
+}
+
+export component Workbench() {
+    col(w: 100vw, h: 100vh, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body)
+        @theme(apply: palette == "light" ? light : palette == "high-contrast" ? high_contrast : dark) {
+        row(
+            w: 100%,
+            pad_x: 20dp,
+            pad_y: 16dp,
+            gap: 12dp,
+            align_y: .center,
+            border_bottom: { width: 1px, color: $AppTokens.border.default },
+        ) {
+            icon($Icons.layers, size: 24dp, color: $AppTokens.status.info_ink)
+            col(w: 1fr, gap: 3dp) {
+                text(title, role: .heading, font_size: $AppTokens.font.size_xl, font_weight: 600, color: $AppTokens.text.primary, truncate: true)
+                text(hint, font_size: $AppTokens.font.size_xs, color: $AppTokens.text.secondary, truncate: true)
+            }
+            if facet != "" && $view.w > 720dp {
+                row(align_y: .center, gap: 3dp, pad: 3dp, radius: $AppTokens.radius.lg, bg: $AppTokens.surface.raised) {
+                    Facet(label: "All")
+                    Facet(label: "Ready")
+                    Facet(label: "Review")
+                    Facet(label: "Draft")
+                    Facet(label: "Blocked")
+                }
+            }
+        }
+        frame &canvas(focusable: true, w: 100%, h: 1fr, direction: .ltr, overflow: .clip, bg: $AppTokens.surface.raised, a11y_label: title)
+        row(
+            w: 100%,
+            pad_x: 18dp,
+            pad_y: 11dp,
+            align_y: .center,
+            gap: 12dp,
+            border_top: { width: 1px, color: $AppTokens.border.default },
+            font_size: $AppTokens.font.size_xs,
+        ) {
+            text(summary, w: 1fr, color: $AppTokens.text.secondary, truncate: true)
+            text(selection, font_weight: 600, color: $AppTokens.status.info_ink)
+        }
+    }
+}

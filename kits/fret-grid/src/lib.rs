@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
+#![deny(missing_debug_implementations)]
 //! Headless grid geometry, keyed inventory, and retained nodes for `.fret` skins.
 
 mod axis;
@@ -29,77 +31,109 @@ pub use fret_core::SelectionCore;
 pub use interaction::GRID_ITEM_DRAG;
 pub use mount::{DATA_GRID_TAG, GridMounts};
 
+/// Errors from validating grid data, computing geometry or synchronizing retained nodes.
 #[derive(Debug, Error)]
 pub enum GridError {
+    /// A band has invalid dimensions or the resulting extent cannot be represented.
     #[error("grid bands require positive finite sizes and a finite total extent")]
     InvalidSize,
+    /// A viewport dimension is negative or non-finite.
     #[error("viewport dimensions must be finite and nonnegative")]
     InvalidViewport,
+    /// A band or cell falls outside the matrix.
     #[error("grid band or cell is out of bounds")]
     OutOfBounds,
+    /// The requested operation is incompatible with the layout or its current contents.
     #[error("the operation is incompatible with the current grid layout or its items")]
     LayoutMismatch,
+    /// An insertion would overwrite an existing matrix item.
     #[error("the matrix cell is already occupied")]
     OccupiedCell,
+    /// Two items share the supplied identity.
     #[error("duplicate grid item key {0:?}")]
     DuplicateItem(RowKey),
+    /// Two responsive sections share the supplied category identity.
     #[error("duplicate category key {0:?}")]
     DuplicateCategory(RowKey),
+    /// A required property is missing or the named property has an invalid value.
     #[error("invalid or missing data_grid property `{0}`")]
     InvalidProp(&'static str),
+    /// The underlying UI tree rejected a node operation.
     #[error(transparent)]
     Tree(#[from] fret_core::TreeError),
 }
 
+/// Zero-based grid coordinates ordered by row, then column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Cell {
+    /// Vertical band index, including any responsive header rows.
     pub row: usize,
+    /// Horizontal band index.
     pub column: usize,
 }
 
 impl Cell {
+    /// Creates a cell from its row and column indices.
     pub const fn new(row: usize, column: usize) -> Self {
         Self { row, column }
     }
 }
 
+/// A selectable item whose identity survives reflow and reordering.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GridItem {
+    /// Unique item identity within the grid.
     pub key: RowKey,
+    /// Host data available to the skin and drag payload mapper.
     pub value: UiValue,
 }
 
+/// Header metadata for a responsive section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GridCategory {
+    /// Unique header identity within the grid, separate from item identities.
     pub key: RowKey,
+    /// Display text for the header.
     pub label: String,
 }
 
 /// A row-major run of responsive tiles, optionally preceded by a full-width header.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct GridSection {
+    /// Optional header for this section.
     pub category: Option<GridCategory>,
+    /// Tiles in presentation order.
     pub items: Vec<GridItem>,
 }
 
+/// Band sizing and placement rules in logical pixels.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GridLayout {
+    /// Wraps each section into as many whole tiles as the viewport can fit.
     Responsive {
+        /// Width of a single tile.
         tile_width: f64,
+        /// Height of an item row.
         tile_height: f64,
+        /// Height of each full-width category header.
         header_height: f64,
     },
+    /// Places items at explicit cells in a sparse, independently sized matrix.
     Matrix {
+        /// Heights from the first row to the last.
         row_heights: Vec<f64>,
+        /// Widths from the first column to the last.
         column_widths: Vec<f64>,
     },
 }
 
+/// Virtualization and scroll behavior for a grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GridOptions {
     /// Number of extra bands at each end of each visible range.
     pub overscan: usize,
+    /// Whether responsive category headers remain at the top while scrolling.
     pub sticky_headers: bool,
     /// Scroll anchoring for `[columns, rows]`.
     pub anchors: [ScrollAnchor; 2],
@@ -141,40 +175,60 @@ impl Default for GridOptions {
 /// Retained slot identity, independent of the viewport and the item's current cell.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GridSlot {
+    /// A populated tile identified by its item key.
     Item(RowKey),
+    /// An unoccupied matrix cell that can accept a drop.
     Empty(Cell),
+    /// A responsive header identified by its category key.
     Header(RowKey),
 }
 
 /// Viewport-relative logical pixels. Geometry stays in f64 until written to a `UiTree`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GridRect {
+    /// Left edge relative to the viewport origin.
     pub x: f64,
+    /// Top edge relative to the viewport origin.
     pub y: f64,
+    /// Horizontal extent in logical pixels.
     pub width: f64,
+    /// Vertical extent in logical pixels.
     pub height: f64,
 }
 
+/// A planned slot and its current placement.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GridTile {
+    /// Logical identity used to reuse the retained node.
     pub slot: GridSlot,
+    /// Location in the current layout.
     pub cell: Cell,
+    /// Viewport-relative bounds after scrolling and sticky positioning.
     pub rect: GridRect,
 }
 
+/// The visible and overscanned bands and the slots to realize for one viewport.
 #[derive(Debug, Default, PartialEq)]
 pub struct GridPlan {
+    /// Rows intersecting the viewport before overscan.
     pub visible_rows: Range<usize>,
+    /// Columns intersecting the viewport before overscan.
     pub visible_columns: Range<usize>,
+    /// Row window including overscan, excluding separate pins.
     pub rows: Range<usize>,
+    /// Column window including overscan, excluding separate pins.
     pub columns: Range<usize>,
+    /// Full content width and height in logical pixels.
     pub content_size: [f64; 2],
+    /// Horizontal and vertical offsets used to compute this plan.
     pub scroll_offset: [f64; 2],
     /// The sticky header is the last tile, above grid cells but below skin overlays.
     pub sticky: Option<RowKey>,
+    /// Slots to present, including pinned cells and any sticky header.
     pub tiles: Vec<GridTile>,
 }
 
+/// A virtual grid with keyed data, selection, scrolling and a reusable node pool.
 #[derive(Debug)]
 pub struct Grid {
     geometry: Geometry,
@@ -235,6 +289,7 @@ impl Data {
 }
 
 impl Grid {
+    /// Validates the layout and creates an empty grid with a zero-sized viewport.
     pub fn new(layout: GridLayout) -> Result<Self, GridError> {
         let data = Data::empty(matches!(layout, GridLayout::Responsive { .. }));
         let geometry = Geometry::new(layout, 0.0, data.sections().unwrap_or_default())?;
@@ -339,10 +394,12 @@ impl Grid {
         Ok(())
     }
 
+    /// Replaces the virtualization and scroll options for subsequent grid operations.
     pub fn set_options(&mut self, options: GridOptions) {
         self.options = options;
     }
 
+    /// Returns the current virtualization and scroll options.
     pub fn options(&self) -> GridOptions {
         self.options
     }
@@ -379,14 +436,17 @@ impl Grid {
         self.geometry.axes[0].len()
     }
 
+    /// Returns the number of rows, including responsive headers or empty matrix bands.
     pub fn row_count(&self) -> usize {
         self.geometry.axes[1].len()
     }
 
+    /// Borrows the ordered responsive sections, or returns `None` for a matrix.
     pub fn sections(&self) -> Option<&[GridSection]> {
         self.data.sections()
     }
 
+    /// Looks up a responsive header by category key.
     pub fn category(&self, key: &RowKey) -> Option<&GridCategory> {
         let Data::Flow {
             sections,
@@ -407,6 +467,7 @@ impl Grid {
         let mut locations = HashMap::new();
         let mut categories = HashMap::new();
         let mut stale_eligibility = Vec::new();
+        let mut unselectable = 0;
         let generation = self.item_generation + 1;
         for (section, contents) in sections.iter().enumerate() {
             if let Some(category) = &contents.category
@@ -417,17 +478,17 @@ impl Grid {
             for (index, item) in contents.items.iter().enumerate() {
                 let existing = self.locations.get(&item.key);
                 if let Some(old) = existing
-                    && self
-                        .slots
-                        .cached_eligibility
-                        .get(&item.key, old.generation)
-                        .is_some()
-                    && self
+                    && let Some((flags, _)) =
+                        self.slots.cached_eligibility.get(&item.key, old.generation)
+                {
+                    unselectable += usize::from(!flags.is_selectable());
+                    if self
                         .item(&item.key)
                         .is_some_and(|prev| prev.value != item.value)
-                    && self.node(&GridSlot::Item(item.key.clone())).is_none()
-                {
-                    stale_eligibility.push(item.key.clone());
+                        && self.node(&GridSlot::Item(item.key.clone())).is_none()
+                    {
+                        stale_eligibility.push(item.key.clone());
+                    }
                 }
                 let location = ItemLocation {
                     place: Place::Flow { section, index },
@@ -444,6 +505,12 @@ impl Grid {
             self.viewport[0],
             section_sizes(&sections),
         )?;
+        // A slot may leave the viewport before the content refresh binds it.
+        // Even uncached slots can have pending changes from their old content.
+        self.invalidate_changed_residents(&sections, &locations);
+        self.slots
+            .cached_eligibility
+            .retain_current(&locations, unselectable);
         for key in &stale_eligibility {
             self.evict_offscreen_eligibility(key);
         }
@@ -513,12 +580,14 @@ impl Grid {
         };
         let key = cells.get(&cell)?.key.clone();
         self.prepare_selection_removal(|candidate| candidate == &key);
+        self.evict_offscreen_eligibility(&key);
         let (item, _) = self.take_item(Place::Matrix(cell))?;
         self.order_revision = self.order_revision.wrapping_add(1);
         self.prune_focus();
         Some(item)
     }
 
+    /// Looks up an item by identity, including items outside the viewport.
     pub fn item(&self, key: &RowKey) -> Option<&GridItem> {
         match (&self.data, self.locations.get(key)?.place) {
             (Data::Flow { sections, .. }, Place::Flow { section, index }) => {
@@ -529,6 +598,7 @@ impl Grid {
         }
     }
 
+    /// Returns the item occupying a cell, if any. Header rows contain no items.
     pub fn item_at(&self, cell: Cell) -> Option<&GridItem> {
         match &self.data {
             Data::Flow { sections, .. } => match self.geometry.band(sections, cell.row)? {
@@ -539,6 +609,7 @@ impl Grid {
         }
     }
 
+    /// Resolves an item key to its current cell after reflow or reordering.
     pub fn cell_of(&self, key: &RowKey) -> Option<Cell> {
         self.geometry
             .cell_of(&self.data, self.locations.get(key)?.place)
@@ -571,15 +642,18 @@ impl Grid {
         Ok(())
     }
 
+    /// Returns the full content width and height in logical pixels.
     pub fn content_size(&self) -> [f64; 2] {
         self.geometry.axes.each_ref().map(Axis::total)
     }
 
+    /// Scrolls to `[x, y]` in logical pixels, clamped to the available extent.
     pub fn scroll_to(&mut self, offset: [f64; 2]) {
         let limits = self.scroll_limits();
         self.scroll = std::array::from_fn(|i| offset[i].max(0.0).min(limits[i]));
     }
 
+    /// Returns the current horizontal and vertical scroll offsets in logical pixels.
     pub fn scroll_offset(&self) -> [f64; 2] {
         self.scroll
     }
