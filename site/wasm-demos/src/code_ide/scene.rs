@@ -123,7 +123,7 @@ pub const PROPOSALS: [Proposal; 4] = [
     },
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     Ghost,
     Code,
@@ -271,6 +271,16 @@ impl Stream {
     }
     pub fn state(&self, id: AiHunkId) -> Option<HunkState> {
         self.session.hunk(id).map(AiHunk::state)
+    }
+    /// Presentation can follow edits even after the acceptance anchor is invalid.
+    pub fn display_lines(
+        &self,
+        id: AiHunkId,
+        rope: &Rope,
+    ) -> Option<std::ops::RangeInclusive<usize>> {
+        let range = self.session.hunk(id)?.display_anchor()?;
+        let last = range.end.saturating_sub(1).max(range.start);
+        Some(rope.byte_to_line(range.start)..=rope.byte_to_line(last))
     }
     pub fn unresolved(&self) -> impl Iterator<Item = AiHunkId> + '_ {
         self.session
@@ -485,63 +495,32 @@ impl Review {
 #[derive(Default)]
 pub struct Find {
     pub query: String,
-    pub invalid: bool,
-    pub worker: Option<SearchStepper>,
-    pub outcome: Option<ScanOutcome>,
-    pub active: Option<usize>,
-    revision: u64,
 }
 impl Find {
-    pub fn start(&mut self, view: &mut EditorView) {
-        self.revision = view.revision();
-        self.active = None;
-        self.worker = None;
-        self.invalid = false;
-        view.search_mut().clear();
-        if !self.query.is_empty() {
-            let query = SearchQuery::regex(&self.query, SearchOptions::default());
-            self.invalid = view.set_search_query(query.clone()).is_err();
-            if !self.invalid {
-                self.worker = SearchStepper::new(view.rope(), query).ok();
-            }
-        }
-        self.outcome = None;
-    }
-    pub fn searching(&self) -> bool {
-        self.worker.is_some() && self.outcome.is_none()
-    }
-    pub fn step(&mut self, view: &mut EditorView) {
-        if self.revision != view.revision() {
-            self.start(view);
-        }
-        if self.outcome.is_none()
-            && let Some(worker) = &mut self.worker
-            && let StepResult::Done(outcome) = worker.step(StepBudget::new(384, 24 * 1024, 120_000))
-        {
-            self.outcome = Some(outcome);
+    pub fn start(&self, view: &mut EditorView) {
+        let query = SearchQuery::regex(&self.query, SearchOptions::default());
+        if view.set_search_query(query).is_ok() {
+            view.schedule_search();
         }
     }
-    pub fn hits(&self) -> &[SearchMatch] {
-        self.worker.as_ref().map_or(&[], SearchStepper::matches)
-    }
-    pub fn jump(&mut self, view: &mut EditorView, cache: &mut TextLayoutCache, prev: bool) {
-        let n = self.hits().len();
-        if n == 0 || view.revision() != self.revision {
-            return;
+    pub fn jump(&self, view: &mut EditorView, cache: &mut TextLayoutCache, prev: bool) -> bool {
+        let search = view.search();
+        let n = search.total_indexed_count();
+        if n == 0 || !view.attachment().is_current() {
+            return false;
         }
-        let i = match self.active {
+        let i = match search.active_match_index() {
             None if prev => n - 1,
             None => 0,
-            Some(i) if prev => (i + n - 1) % n,
-            Some(i) => (i + 1) % n,
+            Some(i) => cycle(i, n, prev),
         };
-        self.active = Some(i);
-        let m = self.hits()[i];
+        let m = search.indexed_matches()[i];
         reveal_line(view, view.rope().byte_to_line(m.start));
         reveal_line(view, view.rope().byte_to_line(m.end));
         view.set_selection(SelectionSet::single(SelectionRange::new(m.start, m.end)));
         view.search_mut().set_active_match(Some(m));
         view.ensure_primary_caret_visible(cache);
+        true
     }
 }
 
@@ -641,8 +620,9 @@ impl Scene {
         if self.mode == Mode::Ghost {
             let rope = self.ai.view.rope();
             let selected = self.stream.unresolved().find(|&id| {
-                let range = self.stream.session.hunk(id).unwrap().anchor_range();
-                (rope.byte_to_line(range.start)..=rope.byte_to_line(range.end)).contains(&line)
+                self.stream
+                    .display_lines(id, rope)
+                    .is_some_and(|lines| lines.contains(&line))
             });
             if selected.is_some() {
                 self.stream.selected = selected;
@@ -686,11 +666,12 @@ impl Scene {
         }
     }
     pub fn select_proposal(&mut self, id: AiHunkId) {
-        if let Some(h) = self.stream.session.hunk(id)
-            && self.stream.unresolved().any(|key| key == id)
-        {
+        if self.stream.unresolved().any(|key| key == id) {
             self.stream.selected = Some(id);
-            let line = self.ai.view.rope().byte_to_line(h.anchor_range().start);
+            let Some(lines) = self.stream.display_lines(id, self.ai.view.rope()) else {
+                return;
+            };
+            let line = *lines.start();
             reveal_line(&mut self.ai.view, line);
             self.ai.view.scroll_line_to_viewport_y(line, 80.);
         }

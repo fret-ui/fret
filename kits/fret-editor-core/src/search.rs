@@ -613,6 +613,7 @@ pub struct SearchSession {
     indexed_matches: Vec<SearchMatch>,
     max_indexed_matches: usize,
     scan_cursor_line: usize,
+    cooperative: Option<Box<ScanCursor>>,
     index_key: Option<ScanKey>,
     index_outcome: ScanOutcome,
     index_regex: RegexScratch,
@@ -656,6 +657,7 @@ impl SearchSession {
             indexed_matches: Vec::new(),
             max_indexed_matches: DEFAULT_MAX_INDEXED_MATCHES,
             scan_cursor_line: 0,
+            cooperative: None,
             index_key: None,
             index_outcome: ScanOutcome::Complete,
             index_regex: RegexScratch::new(),
@@ -699,6 +701,8 @@ impl SearchSession {
             self.max_indexed_matches = max_matches;
             self.index_key = None;
             self.indexed_matches.clear();
+            self.cooperative = None;
+            self.window_key = None;
             self.scan_complete = !self.is_active();
             self.scan_truncated = false;
         }
@@ -786,6 +790,7 @@ impl SearchSession {
         self.window_truncated = false;
         self.indexed_matches.clear();
         self.scan_cursor_line = 0;
+        self.cooperative = None;
         self.index_key = None;
         self.scan_complete = false;
         self.scan_truncated = false;
@@ -870,7 +875,7 @@ impl SearchSession {
         self.active_rope = active.map(|_| rope.clone());
     }
 
-    /// Document-wide matches accumulated so far by [`Self::scan_document_incremental`].
+    /// Finalized document-wide matches from incremental or cooperative indexing.
     #[inline]
     #[must_use]
     pub fn indexed_matches(&self) -> &[SearchMatch] {
@@ -970,11 +975,7 @@ impl SearchSession {
         self.window_ranges.clear();
         self.window_ranges.extend(ranges.clone());
         self.window_matches.clear();
-        let indexed = self.complete_index_for(rope)
-            && self
-                .compiled_regex
-                .as_deref()
-                .is_some_and(LinearRegex::can_match_newline);
+        let indexed = self.use_index_for(rope);
         let mut remaining = self.step_budget;
         for Range { start, end } in ranges {
             self.literal_scratch.continuation = None;
@@ -993,6 +994,11 @@ impl SearchSession {
                 for &m in &self.indexed_matches[first..] {
                     if m.start > end || (m.start == end && !final_range) {
                         break;
+                    }
+                    // Literal windows only accept fully contained matches. Multiline
+                    // regex windows also project matches crossing either edge.
+                    if self.compiled_regex.is_none() && (m.start < start || m.end > end) {
+                        continue;
                     }
                     if !visit(m) {
                         self.last_outcome = ScanOutcome::Stopped;
@@ -1024,8 +1030,55 @@ impl SearchSession {
                 break;
             }
         }
+        if self.cooperative.is_some() && self.last_outcome.is_complete() {
+            self.last_outcome = self.index_outcome;
+        }
         self.window_outcome = self.last_outcome;
         self.window_truncated = !self.window_outcome.is_complete();
+    }
+
+    /// Whether viewport and navigation requests are served exclusively by cooperative results.
+    pub fn is_cooperative(&self) -> bool {
+        self.cooperative.is_some()
+    }
+
+    /// Advance the current query on this snapshot. While indexing (including at a
+    /// limit), window and navigation requests only read finalized matches. A zero
+    /// budget binds the snapshot without doing any synchronous matching.
+    pub fn step_index(&mut self, rope: &Rope, revision: u64, budget: crate::StepBudget) -> bool {
+        if !self.is_active() {
+            return true;
+        }
+        self.bind_snapshot(rope, Some(revision));
+        if self.cooperative.is_none() {
+            self.index_key = Some(ScanKey::new(
+                rope,
+                revision,
+                self.query_gen,
+                self.max_indexed_matches,
+            ));
+            self.cooperative = Some(Box::new(ScanCursor::new(rope, self)));
+            self.window_key = None;
+            self.window_matches.clear();
+            self.scan_complete = false;
+        }
+        if !self.scan_complete {
+            let mut cursor = self.cooperative.take().unwrap();
+            let old_len = self.indexed_matches.len();
+            let result = cursor.step(self, budget);
+            self.cooperative = Some(cursor);
+            self.index_outcome = match result {
+                crate::StepResult::Done(outcome) => outcome,
+                crate::StepResult::Yielded { .. } => ScanOutcome::Stopped,
+            };
+            self.scan_complete = matches!(result, crate::StepResult::Done(_));
+            self.scan_truncated = self.scan_complete && !self.index_outcome.is_complete();
+            if self.scan_complete || old_len != self.indexed_matches.len() {
+                self.window_key = None;
+            }
+        }
+        self.last_outcome = self.index_outcome;
+        self.scan_complete
     }
 
     /// Advances the document index by up to `line_budget` lines. Returns `true` when no
@@ -1042,6 +1095,13 @@ impl SearchSession {
             return true;
         }
         self.bind_snapshot(rope, Some(revision));
+        if self.cooperative.is_some() {
+            return self.step_index(
+                rope,
+                revision,
+                crate::StepBudget::new(line_budget.max(1), usize::MAX, usize::MAX),
+            );
+        }
         let cap = self.max_indexed_matches;
         let key = ScanKey::new(rope, revision, self.query_gen, cap);
         if !self.index_key.as_ref().is_some_and(|k| k.matches(&key)) {
@@ -1096,7 +1156,7 @@ impl SearchSession {
                 ScanOutcome::BudgetExceeded | ScanOutcome::Cancelled
             );
         self.scan_complete = pause.is_none() || self.scan_truncated;
-        if self.scan_complete && !self.scan_truncated && self.window_truncated {
+        if self.scan_complete && !self.scan_truncated {
             self.window_key = None;
         }
         self.index_outcome = if self.scan_complete {
@@ -1118,10 +1178,8 @@ impl SearchSession {
         self.navigate(rope, from_byte, true)
     }
 
-    fn complete_index_for(&self, rope: &Rope) -> bool {
-        self.scan_complete
-            && !self.scan_truncated
-            && self.index_outcome.is_complete()
+    fn use_index_for(&self, rope: &Rope) -> bool {
+        (self.cooperative.is_some() || (self.scan_complete && self.index_outcome.is_complete()))
             && self
                 .index_key
                 .as_ref()
@@ -1144,7 +1202,7 @@ impl SearchSession {
         skip_empty: bool,
     ) -> Option<SearchMatch> {
         self.literal_scratch.continuation = None;
-        if self.complete_index_for(rope) {
+        if self.use_index_for(rope) {
             let hits = &self.indexed_matches;
             let result = if backwards {
                 let i = hits.partition_point(|m| {
@@ -1158,7 +1216,7 @@ impl SearchSession {
                 hits.get(i).or(hits.first())
             }
             .copied();
-            self.last_outcome = ScanOutcome::Complete;
+            self.last_outcome = self.index_outcome;
             self.set_active_match_for_rope(rope, result);
             return result;
         }
@@ -1491,7 +1549,7 @@ impl SearchSession {
 // A scalar-sized chunk bounds next_boundary even on an unbounded combining
 // run. The cursor carries regional-indicator parity. GB9c and GB11 are the
 // two rules that can additionally request arbitrarily distant pre-context.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct LiteralBoundaries {
     cursor: GraphemeCursor,
     context: GraphemeContext,
@@ -1583,8 +1641,13 @@ impl LiteralBoundaries {
 /// KMP ring survive each yield, including tentative matches spanning lines.
 #[derive(Debug)]
 pub struct SearchStepper {
-    rope: Rope,
+    cursor: ScanCursor,
     session: SearchSession,
+}
+
+#[derive(Debug, Clone)]
+struct ScanCursor {
+    rope: Rope,
     offset: usize,
     boundaries: LiteralBoundaries,
     scalar_credit: usize,
@@ -1606,24 +1669,9 @@ impl SearchStepper {
     pub fn with_compiled(rope: &Rope, compiled: CompiledSearchQuery) -> Self {
         let mut session = SearchSession::new();
         session.bind_program(compiled);
-        if let Some(regex) = &session.compiled_regex {
-            regex.begin(
-                &mut session.index_regex,
-                0..rope.len_bytes(),
-                session.step_budget,
-            );
-        }
         Self {
-            rope: rope.clone(),
+            cursor: ScanCursor::new(rope, &mut session),
             session,
-            offset: 0,
-            boundaries: LiteralBoundaries::new(rope.len_bytes()),
-            scalar_credit: 0,
-            folded_offset: 0,
-            retry: false,
-            high_water: 0,
-            used: crate::StepBudget::new(0, 0, 0),
-            done: None,
         }
     }
     /// Change the match cap, restarting the scan if needed.
@@ -1641,41 +1689,19 @@ impl SearchStepper {
         }
     }
     fn restart(&mut self) {
-        self.done = None;
-        self.offset = 0;
-        self.boundaries = LiteralBoundaries::new(self.rope.len_bytes());
-        self.scalar_credit = 0;
-        self.folded_offset = 0;
-        self.retry = false;
-        self.high_water = 0;
-        self.session.indexed_matches.clear();
-        self.session.index_literal.continuation = None;
-        if let Some(regex) = &self.session.compiled_regex {
-            regex.begin(
-                &mut self.session.index_regex,
-                0..self.rope.len_bytes(),
-                self.session.step_budget,
-            );
-        }
+        self.cursor = ScanCursor::new(&self.cursor.rope, &mut self.session);
     }
     pub(crate) fn finished(&self) -> bool {
-        self.done.is_some()
+        self.cursor.done.is_some()
     }
     pub(crate) fn rebind(&mut self, rope: &Rope) {
-        self.rope = rope.clone();
-        self.restart();
+        self.cursor = ScanCursor::new(rope, &mut self.session);
     }
     pub(crate) fn scanned_bytes(&self) -> usize {
-        self.high_water
+        self.cursor.high_water
     }
     pub(crate) fn processed_lines(&self) -> usize {
-        // A capped scan may have admitted a separator as lookahead. Only a
-        // completed enumeration owns the final (possibly empty) line.
-        if self.done.is_some_and(|outcome| outcome.is_complete()) {
-            self.rope.line_count()
-        } else {
-            self.rope.byte_to_line(self.high_water)
-        }
+        self.cursor.processed_lines()
     }
     pub(crate) fn take_matches(&mut self) -> Vec<SearchMatch> {
         std::mem::take(&mut self.session.indexed_matches)
@@ -1686,10 +1712,51 @@ impl SearchStepper {
     }
     /// Logical line breaks, input bytes and dispatches charged by the last call.
     pub fn last_work(&self) -> crate::StepBudget {
-        self.used
+        self.cursor.used
     }
     /// Advances through at most one cooperative slice.
     pub fn step(&mut self, budget: crate::StepBudget) -> crate::StepResult<ScanOutcome> {
+        self.cursor.step(&mut self.session, budget)
+    }
+}
+
+impl ScanCursor {
+    fn new(rope: &Rope, session: &mut SearchSession) -> Self {
+        session.indexed_matches.clear();
+        session.index_literal.continuation = None;
+        if let Some(regex) = &session.compiled_regex {
+            regex.begin(
+                &mut session.index_regex,
+                0..rope.len_bytes(),
+                session.step_budget,
+            );
+        }
+        Self {
+            rope: rope.clone(),
+            offset: 0,
+            boundaries: LiteralBoundaries::new(rope.len_bytes()),
+            scalar_credit: 0,
+            folded_offset: 0,
+            retry: false,
+            high_water: 0,
+            used: crate::StepBudget::new(0, 0, 0),
+            done: None,
+        }
+    }
+    fn processed_lines(&self) -> usize {
+        // A capped scan may have admitted a separator as lookahead. Only a
+        // completed enumeration owns the final (possibly empty) line.
+        if self.done.is_some_and(|outcome| outcome.is_complete()) {
+            self.rope.line_count()
+        } else {
+            self.rope.byte_to_line(self.high_water)
+        }
+    }
+    fn step(
+        &mut self,
+        s: &mut SearchSession,
+        budget: crate::StepBudget,
+    ) -> crate::StepResult<ScanOutcome> {
         use crate::StepResult;
         self.used = crate::StepBudget::new(0, 0, 0);
         if let Some(done) = self.done {
@@ -1698,7 +1765,6 @@ impl SearchStepper {
         let rope = &self.rope;
         let total_lines = rope.line_count();
         if !budget.paused() {
-            let s = &mut self.session;
             let mut capped = false;
             let mut visit = |m| {
                 capped = !push_match(&mut s.indexed_matches, s.max_indexed_matches, m);
@@ -1894,4 +1960,52 @@ fn streamed_boundaries_match_contiguous_unicode_rules() {
         );
     }
     assert!(stream.end && expected.next().is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn cooperative_windows_and_navigation_never_replay_the_regex_prefix() {
+    use crate::{StepBudget, rope::LEAF_LOOKUPS};
+    let rope = Rope::from_text(&"fn f() {\n    x();\n}\n".repeat(2200));
+    let mut session = SearchSession::new();
+    session
+        .set_query(SearchQuery::regex(r"\s+", Default::default()))
+        .unwrap();
+    let slice = StepBudget::new(64, 2048, 16000);
+    assert!(!session.step_index(&rope, 1, slice));
+    session.sync_window(&rope, 1, 6500..6510);
+    assert!(session.window_matches().is_empty());
+    assert_eq!(session.regex_scratch.last_step_count(), 0);
+    while !session.step_index(&rope, 1, slice) {}
+    assert!(!session.is_scan_truncated());
+    for line in 6500..6520 {
+        let start = rope.line_start_byte(line).unwrap();
+        let end = rope.line_start_byte(line + 10).unwrap();
+        LEAF_LOOKUPS.with(|n| n.set(0));
+        session.sync_window(&rope, 1, line..line + 10);
+        let next = session.find_next(&rope, start).unwrap();
+        let prev = session.find_prev(&rope, end).unwrap();
+        assert!(LEAF_LOOKUPS.with(|n| n.get()) < 16);
+        assert_eq!(session.regex_scratch.last_step_count(), 0);
+        let hits = session.indexed_matches();
+        assert_eq!(Some(&next), hits.iter().find(|m| m.start >= start));
+        assert_eq!(Some(&prev), hits.iter().rfind(|m| m.end <= end));
+        assert!(
+            session
+                .window_matches()
+                .iter()
+                .eq(hits.iter().filter(|m| m.start < end && m.end > start))
+        );
+    }
+    assert!(!session.step_index(&rope, 2, StepBudget::new(0, 0, 0)));
+    assert!(session.indexed_matches().is_empty());
+    assert_eq!(session.active_match(), None);
+    session
+        .set_query(SearchQuery::literal("x", Default::default()))
+        .unwrap();
+    session.set_max_indexed_matches(3);
+    assert!(session.step_index(&rope, 2, StepBudget::UNLIMITED));
+    assert!(session.is_scan_truncated());
+    session.sync_window(&rope, 2, 6500..6510);
+    assert!(session.window_matches().is_empty());
 }

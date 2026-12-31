@@ -135,7 +135,7 @@ fn regex_steps_across_modules_wraps_and_recovers_after_invalid_input() {
     a.search_next(false);
     settle(&mut a);
     assert_eq!(a.snapshot().current, 1);
-    assert!(a.copy_selection().unwrap().starts_with("pub fn "));
+    assert!(a.copy_selections().unwrap().starts_with("pub fn "));
     assert!(!a.scene.code.view.search().window_matches().is_empty());
     a.search_next(true);
     settle(&mut a);
@@ -182,7 +182,8 @@ fn split_and_inline_share_revisions_and_follow_the_input_pane() {
     a.navigate(false);
     assert_eq!(a.scene.review.index, 1);
     a.navigate(true);
-    a.review(true, false).unwrap();
+    a.review_hunk(true, false, a.snapshot().review.unwrap())
+        .unwrap();
     settle(&mut a);
     let r = &a.scene.review;
     assert_ne!(r.base.view.rope(), &original);
@@ -192,7 +193,8 @@ fn split_and_inline_share_revisions_and_follow_the_input_pane() {
     settle(&mut a);
     assert_eq!(a.scene.review.count(), count - 1);
     assert!(!a.scene.review.target.view.snapshot().bands().is_empty());
-    a.review(false, false).unwrap();
+    a.review_hunk(false, false, a.snapshot().review.unwrap())
+        .unwrap();
     settle(&mut a);
     let r = &a.scene.review;
     assert_eq!(r.base.view.rope(), &accepted);
@@ -286,7 +288,8 @@ fn ghost_overlay_commits_to_target_rebases_peers_and_reject_is_history_free() {
     assert_eq!(a.scene.review.base.view.rope(), &base);
     let accepted = a.scene.ai.view.rope().clone();
     assert_ne!(accepted, original);
-    a.review(false, false).unwrap();
+    a.review_hunk(false, false, a.snapshot().review.unwrap())
+        .unwrap();
     assert_eq!(a.scene.stream.state(AiHunkId(1)), Some(HunkState::Rejected));
     assert_eq!(a.scene.ai.view.rope(), &accepted);
     a.key("Undo", false).unwrap();
@@ -316,10 +319,17 @@ fn ghost_conflict_invalidates_only_the_touched_proposal() {
     assert_eq!(state.ready, 3);
     assert!(!state.can_accept);
     let edited = a.scene.ai.view.rope().clone();
-    assert!(a.review(true, false).is_err());
-    assert!(a.review(true, true).is_err());
+    assert!(
+        a.review_hunk(true, false, a.snapshot().review.unwrap())
+            .is_err()
+    );
+    assert!(
+        a.review_hunk(true, true, a.snapshot().review.unwrap())
+            .is_err()
+    );
     assert_eq!(a.scene.ai.view.rope(), &edited);
-    a.review(false, true).unwrap();
+    a.review_hunk(false, true, a.snapshot().review.unwrap())
+        .unwrap();
     assert_eq!(a.snapshot().hunks, 0);
     a.restart_stream();
     settle(&mut a);
@@ -332,7 +342,8 @@ fn accept_all_is_one_undo_and_reject_all_stops_the_transport() {
     let mut a = mount();
     settle(&mut a);
     let original = a.scene.ai.view.rope().clone();
-    a.review(true, true).unwrap();
+    a.review_hunk(true, true, a.snapshot().review.unwrap())
+        .unwrap();
     settle(&mut a);
     assert_eq!(a.snapshot().ready, 0);
     assert_eq!(a.scene.ai.view.rope(), a.scene.review.target.view.rope());
@@ -340,7 +351,8 @@ fn accept_all_is_one_undo_and_reject_all_stops_the_transport() {
     assert_eq!(a.scene.ai.view.rope(), &original);
     a.restart_stream();
     a.paint(1440., 800., 1., 40000.).unwrap();
-    a.review(false, true).unwrap();
+    a.review_hunk(false, true, a.snapshot().review.unwrap())
+        .unwrap();
     settle(&mut a);
     assert!(!a.snapshot().streaming);
     assert_eq!(a.snapshot().hunks, 0);
@@ -443,7 +455,9 @@ fn interrupted_stream_skips_conflicts_and_finishes_other_hunks() {
     assert_eq!(app.snapshot().conflicts, 1);
     assert_eq!(app.snapshot().ready, 3);
     app.navigate(false);
-    app.review(true, false).unwrap();
+    settle(&mut app);
+    app.review_hunk(true, false, app.snapshot().review.unwrap())
+        .unwrap();
     assert_eq!(
         app.scene.stream.state(AiHunkId(1)),
         Some(HunkState::Accepted)
@@ -474,7 +488,8 @@ fn clicking_modified_code_selects_that_hunk_in_both_projections() {
     a.set_mode("diff-inline").unwrap();
     settle(&mut a);
     assert_eq!(a.snapshot().selected, 2);
-    a.review(true, false).unwrap();
+    a.review_hunk(true, false, a.snapshot().review.unwrap())
+        .unwrap();
     assert!(
         a.scene
             .review
@@ -523,4 +538,260 @@ fn minimap_scrub_and_real_gutter_press_use_scaled_geometry() {
     app.pointer_move(&[pos[0], pos[1] + 60.]);
     app.pointer_up();
     assert!(app.scene.code.view.scroll_offset().1 > y);
+}
+
+fn document(app: &mut CodeIdeWeb, text: &str) {
+    app.set_mode("code").unwrap();
+    app.key("SelectAll", false).unwrap();
+    app.paste(text).unwrap();
+}
+
+#[test]
+fn clipboard_multi_cursor_cut_is_exact_and_undoes_once() {
+    use fret_editor::SelectionRange;
+    let mut app = mount();
+    document(&mut app, "abcd abcd");
+    let v = &mut app.scene.code.view;
+    v.set_selection(SelectionSet::from_ranges(
+        [SelectionRange::new(7, 5), SelectionRange::new(0, 2)],
+        0,
+        v.rope(),
+    ));
+    assert_eq!(app.copy_selections().as_deref(), Some("ab\nab"));
+    assert_eq!(app.cut_selections(|_| false), None);
+    assert_eq!(app.scene.code.view.rope(), "abcd abcd");
+    assert_eq!(
+        app.cut_selections(|text| text == "ab\nab").as_deref(),
+        Some("ab\nab")
+    );
+    assert_eq!(app.scene.code.view.rope(), "cd cd");
+    app.key("Undo", false).unwrap();
+    assert_eq!(app.scene.code.view.rope(), "abcd abcd");
+    assert_eq!(app.copy_selections().as_deref(), Some("ab\nab"));
+}
+
+#[test]
+fn clipboard_mixed_unicode_carets_empty_protected_and_read_only() {
+    use fret_editor::SelectionRange;
+    let mut app = mount();
+    document(&mut app, "猫a🦀bc");
+    let v = &mut app.scene.code.view;
+    v.set_selection(SelectionSet::from_ranges(
+        [
+            SelectionRange::new(0, 3),
+            SelectionRange::new(4, 8),
+            SelectionRange::caret(9),
+        ],
+        2,
+        v.rope(),
+    ));
+    assert_eq!(app.copy_selections().as_deref(), Some("猫\n🦀"));
+    assert_eq!(app.cut_selections(|_| true).as_deref(), Some("猫\n🦀"));
+    assert_eq!(app.scene.code.view.rope(), "abc");
+    assert_eq!(app.scene.code.view.selection().primary().range(), 2..2);
+    let rev = app.snapshot().revision;
+    assert_eq!(app.copy_selections(), None);
+    assert_eq!(app.cut_selections(|_| true), None);
+    app.key("SelectAll", false).unwrap();
+    app.scene.code.view.set_protected(true);
+    assert_eq!(app.copy_selections(), None);
+    assert_eq!(app.cut_selections(|_| true), None);
+    assert_eq!(app.snapshot().revision, rev);
+    app.set_mode("diff-split").unwrap();
+    app.key("SelectAll", false).unwrap();
+    let copied = app.copy_selections();
+    assert!(copied.is_some());
+    assert_eq!(app.cut_selections(|_| true), None);
+    assert_eq!(app.copy_selections(), copied);
+}
+
+#[test]
+fn idle_input_time_separates_undo_groups_even_when_frames_park() {
+    let mut app = mount();
+    document(&mut app, " ");
+    app.key("SelectAll", false).unwrap();
+    app.key("Delete", false).unwrap();
+    app.advance_event_time(100.);
+    app.type_text("a").unwrap();
+    settle(&mut app);
+    assert_eq!(app.paint(1440., 800., 1., 200.).unwrap(), -1.);
+    app.advance_event_time(2100.);
+    app.type_text("b").unwrap();
+    assert_eq!(app.scene.code.view.rope(), "ab");
+    app.key("Undo", false).unwrap();
+    assert_eq!(app.scene.code.view.rope(), "a");
+}
+
+#[test]
+fn split_search_switches_copy_focus_and_scroll_only_on_a_hit() {
+    use fret_editor_diff::DiffPane;
+    let mut app = mount();
+    app.set_mode("diff-split").unwrap();
+    settle(&mut app);
+    app.pointer_down(&[200., 160.], 1, false, false, false)
+        .unwrap();
+    app.focus(true);
+    app.key("SelectAll", false).unwrap();
+    let original = app.copy_selections().unwrap();
+    app.search("zzz_no_hit");
+    settle(&mut app);
+    assert!(!app.search_next(false));
+    assert!(app.scene.left && app.scene.review.base.view.is_focused());
+    assert_eq!(app.scene.review.leader, DiffPane::Left);
+    assert_eq!(app.copy_selections().unwrap(), original);
+    app.search("fn");
+    settle(&mut app);
+    assert!(app.search_next(false));
+    assert!(!app.scene.left && !app.dragging);
+    assert!(!app.scene.review.base.view.is_focused());
+    assert!(app.scene.review.target.view.is_focused());
+    assert_eq!(app.scene.review.leader, DiffPane::Right);
+    assert_eq!(app.copy_selections().as_deref(), Some("fn"));
+}
+
+#[test]
+fn review_requires_a_fresh_presentation_even_when_ids_or_revisions_repeat() {
+    for mode in ["diff-split", "diff-inline", "ai-ghost"] {
+        let mut app = mount();
+        app.set_mode(mode).unwrap();
+        settle(&mut app);
+        let presented = app.snapshot().review.unwrap();
+        let count = app.snapshot().hunks;
+        app.navigate(false);
+        assert!(app.review_hunk(true, false, presented).is_err());
+        settle(&mut app);
+        let presented = app.snapshot().review.unwrap();
+        // Ghost rejection keeps the same revision. Diff acceptance can reuse the same index.
+        let accept = mode != "ai-ghost";
+        app.review_hunk(accept, false, presented).unwrap();
+        assert!(app.snapshot().review.is_none());
+        assert!(app.review_hunk(accept, false, presented).is_err());
+        assert_eq!(app.snapshot().hunks, count - 1);
+        settle(&mut app);
+        assert!(app.review_hunk(accept, false, presented).is_err());
+        app.review_hunk(accept, false, app.snapshot().review.unwrap())
+            .unwrap();
+        assert_eq!(app.snapshot().hunks, count - 2);
+    }
+}
+
+#[test]
+fn multiline_scroll_paints_only_the_shared_index_with_exact_window_parity() {
+    let mut app = mount();
+    app.set_mode("code").unwrap();
+    settle(&mut app);
+    let lines = app.snapshot().lines;
+    assert!(lines > 6000);
+    app.scene
+        .code
+        .view
+        .scroll_line_to_viewport_y(lines - 80, 0.);
+    app.search(r"\s+");
+    app.paint(1440., 800., 1., 0.).unwrap();
+    assert!(app.snapshot().searching);
+    assert!(app.scene.code.view.search().window_matches().is_empty());
+    settle(&mut app);
+    let v = &app.scene.code.view;
+    let search = v.search();
+    assert!(search.is_cooperative() && !search.is_scan_truncated());
+    let expected: Vec<_> = search
+        .compiled_regex()
+        .unwrap()
+        .find_all(&v.rope().to_string())
+        .iter()
+        .map(|caps| fret_editor::SearchMatch::from(caps.full_match()))
+        .collect();
+    assert_eq!(expected, search.indexed_matches());
+    assert_eq!(app.snapshot().matches, expected.len());
+    let index = search.indexed_matches().as_ptr();
+    for offset in 0..8 {
+        app.scene
+            .code
+            .view
+            .scroll_line_to_viewport_y(lines - 80 + offset * 3, 0.);
+        app.paint(1440., 800., 1., 1000. + offset as f64 * 16.)
+            .unwrap();
+        let v = &app.scene.code.view;
+        assert_eq!(v.background_matches().as_ptr(), index);
+        let ranges: Vec<_> = v
+            .snapshot()
+            .display_map()
+            .paragraphs()
+            .flat_map(|(_, map, _, _)| map.runs())
+            .map(|r| r.document())
+            .collect();
+        let visible = expected
+            .iter()
+            .filter(|m| ranges.iter().any(|r| m.start < r.end && m.end > r.start));
+        assert!(!v.search().window_matches().is_empty());
+        assert!(v.search().window_matches().iter().eq(visible));
+    }
+}
+
+#[test]
+fn conflicted_proposal_follows_insertions_and_deletions_above_it() {
+    use fret_editor::SelectionRange;
+    let mut app = mount();
+    settle(&mut app);
+    let id = AiHunkId(1);
+    let at = app
+        .scene
+        .stream
+        .session
+        .hunk(id)
+        .unwrap()
+        .display_anchor()
+        .unwrap()
+        .start;
+    let old_line = app.scene.ai.view.rope().byte_to_line(at);
+    app.scene
+        .ai
+        .view
+        .set_selection(SelectionSet::caret(at + 10));
+    app.type_text("x").unwrap();
+    assert!(matches!(
+        app.scene.stream.state(id),
+        Some(HunkState::Conflicted { .. })
+    ));
+    app.scene.ai.view.set_selection(SelectionSet::caret(0));
+    app.paste(&"// extra\n".repeat(40)).unwrap();
+    for shift in [40, 32] {
+        if shift == 32 {
+            let end = app.scene.ai.view.rope().line_start_byte(8).unwrap();
+            app.scene
+                .ai
+                .view
+                .set_selection(SelectionSet::single(SelectionRange::new(0, end)));
+            app.cut_selections(|_| true).unwrap();
+        }
+        let line = old_line + shift;
+        let h = app.scene.stream.session.hunk(id).unwrap();
+        assert_eq!(
+            app.scene
+                .ai
+                .view
+                .rope()
+                .byte_to_line(h.display_anchor().unwrap().start),
+            line
+        );
+        app.scene.select_proposal(AiHunkId(0));
+        app.navigate(false);
+        settle(&mut app);
+        assert_eq!(app.scene.stream.selected, Some(id));
+        assert!(app.renderer.has_label(&format!("Line {}", line + 1)));
+        let frame = app.scene.ai.view.snapshot();
+        let row = frame.line_screen_y_range(line).unwrap();
+        let y = (row.start + row.end) / 2.;
+        let x = frame.regions().gutter_rect.x + 5.;
+        assert!(app.renderer.list.commands().iter().any(|cmd| matches!(cmd,
+            fret_render::DrawCmd::SdfQuad {bounds, ..} if bounds.x == x && bounds.y == y - 3. && bounds.width == 6.)));
+        app.scene.stream.selected = Some(AiHunkId(0));
+        app.pointer_down(&[220., y], 1, false, false, false)
+            .unwrap();
+        app.pointer_up();
+        assert_eq!(app.scene.stream.selected, Some(id));
+        app.navigate(false);
+        app.navigate(true);
+        assert_eq!(app.scene.stream.selected, Some(id));
+    }
 }

@@ -13,6 +13,19 @@ const backends = new Map();
 const resetFocus = () => input.focus({preventScroll: true});
 let wasm, app, backend, frame, deadline, observer, retrySince;
 let generation = 0;
+let presentedReview;
+
+function lockReview() {
+  presentedReview = undefined;
+  for (const id of ['accept-hunk', 'reject-hunk', 'accept-all', 'reject-all']) byId(id).disabled = true;
+}
+
+function review(accept, all) {
+  const identity = presentedReview;
+  if (!identity) return;
+  lockReview();
+  app.review_hunk(accept, all, identity);
+}
 
 function free(resource) {
   try { resource?.free(); } catch { /* A failed presenter may already be unusable. */ }
@@ -24,7 +37,10 @@ function fallback(error) {
   cancelAnimationFrame(frame);
   clearTimeout(deadline);
   observer?.disconnect();
-  for (const entry of backends.values()) free(entry.renderer);
+  for (const entry of backends.values()) {
+    clearTimeout(entry.restoreTimer);
+    free(entry.renderer);
+  }
   backends.clear();
   backend = undefined;
   free(app);
@@ -62,12 +78,24 @@ async function switchTo(name, reason, recovering = false) {
       next = {name, element, renderer, lost: false, recovering};
       backends.set(name, next);
       if (name === 'Canvas2D') {
-        element.addEventListener('contextlost', (event) => {
-          event.preventDefault();
+        element.addEventListener('contextlost', () => {
+          // Canvas2D restores automatically unless the loss event is cancelled.
+          if (next.lost || backends.get(name) !== next) return;
           next.lost = true;
-          renderer.invalidate();
+          if (backend === next) lockReview();
+          next.restoreTimer = setTimeout(() => {
+            if (signal.aborted || !next.lost || backends.get(name) !== next) return;
+            backends.delete(name);
+            free(renderer);
+            if (backend === next) {
+              backend = undefined;
+              switchTo(name);
+            }
+          }, 3000);
         }, {signal});
         element.addEventListener('contextrestored', () => {
+          if (backends.get(name) !== next) return;
+          clearTimeout(next.restoreTimer);
           next.lost = false;
           renderer.invalidate();
           if (backend === next) wake();
@@ -98,6 +126,7 @@ async function switchTo(name, reason, recovering = false) {
 }
 
 function update(state, ms) {
+  presentedReview = state.review;
   const ai = mode.value === 'ai-ghost';
   const diff = mode.value.startsWith('diff-');
   const count = `${state.selected} / ${state.hunks}`;
@@ -137,7 +166,9 @@ function draw(now) {
         if (backend.renderer.needs_retry()) {
           retrySince ??= now;
           if (now - retrySince > 3000) throw new Error('WebGPU frame timed out');
+          lockReview();
           wake();
+          return;
         } else {
           retrySince = undefined;
           backend.recovering = false;
@@ -157,6 +188,7 @@ function draw(now) {
 }
 
 function changeMode() {
+  lockReview();
   app.set_mode(mode.value);
   const diff = mode.value.startsWith('diff-');
   input.readOnly = diff;
@@ -173,8 +205,10 @@ function bindEditor() {
   let composing = false;
   let compositionSequence = 0;
   const on = (target, name, fn, options) => target.addEventListener(name, (event) => {
-    try { if (fn(event) !== false) wake(); }
-    catch (error) { byId('status').textContent = message(error); wake(); }
+    try {
+      app.advance_event_time(performance.now());
+      if (fn(event) !== false) wake();
+    } catch (error) { byId('status').textContent = message(error); wake(); }
   }, {...options, signal});
   function cancelPointer() {
     lastPress = undefined;
@@ -183,6 +217,9 @@ function bindEditor() {
     pointer = undefined;
     app.pointer_up();
     if (surface.hasPointerCapture(id)) surface.releasePointerCapture(id);
+  }
+  function jump(prev) {
+    if (app.search_next(prev)) cancelPointer();
   }
   function blur() {
     cancelPointer();
@@ -198,15 +235,15 @@ function bindEditor() {
   on(search, 'input', () => app.search(search.value));
   on(search, 'keydown', (e) => {
     if (e.isComposing) return false;
-    if (e.key === 'Enter') { e.preventDefault(); app.search_next(e.shiftKey); }
+    if (e.key === 'Enter') { e.preventDefault(); jump(e.shiftKey); }
     if (e.key === 'Escape') { e.preventDefault(); resetFocus(); }
   });
-  on(byId('search-prev'), 'click', () => app.search_next(true));
-  on(byId('search-next'), 'click', () => app.search_next(false));
+  on(byId('search-prev'), 'click', () => jump(true));
+  on(byId('search-next'), 'click', () => jump(false));
   for (const [id, action] of Object.entries({
     'hunk-prev': () => app.navigate(true), 'hunk-next': () => app.navigate(false),
-    'accept-hunk': () => app.review(true, false), 'reject-hunk': () => app.review(false, false),
-    'accept-all': () => app.review(true, true), 'reject-all': () => app.review(false, true),
+    'accept-hunk': () => review(true, false), 'reject-hunk': () => review(false, false),
+    'accept-all': () => review(true, true), 'reject-all': () => review(false, true),
     'stream-toggle': () => app.toggle_stream(), 'stream-reset': () => app.restart_stream(),
     undo: () => app.key('Undo', false), redo: () => app.key('Redo', false),
   })) on(byId(id), 'click', () => { action(); resetFocus(); });
@@ -359,10 +396,15 @@ function bindEditor() {
     on(input, name, (e) => {
       e.preventDefault();
       if (composing || !e.clipboardData) return false;
-      const text = app.copy_selection();
+      if (name === 'cut' && !input.readOnly) {
+        return app.cut_selections((text) => {
+          e.clipboardData.setData('text/plain', text);
+          return e.clipboardData.getData('text/plain') === text;
+        });
+      }
+      const text = app.copy_selections();
       if (!text) return false;
       e.clipboardData.setData('text/plain', text);
-      if (name === 'cut' && !input.readOnly && e.clipboardData.getData('text/plain') === text) app.key('Delete', false);
     });
   }
   on(input, 'paste', (e) => {

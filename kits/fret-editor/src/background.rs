@@ -5,23 +5,12 @@ pub(super) struct Background {
     pub revision: u64,
     syntax: Option<SyntaxWork>,
     pub session: Option<Box<dyn IncrementalSyntaxSession>>,
-    search: Option<SearchStepper>,
     pub pass: Option<SyntaxPassResult>,
     scanned: usize,
-    pub matches: Vec<SearchMatch>,
 }
 enum SyntaxWork {
     Stream(SyntaxStepper<'static>),
     Session,
-}
-impl Background {
-    pub fn cancel_search(&mut self) {
-        self.search = None;
-        self.matches.clear();
-    }
-    pub fn pending(&self) -> bool {
-        self.syntax.is_some() || self.search.is_some()
-    }
 }
 impl EditorView {
     pub(super) fn reset_language(&mut self) {
@@ -61,10 +50,8 @@ impl EditorView {
         } else if let Some(pass) = &mut self.background.pass {
             pass.map_with_endings(&self.rope, changes, endings);
         }
-        if self.background.search.is_some() {
+        if self.search.is_cooperative() {
             self.schedule_search();
-        } else {
-            self.background.matches.clear();
         }
         self.refresh_language();
     }
@@ -129,7 +116,11 @@ impl EditorView {
     }
     /// Whether a host should advance a cooperative task before the next paint.
     pub fn background_pending(&self) -> bool {
-        self.is_attached() && self.background.pending()
+        self.is_attached() && self.work_pending()
+    }
+    pub(super) fn work_pending(&self) -> bool {
+        self.background.syntax.is_some()
+            || (self.search.is_cooperative() && !self.search.is_scan_complete())
     }
     /// Starts a cancellable pass for the installed grammar and search query.
     pub fn schedule_background_work(&mut self) {
@@ -139,12 +130,14 @@ impl EditorView {
         self.start_syntax();
         self.schedule_search();
     }
-    fn schedule_search(&mut self) {
-        self.background.search = self
-            .search
-            .query()
-            .and_then(|q| SearchStepper::new(&self.rope, q.clone()).ok());
-        self.background.matches.clear();
+    /// Schedule the current query without restarting syntax. Subsequent edits
+    /// rebind the index before the next viewport request.
+    pub fn schedule_search(&mut self) {
+        if self.is_attached() && self.search.is_active() {
+            self.search
+                .step_index(&self.rope, self.revision, StepBudget::new(0, 0, 0));
+            self.needs_layout = true;
+        }
     }
     /// Install a static provider for this and subsequent revisions. Unlike
     /// `set_grammar`, even small documents wait for the next background step.
@@ -162,20 +155,22 @@ impl EditorView {
         self.synchronize();
         if self.background.syntax.is_some() {
             self.step_syntax(budget);
-        } else if let Some(worker) = &mut self.background.search
-            && let StepResult::Done(_) = worker.step(budget)
+        } else if !self.detached && self.search.is_cooperative() && !self.search.is_scan_complete()
         {
-            self.background.matches = worker.matches().to_vec();
-            self.invalidate_overview_cache();
-            self.background.search = None;
-            self.needs_layout = true;
+            let before = self.search.total_indexed_count();
+            if self.search.step_index(&self.rope, self.revision, budget)
+                || self.search.total_indexed_count() != before
+            {
+                self.invalidate_overview_cache();
+                self.needs_layout = true;
+            }
         }
-        self.background.pending()
+        !self.detached && self.work_pending()
     }
     /// Last completed cooperative search on this revision.
     pub fn background_matches(&self) -> &[SearchMatch] {
-        if self.is_attached() {
-            &self.background.matches
+        if self.is_attached() && self.search.is_cooperative() && self.search.is_scan_complete() {
+            self.search.indexed_matches()
         } else {
             &[]
         }

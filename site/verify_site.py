@@ -170,7 +170,7 @@ WASM_BUNDLES = {
     "demos/rich-editor/pkg/rich_editor_web": 1_740_000,
     # Node Graph measured 4,670,489 B (Rust 1.100.0, wasm-opt 134, no source features).
     "demos/node-graph/pkg/node_graph_web": 5_138_000,
-    "demos/code-ide/pkg/code_ide_web": 2_800_000,
+    "demos/code-ide/pkg/code_ide_web": 1_660_000,
     # Table & Grid measured 4,230,886 B (Rust 1.100.0, wasm-opt 134, no source features).
     "demos/table/pkg/table_web": 4_660_000,
     # Dopesheet measured 4,488,540 B (Rust 1.100.0, wasm-opt 134, no source features).

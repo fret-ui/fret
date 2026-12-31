@@ -509,14 +509,8 @@ impl EditorView {
     pub fn rope(&self) -> &Rope {
         &self.rope
     }
-    /// Copy the committed primary selection. Protected, stale and empty selections expose no bytes.
-    pub fn selected_text(&self) -> Option<String> {
-        let range = self.selection.primary().range();
-        if self.input.protected
-            || self.frame.protected
-            || range.is_empty()
-            || !self.attachment().is_current()
-        {
+    fn clipboard_selection(&self) -> Option<&SelectionSet> {
+        if self.input.protected || self.frame.protected || !self.attachment().is_current() {
             return None;
         }
         let store = self.store.try_borrow().ok()?;
@@ -526,7 +520,68 @@ impl EditorView {
         {
             return None;
         }
+        Some(&self.selection)
+    }
+    /// Copy the committed primary selection. Protected, stale and empty selections expose no bytes.
+    pub fn selected_text(&self) -> Option<String> {
+        let range = self.clipboard_selection()?.primary().range();
+        if range.is_empty() {
+            return None;
+        }
         Some(self.rope.slice(range).ok()?.to_cow().into_owned())
+    }
+    /// Join non-empty selections in document order, with one LF between slices.
+    pub fn copy_selections(&self) -> Option<String> {
+        let mut text = String::new();
+        for range in self
+            .clipboard_selection()?
+            .iter()
+            .filter(|r| !r.is_collapsed())
+        {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            self.rope.slice(range.range()).ok()?.append_to(&mut text);
+        }
+        (!text.is_empty()).then_some(text)
+    }
+    /// Cut precisely the copied ranges in one undo group. A synchronous cut requires
+    /// standalone settlement, so a deferred host proposal can never delete text later.
+    pub fn cut_selections(&mut self, time_ms: u64) -> Option<String> {
+        self.cut_selections_if(time_ms, |_| true)
+    }
+    /// Offer the captured text to a synchronous clipboard writer before committing.
+    /// A failed write leaves the document and undo history untouched.
+    pub fn cut_selections_if(
+        &mut self,
+        time_ms: u64,
+        write: impl FnOnce(&str) -> bool,
+    ) -> Option<String> {
+        let text = self.copy_selections()?;
+        if self.document()?.settlement_mode() != SettlementMode::Standalone || !write(&text) {
+            return None;
+        }
+        // Empty replacements remap collapsed carets without deleting their next grapheme.
+        let (changes, after) = self
+            .selection
+            .build_insert_text(&self.rope, "")
+            .ok()?
+            .into_parts();
+        let outcome = self
+            .apply_change_set_with_outcome(
+                &changes,
+                after,
+                time_ms,
+                EditOrigin::UserInput,
+                HistoryPolicy::Record(HistoryGroupKind::Isolated),
+            )
+            .ok()?;
+        matches!(
+            outcome,
+            TransactionOutcome::Committed(_)
+                | TransactionOutcome::CommittedWithFollowUpError { .. }
+        )
+        .then_some(text)
     }
     /// Current view selection.
     pub fn selection(&self) -> &SelectionSet {
@@ -672,7 +727,6 @@ impl EditorView {
     pub fn search_mut(&mut self) -> &mut SearchSession {
         self.needs_layout = true;
         self.invalidate_overview_cache();
-        self.background.cancel_search();
         &mut self.search
     }
 
@@ -887,7 +941,7 @@ impl EditorView {
         }
         if self.pointer.drag_rehit_pending
             || self.work.pending_sizing
-            || self.background.pending()
+            || self.work_pending()
             || (self.blink.focused
                 && self.config.max_off_viewport_measurements_per_frame > 0
                 && !self.work.queue.is_empty())
@@ -1152,11 +1206,7 @@ impl EditorView {
     // ------------------------------------------------------------------------
     /// Installs a search query (literal or linear NFA regex) on the embedded [`SearchSession`].
     pub fn set_search_query(&mut self, query: SearchQuery) -> Result<(), RegexError> {
-        self.search.set_query(query)?;
-        self.needs_layout = true;
-        self.invalidate_overview_cache();
-        self.background.cancel_search();
-        Ok(())
+        self.search_mut().set_query(query)
     }
 
     /// Jumps to and selects the next search match after the primary caret.

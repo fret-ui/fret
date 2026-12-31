@@ -15,8 +15,19 @@ use serde::Serialize;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub(crate) struct ReviewIdentity {
+    frame: u64,
+    mode: Mode,
+    revision: u64,
+    original_revision: Option<u64>,
+    selected_hunk_id: Option<u64>,
+    stream: Option<[u64; 2]>,
+}
+
 #[derive(Serialize)]
 pub(crate) struct Snapshot {
+    pub review: Option<ReviewIdentity>,
     pub lines: usize,
     pub matches: usize,
     pub current: usize,
@@ -43,7 +54,9 @@ pub struct CodeIdeWeb {
     size: Size,
     source: u64,
     painted: u64,
-    now: u64,
+    last_paint_ms: u64,
+    event_ms: u64,
+    presented: Option<ReviewIdentity>,
     pub(crate) dragging: bool,
     composition: Option<u64>,
     sticky_hover: Option<OverlayActionId>,
@@ -70,7 +83,9 @@ impl CodeIdeWeb {
             size: Size::with_max_edge(1., 1., 1., 4096),
             source: next_frame_source_id(),
             painted: 0,
-            now: 0,
+            last_paint_ms: 0,
+            event_ms: 0,
+            presented: None,
             dragging: false,
             composition: None,
             sticky_hover: None,
@@ -111,16 +126,25 @@ impl CodeIdeWeb {
         if mode.review() {
             self.scene.review.project(mode, &mut self.renderer.text)?;
         }
+        self.presented = None;
         self.scene.mode = mode;
         self.scene.left = false;
         let (find, v) = self.scene.search_target();
         find.start(v);
         Ok(())
     }
+    /// Sample the host's monotonic clock at input dispatch, including while painting is parked.
+    pub fn advance_event_time(&mut self, now_ms: f64) {
+        if now_ms.is_finite() {
+            self.event_ms = self.event_ms.max((now_ms as u64).min(u64::MAX / 1_000_000));
+        }
+    }
     /// Milliseconds until the next cooperative tick. A negative value parks the host.
     pub fn paint(&mut self, width: f32, height: f32, dpr: f32, now_ms: f64) -> Result<f64, String> {
-        let dt = (now_ms as u64).saturating_sub(self.now).clamp(1, 50);
-        self.now = (now_ms as u64).min(u64::MAX / 1_000_000);
+        let dt = (now_ms as u64)
+            .saturating_sub(self.last_paint_ms)
+            .clamp(1, 50);
+        self.last_paint_ms = (now_ms as u64).min(u64::MAX / 1_000_000);
         if self.dragging {
             self.scene
                 .active_mut()
@@ -138,8 +162,11 @@ impl CodeIdeWeb {
             scale,
             4096,
         );
-        let delay = self.renderer.paint(&mut self.scene, self.size, self.now)?;
+        let delay = self
+            .renderer
+            .paint(&mut self.scene, self.size, self.last_paint_ms)?;
         self.painted += 1;
+        self.presented = self.review_identity();
         Ok(delay.map_or(-1., |ms| ms as f64))
     }
     pub fn focus(&mut self, value: bool) {
@@ -150,7 +177,7 @@ impl CodeIdeWeb {
         self.scene
             .active_mut()
             .view
-            .set_focused(value, self.now * 1_000_000);
+            .set_focused(value, self.event_ms * 1_000_000);
     }
     pub fn pointer_down(
         &mut self,
@@ -181,7 +208,9 @@ impl CodeIdeWeb {
         }
         let s = &mut self.scene;
         if s.mode == Mode::Split {
-            s.active_mut().view.set_focused(false, self.now * 1_000_000);
+            s.active_mut()
+                .view
+                .set_focused(false, self.event_ms * 1_000_000);
             s.left = pos[0] < (bounds.width / 2.).floor();
             s.review.leader = if s.left {
                 DiffPane::Left
@@ -194,7 +223,7 @@ impl CodeIdeWeb {
             pos,
             clicks.clamp(1, 3),
             EditorModifiers::new(shift, primary, alt),
-            self.now * 1_000_000,
+            self.event_ms * 1_000_000,
             &mut self.renderer.text,
         );
         if let Some(action) = result.overlay_action {
@@ -205,12 +234,12 @@ impl CodeIdeWeb {
             } else if s.mode == Mode::Ghost
                 && let Some(intent) = hit.and_then(|h| s.stream.ghost.resolve_hit(&h))
             {
-                s.resolve_ai(intent, self.now)?;
+                s.resolve_ai(intent, self.event_ms)?;
             } else if s.mode == Mode::Inline
                 && let Some(Projection::Inline(projection)) = &s.review.projection
                 && let Some(intent) = projection.action_for(&s.review.target.view, action)
             {
-                s.review.resolve(intent, self.now)?;
+                s.review.resolve(intent, self.event_ms)?;
                 s.review.project(s.mode, &mut self.renderer.text)?;
             }
         } else {
@@ -270,41 +299,33 @@ impl CodeIdeWeb {
         find.query = query.to_owned();
         find.start(v);
     }
-    pub fn search_next(&mut self, prev: bool) {
-        if self.scene.mode.review() {
+    pub fn search_next(&mut self, prev: bool) -> bool {
+        let (find, v) = self.scene.search_target();
+        if !find.jump(v, &mut self.renderer.text, prev) {
+            return false;
+        }
+        self.pointer_up();
+        if self.scene.mode == Mode::Split {
+            if self.scene.left {
+                let focused = self.scene.review.base.view.is_focused();
+                self.scene
+                    .review
+                    .base
+                    .view
+                    .set_focused(false, self.event_ms * 1_000_000);
+                self.scene.left = false;
+                self.scene
+                    .review
+                    .target
+                    .view
+                    .set_focused(focused, self.event_ms * 1_000_000);
+            }
             self.scene.review.leader = DiffPane::Right;
         }
-        let (find, v) = self.scene.search_target();
-        find.jump(v, &mut self.renderer.text, prev);
+        true
     }
     pub fn navigate(&mut self, prev: bool) {
         self.scene.navigate(prev);
-    }
-    pub fn review(&mut self, accept: bool, all: bool) -> Result<(), String> {
-        self.composition_cancel();
-        let s = &mut self.scene;
-        if s.mode == Mode::Ghost {
-            let intent = match (accept, all, s.stream.selected) {
-                (true, true, _) => GhostDiffAction::AcceptAll,
-                (false, true, _) => GhostDiffAction::RejectAll,
-                (true, false, Some(id)) => GhostDiffAction::Accept(id),
-                (false, false, Some(id)) => GhostDiffAction::Reject(id),
-                _ => return Ok(()),
-            };
-            s.resolve_ai(intent, self.now)?;
-        } else if s.mode.review() && !all && s.review.count() > 0 {
-            let id = HunkId::new(s.review.index);
-            s.review.resolve(
-                if accept {
-                    HunkAction::Accept(id)
-                } else {
-                    HunkAction::Reject(id)
-                },
-                self.now,
-            )?;
-            s.review.project(s.mode, &mut self.renderer.text)?;
-        }
-        Ok(())
     }
     pub fn toggle_stream(&mut self) {
         self.scene.stream.paused = !self.scene.stream.paused;
@@ -313,8 +334,8 @@ impl CodeIdeWeb {
         self.composition_cancel();
         self.scene.restart();
     }
-    pub fn copy_selection(&self) -> Option<String> {
-        self.scene.active().view.selected_text()
+    pub fn copy_selections(&self) -> Option<String> {
+        self.scene.active().view.copy_selections()
     }
     pub fn type_text(&mut self, text: &str) -> Result<(), String> {
         self.insert(text, BeforeInputKind::InsertText)
@@ -374,13 +395,13 @@ impl CodeIdeWeb {
             "Tab" if shift => Outdent,
             "Tab" => InsertTab,
             "Enter" => {
-                v.smart_newline("    ", self.now).map_err(issue)?;
+                v.smart_newline("    ", self.event_ms).map_err(issue)?;
                 self.reveal();
                 return Ok(true);
             }
             _ => return Ok(false),
         };
-        v.execute_command(command, self.now).map_err(issue)?;
+        v.execute_command(command, self.event_ms).map_err(issue)?;
         self.reveal();
         Ok(true)
     }
@@ -424,7 +445,7 @@ impl CodeIdeWeb {
             .scene
             .active_mut()
             .view
-            .ime_commit_for_generation(token, text, self.now)
+            .ime_commit_for_generation(token, text, self.event_ms)
             .map_err(issue)?;
         self.reveal();
         Ok(changed)
@@ -436,12 +457,85 @@ impl CodeIdeWeb {
     }
 }
 impl CodeIdeWeb {
+    pub(crate) fn cut_selections(&mut self, write: impl FnOnce(&str) -> bool) -> Option<String> {
+        if self.scene.mode.review() || self.composition.is_some() {
+            return None;
+        }
+        let text = self
+            .scene
+            .active_mut()
+            .view
+            .cut_selections_if(self.event_ms, write)?;
+        self.reveal();
+        Some(text)
+    }
+    fn review_identity(&self) -> Option<ReviewIdentity> {
+        let s = &self.scene;
+        let (revision, original_revision, selected_hunk_id, stream) = match s.mode {
+            Mode::Code => return None,
+            Mode::Ghost => (
+                s.ai.view.revision(),
+                None,
+                s.stream.selected.map(|id| id.0),
+                Some([s.stream.session.id().0, s.stream.session.generation()]),
+            ),
+            Mode::Split | Mode::Inline => (
+                s.review.target.view.revision(),
+                Some(s.review.base.view.revision()),
+                (s.review.count() > 0).then_some(s.review.index as u64),
+                None,
+            ),
+        };
+        Some(ReviewIdentity {
+            frame: self.painted,
+            mode: s.mode,
+            revision,
+            original_revision,
+            selected_hunk_id,
+            stream,
+        })
+    }
+    pub(crate) fn review_hunk(
+        &mut self,
+        accept: bool,
+        all: bool,
+        identity: ReviewIdentity,
+    ) -> Result<(), String> {
+        if self.presented != Some(identity) || self.review_identity() != Some(identity) {
+            return Err("Review changed. Wait for the updated preview.".into());
+        }
+        self.composition_cancel();
+        let s = &mut self.scene;
+        if s.mode == Mode::Ghost {
+            let intent = match (accept, all, s.stream.selected) {
+                (true, true, _) => GhostDiffAction::AcceptAll,
+                (false, true, _) => GhostDiffAction::RejectAll,
+                (true, false, Some(id)) => GhostDiffAction::Accept(id),
+                (false, false, Some(id)) => GhostDiffAction::Reject(id),
+                _ => return Ok(()),
+            };
+            s.resolve_ai(intent, self.event_ms)?;
+        } else if s.mode.review() && !all && s.review.count() > 0 {
+            let id = HunkId::new(s.review.index);
+            s.review.resolve(
+                if accept {
+                    HunkAction::Accept(id)
+                } else {
+                    HunkAction::Reject(id)
+                },
+                self.event_ms,
+            )?;
+            s.review.project(s.mode, &mut self.renderer.text)?;
+        }
+        self.presented = None;
+        Ok(())
+    }
     fn insert(&mut self, text: &str, kind: BeforeInputKind) -> Result<(), String> {
         if !self.scene.mode.review() && !text.is_empty() {
             self.scene
                 .active_mut()
                 .view
-                .insert_text(text, kind, self.now)
+                .insert_text(text, kind, self.event_ms)
                 .map_err(issue)?;
             self.reveal();
         }
@@ -485,13 +579,19 @@ impl CodeIdeWeb {
         } else {
             (s.review.index + 1).min(hunks)
         };
+        let search = if s.mode.review() {
+            s.review.target.view.search()
+        } else {
+            v.search()
+        };
         Snapshot {
+            review: self.presented,
             lines: v.rope().line_count(),
-            matches: s.find.hits().len(),
-            current: s.find.active.map_or(0, |i| i + 1),
-            searching: s.find.searching(),
-            limited: s.find.outcome.is_some_and(|result| !result.is_complete()),
-            invalid: s.find.invalid,
+            matches: search.total_indexed_count(),
+            current: search.active_match_index().map_or(0, |i| i + 1),
+            searching: !search.is_scan_complete(),
+            limited: search.is_scan_truncated(),
+            invalid: search.regex_error().is_some(),
             caret: v.snapshot().primary_caret().map(|r| [r.x, r.y + r.height]),
             can_accept: if ghost {
                 a.selected.and_then(|id| a.state(id)) == Some(HunkState::Ready)
@@ -531,6 +631,26 @@ impl CodeIdeWeb {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 impl CodeIdeWeb {
+    #[wasm_bindgen(js_name = cut_selections)]
+    pub fn cut_to_clipboard(&mut self, write: &js_sys::Function) -> bool {
+        self.cut_selections(|text| {
+            write
+                .call1(&JsValue::UNDEFINED, &JsValue::from_str(text))
+                .is_ok_and(|ok| ok.is_truthy())
+        })
+        .is_some()
+    }
+    #[wasm_bindgen(js_name = review_hunk)]
+    pub fn dispatch_review(
+        &mut self,
+        accept: bool,
+        all: bool,
+        identity: JsValue,
+    ) -> Result<(), JsError> {
+        let identity = serde_wasm_bindgen::from_value(identity).map_err(crate::error)?;
+        self.review_hunk(accept, all, identity)
+            .map_err(crate::error)
+    }
     pub fn telemetry(&self) -> Result<JsValue, JsError> {
         serde_wasm_bindgen::to_value(&self.snapshot()).map_err(crate::error)
     }

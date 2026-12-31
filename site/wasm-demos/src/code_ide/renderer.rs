@@ -70,7 +70,7 @@ fn prepare(pane: &mut Pane, bounds: Rect, scale: f32) {
             c.show_minimap = map;
         }));
     }
-    // EditorView owns the resumable SyntaxStepper and maps its pass across edits.
+    // Syntax and the shared search index consume one bounded slice per pane.
     v.advance_background_work(StepBudget::new(256, 16 * 1024, 96_000));
     v.set_bounds(bounds);
     if let Some(line) = pane.initial_line.take() {
@@ -79,6 +79,11 @@ fn prepare(pane: &mut Pane, bounds: Rect, scale: f32) {
 }
 
 impl Renderer {
+    #[cfg(test)]
+    pub fn has_label(&self, text: &str) -> bool {
+        self.labels.iter().any(|label| label.text == text)
+    }
+
     pub fn proposal_at(&self, [x, y]: [f32; 2]) -> Option<AiHunkId> {
         let i = ((y - FIRST) / ROW).floor();
         (self.sidebar > 0.
@@ -115,9 +120,6 @@ impl Renderer {
                 .map_err(issue)?;
             delay = scene.stream.delay(now);
         }
-        let (find, view) = scene.search_target();
-        find.step(view);
-        more |= find.searching();
         self.list.clear();
         let pending =
             |v: &EditorView| matches!(v.wake_demand(now * 1_000_000), WakeDemand::ContinuousFrame);
@@ -317,9 +319,10 @@ impl Chrome<'_> {
             }
             mark(ctx, &s.review.target, hunk.target_lines.start);
         } else if s.mode == Mode::Ghost
-            && let Some(h) = s.stream.selected.and_then(|id| s.stream.session.hunk(id))
+            && let Some(id) = s.stream.selected
+            && let Some(lines) = s.stream.display_lines(id, v.rope())
         {
-            mark(ctx, &s.ai, v.rope().byte_to_line(h.anchor_range().start));
+            mark(ctx, &s.ai, *lines.start());
         }
         if s.mode.review() && w > 800. {
             let n = s.review.count();
@@ -442,10 +445,8 @@ impl Chrome<'_> {
                     12.,
                     false,
                 );
-                if let Some(hunk) = stream.session.hunk(id)
-                    && let Some(range) = hunk.display_anchor()
-                {
-                    let line = v.rope().byte_to_line(range.start) + 1;
+                if let Some(lines) = stream.display_lines(id, v.rope()) {
+                    let line = lines.start() + 1;
                     self.label(
                         ctx,
                         Rect::new(x + 138., y + 31., 100., 22.),
