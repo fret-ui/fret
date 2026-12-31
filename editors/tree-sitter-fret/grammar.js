@@ -1,7 +1,7 @@
 const LITERALS = ['true', 'false', 'null'];
 const STRUCTURAL_WORDS = [
   'let', 'if', 'else', 'match', 'for', 'in', 'when', 'as', 'part', 'export', 'override',
-  'slot', 'fill', 'on', 'set', 'emit', 'provide', 'consume', 'command_context', 'state_scope',
+  'slot', 'fill', 'on', 'set', 'emit', 'provide', 'consume', 'command_context',
 ];
 const SKIN_DIRECTIVES = ['transition', 'animation', 'material'];
 const NODE_DIRECTIVES = [
@@ -444,10 +444,13 @@ module.exports = grammar({
     _node_head_directive: ($) => choice($._scroll_scope, $._item_group, $._wire, $._theme,
       directive($, ...NODE_DIRECTIVES.filter((name) => name !== 'flip' && name !== 'scroll_scope' && name !== 'theme'))),
     _theme: ($) => seq('@', field('name', 'theme'), alias($._theme_arguments, $.arguments)),
-    _theme_arguments: ($) => parens($, list(choice(
-      alias($._theme_apply_argument, $.named_argument),
-      alias($._theme_patch_argument, $.named_argument),
-    ))),
+    _theme_arguments: ($) => parens($, seq(
+      choice(
+        seq(alias($._theme_apply_argument, $.named_argument), optional(seq(',', alias($._theme_patch_argument, $.named_argument)))),
+        seq(alias($._theme_patch_argument, $.named_argument), optional(seq(',', alias($._theme_apply_argument, $.named_argument)))),
+      ),
+      optional(','),
+    )),
     _theme_apply_argument: ($) => seq(field('name', alias('apply', $.identifier)), ':', field('value', $._expression)),
     _theme_patch_argument: ($) => seq(field('name', alias('patch', $.identifier)), ':', field('value', $.theme_patch)),
     theme_patch: ($) => softBraces($, optional(list($.theme_patch_entry))),

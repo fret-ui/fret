@@ -3720,3 +3720,97 @@ Theme patch requires inline brace map
 component Bad() { row @theme(patch: ref) }
 
 ---
+
+==================
+Contextual state_scope identifier and reversed theme arguments
+==================
+@fret(1)
+tokens Ui as state_scope { bg: Color = #fff }
+component Scoped() {
+    row(state_scope: true)
+        @theme(patch: { $state_scope.bg: #000, state_scope::Ui.bg: #111 }, apply: light,)
+        state_scope panel {
+        state_scope inner
+    }
+}
+
+---
+
+(source_file
+  (revision_header)
+  (tokens_declaration
+    name: (type_identifier)
+    alias: (identifier)
+    (tokens_body
+      (token_field
+        name: (identifier)
+        type: (type
+          (named_type
+            (name
+              (type_identifier))))
+        value: (color))))
+  (component_declaration
+    name: (type_identifier)
+    (component_parameters)
+    (component_body
+      (node
+        tag: (path
+          (identifier))
+        (actuals
+          (named_actual
+            name: (identifier)
+            value: (boolean)))
+        (directive_attachment
+          (arguments
+            (named_argument
+              name: (identifier)
+              value: (theme_patch
+                (theme_patch_entry
+                  target: (token_query
+                    (token_path
+                      schema: (identifier)
+                      key: (identifier)))
+                  value: (color))
+                (theme_patch_entry
+                  target: (token_path
+                    namespace: (identifier)
+                    schema: (type_identifier)
+                    key: (identifier))
+                  value: (color))))
+            (named_argument
+              name: (identifier)
+              value: (path_expression
+                (path
+                  (identifier))))))
+        (state_scope
+          name: (identifier))
+        (node_body
+          (state_scope
+            name: (identifier)))))))
+
+==================
+Duplicate theme apply argument is invalid
+:error
+==================
+@fret(1)
+component Bad() { row @theme(apply: light, apply: dark) }
+
+---
+
+==================
+Duplicate theme patch argument is invalid
+:error
+==================
+@fret(1)
+component Bad() { row @theme(patch: {}, patch: {}) }
+
+---
+
+==================
+Repeated theme apply after patch is invalid
+:error
+==================
+@fret(1)
+component Bad() { row @theme(apply: light, patch: {}, apply: dark) }
+
+---
