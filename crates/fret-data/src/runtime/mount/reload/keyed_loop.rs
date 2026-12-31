@@ -329,8 +329,24 @@ impl MountedBundle {
         let parent = anchor
             .parent
             .map_or(self.bundle.root, |id| self.bundle.nodes[id].node);
+        // Scoped admission already proved all adapter revisions current. A
+        // virtual row owns fixed frame and node ranges, including descendants.
+        let overlaps_window = !self.bundle.virtual_windows.is_empty()
+            && (std::iter::successors(anchor.parent, |&i| self.bundle.nodes[i].parent)
+                .any(|i| self.bundle.virtual_row_roots.contains_key(&i))
+                || self
+                    .bundle
+                    .virtual_windows
+                    .values()
+                    .flatten()
+                    .any(|window| {
+                        window.parent == anchor.parent
+                            || window
+                                .parent
+                                .is_some_and(|i| anchor.expansion.nodes.contains(&i))
+                    }));
         if live.parent != parent
-            || !self.bundle.virtual_windows.is_empty()
+            || overlaps_window
             || self.bundle.sandbox.is_some()
             || !self.bundle.dormant_children.is_empty()
             || !self.bundle.choreography.is_empty()
@@ -442,6 +458,16 @@ impl MountedBundle {
             && (!live.flat
                 || nested
                 || self.bundle.lifecycle.queries.has_subscribers()
+                    && scratch.leaving.iter().any(|&old| {
+                        live.rows[old].nodes.iter().any(|&node| {
+                            self.bundle
+                                .lifecycle
+                                .queries
+                                .hosts(node)
+                                .iter()
+                                .any(Option::is_some)
+                        })
+                    })
                 || self.nearest_theme_index(anchor.parent).is_some())
         {
             return Ok(None);
@@ -550,6 +576,13 @@ impl MountedBundle {
                 || !candidate.isolated_candidate()
                 || self.scope_changes_external_links(selection, &candidate)
                 || candidate.has_container_readers()
+                || candidate
+                    .bundle
+                    .lifecycle
+                    .events
+                    .event_sites
+                    .iter()
+                    .any(|site| candidate.event_site_container_axes(site) != 0)
                 || !candidate.bundle.lifecycle.events.event_sites.is_empty()
                     && !self.has_event_handlers()
             {
@@ -1192,8 +1225,8 @@ impl MountedBundle {
         let emptied = live.rows.is_empty() && !scratch.leaving.is_empty();
         self.bundle.scopes[scope].keyed = Some(live);
         result?;
-        // Value targets precede node targets in the invalidation graph. A
-        // component argument can change that offset even with no port reads.
+        // Only argument graphs outside the row-local forwarding contract need
+        // the general port scheduler and dependency linker.
         if relink_values {
             self.relink_ports(|i| i, |i| i)?;
             self.link_structure()?;

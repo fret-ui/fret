@@ -25,6 +25,8 @@ mod host_binding;
 #[cfg(feature = "source")]
 mod inspection;
 #[cfg(feature = "source")]
+mod invalidation;
+#[cfg(feature = "source")]
 mod localize;
 #[cfg(feature = "source")]
 mod multi_shadow;

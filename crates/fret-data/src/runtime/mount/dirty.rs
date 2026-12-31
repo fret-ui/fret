@@ -323,29 +323,29 @@ fn nested_capture_restores_outer_watches_and_preserves_failed_target() {
         .unwrap();
     let tables = [(); 4].map(|_| store.create_keyed_table());
     let (mut outer, mut inner) = (KeyedReaders::default(), KeyedReaders::default());
-    outer.targets.insert(0, Watches::new());
+    outer.targets.insert(Target::node(0), Watches::new());
     inner
         .targets
-        .insert(1, smallvec::smallvec![(tables[1], 2, 4)]);
+        .insert(Target::node(1), smallvec::smallvec![(tables[1], 2, 4)]);
     {
-        let _outer = outer.capture(&mount, 0).unwrap();
+        let _outer = outer.capture(&mount, Target::node(0)).unwrap();
         KeyedCapture::record(&mount, tables[0], 1, 1);
         let failed = catch_unwind(AssertUnwindSafe(|| {
-            let _inner = inner.capture(&mount, 1).unwrap();
+            let _inner = inner.capture(&mount, Target::node(1)).unwrap();
             KeyedCapture::record(&mount, tables[2], 3, 2);
             panic!("interrupted projection");
         }));
         assert!(failed.is_err());
         KeyedCapture::record(&mount, tables[0], 1, 8);
     }
-    assert_eq!(&outer.targets[&0][..], &[(tables[0], 1, 9)]);
-    assert_eq!(&inner.targets[&1][..], &[(tables[1], 2, 4)]);
+    assert_eq!(&outer.targets[&Target::node(0)][..], &[(tables[0], 1, 9)]);
+    assert_eq!(&inner.targets[&Target::node(1)][..], &[(tables[1], 2, 4)]);
     assert!(ACTIVE_CAPTURE.with_borrow(Option::is_none));
     let mut evaluate = || {
-        let _outer = outer.capture(&mount, 0).unwrap();
+        let _outer = outer.capture(&mount, Target::node(0)).unwrap();
         for table in tables {
             KeyedCapture::record(&mount, table, 1, 1);
-            let _inner = inner.capture(&mount, 1).unwrap();
+            let _inner = inner.capture(&mount, Target::node(1)).unwrap();
             KeyedCapture::record(&mount, table, 2, 4);
         }
     };
@@ -356,8 +356,8 @@ fn nested_capture_restores_outer_watches_and_preserves_failed_target() {
         }
     });
     assert_eq!(measured.bytes_total, 0, "{measured:?}");
-    assert_eq!(outer.targets[&0].len(), tables.len());
-    assert_eq!(&inner.targets[&1][..], &[(tables[3], 2, 4)]);
+    assert_eq!(outer.targets[&Target::node(0)].len(), tables.len());
+    assert_eq!(&inner.targets[&Target::node(1)][..], &[(tables[3], 2, 4)]);
 }
 
 #[derive(Default)]
@@ -371,34 +371,42 @@ struct KeyedReaders {
     rows: FxHashMap<usize, Edges>,
 }
 impl KeyedReaders {
-    fn index_rows(&mut self, mount: &MountedBundle, steps: &[ports::ValueStep]) {
+    fn index_rows(&mut self, mount: &MountedBundle, steps: &super::Slots<ports::ValueStep>) {
         if self.targets.is_empty() {
             return;
         }
         for &target in self.targets.keys() {
-            let index = target as usize;
-            let frame = if let Some(step) = steps.get(index) {
-                step.target.0
-            } else {
-                // Query definitions use the same node ordinals after the style targets.
-                let ordinal = index - steps.len();
-                let node = ordinal
-                    .checked_sub(mount.bundle.nodes.len())
-                    .unwrap_or(ordinal);
-                mount.bundle.nodes.get(node).map(|node| node.instance)
+            let index = target.index();
+            let frame = match target.kind() {
+                TargetKind::Value => steps[index].target.0,
+                TargetKind::Node | TargetKind::Query => {
+                    mount.bundle.nodes.get(index).map(|node| node.instance)
+                }
+                TargetKind::Structure => unreachable!("structural readers have a separate queue"),
             };
-            // Each virtual row parks and reactivates every frame in its range,
-            // including component calls with no loop inputs of their own.
-            if let Some(frame) = frame
-                && std::iter::successors(Some(frame), |&i| {
-                    mount.bundle.instances[i].caller.map(|(parent, _)| parent)
-                })
-                .any(|i| mount.bundle.instances[i].loop_inputs.is_some())
-            {
-                self.rows.entry(frame).or_default().push(target);
+            if let Some(frame) = frame {
+                Self::index_target(&mut self.rows, mount, frame, target);
             }
         }
     }
+
+    fn index_target(
+        rows: &mut FxHashMap<usize, Edges>,
+        mount: &MountedBundle,
+        frame: usize,
+        target: Target,
+    ) {
+        // Each virtual row parks and reactivates every frame in its range,
+        // including component calls with no loop inputs of their own.
+        if std::iter::successors(Some(frame), |&i| {
+            mount.bundle.instances[i].caller.map(|(parent, _)| parent)
+        })
+        .any(|i| mount.bundle.instances[i].loop_inputs.is_some())
+        {
+            rows.entry(frame).or_default().push(target);
+        }
+    }
+
     fn collect(&mut self, store: &DataStore, mut mark: impl FnMut(Target)) {
         for target in std::mem::take(&mut self.unseeded).values {
             mark(target);
@@ -428,7 +436,55 @@ impl KeyedReaders {
     }
 }
 
-type Target = u32;
+// Edges keep one word regardless of the high-water marks of the other queues.
+// Branch probes use the same linker with a separate structural queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Target(u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetKind {
+    Value,
+    Node,
+    Query,
+    Structure,
+}
+
+impl Target {
+    const SHIFT: u32 = 30;
+    const MASK: u32 = (1 << Self::SHIFT) - 1;
+
+    fn new(kind: TargetKind, index: usize) -> Self {
+        assert!(index <= Self::MASK as usize, "invalidation slot overflow");
+        Self((kind as u32) << Self::SHIFT | index as u32)
+    }
+
+    fn value(index: usize) -> Self {
+        Self::new(TargetKind::Value, index)
+    }
+    fn node(index: usize) -> Self {
+        Self::new(TargetKind::Node, index)
+    }
+    fn query(index: usize) -> Self {
+        Self::new(TargetKind::Query, index)
+    }
+    fn structure(index: usize) -> Self {
+        Self::new(TargetKind::Structure, index)
+    }
+
+    fn kind(self) -> TargetKind {
+        match self.0 >> Self::SHIFT {
+            0 => TargetKind::Value,
+            1 => TargetKind::Node,
+            2 => TargetKind::Query,
+            _ => TargetKind::Structure,
+        }
+    }
+
+    fn index(self) -> usize {
+        (self.0 & Self::MASK) as usize
+    }
+}
+
 type Edges = EdgeSet<Target>;
 
 // Keep tiny fan-outs inline. Wide lists also index the position of each
@@ -516,7 +572,7 @@ struct TokenReader {
 struct Readers {
     keyed: KeyedReaders,
     paths: FxHashMap<PathId, Edges>,
-    env: Edges,
+    token_units: FxHashMap<(Address, Option<usize>), Edges>,
     units: [Edges; 4],
     environment_tokens: FxHashMap<Address, Edges>,
     contrast_preference: Edges,
@@ -576,10 +632,8 @@ impl Readers {
         before: Option<SurfaceEnvironment>,
         after: Option<SurfaceEnvironment>,
         mut mark: impl FnMut(&[Target]),
-    ) {
-        if environment_without_preferences(before) != environment_without_preferences(after) {
-            mark(&self.env);
-        }
+    ) -> u8 {
+        let mut changed = 0;
         if reduced_transparency(before) != reduced_transparency(after) {
             mark(&self.transparency_preference);
         }
@@ -595,6 +649,7 @@ impl Readers {
                 || index < 2 && viewport_presence_changed
                 || index == 3 && before.map(|env| env.font_scale) != after.map(|env| env.font_scale)
             {
+                changed |= 1 << index;
                 mark(edges);
             }
         }
@@ -608,10 +663,38 @@ impl Readers {
                 mark(edges);
             }
         }
+        changed
+    }
+
+    fn surface_changed(
+        &self,
+        mount: &MountedBundle,
+        before: Option<SurfaceEnvironment>,
+        after: Option<SurfaceEnvironment>,
+        mut mark: impl FnMut(&[Target]),
+    ) {
+        if before == after {
+            return;
+        }
+        let changed = self.environment_changed(before, after, &mut mark);
+        if changed == 0 {
+            return;
+        }
+        // Resolve once per lexical scope and address, including patches that
+        // change a token from px to a surface-relative unit without relinking.
+        for (&(mut address, scope), edges) in &self.token_units {
+            if let Some((value, _, pools)) =
+                mount.cascaded_token(mount.style_image(), scope, &mut address)
+                && let Some(token) = value.packed()
+                && pools.token_units(token) & changed != 0
+            {
+                mark(edges);
+            }
+        }
     }
 
     fn has_environment(&self) -> bool {
-        !self.env.is_empty()
+        !self.token_units.is_empty()
             || self.units.iter().any(|edges| !edges.is_empty())
             || !self.environment_tokens.is_empty()
     }
@@ -658,7 +741,7 @@ struct Link<'a> {
     virtual_rows: BTreeSet<usize>,
 }
 
-fn push(list: &mut Edges, target: Target) {
+fn push<T: Copy + Eq + std::hash::Hash>(list: &mut EdgeSet<T>, target: T) {
     if list.last() != Some(&target) {
         list.push(target);
     }
@@ -668,7 +751,6 @@ impl Link<'_> {
     fn link_nodes(
         &mut self,
         indices: impl Iterator<Item = usize>,
-        offset: usize,
         part_nodes: &mut FxHashMap<(u64, u64), SmallVec<[u32; 1]>>,
         mut admission: impl FnMut(usize),
     ) {
@@ -676,9 +758,9 @@ impl Link<'_> {
         for index in indices {
             admission(index);
             let node = &mount.bundle.nodes[index];
-            let target = (offset + index) as Target;
+            let target = Target::node(index);
             let scope = Some(index);
-            let query = (offset + mount.bundle.nodes.len() + index) as Target;
+            let query = Target::query(index);
             // Index lexical descendants, including portal content. Only authored
             // density providers pay for edges, never unrelated sibling trees.
             if let Some(provider) = mount.scale_provider(node.theme_parent) {
@@ -716,7 +798,7 @@ impl Link<'_> {
                 }
                 self.dag(prop.binding.dag, Some(prop.instance), scope, target);
                 self.property_effects(&mount.bundle.program, prop.binding, index, target);
-                self.pooled_tokens(prop.binding, scope, target);
+                self.pooled_tokens(prop.binding, Some(prop.instance), scope, target);
                 if prop.binding.key == PropKey::Builtin(BuiltinProp::Skin) {
                     self.skin_choices(prop.binding.dag, scope, index, target, None);
                 }
@@ -753,7 +835,12 @@ impl Link<'_> {
                 for record in &owner.records[caller.record..owner.records[caller.record].end] {
                     for binding in owner.refs(record) {
                         self.property_effects(&mount.bundle.program, binding, index, target);
-                        self.pooled_tokens(binding, caller.theme_parent, target);
+                        self.pooled_tokens(
+                            binding,
+                            Some(caller.instance),
+                            caller.theme_parent,
+                            target,
+                        );
                         self.dag_at(
                             binding.dag,
                             Some(caller.instance),
@@ -820,7 +907,7 @@ impl Link<'_> {
         }
     }
 
-    fn lexical_selectors(&mut self, steps: &[ports::ValueStep], target: Target) {
+    fn lexical_selectors(&mut self, steps: &super::Slots<ports::ValueStep>, target: Target) {
         let mount = self.mount;
         // A provider may read another provider or a theme selector. Link each
         // once to force a fresh projection before probing structural choices.
@@ -878,7 +965,7 @@ impl Link<'_> {
 
     fn structural_dags(
         &mut self,
-        steps: &[ports::ValueStep],
+        steps: &super::Slots<ports::ValueStep>,
         dags: impl IntoIterator<Item = (Option<usize>, Option<usize>, u32)>,
         target: Target,
     ) {
@@ -1012,7 +1099,11 @@ impl Link<'_> {
         let mut scope = scope;
         while let Some(index) = scope {
             let node = &self.mount.bundle.nodes[index];
-            if node.theme_scope.is_some() {
+            // Projection selects the local theme before applying this node's
+            // properties. Only presence gates can have sampled it earlier.
+            if node.theme_scope.is_some()
+                && (target != Target::node(index) || !node.gates.is_empty())
+            {
                 push(self.readers.theme.entry(index).or_default(), target);
             }
             scope = node.theme_parent;
@@ -1021,6 +1112,23 @@ impl Link<'_> {
 
     fn token(&mut self, original: Address, scope: Option<usize>, target: Target) {
         self.theme(scope, target);
+        if self
+            .mount
+            .bundle
+            .pools
+            .tokens
+            .get(&original)
+            .is_some_and(|token| matches!(token.tag, 1 | 12))
+        {
+            let provider = self.mount.nearest_theme_index(scope);
+            push(
+                self.readers
+                    .token_units
+                    .entry((original, provider))
+                    .or_default(),
+                target,
+            );
+        }
         // Patch references are static, so index the final address once. A named
         // theme may still hide this reader at publication time.
         let mut address = original;
@@ -1059,17 +1167,83 @@ impl Link<'_> {
         }
     }
 
-    fn pooled_tokens(&mut self, binding: super::Binding, scope: Option<usize>, target: Target) {
-        let bundle = &self.mount.bundle.program;
-        // Ink handles are independent of the presenting surface's layout units.
-        if matches!(binding.pool, 1 | 2 | 4 | 5) {
-            push(&mut self.readers.env, target);
+    fn layer_token(
+        &mut self,
+        layer: &ModLayer,
+        address: Address,
+        scope: Option<usize>,
+        target: Target,
+    ) {
+        if address.0 == 2 {
+            if let Some(&host) = layer.imports.get(&address.1) {
+                self.token(host, scope, target);
+            }
+        } else if let Some(&token) = layer.pools.tokens.get(&address) {
+            self.readers
+                .add_units(layer.pools.token_units(token), target);
         }
+    }
+
+    // TextStyle parameters store an address. A unit change can leave that
+    // address unchanged, so link its possible tokens in the consumer's scope.
+    fn forwarded_styles(&mut self, frame: usize, dag: u32, scope: Option<usize>, target: Target) {
+        let image = &self.mount.bundle;
+        let mut inputs = SmallVec::<[_; 4]>::from_slice(&[(frame, dag)]);
+        let mut cursor = 0;
+        while let Some(&(frame, id)) = inputs.get(cursor) {
+            cursor += 1;
+            let chunks = image.rom.split_lets(&image.program, id);
+            for input in std::iter::once(id)
+                .chain(chunks.iter().map(|chunk| chunk.dag))
+                .filter_map(|id| image.program.dag(id))
+            {
+                for source in input.sources() {
+                    if source.opcode == OP_LOAD_PARAM
+                        && let Some(owner) =
+                            self.mount
+                                .lexical_value_frame(frame, OP_LOAD_PARAM, source.a)
+                        && let Some(arg) = image.instances[owner]
+                            .actuals
+                            .iter()
+                            .find(|arg| arg.slot == source.a)
+                    {
+                        let next = (arg.source, arg.binding.dag);
+                        if !inputs.contains(&next) {
+                            inputs.push(next);
+                        }
+                    } else if cursor > 1 && source.opcode == OP_LOAD_TOKEN {
+                        let address = (source.a, source.b);
+                        if image
+                            .pools
+                            .tokens
+                            .get(&address)
+                            .is_some_and(|token| token.tag == 12)
+                        {
+                            self.token(address, scope, target);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn pooled_tokens(
+        &mut self,
+        binding: super::Binding,
+        frame: Option<usize>,
+        scope: Option<usize>,
+        target: Target,
+    ) {
+        let bundle = &self.mount.bundle.program;
+        self.readers
+            .add_units(self.mount.bundle.pools.binding_units(binding), target);
         if binding.key.builtin() == Some(fret_loader::schema::BuiltinProp::TextStyle)
             && binding.pool != 5
         {
-            // Parameter handles keep their address when only the consuming scope changes.
             self.theme(scope, target);
+            if let Some(frame) = frame {
+                self.forwarded_styles(frame, binding.dag, scope, target);
+            }
         }
         for address in typography::metric_tokens(bundle, binding) {
             self.token(address, scope, target);
@@ -1121,7 +1295,7 @@ impl Link<'_> {
                 .filter(|&binding| matches(binding))
             {
                 self.dag_at(binding.dag, None, scope, Some(subject), target);
-                self.pooled_tokens(binding, scope, target);
+                self.pooled_tokens(binding, None, scope, target);
                 self.property_effects(&self.mount.bundle.program, binding, subject, target);
             }
             for (index, record) in owner.records.iter().enumerate() {
@@ -1146,17 +1320,13 @@ impl Link<'_> {
         matched
     }
 
-    fn mod_parts(
-        &mut self,
-        part_nodes: &FxHashMap<(u64, u64), SmallVec<[u32; 1]>>,
-        value_count: usize,
-    ) {
+    fn mod_parts(&mut self, part_nodes: &FxHashMap<(u64, u64), SmallVec<[u32; 1]>>) {
         let mount = self.mount;
         for layer in mount.host.mods.iter().filter(|layer| layer.active) {
             for entry in &layer.overrides {
                 for &index in part_nodes.get(&entry.part).into_iter().flatten() {
                     let index = index as usize;
-                    let target = (value_count + index) as Target;
+                    let target = Target::node(index);
                     let scope = Some(index);
                     let frame = Some(mount.bundle.nodes[index].instance);
                     let dag = |link: &mut Self, dag| {
@@ -1172,8 +1342,10 @@ impl Link<'_> {
                     for &binding in &entry.owner.bindings {
                         dag(self, binding.dag);
                         self.property_effects(&layer.bundle, binding, index, target);
-                        if matches!(binding.pool, 1 | 2 | 4 | 5) {
-                            push(&mut self.readers.env, target);
+                        self.readers
+                            .add_units(layer.pools.binding_units(binding), target);
+                        for address in typography::metric_tokens(&layer.bundle, binding) {
+                            self.layer_token(layer, address, scope, target);
                         }
                         if matches!(
                             binding.key,
@@ -1395,7 +1567,12 @@ impl Link<'_> {
                     | fret_loader::OP_PURE_CLAMP
                     | fret_loader::OP_UNWRAP_OPT
                     | OP_LOAD_CONTAINER => 0,
-                    OP_LOAD_TOKEN if u16::from_le_bytes([op[2], op[3]]) < 2 => 0,
+                    // Builtins have their own lanes. User lengths follow the
+                    // current cascade, which may change units between flushes.
+                    OP_LOAD_TOKEN => {
+                        reads_density |= u16::from_le_bytes([op[2], op[3]]) >= 2;
+                        0
+                    }
                     _ => ALL_UNITS,
                 };
                 reads_density |= mask & (FONT | DENSITY) != 0;
@@ -1452,12 +1629,10 @@ impl Link<'_> {
                             self.path(self.mount.extern_path(slot), target);
                             continue;
                         }
-                        let address = match layer {
-                            Some(layer) if source.a == 2 => layer.imports.get(&source.b).copied(),
-                            Some(_) => None,
-                            None => Some((source.a, source.b)),
-                        };
-                        if let Some(address) = address {
+                        let address = (source.a, source.b);
+                        if let Some(layer) = layer {
+                            self.layer_token(layer, address, scope, target);
+                        } else {
                             self.token(address, scope, target);
                         }
                     }
@@ -1531,21 +1706,17 @@ struct Work {
     values: OrderedBits,
     nodes: OrderedBits,
     queries: OrderedBits,
-    value_count: usize,
-    node_count: usize,
 }
 
 impl Work {
     fn mark(&mut self, target: Target) {
-        let target = target as usize;
-        if target < self.value_count {
-            self.values.insert(target);
-        } else if target < self.value_count + self.node_count {
-            self.nodes.insert(target - self.value_count);
-        } else {
-            self.queries
-                .insert(target - self.value_count - self.node_count);
-        }
+        let queue = match target.kind() {
+            TargetKind::Value => &mut self.values,
+            TargetKind::Node => &mut self.nodes,
+            TargetKind::Query => &mut self.queries,
+            TargetKind::Structure => unreachable!("structural readers have a separate queue"),
+        };
+        queue.insert(target.index());
     }
 
     fn extend(&mut self, targets: &[Target]) {
@@ -1563,7 +1734,7 @@ struct Removals {
 #[derive(Default)]
 struct SpacerInputs {
     nodes: FxHashMap<NodeId, (u32, Option<NodeId>)>,
-    parents: FxHashMap<NodeId, (bool, Edges)>,
+    parents: FxHashMap<NodeId, (bool, EdgeSet<u32>)>,
 }
 
 impl SpacerInputs {
@@ -1585,10 +1756,12 @@ impl SpacerInputs {
     }
 
     fn watch(&mut self, tree: &UiTree, parent: NodeId, index: u32) {
-        let (_, nodes) = self
-            .parents
-            .entry(parent)
-            .or_insert_with(|| (style::spacer_parent_horizontal(tree, parent), Edges::new()));
+        let (_, nodes) = self.parents.entry(parent).or_insert_with(|| {
+            (
+                style::spacer_parent_horizontal(tree, parent),
+                EdgeSet::new(),
+            )
+        });
         push(nodes, index);
     }
 
@@ -1819,7 +1992,7 @@ impl BranchInputs {
     fn new(
         mount: &MountedBundle,
         slots: &FxHashMap<ports::ProbeSlot, usize>,
-        steps: &[ports::ValueStep],
+        steps: &super::Slots<ports::ValueStep>,
         tree: &UiTree,
         store: &DataStore,
         virtual_rows: &mut BTreeSet<usize>,
@@ -1845,18 +2018,18 @@ impl BranchInputs {
                 branch
                     .dags(mount)
                     .map(|dag| (Some(branch.instance), branch.theme_parent, dag)),
-                index as Target,
+                Target::structure(index),
             );
         }
         for (index, read) in mount.bundle.loop_dags.iter().enumerate() {
             link.structural_dags(
                 steps,
                 [(Some(read.instance), read.theme_parent, read.dag)],
-                (mount.bundle.branches.len() + index) as Target,
+                Target::structure(mount.bundle.branches.len() + index),
             );
         }
         let theme_selection = mount.bundle.branches.len() + mount.bundle.loop_dags.len();
-        link.lexical_selectors(steps, theme_selection as Target);
+        link.lexical_selectors(steps, Target::structure(theme_selection));
         virtual_rows.append(&mut link.virtual_rows);
         let readers = link.readers;
         let samples = readers
@@ -1905,10 +2078,10 @@ impl BranchInputs {
     ) -> bool {
         self.readers
             .keyed
-            .collect(store, |target| self.queue.insert(target as usize));
+            .collect(store, |target| self.queue.insert(target.index()));
         let mut mark = |readers: &[Target]| {
             for &index in readers {
-                self.queue.insert(index as usize);
+                self.queue.insert(index.index());
             }
         };
         let view = (
@@ -1938,7 +2111,7 @@ impl BranchInputs {
         }
         self.layout = layout;
         self.readers
-            .environment_changed(self.view.0, view.0, &mut mark);
+            .surface_changed(mount, self.view.0, view.0, &mut mark);
         if self.view.3 != view.3
             && let Some(edges) = self
                 .readers
@@ -2002,7 +2175,7 @@ impl BranchInputs {
             };
             let branch = mount.bundle.branches[index];
             let selection = &mut probes[index];
-            let _capture = self.readers.keyed.capture(mount, index as Target);
+            let _capture = self.readers.keyed.capture(mount, Target::structure(index));
             selection.selected = selection.probe.with_values(
                 mount,
                 store,
@@ -2073,13 +2246,13 @@ impl Endpoint {
 
 #[derive(Default)]
 struct Effects {
-    portal_inputs: FxHashMap<NodeId, (Endpoint, Edges)>,
-    placement_lengths: Edges,
+    portal_inputs: FxHashMap<NodeId, (Endpoint, EdgeSet<u32>)>,
+    placement_lengths: EdgeSet<u32>,
     placement_viewport: Option<fret_render::Rect>,
     linked_nodes: FxHashSet<usize>,
     attachment_handles: FxHashSet<(usize, u64)>,
     dynamic_attachment: bool,
-    seat_inputs: FxHashMap<SeatId, (u64, Edges, Edges)>,
+    seat_inputs: FxHashMap<SeatId, (u64, EdgeSet<u32>, EdgeSet<u32>)>,
     removals: Option<RemovalCursor>,
     command_revision: u64,
     portal_queue: OrderedBits,
@@ -2121,15 +2294,18 @@ impl Effects {
                     let (_, readers) = effects
                         .portal_inputs
                         .entry(ancestor)
-                        .or_insert_with(|| (Endpoint::sample(tree, ancestor), Edges::new()));
+                        .or_insert_with(|| (Endpoint::sample(tree, ancestor), EdgeSet::new()));
                     push(readers, index as u32);
                 }
             }
             let seat = mount.site_seat(index);
-            let (_, readers, _) = effects
-                .seat_inputs
-                .entry(seat)
-                .or_insert_with(|| (tree.input_seat_generation(seat), Edges::new(), Edges::new()));
+            let (_, readers, _) = effects.seat_inputs.entry(seat).or_insert_with(|| {
+                (
+                    tree.input_seat_generation(seat),
+                    EdgeSet::new(),
+                    EdgeSet::new(),
+                )
+            });
             push(readers, index as u32);
         }
         for &index in &mount.bundle.lifecycle.structure.focus_policy_sites {
@@ -2144,10 +2320,13 @@ impl Effects {
         }
         for &index in &mount.bundle.lifecycle.structure.focus_sites {
             let seat = mount.site_seat(index as usize);
-            let (_, _, readers) = effects
-                .seat_inputs
-                .entry(seat)
-                .or_insert_with(|| (tree.input_seat_generation(seat), Edges::new(), Edges::new()));
+            let (_, _, readers) = effects.seat_inputs.entry(seat).or_insert_with(|| {
+                (
+                    tree.input_seat_generation(seat),
+                    EdgeSet::new(),
+                    EdgeSet::new(),
+                )
+            });
             push(readers, index);
         }
         effects.removals = (!effects.portal_inputs.is_empty()).then(|| tree.removal_cursor());
@@ -2324,7 +2503,7 @@ impl Effects {
 }
 
 pub(super) struct Invalidation {
-    steps: Vec<ports::ValueStep>,
+    steps: super::Slots<ports::ValueStep>,
     vacant_values: Vec<usize>,
     slots: FxHashMap<ports::ProbeSlot, usize>,
     readers: Readers,
@@ -2391,7 +2570,7 @@ impl AdmissionInputs {
     fn link_node(
         link: &mut Link<'_>,
         index: usize,
-        steps: &[ports::ValueStep],
+        steps: &super::Slots<ports::ValueStep>,
         effects: &Effects,
         projection: AdmissionProjection,
     ) {
@@ -2424,11 +2603,22 @@ impl AdmissionInputs {
             };
             if !include(key)
                 && !(key == PropKey::Builtin(BuiltinProp::Skin)
-                    && link.skin_choices(prop.binding.dag, scope, index, 0, Some(&include)))
+                    && link.skin_choices(
+                        prop.binding.dag,
+                        scope,
+                        index,
+                        Target::structure(0),
+                        Some(&include),
+                    ))
             {
                 continue;
             }
-            link.property_effects(&mount.bundle.program, prop.binding, index, 0);
+            link.property_effects(
+                &mount.bundle.program,
+                prop.binding,
+                index,
+                Target::structure(0),
+            );
             dags.push((Some(prop.instance), scope, prop.binding.dag));
             dags.extend(
                 prop.guards
@@ -2450,7 +2640,13 @@ impl AdmissionInputs {
                     ]
                     .map(|dag| (Some(prop.instance), scope, dag)),
                 );
-                link.motion_tokens(track, Some(prop.instance), scope, index, 0);
+                link.motion_tokens(
+                    track,
+                    Some(prop.instance),
+                    scope,
+                    index,
+                    Target::structure(0),
+                );
             }
         }
         for caller in mount
@@ -2473,12 +2669,17 @@ impl AdmissionInputs {
                                 binding.dag,
                                 caller.theme_parent,
                                 index,
-                                0,
+                                Target::structure(0),
                                 Some(&include),
                             )
                     {
                         matched = true;
-                        link.property_effects(&mount.bundle.program, binding, index, 0);
+                        link.property_effects(
+                            &mount.bundle.program,
+                            binding,
+                            index,
+                            Target::structure(0),
+                        );
                         dags.push((Some(caller.instance), caller.theme_parent, binding.dag));
                     }
                 }
@@ -2487,7 +2688,7 @@ impl AdmissionInputs {
                         SmallVec::from_slice(&[*skin]),
                         caller.theme_parent,
                         index,
-                        0,
+                        Target::structure(0),
                         Some(&include),
                     );
                 }
@@ -2503,7 +2704,7 @@ impl AdmissionInputs {
                         Some(caller.instance),
                         caller.theme_parent,
                         Some(index),
-                        0,
+                        Target::structure(0),
                     );
                 }
             }
@@ -2514,16 +2715,16 @@ impl AdmissionInputs {
                     .iter()
                     .map(|guard| (Some(guard.instance), Some(index), guard.dag)),
             );
-            link.structural_dags(steps, dags, 0);
+            link.structural_dags(steps, dags, Target::structure(0));
         }
     }
 
     fn finish(
         mut link: Link<'_>,
-        steps: &[ports::ValueStep],
+        steps: &super::Slots<ports::ValueStep>,
         virtual_rows: &mut BTreeSet<usize>,
     ) -> Self {
-        link.lexical_selectors(steps, 0);
+        link.lexical_selectors(steps, Target::structure(0));
         virtual_rows.append(&mut link.virtual_rows);
         Self {
             keyed: !link.readers.keyed.targets.is_empty(),
@@ -2645,21 +2846,28 @@ impl Invalidation {
 }
 
 impl MountedBundle {
-    // A forwarded iteration parameter has one incoming edge. It cannot
-    // depend on a port or on a sibling step, so its ordinal is reusable without
-    // changing evaluation order or shifting any node targets.
+    // Only direct copies from the iteration or a preceding component in the
+    // same row are independent of external paths, ports and surface units.
     fn row_argument(
-        program: &FretBundle,
+        &self,
         actual: super::ParameterBinding,
-        root: usize,
+        preceding: &[usize],
         slots: [Option<u16>; 2],
     ) -> Option<u16> {
-        let dag = program.dag(actual.binding.dag)?;
+        let dag = self.bundle.program.dag(actual.binding.dag)?;
         let source = dag.sources().next()?;
-        (actual.source == root
+        let local = if actual.source == preceding[0] {
+            slots.contains(&Some(source.a))
+        } else {
+            preceding.contains(&actual.source)
+                && self.bundle.instances[actual.source]
+                    .actuals
+                    .iter()
+                    .any(|arg| arg.slot == source.a)
+        };
+        (local
             && dag.ops.len() == 8
             && source.opcode == OP_LOAD_PARAM
-            && slots.contains(&Some(source.a))
             && !matches!(
                 dag.reg_types[0] & !fret_loader::NULLABLE_TYPE_BIT,
                 TY_LENGTH_ID | TY_SIZE_SPEC_ID
@@ -2673,42 +2881,61 @@ impl MountedBundle {
         slots: [Option<u16>; 2],
         entering: bool,
     ) -> bool {
+        let mut arguments = SmallVec::<[_; 4]>::new();
+        for (position, &frame) in frames.iter().enumerate().skip(1) {
+            let instance = &self.bundle.instances[frame];
+            if !instance.live_bindings.is_empty() {
+                return false;
+            }
+            for &actual in &instance.actuals {
+                let Some(source) = self.row_argument(actual, &frames[..position], slots) else {
+                    return false;
+                };
+                arguments.push((frame, actual, source));
+            }
+        }
         let image = &mut self.bundle;
         let Some(dirty) = &mut image.lifecycle.invalidation else {
             return false;
         };
         let root = frames[0];
-        for &frame in &frames[1..] {
-            let instance = &image.instances[frame];
-            if !instance.live_bindings.is_empty() {
-                return false;
+        if entering {
+            // The free list is shared by rows of different shapes. Sort just the
+            // reused suffix so each producer precedes its consumers in OrderedBits.
+            let first = dirty.vacant_values.len().saturating_sub(arguments.len());
+            dirty.vacant_values[first..].sort_unstable_by(|a, b| b.cmp(a));
+            let high = dirty.steps.len();
+            for (frame, actual, source) in arguments {
+                let step = ports::ValueStep::argument(frame, actual);
+                let index = dirty.steps.insert(&mut dirty.vacant_values, step);
+                dirty.slots.insert(step.target, index);
+                let readers = if actual.source == root {
+                    dirty.readers.parameters.entry((root, source)).or_default()
+                } else {
+                    let producer = dirty.slots[&(Some(actual.source), OP_LOAD_PARAM, source)];
+                    debug_assert!(producer < index);
+                    dirty.readers.outputs.entry(producer).or_default()
+                };
+                push(readers, Target::value(index));
+                image.port_schedule.append_argument(frame, actual);
             }
-            for &actual in &instance.actuals {
-                let Some(source) = Self::row_argument(&image.program, actual, root, slots) else {
+            if high != dirty.steps.len() {
+                dirty.work.values.grow(dirty.steps.len());
+            }
+        } else {
+            for (frame, actual, source) in arguments.into_iter().rev() {
+                let Some(index) = dirty
+                    .slots
+                    .remove(&(Some(frame), OP_LOAD_PARAM, actual.slot))
+                else {
                     return false;
                 };
-                let step = ports::ValueStep::argument(frame, actual);
-                if entering {
-                    let Some(index) = dirty.vacant_values.pop() else {
-                        return false;
-                    };
-                    dirty.steps[index] = step;
-                    dirty.slots.insert(step.target, index);
-                    push(
-                        dirty.readers.parameters.entry((root, source)).or_default(),
-                        index as Target,
-                    );
-                    image.port_schedule.append_argument(frame, actual);
-                } else {
-                    let Some(index) = dirty.slots.remove(&step.target) else {
-                        return false;
-                    };
+                if actual.source == root {
                     dirty.readers.parameters.remove(&(root, source));
-                    dirty.readers.outputs.remove(&index);
-                    dirty.work.values.remove(index);
-                    dirty.steps[index] = ports::ValueStep::VACANT;
-                    dirty.vacant_values.push(index);
                 }
+                dirty.readers.outputs.remove(&index);
+                dirty.work.values.remove(index);
+                dirty.steps.remove(&mut dirty.vacant_values, index);
             }
         }
         true
@@ -2723,8 +2950,10 @@ impl Invalidation {
         store: &mut DataStore,
         indices: &[usize],
     ) {
-        self.work.node_count = mount.bundle.nodes.len();
-        self.work.nodes.grow(self.work.node_count);
+        self.work.nodes.grow(mount.bundle.nodes.len());
+        if mount.bundle.lifecycle.queries.has_subscribers() {
+            self.work.queries.grow(mount.bundle.nodes.len());
+        }
         let delta = self.node_edges(mount, tree, indices.iter().copied(), false);
         if !delta.locale.is_empty() && self.locale.is_none() {
             self.locale = Some(LocaleKey::sample(store));
@@ -2755,13 +2984,12 @@ impl Invalidation {
         }
         self.patch_edges(delta, true);
         for &i in indices {
-            let target = (self.steps.len() + i) as Target;
             let frame = mount.bundle.nodes[i].instance;
             let keyed = &mut self.readers.keyed;
-            if keyed.targets.contains_key(&target)
-                && mount.bundle.instances[frame].loop_inputs.is_some()
-            {
-                keyed.rows.entry(frame).or_default().push(target);
+            for target in [Target::node(i), Target::query(i)] {
+                if keyed.targets.contains_key(&target) {
+                    KeyedReaders::index_target(&mut keyed.rows, mount, frame, target);
+                }
             }
             self.mark_node(i);
         }
@@ -2787,19 +3015,21 @@ impl Invalidation {
             .missing;
         for &i in indices {
             self.work.nodes.remove(i);
+            self.work.queries.remove(i);
             missing.remove(&i);
-            let target = (self.steps.len() + i) as Target;
-            let keyed = &mut self.readers.keyed;
-            let frame = mount.bundle.nodes[i].instance;
-            if keyed.targets.remove(&target).is_some()
-                && let Some(row) = keyed.rows.get_mut(&frame)
-            {
-                row.remove(target);
-                if row.is_empty() {
-                    keyed.rows.remove(&frame);
+            for target in [Target::node(i), Target::query(i)] {
+                let keyed = &mut self.readers.keyed;
+                let frame = mount.bundle.nodes[i].instance;
+                if keyed.targets.remove(&target).is_some()
+                    && let Some(row) = keyed.rows.get_mut(&frame)
+                {
+                    row.remove(target);
+                    if row.is_empty() {
+                        keyed.rows.remove(&frame);
+                    }
                 }
+                keyed.unseeded.remove(target);
             }
-            keyed.unseeded.remove(target);
         }
     }
 
@@ -2825,7 +3055,7 @@ impl Invalidation {
             readers: std::mem::take(self.edge_scratch.get_or_insert_with(Box::default).as_mut()),
             virtual_rows: Default::default(),
         };
-        link.link_nodes(indices, self.steps.len(), &mut Default::default(), |_| {});
+        link.link_nodes(indices, &mut Default::default(), |_| {});
         link.readers
     }
 
@@ -2876,7 +3106,6 @@ impl Invalidation {
         macro_rules! edges {($($name:ident),*)=>{$(patch_list(&mut live.$name,&mut delta.$name,add);)*}}
         macro_rules! maps {($($name:ident),*)=>{$(patch_map(&mut live.$name,&mut delta.$name,add);)*}}
         edges!(
-            env,
             contrast_preference,
             motion_preference,
             transparency_preference,
@@ -2889,6 +3118,7 @@ impl Invalidation {
         );
         maps!(
             outputs,
+            token_units,
             environment_tokens,
             theme,
             scale,
@@ -2918,8 +3148,7 @@ impl Invalidation {
     pub(super) fn build(mount: &mut MountedBundle, tree: &UiTree, store: &mut DataStore) -> Self {
         let steps = mount.value_steps();
         let slots = steps
-            .iter()
-            .enumerate()
+            .indexed()
             .map(|(index, step)| (step.target, index))
             .collect();
         let mut link = Link {
@@ -2937,8 +3166,8 @@ impl Invalidation {
             },
             virtual_rows: BTreeSet::new(),
         };
-        for (index, &step) in steps.iter().enumerate() {
-            let target = index as Target;
+        for (index, &step) in steps.indexed() {
+            let target = Target::value(index);
             for (frame, node, dag) in step.inputs(mount) {
                 // Component arguments can consume density ahead of node projection.
                 if link.link_dag(
@@ -2971,7 +3200,6 @@ impl Invalidation {
             .then(|| AdmissionInputs::linker(mount, &slots));
         link.link_nodes(
             mount.bundle.nodes.indexed().map(|(i, _)| i),
-            steps.len(),
             &mut part_nodes,
             |index| {
                 // Record both ends during the existing dependency walk.
@@ -3015,7 +3243,7 @@ impl Invalidation {
                 }
             },
         );
-        link.mod_parts(&part_nodes, steps.len());
+        link.mod_parts(&part_nodes);
         let mut virtual_rows = BTreeSet::new();
         let sandbox_projection =
             sandbox.map(|link| AdmissionInputs::finish(link, &steps, &mut virtual_rows));
@@ -3077,8 +3305,6 @@ impl Invalidation {
                 } else {
                     OrderedBits::default()
                 },
-                value_count: steps.len(),
-                node_count: mount.bundle.nodes.len(),
             },
             steps,
             vacant_values: Vec::new(),
@@ -3247,12 +3473,6 @@ impl Invalidation {
         self.prompts = prompts;
         self.material_revision = material_revision;
         if previous_work.values.first(0, 0).is_some() {
-            let targets: FxHashMap<_, _> = self
-                .steps
-                .iter()
-                .enumerate()
-                .map(|(index, step)| (step.target, index))
-                .collect();
             while let Some(index) = previous_work.values.pop_from(0) {
                 let (frame, opcode, slot) = prior_steps[index].target;
                 let next = match frame {
@@ -3262,7 +3482,7 @@ impl Invalidation {
                     },
                     None => None,
                 };
-                if let Some(&index) = targets.get(&(next, opcode, slot)) {
+                if let Some(&index) = self.slots.get(&(next, opcode, slot)) {
                     self.work.values.insert(index);
                 }
             }
@@ -3581,13 +3801,14 @@ impl Invalidation {
             // source. Republish its direct readers on bucket collisions and full
             // journal invalidation, even if the sampled fallback remains equal.
             if !mount.bundle.virtual_windows.is_empty()
-                && let Some(step) = self.steps.get(target as usize)
+                && target.kind() == TargetKind::Value
+                && let Some(step) = self.steps.get(target.index())
                 && step.target.0.is_some_and(|frame| {
                     mount.bundle.instances[frame]
                         .loop_inputs
                         .is_some_and(|inputs| inputs.source.is_none())
                 })
-                && let Some(readers) = self.readers.outputs.get(&(target as usize))
+                && let Some(readers) = self.readers.outputs.get(&target.index())
             {
                 self.work.extend(readers);
             }
@@ -3627,7 +3848,7 @@ impl Invalidation {
         // Scoped reconciliation may collect twice before publishing the work.
         mount.scratch.updating_environment |= self.view.0 != view.0;
         self.readers
-            .environment_changed(self.view.0, view.0, |edges| self.work.extend(edges));
+            .surface_changed(mount, self.view.0, view.0, |edges| self.work.extend(edges));
         if self.view.3 != view.3
             && let Some(edges) = self
                 .readers
@@ -3749,7 +3970,7 @@ impl Invalidation {
                 next = index + 1;
                 continue;
             }
-            let _capture = self.readers.keyed.capture(mount, index as Target);
+            let _capture = self.readers.keyed.capture(mount, Target::value(index));
             if step.refresh(mount, store, tree) {
                 mount.queue_event_value(step.target);
                 if let Some(targets) = self.readers.outputs.get(&index) {
@@ -3771,7 +3992,8 @@ impl Invalidation {
         let mut readers = SmallVec::new();
         if let Some(targets) = self.readers.editor_readers.get(&editor) {
             for &target in targets {
-                if let Some(index) = (target as usize).checked_sub(self.work.value_count)
+                let index = target.index();
+                if target.kind() == TargetKind::Node
                     && index < before
                     && self.work.nodes.first(0, index) == Some(index)
                 {
@@ -3816,7 +4038,7 @@ impl Invalidation {
         mount: &MountedBundle,
         index: usize,
     ) -> Option<KeyedCapture<'_>> {
-        let target = (self.steps.len() + mount.bundle.nodes.len() + index) as Target;
+        let target = Target::query(index);
         self.readers.keyed.capture(mount, target)
     }
 
@@ -3825,9 +4047,7 @@ impl Invalidation {
         mount: &MountedBundle,
         index: usize,
     ) -> Option<KeyedCapture<'_>> {
-        self.readers
-            .keyed
-            .capture(mount, (self.steps.len() + index) as Target)
+        self.readers.keyed.capture(mount, Target::node(index))
     }
     pub(super) fn recycle_keyed_row(&mut self, frame: usize, active: bool) -> bool {
         let keyed = &mut self.readers.keyed;
@@ -3885,7 +4105,7 @@ impl Invalidation {
         if let Some(branches) = &mut self.branches {
             let branches = branches.get_mut().unwrap_or_else(PoisonError::into_inner);
             for &branch in branches.readers.scale.get(&index).into_iter().flatten() {
-                branches.queue.insert(branch as usize);
+                branches.queue.insert(branch.index());
             }
         }
     }
@@ -3897,7 +4117,7 @@ impl Invalidation {
         if let Some(branches) = &mut self.branches {
             let branches = branches.get_mut().unwrap_or_else(PoisonError::into_inner);
             for &branch in branches.readers.theme.get(&index).into_iter().flatten() {
-                branches.queue.insert(branch as usize);
+                branches.queue.insert(branch.index());
             }
         }
     }
@@ -4039,51 +4259,51 @@ fn environment_partitions_units_and_tokens() {
     for target in 0..512 {
         readers.add_units(
             length_units(u64::from(fret_loader::LEN_TAG_PX) << 32),
-            target,
+            Target::node(target),
         );
     }
-    readers.add_units(WIDTH, 512);
-    readers.add_units(HEIGHT, 513);
-    readers.add_units(FONT, 514);
-    readers.add_units(DENSITY, 515);
+    readers.add_units(WIDTH, Target::node(512));
+    readers.add_units(HEIGHT, Target::node(513));
+    readers.add_units(FONT, Target::node(514));
+    readers.add_units(DENSITY, Target::node(515));
     readers
         .environment_tokens
         .entry((0, 0))
         .or_default()
-        .push(516);
+        .push(Target::node(516));
     readers
         .environment_tokens
         .entry((0, 1))
         .or_default()
-        .push(517);
+        .push(Target::node(517));
     readers
         .environment_tokens
         .entry((0, 6))
         .or_default()
-        .push(518);
+        .push(Target::node(518));
     let before = SurfaceEnvironment::new(ViewportMetrics::new([200.0, 100.0]), 1.0, 1.0);
     let mut after = before;
     after.viewport.size[0] = 300.0;
     let mut work = Vec::new();
     readers.environment_changed(Some(before), Some(after), |targets| {
-        work.extend_from_slice(targets)
+        work.extend(targets.iter().map(|t| t.index()))
     });
     assert_eq!(work, [512, 516]);
     work.clear();
     after = before;
     after.font_scale = 1.5;
     readers.environment_changed(Some(before), Some(after), |targets| {
-        work.extend_from_slice(targets)
+        work.extend(targets.iter().map(|t| t.index()))
     });
     assert_eq!(work, [514]);
     work.clear();
     let mapped = SurfaceEnvironment::new(before.viewport, 1.5, 1.5);
     readers.environment_changed(Some(before), Some(mapped), |targets| {
-        work.extend_from_slice(targets)
+        work.extend(targets.iter().map(|t| t.index()))
     });
     assert!(work.is_empty());
     readers.environment_changed(Some(mapped), Some(mapped.with_hud_scale(1.5)), |targets| {
-        work.extend_from_slice(targets)
+        work.extend(targets.iter().map(|t| t.index()))
     });
     assert_eq!(work, [515, 518]);
     let zero = Some(SurfaceEnvironment::new(
@@ -4093,7 +4313,9 @@ fn environment_partitions_units_and_tokens() {
     ));
     for (before, after) in [(None, zero), (zero, None)] {
         work.clear();
-        readers.environment_changed(before, after, |targets| work.extend_from_slice(targets));
+        readers.environment_changed(before, after, |targets| {
+            work.extend(targets.iter().map(|t| t.index()))
+        });
         assert_eq!(work, [512, 513, 514]);
     }
 }
@@ -4238,5 +4460,49 @@ export component Main() {
                 assert_eq!(tree.style(id).unwrap().opacity, 0.75);
             }
         }
+    }
+}
+
+#[test]
+#[cfg(feature = "source")]
+fn forwarded_rows_keep_the_live_invalidation_graph() {
+    use super::{BundleMountOptions, UiValue};
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+component Label(value: Int) { text(f"{value}") }
+component Item(value: Int) { Label(value: value) }
+export component Main() { col { for item in items key item { Item(value: item) } } }
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let path = store.path("items");
+    let items = |n: usize| UiValue::from((0..n as i64).map(UiValue::I64).collect::<Vec<_>>());
+    assert!(store.set(path, items(10)));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[path]),
+        )
+        .unwrap();
+    // The scratch allocation belongs to this graph. Neither a fresh build nor
+    // pending-work inheritance transfers it to the replacement graph.
+    let dirty = mount.bundle.lifecycle.invalidation.as_mut().unwrap();
+    let original = std::ptr::from_ref(dirty.edge_scratch.get_or_insert_with(Box::default).as_ref());
+    for (n, high) in [(100, 100), (5, 100), (250, 250)] {
+        assert!(store.set(path, items(n)));
+        mount.flush(&mut tree, &mut store).unwrap();
+        let dirty = mount.bundle.lifecycle.invalidation.as_ref().unwrap();
+        assert!(std::ptr::eq(
+            original,
+            dirty.edge_scratch.as_deref().unwrap()
+        ));
+        assert_eq!(dirty.steps.live_len(), 2 * n);
+        assert_eq!(dirty.steps.len(), 2 * high);
+        assert_eq!(dirty.slots.len(), 2 * n);
+        assert_eq!(dirty.vacant_values.len(), 2 * (high - n));
     }
 }
