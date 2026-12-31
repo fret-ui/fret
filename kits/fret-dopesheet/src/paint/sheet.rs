@@ -9,9 +9,7 @@ pub(super) fn rows(
 ) {
     for row in &s.visible_rows {
         let r = Rect::new(0.0, row.row_y_px, v.canvas_px.0, row.height_px);
-        if row.selected {
-            quad(out, r, style.selected_row);
-        } else if row.kind == VisibleTrackKind::Group {
+        if row.kind == VisibleTrackKind::Group {
             quad(out, r, style.header);
         } else if row.row_index % 2 == 1 {
             quad(out, r, style.alternate_row);
@@ -21,10 +19,6 @@ pub(super) fn rows(
             Rect::new(0.0, r.y + r.height - 1.0, r.width, 1.0),
             faded(style.divider, 0.45),
         );
-        if row.selected {
-            // Keep the selection edge independent of alternating fills and curve hues.
-            quad(out, Rect::new(0.0, r.y, r.width, 2.0), style.selected_key);
-        }
         if row.kind == VisibleTrackKind::Curve {
             quad(
                 out,
@@ -50,67 +44,163 @@ pub(super) fn content(out: &mut DrawList, s: &TimelineViewSnapshot, style: Dopes
         );
     }
     for k in &s.summary_keys {
-        let color = if k.any_selected {
-            style.selected_key
-        } else {
-            style.summary_key
-        };
-        let r = style.key_radius;
-        let (x, y) = (k.x_px, k.row_y_px);
-        polygon(
-            out,
-            &[
-                [x - r, y - r],
-                [x + r, y - r],
-                [x + r, y],
-                [x, y + r],
-                [x - r, y],
-            ],
-            color,
-        );
+        summary(out, k, style.key_radius, style.summary_key);
     }
     for k in &s.dopesheet_keys {
-        key(
-            out,
-            [k.x_px, k.row_y_px],
-            k.interpolation,
-            k.selected || k.hovered,
-            style,
-        );
+        key(out, [k.x_px, k.row_y_px], k.interpolation, false, style);
     }
     for (i, row) in s.visible_rows.iter().enumerate() {
         for m in s.row_markers(i) {
-            let color = if m.selected {
-                style.selected_key
-            } else {
-                style.marker
-            };
             marker(
                 out,
                 marker_body(m.x0, m.x1, row.row_y_px, row.height_px),
-                color,
+                style.marker,
             );
-            if m.selected && !m.range.is_empty() {
-                let rect = marker_body(m.x0, m.x1, row.row_y_px, row.height_px);
-                quad(out, Rect::new(m.x1 - 2.0, rect.y, 2.0, rect.height), color);
-            }
         }
     }
     for c in &s.clips {
-        let fill = if c.selected {
-            style.clip_selected
-        } else {
-            style.clip_body
-        };
         panel(
             out,
             body(c, style),
-            fill,
+            style.clip_body,
             Color::TRANSPARENT,
-            0.0,
+            0.,
             style.clip_radius,
         );
     }
+}
+
+fn summary(out: &mut DrawList, k: &dopesheet::view::SummaryKeyMarker, r: f32, color: Color) {
+    let (x, y) = (k.x_px, k.row_y_px);
+    polygon(
+        out,
+        &[
+            [x - r, y - r],
+            [x + r, y - r],
+            [x + r, y],
+            [x, y + r],
+            [x - r, y],
+        ],
+        color,
+    );
+}
+
+// Rows sit behind the ruler grid. Clip fills sit below media, outlines above it.
+pub(super) fn selection(
+    rows: &mut DrawList,
+    out: &mut DrawList,
+    s: &TimelineViewSnapshot,
+    frame: &PaintFrame,
+) {
+    let style = frame.style;
+    let width = frame.viewport.canvas_px.0;
+    let state = &s.interaction;
+    for &i in &state.selected_rows {
+        let row = &s.visible_rows[i as usize];
+        quad(
+            rows,
+            Rect::new(3., row.row_y_px, width - 3., row.height_px - 1.),
+            style.selected_row,
+        );
+        quad(
+            rows,
+            Rect::new(0., row.row_y_px, width, 2.),
+            style.selected_key,
+        );
+    }
+    for coverage in &state.summary_selections {
+        if coverage.any_selected {
+            let r = style.key_radius * if coverage.all_selected { 1. } else { 0.65 };
+            summary(
+                out,
+                &s.summary_keys[coverage.summary_index as usize],
+                r,
+                style.selected_key,
+            );
+        }
+    }
+    for &i in &state.selected_dopesheet_keys {
+        highlight_key(out, s, i, style);
+    }
+    for &i in &state.selected_markers {
+        highlight_marker(out, s, i, style);
+    }
+    for &i in &state.selected_clips {
+        panel(
+            out,
+            body(&s.clips[i as usize], style),
+            style.clip_selected,
+            Color::TRANSPARENT,
+            0.,
+            style.clip_radius,
+        );
+    }
+}
+
+fn highlight_marker(out: &mut DrawList, s: &TimelineViewSnapshot, i: u32, style: DopesheetStyle) {
+    let m = &s.markers[i as usize];
+    let Some(first) = s.visible_rows.first() else {
+        return;
+    };
+    let Some(row) = s
+        .visible_rows
+        .get(m.row_index.saturating_sub(first.row_index) as usize)
+    else {
+        return;
+    };
+    let rect = marker_body(m.x0, m.x1, m.row_y, row.height_px);
+    marker(out, rect, style.selected_key);
+    if !m.range.is_empty() {
+        quad(
+            out,
+            Rect::new(m.x1 - 2., rect.y, 2., rect.height),
+            style.selected_key,
+        );
+    }
+}
+
+fn highlight_key(out: &mut DrawList, s: &TimelineViewSnapshot, i: u32, style: DopesheetStyle) {
+    let k = &s.dopesheet_keys[i as usize];
+    key(out, [k.x_px, k.row_y_px], k.interpolation, true, style);
+}
+
+pub(super) fn controls(out: &mut DrawList, s: &TimelineViewSnapshot, style: DopesheetStyle) {
+    let state = &s.interaction;
+    let hover = state.hovered_indices;
+    if let Some(i) = hover.dopesheet_key
+        && !state.is_dopesheet_key_selected(i as usize)
+    {
+        highlight_key(out, s, i, style);
+    }
+    if let Some(i) = hover.marker
+        && !state.is_marker_selected(i as usize)
+    {
+        highlight_marker(out, s, i, style);
+    }
+    if let Some(i) = hover.clip.filter(|&i| !state.is_clip_selected(i as usize)) {
+        clip_outline(out, &s.clips[i as usize], style);
+    }
+    if let Some(dopesheet::HoverTarget::Row { .. }) = state.hovered
+        && let Some(i) = hover.row
+    {
+        let row = &s.visible_rows[i as usize];
+        quad(
+            out,
+            Rect::new(0., row.row_y_px, 3., row.height_px),
+            style.selected_key,
+        );
+    }
+}
+
+pub(super) fn clip_outline(out: &mut DrawList, clip: &VisibleClip, style: DopesheetStyle) {
+    panel(
+        out,
+        body(clip, style),
+        Color::TRANSPARENT,
+        style.selected_key,
+        style.border_width,
+        style.clip_radius,
+    );
 }
 
 fn marker_body(x0: f32, x1: f32, row_y: f32, height: f32) -> Rect {
@@ -207,11 +297,6 @@ pub(super) fn details(
         if !valid(r) {
             continue;
         }
-        let edge = if c.selected || c.hovered {
-            style.selected_key
-        } else {
-            style.clip_border
-        };
         clip(out, r);
         let mut lap = None;
         for seg in s.clip_media_segments(c) {
@@ -239,7 +324,7 @@ pub(super) fn details(
             out,
             r,
             Color::TRANSPARENT,
-            edge,
+            style.clip_border,
             style.border_width,
             style.clip_radius,
         );

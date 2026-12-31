@@ -71,6 +71,7 @@ fn dense_curves() -> Result<TimelineDoc> {
 pub(super) fn session(dense: bool, canvas_px: (f32, f32)) -> Result<DopesheetSession> {
     let viewport = Viewport2D {
         canvas_px,
+        dense_curve_output: dopesheet::DenseCurveOutput::Envelope,
         mode: if dense {
             GRAPH
         } else {

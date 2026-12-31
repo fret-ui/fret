@@ -250,7 +250,7 @@ impl DopesheetA11ySummary {
         emit(DopesheetA11yEvent::Playback {
             playing: session.is_playing(),
         });
-        emit(DopesheetA11yEvent::Loop(session.playback().loop_mode));
+        emit(DopesheetA11yEvent::Loop(session.playback().loop_mode()));
         emit(Self::position(session));
     }
 

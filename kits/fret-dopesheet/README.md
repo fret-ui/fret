@@ -1,7 +1,7 @@
 # `fret-dopesheet`
 
 Hostless nonlinear timeline, dope sheet, F-Curve editor, and NLE adapter for Fret backed by
-[`dopesheet`](https://crates.io/crates/dopesheet) (`0.5.0`) and `fret-canvas` (`Painter2D`).
+[`dopesheet`](https://crates.io/crates/dopesheet) (`0.6.0`) and `fret-canvas` (`Painter2D`).
 
 - `#![forbid(unsafe_code)]`, hostless, `wasm32-unknown-unknown` compatible, zero ambient clocks.
 - Renders `dopesheet::view::TimelineViewSnapshot` directly into Fret's shared `DrawList` ABI
@@ -9,7 +9,8 @@ Hostless nonlinear timeline, dope sheet, F-Curve editor, and NLE adapter for Fre
   pane so playback and scrubbing can reuse static geometry via `LayerRevisions`.
 - Projects playhead readouts, track headers, transport state, and selected-key properties into
   `fret-data::DataStore` for declarative `.fret` studio toolbars and inspectors.
-- Optional pass-through Cargo features: `serde`, `gltf`, `otio`, `parallel`.
+- The adapter enables `edit`, `nle`, `binary` and `std` directly. `serde`, `gltf`, `otio` and
+  `parallel` are optional pass-through features.
 
 ## Frame and input order
 
@@ -32,8 +33,30 @@ external preview leases. Constructors, reload and viewport changes return `Resul
    holds an advance and a subsequent seek inline. Append later input `playback_interval` values
    and explicit seek results in event order. Use `advance_playback` for a single interval.
 4. Call `rebuild_all_panes` or `rebuild_pane` before borrowing any
-   `pane_projection`. Each projection supplies the snapshot, document and viewport for its renderer.
+   `pane_projection`. Each projection supplies the snapshot, interaction, document and viewport.
    Removing a captured pane returns `Ok(true)` to request release. The last pane must stay open.
+
+## Projection and clocks
+
+Use `update_snapshot_detailed` for incremental damage and `UpdatedLayers`. Static geometry is
+keyed by `snapshot_id` and `static_content`. Resolve selected indices, summary coverage, hover
+indices, dense graph keys and tangent handles against the same frame's `interaction`. A selection
+or hover change can update these buffers independently of the static geometry.
+
+Choose `DenseCurveOutput::Envelope` on the viewport or via `set_dense_curve_output` for dense
+channels. Both renderers consume the merged `VisibleM4Span` rectangles directly. `Polyline`
+keeps chronological M4 strokes. `Both` adds those strokes to the native envelopes.
+
+Compare `playhead_seek_revision()` between host samples and discard the elapsed time across a
+seek, even if the target equals the previous position. `last_seek_cause()` identifies the command.
+Use `set_clock_binding` for independent, grouped or externally sampled panes. Call
+`step_playback_into` once per frame with a reusable vector for all internally driven panes.
+External panes take explicit samples and contribute no traversal to that vector.
+
+Project skinless thumbs with `time_range_bar` and `value_range_bar`. Pass a track-local pixel
+coordinate to `begin_time_range_drag` or `begin_value_range_drag`, then reuse the returned drag
+for every update on that pane. The value axis increases toward the domain maximum. Reverse the
+pixel coordinate for a bottom-up graph.
 
 ## Shared edits
 
@@ -47,6 +70,19 @@ Input reports committed transactions as `DopesheetOutcome::committed`. Programma
 read the latest `CommitSummary` through `last_commit`. Use `apply_key_field_edit`,
 `apply_clip_field_edit` and `apply_marker_field_edit` for inspector fields. Reuse a `CoalesceKey`
 across updates in one continuous edit and call `break_history_coalescing` at the end of that edit.
+
+For raw engine input, `handle_input` prepares a controlled outcome. Call `apply_input_outcome`
+on the same pane to route it, or use `dispatch_input` for both steps. With `CommitPolicy::External`,
+inspect `pending_transaction()` and decide before sending another edit. `accept_pending()` returns
+the publication. Drain `take_pending_capture_release()` after accepting a deferred drag. On
+rejection, forward the capture effect from `reject_pending()` and refresh the preview in every pane.
+`dispatch_input_with_gate` and `execute_command_with_gate` decide synchronously for one event.
+
+Choose `HistoryPolicy::External` to put timeline and engine edits on a single undo stack. Push
+the inverse from each direct publication, including `apply_external_delta` for already approved
+host edits. For immediate edits returning only a receipt, use `take_undo_record` or
+`drain_undo_records` in FIFO order. `replay_undo` exchanges an inverse for its opposite.
+`try_replay_undo` also returns the original record on failure so the stack can retain it.
 
 Direct changes through `doc_mut` carry no replacement map. Call `reconcile_external_doc_edit`
 afterwards to prune stale handles and reset disconnected history. Reload keeps pane IDs and

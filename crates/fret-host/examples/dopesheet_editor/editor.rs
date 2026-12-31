@@ -204,6 +204,7 @@ struct Editor {
     intervals: PlaybackIntervals,
     gesture: Option<Gesture>,
     frame_started: bool,
+    seek_revision: u64,
     wake_peer: [bool; 2],
 }
 
@@ -234,6 +235,7 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
     .compile(&tags)?;
     let viewport = Viewport2D {
         canvas_px: (570., 340.),
+        dense_curve_output: fret_dopesheet::dopesheet::DenseCurveOutput::Envelope,
         ..Default::default()
     };
     let mut session = DopesheetSession::multi_view(document()?, viewport)?;
@@ -292,6 +294,7 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
     session.activate_pane(left)?;
     Ok((
         Editor {
+            seek_revision: session.playhead_seek_revision(),
             session,
             panes: [a, b],
             gpu_attached: false,
@@ -381,10 +384,14 @@ impl Editor {
     // Surface epochs diverge while a tab is hidden. A dock presentation delimits
     // one shared frame, regardless of which visible pane is visited first.
     fn advance(&mut self, id: SurfaceId, dt: f64) -> Result<()> {
-        if !std::mem::replace(&mut self.frame_started, true) && self.session.is_playing() {
-            for &interval in &self.session.step_playback(dt)? {
-                self.intervals.push(interval);
-            }
+        if std::mem::replace(&mut self.frame_started, true) {
+            return Ok(());
+        }
+        // A seek between presentations invalidates the elapsed time before it.
+        let revision = self.session.playhead_seek_revision();
+        let seeked = std::mem::replace(&mut self.seek_revision, revision) != revision;
+        if !seeked && self.session.is_playing() {
+            self.intervals.push(self.session.advance_playback(dt)?);
             self.refresh(index(id))?;
         }
         Ok(())
@@ -454,17 +461,17 @@ impl Editor {
         ui: &mut HostedSurface,
         device: InputDeviceId,
         event: &InputEvent,
-    ) -> Result<bool> {
+    ) -> Result<(bool, Option<fret_dopesheet::dopesheet::EvalInterval>)> {
         let pane = &mut self.panes[i];
         let Some(target) = pane.binding.canvas(&ui.tree) else {
-            return Ok(false);
+            return Ok((false, None));
         };
         let s = &mut self.session;
         let seat = ui.tree.seat_for_input(event, device);
         let blur = matches!(event, InputEvent::WindowFocus(false));
         if let Some(owner) = self.gesture {
             if s.active_pane() != pane.id {
-                return Ok(false);
+                return Ok((false, None));
             }
             if !owner.owns(&ui.tree, target.node) {
                 self.gesture = None;
@@ -472,14 +479,14 @@ impl Editor {
                 self.input.cancel(s)?;
                 self.refresh(i)?;
                 ui.tree.request_anim_frame(ui.root);
-                return Ok(false);
+                return Ok((false, None));
             }
             if !blur
                 && (owner.device != device
                     || owner.seat != seat
                     || event.pointer_id().is_some_and(|id| id != owner.pointer))
             {
-                return Ok(false);
+                return Ok((false, None));
             }
         } else {
             let inside = |point: [f32; 2]| {
@@ -503,11 +510,11 @@ impl Editor {
                 {
                     s.activate_pane(pane.id)?;
                     if !s.scroll_tracks(delta[1])? {
-                        return Ok(false);
+                        return Ok((false, None));
                     }
                     self.refresh(i)?;
                     ui.tree.request_anim_frame(ui.root);
-                    return Ok(true);
+                    return Ok((true, None));
                 }
                 InputEvent::Wheel { point, .. } | InputEvent::TrackpadScroll { point, .. }
                     if inside(point) => {}
@@ -525,7 +532,7 @@ impl Editor {
                     pane.hover = None
                 }
                 InputEvent::WindowFocus(false) => pane.hover = None,
-                _ => return Ok(false),
+                _ => return Ok((false, None)),
             }
             s.activate_pane(pane.id)?;
         }
@@ -601,16 +608,13 @@ impl Editor {
         if outcome.consumed || blur {
             s.break_history_coalescing();
         }
-        if let Some(seek) = outcome.playback_interval {
-            self.intervals.push(seek);
-        }
         if outcome.needs_redraw {
             self.refresh(i)?;
         }
         if outcome.needs_redraw || outcome.needs_tick {
             ui.tree.request_anim_frame(ui.root);
         }
-        Ok(outcome.consumed)
+        Ok((outcome.consumed, outcome.playback_interval))
     }
     fn action(
         &mut self,
@@ -618,11 +622,12 @@ impl Editor {
         _ui: &HostedSurface,
         name: &str,
         payload: &UiValue,
-    ) -> Result<()> {
+    ) -> Result<Option<fret_dopesheet::dopesheet::EvalInterval>> {
+        let mut seek = None;
         let pane = &mut self.panes[i];
         let s = &mut self.session;
         if self.input.captured_pointer(s).is_some() {
-            return Ok(());
+            return Ok(None);
         }
         s.activate_pane(pane.id)?;
         if name != "sheet.value" {
@@ -634,7 +639,9 @@ impl Editor {
                 "play" => s.toggle_playback(),
                 "stop" => {
                     s.pause();
-                    self.intervals.push(s.set_playhead(Tick(0)));
+                    seek = Some(
+                        s.seek_with_cause(Tick(0), fret_dopesheet::dopesheet::SeekCause::Stop),
+                    );
                 }
                 "loop" => s.set_loop_mode(LoopMode::Range(TickRange::try_new(
                     Tick(0),
@@ -717,7 +724,7 @@ impl Editor {
                         TimelineCommand::FrameSelection
                     })?;
                 }
-                _ => return Ok(()),
+                _ => return Ok(None),
             },
             "sheet.collapse" | "sheet.select" => {
                 pane.publisher
@@ -725,10 +732,10 @@ impl Editor {
             }
             "sheet.lock" | "sheet.mute" | "sheet.visibility" => {
                 let Some(track) = pane.publisher.track_id_for(s, arg) else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 let Some(entry) = s.doc().track(track) else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 let mut properties = entry.properties().clone();
                 let flag = match name {
@@ -745,16 +752,16 @@ impl Editor {
             }
             "sheet.value" | "sheet.interpolation" | "sheet.tangent" => {
                 let &[(track, id)] = s.selection().keys.as_slice() else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 let Some(entry) = s.doc().track(track) else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 if s.doc().ensure_track_editable(track).is_err() {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let TrackKind::Curve(_) = entry.kind() else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 let (field, group) = match name {
                     "sheet.value" => (
@@ -780,14 +787,15 @@ impl Editor {
                 };
                 s.apply_key_field_edit(track, id, field, group)?;
             }
-            _ => return Ok(()),
+            _ => return Ok(None),
         }
         if matches!(arg, "sheet" | "curve" | "split" | "undo" | "redo")
             || name == "sheet.visibility"
         {
             s.scroll_tracks(0.)?;
         }
-        self.refresh(i)
+        self.refresh(i)?;
+        Ok(seek)
     }
 }
 
@@ -848,7 +856,7 @@ impl HostApp for Editor {
         device: InputDeviceId,
         event: &InputEvent,
     ) -> bool {
-        self.route(index(id), ui, device, event)
+        self.route_and_record(index(id), ui, device, event)
             .unwrap_or_else(|err| {
                 eprintln!("Canvas input failed: {err}");
                 false
@@ -873,7 +881,7 @@ impl HostApp for Editor {
                 } = item.action
                 && let Some(name) = ui.store.action_interner().resolve(action)
             {
-                if let Err(err) = self.action(index(id), ui, name, &payload) {
+                if let Err(err) = self.action_and_record(index(id), ui, name, &payload) {
                     eprintln!("{name}: {err}");
                 }
                 redraw = true;
@@ -944,6 +952,32 @@ impl HostApp for Editor {
 }
 
 impl Editor {
+    // Media consumers need ordered traversals even when several events arrive
+    // between presentations. The browser presenter consumes only the final pose.
+    fn route_and_record(
+        &mut self,
+        i: usize,
+        ui: &mut HostedSurface,
+        device: InputDeviceId,
+        event: &InputEvent,
+    ) -> Result<bool> {
+        let (consumed, interval) = self.route(i, ui, device, event)?;
+        self.intervals.extend(interval);
+        Ok(consumed)
+    }
+
+    fn action_and_record(
+        &mut self,
+        i: usize,
+        ui: &HostedSurface,
+        name: &str,
+        payload: &UiValue,
+    ) -> Result<()> {
+        let interval = self.action(i, ui, name, payload)?;
+        self.intervals.extend(interval);
+        Ok(())
+    }
+
     // Both panes share the device, but their retained lists and display scales are independent.
     fn set_materials(&mut self, materials: Option<CanvasMaterials>) {
         if materials.is_none() && !self.gpu_attached {
