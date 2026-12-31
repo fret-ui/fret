@@ -549,7 +549,10 @@ export component Test() {
     assert!(!ui.reshape_tracking_overflowed());
 
     ui.track_text_reshapes(1);
-    for (label, value) in [("first", "Different 1"), ("second", "Different 2")] {
+    for (label, value) in [
+        ("first", "Different\nfirst"),
+        ("second", "Different\nsecond"),
+    ] {
         let id = ui.tree.find_by_key(ui.root(), label).unwrap();
         assert!(
             ui.tree

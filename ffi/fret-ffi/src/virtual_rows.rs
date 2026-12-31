@@ -509,8 +509,27 @@ export component Main() {
             .unwrap();
         mounted.stage_virtual_adapter(id, snapshot).unwrap();
         mounted.flush(&mut tree, &mut store).unwrap();
-        assert_eq!(tree.children(viewport).len(), 3);
-        assert_eq!(tree.children(viewport)[0], one);
+        let children = tree.children(viewport);
+        assert_eq!(children.len(), 4);
+        let live: Vec<_> = children
+            .iter()
+            .copied()
+            .filter(|&node| mounted.is_live_node(node))
+            .collect();
+        assert_eq!(live.len(), 3);
+        assert_eq!(live[0], one);
+        assert_eq!(
+            live.iter()
+                .map(|&node| tree.text_content(node).unwrap().as_str())
+                .collect::<Vec<_>>(),
+            ["One", "Two", "Three"]
+        );
+        let parked = children[3];
+        assert!(!mounted.is_live_node(parked));
+        assert_eq!(
+            tree.effective_layout_display(parked),
+            Some(fret_core::layout::Display::None)
+        );
         assert_eq!(source.pulls.load(Relaxed), 2);
     }
 

@@ -42,8 +42,9 @@ fn title_style_font_revision_and_scale_reshape_the_same_node() {
         assert_eq!(measurer.glyphs(&member)[0].key, first_glyph);
         (width, node_key, first_glyph)
     };
-    // First paint promotes the measured tab label into the display LRU on the same node key.
-    assert_eq!(text.drain_reshapes().0.collect::<Vec<_>>(), [node_key]);
+    // First paint promotes the measured tab label into the display LRU without
+    // repeating Parley shaping because the short-layout cache retains the shape.
+    assert!(text.drain_reshapes().0.next().is_none());
 
     nodes.set_title(item, "A longer tab title");
     let wider = TabLabelMeasurer::new(&mut text, &mut nodes, style, 1.0).tab_width(&member);
