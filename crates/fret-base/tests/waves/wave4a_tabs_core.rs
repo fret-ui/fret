@@ -718,12 +718,31 @@ export component Main() {
     let inner = tree.find_by_key(mount.root(), "inner").unwrap();
     let panel = tree.find_by_key(inner, "panel-y").unwrap();
     assert!(tree.children(panel).is_empty());
-    assert!(tree.find_by_key(inner, "nested-live").is_some());
+    let live = tree.find_by_key(inner, "nested-live").unwrap();
     assert!(tree.find_by_key(inner, "must-not-mount").is_none());
+    let control = base.control(inner).unwrap();
     assert_eq!(
-        base.state(base.control(inner).unwrap())
-            .unwrap()
-            .accepted_value(),
+        base.state(control).unwrap().accepted_value(),
+        &UiValue::from("x")
+    );
+
+    // The same expansion must fail when selected, without retiring the admitted panel.
+    let over_budget = next.replace("default_value: \"x\"", "default_value: \"y\"");
+    let error = base
+        .reload(
+            &mut tree,
+            &mut store,
+            &mut mount,
+            parse_blueprint(&over_budget).unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(error.message, "Nodes limit of 12 exceeded");
+    assert_eq!(tree.find_by_key(mount.root(), "inner"), Some(inner));
+    assert_eq!(tree.find_by_key(inner, "nested-live"), Some(live));
+    assert!(tree.children(panel).is_empty());
+    assert_eq!(base.control(inner), Some(control));
+    assert_eq!(
+        base.state(control).unwrap().accepted_value(),
         &UiValue::from("x")
     );
 }

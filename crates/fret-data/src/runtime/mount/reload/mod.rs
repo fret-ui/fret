@@ -69,6 +69,7 @@ fn reads_lexical_direction(
 }
 
 pub(crate) type RetainedOutput<'a> = dyn Fn(NodeId, &str) -> Option<UiValue> + 'a;
+pub(crate) type DeferChildren<'a> = dyn Fn(u64, u8, &str) -> bool + 'a;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ReconcileAdmission {
@@ -122,6 +123,7 @@ pub(crate) struct BundleReconcile<'a> {
     pub(crate) force: bool,
     pub(crate) inherited_themes: Option<(&'a [u64], &'a super::RootStyle)>,
     pub(crate) dormant_children: Option<&'a FxHashSet<u64>>,
+    pub(crate) defer_children: Option<&'a DeferChildren<'a>>,
     pub(crate) retained_output: Option<&'a RetainedOutput<'a>>,
     pub(crate) controller_outputs: Option<&'a super::ControllerOutputs>,
     pub(crate) input_seats: Option<ReloadInputSeats<'a>>,

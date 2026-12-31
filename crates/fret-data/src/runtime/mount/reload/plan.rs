@@ -302,6 +302,7 @@ impl MountedBundle {
             force: _,
             inherited_themes: _,
             dormant_children: _,
+            defer_children: _,
             retained_output: _,
             controller_outputs: _,
             input_seats: _,

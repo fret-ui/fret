@@ -275,6 +275,7 @@ struct Build<'a> {
     settled_branches: BTreeMap<(u64, usize), u32>,
     edit_pins: Option<&'a EditPins>,
     mode: super::reload::ReconcileMode,
+    defer_children: Option<&'a super::reload::DeferChildren<'a>>,
     prior_state: Option<&'a super::reload::PriorState<'a>>,
     prior_layout: Option<(&'a super::reload::PriorState<'a>, &'a UiTree)>,
     entering: Option<&'a [(usize, u32)]>,
@@ -945,6 +946,7 @@ impl<'a> Build<'a> {
             force: _,
             inherited_themes: _,
             dormant_children: _,
+            defer_children,
             retained_output: _,
             controller_outputs: _,
             input_seats: _,
@@ -972,6 +974,7 @@ impl<'a> Build<'a> {
             settled_branches: BTreeMap::new(),
             edit_pins,
             mode,
+            defer_children: defer_children.filter(|_| mode.replaces_image()),
             prior_state: prior.filter(|_| !reset),
             prior_layout: prior.zip(prior_tree),
             entering: scopes.and_then(|s| s.entering),
@@ -2620,29 +2623,37 @@ impl<'a> Build<'a> {
         if !self.check_scoped_isolation(Some(parent)) {
             return Ok(None);
         }
-        Ok(body
-            .filter(|_| {
-                !self
-                    .mount
-                    .bundle
-                    .dormant_children
-                    .contains(&identity.reload)
-            })
-            .map(|body| {
-                (
-                    body,
-                    Site {
-                        parent: Some(parent),
-                        parent_node: node,
-                        gates: site.gates.clone(),
-                        theme_parent: Some(parent),
-                        controller: None,
-                        wrapped_symbol: None,
-                        root_directives: SmallVec::new(),
-                        ..site.clone()
-                    },
-                )
-            }))
+        let Some(body) = body else {
+            return Ok(None);
+        };
+        if self
+            .mount
+            .bundle
+            .dormant_children
+            .contains(&identity.reload)
+        {
+            return Ok(None);
+        }
+        if let Some(defer) = self.defer_children
+            && wire.is_present()
+            && let Some(role) = self.mount.bundle.nodes[parent].part_name.as_deref()
+            && defer(identity.reload, wire.controller_id(), role)
+        {
+            return Ok(None);
+        }
+        Ok(Some((
+            body,
+            Site {
+                parent: Some(parent),
+                parent_node: node,
+                gates: site.gates.clone(),
+                theme_parent: Some(parent),
+                controller: None,
+                wrapped_symbol: None,
+                root_directives: SmallVec::new(),
+                ..site.clone()
+            },
+        )))
     }
 
     fn link_call_parts(

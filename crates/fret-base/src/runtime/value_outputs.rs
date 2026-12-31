@@ -933,6 +933,10 @@ impl Drop for BasePublication<'_> {
 }
 
 impl MountPublication for BasePublication<'_> {
+    fn defer_reload_children(&self, controller: u8, role: &str) -> bool {
+        controller == crate::controls::tabs::SPEC.wire_id() && role == crate::registry::PANEL.0
+    }
+
     fn retained_output(&self, mount: &MountedBundle, node: NodeId, name: &str) -> Option<UiValue> {
         self.controls_for(mount)
             .retained_controller_output(mount.root_instance(), node, name)
