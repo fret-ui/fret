@@ -39,6 +39,7 @@ pub(crate) fn enclosing_node(
         .cloned()
 }
 
+/// Joins leading documentation comments after stripping their line markers.
 pub fn documentation(node: &SyntaxNode) -> Option<String> {
     let comments = node.leading_doc_comments();
     (!comments.is_empty()).then(|| {
@@ -53,6 +54,7 @@ pub fn documentation(node: &SyntaxNode) -> Option<String> {
     })
 }
 
+/// Decodes the optional note and version from a declaration suffix.
 pub fn deprecation(node: &SyntaxNode) -> Option<Deprecation> {
     let suffix = child(node, K::DeclSuffix)?;
     let payload = child(&suffix, K::DirectivePayload)?;

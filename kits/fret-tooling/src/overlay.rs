@@ -8,7 +8,9 @@ use crate::Source;
 
 /// An unsaved source layer over a caller-owned asset provider.
 pub struct SourceOverlay<'a> {
+    /// Underlying provider used for package roots and unchanged assets.
     pub provider: &'a mut dyn AssetProvider,
+    /// Unsaved document revisions keyed by logical URI.
     pub sources: &'a BTreeMap<String, Source>,
 }
 

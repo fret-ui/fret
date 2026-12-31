@@ -44,6 +44,7 @@ pub struct FocusBaseline {
 }
 
 impl FocusBaseline {
+    /// Samples unfocused indicator paint using unit density when no surface mapping exists.
     pub fn capture(tree: &UiTree, nodes: impl IntoIterator<Item = NodeId>) -> Self {
         Self::capture_with_dpi(tree, nodes, 1.0)
     }

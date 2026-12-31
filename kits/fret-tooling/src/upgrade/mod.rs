@@ -31,9 +31,13 @@ pub type FileTree = BTreeMap<String, Vec<u8>>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectionSource {
+    /// Registry package identity independent of the installation directory.
     pub package: String,
+    /// Resolved package version.
     pub version: String,
+    /// Source revision selected by the registry.
     pub revision: String,
+    /// Package-relative path to the selected entry.
     pub entry: String,
 }
 
@@ -42,24 +46,33 @@ pub struct ProjectionSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BaseFileSnapshot {
+    /// Content address of the exact base file bytes.
     pub sha256: String,
+    /// Syntax fingerprint when the base file has a syntax tree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cst: Option<CstSnapshot>,
 }
 
+/// Reproducible metadata for a base document’s concrete syntax tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CstSnapshot {
+    /// Language revision used to parse the base bytes.
     pub grammar_revision: u32,
+    /// SHA-256 fingerprint of the syntax representation.
     pub syntax_sha256: String,
 }
 
+/// Pinned source identity and file digests for an installed projection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectionSnapshot {
     schema_version: u32,
+    /// Registry revision from which the base was captured.
     pub source: ProjectionSource,
+    /// Pristine file metadata keyed by package-relative path.
     pub base_files: BTreeMap<String, BaseFileSnapshot>,
+    /// Content hashes recorded at installation, before subsequent local edits.
     pub installed_files: BTreeMap<String, String>,
 }
 
@@ -86,9 +99,13 @@ impl ProjectionSnapshot {
 /// `base` is the pristine registry projection. `files` includes user edits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpgradeState {
+    /// Current package files including local edits.
     pub files: FileTree,
+    /// Exact bytes of the registry lockfile.
     pub lock: Vec<u8>,
+    /// Serialized projection metadata for this installation.
     pub snapshot: Vec<u8>,
+    /// Pristine registry files used as the common ancestor.
     pub base: FileTree,
 }
 
@@ -180,22 +197,35 @@ impl UpgradeState {
     }
 }
 
+/// Difference between a recorded installation and its current local file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileDrift {
+    /// Package-relative path affected by local changes.
     pub path: String,
+    /// Recorded digest, absent for a local addition.
     pub installed_sha256: Option<String>,
+    /// Current digest, absent for a local deletion.
     pub local_sha256: Option<String>,
 }
 
+/// File-level inputs and outcome of an upgrade merge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileUpgrade {
+    /// Package-relative path of the merge target.
     pub path: String,
+    /// Pristine base digest if the file originally existed.
     pub base_sha256: Option<String>,
+    /// Local content digest before planning, if present.
     pub before_sha256: Option<String>,
+    /// Incoming registry content digest, if present.
     pub upstream_sha256: Option<String>,
+    /// Candidate content digest, absent for a deletion.
     pub after_sha256: Option<String>,
+    /// Semantic changes from the base to the installed working copy.
     pub local_changes: Vec<SemanticChange>,
+    /// Semantic changes from the base to the incoming registry revision.
     pub upstream_changes: Vec<SemanticChange>,
+    /// Differences left unresolved for this file.
     pub conflicts: Vec<UpgradeConflict>,
 }
 
@@ -211,18 +241,22 @@ pub struct UpgradePlan {
 }
 
 impl UpgradePlan {
+    /// Whether the state is unchanged and no conflicts remain.
     pub fn is_empty(&self) -> bool {
         self.before == self.after && self.conflicts().next().is_none()
     }
 
+    /// Lists edits relative to the recorded installation.
     pub fn local_drift(&self) -> &[FileDrift] {
         &self.drift
     }
 
+    /// Borrows the per-file upgrade results.
     pub fn files(&self) -> &[FileUpgrade] {
         &self.files
     }
 
+    /// Pairs each unresolved conflict with its package-relative path.
     pub fn conflicts(&self) -> impl Iterator<Item = (&str, &UpgradeConflict)> {
         self.files.iter().flat_map(|file| {
             file.conflicts
@@ -231,14 +265,17 @@ impl UpgradePlan {
         })
     }
 
+    /// Borrows the proposed installation state before publication.
     pub fn candidate(&self) -> &UpgradeState {
         &self.after
     }
 
+    /// Records a host input digest for a subsequent freshness check.
     pub fn pin_inputs(&mut self, digest: String) {
         self.input_digest = Some(digest);
     }
 
+    /// Rejects a missing or mismatched pinned input digest.
     pub fn verify_inputs(&self, digest: &str) -> Result<(), UpgradeError> {
         if self.input_digest.as_deref() != Some(digest) {
             return Err(UpgradeError::Stale);
@@ -246,6 +283,7 @@ impl UpgradePlan {
         Ok(())
     }
 
+    /// Builds the rollback image and digest of the expected replacement.
     pub fn receipt(&self) -> Result<UpgradeReceipt, UpgradeError> {
         Ok(UpgradeReceipt {
             before: self.before.clone(),
@@ -257,43 +295,72 @@ impl UpgradePlan {
 /// Side of a document involved in a syntax diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputSide {
+    /// Pristine common ancestor from the registry.
     Base,
+    /// Current installation including user edits.
     Local,
+    /// Incoming registry revision.
     Upstream,
 }
 
+/// Parse failure attributed to a specific merge input.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{side:?} source at byte {}: {code:?}: {message}", span.start)]
 pub struct SyntaxError {
+    /// Revision that failed parsing.
     pub side: InputSide,
+    /// Parser classification of the failure.
     pub code: fret_syntax::DiagnosticCode,
+    /// Half-open byte range in the failing input.
     pub span: ByteSpan,
+    /// Parser explanation for the author.
     pub message: String,
 }
 
+/// Failure verifying, staging or publishing a package upgrade.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum UpgradeError {
+    /// Registry lock validation failed.
     #[error(transparent)]
     Lock(#[from] registry_lock::LockReadError),
+    /// Projection metadata could not be encoded or decoded.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    /// A package-relative path is invalid.
     #[error(transparent)]
     Path(#[from] registry_lock::InvalidRelativePath),
+    /// Host storage reported an I/O failure.
     #[error(transparent)]
     Io(#[from] io::Error),
+    /// Projection data failed an integrity check.
     #[error("projection integrity: {0}")]
     Integrity(String),
+    /// A source file failed to parse.
     #[error("{path}: {error}")]
-    Syntax { path: String, error: SyntaxError },
+    Syntax {
+        /// Relative path of the failing input.
+        path: String,
+        /// Parser diagnostic with the affected side.
+        error: SyntaxError,
+    },
+    /// Unresolved merge conflicts prevent publication.
     #[error("unresolved upgrade conflicts")]
     Conflicts,
+    /// Pinned inputs or installed state changed after planning.
     #[error("the installed tree or lock changed since the transaction was prepared")]
     Stale,
+    /// Staged files differ from the planned bytes.
     #[error("staged file bytes differ from the planned candidate")]
     StageMismatch,
+    /// The proposed package failed validation.
     #[error("{path}: candidate validation failed: {message}")]
-    Validation { path: String, message: String },
+    Validation {
+        /// Path associated with the failure.
+        path: String,
+        /// Explanation from candidate validation.
+        message: String,
+    },
 }
 
 /// Compute the file and CST changes without touching any filesystem.
@@ -452,12 +519,18 @@ fn merge_file(
 /// `publish` compares `expected` again and makes the replacement visible as one
 /// transaction. On error, it must leave the previous image visible.
 pub trait UpgradeFs {
+    /// Unpublished replacement whose contents are discarded on drop.
     type Stage;
 
+    /// Reads the complete visible installation and its pinned metadata.
     fn read(&self) -> Result<UpgradeState, UpgradeError>;
+    /// Creates isolated staging storage for a proposed replacement.
     fn stage(&mut self, replacement: &UpgradeState) -> io::Result<Self::Stage>;
+    /// Stores exact bytes at a relative path in the unpublished stage.
     fn write(&mut self, stage: &mut Self::Stage, path: &str, bytes: &[u8]) -> io::Result<()>;
+    /// Reads back all staged files for comparison with the candidate.
     fn read_stage(&self, stage: &Self::Stage) -> io::Result<FileTree>;
+    /// Rechecks the expected state and atomically publishes the verified replacement.
     fn publish(
         &mut self,
         stage: Self::Stage,
@@ -475,6 +548,7 @@ pub struct UpgradeReceipt {
 }
 
 impl UpgradeReceipt {
+    /// Whether the current installation exactly matches the pre-upgrade image.
     pub fn is_restored(&self, current: &UpgradeState) -> bool {
         current == &self.before
     }

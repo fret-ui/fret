@@ -6,15 +6,23 @@ macro_rules! builtins {
         /// The closed set of `@fret(1)` directives.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[non_exhaustive]
-        pub enum BuiltinDirective { $($variant),+ }
+        pub enum BuiltinDirective {
+            $(
+                #[doc = concat!("Matches `@", $name, "` in source.")]
+                $variant
+            ),+
+        }
 
         impl BuiltinDirective {
+            /// All recognized directives in declaration order.
             pub const ALL: [Self; 22] = [$(Self::$variant),+];
 
+            /// Returns the source spelling without the leading `@`.
             pub const fn name(self) -> &'static str {
                 match self { $(Self::$variant => $name),+ }
             }
 
+            /// Looks up a case-sensitive directive name without its `@` prefix.
             pub fn from_name(name: &str) -> Option<Self> {
                 Some(match name {
                     $($name => Self::$variant,)+

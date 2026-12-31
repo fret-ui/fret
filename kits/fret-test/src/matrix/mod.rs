@@ -29,21 +29,37 @@ use thiserror::Error;
 
 use crate::TestError;
 
+/// Skin implementation exercised by a contract run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkinVariant {
+    /// Shipped skin for the control.
     Official,
+    /// Minimal alternative implementing the same contract.
     MinimalAlt,
+    /// Independent skin with renamed endpoints.
     RenamedThirdParty,
 }
 
+/// Input route used for an interaction sequence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Modality {
+    /// Mouse pointer gestures.
     Mouse,
+    /// Keyboard focus and activation.
     Keyboard,
+    /// Touch contact gestures.
     Touch,
+    /// Gamepad navigation on a specified seat.
     Gamepad(SeatId),
+    /// Accessibility actions through the live AccessKit tree.
     AccessKit,
-    MultiSeat { primary: SeatId, secondary: SeatId },
+    /// Independent input from two seats.
+    MultiSeat {
+        /// Seat initiating the interaction.
+        primary: SeatId,
+        /// Second seat acting independently.
+        secondary: SeatId,
+    },
 }
 
 impl Modality {
@@ -56,14 +72,22 @@ impl Modality {
     }
 }
 
+/// Environment or lifecycle variation applied to one run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Perturbation {
+    /// Unmodified fixture environment.
     Baseline,
+    /// Right-to-left layout direction.
     Rtl,
+    /// Enable high-contrast presentation.
     HighContrast,
+    /// Request reduced motion.
     ReducedMotion,
+    /// Double the text scale.
     TextScale2x,
+    /// Interrupt interaction with window focus loss.
     WindowBlur,
+    /// Reload the fixture during an interaction.
     MidGestureHotReload,
 }
 
@@ -78,18 +102,27 @@ impl Perturbation {
 pub struct OracleMask(u8);
 
 impl OracleMask {
+    /// Disable all optional frame audits.
     pub const NONE: Self = Self(0);
+    /// Check focus ownership and containment.
     pub const FOCUS_SCOPE: Self = Self(1 << 0);
+    /// Validate the published accessibility tree.
     pub const ACCESS_KIT: Self = Self(1 << 1);
+    /// Check interaction transaction invariants.
     pub const TRANSACTIONS: Self = Self(1 << 2);
+    /// Require the surface to settle within budget.
     pub const QUIESCENCE: Self = Self(1 << 3);
+    /// Validate retained node relationships.
     pub const RETAINED_TOPOLOGY: Self = Self(1 << 4);
+    /// Enable every available frame audit.
     pub const ALL: Self = Self((1 << 5) - 1);
 
+    /// Whether every requested audit is enabled.
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
 
+    /// Returns a mask with the specified audits removed.
     pub const fn without(self, other: Self) -> Self {
         Self(self.0 & !other.0)
     }
@@ -103,9 +136,12 @@ impl BitOr for OracleMask {
     }
 }
 
+/// Frame checks and timing budget applied to each interaction.
 #[derive(Clone, Copy, Debug)]
 pub struct StepOracles {
+    /// Set of audits enabled for this step.
     pub mask: OracleMask,
+    /// Virtual time advanced per settling frame.
     pub frame_step: Duration,
     /// Maximum frames per interaction, including the first presentation.
     pub frame_budget: usize,
@@ -124,28 +160,40 @@ impl Default for StepOracles {
 /// A skin's location for an endpoint named by a contract.
 #[derive(Clone, Copy, Debug)]
 pub enum Locator<'a> {
+    /// Resolve an explicit test identifier.
     TestId(&'a str),
+    /// Resolve an authored retained key.
     Key(&'a str),
     /// A singleton private part on a Base controller identified by its retained key.
     Part {
+        /// Key of the controller owning the part.
         owner_key: &'a str,
+        /// Private singleton part name.
         part: &'static str,
     },
     /// A repeated part selected by its authored item key, encoded with [`fret_base::RowKey::focus_key`].
     ItemPart {
+        /// Key of the controller owning the collection.
         owner_key: &'a str,
+        /// Repeated part name within the controller.
         part: &'static str,
+        /// Encoded focus key of the requested item.
         item_key: &'a str,
     },
     /// A repeated part selected by zero-based mount order on a Base controller.
     NthPart {
+        /// Key of the controller owning the repeated parts.
         owner_key: &'a str,
+        /// Name shared by the repeated parts.
         part: &'static str,
+        /// Zero-based occurrence in mount order.
         index: usize,
     },
     /// A mounted virtual row on a `tree_view` controller identified by its logical row key.
     TreeRow {
+        /// Key of the tree view controller.
         owner_key: &'a str,
+        /// Logical key of the mounted row.
         row_key: &'a str,
     },
     /// A unique mounted Base controller matched by key, test-id, or canonical control tag.
@@ -155,6 +203,7 @@ pub enum Locator<'a> {
 /// Sources and runtime descriptors for one skin. Logical endpoint names are shared by suites.
 #[derive(Clone, Copy, Debug)]
 pub struct SkinFixture<'a> {
+    /// Skin identity reported in matrix failures.
     pub variant: SkinVariant,
     entry: &'a str,
     template: &'a str,
@@ -167,6 +216,7 @@ pub struct SkinFixture<'a> {
 }
 
 impl<'a> SkinFixture<'a> {
+    /// Pairs an in-memory template and logical size with named endpoint locators.
     pub fn new(
         variant: SkinVariant,
         entry: &'a str,
@@ -210,10 +260,14 @@ impl<'a> SkinFixture<'a> {
     }
 }
 
+/// Input routes, perturbations and audits for a contract matrix.
 #[derive(Clone, Copy, Debug)]
 pub struct MatrixConfig<'a> {
+    /// Input routes to run for each fixture.
     pub modalities: &'a [Modality],
+    /// Variations to combine with each input route.
     pub perturbations: &'a [Perturbation],
+    /// Checks and settling limits for each interaction.
     pub oracles: StepOracles,
 }
 
@@ -227,17 +281,27 @@ impl Default for MatrixConfig<'_> {
     }
 }
 
+/// Failure during fixture setup or an audited interaction.
 #[derive(Debug, Error)]
 pub enum StepError {
+    /// The underlying headless tester failed.
     #[error(transparent)]
     Test(#[from] TestError),
+    /// A fixture or control contract was violated.
     #[error("{0}")]
     Contract(String),
+    /// An enabled invariant check failed.
     #[error("{name} oracle: {detail}")]
-    Oracle { name: &'static str, detail: String },
+    Oracle {
+        /// Identifier of the failed check.
+        name: &'static str,
+        /// Observation that violated the invariant.
+        detail: String,
+    },
 }
 
 impl StepError {
+    /// Reports a fixture or interaction contract violation.
     pub fn contract(message: impl Into<String>) -> Self {
         Self::Contract(message.into())
     }
@@ -250,18 +314,25 @@ impl StepError {
     }
 }
 
+/// Failure annotated with the precise matrix cell and step.
 #[derive(Debug, Error)]
 #[error(
     "{case} [skin={skin:?}, modality={modality:?}, perturbation={perturbation:?}, step_index={step_index} ({step})] {source}"
 )]
 pub struct MatrixFailure {
+    /// Contract case being executed.
     pub case: String,
+    /// Skin implementation under test.
     pub skin: SkinVariant,
+    /// Active input route.
     pub modality: Modality,
+    /// Environmental variation applied to the fixture.
     pub perturbation: Perturbation,
     /// Zero denotes mount and initial presentation. Interaction steps start at one.
     pub step_index: usize,
+    /// Description of the failed step.
     pub step: String,
+    /// Underlying contract, tester or audit error.
     pub source: Box<StepError>,
 }
 
@@ -289,12 +360,14 @@ impl<'a> SkinFixture<'a> {
     }
 }
 
+/// Runs control contracts across configured fixture combinations.
 #[derive(Debug)]
 pub struct MatrixRunner<'a> {
     config: MatrixConfig<'a>,
 }
 
 impl<'a> MatrixRunner<'a> {
+    /// Creates a runner with the supplied matrix dimensions and audits.
     pub fn new(config: MatrixConfig<'a>) -> Self {
         Self { config }
     }

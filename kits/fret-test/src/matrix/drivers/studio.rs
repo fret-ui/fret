@@ -7,11 +7,14 @@ use crate::matrix::{MatrixSession, Modality, StepError};
 /// Adjusts a DragNumber through its scrub handle or numeric editor.
 #[derive(Clone, Copy, Debug)]
 pub struct ScrubberDriver<'a> {
+    /// Endpoint of the pointer scrub handle.
     pub handle: &'a str,
+    /// Endpoint of the numeric editor.
     pub input: &'a str,
 }
 
 impl ScrubberDriver<'_> {
+    /// Reads the numeric value exposed by the control.
     pub fn value(self, session: &MatrixSession<'_>) -> Result<f64, StepError> {
         let node = session.node(self.input)?;
         session
@@ -25,6 +28,7 @@ impl ScrubberDriver<'_> {
             })
     }
 
+    /// Adjusts the value upward through the active input route.
     pub fn increase(self, session: &mut MatrixSession<'_>) -> Result<(), StepError> {
         self.adjust(session, false)
     }
@@ -77,10 +81,12 @@ impl ScrubberDriver<'_> {
 /// Drives tree view focus and item selection across pointer, keyboard, gamepad, and AccessKit.
 #[derive(Clone, Copy, Debug)]
 pub struct TreeViewDriver<'a> {
+    /// Endpoint of the tree view controller.
     pub root: &'a str,
 }
 
 impl TreeViewDriver<'_> {
+    /// Enters the tree with the current input modality.
     pub fn enter(self, session: &mut MatrixSession<'_>) -> Result<(), StepError> {
         if matches!(
             session.modality(),
@@ -92,6 +98,7 @@ impl TreeViewDriver<'_> {
         }
     }
 
+    /// Selects the requested row through the session’s input route.
     pub fn select(self, session: &mut MatrixSession<'_>, row: &str) -> Result<(), StepError> {
         super::choose_item(session, row)
     }

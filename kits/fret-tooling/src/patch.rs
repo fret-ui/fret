@@ -27,7 +27,12 @@ macro_rules! roles {
         /// Physical syntactic role of a patch target.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(rename_all = "kebab-case")]
-        pub enum PatchRole { $($role),+ }
+        pub enum PatchRole {
+            $(
+                #[doc = concat!("Targets a `", stringify!($kind), "` syntax node.")]
+                $role
+            ),+
+        }
 
         impl PatchRole {
             fn matches(self, node: &SyntaxNode) -> bool {
@@ -114,10 +119,13 @@ roles!(
     OverridePart => OverridePart,
 );
 
+/// Which physical endpoint of a projected symbol receives the edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PatchEditScope {
+    /// Edit the shared declaration.
     Definition,
+    /// Edit the specific use of the declaration.
     CallSite,
 }
 
@@ -125,16 +133,23 @@ pub enum PatchEditScope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchPhysicalSite {
+    /// URI of the physical source document.
     pub document: String,
+    /// Named enclosing declaration or `$module`.
     pub owner: String,
+    /// Child-node indices from the document root, excluding tokens.
     pub path: Vec<usize>,
 }
 
+/// Verified association between a definition and its use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchProjection {
+    /// Projection identity referenced by patch targets.
     pub id: String,
+    /// Source site shared by callers.
     pub definition: PatchPhysicalSite,
+    /// Source site of this particular use.
     pub call_site: PatchPhysicalSite,
 }
 
@@ -142,37 +157,55 @@ pub struct PatchProjection {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchContext {
+    /// Projection records in host resolution order.
     pub ordered_projections: Vec<PatchProjection>,
+    /// Resolved import edges in host order.
     pub ordered_imports: Vec<PatchImport>,
     /// Physical backing identity by document URI, pinned for transaction approval.
     pub package_uris: BTreeMap<String, String>,
+    /// Fingerprint of the descriptor inputs.
     pub descriptor_digest: String,
+    /// Fingerprint of the active compilation profile.
     pub profile_digest: String,
+    /// Fingerprint of the resolved control catalog.
     pub catalog_digest: String,
+    /// Fingerprint of the host reflection data.
     pub reflection_digest: String,
+    /// Digests of the lock inputs used during resolution.
     pub lock_digests: BTreeMap<String, String>,
 }
 
+/// Resolved dependency edge captured for patch validation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchImport {
+    /// URI of the importing document.
     pub from: String,
+    /// URI selected by import resolution.
     pub document: String,
+    /// Package providing the imported declaration surface.
     pub package: String,
+    /// Namespace introduced by the import, if any.
     pub alias: Option<String>,
 }
 
 /// Immutable for the duration of planning; callers supply all physical read sources.
 #[derive(Debug, Clone, Default)]
 pub struct PatchSnapshot {
+    /// URI of the source used as the compilation entry.
     pub entry: String,
+    /// Physical source revisions keyed by document URI.
     pub sources: BTreeMap<String, Source>,
+    /// Resolved host inputs pinned for approval.
     pub context: PatchContext,
+    /// Descriptors used to check tag and property contracts.
     pub catalog: DescriptorCatalog,
+    /// Per-document tag lookup scopes.
     pub tag_scopes: BTreeMap<String, TagScope>,
 }
 
 impl PatchSnapshot {
+    /// Hashes the entry, source revisions, host context, descriptors and tag scopes.
     pub fn baseline(&self) -> String {
         let revisions: Vec<_> = self
             .sources
@@ -211,52 +244,76 @@ impl PatchSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchTarget {
+    /// Physical source URI containing the target.
     pub document: String,
+    /// Declaration name or `$module` for a file-level site.
     pub owner: String,
+    /// Required syntactic role of the selected node.
     pub kind: PatchRole,
+    /// Lexical chain of node handles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub site: Vec<String>,
+    /// Optional root-relative indices counting only syntax nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<Vec<usize>>,
+    /// Host projection ID for a site with two physical endpoints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projection: Option<String>,
+    /// Endpoint to edit when targeting a projection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_scope: Option<PatchEditScope>,
+    /// Name assigned to an earlier insertion in this batch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_handle: Option<String>,
 }
 
+/// Required initial occupancy of a declaration slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PatchPresence {
+    /// An existing declaration must match the supplied expectation.
     Present,
+    /// No declaration may occupy this slot.
     Absent,
 }
 
+/// Preconditions for editing a named slot in the original source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchExpect {
+    /// Whether a matching declaration must already exist.
     pub presence: PatchPresence,
+    /// Exact previous declaration text when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declaration: Option<String>,
+    /// Expected property binding mode when applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding: Option<BindingMode>,
 }
 
+/// Location of a property assignment within a declaration or node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PatchPropertySlot {
     /// A property in a skin, `when`, part or frame. Dot segments address record fields.
-    Bare { property: String },
+    Bare {
+        /// Property key followed by optional record field names.
+        property: String,
+    },
     /// A named node argument. Dot segments address record fields within its value.
-    Actual { property: String },
+    Actual {
+        /// Argument key followed by optional record field names.
+        property: String,
+    },
 }
 
 /// The exact old role and SHA-256 of the CST node's physical bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchNodeExpect {
+    /// Required production before removal or replacement.
     pub kind: PatchRole,
+    /// SHA-256 of the original node’s source bytes.
     pub digest: String,
 }
 
@@ -264,87 +321,143 @@ pub struct PatchNodeExpect {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchBefore {
+    /// Container holding the destination list.
     pub parent: PatchTarget,
+    /// Sibling immediately following the insertion point.
     pub anchor: PatchTarget,
+    /// Sibling required immediately before the insertion point.
     pub previous: Option<PatchTarget>,
 }
 
+/// Expected original position of a node being moved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchNeighbors {
+    /// Container of the original sibling list.
     pub parent: PatchTarget,
+    /// Preceding sibling, absent at the start.
     pub previous: Option<PatchTarget>,
+    /// Following sibling, absent at the end.
     pub next: Option<PatchTarget>,
 }
 
+/// One structural source edit with explicit preconditions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
 pub enum PatchOp {
+    /// Insert or replace a property or nested record field.
     SetProperty {
+        /// Node or visual rule containing the property.
         target: PatchTarget,
+        /// Assignment form and dotted field path.
         slot: PatchPropertySlot,
+        /// Required prior declaration and binding mode.
         expect: PatchExpect,
+        /// Source fragment for the new assignment.
         replacement: String,
     },
+    /// Add or replace a retained state declaration.
     UpdateState {
+        /// State declaration or its owning scope.
         target: PatchTarget,
+        /// State identifier the replacement must preserve.
         name: String,
+        /// Required prior state declaration.
         expect: PatchExpect,
+        /// Complete state declaration fragment.
         replacement: String,
     },
+    /// Add or change a parameter’s default expression.
     UpdateDefault {
+        /// Parameter or its containing declaration.
         target: PatchTarget,
+        /// Parameter whose default is being changed.
         name: String,
+        /// Required previous default expression or absence.
         expect: PatchExpect,
+        /// Source expression for the new default.
         replacement: String,
     },
+    /// Add or replace a computed declaration.
     UpdateComputed {
+        /// Computed declaration or its owning scope.
         target: PatchTarget,
+        /// Derived value name the replacement must preserve.
         name: String,
+        /// Required previous computed declaration.
         expect: PatchExpect,
+        /// Complete computed declaration fragment.
         replacement: String,
     },
+    /// Expose a public part on a node.
     AddEndpoint {
+        /// Node receiving the export attachment.
         target: PatchTarget,
+        /// Name of the exposed part.
         endpoint: String,
+        /// Required prior endpoint occupancy.
         expect: PatchExpect,
+        /// Source fragment declaring the export.
         replacement: String,
     },
+    /// Create a sibling immediately before a specified anchor.
     InsertBefore {
+        /// Destination list and adjacent siblings.
         expect: Box<PatchBefore>,
+        /// Source fragment to insert into the list.
         replacement: String,
+        /// Optional batch-local name for the inserted syntax.
         handle: Option<String>,
     },
+    /// Relocate an existing node within the source structure.
     Move {
+        /// Node to detach and reinsert.
         target: PatchTarget,
+        /// Required original parent and adjacent siblings.
         expect: Box<PatchNeighbors>,
+        /// Verified insertion point in the destination list.
         destination: Box<PatchBefore>,
     },
+    /// Delete an existing syntax node.
     Remove {
+        /// Physical node to remove.
         target: PatchTarget,
+        /// Required role and digest of the removed node.
         expect: PatchNodeExpect,
     },
+    /// Substitute a new fragment for an existing node.
     Replace {
+        /// Physical node being replaced.
         target: PatchTarget,
+        /// Required role and digest before substitution.
         expect: PatchNodeExpect,
+        /// New source fragment parsed in the parent context.
         replacement: String,
     },
 }
 
+/// Ordered source operations planned against a single snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchBatch {
+    /// Patch protocol revision, currently 1.
     pub protocol: u32,
+    /// Digest of all pinned inputs before editing.
     pub baseline: String,
+    /// Operations evaluated in order, including batch handle references.
     pub ops: Vec<PatchOp>,
 }
 
+/// Failure resolving or validating a patch request.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PatchError {
+    /// Pinned source or projection metadata no longer matches.
     #[error("patch baseline or projection is stale")]
     Stale,
+    /// Multiple physical targets or declarations match the request.
     #[error("ambiguous physical target or slot: {0}")]
     Ambiguous(String),
+    /// An operation violates a precondition or conflicts with another edit.
     #[error("patch conflict: {0}")]
     Conflict(String),
 }
@@ -352,9 +465,13 @@ pub enum PatchError {
 /// Drafts and edits are returned together. Syntax-only previews have no approval.
 #[derive(Debug, Clone)]
 pub struct PatchPlan {
+    /// Fingerprint of the snapshot used for planning.
     pub baseline: String,
+    /// Digest binding the batch to the semantically validated candidate, if checked.
     pub approval: Option<String>,
+    /// Original-revision byte edits grouped by physical document URI.
     pub edits: BTreeMap<String, Vec<TextEdit>>,
+    /// Resulting source revisions for edited documents.
     pub drafts: BTreeMap<String, Source>,
 }
 

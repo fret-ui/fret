@@ -18,18 +18,29 @@ use crate::{
     golden::{CpuGoldenRenderer, GoldenError, RgbaImage},
 };
 
+/// Failure recording or replaying a deterministic UI session.
 #[derive(Debug, Error)]
 pub enum TapeError {
+    /// The supplied asset lacks a compiled revision-one module.
     #[error("the tape requires a compiled @fret(1) module")]
     Asset,
+    /// A tester operation failed during the session.
     #[error(transparent)]
     Test(#[from] TestError),
+    /// CPU frame capture failed.
     #[error(transparent)]
     Render(#[from] GoldenError),
+    /// No writable public external value exists at the path.
     #[error("the tape has no writable public extern at that path")]
     Extern,
+    /// A replayed frame differs from its recorded fingerprint.
     #[error("replay frame {frame} at {at:?} differs from the recorded image")]
-    Pixels { frame: usize, at: Duration },
+    Pixels {
+        /// One-based checkpoint number.
+        frame: usize,
+        /// Recorded time of the failed checkpoint.
+        at: Duration,
+    },
 }
 
 /// In-memory reproduction of a compiled headless fixture. Its debug view omits the asset bytes.
@@ -54,28 +65,42 @@ impl std::fmt::Debug for DeterministicTape {
     }
 }
 
+/// One change on the injected replay timeline.
 #[derive(Debug, Clone)]
 pub struct TapeEntry {
+    /// Elapsed test time at the recording boundary.
     pub at: Duration,
+    /// Operation to reproduce at this position.
     pub delta: TapeDelta,
 }
 
+/// Input, public data write or frame checkpoint recorded for replay.
 #[derive(Debug, Clone)]
 pub enum TapeDelta {
+    /// Input event dispatched to the surface.
     Input(InputEvent),
+    /// Write to a public external binding.
     Extern {
+        /// Address of the writable binding.
         path: String,
+        /// Replacement binding value.
         value: UiValue,
     },
+    /// Advance the test clock and verify the rendered output.
     Frame {
+        /// Time step applied to the tester.
         dt: Duration,
+        /// Expected fingerprint of the software-rendered pixels.
         pixel_fingerprint: u64,
     },
 }
 
+/// Verified software rendering results from a completed replay.
 #[derive(Debug)]
 pub struct TapeReplay {
+    /// Number of frame checkpoints verified.
     pub frames: usize,
+    /// Last rendered image, absent for a tape with no frames.
     pub final_image: Option<RgbaImage>,
 }
 
@@ -131,6 +156,7 @@ impl TextKey {
 }
 
 impl TapeRecorder {
+    /// Starts recording a compiled template with the supplied initial data.
     pub fn new(
         module: Arc<CompiledModule>,
         template: &str,
@@ -187,6 +213,7 @@ impl TapeRecorder {
         })
     }
 
+    /// Borrows the recording tester for observation.
     pub fn tester(&self) -> &FretTester {
         &self.ui
     }
@@ -257,6 +284,7 @@ impl TapeRecorder {
         Ok(changed)
     }
 
+    /// Advances the clock, captures CPU pixels and records their fingerprint.
     pub fn pump(&mut self, dt: Duration) -> Result<(Frame, RgbaImage), TapeError> {
         let frame = self.ui.pump(dt)?;
         let image = self.renderer.capture(&self.ui)?.image;
@@ -267,6 +295,7 @@ impl TapeRecorder {
         Ok((frame, image))
     }
 
+    /// Ends recording and returns the replayable session.
     pub fn finish(self) -> DeterministicTape {
         self.tape
     }
@@ -280,10 +309,12 @@ impl TapeRecorder {
 }
 
 impl DeterministicTape {
+    /// Borrows the starting data snapshot used to remount the template.
     pub fn initial_state(&self) -> &DataSnapshot {
         &self.initial
     }
 
+    /// Borrows the changes in recording order.
     pub fn entries(&self) -> &[TapeEntry] {
         &self.entries
     }

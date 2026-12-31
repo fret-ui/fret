@@ -16,6 +16,7 @@ pub struct PseudoStateMask(u32);
 const _: () = assert!(core::mem::size_of::<PseudoStateMask>() == 4);
 
 impl PseudoStateMask {
+    /// Mask with no pseudo-state bits set.
     pub const EMPTY: Self = Self(0);
     pub(crate) const ABI_BITS: &[u32] = &[
         Self::HOVERED,
@@ -45,29 +46,53 @@ impl PseudoStateMask {
         Self::VALID_BITS,
         Self::RESERVED_BITS,
     ];
+    /// Pointer is over the node.
     pub const HOVERED: u32 = 1 << 0;
+    /// Control is in its active press state.
     pub const ACTIVE: u32 = 1 << 1;
+    /// Node owns input focus.
     pub const FOCUSED: u32 = 1 << 2;
+    /// Focus indication is visible on the node.
     pub const FOCUS_VISIBLE: u32 = 1 << 3;
+    /// Control is unavailable for interaction.
     pub const DISABLED: u32 = 1 << 4;
+    /// Drag pointer is over this target.
     pub const DRAG_OVER: u32 = 1 << 5;
+    /// Checkable control is on.
     pub const CHECKED: u32 = 1 << 6;
+    /// Item belongs to the current selection.
     pub const SELECTED: u32 = 1 << 7;
+    /// Focus lies within this subtree.
     pub const FOCUS_WITHIN: u32 = 1 << 8;
+    /// Control value fails validation.
     pub const INVALID: u32 = 1 << 9;
+    /// User edits are disallowed.
     pub const READ_ONLY: u32 = 1 << 10;
+    /// Checkable control has a mixed value.
     pub const INDETERMINATE: u32 = 1 << 11;
+    /// Disclosure or popup is open.
     pub const OPEN: u32 = 1 << 12;
+    /// Node is in its exit phase.
     pub const EXITING: u32 = 1 << 13;
+    /// Controller reports an engaged interaction.
     pub const ENGAGED: u32 = 1 << 14;
+    /// Visible focus lies within this subtree.
     pub const FOCUS_VISIBLE_WITHIN: u32 = 1 << 15;
+    /// Controller reports the starting phase.
     pub const STARTING: u32 = 1 << 16;
+    /// Controller reports the ending phase.
     pub const ENDING: u32 = 1 << 17;
+    /// Control reports empty content.
     pub const EMPTY_STATE: u32 = 1 << 18;
+    /// Placeholder is visible in place of a value.
     pub const PLACEHOLDER_SHOWN: u32 = 1 << 19;
+    /// Node is being dragged.
     pub const DRAGGING: u32 = 1 << 20;
+    /// Node is being resized.
     pub const RESIZING: u32 = 1 << 21;
+    /// First member of an item group.
     pub const FIRST_ITEM: u32 = 1 << 22;
+    /// Last member of an item group.
     pub const LAST_ITEM: u32 = 1 << 23;
 
     /// Bitwise OR of all 24 defined `PseudoState` flags (`0x00FF_FFFF`).
@@ -145,12 +170,16 @@ macro_rules! rom_record_tags {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(u16)]
         pub enum RomRecordTag {
-            $($tag = $number,)+
+            $(
+                #[doc = concat!("Encoded as preorder tag `", stringify!($number), "` in ABI v1.")]
+                $tag = $number,
+            )+
         }
 
         impl RomRecordTag {
             pub(crate) const ALL: &[Self] = &[$(Self::$tag,)+];
 
+            /// Decodes a structural tag, returning `None` for unassigned values.
             pub const fn from_u16(raw: u16) -> Option<Self> {
                 match raw {
                     $($number => Some(Self::$tag),)+
@@ -158,6 +187,7 @@ macro_rules! rom_record_tags {
                 }
             }
 
+            /// Encodes the record tag as a little-endian word.
             pub const fn to_le_bytes(self) -> [u8; 2] {
                 (self as u16).to_le_bytes()
             }
@@ -293,25 +323,42 @@ crate::fingerprint::abi_constants! { ROM_CONSTANTS;
     const SKIN_LUT_ENTRY_LEN: usize = 2;
     const MOD_OVERRIDE_PART_LEN: usize = 32;
     const MOD_OVERRIDE_GUARD_LEN: usize = 8;
+    /// Byte length of a named owner header.
     pub const ROM_OWNER_HEADER_LEN: usize = 12;
+    /// Fixed bytes before a record’s references and payload.
     pub const ROM_TREE_RECORD_LEN: usize = 20;
+    /// Byte stride of binding descriptors.
     pub const ROM_BINDING_LEN: usize = 20;
+    /// Byte stride of motion tracks.
     pub const ROM_MOTION_TRACK_LEN: usize = 52;
 
+    /// Marks a component instance.
     pub const ROM_NODE_COMPONENT: u16 = 1 << 0;
+    /// Marks a text node.
     pub const ROM_NODE_TEXT: u16 = 1 << 1;
+    /// Marks sensitive text content.
     pub const ROM_NODE_SECRET: u16 = 1 << 2;
+    /// Clip horizontal overflow.
     pub const ROM_NODE_CLIP_X: u16 = 1 << 3;
+    /// Clip vertical overflow.
     pub const ROM_NODE_CLIP_Y: u16 = 1 << 4;
+    /// Truncate overflowing text.
     pub const ROM_NODE_TRUNCATE: u16 = 1 << 5;
+    /// Use nearest-neighbor sampling.
     pub const ROM_NODE_NEAREST: u16 = 1 << 6;
+    /// Select right-to-left direction.
     pub const ROM_NODE_RTL: u16 = 1 << 7;
+    /// Exclude the node from hit testing.
     pub const ROM_NODE_NO_HIT: u16 = 1 << 8;
+    /// Mark the node as decorative.
     pub const ROM_NODE_DECORATIVE: u16 = 1 << 9;
+    /// Select contents-only layout.
     pub const ROM_NODE_CONTENTS: u16 = 1 << 10;
+    /// Mark the node as hidden.
     pub const ROM_NODE_HIDDEN: u16 = 1 << 11;
     /// Opt-in `@item_group` container flag maintaining `.first_item`/`.last_item` (`G08`).
     pub const ROM_NODE_ITEM_GROUP: u16 = 1 << 14;
+    /// Union of supported node flags.
     pub const ROM_NODE_FLAGS: u16 = ROM_NODE_COMPONENT
         | ROM_NODE_TEXT
         | ROM_NODE_SECRET
@@ -326,6 +373,7 @@ crate::fingerprint::abi_constants! { ROM_CONSTANTS;
         | ROM_NODE_HIDDEN
         | ROM_NODE_ITEM_GROUP;
 
+    /// Relay a supplied slot argument.
     pub const ROM_FILL_RELAY: u16 = 1 << 0;
 
     /// Directive flag marking a `@portal` boundary on `Directive` / `DirectiveAttachment` records.
@@ -337,6 +385,7 @@ crate::fingerprint::abi_constants! { ROM_CONSTANTS;
     pub const ROM_STATE_SCOPE_CONSUMER: u16 = 1 << 1;
     /// `StateScope` record flag: binds to a same-tree ancestor component's `state_scope` via `0x10`.
     pub const ROM_STATE_SCOPE_IMPORTED_CONSUMER: u16 = 1 << 2;
+    /// Union of supported scope role bits.
     pub const ROM_STATE_SCOPE_FLAGS: u16 =
         ROM_STATE_SCOPE_PROVIDER | ROM_STATE_SCOPE_CONSUMER | ROM_STATE_SCOPE_IMPORTED_CONSUMER;
 
@@ -344,6 +393,7 @@ crate::fingerprint::abi_constants! { ROM_CONSTANTS;
     pub const TEMPLATE_WIDE_PSEUDO: u32 = 1 << 31;
     /// WhenBlock carries independent precedence and implicit disabled filtering.
     pub const WHEN_TIER_MASK: u16 = 3;
+    /// Apply the automatic disabled-state gate.
     pub const WHEN_AUTO_DISABLED: u16 = 4;
 
     /// Bit 31 of `0x09 SkinAndKeyframe` `header[12..16]` selecting 20-byte wide `u32` `PseudoStateMask` LUT headers.
@@ -355,13 +405,21 @@ crate::fingerprint::abi_constants! { ROM_CONSTANTS;
     /// Byte length of one widened 32-bit `ModOverrideGuard` bucket.
     pub const MOD_OVERRIDE_GUARD_WIDE_LEN: usize = 12;
 
+    /// Play during exit.
     pub const ROM_MOTION_EXIT: u16 = 1 << 0;
+    /// Repeat without a finite iteration bound.
     pub const ROM_MOTION_INFINITE: u16 = 1 << 1;
+    /// Keep playback under reduced motion.
     pub const ROM_MOTION_KEEP: u16 = 1 << 2;
+    /// Play during entry.
     pub const ROM_MOTION_ENTER: u16 = 1 << 3;
+    /// Bit offset of the motion fill mode.
     pub const ROM_MOTION_FILL_SHIFT: u16 = 4;
+    /// Bit offset of the playback direction.
     pub const ROM_MOTION_DIRECTION_SHIFT: u16 = 6;
+    /// Mark a property transition.
     pub const ROM_MOTION_TRANSITION: u16 = 1 << 8;
+    /// Mark a choreography track.
     pub const ROM_MOTION_CHOREOGRAPHY: u16 = 1 << 9;
     /// Layout FLIP track, with an optional shared element key.
     pub const ROM_MOTION_FLIP: u16 = 1 << 10;
@@ -369,6 +427,7 @@ crate::fingerprint::abi_constants! { ROM_CONSTANTS;
     pub const ROM_MOTION_FLIP_SCALE: u16 = 1 << 11;
     /// Maximum duration of an authored layout FLIP in milliseconds.
     pub const ROM_FLIP_MAX_DURATION_MS: f32 = 60_000.0;
+    /// Union of supported motion track flags.
     pub const ROM_MOTION_FLAGS: u16 = ROM_MOTION_EXIT
         | ROM_MOTION_INFINITE
         | ROM_MOTION_KEEP
@@ -387,12 +446,16 @@ const MAX_TREE_DEPTH: usize = 128;
 /// Header of a named owner in TemplateRom or SkinAndKeyframe.
 #[derive(Debug, Clone, Copy)]
 pub struct RomOwnerHeader {
+    /// Local owner ID used by expression descriptors.
     pub id: u16,
+    /// Symbol identifying the owner’s name.
     pub name: u32,
+    /// Upper bound on local binding reference indices.
     pub binding_count: usize,
 }
 
 impl RomOwnerHeader {
+    /// Consumes one header and checks the owner kind and reserved byte.
     pub fn read(bytes: &mut &[u8], kind: DagOwnerKind) -> Result<Self, LoadError> {
         let header = take(bytes, 1, ROM_OWNER_HEADER_LEN)?;
         if header.u8_at(2).and_then(DagOwnerKind::from_u8) != Some(kind)
@@ -411,12 +474,19 @@ impl RomOwnerHeader {
 /// A structurally checked preorder record. `end` is the exclusive record index of its subtree.
 #[derive(Debug)]
 pub struct RomTreeRecord<'a> {
+    /// Production determining how to interpret this record.
     pub tag: RomRecordTag,
+    /// Exclusive preorder index following the subtree.
     pub end: usize,
+    /// Symbol word interpreted according to the record tag.
     pub symbol: u32,
+    /// Handle word interpreted according to the record tag.
     pub handle: u32,
+    /// Tag-specific behavior bits.
     pub flags: u16,
+    /// Little-endian indices into the owner’s binding table.
     pub refs: &'a [[u8; 4]],
+    /// Tag-specific data in four-byte words.
     pub payload: &'a [[u8; 4]],
 }
 
@@ -448,6 +518,7 @@ pub struct RomTree<'cursor, 'bytes> {
 }
 
 impl<'cursor, 'bytes> RomTree<'cursor, 'bytes> {
+    /// Consumes the record count and starts a bounded preorder traversal.
     pub fn new(bytes: &'cursor mut &'bytes [u8], binding_count: usize) -> Result<Self, LoadError> {
         let count = take(bytes, 1, ROM_WORD_LEN)?.u32_le(0).ok_or(INVALID)? as usize;
         if count == 0 || count > bytes.len() / ROM_TREE_RECORD_LEN {
@@ -463,10 +534,12 @@ impl<'cursor, 'bytes> RomTree<'cursor, 'bytes> {
         })
     }
 
+    /// Returns the original number of records, including the root.
     pub fn record_count(&self) -> usize {
         self.count
     }
 
+    /// Consumes the next record, checking nesting and binding references.
     pub fn read_record(&mut self) -> Result<RomTreeRecord<'bytes>, LoadError> {
         let index = self.index;
         if index >= self.count {
@@ -1261,13 +1334,18 @@ fn verify_tree(
 /// Timing and phase fields shared by the two v1 motion track tables.
 #[derive(Debug, Clone, Copy)]
 pub struct RomMotionTiming {
+    /// Finite track duration in milliseconds.
     pub duration_ms: f32,
+    /// Finite start delay in milliseconds.
     pub delay_ms: f32,
+    /// Finite repeat count, with infinite playback encoded separately.
     pub iterations: f32,
+    /// Playback phase, direction, fill and motion policy bits.
     pub flags: u16,
 }
 
 impl RomMotionTiming {
+    /// Checks timing, flag combinations and reserved fields in one track.
     pub fn decode(record: &[u8; ROM_MOTION_TRACK_LEN]) -> Result<Self, LoadError> {
         let raw = SafeBytes(record);
         let duration_ms = raw.f32_le(0).ok_or(INVALID)?;
@@ -1329,13 +1407,21 @@ fn verify_tracks(bytes: &mut &[u8], count: usize, role: BundleRole) -> Result<()
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SkinLutHeader {
+    /// Local owner of this lookup table.
     pub owner: u16,
+    /// Number of parameter variants before pseudo-state expansion.
     pub variants: u16,
+    /// Number of skin input parameters.
     pub param_count: u16,
+    /// Number of encoded lookup rows.
     pub row_count: u16,
+    /// Lookup entries subject to the skin admission budget.
     pub entry_count: u16,
+    /// Reserved header bits, zero in ABI v1.
     pub flags: u16,
+    /// Pseudo-states contributing to the lookup key.
     pub pseudo_mask: PseudoStateMask,
+    /// Identifier of the skin lookup table.
     pub id: u32,
 }
 
@@ -1414,8 +1500,11 @@ pub fn verify_specialized_skin_lut(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ModOverrideGuard {
+    /// States that must all be set to match the guard.
     pub required: PseudoStateMask,
+    /// States that must all be clear to match the guard.
     pub forbidden: PseudoStateMask,
+    /// Expression program selected by this guard.
     pub dag: u32,
 }
 

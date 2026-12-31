@@ -1,21 +1,30 @@
 use crate::string_literal::{raw_closing_quote, split_raw_open};
 use crate::{Diagnostic, DiagnosticCode as D, ParseLimits, SyntaxKind as K, TextRange};
 
+/// Source-backed token before syntax tree construction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LexToken {
+    /// Lexical classification, including trivia and errors.
     pub kind: K,
+    /// Half-open UTF-8 byte span of the spelling.
     pub range: TextRange,
 }
 /// A restart point in normal mode, outside any format token tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LexerCheckpoint {
+    /// Byte offset at which scanning can resume.
     pub offset: u32,
+    /// Index of the next token at this checkpoint.
     pub token_index: usize,
 }
+/// Output of a bounded scan, including any recovery information.
 #[derive(Debug)]
 pub struct Lexed {
+    /// Source-order tokens including trivia.
     pub tokens: Vec<LexToken>,
+    /// Problems encountered while scanning the source.
     pub diagnostics: Vec<Diagnostic>,
+    /// Normal-mode boundaries available for incremental lexing.
     pub checkpoints: Vec<LexerCheckpoint>,
     /// Start of the unprocessed suffix, represented by a single error token.
     pub truncation: Option<u32>,

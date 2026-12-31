@@ -16,12 +16,16 @@ use crate::{
     semantic::{ProjectedTag, Projection, Symbol, SymbolKind, bytes, resolve_projected_tag},
 };
 
+/// Serialization revision for machine fix output.
 pub const MACHINE_FIX_SCHEMA_VERSION: u32 = 1;
 
+/// Review level assigned to a proposed repair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FixConfidence {
+    /// Eligible for automatic application when edits are present.
     High,
+    /// The author should inspect the proposed changes.
     NeedsReview,
 }
 
@@ -29,14 +33,23 @@ pub enum FixConfidence {
 /// Apply the edits of a record atomically. A diagnostic without edits is advisory.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct MachineFixDiagnostic {
+    /// Rule identifying the authoring mistake.
     pub code: &'static str,
+    /// Reporting level of the original finding.
     pub severity: Severity,
+    /// Physical source document targeted by the repair.
     pub uri: String,
+    /// SHA-256 of the exact source bytes used for planning.
     pub version: String,
+    /// Primary byte range of the authoring problem.
     pub span: ByteSpan,
+    /// Explanation of the detected mistake.
     pub message: String,
+    /// Suggested correction shown to the author.
     pub fix: String,
+    /// Review requirement for the proposed replacements.
     pub confidence: FixConfidence,
+    /// Atomic set of replacements, empty for advice alone.
     pub edits: Vec<TextEdit>,
     #[serde(skip)]
     line: usize,
@@ -45,6 +58,7 @@ pub struct MachineFixDiagnostic {
 }
 
 impl MachineFixDiagnostic {
+    /// Converts confidence to edit applicability when a concrete repair exists.
     pub fn into_diagnostic(self) -> Diagnostic {
         let mut diagnostic = Diagnostic::unresolved(&self.uri, self.message);
         diagnostic.code = self.code;

@@ -9,56 +9,88 @@ use super::{
 };
 use crate::ByteSpan;
 
+/// Structural change detected between two source revisions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeKind {
+    /// A new site appeared.
     Add,
+    /// A previous site disappeared.
     Remove,
+    /// The contents of a matched site changed.
     Edit,
+    /// A site changed parents.
     Move,
+    /// A container was introduced around existing content.
     Wrap,
+    /// A surrounding container was removed.
     Unwrap,
+    /// Sibling order changed within a list.
     Reorder,
 }
 
 /// Semantic address and optional source spans for display. Spans never match sites.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticChange {
+    /// Structural operation detected at this address.
     pub kind: ChangeKind,
+    /// Semantic path used to identify the affected site.
     pub address: Vec<String>,
+    /// Original byte range for display, absent for a new site.
     pub before: Option<ByteSpan>,
+    /// Revised byte range for display, absent for a removed site.
     pub after: Option<ByteSpan>,
+    /// Original parent address for a relocation.
     pub from_parent: Option<Vec<String>>,
+    /// Destination parent address for a relocation.
     pub to_parent: Option<Vec<String>>,
 }
 
+/// Reason local and upstream changes require reconciliation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConflictKind {
+    /// Both sides modified the same content incompatibly.
     EditEdit,
+    /// Both sides introduced incompatible content at one address.
     AddAdd,
+    /// One side removed a site changed by the other.
     DeleteEdit,
+    /// The same site was moved to incompatible destinations.
     MoveMove,
+    /// Sibling order constraints cannot be reconciled.
     Reorder,
+    /// Site identity cannot be matched uniquely.
     AmbiguousIdentity,
+    /// Combining changes failed structural validation.
     InvalidMerge,
 }
 
+/// Conflict at a semantic address with evidence from each input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpgradeConflict {
+    /// Path identifying the affected source site.
     pub address: Vec<String>,
+    /// Reason the planner could not combine these changes.
     pub kind: ConflictKind,
+    /// Evidence from the common ancestor when available.
     pub base: Option<String>,
+    /// Evidence from the installed document when available.
     pub local: Option<String>,
+    /// Evidence from the incoming revision when available.
     pub upstream: Option<String>,
 }
 
+/// Three-way merge outcome and separate change histories.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeResult {
     /// On conflict the exact, unedited local document.
     pub output: String,
+    /// Changes made to the common ancestor by the local author.
     pub local_changes: Vec<SemanticChange>,
+    /// Changes made to the common ancestor by the registry update.
     pub upstream_changes: Vec<SemanticChange>,
+    /// Unresolved differences requiring manual reconciliation.
     pub conflicts: Vec<UpgradeConflict>,
 }
 

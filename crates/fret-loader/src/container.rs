@@ -1,26 +1,47 @@
 use crate::admission::MountProfile;
 use crate::error::{LoadError, SafeBytes};
 
+/// Eight-byte magic identifying an ABI v1 bundle.
 pub const FRETB_MAGIC: [u8; 8] = *b"FRETB\x00\x01\x00";
+/// Eight-byte magic identifying a flat package archive.
 pub const FRETPAK_MAGIC: [u8; 8] = *b"FRETPAK\0";
+/// Domain separator for the bundle content digest.
 pub const DOMAIN_CONTENT: &[u8; 16] = b"fretb-v1-content";
+/// Prefix of the signed bundle header message.
 pub const DOMAIN_ED25519: &[u8; 16] = b"fretb-v1-ed25519";
+/// Domain separator for host ABI hashing.
 pub const DOMAIN_HOSTABI: &[u8; 16] = b"fretb-v1-hostabi";
+/// Domain separator for the archive directory digest.
 pub const DOMAIN_FRETPAK: &[u8; 16] = b"fretpak-v1-dir\0\0";
+/// Byte offset of the ABI fingerprint in the bundle header.
 pub const FRETB_ABI_FINGERPRINT_OFFSET: usize = 48;
+/// Byte offset of the content digest in the bundle header.
 pub const FRETB_DIGEST_OFFSET: usize = FRETB_ABI_FINGERPRINT_OFFSET + 16;
+/// Fixed bundle header size in bytes.
 pub const FRETB_HEADER_LEN: usize = FRETB_DIGEST_OFFSET + 16;
+/// Signed message size in bytes, including the domain prefix.
 pub const FRETB_ED25519_MSG_LEN: usize = DOMAIN_ED25519.len() + FRETB_HEADER_LEN;
+/// Fixed archive header size in bytes.
 pub const FRETPAK_HEADER_LEN: usize = 48;
+/// Byte stride of archive directory entries.
 pub const FRETPAK_ENTRY_LEN: usize = 32;
+/// Maximum directory rows admitted per archive.
 pub const MAX_FRETPAK_ENTRIES: usize = 4096;
+/// Byte stride of bundle section descriptors.
 pub const SECTION_ENTRY_LEN: usize = 16;
+/// Encoded size of the static admission record in bytes.
 pub const STATIC_ADMISSION_LEN: usize = 48;
+/// Maximum section directory rows per bundle.
 pub const MAX_SECTIONS: usize = 16;
+/// Section format revision accepted by this verifier.
 pub const EXPECTED_SECTION_VERSION: u16 = 1;
+/// Header bit indicating a signature trailer.
 pub const FRETB_FLAG_SIGNATURE: u8 = 1;
+/// Header bit declaring extended-range color use.
 pub const FRETB_FLAG_HDR: u8 = 1 << 1;
+/// Ed25519 signature size in bytes, excluding the key.
 pub const FRETB_SIGNATURE_LEN: usize = 64;
+/// Bits carrying a calculation pool index.
 pub const CALC_POOL_INDEX_MASK: u32 = 0x07FF_FFFF;
 /// Header flag (`bytes[8..12]`) in `0x03 AssetAndFontTable` indicating that each font record
 /// stores a `face_indices: [u32; file_count]` table immediately after `file_ids`.
@@ -28,32 +49,44 @@ pub const ASSET_TABLE_FLAG_FACE_INDICES: u32 = 1 << 0;
 /// Maximum number of faces permitted inside a `.ttc`/`.otc` OpenType Font Collection.
 pub const MAX_TTC_FONTS: u32 = 1024;
 
+/// Rounds a byte offset up to a 16-byte boundary, returning `None` on overflow.
 #[inline]
 pub fn align16(v: usize) -> Option<usize> {
     v.checked_add(15).map(|x| x & !15)
 }
 
+/// Aligns a 64-bit archive offset up to 16 bytes with overflow checking.
 #[inline]
 pub fn align16_u64(v: u64) -> Option<u64> {
     v.checked_add(15).map(|x| x & !15)
 }
 
+/// Bundle privilege class governing permitted and required sections.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BundleRole {
+    /// Application with host bindings and templates.
     App = 1,
+    /// Restricted presentation overrides targeting an application.
     Mod = 2,
 }
 
 macro_rules! section_kinds {
     ($($name:ident = $id:literal,)+) => {
+        /// Wire identifiers for sections in a bundle directory.
         #[repr(u16)]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        pub enum SectionKind { $($name = $id,)+ }
+        pub enum SectionKind {
+            $(
+                #[doc = concat!("Section `", stringify!($id), "` in the bundle directory.")]
+                $name = $id,
+            )+
+        }
 
         impl SectionKind {
             pub(crate) const ALL: &[Self] = &[$(Self::$name,)+];
 
+            /// Decodes a section ID, rejecting unknown values.
             #[inline]
             pub const fn from_u16(raw: u16) -> Option<Self> {
                 match raw {
@@ -86,6 +119,7 @@ section_kinds! {
 }
 
 impl SectionKind {
+    /// Returns the section’s bit in a presence or permission mask.
     #[inline]
     pub const fn bit(self) -> u32 {
         1u32 << (self as u16)
@@ -101,25 +135,41 @@ pub(crate) const REQUIRED_MOD_SECTIONS: u32 = SectionKind::StaticAdmission.bit()
     | SectionKind::StringAndSymPool.bit()
     | SectionKind::ModOverrides.bit();
 
+/// Decoded ABI v1 bundle metadata and verification status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FretbHeader {
+    /// Privilege class used to check section access.
     pub role: BundleRole,
+    /// Whether the verifier actually validated the signature.
     pub signature_verified: bool,
+    /// Whether the header declares HDR colors.
     pub uses_hdr_color: bool,
+    /// Number of populated directory entries.
     pub section_count: u16,
+    /// Declared bundle size in bytes.
     pub total_byte_len: u32,
+    /// Host schema or target package identity digest, depending on role.
     pub binding_hash: [u8; 16],
+    /// Digest identifying the presentation snapshot for reload.
     pub presentation_hash: [u8; 16],
+    /// Compatibility key for the emitter and loader ABI.
     pub abi_fingerprint: [u8; 16],
+    /// Truncated BLAKE3 digest of bundle content.
     pub content_blake3_128: [u8; 16],
 }
 
+/// Location and interpretation of a section within a bundle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SectionEntry {
+    /// Identifies the payload format.
     pub kind: SectionKind,
+    /// Wire revision of this section.
     pub version: u16,
+    /// Logical element count declared for the section.
     pub elem_count: u32,
+    /// Start in bytes relative to the bundle.
     pub byte_offset: u32,
+    /// Payload size in bytes.
     pub byte_len: u32,
 }
 
@@ -623,21 +673,25 @@ pub struct VerifiedModFretpak {
 }
 
 impl VerifiedModFretpak {
+    /// Returns the byte offset of entry zero within the archive.
     #[inline]
     pub const fn bundle_offset(&self) -> usize {
         self.bundle_offset
     }
 
+    /// Returns the embedded bundle length in bytes.
     #[inline]
     pub const fn bundle_len(&self) -> usize {
         self.bundle_len
     }
 
+    /// Returns the verified header of the embedded Mod.
     #[inline]
     pub const fn header(&self) -> FretbHeader {
         self.header
     }
 
+    /// Borrows the embedded directory with unused slots set to `None`.
     #[inline]
     pub const fn sections(&self) -> &[Option<SectionEntry>; MAX_SECTIONS] {
         &self.sections

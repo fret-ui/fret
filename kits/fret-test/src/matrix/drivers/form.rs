@@ -8,6 +8,7 @@ use crate::matrix::{Modality, harness::require};
 /// Drives visible form endpoints such as a submit button or a toggle trigger.
 #[derive(Clone, Copy, Debug)]
 pub struct FormDriver<'a> {
+    /// Endpoint of the form action or toggle.
     pub trigger: &'a str,
 }
 
@@ -86,6 +87,7 @@ impl HoldPress {
 }
 
 impl FormDriver<'_> {
+    /// Activates the endpoint through the configured input route.
     pub fn activate(self, session: &mut MatrixSession<'_>) -> Result<(), StepError> {
         activate(session, self.trigger)
     }
@@ -105,6 +107,7 @@ impl FormDriver<'_> {
         }
     }
 
+    /// Reads whether the trigger exposes a pressed state.
     pub fn pressed(self, session: &MatrixSession<'_>) -> Result<bool, StepError> {
         let node = session.node(self.trigger)?;
         session

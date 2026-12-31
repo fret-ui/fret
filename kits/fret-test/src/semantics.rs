@@ -16,15 +16,22 @@ use fret_render::Rect;
 pub enum Finder<'a> {
     /// A live node resolved through a mounted component or controller contract.
     Id(NodeId),
+    /// Match an authored node key.
     Key(&'a str),
+    /// Match an explicit test identifier.
     TestId(&'a str),
+    /// Match an accessible label.
     Label(&'a str),
+    /// Match a core semantic role.
     Role(SemanticsRole),
+    /// Require both predicates on the same node.
     And(Box<Self>, Box<Self>),
+    /// Require the first match to descend strictly from the second.
     Within(Box<Self>, Box<Self>),
 }
 
 impl Finder<'_> {
+    /// Combines predicates on a single node.
     pub fn and(self, other: Self) -> Self {
         Self::And(Box::new(self), Box::new(other))
     }
@@ -34,6 +41,7 @@ impl Finder<'_> {
         Self::Within(Box::new(self), Box::new(ancestor))
     }
 
+    /// Returns matching IDs in snapshot order.
     pub fn find(&self, snapshot: &UiSnapshot) -> Vec<NodeId> {
         let nodes = snapshot.nodes.iter().map(|node| (node.id, node)).collect();
         snapshot
@@ -355,11 +363,14 @@ pub fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
 #[cfg(feature = "surface-audit")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VisualRange {
+    /// Progress with a known fraction of the range completed.
     Determinate {
+        /// Normalized portion of the track filled.
         fill_fraction: f64,
         /// A displayed whole percentage, if the control renders one.
         displayed_percent: Option<f64>,
     },
+    /// Progress with no known completion fraction.
     Indeterminate,
 }
 

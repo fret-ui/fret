@@ -1,5 +1,6 @@
 //! Lossless source-backed syntax for the Fret language.
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 #![warn(missing_debug_implementations)]
 #![cfg_attr(
     not(test),
@@ -11,6 +12,7 @@ mod cst;
 mod cursor;
 mod diagnostic;
 mod kind;
+/// Tokenization, restart checkpoints and lexical diagnostics.
 pub mod lexer;
 mod parser;
 mod revision;
@@ -39,8 +41,11 @@ pub use string_literal::{
 /// Resource budgets for lexing and parsing untrusted source text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParseLimits {
+    /// Maximum input length in UTF-8 bytes.
     pub max_bytes: u32,
+    /// Nesting budget, capped at 128 levels.
     pub max_depth: usize,
+    /// Diagnostic budget, with room for at least one error.
     pub max_errors: usize,
 }
 impl Default for ParseLimits {
@@ -74,6 +79,7 @@ pub struct ReparseStats {
     pub local_reparses: usize,
     /// Successful reparses after widening to an enclosing item.
     pub expanded_reparses: usize,
+    /// Edits that required reparsing the entire entry point.
     pub full_fallbacks: usize,
     /// Bytes submitted to the lexer, including unsuccessful attempts.
     pub scanned_bytes: usize,
@@ -93,15 +99,19 @@ pub struct Parse {
     delimiter_depth: usize,
 }
 impl Parse {
+    /// Returns the work counters for the last edit.
     pub fn reparse_stats(&self) -> ReparseStats {
         self.stats
     }
+    /// Builds a positioned view of the root sharing this snapshot.
     pub fn root(&self) -> SyntaxNode {
         SyntaxNode::root(self.source.clone(), self.green.clone())
     }
+    /// Borrows the UTF-8 text retained by this snapshot.
     pub fn source(&self) -> &str {
         &self.source
     }
+    /// Returns lexical and syntactic problems found during parsing.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
@@ -110,15 +120,19 @@ impl Parse {
         let range = self.revision?;
         self.source.get(range.start as usize..range.end as usize)
     }
+    /// Whether the snapshot has no diagnostics.
     pub fn is_ok(&self) -> bool {
         self.diagnostics.is_empty()
     }
+    /// Indexes this revision for byte and UTF-16 position conversion.
     pub fn line_index(&self) -> LineIndex {
         LineIndex::from_source(self.source.clone())
     }
+    /// Returns safe lexer restart points for this revision.
     pub fn checkpoints(&self) -> &[lexer::LexerCheckpoint] {
         &self.checkpoints
     }
+    /// Reconstructs the source from tokens, including trivia.
     pub fn lossless_print(&self) -> String {
         self.root().lossless_print()
     }
@@ -238,6 +252,7 @@ pub fn parse_shared(source: Arc<str>) -> Parse {
     parse_snapshot(Source::Shared(source), limits, Entry::Module)
 }
 
+/// Parses a module with the default resource budgets.
 pub fn parse(source: &str) -> Parse {
     parse_with_limits(source, ParseLimits::default())
 }
@@ -250,6 +265,7 @@ pub fn parse_with_limits(source: &str, limits: ParseLimits) -> Parse {
 pub fn parse_bytes(source: &[u8]) -> Result<Parse, Diagnostic> {
     parse_bytes_with_limits(source, ParseLimits::default())
 }
+/// Checks the byte budget before decoding UTF-8. Invalid encoding returns `Err`.
 pub fn parse_bytes_with_limits(source: &[u8], limits: ParseLimits) -> Result<Parse, Diagnostic> {
     parse_byte_entry(source, limits, Entry::Module)
 }
@@ -257,15 +273,19 @@ pub fn parse_bytes_with_limits(source: &[u8], limits: ParseLimits) -> Result<Par
 pub fn index_token_tree(source: &str) -> Parse {
     index_token_tree_with_limits(source, ParseLimits::default())
 }
+/// Indexes delimiter groups under the supplied resource budgets.
 pub fn index_token_tree_with_limits(source: &str, limits: ParseLimits) -> Parse {
     parse_entry(source, limits, Entry::TokenTree)
 }
+/// Indexes a bounded token envelope, returning `Err` for invalid UTF-8 within budget.
 pub fn index_token_tree_bytes(source: &[u8], limits: ParseLimits) -> Result<Parse, Diagnostic> {
     parse_byte_entry(source, limits, Entry::TokenTree)
 }
+/// Parses a standalone value expression.
 pub fn parse_expr(source: &str) -> Parse {
     parse_entry(source, ParseLimits::default(), Entry::Expr)
 }
+/// Parses a selector independently of the module grammar.
 pub fn parse_selector(source: &str) -> Parse {
     parse_entry(source, ParseLimits::default(), Entry::Selector)
 }
@@ -275,46 +295,72 @@ pub fn parse_selector(source: &str) -> Parse {
 pub fn parse_interpolation(source: &str) -> Parse {
     parse_entry(source, ParseLimits::default(), Entry::Interpolation)
 }
+/// Parses a standalone type annotation.
 pub fn parse_type(source: &str) -> Parse {
     parse_entry(source, ParseLimits::default(), Entry::Type)
 }
+/// Parses a token path as a standalone fragment.
 pub fn parse_token_path(source: &str) -> Parse {
     parse_entry(source, ParseLimits::default(), Entry::Path)
 }
+/// Parses one item in a UI body.
 pub fn parse_body_item(source: &str) -> Parse {
     parse_entry(source, ParseLimits::default(), Entry::Body)
 }
+/// Parses one top-level declaration without requiring a module header.
 pub fn parse_top_item(source: &str) -> Parse {
     parse_entry(source, ParseLimits::default(), Entry::Top)
 }
 /// Syntactic attachment context for typed directive fragments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirectiveOwner {
+    /// Module-level attachment.
     Module,
+    /// Theme declaration header.
     Theme,
+    /// Component template declaration.
     Template,
+    /// Directive attached to a UI node.
     Node,
+    /// Visual style rules.
     Style,
+    /// Component parameter declaration.
     Param,
+    /// Host data binding.
     Extern,
+    /// Retained state declaration.
     State,
+    /// Host action declaration.
     Action,
+    /// Context consumption site.
     Consume,
+    /// Slot declaration.
     Slot,
+    /// Branch of a pattern match.
     Arm,
     /// Suffix on an eager inner `for` loop.
     For,
     /// The `@virtual` source in a `for` header.
     VirtualFor,
+    /// Animation sequence declaration.
     Keyframes,
+    /// Individual animation keyframe.
     Frame,
+    /// Shortcut collection.
     Keymap,
+    /// Standalone item within a body.
     Body,
+    /// Metadata on a declaration.
     Declaration,
+    /// Attachment in the opening portion of a node.
     NodeHead,
+    /// Conditional branch context.
     Conditional,
+    /// Conditional visual rules on a node.
     NodeWhen,
+    /// Reusable skin rules.
     Skin,
+    /// Mod override rules.
     Mod,
 }
 /// Parse a complete standalone directive in a node context.

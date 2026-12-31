@@ -12,11 +12,14 @@ use crate::{Frame, FretTester, TestError};
 /// A virtual frame interval. Consecutive steps at the same rate carry fractional nanoseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dt {
+    /// Advance by the same duration on every pump.
     Fixed(Duration),
+    /// Step at a nonzero rate in frames per second.
     Hz(NonZeroU32),
 }
 
 impl Dt {
+    /// Selects a 240 Hz virtual clock.
     pub const fn hz_240() -> Self {
         Self::Hz(NonZeroU32::new(240).unwrap())
     }
@@ -47,9 +50,11 @@ pub struct WorkCounts {
     pub bindings_evaluated: Option<usize>,
     /// The cascade does not currently publish a recomputation counter.
     pub style_recomputes: Option<usize>,
+    /// Total layout passes across the sampled frames.
     pub layout_passes: usize,
     /// `None` indicates that the configured shape trace overflowed.
     pub text_shapes: Option<usize>,
+    /// Frames that extracted paint commands.
     pub paint_extractions: usize,
     /// Peak retained draw command count per frame, including state commands.
     pub draw_cmds: usize,
@@ -57,9 +62,12 @@ pub struct WorkCounts {
     pub warm_heap_allocs: Option<u64>,
 }
 
+/// Last frame and accumulated work from a sequence of pumps.
 #[derive(Debug, Clone, Copy)]
 pub struct FrameSteps {
+    /// Final observation in the sequence.
     pub last: Frame,
+    /// Counters accumulated over the entire sequence.
     pub work: WorkCounts,
 }
 
@@ -197,10 +205,14 @@ macro_rules! assert_draw_calls {
     }};
 }
 
+/// One test result for a JUnit XML report.
 #[derive(Debug, Clone, Copy)]
 pub struct JUnitCase<'a> {
+    /// Test name displayed in the suite.
     pub name: &'a str,
+    /// Time spent running the case.
     pub duration: Duration,
+    /// Failure detail, absent for a passing case.
     pub failure: Option<&'a str>,
 }
 
@@ -219,6 +231,7 @@ pub fn write_junit_if_requested(
     Ok(true)
 }
 
+/// Writes one JUnit XML suite with the supplied results to the output stream.
 pub fn write_junit(mut output: impl Write, suite: &str, cases: &[JUnitCase<'_>]) -> io::Result<()> {
     let suite = escape_xml(suite);
     let failures = cases.iter().filter(|case| case.failure.is_some()).count();

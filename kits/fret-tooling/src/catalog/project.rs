@@ -18,11 +18,15 @@ pub(crate) use fret_compiler::catalog::controller_key;
 /// Recommended suffix for catalog files watched by editors.
 pub const CONTROL_CATALOG_SUFFIX: &str = ".fret-controls.json";
 
+/// Failure discovering or loading a project control catalog.
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{path}: {code}: {message}")]
 pub struct ProjectCatalogError {
+    /// Filesystem location associated with the failure.
     pub path: PathBuf,
+    /// Diagnostic identifier for tooling clients.
     pub code: &'static str,
+    /// Explanation of the catalog failure.
     pub message: String,
 }
 
@@ -35,6 +39,7 @@ impl ProjectCatalogError {
         }
     }
 
+    /// Projects this failure onto a document URI without a source range.
     pub fn diagnostic(&self, uri: &str) -> crate::Diagnostic {
         let mut diagnostic = crate::Diagnostic::unresolved(uri, &self.message);
         diagnostic.code = self.code;
@@ -183,6 +188,7 @@ impl ProjectCatalog {
         })
     }
 
+    /// Borrows the resolved descriptor set for authoring queries.
     pub fn descriptors(&self) -> &DescriptorCatalog {
         &self.controls.descriptors
     }
@@ -235,10 +241,12 @@ impl ProjectCatalog {
         }
     }
 
+    /// Returns the project catalog path when one was selected.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
+    /// Returns the control catalog digest when available.
     pub fn digest(&self) -> Option<&str> {
         self.controls.digest.as_deref()
     }

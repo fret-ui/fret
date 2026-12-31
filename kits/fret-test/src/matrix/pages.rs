@@ -15,20 +15,31 @@ use fret_render::DamageRegion;
 use super::{StepError, accesskit::LiveAccessKit};
 use crate::{FretTester, check_a11y_invariants, ddmin, golden::CpuGoldenRenderer};
 
+/// Whole-page invariant exercised against an independent fixture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageOracle {
+    /// Check wheel propagation over page targets.
     WheelPassthrough,
+    /// Check routing ownership during phased trackpad scrolling.
     TrackpadOwnership,
+    /// Check interaction cleanup when window focus is lost.
     WindowBlur,
+    /// Check that composition stays with its editor.
     ImeIsolation,
+    /// Inspect text positioning and geometry.
     TextGeometry,
+    /// Inspect clipping at overflow boundaries.
     OverflowBoundary,
+    /// Check damage tracking against rendered pixels.
     PaintDamage,
+    /// Check hover behavior in the presence of modal layers.
     ModalAndHover,
 }
 
+/// Applicability of a whole-page check to one story.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageCoverage {
+    /// Invariant whose probes were counted.
     pub oracle: PageOracle,
     /// Number of applicable probes. Zero means the story had no matching specimen.
     pub probes: usize,
@@ -85,10 +96,14 @@ impl PageOracle {
     }
 }
 
+/// Replayable step in a shrinkable whole-page failure.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PageOp {
+    /// Dispatch one surface input event.
     Input(InputEvent),
+    /// Advance virtual time by the supplied duration.
     Frame(Duration),
+    /// Apply new viewport metrics.
     Resize(ViewportMetrics),
 }
 

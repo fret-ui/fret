@@ -15,47 +15,71 @@ pub use fret_data::patch::{
     ReloadDecision, ReloadEvidence, ReloadResetReason, ReloadResources, ReloadSurvivor,
 };
 
+/// Pair of observations across a preview reload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Change<T> {
+    /// Value in the mounted baseline.
     pub before: T,
+    /// Value after applying the candidate.
     pub after: T,
 }
 
+/// Change to one resolved property on a preview node.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PresentationChange {
+    /// Node whose style trace changed.
     pub node: NodeId,
+    /// Name of the affected style property.
     pub property: String,
+    /// Resolved values on both sides, absent where the property is unset.
     pub change: Change<Option<PresentationProperty>>,
 }
 
+/// Resolved style evidence for one preview property.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PresentationProperty {
+    /// Source of the winning style value.
     pub origin: &'static str,
+    /// SHA-256 of the formatted resolved value.
     pub value_digest: String,
+    /// Dependency paths remaining after redaction.
     pub dependencies: Vec<String>,
 }
 
+/// Difference in the generated bindings for one symbol.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AbiChange {
+    /// Binding symbol affected by reload.
     pub symbol: String,
+    /// Old and new ABI entries, absent for additions or removals.
     pub change: Change<Option<String>>,
 }
 
+/// Change in effective diagnostic redaction for a data path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PrivacyChange {
+    /// Name of the inspected data path.
     pub path: String,
+    /// Redaction state on each side where the path exists.
     pub change: Change<Option<bool>>,
 }
 
+/// Observed effects of applying a draft to an isolated mount.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PatchImpactReport {
+    /// Reload decisions for retained identities.
     pub survivors: Vec<ReloadSurvivor>,
+    /// Nodes entering the preview during reload.
     pub entering: Vec<NodeId>,
+    /// Property differences derived from style traces.
     pub presentation: Vec<PresentationChange>,
+    /// SHA-256 digests of the compiled bundle bytes.
     pub bundle_hash: Change<String>,
+    /// Changes to the generated binding surface.
     pub bindgen_abi: Vec<AbiChange>,
     /// Changes in effective path redaction, without exposing path values.
     pub privacy: Vec<PrivacyChange>,
+    /// Data store privacy generations around the reload.
     pub privacy_generation: Change<u64>,
     /// Present when a restricted preview's GPU reservation changes.
     pub gpu_quota: Option<Change<GpuAdmissionBudget>>,
@@ -65,8 +89,11 @@ pub struct PatchImpactReport {
 /// intended model, policy, and environment before asking for impact predictions.
 #[derive(Debug)]
 pub struct PatchPreview {
+    /// Retained tree belonging to the isolated preview.
     pub tree: UiTree,
+    /// Model and privacy state used for the preview.
     pub store: DataStore,
+    /// Baseline bundle mounted into this tree and store.
     pub mount: MountedBundle,
 }
 

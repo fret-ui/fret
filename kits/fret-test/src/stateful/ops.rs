@@ -6,80 +6,148 @@ const OP_COUNT: u8 = 44;
 /// Operations use small integer domains so arbitrary byte streams stay fast to replay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiOp {
+    /// Advance through a frame without additional input.
     Frame,
+    /// Write a bounded host value to the numeric control.
     WriteNumber(u8),
+    /// Edit the numeric draft through text input.
     TypeNumber(u8),
+    /// Submit the active numeric draft.
     SubmitNumber,
+    /// Submit and acknowledge the numeric edit in one operation.
     SubmitAndAck(u8),
+    /// Accept a numeric submission with a bounded host value.
     AckNumber(u8),
+    /// Reject the pending numeric submission.
     RejectNumber {
+        /// Whether the rejected draft should remain editable.
         keep_draft: bool,
     },
+    /// Echo a value through the numeric host binding.
     EchoNumber,
+    /// Deliver a receipt from an earlier edit.
     StaleReceipt,
+    /// Reload with a different panel width and check keyed identity.
     Reload(u8),
+    /// Attempt a panel patch with a selected outcome.
     Patch {
+        /// Seed for the replacement width.
         width: u8,
+        /// Whether to exercise the rejection path.
         reject: bool,
     },
+    /// Vary the panel width and gap together.
     LayoutStyle(u8),
+    /// Change the viewport dimensions using a bounded seed.
     ResizeViewport(u8),
+    /// Insert a virtual list row and check anchoring.
     ListInsert {
+        /// Seed selecting the insertion position.
         at: u8,
+        /// Seed determining the new row extent.
         height: u8,
     },
+    /// Remove a virtual list row selected by the operand.
     ListRemove(u8),
+    /// Change the extent of an existing virtual row.
     ListResize {
+        /// Seed selecting the affected row.
         at: u8,
+        /// Seed determining the replacement extent.
         height: u8,
     },
+    /// Move the virtual list to a generated offset.
     ListScroll(u8),
+    /// Pin a selected row across virtualization changes.
     ListPin(u8),
+    /// Scroll the outline while tracking editor ownership.
     TreeScroll(u8),
+    /// Mutate the outline’s row set.
     TreeChange {
+        /// Seed selecting the mutation position.
         at: u8,
+        /// Insert a row when true, otherwise remove one.
         insert: bool,
     },
+    /// Request focus on a selected outline row.
     TreeFocus {
+        /// Seed selecting the target row.
         at: u8,
+        /// Whether to cancel the pending request.
         cancel: bool,
     },
+    /// Begin editing an outline row label.
     RenameRow(u8),
+    /// Start or update composition in the row editor.
     ImePreedit,
+    /// Commit the row editor’s IME text.
     ImeCommit,
+    /// Cancel the row editor’s composition.
     ImeCancel,
+    /// Dispatch a generated pointer interaction.
     Pointer(u8),
+    /// Exercise tab, directional or activation key handling.
     Key(u8),
+    /// Dispatch gamepad navigation using a signed input sample.
     Gamepad(i8),
+    /// Present an anchored overlay with selected focus and visibility policies.
     OpenLayer {
+        /// Hide the overlay if its anchor detaches.
         hide_when_detached: bool,
+        /// Request focus when opening the layer.
         autofocus: bool,
     },
+    /// Move the active anchor into a clipped condition.
     ClipAnchor,
+    /// Detach the active overlay anchor.
     DetachAnchor,
+    /// Remove the anchor and check overlay retirement.
     DeleteAnchor,
+    /// Exercise repeated removal and retained state cleanup.
     RemovalStorm(u8),
+    /// Update the fixture’s bound caption.
     WriteCaption(u8),
+    /// Cancel the current numeric draft.
     CancelNumber,
+    /// Open an overlay that tracks its anchor’s width.
     OpenMatchedLayer,
+    /// Vary the size of the overlay anchor.
     ResizeAnchor(u8),
+    /// Exercise competing gesture recognizers.
     GestureStorm(u8),
+    /// Exercise competing input seats and disconnection.
     SeatStorm(u8),
+    /// Interrupt a drag with reload and Escape.
     DragReloadEscape(u8),
+    /// Filter and restore a virtualized list.
     VirtualFilterCycle(u8),
+    /// Change environment preferences according to the supplied mask.
     TogglePreferences(u8),
+    /// Replace the numeric host value during composition.
     ImeExternalReplace(u8),
+    /// Exercise accessibility editing of the numeric field.
     AccessKitAction(u8),
+    /// Replay menu hover, navigation or reopening scenarios.
     MenuChaos(u8),
+    /// Exercise hover timing and toast lifecycle interactions.
     HoverToastChaos(u8),
+    /// Arbitrate a gesture across nested scrolling, drawer and carousel controls.
     GestureNestChaos(u8),
+    /// Exercise form receipts and range edit transactions.
     FormRangeChaos(u8),
+    /// Replay seat routing and game control interactions.
     GameSeatChaos(u8),
+    /// Drive PIN entry and submission.
     PinInput(u8),
+    /// Exercise tab selection with generated input.
     Tabs(u8),
+    /// Drive a hold gesture through completion or cancellation.
     HoldButton(u8),
+    /// Reveal virtualized content through accessibility actions.
     VirtualAccessKit(u8),
+    /// Advance the command palette through a generated step.
     Palette(u8),
+    /// Exercise tree drag handling across row and seat changes.
     TreeRowDrag(u8),
 }
 

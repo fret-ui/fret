@@ -8,16 +8,22 @@ use crate::type_table::{
     type_assignable_to_slot,
 };
 
+/// Program owner used to select the permitted opcode set.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DagOwnerKind {
+    /// Application template with component data access.
     AppComponent = 0,
+    /// Visual rules owned by the application.
     AppSkin = 1,
+    /// Restricted program for a Mod part override.
     ModOverride = 2,
+    /// Visual rules supplied by a Mod.
     ModSkin = 3,
 }
 
 impl DagOwnerKind {
+    /// Decodes a directory owner tag, rejecting unknown values.
     #[inline]
     pub const fn from_u8(raw: u8) -> Option<Self> {
         match raw {
@@ -42,12 +48,19 @@ pub const fn mod_allows_token_load(schema: u16, slot: u16, hdr_granted: bool) ->
 }
 
 crate::fingerprint::abi_constants! { VM_CONSTANTS;
+    /// Maximum operations per expression program.
     pub const MAX_DAG_LEN: usize = 256;
+    /// Maximum nested conditional branches.
     pub const MAX_BRANCH_DEPTH: usize = 16;
+    /// Operand bit indicating explicit format precision.
     pub const FMT_PRECISION_FLAG: u16 = 0x0100;
+    /// Maximum fractional digits for formatting.
     pub const FMT_MAX_PRECISION: u16 = 18;
+    /// Expression section header size in bytes.
     pub const DAG_HEADER_LEN: usize = 16;
+    /// Byte stride of program descriptors.
     pub const DAG_DESCRIPTOR_LEN: usize = 16;
+    /// Encoded instruction width in bytes.
     pub const OP_BYTES: usize = 8;
     const REG_A: u8 = 1;
     const REG_B: u8 = 2;
@@ -58,117 +71,210 @@ crate::fingerprint::abi_constants! { VM_CONSTANTS;
     const FMT_PRECISION_MASK: u16 = 0x00FF;
 
     // Shared pure static & algebraic opcodes: 0x01..=0x13 (zero host bus, zero ambient state; shared by App & Mod)
+    /// Opcode for a scalar constant.
     pub const OP_CONST_SCALAR: u8 = 0x01;
+    /// Opcode for a color constant.
     pub const OP_CONST_COLOR: u8 = 0x02;
+    /// Opcode for reading a token slot.
     pub const OP_LOAD_TOKEN: u8 = 0x03;
+    /// Opcode for testing a pseudo-state mask.
     pub const OP_LOAD_PSEUDO_STATE: u8 = 0x04;
 
+    /// Opcode for mode-selected arithmetic.
     pub const OP_PURE_ARITH: u8 = 0x05;
+    /// Opcode for clamping a value.
     pub const OP_PURE_CLAMP: u8 = 0x06;
+    /// Opcode for color operations.
     pub const OP_PURE_COLOR_OP: u8 = 0x07;
+    /// Opcode for assembling a gradient.
     pub const OP_BUILD_GRADIENT: u8 = 0x08;
+    /// Opcode for choosing between values.
     pub const OP_SELECT: u8 = 0x09;
+    /// Opcode for branching on a false condition.
     pub const OP_BRANCH_FALSE: u8 = 0x0A;
+    /// Opcode for equality and inequality tests.
     pub const OP_EQ_NE_CMP: u8 = 0x0B;
+    /// Opcode for testing a nullable value.
     pub const OP_IS_NULL: u8 = 0x0C;
+    /// Opcode for merging branch results.
     pub const OP_PHI_MERGE: u8 = 0x0D;
+    /// Opcode for projecting a field or tuple element.
     pub const OP_FIELD_OR_TUPLE_GET: u8 = 0x0E;
+    /// Opcode for extracting an optional value.
     pub const OP_UNWRAP_OPT: u8 = 0x0F;
+    /// Opcode for constructing a composite value.
     pub const OP_MAKE_COMPOSITE: u8 = 0x10;
+    /// Opcode for reading list length.
     pub const OP_LIST_LEN: u8 = 0x11;
+    /// Opcode for testing an enum discriminant.
     pub const OP_IS_VARIANT: u8 = 0x12;
+    /// Opcode for extracting a variant payload.
     pub const OP_VARIANT_PAYLOAD_GET: u8 = 0x13;
 
     // Parameter and live-state extension opcodes: 0x14..=0x23
+    /// Opcode for reading a component parameter.
     pub const OP_LOAD_PARAM: u8 = 0x14;
+    /// Opcode for reading host data.
     pub const OP_LOAD_EXTERN: u8 = 0x15;
+    /// Opcode for reading retained state.
     pub const OP_LOAD_STATE: u8 = 0x16;
+    /// Opcode for reading an inherited context.
     pub const OP_LOAD_CONTEXT: u8 = 0x17;
+    /// Opcode for reading container data.
     pub const OP_LOAD_CONTAINER: u8 = 0x18;
+    /// Opcode for subscripting a list.
     pub const OP_INDEX_LIST: u8 = 0x19;
+    /// Opcode for reading a localized value.
     pub const OP_LOAD_I18N: u8 = 0x1A;
+    /// Opcode for constructing a sizing value.
     pub const OP_CONSTRUCT_SIZE: u8 = 0x1B;
+    /// Opcode for testing input presence.
     pub const OP_IS_PROVIDED: u8 = 0x1C;
+    /// Opcode for constructing a rich span.
     pub const OP_RICH_SPAN: u8 = 0x1D;
+    /// Opcode for assembling rich text.
     pub const OP_BUILD_RICH_TEXT: u8 = 0x1E;
+    /// Opcode for formatting a value.
     pub const OP_FORMAT: u8 = 0x20;
+    /// Opcode for reading scroll progress.
     pub const OP_LOAD_SCROLL_PROGRESS: u8 = 0x21;
+    /// Opcode for testing scroll availability.
     pub const OP_LOAD_SCROLL_CAN_SCROLL: u8 = 0x22;
+    /// Opcode for rendering a key chord.
     pub const OP_KEY_CHORD: u8 = 0x23;
     /// Shares the wire byte with `OP_KEY_CHORD` and uses a distinct register mask.
     pub const OP_BOUNDED_LOOKUP: u8 = 0x23;
+    /// Opcode for looking up a keyed table entry.
     pub const OP_KEYED_LOOKUP: u8 = 0x24;
+    /// Opcode for testing slot availability.
     pub const OP_HAS_SLOT: u8 = 0x25;
+    /// Register operand mask for a lookup.
     pub const LOOKUP_REG_MASK: u8 = 0b101;
     /// Immediate B selects a struct field ordinal or membership in a scalar list.
     pub const LOOKUP_CONTAINS: u16 = u16::MAX;
 
+    /// Render the visible key chord caption.
     pub const KEY_CHORD_CAPTION: u16 = 0;
+    /// Render an accessible key chord label.
     pub const KEY_CHORD_ARIA: u16 = 1;
 
     // Frozen v1 scalar modes. These are immediates in arg_c when c_is_reg is clear.
+    /// Arithmetic mode for addition.
     pub const ARITH_ADD: u16 = 0;
+    /// Arithmetic mode for subtraction.
     pub const ARITH_SUB: u16 = 1;
+    /// Arithmetic mode for multiplication.
     pub const ARITH_MUL: u16 = 2;
+    /// Arithmetic mode for division.
     pub const ARITH_DIV: u16 = 3;
+    /// Arithmetic mode for remainder.
     pub const ARITH_REM: u16 = 4;
+    /// Arithmetic mode for unary negation.
     pub const ARITH_NEG: u16 = 5;
+    /// Arithmetic mode for logical inversion.
     pub const ARITH_NOT: u16 = 6;
+    /// Arithmetic mode for strict less-than comparison.
     pub const ARITH_LT: u16 = 7;
+    /// Arithmetic mode for inclusive upper-bound comparison.
     pub const ARITH_LE: u16 = 8;
+    /// Arithmetic mode for strict greater-than comparison.
     pub const ARITH_GT: u16 = 9;
+    /// Arithmetic mode for inclusive lower-bound comparison.
     pub const ARITH_GE: u16 = 10;
     // Modes 11 and 12 are reserved. Short-circuit logic uses structured branches.
+    /// Arithmetic mode for ratio conversion.
     pub const ARITH_RATIO: u16 = 13;
+    /// Arithmetic mode for selecting the minimum.
     pub const ARITH_MIN: u16 = 14;
+    /// Arithmetic mode for selecting the maximum.
     pub const ARITH_MAX: u16 = 15;
+    /// Arithmetic mode for absolute value.
     pub const ARITH_ABS: u16 = 16;
+    /// Arithmetic mode for rounding to the nearest integer.
     pub const ARITH_ROUND: u16 = 17;
+    /// Arithmetic mode for rounding down.
     pub const ARITH_FLOOR: u16 = 18;
+    /// Arithmetic mode for rounding up.
     pub const ARITH_CEIL: u16 = 19;
+    /// Arithmetic mode for sine.
     pub const ARITH_SIN: u16 = 20;
+    /// Arithmetic mode for cosine.
     pub const ARITH_COS: u16 = 21;
+    /// Arithmetic mode for two-argument arctangent.
     pub const ARITH_ATAN2: u16 = 22;
+    /// Arithmetic mode for numeric conversion.
     pub const ARITH_NUMBER: u16 = 23;
+    /// Arithmetic mode for percentage conversion.
     pub const ARITH_PCT: u16 = 24;
+    /// Arithmetic mode for string concatenation.
     pub const ARITH_CONCAT: u16 = 25;
+    /// Arithmetic mode for promoting a length to a size.
     pub const ARITH_LENGTH_TO_SIZE: u16 = 26;
+    /// Arithmetic mode for promoting a length to a track.
     pub const ARITH_LENGTH_TO_TRACK: u16 = 27;
+    /// Arithmetic mode for linear interpolation.
     pub const ARITH_LERP: u16 = 28;
+    /// Arithmetic mode for inverse linear interpolation.
     pub const ARITH_INVERSE_LERP: u16 = 29;
+    /// Arithmetic mode for mapping between intervals.
     pub const ARITH_REMAP: u16 = 30;
 
+    /// Color mode for replacing alpha.
     pub const COLOR_WITH_ALPHA: u16 = 1;
+    /// Color mode for linear RGBA components.
     pub const COLOR_LINEAR_RGBA: u16 = 2;
+    /// Color mode for sRGB components with alpha.
     pub const COLOR_SRGBA: u16 = 3;
     // Compiler IR selectors for three-register color operations. On the wire,
     // arg_c holds the third register and the first input type selects the operation.
+    /// Color mode for blending two inputs.
     pub const COLOR_MIX: u16 = 4;
+    /// Color mode for OKLCH coordinates.
     pub const COLOR_OKLCH: u16 = 5;
+    /// Gradient mode for a linear axis.
     pub const GRADIENT_LINEAR: u16 = 0;
+    /// Gradient mode for radial distance.
     pub const GRADIENT_RADIAL: u16 = 1;
+    /// Gradient mode for angular position.
     pub const GRADIENT_CONIC: u16 = 2;
+    /// Sizing mode for fractional space.
     pub const SIZE_FR: u16 = 0;
+    /// Sizing mode for flexible fitting.
     pub const SIZE_FLEX_FIT: u16 = 1;
+    /// Sizing mode for paired track bounds.
     pub const SIZE_MINMAX: u16 = 2;
+    /// Sizing mode for constrained content.
     pub const SIZE_FIT_CONTENT: u16 = 3;
+    /// Track mode for fractional space.
     pub const SIZE_TRACK_FR: u16 = 4;
+    /// Sizing mode for a length operand.
     pub const SIZE_FROM_LENGTH: u16 = 5;
+    /// Track mode for explicit repetition.
     pub const SIZE_REPEAT: u16 = 6;
+    /// Track mode for automatic filling.
     pub const SIZE_AUTO_FILL: u16 = 7;
+    /// Track mode for automatic fitting.
     pub const SIZE_AUTO_FIT: u16 = 8;
     // Pure-opcode owners reuse the sizing modes as a separate arithmetic range.
+    /// First arithmetic mode reserved for size construction.
     pub const ARITH_SIZE_MODE_BASE: u16 = 32;
+    /// Last arithmetic mode reserved for size construction.
     pub const ARITH_SIZE_MODE_END: u16 = ARITH_SIZE_MODE_BASE + SIZE_AUTO_FIT;
+    /// Arithmetic mode for square root.
     pub const ARITH_SQRT: u16 = 41;
+    /// Arithmetic mode for Euclidean distance.
     pub const ARITH_HYPOT: u16 = 42;
 }
 
 /// Queries over a verified bundle-local type table.
 pub trait DagTypeTable {
+    /// Returns the nominal shape for a local type ID.
     fn kind(&self, ty: u16) -> Option<NominalTypeKind>;
+    /// Maps an exact type to its coarse VM category.
     fn coarse(&self, ty: u16) -> Option<u8>;
+    /// Returns the number of addressable children of a type.
     fn slot_count(&self, ty: u16) -> Option<u16>;
+    /// Resolves a child slot to its exact local type ID.
     fn child(&self, ty: u16, slot: u16) -> Option<u16>;
 }
 
@@ -664,9 +770,13 @@ pub fn verify_flat_expr_dag_directory(
 /// The role, owner policy, and exact result declared for an ABI v1 expression.
 #[derive(Debug, Clone, Copy)]
 pub struct DagVerification {
+    /// Container privilege class to enforce.
     pub role: BundleRole,
+    /// Program context selecting legal data sources and instructions.
     pub owner_kind: DagOwnerKind,
+    /// Whether Mod expressions may use HDR headroom.
     pub allow_mod_hdr_headroom: bool,
+    /// Exact type required in the last live result register.
     pub expected_result_ty_id: u16,
 }
 

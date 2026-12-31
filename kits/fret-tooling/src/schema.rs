@@ -153,6 +153,7 @@ fn serialize_tags<S: serde::Serializer>(
 }
 
 impl ProjectSchema {
+    /// Combines the standard catalog with validated custom tag registrations.
     pub fn new(custom: &[CustomTagSpec]) -> Result<Self, DescriptorError> {
         let mut tags = crate::standard_descriptor_catalog();
         for spec in custom {
@@ -471,6 +472,7 @@ impl ProjectSchema {
         }
     }
 
+    /// Serializes the schema as pretty-printed JSON with a trailing newline.
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         let mut output = serde_json::to_string_pretty(self)?;
         output.push('\n');

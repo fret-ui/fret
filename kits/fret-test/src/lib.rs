@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 //! Deterministic input, semantics, output, and frame budgets for testing retained Fret UIs.
 //!
@@ -118,66 +119,104 @@ pub use ux_oracles::{
 
 type MountReceiver<'a> = dyn FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta) + 'a;
 
+/// Failure while driving, observing or checking a headless surface.
 #[derive(Debug, Error)]
 pub enum TestError {
+    /// Blueprint mounting or evaluation failed.
     #[error(transparent)]
     Blueprint(#[from] BlueprintError),
+    /// A finder did not identify exactly one node.
     #[error("{finder} matched {matches} nodes, expected one")]
-    Ambiguous { finder: String, matches: usize },
+    Ambiguous {
+        /// Description of the node query.
+        finder: String,
+        /// Number of nodes it matched.
+        matches: usize,
+    },
+    /// Hit testing the intended gesture point missed the target.
     #[error("{node:?} missed at {point:?}, hit {hit:?}")]
     Missed {
+        /// Node selected by the finder.
         node: NodeId,
+        /// Attempted logical surface coordinates.
         point: [f32; 2],
+        /// Actual hit target, if any.
         hit: Option<NodeId>,
     },
+    /// Reload requested before a blueprint was mounted.
     #[error("mount a blueprint before reloading")]
     Unmounted,
+    /// A settling step or frame limit was zero.
     #[error("the test clock needs a positive step and frame limit")]
     Clock,
+    /// Requested scale was nonpositive or nonfinite.
     #[error("expected a finite positive scale factor, got {0}")]
     ScaleFactor(f32),
+    /// Motion persisted through the supplied frame budget.
     #[error("UI motion did not settle within {0} frames")]
     Unsettled(usize),
+    /// Retained paint differs from a fresh extraction.
     #[error("retained and freshly extracted draw lists differ")]
     StalePaint,
+    /// Capture lease has expired or was consumed.
     #[error("the capture expired or has already been used")]
     StaleCapture,
+    /// No further capture epoch can be issued.
     #[error("surface capture epochs exhausted")]
     CaptureExhausted,
+    /// Surface did not publish the required full semantic tree.
     #[error("the surface did not publish a full semantic projection")]
     SemanticProjection,
+    /// A selector segment could not be parsed.
     #[error("invalid selector segment {0:?}")]
     MalformedSelector(String),
+    /// A semantic query did not identify exactly one element.
     #[error("{selector} matched {matches} elements, expected one\n{sample}")]
     SelectorMatch {
+        /// Query that required a unique result.
         selector: String,
+        /// Number of matching elements.
         matches: usize,
+        /// Diagnostic excerpt of the surface tree.
         sample: String,
     },
+    /// The target rejected the named accessibility operation.
     #[error("the exposed element rejected {0}")]
     SemanticAction(&'static str),
+    /// Coordinates or deltas are invalid for the captured surface.
     #[error("input has invalid surface coordinates or deltas")]
     InvalidInput,
+    /// Layout differs from the snapshot at the given path.
     #[error("layout snapshot differs at {0}")]
     LayoutSnapshot(PathBuf),
+    /// Reading or writing a test artifact failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// Rendering or comparing a captured frame failed.
     #[cfg(feature = "cpu-golden")]
     #[error(transparent)]
     Golden(#[from] golden::GoldenError),
+    /// A measured counter exceeded its configured ceiling.
     #[error("{metric} used {actual} with a limit of {limit}")]
     Budget {
+        /// Name of the resource being checked.
         metric: &'static str,
+        /// Observed usage in the metric’s units.
         actual: u64,
+        /// Inclusive maximum permitted usage.
         limit: u64,
     },
 }
 
+/// Pointer settings and hit-test policy for a synthetic click.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct ClickOptions {
+    /// Button pressed and released, primary by default.
     pub button: PointerButton,
+    /// Temporary keyboard modifiers held during the click.
     pub modifiers: Modifiers,
+    /// Whether a missed hit target should fail the gesture.
     pub warn_if_missed: bool,
 }
 
@@ -192,30 +231,42 @@ impl Default for ClickOptions {
 }
 
 impl ClickOptions {
+    /// Selects the pointer button for the gesture.
     pub fn with_button(mut self, button: PointerButton) -> Self {
         self.button = button;
         self
     }
 
+    /// Sets modifiers for the duration of the click.
     pub fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
         self.modifiers = modifiers;
         self
     }
 }
 
+/// Timing and work observed after a frame pump.
 #[derive(Debug, Clone, Copy)]
 pub struct Frame {
+    /// Elapsed time on the injected test clock.
     pub elapsed: Duration,
+    /// Core work counters for this frame.
     pub stats: CoreFrameStats,
+    /// Whether this pump extracted a new draw list.
     pub repainted: bool,
+    /// Whether motion is still active after the pump.
     pub motion_busy: bool,
+    /// Scheduling demand published by the surface.
     pub wake: fret_core::WakeDemand,
 }
 
+/// Host-facing messages collected between drains.
 #[derive(Debug, Default)]
 pub struct Output {
+    /// Dispatched application actions.
     pub actions: Vec<UiAction>,
+    /// Feedback cues requested by the UI.
     pub cues: Vec<UiCue>,
+    /// Requests awaiting confirmation from the host.
     pub confirmations: Vec<ConfirmationRequest>,
 }
 
@@ -235,8 +286,11 @@ impl UiObserver for Observer {
 /// Owns a retained tree and drives host-neutral input, layout, and paint.
 #[derive(Debug)]
 pub struct FretTester {
+    /// Retained nodes and interaction state under test.
     pub tree: UiTree,
+    /// Data bindings and host values used by the surface.
     pub store: DataStore,
+    /// Headless controller runtime for the test surface.
     pub base: BaseRuntime,
     root: NodeId,
     environment: SurfaceEnvironment,
@@ -275,6 +329,7 @@ struct ReshapeSample {
 }
 
 impl FretTester {
+    /// Wraps an existing tree and data store at a logical viewport size.
     pub fn new(tree: UiTree, mut store: DataStore, root: NodeId, size: (f32, f32)) -> Self {
         let viewport = ViewportMetrics::new(size.into());
         store.set_surface_metrics(&tree, root, SurfaceEnvironment::new(viewport, 1.0, 1.0));
@@ -331,6 +386,7 @@ impl FretTester {
         }
     }
 
+    /// Mounts the named template with a fresh data store and the supplied tag registrations.
     pub fn mount(
         blueprint: UiBlueprint,
         template: &str,
@@ -454,6 +510,7 @@ impl FretTester {
         Ok(())
     }
 
+    /// Returns the current surface root ID.
     pub fn root(&self) -> NodeId {
         self.root
     }
@@ -461,6 +518,7 @@ impl FretTester {
     pub fn elapsed(&self) -> Duration {
         self.elapsed
     }
+    /// Borrows the live blueprint mount when one exists.
     pub fn mounted(&self) -> Option<&MountedBundle> {
         self.mounted.as_ref()
     }
@@ -524,6 +582,7 @@ impl FretTester {
         let mounted = self.mounted.as_ref().ok_or(TestError::Unmounted)?;
         Ok(sync(&mut self.tree, &self.store, mounted, delta))
     }
+    /// Queries the focused editor for input method state.
     pub fn ime_query(&mut self) -> Option<fret_core::ImeQuery> {
         self.tree.ime_query(self.root, &mut self.text)
     }
@@ -538,11 +597,13 @@ impl FretTester {
         );
     }
 
+    /// Borrows the text layout cache used by the tester.
     pub fn text_cache(&mut self) -> &mut TextLayoutCache {
         self.force_extract = true;
         &mut self.text
     }
 
+    /// Borrows the tree and its text cache together for layout inspection.
     pub fn tree_and_text_cache(&mut self) -> (&UiTree, &mut TextLayoutCache) {
         self.force_extract = true;
         (&self.tree, &mut self.text)
@@ -591,10 +652,12 @@ impl FretTester {
         self.store
             .set_surface_environment(&self.tree, self.root, environment);
     }
+    /// Returns the number of physical pixels per logical unit.
     pub fn scale_factor(&self) -> f32 {
         self.environment.scale
     }
 
+    /// Returns the viewport metrics used by the test surface.
     pub fn viewport(&self) -> ViewportMetrics {
         self.environment.viewport
     }
@@ -606,6 +669,7 @@ impl FretTester {
         self.screen_overlay
     }
 
+    /// Switches screen presentation and requests fresh paint when the mode changes.
     pub fn set_screen_overlay(&mut self, enabled: bool) {
         self.force_extract |= self.screen_overlay != enabled;
         self.screen_overlay = enabled;
@@ -652,9 +716,11 @@ impl FretTester {
             .set_surface_metrics(&self.tree, self.root, self.environment);
     }
 
+    /// Captures the public projection of the retained UI tree.
     pub fn snapshot(&self) -> UiSnapshot {
         self.tree.snapshot(SnapshotMode::Public)
     }
+    /// Borrows the most recently extracted paint commands.
     pub fn draw_list(&self) -> &DrawList {
         &self.list
     }
@@ -695,6 +761,7 @@ impl FretTester {
             || self.framed_store_revision != self.store.value_revision()
     }
 
+    /// Drains actions, cues and confirmation requests accumulated by the tester.
     pub fn take_output(&mut self) -> Output {
         self.collect_output();
         std::mem::take(&mut self.output)
@@ -800,6 +867,7 @@ impl FretTester {
         Ok(())
     }
 
+    /// Clicks a unique match with the current primary seat modifiers.
     pub fn click(&mut self, finder: &Finder<'_>, warn_if_missed: bool) -> Result<(), TestError> {
         let root = self.root();
         self.click_with_options(
@@ -812,10 +880,12 @@ impl FretTester {
         )
     }
 
+    /// Returns matching node IDs in visual reading order.
     pub fn find_all(&self, finder: &Finder<'_>) -> Vec<NodeId> {
         finder.find_all(&self.snapshot())
     }
 
+    /// Clicks a unique match using the supplied button and hit-test policy.
     pub fn click_with_options(
         &mut self,
         finder: &Finder<'_>,
@@ -849,6 +919,7 @@ impl FretTester {
         }
     }
 
+    /// Drags a unique match by one logical displacement.
     pub fn drag(
         &mut self,
         finder: &Finder<'_>,
@@ -1148,6 +1219,7 @@ impl FretTester {
         self.settle(Duration::from_secs_f64(1.0 / 60.0), 600)
     }
 
+    /// Pumps positive time steps until motion settles or the frame budget is exhausted.
     pub fn settle(&mut self, step: Duration, max_frames: usize) -> Result<Frame, TestError> {
         if step.is_zero() || max_frames == 0 {
             return Err(TestError::Clock);
@@ -1234,14 +1306,20 @@ fn bundled_text_cache() -> TextLayoutCache {
 /// Checks a measured phase, including CPU-only work and independently captured GPU counters.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Budget {
+    /// Maximum nodes created during the frame.
     pub spawned: Option<usize>,
+    /// Maximum layout passes during the frame.
     pub layout_passes: Option<usize>,
+    /// Maximum measured heap allocation count.
     pub allocations: Option<u64>,
+    /// Maximum submitted GPU draw calls.
     pub draw_calls: Option<u32>,
+    /// Maximum bytes uploaded to the GPU.
     pub uploaded_bytes: Option<u64>,
 }
 
 impl Budget {
+    /// Checks enabled ceilings and reports the first exceeded metric.
     pub fn check(
         self,
         frame: Frame,

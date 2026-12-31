@@ -28,10 +28,15 @@ crate::fingerprint::abi_constants! { STATE_SCOPE_CONSTANTS;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct StateScopeDesc {
+    /// Zero-based declaration index referenced by consumers.
     pub scope_id: u16,
+    /// Template owner declaring this scope.
     pub owner_id: u16,
+    /// Symbol table ID of the scope name.
     pub name_sym_id: u32,
+    /// Preorder index of the providing node.
     pub anchor_record_index: u32,
+    /// Visibility bits for same-tree consumers.
     pub flags: u8,
 }
 
@@ -39,10 +44,15 @@ pub struct StateScopeDesc {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct StateScopeBindingDesc {
+    /// Index of the provider observed by this binding.
     pub scope_id: u16,
+    /// Template owner containing the consumer.
     pub owner_id: u16,
+    /// Preorder index of the consuming record.
     pub consumer_record_index: u32,
+    /// Provider states read by the predicate.
     pub watched_mask: PseudoStateMask,
+    /// Predicate modifiers including negation. Portal crossings are forbidden.
     pub flags: u8,
 }
 
@@ -56,16 +66,19 @@ pub struct VerifiedStateScopeTable<'a> {
 }
 
 impl<'a> VerifiedStateScopeTable<'a> {
+    /// Returns the number of declared providers.
     #[inline]
     pub const fn scope_count(&self) -> u32 {
         self.scope_count
     }
 
+    /// Returns the number of consumer references.
     #[inline]
     pub const fn binding_count(&self) -> u32 {
         self.binding_count
     }
 
+    /// Decodes the scope declaration at a zero-based row index.
     pub fn scope(&self, idx: usize) -> Option<StateScopeDesc> {
         let off = idx.checked_mul(STATE_SCOPE_DESC_LEN)?;
         let raw = SafeBytes(self.scope_bytes).slice(off, STATE_SCOPE_DESC_LEN)?;
@@ -79,6 +92,7 @@ impl<'a> VerifiedStateScopeTable<'a> {
         })
     }
 
+    /// Decodes the consumer binding at a zero-based row index.
     pub fn binding(&self, idx: usize) -> Option<StateScopeBindingDesc> {
         let off = idx.checked_mul(STATE_SCOPE_BINDING_LEN)?;
         let raw = SafeBytes(self.binding_bytes).slice(off, STATE_SCOPE_BINDING_LEN)?;

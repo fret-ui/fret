@@ -488,18 +488,28 @@ fn end_json(tail: &str) -> Result<(), DescriptorError> {
 /// Package projection used for resolving one Fret document.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TagScope {
+    /// Package owning the current document.
     pub package: String,
+    /// Local import aliases mapped to descriptor packages.
     pub aliases: BTreeMap<String, String>,
+    /// Packages searched for unqualified tags.
     pub imports: Vec<String>,
     /// Authored import paths mapped to their resolved descriptor packages.
     /// This records provenance for aliases and host-defined package roots.
     pub import_packages: BTreeMap<String, String>,
 }
 
+/// Failure resolving a tag in a document’s package scope.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TagResolveError {
+    /// Multiple visible packages supply the requested tag.
     #[error("ambiguous tag `{name}` in packages {packages:?}")]
-    Ambiguous { name: String, packages: Vec<String> },
+    Ambiguous {
+        /// Tag spelling that could not be resolved uniquely.
+        name: String,
+        /// Candidate descriptor packages.
+        packages: Vec<String>,
+    },
 }
 
 impl TagScope {

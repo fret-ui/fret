@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 /// An end-exclusive range in the UTF-8 bytes of a source revision.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ByteSpan {
+    /// Inclusive starting byte offset.
     pub start: usize,
+    /// Exclusive ending byte offset.
     pub end: usize,
 }
 
@@ -21,25 +23,41 @@ impl From<fret_data::SourceSpan> for ByteSpan {
 /// A zero-based LSP line and UTF-16 code unit offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Position {
+    /// Zero-based document line index.
     pub line: usize,
+    /// UTF-16 code units from the start of the line.
     pub character: usize,
 }
 
+/// Replacement of a half-open byte range in the original source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextEdit {
+    /// First byte to replace, or insertion point.
     pub start: usize,
+    /// Exclusive byte boundary, equal to the start for insertion.
     pub end: usize,
+    /// UTF-8 text to insert, empty for deletion.
     pub replacement: String,
 }
 
+/// Reason a proposed edit cannot be applied to a source snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EditError {
+    /// The supplied version differs from the current content hash.
     #[error("source version changed")]
     Stale,
+    /// Range is invalid or splits a UTF-8 scalar.
     #[error("edit {start}..{end} is outside the source or splits a UTF-8 scalar")]
-    InvalidSpan { start: usize, end: usize },
+    InvalidSpan {
+        /// Requested starting byte.
+        start: usize,
+        /// Requested exclusive end byte.
+        end: usize,
+    },
+    /// The resulting source would exceed its byte budget.
     #[error("edited source exceeds the byte limit")]
     ByteLimitExceeded,
+    /// Duplicate or overlapping replacements at the given byte offset.
     #[error("duplicate or overlapping edits at byte {0}")]
     Conflict(usize),
 }
@@ -60,6 +78,7 @@ struct Line {
 }
 
 impl Source {
+    /// Indexes line breaks and hashes the exact UTF-8 source bytes.
     pub fn new(uri: impl Into<String>, text: impl Into<String>) -> Self {
         let text = text.into();
         let mut start = 0;
@@ -93,14 +112,17 @@ impl Source {
         }
     }
 
+    /// Returns the logical name of this document.
     pub fn uri(&self) -> &str {
         &self.uri
     }
 
+    /// Returns the SHA-256 content version for optimistic edit checks.
     pub fn version(&self) -> &str {
         &self.version
     }
 
+    /// Borrows the original text with line endings preserved.
     pub fn text(&self) -> &str {
         &self.text
     }
